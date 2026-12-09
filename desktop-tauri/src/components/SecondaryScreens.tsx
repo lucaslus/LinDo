@@ -4641,14 +4641,14 @@ export const ProfileSettingsView: React.FC<{
             </ExpandableSetting>
           </div>
 
-          {/* 5. 通用 */}
+          {/* 5. 定制 */}
           <div className="lindo-hairline-b">
-            <GroupHeader title="通用" />
-            <ExpandableSetting icon={<LinDoIcons.Sliders size={19} />} title="佬友定制" value="" fullWidth
+            <GroupHeader title="定制" />
+            <ExpandableSetting icon={<LinDoIcons.Sliders size={19} />} title="佬友定制" value="" fullWidth hideDivider
               expanded={expandedRow === "custom"} onToggle={() => setExpandedRow(expandedRow === "custom" ? null : "custom")}>
               <div className="lindo-custom-settings" role="group" aria-label="佬友定制选项">
                 <ToggleSettingRow title="显示首页标语"
-                  checked={preferences.showHomeMotto !== false}
+                  checked={preferences.showHomeMotto === true}
                   onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })} />
                 <ToggleSettingRow title="自动打开首页第一帖"
                   checked={preferences.autoOpenFirstTopic === true}
@@ -4660,6 +4660,11 @@ export const ProfileSettingsView: React.FC<{
                   onChange={(navOrder) => onUpdatePreferences({ ...preferences, navOrder })} />
               </div>
             </ExpandableSetting>
+          </div>
+
+          {/* 6. 通用 */}
+          <div className="lindo-hairline-b">
+            <GroupHeader title="通用" />
             <ToggleSettingRow
               icon={<LinDoIcons.Sparkles size={19} />}
               title="界面与头像动效"

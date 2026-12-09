@@ -4,6 +4,7 @@ import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.ForumConnectionStage
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -6941,6 +6942,12 @@ internal fun CommunityHomeFeedPane(
     val regularTopics = remember(topics, pinnedTopics) {
         if (pinnedTopics.isEmpty()) topics else topics.filterNot { it.pinned }
     }
+    var pinnedExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pinnedTopics.size) {
+        if (pinnedTopics.size <= 1 && pinnedExpanded) {
+            pinnedExpanded = false
+        }
+    }
 
     // 顶部下拉刷新手势状态（按屏幕密度换算为 dp，并设置 28.dp 防误触死区 + 悬浮指示器避免挤推列表首帖）
     var pullDownPx by remember { mutableStateOf(0f) }
@@ -7885,18 +7892,27 @@ internal fun CommunityHomeFeedPane(
                             }
                         }
 
-                        // 置顶公告条（统一轻分割线通栏样式，告别生硬边框盒子）
+                        // 置顶公告收纳条：多条置顶默认折叠为单行「N 置顶」，展开后展示全部置顶帖并支持一键收起（与桌面端完全一致）
                         if (pinnedTopics.isNotEmpty()) {
                             item(key = "pinned_banner_group", contentType = "pinned") {
-                                val displayedPinned = pinnedTopics.take(2)
+                                val sizeAnimMod = if (enableAnimations) {
+                                    Modifier.animateContentSize(
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                    )
+                                } else {
+                                    Modifier
+                                }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(feedContainerBg)
+                                        .then(sizeAnimMod)
                                 ) {
-                                    displayedPinned.forEach { pinned ->
-                                        val isPinnedUnread = rememberTopicUnreadInFeed(pinned)
-                                        var showPinnedDotSlot by remember(pinned.id) { mutableStateOf(isPinnedUnread) }
+                                    if (!pinnedExpanded || pinnedTopics.size <= 1) {
+                                        val firstPinned = pinnedTopics.first()
+                                        val hasMultiple = pinnedTopics.size > 1
+                                        val isPinnedUnread = rememberTopicUnreadInFeed(firstPinned)
+                                        var showPinnedDotSlot by remember(firstPinned.id) { mutableStateOf(isPinnedUnread) }
                                         if (isPinnedUnread && !showPinnedDotSlot) {
                                             showPinnedDotSlot = true
                                         }
@@ -7906,7 +7922,7 @@ internal fun CommunityHomeFeedPane(
                                                 durationMillis = if (enableAnimations) 850 else 0,
                                                 easing = FastOutSlowInEasing
                                             ),
-                                            label = "pinnedUnreadDotAlpha"
+                                            label = "pinnedCollapsedUnreadDotAlpha"
                                         )
                                         LaunchedEffect(isPinnedUnread, pinnedDotAlpha) {
                                             if (!isPinnedUnread && pinnedDotAlpha <= 0.02f) {
@@ -7916,61 +7932,255 @@ internal fun CommunityHomeFeedPane(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable { onSelectTopic(pinned) }
+                                                .testTag("pinned_topics_collapsed_bar")
                                                 .padding(
                                                     horizontal = 16.dp,
-                                                    vertical = if (isCompact) 7.5.dp else 9.5.dp
+                                                    vertical = if (isCompact) 7.dp else 9.dp
                                                 ),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = LinDoFeedCopy.PINNED_BADGE.text,
-                                                fontSize = 11.2.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = palette.brandGold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = pinned.title,
-                                                fontSize = if (isCompact) 13.2.sp else 13.8.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.inkPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (showPinnedDotSlot) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .graphicsLayer {
-                                                            alpha = pinnedDotAlpha
-                                                            val s = 0.85f + 0.15f * pinnedDotAlpha
-                                                            scaleX = s
-                                                            scaleY = s
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(palette.activeChipBg)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable {
+                                                        if (hasMultiple) {
+                                                            pinnedExpanded = true
+                                                        } else {
+                                                            onSelectTopic(firstPinned)
                                                         }
-                                                        .clip(CircleShape)
-                                                        .background(palette.brandGold)
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = LinDoIcons.PinFilled,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(10.5.dp),
+                                                    tint = palette.activeChipText
+                                                )
+                                                Text(
+                                                    text = if (hasMultiple) {
+                                                        "${pinnedTopics.size} ${LinDoFeedCopy.PINNED_BADGE.text}"
+                                                    } else {
+                                                        LinDoFeedCopy.PINNED_BADGE.text
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.activeChipText,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = LinDoIcons.ChevronRight,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = palette.inkTertiary
-                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable { onSelectTopic(firstPinned) },
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = firstPinned.title,
+                                                    fontSize = if (isCompact) 13.sp else 13.6.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (selectedTopicId == firstPinned.id) {
+                                                        palette.inkPrimary
+                                                    } else {
+                                                        palette.inkSecondary
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (showPinnedDotSlot) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .graphicsLayer {
+                                                                alpha = pinnedDotAlpha
+                                                                val s = 0.85f + 0.15f * pinnedDotAlpha
+                                                                scaleX = s
+                                                                scaleY = s
+                                                            }
+                                                            .clip(CircleShape)
+                                                            .background(palette.brandGold)
+                                                    )
+                                                }
+                                            }
+                                            if (hasMultiple) {
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .testTag("pinned_topics_expand_btn")
+                                                        .pointerHoverIcon(PointerIcon.Hand)
+                                                        .clickable { pinnedExpanded = true },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = LinDoIcons.ChevronDown,
+                                                        contentDescription = "展开全部置顶",
+                                                        modifier = Modifier.size(14.dp),
+                                                        tint = palette.inkTertiary
+                                                    )
+                                                }
+                                            } else {
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Icon(
+                                                    imageVector = LinDoIcons.ChevronRight,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = palette.inkTertiary
+                                                )
+                                            }
                                         }
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.5.dp,
-                                            color = palette.hairline
-                                        )
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("pinned_topics_expanded_list")
+                                        ) {
+                                            pinnedTopics.forEachIndexed { idx, pinned ->
+                                                if (idx > 0) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                                        thickness = 0.5.dp,
+                                                        color = palette.hairline
+                                                    )
+                                                }
+                                                val isSelected = selectedTopicId == pinned.id
+                                                val isPinnedUnread = rememberTopicUnreadInFeed(pinned)
+                                                var showPinnedDotSlot by remember(pinned.id) { mutableStateOf(isPinnedUnread) }
+                                                if (isPinnedUnread && !showPinnedDotSlot) {
+                                                    showPinnedDotSlot = true
+                                                }
+                                                val pinnedDotAlpha by animateFloatAsState(
+                                                    targetValue = if (isPinnedUnread) 1f else 0f,
+                                                    animationSpec = tween(
+                                                        durationMillis = if (enableAnimations) 850 else 0,
+                                                        easing = FastOutSlowInEasing
+                                                    ),
+                                                    label = "pinnedExpandedUnreadDotAlpha"
+                                                )
+                                                LaunchedEffect(isPinnedUnread, pinnedDotAlpha) {
+                                                    if (!isPinnedUnread && pinnedDotAlpha <= 0.02f) {
+                                                        showPinnedDotSlot = false
+                                                    }
+                                                }
+                                                val pinnedReplies = maxOf(0, pinned.postsCount - 1).coerceAtLeast(pinned.replyCount)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(
+                                                            if (isSelected) palette.subtleSurface.copy(alpha = 0.72f) else Color.Transparent
+                                                        )
+                                                        .pointerHoverIcon(PointerIcon.Hand)
+                                                        .clickable { onSelectTopic(pinned) }
+                                                        .padding(
+                                                            horizontal = 16.dp,
+                                                            vertical = if (isCompact) 8.dp else 10.dp
+                                                        ),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(palette.activeChipBg)
+                                                            .padding(horizontal = 5.5.dp, vertical = 1.5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = LinDoIcons.PinFilled,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(10.dp),
+                                                            tint = palette.activeChipText
+                                                        )
+                                                        Text(
+                                                            text = LinDoFeedCopy.PINNED_BADGE.text,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = palette.activeChipText,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Row(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = pinned.title,
+                                                            fontSize = if (isCompact) 13.2.sp else 13.8.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = palette.inkPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (showPinnedDotSlot) {
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .graphicsLayer {
+                                                                        alpha = pinnedDotAlpha
+                                                                        val s = 0.85f + 0.15f * pinnedDotAlpha
+                                                                        scaleX = s
+                                                                        scaleY = s
+                                                                    }
+                                                                    .clip(CircleShape)
+                                                                    .background(palette.brandGold)
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "${formatCompactNumber(pinnedReplies)} 回复",
+                                                        fontSize = 11.5.sp,
+                                                        color = palette.inkTertiary,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 32.dp)
+                                                    .testTag("pinned_topics_collapse_btn")
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable { pinnedExpanded = false },
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = LinDoIcons.ChevronUp,
+                                                    contentDescription = "收起置顶",
+                                                    modifier = Modifier.size(13.5.dp),
+                                                    tint = palette.inkTertiary
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "收起置顶",
+                                                    fontSize = 11.5.sp,
+                                                    color = palette.inkTertiary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.hairline
+                                    )
                                 }
                             }
                         }
@@ -16292,8 +16502,10 @@ internal fun CommunityProfileScreen(
                         SettingsFontSlider(fontScalePreset) { onChangeFontScale(it.scale) }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "通用")
+                    LinDoGroupHeader(text = "定制")
                     CustomizationSetting()
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                    LinDoGroupHeader(text = "通用")
 
                     SettingsToggleRow(LinDoIcons.Sparkles, LinDoMessagesCopy.ROW_ANIMATIONS.text, enableAnimations) {
                         if (it != enableAnimations) onToggleAnimations()

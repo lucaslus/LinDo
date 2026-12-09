@@ -1,6 +1,7 @@
 package do_.linux.lindo.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
@@ -30,7 +31,8 @@ class CommunityCustomizationTest {
             val writes = mutableListOf<CustomizationPreferences>()
             var published = false
             try {
-                CommunityCustomization.restore(true, false, null)
+                assertFalse(CustomizationPreferences().showHomeMotto)
+                CommunityCustomization.restore(false, false, null)
                 CommunityCustomization.onPersist = { writes.add(it) }
                 setContent {
                     Column {
@@ -42,11 +44,11 @@ class CommunityCustomizationTest {
                 waitForIdle()
                 edt {
                     onNodeWithText("自动打开首页第一帖").assertIsOff().performClick()
-                    onNodeWithText("显示首页标语").assertIsOn().performClick()
+                    onNodeWithText("显示首页标语").assertIsOff().performClick()
                     onNodeWithText("保留多个打开的帖子").assertIsOff().performClick()
                 }
                 waitForIdle()
-                assertFalse(CommunityCustomization.preferences.showHomeMotto)
+                assertTrue(CommunityCustomization.preferences.showHomeMotto)
                 assertTrue(CommunityCustomization.preferences.autoOpenFirstTopic)
                 assertTrue(CommunityCustomization.preferences.keepOpenTopics)
                 onAllNodesWithContentDescription("拖动排序：发布", useUnmergedTree = true).assertCountEquals(0)
@@ -196,4 +198,74 @@ class CommunityCustomizationTest {
         assertEquals(8, tabs.floor(second.id))
         assertEquals(listOf(2, 1), tabs.topics.map { it.id })
     }
+
+    @Test fun mobilePinnedTopicsCollapseByDefaultAndExpandToShowAllWithoutTruncatingAtTwo() =
+        runDesktopComposeUiTest(width = 390, height = 900) {
+            val user = TopicUser(1, "neo")
+            val pinned1 = TopicSummary(101, "置顶公告一", postsCount = 12, replyCount = 11, pinned = true, originalPoster = user)
+            val pinned2 = TopicSummary(102, "置顶公告二", postsCount = 24, replyCount = 23, pinned = true, originalPoster = user)
+            val pinned3 = TopicSummary(103, "置顶公告三", postsCount = 36, replyCount = 35, pinned = true, originalPoster = user)
+            val pinned4 = TopicSummary(104, "置顶公告四", postsCount = 48, replyCount = 47, pinned = true, originalPoster = user)
+            val regular = TopicSummary(201, "普通话题正文", postsCount = 5, replyCount = 4, pinned = false, originalPoster = user)
+            var selectedId: Int? = null
+            setContent {
+                CommunityHomeFeedPane(
+                    topics = listOf(pinned1, pinned2, pinned3, pinned4, regular),
+                    listState = rememberLazyListState(),
+                    selectedTopicId = null,
+                    selectedCategoryId = null,
+                    currentSort = FeedSortFilter.LATEST,
+                    searchQuery = "",
+                    isLoading = false,
+                    errorMessage = null,
+                    enableAnimations = false,
+                    isAuthorized = true,
+                    currentUser = null,
+                    onRequestLogin = {},
+                    onSearchChange = {},
+                    onOpenGlobalSearch = {},
+                    onOpenCreateTopic = {},
+                    onOpenNotifications = {},
+                    onSelectCategory = {},
+                    onSelectSort = {},
+                    onRefresh = {},
+                    onLoadMore = {},
+                    onSelectTopic = { selectedId = it.id },
+                    onAvatarClick = {}
+                )
+            }
+            waitForIdle()
+            // 1. Default collapsed: shows "4 置顶" + first pinned title; hides 2nd/3rd/4th
+            onNodeWithTag("pinned_topics_collapsed_bar").assertExists()
+            onNodeWithText("4 置顶").assertExists()
+            onNodeWithText("置顶公告一").assertExists()
+            onAllNodesWithText("置顶公告三").assertCountEquals(0)
+            onAllNodesWithText("置顶公告四").assertCountEquals(0)
+
+            // 2. Tap expand -> shows ALL 4 pinned topics (no .take(2) truncation!)
+            edt { onNodeWithTag("pinned_topics_expand_btn").performClick() }
+            waitForIdle()
+            onNodeWithTag("pinned_topics_expanded_list").assertExists()
+            onNodeWithText("置顶公告一").assertExists()
+            onNodeWithText("置顶公告二").assertExists()
+            onNodeWithText("置顶公告三").assertExists()
+            onNodeWithText("置顶公告四").assertExists()
+            onNodeWithText("47 回复").assertExists()
+
+            // 3. Tapping the 4th pinned topic selects it
+            edt { onNodeWithText("置顶公告四").performClick() }
+            waitForIdle()
+            assertEquals(104, selectedId)
+
+            // 4. Tap collapse -> returns to collapsed single bar
+            edt { onNodeWithTag("pinned_topics_collapse_btn").performClick() }
+            waitForIdle()
+            onNodeWithTag("pinned_topics_collapsed_bar").assertExists()
+            onAllNodesWithText("置顶公告四").assertCountEquals(0)
+
+            // 5. Tapping the "4 置顶" badge itself also expands all pinned topics
+            edt { onNodeWithText("4 置顶").performClick() }
+            waitForIdle()
+            onNodeWithText("置顶公告四").assertExists()
+        }
 }

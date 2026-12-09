@@ -1,5 +1,6 @@
 use chrono::DateTime;
 use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -2067,6 +2068,121 @@ pub fn transient_backoff_ms(attempt_idx: u8, jitter_unit: f64) -> u64 {
     (base_ms * factor).round() as u64
 }
 
+/// Detects Cloudflare `HTTP 429 [cf-mitigated: challenge]` verification loops:
+/// - Tracks interactive verification passes within a 15-minute sliding window.
+/// - Tracks challenge-429 hits within a 10-minute sliding window (for `chl429` diagnostics).
+/// - Triggers loop guidance when >= 2 passes occurred in 15 minutes AND a challenge-429 occurs
+///   within 10 minutes of the latest pass.
+/// - Supports per-network-signature 24-hour user dismissal.
+#[derive(Debug, Default)]
+pub struct ChallengeLoopDetector {
+    verify_passes_ms: VecDeque<u64>,
+    challenge_429_hits_ms: VecDeque<u64>,
+    last_pass_at_ms: Option<u64>,
+    loop_active: bool,
+    dismissed_until_by_net: HashMap<String, u64>,
+}
+
+impl ChallengeLoopDetector {
+    pub const PASS_WINDOW_MS: u64 = 15 * 60 * 1_000;
+    pub const POST_PASS_CHALLENGE_WINDOW_MS: u64 = 10 * 60 * 1_000;
+    pub const RECENT_429_WINDOW_MS: u64 = 10 * 60 * 1_000;
+    pub const DISMISS_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+
+    fn prune(&mut self, now_ms: u64) {
+        while let Some(&front) = self.verify_passes_ms.front() {
+            if now_ms.saturating_sub(front) > Self::PASS_WINDOW_MS {
+                self.verify_passes_ms.pop_front();
+            } else {
+                break;
+            }
+        }
+        while let Some(&front) = self.challenge_429_hits_ms.front() {
+            if now_ms.saturating_sub(front) > Self::RECENT_429_WINDOW_MS {
+                self.challenge_429_hits_ms.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.dismissed_until_by_net.retain(|_, &mut until| until > now_ms);
+        if self.verify_passes_ms.len() < 2 {
+            self.loop_active = false;
+        }
+    }
+
+    pub fn note_verify_passed(&mut self, now_ms: u64) {
+        self.prune(now_ms);
+        self.verify_passes_ms.push_back(now_ms);
+        self.last_pass_at_ms = Some(now_ms);
+    }
+
+    pub fn note_challenge_429(&mut self, now_ms: u64) -> bool {
+        self.prune(now_ms);
+        self.challenge_429_hits_ms.push_back(now_ms);
+        let recently_passed = self
+            .last_pass_at_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) <= Self::POST_PASS_CHALLENGE_WINDOW_MS);
+        if self.verify_passes_ms.len() >= 2 && recently_passed {
+            self.loop_active = true;
+        }
+        self.loop_active
+    }
+
+    pub fn is_loop_detected(&mut self, now_ms: u64) -> bool {
+        self.prune(now_ms);
+        self.loop_active
+    }
+
+    pub fn should_show_hint(&mut self, net_sig: &str, now_ms: u64) -> bool {
+        self.prune(now_ms);
+        if !self.loop_active {
+            return false;
+        }
+        let key = if net_sig.trim().is_empty() {
+            "unknown"
+        } else {
+            net_sig.trim()
+        };
+        !self
+            .dismissed_until_by_net
+            .get(key)
+            .is_some_and(|&until| until > now_ms)
+    }
+
+    pub fn dismiss_hint(&mut self, net_sig: &str, now_ms: u64) {
+        self.prune(now_ms);
+        let key = if net_sig.trim().is_empty() {
+            "unknown"
+        } else {
+            net_sig.trim()
+        };
+        self.dismissed_until_by_net
+            .insert(key.to_string(), now_ms.saturating_add(Self::DISMISS_TTL_MS));
+    }
+
+    pub fn recent_challenge_429_count(&mut self, now_ms: u64) -> usize {
+        self.prune(now_ms);
+        self.challenge_429_hits_ms.len()
+    }
+
+    pub fn last_pass_age_secs(&self, now_ms: u64) -> Option<u64> {
+        self.last_pass_at_ms
+            .map(|t| now_ms.saturating_sub(t) / 1_000)
+    }
+
+    pub fn reset_on_network_change(&mut self) {
+        self.verify_passes_ms.clear();
+        self.challenge_429_hits_ms.clear();
+        self.last_pass_at_ms = None;
+        self.loop_active = false;
+    }
+
+    pub fn reset_all(&mut self) {
+        self.reset_on_network_change();
+        self.dismissed_until_by_net.clear();
+    }
+}
+
 // ============================================================================
 // Unit Tests
 // ============================================================================
@@ -3304,5 +3420,33 @@ mod tests {
         //    and releases promptly (>650ms doc settle) once 403 rejects the candidate so 1st retry shield is never deadlocked!
         assert!(should_hold_post_challenge_confirm_mask(1, 1_800, true, 1_600, true));
         assert!(!should_hold_post_challenge_confirm_mask(1, 900, true, 750, false));
+    }
+
+    #[test]
+    fn challenge_loop_detector_replays_proxy_timeline_and_per_network_dismiss() {
+        let mut det = ChallengeLoopDetector::default();
+        let t0 = 1_765_300_000_000u64;
+        // Pass #1 at 23:58:54
+        det.note_verify_passed(t0);
+        // 44s later challenge-429 -> only 1 pass so far
+        assert!(!det.note_challenge_429(t0 + 44_000));
+        // Pass #2 at 00:00:03 (+69s)
+        det.note_verify_passed(t0 + 69_000);
+        assert!(!det.is_loop_detected(t0 + 70_000));
+        // 00:08:17 (+563s) challenge-429 within 10min of pass #2 -> loop detected!
+        assert!(det.note_challenge_429(t0 + 563_000));
+        assert!(det.should_show_hint("netA", t0 + 564_000));
+        assert_eq!(det.recent_challenge_429_count(t0 + 564_000), 2);
+        assert_eq!(det.last_pass_age_secs(t0 + 564_000), Some(495));
+
+        // Dismiss suppresses hint on netA for 24h, not on netB
+        det.dismiss_hint("netA", t0 + 565_000);
+        assert!(!det.should_show_hint("netA", t0 + 566_000));
+        assert!(det.should_show_hint("netB", t0 + 566_000));
+        // After 24h expires, hint can appear again if loop persists
+        det.note_verify_passed(t0 + ChallengeLoopDetector::DISMISS_TTL_MS + 1_000_000);
+        det.note_verify_passed(t0 + ChallengeLoopDetector::DISMISS_TTL_MS + 1_010_000);
+        assert!(det.note_challenge_429(t0 + ChallengeLoopDetector::DISMISS_TTL_MS + 1_020_000));
+        assert!(det.should_show_hint("netA", t0 + ChallengeLoopDetector::DISMISS_TTL_MS + 1_021_000));
     }
 }

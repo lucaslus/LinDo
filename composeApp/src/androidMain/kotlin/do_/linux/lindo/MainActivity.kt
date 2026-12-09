@@ -1749,6 +1749,8 @@ class MainActivity : ComponentActivity() {
         // Initialize BoringSSL ECH + DoH + physical-socket gateway before booting the shared WebView.
         do_.linux.lindo.ech.EchGatewayManager.initialize(applicationContext) {
             pendingTransportRecycleOnNextUse = true
+            do_.linux.lindo.core.network.CfClearanceAuthority.reset()
+            do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
             runOnUiThread {
                 abortPendingHttpRequests("ech_route_changed") { true }
             }
@@ -3219,6 +3221,7 @@ class MainActivity : ComponentActivity() {
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                                do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                                 LinuxDoRepository.clearChallengeCooldown()
                                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                                 PlatformSessionRecovery.forumConnection.reset()
@@ -4530,7 +4533,7 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.uiDarkTheme = prefs.getBoolean("ui_dark_theme", false)
             UserApiKeyAuthManager.uiEnableAnimations = prefs.getBoolean("ui_enable_animations", true)
             UserApiKeyAuthManager.uiThemeAccent = prefs.getString("ui_theme_accent", "WARM_ORANGE") ?: "WARM_ORANGE"
-            CommunityCustomization.restore(prefs.getBoolean("ui_show_home_motto", true),
+            CommunityCustomization.restore(prefs.getBoolean("ui_show_home_motto", false),
                 prefs.getBoolean("ui_keep_open_topics", false), prefs.getString("ui_nav_order", null),
                 prefs.getBoolean("ui_auto_open_first_topic", false))
             UserApiKeyAuthManager.uiCompactFeed = prefs.getBoolean("ui_compact_feed", true)
@@ -5779,6 +5782,9 @@ internal fun AndroidWebLoginModal(
         onReload = ::triggerReload,
         onDismiss = ::closePage,
         headerExtraContent = {
+            if (verifying && do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopHintVisible) {
+                do_.linux.lindo.ui.ChallengeLoopGuidanceNotice(compact = true)
+            }
             loginHint?.let { hint ->
                 WebModalInlineBanner(
                     message = hint,

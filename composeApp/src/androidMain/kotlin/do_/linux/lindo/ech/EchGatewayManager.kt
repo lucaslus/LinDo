@@ -60,6 +60,7 @@ internal object NativeEchBridge {
     external fun nativeVerifyLeafDer(leafDer: ByteArray, host: String): Boolean
     external fun nativeRotateStickyIp()
     external fun nativeGetStatusJson(): String
+    external fun nativeProbeDirect(netHandle: Long, bypassVpn: Boolean): String
 }
 
 object EchGatewayManager {
@@ -68,6 +69,39 @@ object EchGatewayManager {
     private const val CA_DIR = "ech_ca"
     private const val CA_CERT_FILE = "ca_cert.pem"
     private const val CA_KEY_FILE = "ca_key.pem"
+    private const val RUNTIME_ECH_FAILURE_BREAKER_THRESHOLD = 3L
+    private const val DIRECT_PROBE_FAIL_TTL_MS = 120_000L
+    private const val RUNTIME_BREAKER_COOLDOWN_MS = 300_000L
+    private val FORUM_DIRECT_PROXY_HOSTS = listOf(
+        "linux.do",
+        "*.linux.do",
+        "ldstatic.com",
+        "*.ldstatic.com",
+        "idcflare.com",
+        "*.idcflare.com",
+        "challenges.cloudflare.com"
+    )
+
+    private data class DirectProbeCache(
+        val netSig: String,
+        val directOk: Boolean,
+        val sideRouterBypassConfirmed: Boolean,
+        val exitLoc: String,
+        val exitColo: String,
+        val checkedAtMs: Long = System.currentTimeMillis(),
+        val runtimeBroken: Boolean = false,
+        val brokenUntilMs: Long = 0L
+    ) {
+        fun isExpired(nowMs: Long): Boolean {
+            if (runtimeBroken) {
+                return brokenUntilMs > 0L && nowMs >= brokenUntilMs
+            }
+            if (!directOk && !sideRouterBypassConfirmed) {
+                return (nowMs - checkedAtMs) >= DIRECT_PROBE_FAIL_TTL_MS
+            }
+            return false
+        }
+    }
 
     private data class PhysicalNetInfo(
         val handle: Long,
@@ -88,6 +122,9 @@ object EchGatewayManager {
     }
     private val dnsProbeExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lindo-ech-dns-probe").apply { isDaemon = true }
+    }
+    private val directProbeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "lindo-ech-direct-probe").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateLock = Any()
@@ -118,6 +155,11 @@ object EchGatewayManager {
     private var lastAppliedHandle: Long = -1L
     private var lastAppliedBypass: Boolean = false
     private var lastAppliedVpn: Boolean = false
+    private var lastAppliedDualTrack: Boolean = false
+    private var activeDualTrack: Boolean = false
+    private var lastProbeSig: String = ""
+    private var directProbeCache: DirectProbeCache? = null
+    private var directProbeInFlightSig: String? = null
     private var proxyOverrideActive: Boolean = false
     private val initialReconcileDone = AtomicBoolean(false)
     private val routeStackFlipped = AtomicBoolean(false)
@@ -289,6 +331,8 @@ object EchGatewayManager {
             .apply()
         val changed = synchronized(stateLock) {
             proxyTunnelUnreachable = false
+            directProbeCache = null
+            directProbeInFlightSig = null
             if (currentMode == nextMode) {
                 false
             } else {
@@ -613,6 +657,151 @@ object EchGatewayManager {
         }
     }
 
+    private fun isReverseBypassSupported(): Boolean =
+        runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)
+        }.getOrDefault(false)
+
+    private fun parseTraceFields(body: String): Triple<String, String, String> {
+        var ip = ""
+        var loc = ""
+        var colo = ""
+        body.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim()
+            when {
+                line.startsWith("ip=") -> ip = line.removePrefix("ip=").trim()
+                line.startsWith("loc=") -> loc = line.removePrefix("loc=").trim().uppercase()
+                line.startsWith("colo=") -> colo = line.removePrefix("colo=").trim().uppercase()
+            }
+        }
+        return Triple(ip, loc, colo)
+    }
+
+    private fun fetchSystemTraceViaDefaultNetwork(): Triple<String, String, String>? =
+        runCatching {
+            val conn = java.net.URL("https://linux.do/cdn-cgi/trace").openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 2_500
+            conn.readTimeout = 2_500
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseTraceFields(body).takeIf { it.first.isNotBlank() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+
+    private fun scheduleDirectProbeIfNeeded(
+        netSig: String,
+        vpnNow: Boolean,
+        physHandle: Long,
+        fakeIpDetected: Boolean
+    ) {
+        if (!NativeEchBridge.loaded) return
+        val nowStart = System.currentTimeMillis()
+        val shouldStart = synchronized(stateLock) {
+            val cached = directProbeCache
+            if ((cached != null && cached.netSig == netSig && !cached.isExpired(nowStart)) ||
+                directProbeInFlightSig == netSig
+            ) {
+                false
+            } else {
+                directProbeInFlightSig = netSig
+                true
+            }
+        }
+        if (!shouldStart) return
+        directProbeExecutor.execute {
+            val probeKind = if (vpnNow) "local_vpn" else "side_router"
+            val result = runCatching {
+                val raw = NativeEchBridge.nativeProbeDirect(if (vpnNow) physHandle else 0L, vpnNow)
+                val obj = JSONObject(raw)
+                val ok = obj.optBoolean("ok", false)
+                val directIp = obj.optString("ip", "")
+                val directLoc = obj.optString("loc", "").uppercase()
+                val directColo = obj.optString("colo", "").uppercase()
+                val err = obj.optString("error", "")
+                if (!ok) {
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Direct exit probe failed (kind=$probeKind, err=${err.ifBlank { "unknown" }})"
+                    )
+                    DirectProbeCache(
+                        netSig = netSig,
+                        directOk = false,
+                        sideRouterBypassConfirmed = false,
+                        exitLoc = "",
+                        exitColo = ""
+                    )
+                } else if (vpnNow) {
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Direct exit probe passed (kind=local_vpn, directExit=$directLoc/$directColo, echAccepted=${obj.optBoolean("echAccepted", false)})"
+                    )
+                    DirectProbeCache(
+                        netSig = netSig,
+                        directOk = true,
+                        sideRouterBypassConfirmed = false,
+                        exitLoc = directLoc,
+                        exitColo = directColo
+                    )
+                } else {
+                    val sysTrace = fetchSystemTraceViaDefaultNetwork()
+                    val sysIp = sysTrace?.first.orEmpty()
+                    val sysLoc = sysTrace?.second.orEmpty()
+                    val sysColo = sysTrace?.third.orEmpty()
+                    val bypassConfirmed = sysIp.isNotBlank() &&
+                        directIp.isNotBlank() &&
+                        directIp != sysIp &&
+                        directLoc.equals("CN", ignoreCase = true)
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Direct exit probe completed (kind=side_router, directExit=$directLoc/$directColo, sysExit=${sysLoc.ifBlank { "none" }}/${sysColo.ifBlank { "none" }}, sameIp=${directIp == sysIp}, bypassConfirmed=$bypassConfirmed)"
+                    )
+                    DirectProbeCache(
+                        netSig = netSig,
+                        directOk = true,
+                        sideRouterBypassConfirmed = bypassConfirmed,
+                        exitLoc = if (bypassConfirmed) directLoc else sysLoc.ifBlank { directLoc },
+                        exitColo = if (bypassConfirmed) directColo else sysColo.ifBlank { directColo }
+                    )
+                }
+            }.getOrElse { err ->
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Direct exit probe error (kind=$probeKind, err=${err.message ?: err::class.java.simpleName})"
+                )
+                DirectProbeCache(
+                    netSig = netSig,
+                    directOk = false,
+                    sideRouterBypassConfirmed = false,
+                    exitLoc = "",
+                    exitColo = ""
+                )
+            }
+            val accepted = synchronized(stateLock) {
+                if (directProbeInFlightSig == netSig) {
+                    directProbeCache = result
+                    directProbeInFlightSig = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (accepted) {
+                reconcileExecutor.execute {
+                    runCatching { reconcileInternal(forceModeRefresh = false) }
+                }
+            }
+        }
+    }
+
     private fun reconcileInternal(forceModeRefresh: Boolean = false) = synchronized(reconcileLock) {
         val hasSysProxy = isSystemHttpProxySet()
         val (mode, vpnNow, bestPhys, netSig) = synchronized(stateLock) {
@@ -628,7 +817,7 @@ object EchGatewayManager {
             )
         }
         val probeWaitMs = if (Looper.myLooper() == Looper.getMainLooper()) 250L else 450L
-        val fakeIpDetected = if (mode == EchRoutingMode.SMART_AUTO && !vpnNow && !hasSysProxy) {
+        val fakeIpDetected = if (mode != EchRoutingMode.SYSTEM_DEFAULT && !vpnNow && !hasSysProxy) {
             probeUpstreamFakeIpIfNeeded(netSig = netSig, force = forceModeRefresh, waitMs = probeWaitMs)
         } else {
             if (vpnNow || hasSysProxy) {
@@ -642,31 +831,64 @@ object EchGatewayManager {
         }
         val tunnelFallback = synchronized(stateLock) { proxyTunnelUnreachable }
         val physHandle = bestPhys?.handle ?: 0L
-        val needPhysProbe = (mode == EchRoutingMode.ECH_PRIORITY && vpnNow) ||
-            (mode == EchRoutingMode.SMART_AUTO && vpnNow && tunnelFallback)
+        val needPhysProbe = vpnNow && (mode == EchRoutingMode.ECH_PRIORITY || mode == EchRoutingMode.SMART_AUTO)
         val canBindPhys = needPhysProbe &&
             physHandle != 0L &&
             NativeEchBridge.nativeCanBindNetwork(physHandle)
+        val reverseBypassSupported = isReverseBypassSupported()
+        val probeSig = "$netSig|fakeIp=$fakeIpDetected|bind=$canBindPhys"
+        val nowMs = System.currentTimeMillis()
+        val cachedProbe = synchronized(stateLock) {
+            lastProbeSig = probeSig
+            val existing = directProbeCache
+            if (existing != null && existing.netSig == probeSig && !existing.isExpired(nowMs)) {
+                existing
+            } else {
+                if (existing != null && existing.netSig == probeSig && existing.isExpired(nowMs)) {
+                    directProbeCache = null
+                }
+                null
+            }
+        }
+        val needsDirectProbe = mode != EchRoutingMode.SYSTEM_DEFAULT &&
+            !hasSysProxy &&
+            reverseBypassSupported &&
+            ((vpnNow && canBindPhys) || (!vpnNow && fakeIpDetected))
+        if (needsDirectProbe && cachedProbe == null) {
+            scheduleDirectProbeIfNeeded(
+                netSig = probeSig,
+                vpnNow = vpnNow,
+                physHandle = physHandle,
+                fakeIpDetected = fakeIpDetected
+            )
+        }
         val routeDecision = decideEchGatewayRoute(
             mode = mode,
             vpnNow = vpnNow,
             hasSysProxy = hasSysProxy,
             canBindPhys = canBindPhys,
             proxyTunnelUnreachable = tunnelFallback,
-            upstreamFakeIpDetected = fakeIpDetected
+            upstreamFakeIpDetected = fakeIpDetected,
+            directProbeOk = cachedProbe?.directOk == true && !cachedProbe.runtimeBroken,
+            sideRouterBypassConfirmed = cachedProbe?.sideRouterBypassConfirmed == true && !cachedProbe.runtimeBroken,
+            reverseBypassSupported = reverseBypassSupported
         )
         val shouldRun = routeDecision.shouldRun
         val bypassVpn = routeDecision.bypassVpn
         val yielded = routeDecision.yielded
-        val (prevYielded, prevMode) = synchronized(stateLock) {
+        val dualTrack = shouldRun && routeDecision.dualTrack
+        val (prevYielded, prevMode, prevDualTrack) = synchronized(stateLock) {
             val pYield = vpnLockdownYielded
             val pMode = lastAppliedMode
+            val pDual = activeDualTrack
             vpnLockdownYielded = yielded
             lastAppliedMode = mode
-            pYield to pMode
+            activeDualTrack = dualTrack
+            Triple(pYield, pMode, pDual)
         }
         val initDone = initialReconcileDone.get()
         val modeChanged = forceModeRefresh || (initDone && prevMode != null && prevMode != mode)
+        val dualTrackChanged = initDone && prevDualTrack != dualTrack
 
         if (shouldRun) {
             val (certPem, keyPem) = ensureCaMaterial()
@@ -681,11 +903,11 @@ object EchGatewayManager {
                         lastAppliedVpn = vpnNow
                     }
                     publishStatusFromNative()
-                    applyWebViewProxyOverride(port, notifyRouteChanged = initDone)
+                    applyWebViewProxyOverride(port, dualTrack = dualTrack, notifyRouteChanged = initDone)
                     LinDoDiagnosticLogger.info(
                         DiagnosticCategory.NETWORK,
                         "EchGateway",
-                        "Started BoringSSL ECH gateway on 127.0.0.1:$port (mode=${mode.prefValue}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
+                        "Started BoringSSL ECH gateway on 127.0.0.1:$port (mode=${mode.prefValue}, route=${if (dualTrack) "dual" else "ech"}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
                     )
                     scheduleDelayedStatusRefresh()
                 } else {
@@ -709,28 +931,28 @@ object EchGatewayManager {
                         false to false
                     }
                 }
-                if (bypassChanged) {
+                if (bypassChanged || dualTrackChanged) {
                     routeStackFlipped.set(true)
                 }
                 if (needNetUpdate) {
                     NativeEchBridge.nativeUpdateNetwork(physHandle, bypassVpn)
                 }
-                if (modeChanged) {
+                if (modeChanged || dualTrackChanged) {
                     NativeEchBridge.nativeRotateStickyIp()
                 }
                 publishStatusFromNative()
                 val portNow = synchronized(stateLock) { activeGatewayPort }
-                if (portNow > 0 && !proxyOverrideActive) {
-                    applyWebViewProxyOverride(portNow, notifyRouteChanged = initDone)
-                } else if (initDone && (bypassChanged || modeChanged)) {
+                if (portNow > 0 && (!proxyOverrideActive || lastAppliedDualTrack != dualTrack)) {
+                    applyWebViewProxyOverride(portNow, dualTrack = dualTrack, notifyRouteChanged = initDone)
+                } else if (initDone && (bypassChanged || modeChanged || dualTrackChanged)) {
                     dispatchRouteChangedWhenProxySettled()
                 }
-                if (needNetUpdate || modeChanged) {
-                    if (modeChanged) {
+                if (needNetUpdate || modeChanged || dualTrackChanged) {
+                    if (modeChanged || dualTrackChanged) {
                         LinDoDiagnosticLogger.info(
                             DiagnosticCategory.NETWORK,
                             "EchGateway",
-                            "Refreshed BoringSSL ECH gateway on 127.0.0.1:$portNow (mode=${mode.prefValue}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
+                            "Refreshed BoringSSL ECH gateway on 127.0.0.1:$portNow (mode=${mode.prefValue}, route=${if (dualTrack) "dual" else "ech"}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
                         )
                     }
                     scheduleDelayedStatusRefresh()
@@ -838,23 +1060,29 @@ object EchGatewayManager {
         }
     }
 
-    private fun applyWebViewProxyOverride(port: Int, notifyRouteChanged: Boolean = false) {
+    private fun applyWebViewProxyOverride(
+        port: Int,
+        dualTrack: Boolean = false,
+        notifyRouteChanged: Boolean = false
+    ) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             if (notifyRouteChanged) {
                 dispatchRouteChangedWhenProxySettled()
             }
             return
         }
-        if (lastAppliedPort == port && proxyOverrideActive) {
+        val effectiveDualTrack = dualTrack && isReverseBypassSupported()
+        if (lastAppliedPort == port && proxyOverrideActive && lastAppliedDualTrack == effectiveDualTrack) {
             if (notifyRouteChanged) {
                 dispatchRouteChangedWhenProxySettled()
             }
             return
         }
-        if (!proxyOverrideActive) {
+        if (!proxyOverrideActive || lastAppliedDualTrack != effectiveDualTrack) {
             routeStackFlipped.set(true)
         }
         lastAppliedPort = port
+        lastAppliedDualTrack = effectiveDualTrack
         proxyOverrideActive = true
         if (notifyRouteChanged) {
             notifyRouteOnProxyComplete.set(true)
@@ -865,10 +1093,15 @@ object EchGatewayManager {
         val executor = ContextCompat.getMainExecutor(appContext)
         runOnMainSyncOrPost {
             runCatching {
-                val cfg = ProxyConfig.Builder()
+                val builder = ProxyConfig.Builder()
                     .addProxyRule("http://127.0.0.1:$port")
-                    .addDirect()
-                    .build()
+                if (effectiveDualTrack) {
+                    FORUM_DIRECT_PROXY_HOSTS.forEach { builder.addBypassRule(it) }
+                    builder.setReverseBypassEnabled(true)
+                } else {
+                    builder.addDirect()
+                }
+                val cfg = builder.build()
                 ProxyController.getInstance().setProxyOverride(cfg, executor) {
                     deferred.complete(Unit)
                     prevDeferred?.complete(Unit)
@@ -911,6 +1144,7 @@ object EchGatewayManager {
         }
         proxyOverrideActive = false
         lastAppliedPort = 0
+        lastAppliedDualTrack = false
         if (notifyRouteChanged) {
             notifyRouteOnProxyComplete.set(true)
         }
@@ -958,12 +1192,48 @@ object EchGatewayManager {
     private fun publishStatusFromNative() {
         val raw = if (NativeEchBridge.loaded) NativeEchBridge.nativeGetStatusJson() else "{}"
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val hasSysProxy = isSystemHttpProxySet()
         val (mode, vpnNow, phys) = synchronized(stateLock) {
             Triple(currentMode, vpnActive, bestPhysicalLocked())
         }
         val fakeIpNow = synchronized(stateLock) { upstreamFakeIpDetected }
-        val (vpnYieldNow, desiredActive) = synchronized(stateLock) {
-            vpnLockdownYielded to (activeGatewayPort > 0)
+        val (vpnYieldNow, desiredActive, dualTrackNow) = synchronized(stateLock) {
+            Triple(vpnLockdownYielded, activeGatewayPort > 0, activeDualTrack)
+        }
+        val cachedProbe = synchronized(stateLock) { directProbeCache }
+        val consecutiveFailures = json.optLong("consecutiveEchFailures", 0L)
+        if (dualTrackNow && consecutiveFailures >= RUNTIME_ECH_FAILURE_BREAKER_THRESHOLD) {
+            val nowMs = System.currentTimeMillis()
+            val tripped = synchronized(stateLock) {
+                val cur = directProbeCache
+                if (cur != null && cur.runtimeBroken && nowMs < cur.brokenUntilMs) {
+                    false
+                } else {
+                    val targetSig = cur?.netSig ?: lastProbeSig
+                    directProbeCache = DirectProbeCache(
+                        netSig = targetSig,
+                        directOk = false,
+                        sideRouterBypassConfirmed = false,
+                        exitLoc = cur?.exitLoc.orEmpty(),
+                        exitColo = cur?.exitColo.orEmpty(),
+                        checkedAtMs = nowMs,
+                        runtimeBroken = true,
+                        brokenUntilMs = nowMs + RUNTIME_BREAKER_COOLDOWN_MS
+                    )
+                    directProbeInFlightSig = null
+                    true
+                }
+            }
+            if (tripped) {
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Dual-track ECH hit $consecutiveFailures consecutive upstream failures; falling back to system proxy/VPN"
+                )
+                reconcileExecutor.execute {
+                    runCatching { reconcileInternal(forceModeRefresh = false) }
+                }
+            }
         }
         val nativeActive = desiredActive && json.optBoolean("active", false)
         val snap = EchRuntimeSnapshot(
@@ -975,8 +1245,13 @@ object EchGatewayManager {
             bypassVpnRequested = nativeActive && json.optBoolean("bypassVpnRequested", false),
             bypassVpnBound = nativeActive && json.optBoolean("bypassVpnBound", false),
             physicalIface = phys?.ifaceName.orEmpty(),
-            vpnActive = vpnNow || isSystemHttpProxySet() || fakeIpNow,
+            vpnActive = vpnNow || hasSysProxy || fakeIpNow,
+            localVpnActive = vpnNow,
+            systemProxyActive = hasSysProxy,
             upstreamFakeIpDetected = fakeIpNow,
+            dualTrackActive = nativeActive && dualTrackNow,
+            directProbeExitLoc = cachedProbe?.exitLoc.orEmpty(),
+            directProbeExitColo = cachedProbe?.exitColo.orEmpty(),
             vpnLockdownYielded = vpnYieldNow,
             lastBindErrno = json.optInt("lastBindErrno", 0),
             echHandshakeCount = json.optLong("echHandshakeCount", 0L),

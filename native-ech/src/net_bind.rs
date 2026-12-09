@@ -143,6 +143,28 @@ pub async fn connect_tcp(addr: SocketAddr, timeout_dur: Duration) -> io::Result<
     Ok((stream, false))
 }
 
+/// Opens a TCP connection using an explicit optional physical `net_handle` without
+/// mutating global `PHYSICAL_NET_HANDLE` / `BYPASS_VPN` state (used by side-effect-free
+/// direct-path probes while the gateway is stopped or yielded).
+pub async fn connect_tcp_with_handle(
+    addr: SocketAddr,
+    timeout_dur: Duration,
+    net_handle: Option<u64>,
+) -> io::Result<(TcpStream, bool)> {
+    if !addr.ip().is_loopback() && net_handle == Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "physical network handle unavailable for explicit bypass probe",
+        ));
+    }
+    let handle = if addr.ip().is_loopback() {
+        None
+    } else {
+        net_handle
+    };
+    connect_with_handle(addr, timeout_dur, handle).await
+}
+
 async fn connect_with_handle(
     addr: SocketAddr,
     timeout_dur: Duration,

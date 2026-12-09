@@ -543,7 +543,48 @@ impl DohResolver {
         });
     }
 
+    /// Side-effect-free DoH lookup for direct-path reachability probes.
+    /// When `explicit_handle` is `Some(handle)`, binds DoH sockets directly to that
+    /// Android physical network handle without mutating global `net_bind` state.
+    pub async fn probe_ech_and_ip(
+        &self,
+        explicit_handle: Option<u64>,
+    ) -> Result<(Vec<u8>, Ipv4Addr), String> {
+        let (ech_res, a_res) = tokio::join!(
+            self.query_first_with_handle("cloudflare-ech.com", QTYPE_HTTPS, Some(explicit_handle)),
+            self.query_first_with_handle("linux.do", QTYPE_A, Some(explicit_handle)),
+        );
+        let ech_parsed = ech_res?;
+        let ech_list = ech_parsed
+            .ech_configs
+            .into_iter()
+            .next()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| "DoH returned empty ECH config list".to_string())?;
+        let mut ip: Option<Ipv4Addr> = None;
+        if let Ok(a) = a_res {
+            ip = a.ipv4.into_iter().find(|v| is_valid_public_ipv4(*v));
+        }
+        if ip.is_none() {
+            ip = ech_parsed
+                .ipv4_hints
+                .into_iter()
+                .find(|v| is_valid_public_ipv4(*v));
+        }
+        let target_ip = ip.ok_or_else(|| "DoH yielded no public Cloudflare IPv4 for linux.do".to_string())?;
+        Ok((ech_list, target_ip))
+    }
+
     async fn query_first(&self, domain: &str, qtype: u16) -> Result<ParsedDnsResponse, String> {
+        self.query_first_with_handle(domain, qtype, None).await
+    }
+
+    async fn query_first_with_handle(
+        &self,
+        domain: &str,
+        qtype: u16,
+        explicit_handle: Option<Option<u64>>,
+    ) -> Result<ParsedDnsResponse, String> {
         let query: Arc<[u8]> = Arc::from(build_dns_query(domain, qtype).into_boxed_slice());
         let waves: [&[DohUpstream]; 2] = [
             // Wave 1: race diverse primary resolvers (AliDNS + DNSPod + Cloudflare) concurrently
@@ -558,7 +599,13 @@ impl DohResolver {
                 let tls_connector = Arc::clone(&self.tls_connector);
                 let q = Arc::clone(&query);
                 set.spawn(async move {
-                    let res = query_single_upstream_with_connector(&tls_connector, upstream, &q).await;
+                    let res = query_single_upstream_with_connector_and_handle(
+                        &tls_connector,
+                        upstream,
+                        &q,
+                        explicit_handle,
+                    )
+                    .await;
                     (upstream, res)
                 });
             }
@@ -593,19 +640,22 @@ impl DohResolver {
         _domain: &str,
         _qtype: u16,
     ) -> Result<ParsedDnsResponse, String> {
-        query_single_upstream_with_connector(&self.tls_connector, upstream, dns_wire).await
+        query_single_upstream_with_connector_and_handle(&self.tls_connector, upstream, dns_wire, None).await
     }
 }
 
-async fn query_single_upstream_with_connector(
+async fn query_single_upstream_with_connector_and_handle(
     tls_connector: &SslConnector,
     upstream: DohUpstream,
     dns_wire: &[u8],
+    explicit_handle: Option<Option<u64>>,
 ) -> Result<ParsedDnsResponse, String> {
     let addr = SocketAddr::new(IpAddr::V4(upstream.ip), 443);
-    let (tcp, _) = net_bind::connect_tcp(addr, Duration::from_millis(2500))
-        .await
-        .map_err(|e| format!("tcp connect: {e}"))?;
+    let (tcp, _) = match explicit_handle {
+        Some(handle) => net_bind::connect_tcp_with_handle(addr, Duration::from_millis(2500), handle).await,
+        None => net_bind::connect_tcp(addr, Duration::from_millis(2500)).await,
+    }
+    .map_err(|e| format!("tcp connect: {e}"))?;
 
     let ssl = tls_connector
         .configure()

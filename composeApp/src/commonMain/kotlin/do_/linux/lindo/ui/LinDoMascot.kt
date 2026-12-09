@@ -40,7 +40,11 @@ import do_.linux.lindo.core.copy.UiErrorKind
 import do_.linux.lindo.core.copy.isAuthOrPermissionError
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
+import do_.linux.lindo.core.network.ChallengeLoopNetworkEnv
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
@@ -504,20 +508,118 @@ fun LinDoStatePanel(
     val effectiveSecondaryLabel = if (offerDualVerifyAndRetry && onRetry != null) actionLabel else secondaryActionLabel
     val effectiveSecondaryIcon = if (offerDualVerifyAndRetry && onRetry != null && showActionIcon) LinDoIcons.Refresh else null
     val effectiveSecondaryAction = if (offerDualVerifyAndRetry && onRetry != null) onRetry else onSecondaryAction
-    LinDoStatusNotice(
-        message = displayMessage,
-        icon = resolvedIcon,
-        iconSize = resolvedIconSize,
-        actionLabel = resolvedActionLabel,
-        actionIcon = resolvedActionIcon,
-        emphasizeAction = emphasizeAction || isPermissionOrAuth || isSiteVerify || offerDualVerifyAndRetry,
-        onAction = resolvedAction,
-        secondaryActionLabel = effectiveSecondaryLabel,
-        secondaryActionIcon = effectiveSecondaryIcon,
-        emphasizeSecondaryAction = false,
-        onSecondaryAction = effectiveSecondaryAction,
+    val showLoopGuidance = (offerDualVerifyAndRetry || isSiteVerify) && NetworkPolicyEngine.challengeLoopHintVisible
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        LinDoStatusNotice(
+            message = displayMessage,
+            icon = resolvedIcon,
+            iconSize = resolvedIconSize,
+            actionLabel = resolvedActionLabel,
+            actionIcon = resolvedActionIcon,
+            emphasizeAction = emphasizeAction || isPermissionOrAuth || isSiteVerify || offerDualVerifyAndRetry,
+            onAction = resolvedAction,
+            secondaryActionLabel = effectiveSecondaryLabel,
+            secondaryActionIcon = effectiveSecondaryIcon,
+            emphasizeSecondaryAction = false,
+            onSecondaryAction = effectiveSecondaryAction
+        )
+        if (showLoopGuidance) {
+            Spacer(Modifier.height(10.dp))
+            ChallengeLoopGuidanceNotice(compact = false)
+        }
+    }
+}
+
+private const val VERIFY_LOOP_GUIDE_URL = "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
+
+@Composable
+internal fun ChallengeLoopGuidanceNotice(
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalPalette.current
+    val openWeb = LocalOpenInAppWebUrl.current
+    val env = NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
+    val echSnap = EchRoutingPolicy.snapshot
+    val canEnableDirect = echSnap.supported &&
+        echSnap.mode == EchRoutingMode.SYSTEM_DEFAULT &&
+        env == ChallengeLoopNetworkEnv.LOCAL_VPN
+    val hintText = when (env) {
+        ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP ->
+            "检测到路由器/旁路由代理，当前节点多人共用导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在路由器规则中为 linux.do 与 challenges.cloudflare.com 指定固定单节点。"
+        ChallengeLoopNetworkEnv.LOCAL_VPN ->
+            "检测到当前代理/VPN 节点可能多人共用，导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在梯子分应用代理中排除 LinDo。"
+        ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
+            "检测到当前系统代理节点可能多人共用，导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在系统 Wi-Fi 设置中关闭代理后使用内置直连。"
+        ChallengeLoopNetworkEnv.DIRECT ->
+            "当前网络出口近期频繁触发站点安全检查，建议稍后再试或切换网络环境。"
+    }
+    Column(
         modifier = modifier
-    )
+            .fillMaxWidth()
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 0.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.subtleSurface)
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = hintText,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = palette.inkSecondary
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (canEnableDirect) {
+                TextButton(
+                    onClick = { EchRoutingPolicy.selectMode(EchRoutingMode.SMART_AUTO) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 28.dp)
+                ) {
+                    Text(
+                        text = "论坛改用直连",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.activeChipText
+                    )
+                }
+            }
+            TextButton(
+                onClick = {
+                    val external = UserApiKeyAuthManager.openExternalUrlLauncher
+                    if (external != null) {
+                        external(VERIFY_LOOP_GUIDE_URL)
+                    } else {
+                        openWeb?.invoke(VERIFY_LOOP_GUIDE_URL)
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 28.dp)
+            ) {
+                Text(
+                    text = "查看排查方法",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.activeChipText
+                )
+            }
+            TextButton(
+                onClick = { NetworkPolicyEngine.dismissChallengeLoopHint() },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 28.dp)
+            ) {
+                Text(
+                    text = "不再提示",
+                    fontSize = 12.sp,
+                    color = palette.inkTertiary
+                )
+            }
+        }
+    }
 }
 
 @Composable

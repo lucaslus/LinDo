@@ -572,7 +572,7 @@ private object DesktopStateStore {
         UserApiKeyAuthManager.uiDarkTheme = props.getProperty("ui_dark_theme")?.toBooleanStrictOrNull() ?: false
         UserApiKeyAuthManager.uiEnableAnimations = props.getProperty("ui_enable_animations")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiThemeAccent = props.getProperty("ui_theme_accent")?.takeIf { it.isNotBlank() } ?: "WARM_ORANGE"
-        CommunityCustomization.restore(props.getProperty("ui_show_home_motto")?.toBooleanStrictOrNull() ?: true,
+        CommunityCustomization.restore(props.getProperty("ui_show_home_motto")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_keep_open_topics")?.toBooleanStrictOrNull() ?: false, props.getProperty("ui_nav_order"),
             props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false)
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true

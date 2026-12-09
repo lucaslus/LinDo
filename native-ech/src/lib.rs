@@ -92,6 +92,8 @@ struct GatewayStatusPayload {
     ech_handshake_count: u64,
     #[serde(rename = "lastEchAccepted")]
     last_ech_accepted: bool,
+    #[serde(rename = "consecutiveEchFailures")]
+    consecutive_ech_failures: u64,
     #[serde(rename = "lastBindErrno")]
     last_bind_errno: i32,
     #[serde(rename = "lastError")]
@@ -146,13 +148,14 @@ pub fn start_gateway_with_mode(
     )?;
     server.set_route_mode(initial_mode.clone());
     net_bind::update_network(net_handle, bypass_vpn);
+    tls_upstream::reset_consecutive_ech_failures();
     if let Some(mut old) = guard.take() {
         old.server.stop();
     }
     let port = server.listen_port;
 
-    // Warm up DoH ECH + sticky Cloudflare IP asynchronously ONLY when starting in `EchDirect` mode.
-    if initial_mode == proxy::GatewayRouteMode::EchDirect {
+    // Warm up DoH ECH + sticky Cloudflare IP asynchronously when starting in an ECH direct mode.
+    if initial_mode.uses_ech_direct() {
         let doh_warm = Arc::clone(&doh);
         rt.spawn(async move {
             let _ = doh_warm.get_ech_and_sticky_ip().await;
@@ -185,7 +188,8 @@ pub fn update_network(net_handle: u64, bypass_vpn: bool) {
             state.net_handle = net_handle;
             state.bypass_vpn = bypass_vpn;
             state.upstream.clear_h2_pool();
-            if changed && state.server.route_mode() == proxy::GatewayRouteMode::EchDirect {
+            if changed && state.server.route_mode().uses_ech_direct() {
+                tls_upstream::reset_consecutive_ech_failures();
                 Some(Arc::clone(&state.doh))
             } else {
                 None
@@ -213,7 +217,7 @@ pub fn notify_network_changed() {
             (
                 g.net_handle,
                 g.bypass_vpn,
-                g.server.route_mode() == proxy::GatewayRouteMode::EchDirect,
+                g.server.route_mode().uses_ech_direct(),
                 Arc::clone(&g.doh),
                 Arc::clone(&g.upstream),
             )
@@ -256,13 +260,14 @@ pub fn set_gateway_route_mode(mode: proxy::GatewayRouteMode) {
         let guard = gateway_lock().lock();
         if let Some(ref state) = *guard {
             if state.server.route_mode() != mode {
-                let warm_doh = if mode == proxy::GatewayRouteMode::EchDirect {
+                let warm_doh = if mode.uses_ech_direct() {
                     Some(Arc::clone(&state.doh))
                 } else {
                     None
                 };
                 state.server.set_route_mode(mode);
                 state.upstream.clear_h2_pool();
+                tls_upstream::reset_consecutive_ech_failures();
                 Some((state.net_handle, state.bypass_vpn, warm_doh))
             } else {
                 None
@@ -329,7 +334,7 @@ pub fn rotate_sticky_ip() {
             (
                 g.net_handle,
                 g.bypass_vpn,
-                g.server.route_mode() == proxy::GatewayRouteMode::EchDirect,
+                g.server.route_mode().uses_ech_direct(),
                 Arc::clone(&g.doh),
                 Arc::clone(&g.upstream),
             )
@@ -384,6 +389,7 @@ pub fn get_status_json() -> String {
             network_gen: net_bind::network_gen(),
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
+            consecutive_ech_failures: tls_upstream::consecutive_ech_failures(),
             last_bind_errno: net_bind::last_bind_errno(),
             last_error: last_error_string(),
         }
@@ -398,12 +404,43 @@ pub fn get_status_json() -> String {
             network_gen: net_bind::network_gen(),
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
+            consecutive_ech_failures: tls_upstream::consecutive_ech_failures(),
             last_bind_errno: net_bind::last_bind_errno(),
             last_error: last_error_string(),
         }
     };
 
     serde_json::to_string(&payload).unwrap_or_else(|_| "{\"active\":false}".to_string())
+}
+
+pub fn probe_direct(net_handle: u64, bypass_vpn: bool) -> tls_upstream::TraceProbeResult {
+    let rt = match runtime() {
+        Ok(r) => r,
+        Err(e) => {
+            return tls_upstream::TraceProbeResult {
+                ok: false,
+                error: e,
+                ..Default::default()
+            };
+        }
+    };
+    let doh = match DohResolver::new() {
+        Ok(d) => d,
+        Err(e) => {
+            return tls_upstream::TraceProbeResult {
+                ok: false,
+                error: e,
+                ..Default::default()
+            };
+        }
+    };
+    let explicit_handle = if bypass_vpn { Some(net_handle) } else { None };
+    rt.block_on(tls_upstream::probe_direct_trace(&doh, explicit_handle))
+}
+
+pub fn probe_direct_json(net_handle: u64, bypass_vpn: bool) -> String {
+    let res = probe_direct(net_handle, bypass_vpn);
+    serde_json::to_string(&res).unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialize\"}".to_string())
 }
 
 fn new_jstring(env: &JNIEnv<'_>, text: &str) -> jstring {
@@ -520,6 +557,17 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeGetStatus
     _cls: JClass<'local>,
 ) -> jstring {
     let json = get_status_json();
+    new_jstring(&env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeProbeDirect<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    net_handle: jlong,
+    bypass_vpn: jboolean,
+) -> jstring {
+    let json = probe_direct_json(net_handle as u64, bypass_vpn == JNI_TRUE);
     new_jstring(&env, &json)
 }
 
@@ -2745,6 +2793,161 @@ mod tests {
             !direct_hit.load(std::sync::atomic::Ordering::SeqCst),
             "gateway MUST NOT bypass unreachable configured proxy to direct TCP!"
         );
+
+        server.stop();
+    }
+
+    #[test]
+    fn test_parse_cloudflare_trace_extracts_exit_fields() {
+        let sample = "fl=1023f42\nh=linux.do\nip=120.230.10.5\ncolo=HKG\nloc=CN\ntls=TLSv1.3\nsni=encrypted\n";
+        let (ip, loc, colo, sni) = tls_upstream::parse_cloudflare_trace(sample);
+        assert_eq!(ip, "120.230.10.5");
+        assert_eq!(loc, "CN");
+        assert_eq!(colo, "HKG");
+        assert_eq!(sni, "encrypted");
+
+        assert!(proxy::is_forum_direct_host("linux.do"));
+        assert!(proxy::is_forum_direct_host("cdn.ldstatic.com"));
+        assert!(proxy::is_forum_direct_host("idcflare.com"));
+        assert!(proxy::is_forum_direct_host("challenges.cloudflare.com"));
+        assert!(!proxy::is_forum_direct_host("github.com"));
+        assert!(!proxy::is_forum_direct_host("accounts.google.com"));
+    }
+
+    #[tokio::test]
+    async fn test_forum_direct_splits_forum_direct_and_third_party_via_upstream_proxy() {
+        // 1. Mock direct forum origin TLS server (for `linux.do` via ECH direct override)
+        let (origin_ca_pem, origin_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let origin_ca = CaAuthority::from_pem(&origin_ca_pem, &origin_ca_key).unwrap();
+        let origin_leaf = origin_ca.leaf_for_host("linux.do").unwrap();
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let origin_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let origin_hits_c = Arc::clone(&origin_hits);
+        tokio::spawn(async move {
+            let mut acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+            acc_builder.set_certificate(&origin_leaf.cert).unwrap();
+            acc_builder.set_private_key(&origin_leaf.key).unwrap();
+            let acceptor = acc_builder.build();
+            while let Ok((tcp, _)) = origin_listener.accept().await {
+                let acc = acceptor.clone();
+                let hits = Arc::clone(&origin_hits_c);
+                tokio::spawn(async move {
+                    let ssl = Ssl::new(acc.context()).unwrap();
+                    let mut tls = SslStream::new(ssl, tcp).unwrap();
+                    if Pin::new(&mut tls).accept().await.is_ok() {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let mut req_buf = [0u8; 2048];
+                        let _ = tls.read(&mut req_buf).await;
+                        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nFORUM_DIRECT";
+                        let _ = tls.write_all(resp).await;
+                        let _ = tls.flush().await;
+                    }
+                });
+            }
+        });
+
+        // 2. Mock upstream HTTP CONNECT proxy (must receive `github.com`, must NOT receive `linux.do`)
+        let up_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_proxy_addr = up_proxy.local_addr().unwrap();
+        let captured_proxy_hosts = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let captured_c = Arc::clone(&captured_proxy_hosts);
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = up_proxy.accept().await {
+                let cap = Arc::clone(&captured_c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let authority = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    cap.lock().push(authority.clone());
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await;
+                    let mut payload = [0u8; 64];
+                    let pn = s.read(&mut payload).await.unwrap_or(0);
+                    let _ = s
+                        .write_all(format!("VIA_PROXY:{}:{}", authority, String::from_utf8_lossy(&payload[..pn])).as_bytes())
+                        .await;
+                });
+            }
+        });
+
+        // 3. Start gateway in `ForumDirect` mode pointing fallback to mock upstream HTTP proxy
+        let (gw_ca_pem, gw_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let gw_ca = Arc::new(CaAuthority::from_pem(&gw_ca_pem, &gw_ca_key).unwrap());
+        let doh = DohResolver::new().unwrap();
+        let upstream = UpstreamPool::new_with_test_override(
+            Arc::clone(&doh),
+            tls_upstream::TestTargetOverride {
+                addr: origin_addr,
+                ech_config_list: Vec::new(),
+                ca_cert: origin_ca.root_cert().clone(),
+            },
+        )
+        .unwrap();
+        let rt_handle = tokio::runtime::Handle::current();
+        let mut server = GatewayServer::start_on_runtime(&rt_handle, Arc::clone(&gw_ca), doh, upstream).unwrap();
+        server.set_route_mode(proxy::GatewayRouteMode::ForumDirect {
+            fallback: proxy::SystemProxySpec::Proxy {
+                proxy: proxy::UpstreamProxy::from_socket_addr(up_proxy_addr),
+                bypass: Vec::new(),
+            },
+        });
+        let gw_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.listen_port);
+
+        // A. `linux.do:443` MUST hit the direct origin directly (NEVER touching upstream proxy)
+        let mut c1 = tokio::net::TcpStream::connect(gw_addr).await.unwrap();
+        c1.write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut h1 = [0u8; 64];
+        let n1 = c1.read(&mut h1).await.unwrap();
+        assert!(String::from_utf8_lossy(&h1[..n1]).contains("200 Connection Established"));
+
+        let mut tls_builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        let mut store = X509StoreBuilder::new().unwrap();
+        store.add_cert(gw_ca.root_cert().clone()).unwrap();
+        tls_builder.set_cert_store(store.build());
+        tls_builder.set_verify(SslVerifyMode::PEER);
+        let ssl = tls_builder.build().configure().unwrap().into_ssl("linux.do").unwrap();
+        let mut tls_c1 = SslStream::new(ssl, c1).unwrap();
+        Pin::new(&mut tls_c1).connect().await.unwrap();
+        tls_c1
+            .write_all(b"GET /latest.json HTTP/1.1\r\nHost: linux.do\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut body1 = Vec::new();
+        let _ = tls_c1.read_to_end(&mut body1).await;
+        assert!(
+            String::from_utf8_lossy(&body1).contains("FORUM_DIRECT"),
+            "expected direct forum response, got: {}",
+            String::from_utf8_lossy(&body1)
+        );
+        assert_eq!(origin_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            captured_proxy_hosts.lock().is_empty(),
+            "linux.do MUST NOT be sent to upstream proxy in ForumDirect mode"
+        );
+
+        // B. `github.com:443` MUST forward through the upstream system proxy
+        let mut c2 = tokio::net::TcpStream::connect(gw_addr).await.unwrap();
+        c2.write_all(b"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut h2 = [0u8; 64];
+        let n2 = c2.read(&mut h2).await.unwrap();
+        assert!(String::from_utf8_lossy(&h2[..n2]).contains("200 Connection Established"));
+        c2.write_all(b"OAUTH_HELLO").await.unwrap();
+        let mut echo2 = [0u8; 128];
+        let e2 = c2.read(&mut echo2).await.unwrap();
+        assert_eq!(&echo2[..e2], b"VIA_PROXY:github.com:443:OAUTH_HELLO");
+        assert_eq!(*captured_proxy_hosts.lock(), vec!["github.com:443".to_string()]);
 
         server.stop();
     }

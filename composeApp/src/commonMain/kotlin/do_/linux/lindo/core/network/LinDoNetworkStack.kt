@@ -3631,11 +3631,35 @@ object LinuxDoRepository {
     )
 
     private val backgroundReadWaitUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val backgroundChallengeUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     internal fun recordBackgroundReadRateLimit(retryAfter: String?, body: String?) {
         val now = System.currentTimeMillis()
         val wait = NetworkPolicyEngine.serverRetryAfterMillis(retryAfter, bodyText = body, nowMs = now) ?: return
         backgroundReadWaitUntilMs.updateAndGet { maxOf(it, now + wait) }
+    }
+
+    /**
+     * 对齐桌面 `bg_challenge_until`：后台请求撞到 Cloudflare 挑战（403 / 429）时暂缓非关键后台轮询，
+     * 首条写挑战 10s，其余 30s；任意前台健康 2xx（无未决写挑战）或验证通过后立即清零。
+     */
+    internal fun noteBackgroundChallengeCooldown(
+        isWrite: Boolean,
+        writeStreak: Int = 0,
+        escalated: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val coolMs = if (isWrite && writeStreak == 1 && !escalated) 10_000L else 30_000L
+        backgroundChallengeUntilMs.updateAndGet { maxOf(it, nowMs + coolMs) }
+    }
+
+    internal fun isBackgroundChallengeCooldownActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs < backgroundChallengeUntilMs.get()
+
+    internal fun clearBackgroundChallengeCooldown(force: Boolean = false) {
+        if (force || !NetworkPolicyEngine.backgroundChallengeTracker.hasUnresolvedWriteChallenges()) {
+            backgroundChallengeUntilMs.set(0L)
+        }
     }
 
     internal fun currentRateLimitEpoch(): Long = rateLimitEpoch.get()
@@ -3663,6 +3687,7 @@ object LinuxDoRepository {
      */
     @Synchronized
     internal fun clearServerRateLimitOnHealthyRead(dispatchedRateLimitEpoch: Long) {
+        clearBackgroundChallengeCooldown(force = false)
         if (rateLimitEpoch.get() != dispatchedRateLimitEpoch) return
         if (serverWaitDeadline.value <= 0L && rateLimitedUntilMs.get() <= 0L) return
         rateLimitEpoch.incrementAndGet()
@@ -3765,6 +3790,15 @@ object LinuxDoRepository {
             nowMs = now,
             isTelemetryPoll = isTelemetryPoll
         )
+        noteBackgroundChallengeCooldown(
+            isWrite = isWrite,
+            writeStreak = decision.writeStreak,
+            escalated = decision.invalidateClearance || decision.requestPrewarm,
+            nowMs = now
+        )
+        if (status == 429) {
+            NetworkPolicyEngine.noteChallenge429ForLoop(now)
+        }
         if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
             CfClearanceAuthority.noteChallenged(carriedCf)
             CookieSentinel.removeCookieByName("cf_clearance", domain = "linux.do")
@@ -3807,6 +3841,9 @@ object LinuxDoRepository {
      */
     suspend fun pollMessageBus(clientId: String, cursors: Map<String, Long>): Pair<Int, String>? = withContext(Dispatchers.IO) {
         if (clientId.isBlank() || cursors.isEmpty()) return@withContext null
+        if (isBackgroundChallengeCooldownActive()) {
+            return@withContext 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
+        }
         val form = cursors.mapValues { it.value.toString() }
         executeHttp(
             url = "https://linux.do/message-bus/${encodeUrlSegment(clientId)}/poll?dlp=t",
@@ -3863,6 +3900,7 @@ object LinuxDoRepository {
     @Synchronized
     internal fun clearLocalChallengeRateLimitCooldown() {
         challenge429Streak.set(0)
+        backgroundChallengeUntilMs.set(0L)
         val serverDeadline = serverWaitDeadline.value
         val now = System.currentTimeMillis()
         if (serverDeadline <= now) {
@@ -3875,6 +3913,7 @@ object LinuxDoRepository {
     @Synchronized
     internal fun clearTransientRateLimit() {
         backgroundReadWaitUntilMs.set(0L)
+        backgroundChallengeUntilMs.set(0L)
         rateLimitEpoch.incrementAndGet()
         rateLimitedUntilMs.set(0L)
         serverWaitDeadline.value = 0L
@@ -3939,10 +3978,14 @@ object LinuxDoRepository {
         if (!NetworkRecoveryPolicy.enabled || method.uppercase() !in setOf("GET", "HEAD")) {
             return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure)
         }
-        if (extraHeaders["Discourse-Background"] == "true" && url.startsWith("https://linux.do/") &&
-            System.currentTimeMillis() < backgroundReadWaitUntilMs.get()
-        ) {
-            return@read if (preserveFailure) 429 to """{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}""" else null
+        if (extraHeaders["Discourse-Background"] == "true" && url.startsWith("https://linux.do/")) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs < backgroundReadWaitUntilMs.get()) {
+                return@read if (preserveFailure) 429 to """{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}""" else null
+            }
+            if (nowMs < backgroundChallengeUntilMs.get()) {
+                return@read if (preserveFailure) 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown" else null
+            }
         }
         val key = "${UserApiKeyAuthManager.sessionGeneration}|$method|$url|${extraHeaders.toSortedMap()}|${System.identityHashCode(clientOverride)}"
         val generation = UserApiKeyAuthManager.sessionGeneration
@@ -4217,6 +4260,7 @@ object LinuxDoRepository {
                         )
                     }
                     NetworkPolicyEngine.backgroundChallengeTracker.noteHealthyResponse(isWrite = true)
+                    clearBackgroundChallengeCooldown(force = true)
                 } else if (!isSessionProbeUrl &&
                     !NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url) &&
                     writeResult != null &&
@@ -4293,6 +4337,7 @@ object LinuxDoRepository {
                         }
                         NetworkPolicyEngine.backgroundChallengeTracker.noteHealthyResponse(isWrite = false)
                         if (isForegroundRequest) {
+                            clearBackgroundChallengeCooldown(force = false)
                             if (isReadMethod) {
                                 clearServerRateLimitOnHealthyRead(rateLimitEpochAtDispatch)
                             } else if (!NetworkRecoveryPolicy.enabled) {
@@ -4967,7 +5012,8 @@ object LinuxDoRepository {
                     categoryColorHex = catColor,
                     tags = tags,
                     excerpt = cleanedExcerpt,
-                    pinned = topicObj?.get("pinned")?.jsonPrimitive?.booleanOrNull ?: false,
+                    pinned = (topicObj?.get("pinned")?.jsonPrimitive?.booleanOrNull == true) ||
+                        (topicObj?.get("pinned_globally")?.jsonPrimitive?.booleanOrNull == true),
                     unseen = effectiveUnseen,
                     unreadPosts = 0,
                     hasAcceptedAnswer = topicObj?.get("has_accepted_answer")?.jsonPrimitive?.booleanOrNull ?: false,
@@ -8786,7 +8832,8 @@ object LinuxDoRepository {
                 createdAtIso = createdIso,
                 lastPostedAtIso = lastPostedIso.orEmpty(),
                 excerpt = cleanedExcerpt,
-                pinned = tObj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
+                pinned = (tObj["pinned"]?.jsonPrimitive?.booleanOrNull == true) ||
+                    (tObj["pinned_globally"]?.jsonPrimitive?.booleanOrNull == true),
                 closed = tObj["closed"]?.jsonPrimitive?.booleanOrNull ?: false,
                 archived = tObj["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
                 unseen = effectiveUnseen,

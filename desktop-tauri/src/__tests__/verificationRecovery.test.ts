@@ -17,6 +17,7 @@ import {
   siteRequest,
 } from "../lib/api";
 import { discourseMessageBus } from "../lib/messageBus";
+import { buildDiagReport } from "../lib/diagnostics";
 import { initialVerificationStatus, verificationStatus } from "../lib/verificationStatus";
 
 const { listeners, invoke } = vi.hoisted(() => ({
@@ -975,6 +976,89 @@ it("GlobalSearchModal, PublicUserCardModal, and SiteBadgesModal offer verify/ret
     });
     expect(searchCalls).toBe(2);
     expect(node.textContent).toContain("搜索恢复后的话题");
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("challenge-loop-hint banner displays env-specific actions, dismisses via command, and diag report includes chl429 & lastPassAge", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const commands: string[] = [];
+  invoke.mockReset().mockImplementation(async (cmd: string) => {
+    commands.push(cmd);
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: {
+          preferences: { echRoutingMode: "system_default" },
+        },
+      };
+    }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  const buttonContaining = (label: string) =>
+    [...node.querySelectorAll("button")].find((el) => el.textContent?.includes(label));
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    const listener = listeners.get("lindo://challenge-loop-hint");
+    expect(listener).toBeDefined();
+
+    // 1. System proxy + system_default shows one-click "论坛改用直连" + "查看排查方法" + "不再提示"
+    await act(async () =>
+      listener!({
+        payload: { visible: true, env: "system_proxy", echMode: "system_default", dualTrackActive: false },
+      })
+    );
+    expect(node.querySelector('[data-testid="challenge-loop-guidance"]')).toBeTruthy();
+    expect(buttonContaining("论坛改用直连")).toBeDefined();
+    expect(buttonContaining("查看排查方法")).toBeDefined();
+    expect(buttonContaining("不再提示")).toBeDefined();
+
+    // Dismissing calls dismiss_challenge_loop_hint and hides card
+    await act(async () => buttonContaining("不再提示")!.click());
+    expect(commands).toContain("dismiss_challenge_loop_hint");
+    expect(node.querySelector('[data-testid="challenge-loop-guidance"]')).toBeNull();
+
+    // 2. TUN env hides "论坛改用直连" and shows TUN guidance
+    await act(async () =>
+      listener!({
+        payload: { visible: true, env: "tun", echMode: "smart_auto", dualTrackActive: false },
+      })
+    );
+    expect(node.textContent).toContain("TUN / 全局代理");
+    expect(buttonContaining("论坛改用直连")).toBeUndefined();
+
+    // 3. Diagnostics report contains chl429 and lastPassAge fields
+    const report = buildDiagReport("1.1.57", true, "ALL", {
+      os: "macos",
+      arch: "aarch64",
+      originReady: true,
+      verifying: false,
+      bootstrapChallenged: false,
+      cfAttentionNotified: false,
+      hasCookieT: true,
+      hasForumSession: true,
+      hasCfClearance: true,
+      savedAccountsCount: 1,
+      rateLimitRemainMs: 0,
+      fgChallengeRemainMs: 0,
+      bgChallengeRemainMs: 0,
+      mediaCooldownRemainMs: 0,
+      challenge429Streak: 2,
+      chl429RecentCount: 5,
+      lastPassAgeSecs: 495,
+      mediaCacheEntries: 0,
+      mediaCacheBytes: 0,
+    });
+    expect(report).toContain("chl429=5");
+    expect(report).toContain("lastPassAge=495s");
   } finally {
     await act(async () => root.unmount());
     node.remove();

@@ -7,7 +7,7 @@ use crate::net_policy::{
     compute_bridge_timeouts, is_logout_exempt_from_session_recovery, is_transient_retryable_status, parse_retry_after_secs,
     transient_backoff_ms, AdaptiveTokenBucket, AttemptBudget, BackgroundChallengeTracker,
     BridgeTimeoutSpec, CallDeadline, Cf429AdaptiveClassifier, Cf429Decision, CfClearanceAuthority,
-    PriorityGate, RequestPriority, SlidingWindowPacer, VerificationTimeline,
+    ChallengeLoopDetector, PriorityGate, RequestPriority, SlidingWindowPacer, VerificationTimeline,
     VerifyCoordinator, VerifyPresentation, VERIFY_TYPING_QUIET_GUARD_MS,
 };
 use crate::forum_recovery::{ForumReadTarget, ReadResult};
@@ -795,6 +795,9 @@ pub struct DiagRuntimeSnapshot {
     pub bg_challenge_remain_ms: u64,
     pub media_cooldown_remain_ms: u64,
     pub challenge_429_streak: u32,
+    pub chl429_recent_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_pass_age_secs: Option<u64>,
     pub verify_round: u64,
     pub pending_connection_round: Option<u64>,
     pub verify_consecutive_failures: u32,
@@ -916,6 +919,8 @@ pub struct BridgeEngine {
     cf_authority: StdMutex<CfClearanceAuthority>,
     cf_429_classifier: StdMutex<Cf429AdaptiveClassifier>,
     bg_challenge_tracker: StdMutex<BackgroundChallengeTracker>,
+    challenge_loop_detector: StdMutex<ChallengeLoopDetector>,
+    last_loop_hint_visible: AtomicBool,
     media_cache: StdMutex<MediaCacheState>,
     media_inflight: StdMutex<HashMap<String, Arc<Notify>>>,
     verify_event_notify: Notify,
@@ -1304,6 +1309,8 @@ impl BridgeEngine {
             cf_authority: StdMutex::new(CfClearanceAuthority::default()),
             cf_429_classifier: StdMutex::new(Cf429AdaptiveClassifier::default()),
             bg_challenge_tracker: StdMutex::new(BackgroundChallengeTracker::default()),
+            challenge_loop_detector: StdMutex::new(ChallengeLoopDetector::default()),
+            last_loop_hint_visible: AtomicBool::new(false),
             media_cache: StdMutex::new(MediaCacheState::default()),
             media_inflight: StdMutex::new(HashMap::new()),
             verify_event_notify: Notify::new(),
@@ -1319,6 +1326,18 @@ impl BridgeEngine {
             return;
         }
         let eng = Arc::clone(self);
+        let eng_probe = Arc::clone(self);
+        crate::ech_desktop::register_probe_reconcile_hook(move |snap, route_flipped| {
+            if route_flipped {
+                if let Ok(_guard) = eng_probe.verify_lock.try_lock() {
+                    eng_probe.reset_network_route_state(true);
+                }
+            }
+            if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                crate::ech_desktop::notify_ui_ech_updated(app, &snap);
+                eng_probe.emit_challenge_loop_hint_if_changed(app);
+            }
+        });
         tauri::async_runtime::spawn(async move {
             // Initialize same-origin bridge WebView without proactively hitting `/challenge`;
             // verification runs strictly on-demand when an actual foreground request encounters a real challenge
@@ -1368,6 +1387,10 @@ impl BridgeEngine {
         self.verify_coord.lock().unwrap().reset_on_network_change();
         self.cf_429_classifier.lock().unwrap().reset();
         self.bg_challenge_tracker.lock().unwrap().reset();
+        self.challenge_loop_detector
+            .lock()
+            .unwrap()
+            .reset_on_network_change();
         {
             let mut auth = self.cf_authority.lock().unwrap();
             if reset_cf_incumbent {
@@ -1376,6 +1399,71 @@ impl BridgeEngine {
                 auth.mark_rotation_open();
             }
         }
+    }
+
+    fn current_loop_hint_context(&self) -> (String, &'static str, String, bool) {
+        let ech_snap = crate::ech_desktop::current_snapshot();
+        let sig = format!(
+            "{}|{}|{}|{}",
+            ech_snap.tun_active,
+            ech_snap.proxy_or_vpn_active,
+            ech_snap.http_proxy,
+            ech_snap.route_iface
+        );
+        let env_str = if ech_snap.tun_active {
+            "tun"
+        } else if ech_snap.proxy_or_vpn_active {
+            "system_proxy"
+        } else {
+            "direct"
+        };
+        let ech_mode = self
+            .state
+            .lock()
+            .unwrap()
+            .preferences
+            .ech_routing_mode
+            .clone();
+        (sig, env_str, ech_mode, ech_snap.dual_track)
+    }
+
+    fn emit_challenge_loop_hint_if_changed(&self, app: &AppHandle) {
+        let (sig, env_str, ech_mode, dual_track) = self.current_loop_hint_context();
+        let visible = self
+            .challenge_loop_detector
+            .lock()
+            .unwrap()
+            .should_show_hint(&sig, now_epoch_ms());
+        let prev = self.last_loop_hint_visible.swap(visible, Ordering::AcqRel);
+        if visible || prev {
+            let _ = app.emit(
+                "lindo://challenge-loop-hint",
+                json!({
+                    "visible": visible,
+                    "env": env_str,
+                    "echMode": ech_mode,
+                    "dualTrackActive": dual_track,
+                }),
+            );
+        }
+    }
+
+    pub fn dismiss_challenge_loop_hint(&self, app: &AppHandle) {
+        let (sig, env_str, ech_mode, dual_track) = self.current_loop_hint_context();
+        self.challenge_loop_detector
+            .lock()
+            .unwrap()
+            .dismiss_hint(&sig, now_epoch_ms());
+        self.last_loop_hint_visible.store(false, Ordering::Release);
+        let _ = app.emit(
+            "lindo://challenge-loop-hint",
+            json!({
+                "visible": false,
+                "env": env_str,
+                "echMode": ech_mode,
+                "dualTrackActive": dual_track,
+            }),
+        );
     }
 
     /// 切网 / VPN / 系统代理切换实时自愈（由 macOS NWPathMonitor 或 Windows 代理监听驱动）：
@@ -1398,6 +1486,7 @@ impl BridgeEngine {
         if let Ok(_guard) = self.verify_lock.try_lock() {
             self.reset_network_route_state(route_flipped);
         }
+        self.emit_challenge_loop_hint_if_changed(app);
         emit_diag(
             app,
             "INFO",
@@ -1439,6 +1528,7 @@ impl BridgeEngine {
         if let Ok(_guard) = self.verify_lock.try_lock() {
             self.reset_network_route_state(exit_changed);
         }
+        self.emit_challenge_loop_hint_if_changed(app);
         emit_diag(
             app,
             "INFO",
@@ -2883,6 +2973,10 @@ impl BridgeEngine {
                     if result.reached_forum() {
                         self.mark_forum_ready();
                         if self.verify_coord.lock().unwrap().finish_pending_connection(pending.timeline.round, Instant::now()) {
+                            self.challenge_loop_detector
+                                .lock()
+                                .unwrap()
+                                .note_verify_passed(now_epoch_ms());
                             let mut timeline = pending.timeline;
                             let (level, summary) = timeline.finish_recovery(OriginRecovery::Ready);
                             timeline.log(app, level, summary);
@@ -3217,6 +3311,13 @@ impl BridgeEngine {
                     let esc = tr.note_background_challenge_with_health(is_write, had_healthy_cf, now);
                     (esc, tr.consecutive_write_hits())
                 };
+                if is_challenge_429 {
+                    self.challenge_loop_detector
+                        .lock()
+                        .unwrap()
+                        .note_challenge_429(now_epoch_ms());
+                    self.emit_challenge_loop_hint_if_changed(app);
+                }
                 if bg_escalated && !is_challenge_429 {
                     self.cf_authority
                         .lock()
@@ -3238,6 +3339,11 @@ impl BridgeEngine {
                         .note_challenged(carried_cf.as_deref());
                 }
                 let emit_cf_attention = if is_challenge_429 {
+                    self.challenge_loop_detector
+                        .lock()
+                        .unwrap()
+                        .note_challenge_429(now_epoch_ms());
+                    self.emit_challenge_loop_hint_if_changed(app);
                     self.record_fg_challenge_429_for_passive_attention(
                         true,
                         rate_limited_ms,
@@ -3836,6 +3942,11 @@ impl BridgeEngine {
         let rate_limited_ms = server_wait_ms(&res, (now_epoch_ms() / 1000) as i64);
         if is_challenge {
             let emit_cf_attention = if is_challenge_429 {
+                self.challenge_loop_detector
+                    .lock()
+                    .unwrap()
+                    .note_challenge_429(now_epoch_ms());
+                self.emit_challenge_loop_hint_if_changed(app);
                 self.record_fg_challenge_429_for_passive_attention(
                     true,
                     rate_limited_ms,
@@ -4008,6 +4119,13 @@ impl BridgeEngine {
         };
         let ech_mode_pref = self.state.lock().unwrap().preferences.ech_routing_mode.clone();
         let ech_state = crate::ech_desktop::refresh_status_snapshot(&ech_mode_pref);
+        let (chl429_recent_count, last_pass_age_secs) = {
+            let mut det = self.challenge_loop_detector.lock().unwrap();
+            (
+                det.recent_challenge_429_count(now_ms),
+                det.last_pass_age_secs(now_ms),
+            )
+        };
         DiagRuntimeSnapshot {
             startup_log: String::new(),
             os: std::env::consts::OS.to_string(),
@@ -4027,6 +4145,8 @@ impl BridgeEngine {
             bg_challenge_remain_ms,
             media_cooldown_remain_ms,
             challenge_429_streak,
+            chl429_recent_count,
+            last_pass_age_secs,
             verify_round: v_snap.round,
             pending_connection_round: v_snap.pending_connection_round,
             verify_consecutive_failures: v_snap.consecutive_failures,
@@ -4675,6 +4795,12 @@ impl BridgeEngine {
             };
             let cookies = reply_cookie_digests(&cookies_val);
             self.reset_challenge_429_state();
+            if matches!(window, SiteWindow::Verification) {
+                self.challenge_loop_detector
+                    .lock()
+                    .unwrap()
+                    .note_verify_passed(now_epoch_ms());
+            }
             {
                 let mut rt = self.inner.lock().unwrap();
                 rt.origin_ready = true;

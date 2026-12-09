@@ -25,6 +25,50 @@ description: 在 LinDo 里完成 LINUX DO 的站点验证，处理切网后加�
 
 如果发送回复时被站点拒绝，草稿会保留。完成验证后可以手动再次发送。如果发送时断网，先查看话题里是否已有这条回复，以免重复。站点提示操作过于频繁并给出等待时间时，请等倒计时结束后再试。
 
+## 开着代理总要验证？ [#proxy-verify-loop]
+
+如果你开着代理或 VPN，刚过完 Cloudflare 验证，几十秒到几分钟后又再次弹出验证框（日志里常见 `HTTP 429 [cfMitigated=challenge]`），通常是因为**共享机场节点 IP 声誉较差**，或者代理策略组正在自动切换出口节点，导致刚拿到的 `cf_clearance` 在 Cloudflare 边缘很快失效。
+
+### LinDo 的自动处理
+
+默认在「智能推荐」网络模式下，LinDo 会在检测到直连可用时自动启用**双轨分流**：
+
+- 论坛本身（`linux.do`、`ldstatic.com`、`idcflare.com` 及 `challenges.cloudflare.com`）走内置 ECH 直连，固定低风控出口；
+- Google / GitHub 登录和外链图片等第三方站点继续走你的系统代理或 VPN。
+
+如果你的设备开启了**全局锁定 VPN**、**桌面端全局 TUN** 或**旁路由透明代理（Fake-IP）**，系统网络层会强制接管所有流量，LinDo 无法单独绕过代理，这时可按下面任一方式解决：
+
+### 方法 1：切换为固定低负载节点（最简单）
+
+在代理客户端里，不要让 `linux.do` 走 `自动选择 (url-test)` 或 `负载均衡 (load-balance)`，改为手动指定一个**固定、延迟稳定、人数较少**的节点。节点 IP 不再频繁切换后，验证循环通常会立刻停止。
+
+### 方法 2：Android 代理软件分应用绕过 LinDo
+
+在 Clash Meta / FlClash / v2rayNG / sing-box 等 Android 代理软件的「分应用代理 / 绕过应用」设置中，将 **LinDo**（包名 `do_.linux.lindo`）加入绕过列表。
+
+### 方法 3：在 Clash / Mihomo / OpenClash 添加分流规则
+
+如果你使用 OpenClash 旁路由、Clash Verge 或 FlClash，可以在覆写配置中加入以下规则，让论坛走固定节点（或直连 `DIRECT`）：
+
+```yaml
+# 1. 规则分流（将 FIXED-NODE 替换成你的固定节点名，或改为 DIRECT 走直连）
+rules:
+  - DOMAIN-SUFFIX,linux.do,DIRECT
+  - DOMAIN-SUFFIX,ldstatic.com,DIRECT
+  - DOMAIN-SUFFIX,idcflare.com,DIRECT
+  - DOMAIN,challenges.cloudflare.com,DIRECT
+
+# 2. 如果开启了 Fake-IP（198.18.0.0/15），同时加入 fake-ip-filter
+dns:
+  fake-ip-filter:
+    - "+.linux.do"
+    - "+.ldstatic.com"
+    - "+.idcflare.com"
+    - "challenges.cloudflare.com"
+```
+
+如果你希望所有流量都走代理、只想要论坛稳定不反复弹窗，把上面 `DIRECT` 改成你的**固定低负载节点名称**即可，无需修改 `fake-ip-filter`。
+
 ## 总是回到同一个验证页？
 
 先用同一台设备、同一网络在系统浏览器打开 [LINUX DO](https://linux.do/)。如果浏览器也反复要求验证，可以按 [Cloudflare 的排查步骤](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/) 检查连接和浏览器设置。

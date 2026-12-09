@@ -120,8 +120,18 @@ export interface EchDesktopSnapshot {
   vpnYielded: boolean;
   echHandshakeCount: number;
   lastEchAccepted: boolean;
+  dualTrack?: boolean;
+  directProbeExitLoc?: string;
+  directProbeExitColo?: string;
   statusSubtitle: string;
   diagLine: string;
+}
+
+export interface ChallengeLoopHintEvent {
+  visible: boolean;
+  env: "tun" | "system_proxy" | "direct";
+  echMode: string;
+  dualTrackActive?: boolean;
 }
 
 export interface DiagRuntimeSnapshot {
@@ -143,6 +153,8 @@ export interface DiagRuntimeSnapshot {
   bgChallengeRemainMs: number;
   mediaCooldownRemainMs: number;
   challenge429Streak: number;
+  chl429RecentCount?: number;
+  lastPassAgeSecs?: number | null;
   verifyRound?: number;
   pendingConnectionRound?: number | null;
   verifyConsecutiveFailures?: number;

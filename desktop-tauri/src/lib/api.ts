@@ -546,6 +546,10 @@ export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
 }
 
+export async function dismissChallengeLoopHint(): Promise<void> {
+  return invoke("dismiss_challenge_loop_hint");
+}
+
 export async function recordReadFloorInRust(topicId: number, floor: number): Promise<void> {
   return invoke("record_read_floor", { topicId, floor });
 }

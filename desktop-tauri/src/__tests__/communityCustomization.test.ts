@@ -50,11 +50,15 @@ it("applies customization immediately, drops background tabs on disable, and rel
   const bar = () => el.querySelector('nav[aria-label="打开的帖子"]');
   try {
     await act(async () => root.render(React.createElement(App)));
-    expect(el.textContent).toContain("真诚 · 友善 · 团结 · 专业");
+    expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
     await read(711);
     expect(bar()).toBeNull();
     await settings();
-    expect(button("显示首页标语").getAttribute("aria-checked")).toBe("true");
+    const settingsText = el.textContent ?? "";
+    expect(settingsText.indexOf("定制")).toBeGreaterThan(-1);
+    expect(settingsText.indexOf("定制")).toBeLessThan(settingsText.indexOf("佬友定制"));
+    expect(settingsText.indexOf("佬友定制")).toBeLessThan(settingsText.indexOf("通用"));
+    expect(button("显示首页标语").getAttribute("aria-checked")).toBe("false");
     expect(button("保留多个打开的帖子").getAttribute("aria-checked")).toBe("false");
     await click(button("显示首页标语"));
     await click(button("保留多个打开的帖子"));
@@ -89,7 +93,7 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await click(editOrder);
     expect(editOrder.textContent).toContain("首页 · 发布 · 发现");
     await click(button("首页"));
-    expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
+    expect(el.textContent).toContain("真诚 · 友善 · 团结 · 专业");
     expect(bar()?.textContent).toContain("话题甲");
     await read(712);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
@@ -128,7 +132,7 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await act(async () => root.render(React.createElement(App)));
     const rail = Array.from(el.querySelectorAll("aside button")).slice(0, 6).map(b => b.textContent);
     expect(rail).toEqual(["首页", "发布", "发现", "消息", "搜索", "我的"]);
-    expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
+    expect(el.textContent).toContain("真诚 · 友善 · 团结 · 专业");
   } finally {
     await act(async () => root.unmount());
     el.remove();

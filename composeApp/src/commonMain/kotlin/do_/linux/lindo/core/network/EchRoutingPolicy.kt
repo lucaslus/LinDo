@@ -13,12 +13,12 @@ enum class EchRoutingMode(
     SMART_AUTO(
         prefValue = "smart_auto",
         labelZh = "智能推荐",
-        descZh = "无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启"
+        descZh = "无代理时自动启用 ECH 直连；开启本机 VPN 时在直连可达后自动启用「论坛直连 + 第三方走代理」双轨分流；不可直连时自动让行"
     ),
     ECH_PRIORITY(
         prefValue = "ech_priority",
         labelZh = "直连优先",
-        descZh = "优先通过内置 ECH + 国内 DoH 物理直连规避劣质代理弹盾，VPN 禁止绕过时自动回退；切换实时生效，无需重启"
+        descZh = "优先让论坛走内置 ECH 物理直连（第三方网站保留走代理以兼容外链与登录），VPN 禁止绕过时自动回退"
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
@@ -47,7 +47,12 @@ data class EchRuntimeSnapshot(
     val bypassVpnBound: Boolean = false,
     val physicalIface: String = "",
     val vpnActive: Boolean = false,
+    val localVpnActive: Boolean = false,
+    val systemProxyActive: Boolean = false,
     val upstreamFakeIpDetected: Boolean = false,
+    val dualTrackActive: Boolean = false,
+    val directProbeExitLoc: String = "",
+    val directProbeExitColo: String = "",
     val vpnLockdownYielded: Boolean = false,
     val lastBindErrno: Int = 0,
     val echHandshakeCount: Long = 0L,
@@ -58,7 +63,8 @@ data class EchRuntimeSnapshot(
 data class EchRouteDecision(
     val shouldRun: Boolean,
     val bypassVpn: Boolean,
-    val yielded: Boolean
+    val yielded: Boolean,
+    val dualTrack: Boolean = false
 )
 
 /**
@@ -87,11 +93,17 @@ fun isFakeOrTunIpv4String(ip: String?): Boolean {
 
 /**
  * Pure routing decision for the native BoringSSL ECH gateway:
- * - `SMART_AUTO`: yields to active proxy/VPN (including upstream transparent Fake-IP TUN/routers
- *   returning `198.18.0.0/15`) by default, UNLESS that proxy/VPN tunnel is confirmed unreachable
- *   (e.g., local AdGuard fake-VPN or dead proxy hitting DNS poison / TCP reset), in which case it
- *   automatically falls back to ECH (binding physical NIC if permitted, or tunneling encrypted
- *   DoH + TLS 1.3 ECH IP literals cleanly through the local TUN).
+ * - `SMART_AUTO`:
+ *   - No VPN/proxy/Fake-IP -> full ECH direct (`shouldRun=true, dualTrack=false`).
+ *   - Local VPN + physical bind permitted + reverse-bypass supported + direct probe succeeded ->
+ *     dual-track (`shouldRun=true, bypassVpn=true, dualTrack=true`): forum + Turnstile bypass VPN via ECH,
+ *     all other hosts keep using VPN.
+ *   - Upstream Fake-IP (side-router) without local VPN/system proxy + reverse-bypass supported +
+ *     exit probe confirmed direct local exit -> dual-track (`shouldRun=true, bypassVpn=false, dualTrack=true`).
+ *   - Pure Wi-Fi HTTP proxy (`hasSysProxy && !vpnNow`) or unverified/locked VPN -> yield cleanly.
+ * - `ECH_PRIORITY`:
+ *   - Prefer dual-track when VPN/Fake-IP + reverse-bypass is available so OAuth/external media keep working;
+ *     fall back to full ECH direct on older WebViews without reverse-bypass, or yield when VPN locks bind (`EPERM`).
  */
 fun decideEchGatewayRoute(
     mode: EchRoutingMode,
@@ -99,25 +111,69 @@ fun decideEchGatewayRoute(
     hasSysProxy: Boolean,
     canBindPhys: Boolean,
     proxyTunnelUnreachable: Boolean = false,
-    upstreamFakeIpDetected: Boolean = false
+    upstreamFakeIpDetected: Boolean = false,
+    directProbeOk: Boolean = false,
+    sideRouterBypassConfirmed: Boolean = false,
+    reverseBypassSupported: Boolean = false
 ): EchRouteDecision = when (mode) {
     EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(
         shouldRun = false,
         bypassVpn = false,
-        yielded = false
+        yielded = false,
+        dualTrack = false
     )
-    EchRoutingMode.SMART_AUTO -> {
-        val hasProxyOrVpn = vpnNow || hasSysProxy || upstreamFakeIpDetected
-        EchRouteDecision(
-            shouldRun = !hasProxyOrVpn,
+    EchRoutingMode.SMART_AUTO -> when {
+        !vpnNow && !hasSysProxy && !upstreamFakeIpDetected -> EchRouteDecision(
+            shouldRun = true,
             bypassVpn = false,
-            yielded = false
+            yielded = false,
+            dualTrack = false
+        )
+        vpnNow && !hasSysProxy && canBindPhys && reverseBypassSupported && directProbeOk -> EchRouteDecision(
+            shouldRun = true,
+            bypassVpn = true,
+            yielded = false,
+            dualTrack = true
+        )
+        !vpnNow && !hasSysProxy && upstreamFakeIpDetected && reverseBypassSupported && sideRouterBypassConfirmed -> EchRouteDecision(
+            shouldRun = true,
+            bypassVpn = false,
+            yielded = false,
+            dualTrack = true
+        )
+        else -> EchRouteDecision(
+            shouldRun = false,
+            bypassVpn = false,
+            yielded = false,
+            dualTrack = false
         )
     }
     EchRoutingMode.ECH_PRIORITY -> when {
-        !vpnNow -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false)
-        canBindPhys -> EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false)
-        else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
+        hasSysProxy && !vpnNow -> EchRouteDecision(
+            shouldRun = false,
+            bypassVpn = false,
+            yielded = false,
+            dualTrack = false
+        )
+        !vpnNow && upstreamFakeIpDetected -> {
+            if (reverseBypassSupported && sideRouterBypassConfirmed) {
+                EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false, dualTrack = true)
+            } else if (!reverseBypassSupported) {
+                EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false, dualTrack = false)
+            } else {
+                // On reverse-bypass-capable WebViews, still allow direct ECH if probe didn't explicitly fail
+                // only when side-router bypass isn't ruled out; otherwise keep dual-track off unless confirmed.
+                EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false, dualTrack = false)
+            }
+        }
+        !vpnNow -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false, dualTrack = false)
+        canBindPhys -> EchRouteDecision(
+            shouldRun = true,
+            bypassVpn = true,
+            yielded = false,
+            dualTrack = reverseBypassSupported
+        )
+        else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true, dualTrack = false)
     }
 }
 
@@ -202,26 +258,41 @@ object EchRoutingPolicy {
         if (!snap.active) {
             return "正在初始化 ECH 通道…"
         }
+        val ipPart = if (snap.stickyIp.isNotBlank()) " · 固定边缘 ${snap.stickyIp}" else ""
+        if (snap.dualTrackActive) {
+            val ifaceLabel = snap.physicalIface.ifBlank { "直连" }
+            return "论坛直连 · 其他网站走代理 ($ifaceLabel$ipPart)"
+        }
         val netPart = when {
             snap.bypassVpnRequested && snap.vpnActive && snap.physicalIface.isNotBlank() ->
                 "穿透 ${snap.physicalIface}"
             snap.physicalIface.isNotBlank() -> snap.physicalIface
             else -> "直连"
         }
-        val ipPart = if (snap.stickyIp.isNotBlank()) " · 固定边缘 ${snap.stickyIp}" else ""
         return "已开启直连 ($netPart$ipPart)"
     }
 
     fun toDiagnosticLine(): String {
         val s = snapshot
         if (!s.supported) return "unsupported"
+        val route = when {
+            s.active && s.dualTrackActive -> "dual"
+            s.active -> "ech"
+            else -> "yield"
+        }
+        val exitStr = when {
+            s.directProbeExitLoc.isNotBlank() && s.directProbeExitColo.isNotBlank() ->
+                "${s.directProbeExitLoc}/${s.directProbeExitColo}"
+            s.directProbeExitLoc.isNotBlank() -> s.directProbeExitLoc
+            else -> "none"
+        }
         return "mode=${s.mode.prefValue} active=${s.active} port=${s.listenPort} " +
             "stickyIp=${s.stickyIp.ifBlank { "pending" }} vpn=${s.vpnActive} " +
             "bypassReq=${s.bypassVpnRequested} bypassBound=${s.bypassVpnBound} " +
             "vpnYield=${s.vpnLockdownYielded} bindErrno=${s.lastBindErrno} " +
             "iface=${s.physicalIface.ifBlank { "none" }} echCount=${s.echHandshakeCount} " +
-            "lastEch=${s.lastEchAccepted}" +
-            (if (s.upstreamFakeIpDetected) " fakeIp=true" else "") +
+            "lastEch=${s.lastEchAccepted} fakeIp=${s.upstreamFakeIpDetected} " +
+            "route=$route localVpn=${s.localVpnActive} sysProxy=${s.systemProxyActive} exit=$exitStr" +
             if (s.lastError.isNotBlank()) " err=${s.lastError}" else ""
     }
 }

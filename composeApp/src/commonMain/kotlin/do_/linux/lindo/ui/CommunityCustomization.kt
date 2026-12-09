@@ -58,7 +58,7 @@ internal enum class NavigationItem(val tab: MainTab?) {
 }
 
 internal data class CustomizationPreferences(
-    val showHomeMotto: Boolean = true,
+    val showHomeMotto: Boolean = false,
     val keepOpenTopics: Boolean = false,
     val navOrder: List<NavigationItem> = NavigationItem.entries.toList(),
     val autoOpenFirstTopic: Boolean = false

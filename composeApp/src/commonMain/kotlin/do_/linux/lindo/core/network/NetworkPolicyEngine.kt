@@ -867,6 +867,109 @@ class BackgroundChallengeTracker(
 }
 
 /**
+ * 验证循环检测器（双端一致）：
+ * - 15 分钟内验证通过 >= 2 次，且最近一次验证通过后 10 分钟内又收到 Cloudflare 挑战型 429，即判定为验证循环；
+ * - 支持按网络签名 24h 免打扰（切换网络或过期后自动恢复提示）。
+ */
+enum class ChallengeLoopNetworkEnv {
+    SIDE_ROUTER_FAKE_IP,
+    LOCAL_VPN,
+    SYSTEM_PROXY,
+    DIRECT
+}
+
+class ChallengeLoopDetector(
+    private val passWindowMs: Long = 15L * 60L * 1000L,
+    private val postPass429WindowMs: Long = 10L * 60L * 1000L,
+    private val recent429CountWindowMs: Long = 10L * 60L * 1000L,
+    private val dismissTtlMs: Long = 24L * 3600L * 1000L
+) {
+    private val passTimesMs = ArrayDeque<Long>()
+    private val challenge429TimesMs = ArrayDeque<Long>()
+    private var lastPassAtMs: Long = 0L
+    private var loopActive: Boolean = false
+    private var dismissedUntilMs: Long = 0L
+    private var dismissedNetSig: String = ""
+
+    private fun pruneLocked(nowMs: Long) {
+        val passCutoff = nowMs - passWindowMs
+        while (passTimesMs.isNotEmpty() && passTimesMs.first() < passCutoff) {
+            passTimesMs.removeFirst()
+        }
+        val hitCutoff = nowMs - recent429CountWindowMs
+        while (challenge429TimesMs.isNotEmpty() && challenge429TimesMs.first() < hitCutoff) {
+            challenge429TimesMs.removeFirst()
+        }
+    }
+
+    @Synchronized
+    fun noteVerifyPassed(nowMs: Long = System.currentTimeMillis()) {
+        pruneLocked(nowMs)
+        passTimesMs.addLast(nowMs)
+        lastPassAtMs = nowMs
+    }
+
+    @Synchronized
+    fun noteChallenge429(nowMs: Long = System.currentTimeMillis()): Boolean {
+        pruneLocked(nowMs)
+        challenge429TimesMs.addLast(nowMs)
+        if (passTimesMs.size >= 2 && lastPassAtMs > 0L && (nowMs - lastPassAtMs) <= postPass429WindowMs) {
+            loopActive = true
+        }
+        return loopActive
+    }
+
+    @Synchronized
+    fun isLoopDetected(nowMs: Long = System.currentTimeMillis()): Boolean {
+        pruneLocked(nowMs)
+        if (!loopActive) return false
+        if (passTimesMs.size < 2 || challenge429TimesMs.isEmpty()) {
+            loopActive = false
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun shouldShowHint(networkSignature: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isLoopDetected(nowMs)) return false
+        val normSig = NetworkPolicyEngine.normalizeEffectiveNetworkSignature(networkSignature).ifBlank { "default" }
+        if (dismissedUntilMs > nowMs && dismissedNetSig == normSig) return false
+        return true
+    }
+
+    @Synchronized
+    fun dismissHint(networkSignature: String, nowMs: Long = System.currentTimeMillis()) {
+        dismissedNetSig = NetworkPolicyEngine.normalizeEffectiveNetworkSignature(networkSignature).ifBlank { "default" }
+        dismissedUntilMs = nowMs + dismissTtlMs
+    }
+
+    @Synchronized
+    fun recentChallenge429Count(nowMs: Long = System.currentTimeMillis()): Int {
+        pruneLocked(nowMs)
+        return challenge429TimesMs.size
+    }
+
+    @Synchronized
+    fun lastPassAgeSecs(nowMs: Long = System.currentTimeMillis()): Long? {
+        if (lastPassAtMs <= 0L) return null
+        return ((nowMs - lastPassAtMs).coerceAtLeast(0L)) / 1000L
+    }
+
+    @Synchronized
+    fun reset(clearDismiss: Boolean = false) {
+        passTimesMs.clear()
+        challenge429TimesMs.clear()
+        lastPassAtMs = 0L
+        loopActive = false
+        if (clearDismiss) {
+            dismissedUntilMs = 0L
+            dismissedNetSig = ""
+        }
+    }
+}
+
+/**
  * 统一只读网络健康快照（P2：对齐 PC 端 `DiagRuntimeSnapshot`）。
  */
 data class NetworkHealthSnapshot(
@@ -885,10 +988,14 @@ data class NetworkHealthSnapshot(
     val api429Total: Int,
     val mediaRatePerSec: Double,
     val media429Total: Int,
-    val csrfInCooldown: Boolean
+    val csrfInCooldown: Boolean,
+    val recentChallenge429Count: Int = 0,
+    val lastPassAgeSecs: Long? = null
 ) {
-    fun toDiagnosticLine(): String =
-        "profile=$profileName gen=$webViewGeneration net=$networkSignature cfHealthy=$hasHealthyCfClearance cfAge=${cfClearanceAgeSecs ?: -1}s cfRot=$cfTotalRotations verifyActive=$verifyActive round=$verifyRound fail=$verifyConsecutiveFailures cool=${verifyCooldownRemainMs}ms breaker=$verifyIneffectiveBreaker apiRate=${"%.2f".format(apiRatePerSec)} api429=$api429Total mediaRate=${"%.2f".format(mediaRatePerSec)} csrfCool=$csrfInCooldown"
+    fun toDiagnosticLine(): String {
+        val lastPassStr = lastPassAgeSecs?.let { "${it}s" } ?: "none"
+        return "profile=$profileName gen=$webViewGeneration net=$networkSignature cfHealthy=$hasHealthyCfClearance cfAge=${cfClearanceAgeSecs ?: -1}s cfRot=$cfTotalRotations verifyActive=$verifyActive round=$verifyRound fail=$verifyConsecutiveFailures cool=${verifyCooldownRemainMs}ms breaker=$verifyIneffectiveBreaker apiRate=${"%.2f".format(apiRatePerSec)} api429=$api429Total chl429=$recentChallenge429Count lastPassAge=$lastPassStr mediaRate=${"%.2f".format(mediaRatePerSec)} csrfCool=$csrfInCooldown"
+    }
 }
 
 /**
@@ -1315,6 +1422,43 @@ object NetworkPolicyEngine {
     val priorityGate = PriorityGate(maxInflight = 3, maxLowInflight = 1)
     val timeoutBlackholeDetector = TimeoutBlackholeDetector()
     val backgroundChallengeTracker = BackgroundChallengeTracker()
+    val challengeLoopDetector = ChallengeLoopDetector()
+
+    /** Compose 可观察的验证循环提示状态（由 ChallengeLoopDetector 驱动） */
+    var challengeLoopHintVisible by mutableStateOf(false)
+        private set
+
+    fun refreshChallengeLoopHintState(nowMs: Long = System.currentTimeMillis()) {
+        val visible = challengeLoopDetector.shouldShowHint(currentEffectiveNetworkSignature(), nowMs)
+        runUiSafeStateWrite { challengeLoopHintVisible = visible }
+    }
+
+    fun noteVerifyPassedForLoop(nowMs: Long = System.currentTimeMillis()) {
+        challengeLoopDetector.noteVerifyPassed(nowMs)
+        refreshChallengeLoopHintState(nowMs)
+    }
+
+    fun noteChallenge429ForLoop(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val detected = challengeLoopDetector.noteChallenge429(nowMs)
+        refreshChallengeLoopHintState(nowMs)
+        return detected
+    }
+
+    fun dismissChallengeLoopHint(nowMs: Long = System.currentTimeMillis()) {
+        challengeLoopDetector.dismissHint(currentEffectiveNetworkSignature(), nowMs)
+        runUiSafeStateWrite { challengeLoopHintVisible = false }
+    }
+
+    fun currentChallengeLoopNetworkEnv(): ChallengeLoopNetworkEnv {
+        val ech = EchRoutingPolicy.snapshot
+        return when {
+            ech.upstreamFakeIpDetected && !ech.localVpnActive -> ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP
+            ech.localVpnActive -> ChallengeLoopNetworkEnv.LOCAL_VPN
+            ech.systemProxyActive -> ChallengeLoopNetworkEnv.SYSTEM_PROXY
+            ech.vpnActive -> ChallengeLoopNetworkEnv.LOCAL_VPN
+            else -> ChallengeLoopNetworkEnv.DIRECT
+        }
+    }
 
     /** 由平台层（如 MainActivity）挂载的只读实时运行态元数据提供器：(profileName, webViewGen, netSignature) */
     @Volatile
@@ -1395,6 +1539,7 @@ object NetworkPolicyEngine {
         if (!isNoRetryAfterChallenge429(status, rawBody, retryAfterHeader, rateLimitResetHeader, nowMs)) {
             return ForegroundChallenge429Action.Ignore
         }
+        noteChallenge429ForLoop(nowMs)
         return when (val decision = cf429Classifier.classify(hasHealthyIncumbent = hasHealthyIncumbent, nowMs = nowMs)) {
             is Cf429Decision.ShortCooldown -> ForegroundChallenge429Action.ShortCooldown(decision.cooldownMs)
             Cf429Decision.EscalateVerify -> {
@@ -1629,7 +1774,9 @@ object NetworkPolicyEngine {
             api429Total = apiTokenBucket.total429s(),
             mediaRatePerSec = mediaTokenBucket.currentRate(),
             media429Total = mediaTokenBucket.total429s(),
-            csrfInCooldown = isCsrfInCooldown(nowMs)
+            csrfInCooldown = isCsrfInCooldown(nowMs),
+            recentChallenge429Count = challengeLoopDetector.recentChallenge429Count(nowMs),
+            lastPassAgeSecs = challengeLoopDetector.lastPassAgeSecs(nowMs)
         )
     }
 
@@ -1739,6 +1886,8 @@ object NetworkPolicyEngine {
         cf429Classifier.reset()
         timeoutBlackholeDetector.noteHealthyResponse()
         backgroundChallengeTracker.reset()
+        challengeLoopDetector.reset(clearDismiss = false)
+        runUiSafeStateWrite { challengeLoopHintVisible = false }
         clearCsrfCooldown()
         // The existing snooze checks the effective network signature when next consulted.
         CfClearanceAuthority.reset()
@@ -1753,6 +1902,8 @@ object NetworkPolicyEngine {
         priorityGate.resetForTesting()
         timeoutBlackholeDetector.resetForTesting()
         backgroundChallengeTracker.reset()
+        challengeLoopDetector.reset(clearDismiss = true)
+        runUiSafeStateWrite { challengeLoopHintVisible = false }
         clearCsrfCooldown()
         clearVerifyAttentionAndSnooze()
         lastUserTypingAtMs = 0L

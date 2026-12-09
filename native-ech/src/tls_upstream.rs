@@ -20,6 +20,7 @@ use hyper::client::conn::{http1, http2};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use parking_lot::Mutex as SyncMutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tokio_boring2::SslStream;
@@ -84,6 +85,7 @@ pub fn upstream_send_timeout_for_path(method: &http::Method, path: &str) -> Dura
 
 static ECH_HANDSHAKE_COUNT: AtomicU64 = AtomicU64::new(0);
 static LAST_ECH_ACCEPTED: AtomicBool = AtomicBool::new(false);
+static CONSECUTIVE_ECH_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 pub fn ech_handshake_count() -> u64 {
     ECH_HANDSHAKE_COUNT.load(Ordering::Relaxed)
@@ -91,6 +93,171 @@ pub fn ech_handshake_count() -> u64 {
 
 pub fn last_ech_accepted() -> bool {
     LAST_ECH_ACCEPTED.load(Ordering::Relaxed)
+}
+
+pub fn consecutive_ech_failures() -> u64 {
+    CONSECUTIVE_ECH_FAILURES.load(Ordering::Relaxed)
+}
+
+pub fn reset_consecutive_ech_failures() {
+    CONSECUTIVE_ECH_FAILURES.store(0, Ordering::Relaxed);
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceProbeResult {
+    pub ok: bool,
+    pub ip: String,
+    pub loc: String,
+    pub colo: String,
+    pub sni: String,
+    pub ech_accepted: bool,
+    pub error: String,
+}
+
+pub fn parse_cloudflare_trace(body: &str) -> (String, String, String, String) {
+    let mut ip = String::new();
+    let mut loc = String::new();
+    let mut colo = String::new();
+    let mut sni = String::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("ip=") {
+            ip = v.trim().to_string();
+        } else if let Some(v) = trimmed.strip_prefix("loc=") {
+            loc = v.trim().to_ascii_uppercase();
+        } else if let Some(v) = trimmed.strip_prefix("colo=") {
+            colo = v.trim().to_ascii_uppercase();
+        } else if let Some(v) = trimmed.strip_prefix("sni=") {
+            sni = v.trim().to_ascii_lowercase();
+        }
+    }
+    (ip, loc, colo, sni)
+}
+
+/// Probes direct ECH reachability and Cloudflare edge exit metadata via
+/// `https://linux.do/cdn-cgi/trace` using DoH + BoringSSL ECH without mutating
+/// global `net_bind` state.
+pub async fn probe_direct_trace(
+    doh: &DohResolver,
+    explicit_handle: Option<u64>,
+) -> TraceProbeResult {
+    let fail = |msg: String| TraceProbeResult {
+        ok: false,
+        error: msg,
+        ..Default::default()
+    };
+
+    let (mut ech_list, target_ip) = match doh.probe_ech_and_ip(explicit_handle).await {
+        Ok(pair) => pair,
+        Err(e) => return fail(format!("doh: {e}")),
+    };
+    let mut builder = match build_chromium_connector_builder(None) {
+        Ok(b) => b,
+        Err(e) => return fail(e),
+    };
+    let _ = builder.set_alpn_protos(b"\x08http/1.1");
+    let connector = builder.build();
+    let dial_addr = SocketAddr::new(IpAddr::V4(target_ip), 443);
+
+    for attempt in 0..2 {
+        let tcp = match net_bind::connect_tcp_with_handle(
+            dial_addr,
+            Duration::from_millis(3000),
+            explicit_handle,
+        )
+        .await
+        {
+            Ok((s, _)) => s,
+            Err(e) => return fail(format!("tcp {dial_addr}: {e}")),
+        };
+        let mut cfg = match connector.configure() {
+            Ok(c) => c,
+            Err(e) => return fail(format!("ssl configure: {e}")),
+        };
+        if !ech_list.is_empty() {
+            if let Err(e) = cfg.set_ech_config_list(&ech_list) {
+                return fail(format!("set_ech_config_list: {e}"));
+            }
+        } else {
+            cfg.set_enable_ech_grease(true);
+        }
+        let ssl = match cfg.into_ssl("linux.do") {
+            Ok(s) => s,
+            Err(e) => return fail(format!("into_ssl: {e}")),
+        };
+        let mut tls = match SslStream::new(ssl, tcp) {
+            Ok(t) => t,
+            Err(e) => return fail(format!("ssl stream: {e}")),
+        };
+        match timeout(Duration::from_millis(3500), Pin::new(&mut tls).connect()).await {
+            Ok(Ok(())) => {
+                let ech_accepted = tls.ssl().ech_accepted();
+                let req = b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: linux.do\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n";
+                if let Err(e) = tls.write_all(req).await {
+                    return fail(format!("trace write: {e}"));
+                }
+                let _ = tls.flush().await;
+                let mut buf = Vec::with_capacity(1024);
+                let read_out = timeout(Duration::from_millis(3000), async {
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        match tls.read(&mut tmp).await {
+                            Ok(0) => break Ok(()),
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.len() > 16_384 {
+                                    break Ok(());
+                                }
+                            }
+                            Err(e) => break Err(e),
+                        }
+                    }
+                })
+                .await;
+                if read_out.is_err() && buf.is_empty() {
+                    return fail("trace read timeout".to_string());
+                }
+                let raw = String::from_utf8_lossy(&buf);
+                let Some((hdr, body)) = raw.split_once("\r\n\r\n") else {
+                    return fail("trace response missing header separator".to_string());
+                };
+                let status_line = hdr.lines().next().unwrap_or("");
+                if !status_line.contains(" 200") {
+                    return fail(format!("trace status: {status_line}"));
+                }
+                let (ip, loc, colo, sni) = parse_cloudflare_trace(body);
+                if ip.is_empty() {
+                    return fail("trace missing ip field".to_string());
+                }
+                return TraceProbeResult {
+                    ok: true,
+                    ip,
+                    loc,
+                    colo,
+                    sni,
+                    ech_accepted,
+                    error: String::new(),
+                };
+            }
+            Ok(Err(err)) => {
+                if attempt == 0
+                    && is_ech_rejected_error(&err)
+                    && tls.ssl().get_ech_name_override().is_some()
+                {
+                    if let Some(retry) = tls.ssl().get_ech_retry_configs() {
+                        if is_valid_ech_config_list(retry) {
+                            ech_list = retry.to_vec();
+                            continue;
+                        }
+                    }
+                }
+                return fail(format!("tls: {err}"));
+            }
+            Err(_) => return fail("tls timeout".to_string()),
+        }
+    }
+    fail("trace probe exhausted retries".to_string())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -814,6 +981,7 @@ impl UpstreamPool {
             Ok(Ok(())) => {
                 let accepted = tls.ssl().ech_accepted();
                 LAST_ECH_ACCEPTED.store(accepted, Ordering::Relaxed);
+                CONSECUTIVE_ECH_FAILURES.store(0, Ordering::Relaxed);
                 if accepted {
                     ECH_HANDSHAKE_COUNT.fetch_add(1, Ordering::Relaxed);
                 }
@@ -976,6 +1144,7 @@ impl UpstreamPool {
                             }
                         }
                     }
+                    CONSECUTIVE_ECH_FAILURES.fetch_add(1, Ordering::Relaxed);
                     return Err(match err {
                         SingleHandshakeError::Tcp(e) => {
                             format!("upstream tcp connect {target_addr}: {e}")
@@ -994,6 +1163,7 @@ impl UpstreamPool {
             }
         }
 
+        CONSECUTIVE_ECH_FAILURES.fetch_add(1, Ordering::Relaxed);
         Err(format!("upstream ECH connect exhausted retries for {host}"))
     }
 }

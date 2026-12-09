@@ -11,7 +11,8 @@ use std::ffi::{c_char, CStr};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,9 @@ pub struct EchDesktopSnapshot {
     pub vpn_yielded: bool,
     pub ech_handshake_count: u64,
     pub last_ech_accepted: bool,
+    pub dual_track: bool,
+    pub direct_probe_exit_loc: String,
+    pub direct_probe_exit_colo: String,
     pub status_subtitle: String,
     pub diag_line: String,
 }
@@ -113,7 +117,7 @@ impl NetEnv {
     }
 }
 
-pub fn build_system_route_for_env(env: &NetEnv) -> GatewayRouteMode {
+pub fn build_system_spec_for_env(env: &NetEnv) -> SystemProxySpec {
     let bypass = parse_proxy_bypass_list(&env.proxy_bypass);
     let static_proxy = env
         .upstream_proxy
@@ -127,28 +131,29 @@ pub fn build_system_route_for_env(env: &NetEnv) -> GatewayRouteMode {
     {
         // Match WinINET/Chromium precedence: evaluate AutoConfigURL (PAC) first,
         // falling back to manual ProxyServer (with ProxyOverride bypass) if PAC fails.
-        return GatewayRouteMode::SystemPassThroughSpec {
-            spec: SystemProxySpec::WindowsPac {
-                pac_url: pac_url.to_string(),
-                fallback_proxy: static_proxy,
-                bypass,
-            },
+        return SystemProxySpec::WindowsPac {
+            pac_url: pac_url.to_string(),
+            fallback_proxy: static_proxy,
+            bypass,
         };
     }
     if let Some(proxy) = static_proxy {
-        return GatewayRouteMode::SystemPassThroughSpec {
-            spec: SystemProxySpec::Proxy { proxy, bypass },
-        };
+        return SystemProxySpec::Proxy { proxy, bypass };
     }
     if env.sys_proxy && !env.raw_proxy_server.trim().is_empty() {
-        return GatewayRouteMode::SystemPassThroughSpec {
-            spec: SystemProxySpec::Unresolvable(format!(
-                "unparseable proxy server: {}",
-                redact_proxy_string(&env.raw_proxy_server)
-            )),
-        };
+        return SystemProxySpec::Unresolvable(format!(
+            "unparseable proxy server: {}",
+            redact_proxy_string(&env.raw_proxy_server)
+        ));
     }
-    GatewayRouteMode::SystemPassThrough { http_proxy: None }
+    SystemProxySpec::Direct
+}
+
+pub fn build_system_route_for_env(env: &NetEnv) -> GatewayRouteMode {
+    match build_system_spec_for_env(env) {
+        SystemProxySpec::Direct => GatewayRouteMode::SystemPassThrough { http_proxy: None },
+        spec => GatewayRouteMode::SystemPassThroughSpec { spec },
+    }
 }
 
 #[no_mangle]
@@ -185,6 +190,161 @@ static LAST_ENV_SIGNATURE: OnceLock<Mutex<String>> = OnceLock::new();
 static LAST_SNAPSHOT: OnceLock<Mutex<EchDesktopSnapshot>> = OnceLock::new();
 static CA_MATERIAL_CACHE: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
 static RECONCILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LAST_REQUESTED_MODE: OnceLock<Mutex<EchRoutingMode>> = OnceLock::new();
+static DESKTOP_PROBE_CACHE: OnceLock<Mutex<DesktopProbeCache>> = OnceLock::new();
+type ProbeReconcileHook = Arc<dyn Fn(EchDesktopSnapshot, bool) + Send + Sync>;
+static PROBE_RECONCILE_HOOK: OnceLock<Mutex<Option<ProbeReconcileHook>>> = OnceLock::new();
+
+const DIRECT_PROBE_OK_TTL: Duration = Duration::from_secs(300);
+const DIRECT_PROBE_FAIL_TTL: Duration = Duration::from_secs(120);
+const RUNTIME_BREAKER_COOLDOWN: Duration = Duration::from_secs(300);
+const RUNTIME_ECH_FAILURE_THRESHOLD: u64 = 3;
+
+#[derive(Debug, Clone, Default)]
+struct DesktopProbeCache {
+    sig: String,
+    in_flight: bool,
+    completed: bool,
+    direct_ok: bool,
+    exit_loc: String,
+    exit_colo: String,
+    checked_at: Option<Instant>,
+    runtime_failed_until: Option<Instant>,
+}
+
+fn last_requested_mode_lock() -> &'static Mutex<EchRoutingMode> {
+    LAST_REQUESTED_MODE.get_or_init(|| Mutex::new(EchRoutingMode::SmartAuto))
+}
+
+fn desktop_probe_cache_lock() -> &'static Mutex<DesktopProbeCache> {
+    DESKTOP_PROBE_CACHE.get_or_init(|| Mutex::new(DesktopProbeCache::default()))
+}
+
+fn probe_reconcile_hook_lock() -> &'static Mutex<Option<ProbeReconcileHook>> {
+    PROBE_RECONCILE_HOOK.get_or_init(|| Mutex::new(None))
+}
+
+pub fn register_probe_reconcile_hook<F>(hook: F)
+where
+    F: Fn(EchDesktopSnapshot, bool) + Send + Sync + 'static,
+{
+    *probe_reconcile_hook_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+}
+
+fn trip_runtime_dual_track_breaker(sig: &str) {
+    let mut cache = desktop_probe_cache_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.sig != sig {
+        *cache = DesktopProbeCache {
+            sig: sig.to_string(),
+            ..Default::default()
+        };
+    }
+    cache.direct_ok = false;
+    cache.completed = true;
+    cache.in_flight = false;
+    cache.checked_at = Some(Instant::now());
+    cache.runtime_failed_until = Some(Instant::now() + RUNTIME_BREAKER_COOLDOWN);
+    lindo_ech::tls_upstream::reset_consecutive_ech_failures();
+}
+
+fn schedule_desktop_direct_probe_if_needed(
+    mode: EchRoutingMode,
+    env: &NetEnv,
+    sig: &str,
+) -> (bool, String, String) {
+    let need_probe = mode != EchRoutingMode::SystemDefault && env.sys_proxy && !env.tun_active;
+    let now = Instant::now();
+    let mut should_spawn = false;
+    let result = {
+        let mut cache = desktop_probe_cache_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.sig != sig {
+            *cache = DesktopProbeCache {
+                sig: sig.to_string(),
+                ..Default::default()
+            };
+        }
+        if !need_probe {
+            return (false, cache.exit_loc.clone(), cache.exit_colo.clone());
+        }
+        if cache.runtime_failed_until.is_some_and(|until| now < until) {
+            return (false, cache.exit_loc.clone(), cache.exit_colo.clone());
+        }
+        if cache.completed {
+            let ttl = if cache.direct_ok {
+                DIRECT_PROBE_OK_TTL
+            } else {
+                DIRECT_PROBE_FAIL_TTL
+            };
+            if cache
+                .checked_at
+                .is_some_and(|t| now.saturating_duration_since(t) < ttl)
+            {
+                return (cache.direct_ok, cache.exit_loc.clone(), cache.exit_colo.clone());
+            }
+        }
+        if !cache.in_flight {
+            cache.in_flight = true;
+            should_spawn = true;
+        }
+        (cache.direct_ok, cache.exit_loc.clone(), cache.exit_colo.clone())
+    };
+
+    if should_spawn {
+        let sig_owned = sig.to_string();
+        let _ = std::thread::Builder::new()
+            .name("lindo-ech-probe".to_string())
+            .spawn(move || {
+                let probe = lindo_ech::probe_direct(0, false);
+                let should_reconcile = {
+                    let mut cache = desktop_probe_cache_lock()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if cache.sig == sig_owned {
+                        cache.in_flight = false;
+                        cache.completed = true;
+                        cache.direct_ok = probe.ok;
+                        cache.exit_loc = probe.loc.clone();
+                        cache.exit_colo = probe.colo.clone();
+                        cache.checked_at = Some(Instant::now());
+                        probe.ok
+                    } else {
+                        false
+                    }
+                };
+                if should_reconcile {
+                    let cur_sig = last_env_sig_lock()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if cur_sig == sig_owned {
+                        let target_mode = *last_requested_mode_lock()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let prev_active = last_snapshot_lock()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .active;
+                        let snap = reconcile_with_mode(target_mode);
+                        let route_flipped = prev_active != snap.active;
+                        if let Some(hook) = probe_reconcile_hook_lock()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                        {
+                            hook(snap, route_flipped);
+                        }
+                    }
+                }
+            });
+    }
+    result
+}
 
 fn last_env_sig_lock() -> &'static Mutex<String> {
     LAST_ENV_SIGNATURE.get_or_init(|| Mutex::new(String::new()))
@@ -510,22 +670,45 @@ pub fn decide_should_use_ech_with_fallback(
     env: &NetEnv,
     _proxy_tunnel_unreachable: bool,
 ) -> (bool, bool) {
+    let (should_ech, _dual_track, vpn_yielded) = decide_desktop_ech_route(mode, env, false);
+    (should_ech, vpn_yielded)
+}
+
+/// Decides `(should_ech, dual_track, vpn_yielded)` for Desktop:
+/// - `SystemDefault`: never uses ECH.
+/// - `SmartAuto`:
+///   - Direct network (no system proxy / no TUN) -> pure `EchDirect` (`should_ech=true, dual_track=false`).
+///   - System proxy without global TUN + `direct_probe_ok == true` -> `ForumDirect` dual-track
+///     (`should_ech=true, dual_track=true`): forum hosts + `challenges.cloudflare.com` go direct,
+///     while third-party OAuth/images continue using the system proxy.
+///   - Otherwise (global TUN or direct probe unconfirmed/failed) -> yield to system proxy/TUN.
+/// - `EchPriority`:
+///   - Global TUN -> yield (`vpn_yielded=true`).
+///   - System proxy without global TUN -> `ForumDirect` dual-track (`should_ech=true, dual_track=true`).
+///   - Direct network -> pure `EchDirect`.
+pub fn decide_desktop_ech_route(
+    mode: EchRoutingMode,
+    env: &NetEnv,
+    direct_probe_ok: bool,
+) -> (bool, bool, bool) {
     match mode {
-        EchRoutingMode::SystemDefault => (false, false),
+        EchRoutingMode::SystemDefault => (false, false, false),
         EchRoutingMode::SmartAuto => {
             if !env.has_proxy_or_vpn() {
-                (true, false)
+                (true, false, false)
+            } else if env.sys_proxy && !env.tun_active && direct_probe_ok {
+                (true, true, false)
             } else {
-                // Strict binary routing: whenever a system proxy or VPN/TUN is active,
-                // unconditionally route through the system proxy/VPN without silently flipping to direct ECH.
-                (false, false)
+                (false, false, false)
             }
         }
         EchRoutingMode::EchPriority => {
             if env.tun_active {
-                (false, true)
+                (false, false, true)
+            } else if env.sys_proxy {
+                (true, true, false)
             } else {
-                (true, false)
+                (true, false, false)
             }
         }
     }
@@ -540,6 +723,26 @@ pub fn format_status_subtitle(
     supported: bool,
     mode: EchRoutingMode,
     active: bool,
+    env: &NetEnv,
+    vpn_yielded: bool,
+    sticky_ip: &str,
+) -> String {
+    format_status_subtitle_with_dual_track(
+        supported,
+        mode,
+        active,
+        false,
+        env,
+        vpn_yielded,
+        sticky_ip,
+    )
+}
+
+pub fn format_status_subtitle_with_dual_track(
+    supported: bool,
+    mode: EchRoutingMode,
+    active: bool,
+    dual_track: bool,
     env: &NetEnv,
     vpn_yielded: bool,
     sticky_ip: &str,
@@ -568,7 +771,13 @@ pub fn format_status_subtitle(
     } else {
         env.route_iface.as_str()
     };
-    if sticky_ip.is_empty() {
+    if dual_track {
+        if sticky_ip.is_empty() {
+            format!("论坛直连 · 其他网站走代理 ({iface})")
+        } else {
+            format!("论坛直连 · 其他网站走代理 ({iface} · 固定边缘 {sticky_ip})")
+        }
+    } else if sticky_ip.is_empty() {
         format!("已开启直连 ({iface})")
     } else {
         format!("已开启直连 ({iface} · 固定边缘 {sticky_ip})")
@@ -633,11 +842,14 @@ pub fn windows_webview_proxy_args(_initial_mode: &str) -> Option<(String, std::p
 
 pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let _guard = reconcile_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    let prev_mode = last_snapshot_lock()
+    *last_requested_mode_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = mode;
+    let prev_snap = last_snapshot_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .mode
         .clone();
+    let prev_mode = prev_snap.mode.clone();
     let mode_changed = !prev_mode.is_empty() && prev_mode != mode.as_str();
     let prev_gw_route = lindo_ech::current_gateway_route_mode();
     let had_running_gateway = lindo_ech::current_gateway_port() > 0;
@@ -648,20 +860,32 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         let mut sig_guard = last_env_sig_lock().lock().unwrap();
         let changed = !sig_guard.is_empty() && *sig_guard != cur_sig;
         if *sig_guard != cur_sig || mode_changed {
-            *sig_guard = cur_sig;
+            *sig_guard = cur_sig.clone();
             PROXY_TUNNEL_UNREACHABLE.store(false, Ordering::Release);
         }
         changed
     };
+
+    // Runtime fallback breaker: if active ForumDirect dual-track suffers consecutive ECH failures,
+    // trip a 5-minute cooldown and silently fall back to the system proxy.
+    let pre_raw_status = lindo_ech::get_status_json();
+    let pre_v: Value = serde_json::from_str(&pre_raw_status).unwrap_or(Value::Null);
+    let pre_consec_failures = pre_v
+        .get("consecutiveEchFailures")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    if prev_snap.dual_track && pre_consec_failures >= RUNTIME_ECH_FAILURE_THRESHOLD {
+        trip_runtime_dual_track_breaker(&cur_sig);
+    }
+
+    let (direct_probe_ok, direct_probe_exit_loc, direct_probe_exit_colo) =
+        schedule_desktop_direct_probe_if_needed(mode, &env, &cur_sig);
+
     let supported = is_platform_supported();
-    let (mut should_ech, vpn_yielded) = if supported {
-        decide_should_use_ech_with_fallback(
-            mode,
-            &env,
-            PROXY_TUNNEL_UNREACHABLE.load(Ordering::Acquire),
-        )
+    let (mut should_ech, want_dual_track, vpn_yielded) = if supported {
+        decide_desktop_ech_route(mode, &env, direct_probe_ok)
     } else {
-        (false, false)
+        (false, false, false)
     };
 
     DESIRED_ECH.store(should_ech, Ordering::SeqCst);
@@ -670,10 +894,19 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         STOP_SEQ.fetch_add(1, Ordering::AcqRel);
     }
     let mut last_err = String::new();
+    let desired_ech_route = || {
+        if want_dual_track {
+            GatewayRouteMode::ForumDirect {
+                fallback: build_system_spec_for_env(&env),
+            }
+        } else {
+            GatewayRouteMode::EchDirect
+        }
+    };
 
     if cfg!(target_os = "linux") && supported {
         let target_route = if should_ech {
-            GatewayRouteMode::EchDirect
+            desired_ech_route()
         } else {
             build_system_route_for_env(&env)
         };
@@ -688,7 +921,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         let port = lindo_ech::current_gateway_port();
         if port > 0 {
             let effective_route = if should_ech {
-                GatewayRouteMode::EchDirect
+                desired_ech_route()
             } else {
                 build_system_route_for_env(&env)
             };
@@ -709,10 +942,11 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         }
     } else if cfg!(target_os = "macos") {
         if supported && should_ech {
+            let target_route = desired_ech_route();
             if lindo_ech::current_gateway_port() == 0 {
-                match ensure_ca_material()
-                    .and_then(|(cert, key)| lindo_ech::start_gateway(&cert, &key, 0, false))
-                {
+                match ensure_ca_material().and_then(|(cert, key)| {
+                    lindo_ech::start_gateway_with_mode(&cert, &key, 0, false, target_route.clone())
+                }) {
                     Ok(_) => {}
                     Err(e) => {
                         last_err = e;
@@ -721,9 +955,9 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                 }
             }
             if should_ech {
-                lindo_ech::set_gateway_route_mode(GatewayRouteMode::EchDirect);
+                lindo_ech::set_gateway_route_mode(target_route.clone());
                 if had_running_gateway
-                    && (mode_changed || prev_gw_route != Some(GatewayRouteMode::EchDirect))
+                    && (mode_changed || env_changed || prev_gw_route.as_ref() != Some(&target_route))
                 {
                     lindo_ech::rotate_sticky_ip();
                     lindo_ech::notify_network_changed();
@@ -761,7 +995,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         }
     } else if cfg!(target_os = "windows") && supported {
         let target_route = if should_ech {
-            GatewayRouteMode::EchDirect
+            desired_ech_route()
         } else {
             build_system_route_for_env(&env)
         };
@@ -775,7 +1009,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         }
         if lindo_ech::current_gateway_port() > 0 {
             let effective_route = if should_ech {
-                GatewayRouteMode::EchDirect
+                desired_ech_route()
             } else {
                 build_system_route_for_env(&env)
             };
@@ -815,22 +1049,35 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         last_err = gw_err.to_string();
     }
 
+    let active_route = lindo_ech::current_gateway_route_mode();
     let is_ech_active = supported
         && should_ech
         && listen_port > 0
-        && matches!(
-            lindo_ech::current_gateway_route_mode(),
-            Some(GatewayRouteMode::EchDirect)
-        );
+        && active_route
+            .as_ref()
+            .is_some_and(|m| m.uses_ech_direct());
+    let is_dual_track = is_ech_active
+        && active_route
+            .as_ref()
+            .is_some_and(|m| m.is_forum_dual_track());
     let subtitle = if !last_err.is_empty() && !is_ech_active && should_ech {
         format!("网关异常：{last_err}")
     } else {
-        format_status_subtitle(supported, mode, is_ech_active, &env, vpn_yielded, &sticky_ip)
+        format_status_subtitle_with_dual_track(
+            supported,
+            mode,
+            is_ech_active,
+            is_dual_track,
+            &env,
+            vpn_yielded,
+            &sticky_ip,
+        )
     };
     let http_proxy_str = env.display_proxy();
     let diag_line = format_diag_line(
         mode,
         is_ech_active,
+        is_dual_track,
         listen_port,
         &sticky_ip,
         &env,
@@ -838,6 +1085,8 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         vpn_yielded,
         ech_handshake_count,
         last_ech_accepted,
+        &direct_probe_exit_loc,
+        &direct_probe_exit_colo,
         &last_err,
     );
 
@@ -854,6 +1103,9 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         vpn_yielded,
         ech_handshake_count,
         last_ech_accepted,
+        dual_track: is_dual_track,
+        direct_probe_exit_loc,
+        direct_probe_exit_colo,
         status_subtitle: subtitle,
         diag_line,
     };
@@ -865,6 +1117,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
 fn format_diag_line(
     mode: EchRoutingMode,
     is_ech_active: bool,
+    is_dual_track: bool,
     listen_port: u16,
     sticky_ip: &str,
     env: &NetEnv,
@@ -872,10 +1125,24 @@ fn format_diag_line(
     vpn_yielded: bool,
     ech_handshake_count: u64,
     last_ech_accepted: bool,
+    exit_loc: &str,
+    exit_colo: &str,
     last_err: &str,
 ) -> String {
+    let route = if is_ech_active && is_dual_track {
+        "dual"
+    } else if is_ech_active {
+        "ech"
+    } else {
+        "yield"
+    };
+    let exit_str = match (exit_loc.is_empty(), exit_colo.is_empty()) {
+        (false, false) => format!("{exit_loc}/{exit_colo}"),
+        (false, true) => exit_loc.to_string(),
+        _ => "none".to_string(),
+    };
     format!(
-        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} sysProxy={} httpProxy={} iface={} yield={} echCount={} lastEch={}{}",
+        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} sysProxy={} httpProxy={} iface={} yield={} echCount={} lastEch={} route={} exit={}{}",
         mode.as_str(),
         is_ech_active,
         listen_port,
@@ -888,6 +1155,8 @@ fn format_diag_line(
         vpn_yielded,
         ech_handshake_count,
         last_ech_accepted,
+        route,
+        exit_str,
         if last_err.is_empty() {
             String::new()
         } else {
@@ -902,15 +1171,24 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
     if prev.mode == mode.as_str() {
         // Pull fresh live counters/stickyIp/network flags from native gateway if active
         let env = detect_net_env();
+        let cur_sig = env.signature();
         if cfg!(any(target_os = "linux", target_os = "windows")) {
             let need_reconcile = lindo_ech::current_gateway_port() == 0
-                || *last_env_sig_lock().lock().unwrap() != env.signature();
+                || *last_env_sig_lock().lock().unwrap() != cur_sig;
             if need_reconcile {
                 return reconcile_with_mode(mode);
             }
         }
         let raw_status = lindo_ech::get_status_json();
         let v: Value = serde_json::from_str(&raw_status).unwrap_or(Value::Null);
+        let consec_failures = v
+            .get("consecutiveEchFailures")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        if prev.dual_track && consec_failures >= RUNTIME_ECH_FAILURE_THRESHOLD {
+            trip_runtime_dual_track_breaker(&cur_sig);
+            return reconcile_with_mode(mode);
+        }
         let listen_port = v
             .get("listenPort")
             .and_then(|x| x.as_u64())
@@ -933,18 +1211,30 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             .get("lastError")
             .and_then(|x| x.as_str())
             .unwrap_or("");
+        let active_route = lindo_ech::current_gateway_route_mode();
         let is_ech_active = prev.supported
             && listen_port > 0
-            && matches!(
-                lindo_ech::current_gateway_route_mode(),
-                Some(GatewayRouteMode::EchDirect)
-            );
-        let subtitle =
-            format_status_subtitle(prev.supported, mode, is_ech_active, &env, prev.vpn_yielded, &sticky_ip);
+            && active_route
+                .as_ref()
+                .is_some_and(|m| m.uses_ech_direct());
+        let is_dual_track = is_ech_active
+            && active_route
+                .as_ref()
+                .is_some_and(|m| m.is_forum_dual_track());
+        let subtitle = format_status_subtitle_with_dual_track(
+            prev.supported,
+            mode,
+            is_ech_active,
+            is_dual_track,
+            &env,
+            prev.vpn_yielded,
+            &sticky_ip,
+        );
         let http_proxy_str = env.display_proxy();
         let diag_line = format_diag_line(
             mode,
             is_ech_active,
+            is_dual_track,
             listen_port,
             &sticky_ip,
             &env,
@@ -952,6 +1242,8 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             prev.vpn_yielded,
             ech_handshake_count,
             last_ech_accepted,
+            &prev.direct_probe_exit_loc,
+            &prev.direct_probe_exit_colo,
             gw_err,
         );
         let updated = EchDesktopSnapshot {
@@ -967,6 +1259,9 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             vpn_yielded: prev.vpn_yielded,
             ech_handshake_count,
             last_ech_accepted,
+            dual_track: is_dual_track,
+            direct_probe_exit_loc: prev.direct_probe_exit_loc,
+            direct_probe_exit_colo: prev.direct_probe_exit_colo,
             status_subtitle: subtitle,
             diag_line,
         };
@@ -1212,5 +1507,87 @@ mod tests {
             }
             other => panic!("expected Unresolvable route, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_dual_track_forum_direct_decision_subtitle_and_diag() {
+        let direct_env = NetEnv {
+            local_ip: "192.168.1.50".to_string(),
+            sys_proxy: false,
+            tun_active: false,
+            route_iface: "en0".to_string(),
+            ..Default::default()
+        };
+        let sys_proxy_env = NetEnv {
+            sys_proxy: true,
+            http_proxy: parse_http_proxy_addr("127.0.0.1:7890"),
+            upstream_proxy: parse_upstream_proxy("127.0.0.1:7890"),
+            ..direct_env.clone()
+        };
+        let tun_env = NetEnv {
+            local_ip: "198.18.0.1".to_string(),
+            sys_proxy: true,
+            tun_active: true,
+            route_iface: "utun4".to_string(),
+            ..sys_proxy_env.clone()
+        };
+
+        // SmartAuto + system proxy without TUN: enables ForumDirect dual-track once probe succeeds
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::SmartAuto, &sys_proxy_env, false),
+            (false, false, false)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::SmartAuto, &sys_proxy_env, true),
+            (true, true, false)
+        );
+        // Global TUN yields even if probe succeeded
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::SmartAuto, &tun_env, true),
+            (false, false, false)
+        );
+        // EchPriority + system proxy without TUN -> dual-track so third-party OAuth stays on system proxy
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::EchPriority, &sys_proxy_env, false),
+            (true, true, false)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::EchPriority, &tun_env, true),
+            (false, false, true)
+        );
+        // SystemDefault never uses ECH
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::SystemDefault, &sys_proxy_env, true),
+            (false, false, false)
+        );
+
+        let sub = format_status_subtitle_with_dual_track(
+            true,
+            EchRoutingMode::SmartAuto,
+            true,
+            true,
+            &sys_proxy_env,
+            false,
+            "104.18.10.118",
+        );
+        assert_eq!(sub, "论坛直连 · 其他网站走代理 (en0 · 固定边缘 104.18.10.118)");
+
+        let diag = format_diag_line(
+            EchRoutingMode::SmartAuto,
+            true,
+            true,
+            18443,
+            "104.18.10.118",
+            &sys_proxy_env,
+            "127.0.0.1:7890",
+            false,
+            5,
+            true,
+            "CN",
+            "SJC",
+            "",
+        );
+        assert!(diag.contains("route=dual"));
+        assert!(diag.contains("exit=CN/SJC"));
     }
 }

@@ -1389,6 +1389,15 @@ async fn get_ech_status(
 }
 
 #[tauri::command]
+async fn dismiss_challenge_loop_hint(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<(), String> {
+    engine.dismiss_challenge_loop_hint(&app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn export_diagnostic_log(file_name: String, content: String) -> Result<String, String> {
     let safe_name: String = file_name
         .chars()
@@ -1907,6 +1916,7 @@ pub fn run() {
             clear_startup_log,
             get_diag_runtime_snapshot,
             get_ech_status,
+            dismiss_challenge_loop_hint,
             export_diagnostic_log,
             quit_app
         ]);

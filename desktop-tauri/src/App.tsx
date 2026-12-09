@@ -11,6 +11,7 @@ import { LinDoIcons } from "./components/LinDoIcons";
 import { ensureGlobalImeTracking, isImeComposingEvent } from "./lib/imeGuard";
 import type {
   CategoryMeta,
+  ChallengeLoopHintEvent,
   ComposerLaunchRequest,
   FeedSort,
   GrantedBadge,
@@ -29,6 +30,7 @@ import {
   addAccountWebLoginInRust,
   bootstrapApp,
   clearExpiredNoticeInRust,
+  dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   drainPendingMarkReads,
   fetchSiteCategories,
@@ -112,6 +114,7 @@ const DEFAULT_PREFS: UserPreferences = {
   compactFeed: true,
   defaultSearchExpanded: true,
   enableAnimations: true,
+  showHomeMotto: false,
   autoOpenFirstTopic: false,
   echRoutingMode: "smart_auto",
 };
@@ -380,6 +383,7 @@ export const App: React.FC = () => {
   }, [pauseTimings]);
   const chatUnread = useDirectChatUnread(isAuthorized ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
+  const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
@@ -1555,6 +1559,13 @@ export const App: React.FC = () => {
           const needed = Boolean(ev.payload);
           dispatchVerification({ type: "attention", needed });
           if (needed) setCfAttentionDismissed(false);
+        }),
+        listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
+          if (ev.payload?.visible) {
+            setChallengeLoopHint(ev.payload);
+          } else {
+            setChallengeLoopHint(null);
+          }
         }),
         listen<VerifyPillEvent>("lindo://verify-pill", ({ payload }) => {
           dispatchVerification({ type: "progress", event: payload });
@@ -3543,6 +3554,94 @@ export const App: React.FC = () => {
             />
           </button>
         )}
+
+      {/* 代理出口频繁触发验证的轻量一次性引导卡（按网络签名 24h 可关闭，不打断浏览） */}
+      {challengeLoopHint?.visible && !authCompleting && !switchingBusy && (
+        <div
+          data-testid="challenge-loop-guidance"
+          className="fixed bottom-16 right-5 z-[46] w-[336px] max-w-[calc(100vw-2.5rem)] rounded-2xl p-3.5 shadow-xl"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--card-surface) 96%, transparent)",
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            border: "0.5px solid var(--hairline)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <div className="flex items-start gap-2.5">
+            <LinDoIcons.ShieldCheck
+              size={15}
+              className="mt-0.5 shrink-0"
+              style={{ color: "var(--brand-gold)" }}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-semibold leading-snug">
+                当前代理节点可能正被站点频繁风控
+              </div>
+              <p
+                className="mt-1 text-[11.8px] leading-relaxed"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                {challengeLoopHint.env === "tun"
+                  ? "检测到 TUN / 全局代理出口频繁触发验证，建议切换固定低负载节点或在代理软件为 linux.do 配置直连规则。"
+                  : challengeLoopHint.env === "system_proxy" &&
+                      challengeLoopHint.echMode === "system_default"
+                    ? "可开启论坛内置直连（其他网站仍走系统代理），避免公共代理出口反复验证。"
+                    : challengeLoopHint.env === "system_proxy"
+                      ? "检测到代理出口触发频繁验证，建议切换固定低负载节点或查看排查方法。"
+                      : "当前网络出口短时间内多次触发站点验证，建议切换网络环境或查看排查方法。"}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {challengeLoopHint.env === "system_proxy" &&
+                  challengeLoopHint.echMode === "system_default" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePreferences({ ...preferences, echRoutingMode: "smart_auto" });
+                        setChallengeLoopHint(null);
+                        setGlobalNotice("已开启论坛直连（其他网站仍走系统代理）");
+                      }}
+                      className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--brand-gold)",
+                        color: "#111",
+                      }}
+                    >
+                      论坛改用直连
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openUrl(
+                      "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
+                    ).catch(() => {});
+                  }}
+                  className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--ink-primary)",
+                  }}
+                >
+                  查看排查方法
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChallengeLoopHint(null);
+                    void dismissChallengeLoopHint().catch(() => {});
+                  }}
+                  className="ml-auto rounded-lg px-2 py-1 text-[11.5px] cursor-pointer"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  不再提示
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 全局通知 Toast */}
       {globalNotice && (

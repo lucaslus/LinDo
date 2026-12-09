@@ -330,7 +330,7 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
 );
 
 export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
-  showHomeMotto = true,
+  showHomeMotto = false,
   openTopicBar,
   topics,
   categories,

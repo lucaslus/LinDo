@@ -116,6 +116,10 @@ pub enum PacCandidate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GatewayRouteMode {
     EchDirect,
+    /// Dual-track routing: forum origins (`should_mitm_host`) use local BoringSSL ECH direct,
+    /// `challenges.cloudflare.com` tunnels directly (matching the forum exit IP without MITM),
+    /// and all other third-party hosts (OAuth providers, external images) forward through `fallback`.
+    ForumDirect { fallback: SystemProxySpec },
     /// Terminates local TLS for `should_mitm_host` and connects upstream via BoringSSL TLS 1.3 + HTTP/2
     /// over the host's normal routing table / TUN (including FakeIP) or explicit upstream `http_proxy`,
     /// without DoH ECH override or physical interface `SO_BINDTODEVICE`.
@@ -126,7 +130,18 @@ pub enum GatewayRouteMode {
 
 impl GatewayRouteMode {
     pub fn uses_local_tls_mitm(&self) -> bool {
-        matches!(self, Self::EchDirect | Self::SystemTlsBridge { .. })
+        matches!(
+            self,
+            Self::EchDirect | Self::ForumDirect { .. } | Self::SystemTlsBridge { .. }
+        )
+    }
+
+    pub fn uses_ech_direct(&self) -> bool {
+        matches!(self, Self::EchDirect | Self::ForumDirect { .. })
+    }
+
+    pub fn is_forum_dual_track(&self) -> bool {
+        matches!(self, Self::ForumDirect { .. })
     }
 }
 
@@ -582,6 +597,13 @@ pub fn should_mitm_host(host: &str) -> bool {
         || h.ends_with(".idcflare.com")
 }
 
+/// Hosts that stay on the direct ECH/physical exit in `ForumDirect` dual-track mode:
+/// forum origins plus `challenges.cloudflare.com` (Turnstile must share the forum exit IP).
+pub fn is_forum_direct_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    should_mitm_host(&h) || h == "challenges.cloudflare.com"
+}
+
 pub struct GatewayServer {
     pub listen_port: u16,
     pub ca: Arc<CaAuthority>,
@@ -933,7 +955,9 @@ async fn handle_proxy_client(
                             .send_request_via_system_spec(&host_inner, req, spec, listen_port)
                             .await
                     }
-                    GatewayRouteMode::EchDirect => up_inner.send_request(&host_inner, req).await,
+                    GatewayRouteMode::EchDirect | GatewayRouteMode::ForumDirect { .. } => {
+                        up_inner.send_request(&host_inner, req).await
+                    }
                 };
                 let res = match send_res {
                     Ok(resp) => resp,
@@ -966,6 +990,13 @@ async fn handle_proxy_client(
             }
             GatewayRouteMode::SystemPassThroughSpec { spec } => {
                 connect_passthrough_with_spec(&host, port, &spec, listen_port).await
+            }
+            GatewayRouteMode::ForumDirect { fallback } => {
+                if is_forum_direct_host(&host) {
+                    connect_tunnel_target(&doh, &host, port).await?
+                } else {
+                    connect_passthrough_with_spec(&host, port, &fallback, listen_port).await
+                }
             }
             GatewayRouteMode::EchDirect => connect_tunnel_target(&doh, &host, port).await?,
         };
