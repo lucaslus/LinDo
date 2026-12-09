@@ -91,6 +91,35 @@ fun isFakeOrTunIpv4String(ip: String?): Boolean {
     return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
 }
 
+fun isLoopbackProxyHost(host: String?): Boolean {
+    val clean = host?.trim()?.trim('[', ']')?.lowercase().orEmpty()
+    if (clean.isEmpty()) return false
+    return clean == "localhost" ||
+        clean == "::1" ||
+        clean == "0:0:0:0:0:0:0:1" ||
+        clean.startsWith("127.")
+}
+
+/**
+ * Distinguishes a standalone/external Wi-Fi HTTP proxy from a local Android VPN client's own
+ * loopback HTTP proxy (`VpnService.Builder.setHttpProxy("127.0.0.1", port)` used by Clash Meta,
+ * FlClash, sing-box, and v2rayNG alongside `tun0`). When `vpnNow` is true and only loopback proxy
+ * hosts are advertised, the proxy belongs to the local VPN itself so dual-track ECH remains eligible.
+ */
+fun isExternalSystemHttpProxy(
+    vpnNow: Boolean,
+    httpProxyHost: String?,
+    httpsProxyHost: String?
+): Boolean {
+    val httpClean = httpProxyHost?.trim().orEmpty()
+    val httpsClean = httpsProxyHost?.trim().orEmpty()
+    if (httpClean.isEmpty() && httpsClean.isEmpty()) return false
+    if (!vpnNow) return true
+    val httpExternal = httpClean.isNotEmpty() && !isLoopbackProxyHost(httpClean)
+    val httpsExternal = httpsClean.isNotEmpty() && !isLoopbackProxyHost(httpsClean)
+    return httpExternal || httpsExternal
+}
+
 /**
  * Pure routing decision for the native BoringSSL ECH gateway:
  * - `SMART_AUTO`:

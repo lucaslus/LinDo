@@ -4644,7 +4644,7 @@ export const ProfileSettingsView: React.FC<{
           {/* 5. 定制 */}
           <div className="lindo-hairline-b">
             <GroupHeader title="定制" />
-            <ExpandableSetting icon={<LinDoIcons.Sliders size={19} />} title="佬友定制" value="" fullWidth hideDivider
+            <ExpandableSetting icon={<LinDoIcons.Wrench size={19} />} title="佬友定制" value="" fullWidth hideDivider
               expanded={expandedRow === "custom"} onToggle={() => setExpandedRow(expandedRow === "custom" ? null : "custom")}>
               <div className="lindo-custom-settings" role="group" aria-label="佬友定制选项">
                 <ToggleSettingRow title="显示首页标语"

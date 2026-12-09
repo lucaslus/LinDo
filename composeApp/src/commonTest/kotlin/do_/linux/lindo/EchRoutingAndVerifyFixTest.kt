@@ -20,6 +20,7 @@ import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.SilentVerifyPolicy
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.decideEchGatewayRoute
+import do_.linux.lindo.core.network.isExternalSystemHttpProxy
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import do_.linux.lindo.core.network.isFakeOrTunIpv4String
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
@@ -661,5 +662,19 @@ class EchRoutingAndVerifyFixTest {
         assertTrue(topics.first { it.id == 101 }.pinned)
         assertTrue(topics.first { it.id == 102 }.pinned, "pinned_globally=true must be recognized as pinned even after Discourse auto-unpins")
         assertFalse(topics.first { it.id == 103 }.pinned)
+    }
+
+    @Test
+    fun localVpnLoopbackHttpProxyDoesNotBlockDualTrackWhileExternalProxyStillYields() {
+        // Clash Meta / FlClash / sing-box on Android 10+ set VpnService.setHttpProxy("127.0.0.1", port) alongside tun0
+        assertFalse(isExternalSystemHttpProxy(vpnNow = true, httpProxyHost = "127.0.0.1", httpsProxyHost = "127.0.0.1"))
+        assertFalse(isExternalSystemHttpProxy(vpnNow = true, httpProxyHost = "localhost", httpsProxyHost = null))
+        assertFalse(isExternalSystemHttpProxy(vpnNow = true, httpProxyHost = "[::1]", httpsProxyHost = ""))
+        // Explicit LAN/corporate HTTP proxy alongside VPN still counts as external system proxy
+        assertTrue(isExternalSystemHttpProxy(vpnNow = true, httpProxyHost = "192.168.1.20", httpsProxyHost = null))
+        // Standalone HTTP proxy without VPN (even loopback) still counts as system proxy
+        assertTrue(isExternalSystemHttpProxy(vpnNow = false, httpProxyHost = "127.0.0.1", httpsProxyHost = null))
+        assertTrue(isExternalSystemHttpProxy(vpnNow = false, httpProxyHost = "192.168.1.20", httpsProxyHost = "192.168.1.20"))
+        assertFalse(isExternalSystemHttpProxy(vpnNow = false, httpProxyHost = null, httpsProxyHost = ""))
     }
 }

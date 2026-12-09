@@ -22,6 +22,7 @@ import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.decideEchGatewayRoute
+import do_.linux.lindo.core.network.isExternalSystemHttpProxy
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -561,9 +562,12 @@ object EchGatewayManager {
         }
     }
 
-    private fun isSystemHttpProxySet(): Boolean =
-        !System.getProperty("http.proxyHost").isNullOrBlank() ||
-            !System.getProperty("https.proxyHost").isNullOrBlank()
+    private fun hasExternalSystemHttpProxy(vpnNow: Boolean): Boolean =
+        isExternalSystemHttpProxy(
+            vpnNow = vpnNow,
+            httpProxyHost = System.getProperty("http.proxyHost"),
+            httpsProxyHost = System.getProperty("https.proxyHost")
+        )
 
     private fun buildNetworkProbeSignatureLocked(vpnNow: Boolean, hasSysProxy: Boolean): String {
         val physSig = physicalNetworks.entries
@@ -803,18 +807,12 @@ object EchGatewayManager {
     }
 
     private fun reconcileInternal(forceModeRefresh: Boolean = false) = synchronized(reconcileLock) {
-        val hasSysProxy = isSystemHttpProxySet()
-        val (mode, vpnNow, bestPhys, netSig) = synchronized(stateLock) {
-            val sig = buildNetworkProbeSignatureLocked(vpnActive, hasSysProxy)
-            arrayOf(currentMode, vpnActive, bestPhysicalLocked(), sig)
-        }.let { arr ->
-            @Suppress("UNCHECKED_CAST")
-            Tuple4(
-                arr[0] as EchRoutingMode,
-                arr[1] as Boolean,
-                arr[2] as PhysicalNetInfo?,
-                arr[3] as String
-            )
+        val (mode, vpnNow, bestPhys) = synchronized(stateLock) {
+            Triple(currentMode, vpnActive, bestPhysicalLocked())
+        }
+        val hasSysProxy = hasExternalSystemHttpProxy(vpnNow)
+        val netSig = synchronized(stateLock) {
+            buildNetworkProbeSignatureLocked(vpnNow, hasSysProxy)
         }
         val probeWaitMs = if (Looper.myLooper() == Looper.getMainLooper()) 250L else 450L
         val fakeIpDetected = if (mode != EchRoutingMode.SYSTEM_DEFAULT && !vpnNow && !hasSysProxy) {
@@ -1192,10 +1190,10 @@ object EchGatewayManager {
     private fun publishStatusFromNative() {
         val raw = if (NativeEchBridge.loaded) NativeEchBridge.nativeGetStatusJson() else "{}"
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val hasSysProxy = isSystemHttpProxySet()
         val (mode, vpnNow, phys) = synchronized(stateLock) {
             Triple(currentMode, vpnActive, bestPhysicalLocked())
         }
+        val hasSysProxy = hasExternalSystemHttpProxy(vpnNow)
         val fakeIpNow = synchronized(stateLock) { upstreamFakeIpDetected }
         val (vpnYieldNow, desiredActive, dualTrackNow) = synchronized(stateLock) {
             Triple(vpnLockdownYielded, activeGatewayPort > 0, activeDualTrack)

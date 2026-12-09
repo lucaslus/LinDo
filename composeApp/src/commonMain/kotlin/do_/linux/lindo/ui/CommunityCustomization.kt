@@ -83,7 +83,7 @@ internal object CommunityCustomization {
 internal fun CustomizationSetting() {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
-    ExpandableSetting(LinDoIcons.Sliders, "佬友定制", "", fullWidth = true) {
+    ExpandableSetting(LinDoIcons.Wrench, "佬友定制", "", fullWidth = true) {
         Column(Modifier.fillMaxWidth().padding(start = 34.dp)) {
             SettingsToggleRow(null, "显示首页标语", prefs.showHomeMotto) {
                 CommunityCustomization.update(prefs.copy(showHomeMotto = it))
