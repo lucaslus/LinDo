@@ -526,57 +526,29 @@ impl VerifyPresentation {
 // 1b. Adaptive Two-Stage CF 429 Challenge Classifier
 // ============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cf429Decision {
-    ShortCooldown { cooldown_ms: u64 },
-    EscalateVerify,
-}
-
-/// Two-stage adaptive classifier for `429 + cf-mitigated: challenge`:
-/// - When we hold a healthy incumbent clearance and hit a first transient 429 challenge burst,
-///   apply a short backoff (`1800ms`) so a brief rate spike never kills a healthy ticket.
-/// - If a 2nd consecutive 429 challenge hits within 12s (or no healthy incumbent exists),
-///   immediately escalate to single-flight `VerifyCoordinator` rotation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 pub struct Cf429AdaptiveClassifier {
-    burst_window: Duration,
-    first_hit_cooldown_ms: u64,
+    until: Option<Instant>,
     consecutive_hits: u32,
-    last_hit_at: Option<Instant>,
-}
-
-impl Default for Cf429AdaptiveClassifier {
-    fn default() -> Self {
-        Self {
-            burst_window: Duration::from_secs(12),
-            first_hit_cooldown_ms: 2_500,
-            consecutive_hits: 0,
-            last_hit_at: None,
-        }
-    }
 }
 
 impl Cf429AdaptiveClassifier {
-    pub fn classify(&mut self, has_healthy_incumbent: bool, now: Instant) -> Cf429Decision {
-        if let Some(prev) = self.last_hit_at {
-            if now.saturating_duration_since(prev) > self.burst_window {
-                self.consecutive_hits = 0;
-            }
+    const FIRST_BACKOFF: Duration = Duration::from_secs(30);
+    const REPEAT_BACKOFF: Duration = Duration::from_secs(60);
+
+    pub fn backoff_until(&mut self, now: Instant) -> Instant {
+        if let Some(until) = self.until.filter(|until| *until > now) {
+            return until;
         }
-        self.last_hit_at = Some(now);
+        let wait = if self.until.is_some() { Self::REPEAT_BACKOFF } else { Self::FIRST_BACKOFF };
+        let until = now + wait;
+        self.until = Some(until);
         self.consecutive_hits = self.consecutive_hits.saturating_add(1);
-        if has_healthy_incumbent && self.consecutive_hits == 1 {
-            Cf429Decision::ShortCooldown {
-                cooldown_ms: self.first_hit_cooldown_ms,
-            }
-        } else {
-            Cf429Decision::EscalateVerify
-        }
+        until
     }
 
     pub fn note_healthy_2xx(&mut self) {
-        self.consecutive_hits = 0;
-        self.last_hit_at = None;
+        self.reset();
     }
 
     pub fn consecutive_hits(&self) -> u32 {
@@ -584,8 +556,7 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn reset(&mut self) {
-        self.consecutive_hits = 0;
-        self.last_hit_at = None;
+        *self = Self::default();
     }
 }
 
@@ -2580,31 +2551,17 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_cf_429_classifier_protects_healthy_incumbent_then_escalates() {
-        let mut cls = Cf429AdaptiveClassifier::default();
-        let t0 = Instant::now();
-        // Healthy incumbent + first 429 challenge -> short cooldown to protect healthy ticket
-        assert!(matches!(
-            cls.classify(true, t0),
-            Cf429Decision::ShortCooldown { cooldown_ms } if cooldown_ms >= 1200 && cooldown_ms <= 3000
-        ));
-        // Second consecutive 429 challenge within 12s -> escalate immediately to single-flight verify!
-        assert_eq!(
-            cls.classify(true, t0 + Duration::from_secs(3)),
-            Cf429Decision::EscalateVerify
-        );
-        // Healthy 2xx resets burst state
-        cls.note_healthy_2xx();
-        assert!(matches!(
-            cls.classify(true, t0 + Duration::from_secs(5)),
-            Cf429Decision::ShortCooldown { .. }
-        ));
-        // Without healthy incumbent -> escalate on first hit!
-        cls.note_healthy_2xx();
-        assert_eq!(
-            cls.classify(false, t0 + Duration::from_secs(6)),
-            Cf429Decision::EscalateVerify
-        );
+    fn api_challenge_429_backoff_coalesces_hits_and_resets_after_healthy_response() {
+        let mut classifier = Cf429AdaptiveClassifier::default();
+        let now = Instant::now();
+        let first_deadline = now + Duration::from_secs(30);
+        assert_eq!(classifier.backoff_until(now), first_deadline);
+        assert_eq!(classifier.backoff_until(now + Duration::from_secs(29)), first_deadline);
+        assert_eq!(classifier.consecutive_hits(), 1);
+        assert_eq!(classifier.backoff_until(first_deadline), first_deadline + Duration::from_secs(60));
+        assert_eq!(classifier.consecutive_hits(), 2);
+        classifier.note_healthy_2xx();
+        assert_eq!(classifier.backoff_until(first_deadline), first_deadline + Duration::from_secs(30));
     }
 
     #[test]
@@ -3409,12 +3366,6 @@ mod tests {
         assert_eq!(
             evaluate_rotated_xhr_probe(403, true, true, 1, 0, 1),
             RotatedXhrProbeOutcome::RejectMarkChallenged
-        );
-        // 7. Cf429AdaptiveClassifier first hit cooldown is 2500ms
-        let mut cls = Cf429AdaptiveClassifier::default();
-        assert_eq!(
-            cls.classify(true, Instant::now()),
-            Cf429Decision::ShortCooldown { cooldown_ms: 2_500 }
         );
         // 8. Post-challenge mask holds across 1.5s 429/5xx backoff while candidate is unfailed,
         //    and releases promptly (>650ms doc settle) once 403 rejects the candidate so 1st retry shield is never deadlocked!

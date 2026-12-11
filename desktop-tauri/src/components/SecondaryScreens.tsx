@@ -9,6 +9,7 @@ import { discoverSectionOrder } from "../lib/customization";
 import type { DiscoverSectionId } from "../lib/types";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
@@ -58,6 +59,7 @@ import type {
   CustomEmojiItem,
   DesktopUpdateInfo,
   DiagRuntimeSnapshot,
+  EchDesktopSnapshot,
   EchRoutingModePref,
   FlairInfo,
   FollowUserEntry,
@@ -89,6 +91,8 @@ import {
   fetchPendingPosts,
   fetchPrivateMessages,
   fetchPublicUserProfile,
+  getEchStatus,
+  testForumConnection,
   markManualRetryIntent,
   useRateLimitAutoRecovery,
   serverRetryDeadline,
@@ -1422,6 +1426,7 @@ export const WelcomeLoginScreen: React.FC<{
   onOpenQrLogin?: () => void;
   onOpenSavedAccounts?: () => void;
   onGuestBrowse?: () => void;
+  networkSettings?: React.ReactNode;
   onToggleDark?: () => void;
 }> = ({
   isDark,
@@ -1434,6 +1439,7 @@ export const WelcomeLoginScreen: React.FC<{
   onOpenQrLogin,
   onOpenSavedAccounts,
   onGuestBrowse,
+  networkSettings,
   onToggleDark,
 }) => {
   const isWaitingBrowserCallback = Boolean(
@@ -1558,6 +1564,7 @@ export const WelcomeLoginScreen: React.FC<{
               先逛逛
             </button>
           )}
+          {networkSettings}
 
           {showHeader && (
             <div
@@ -5557,6 +5564,10 @@ export const ProfileSettingsView: React.FC<{
               );
             })()}
             <SettingRow
+            <NetworkRoutingSetting
+              mode={preferences.echRoutingMode}
+              onSelect={(echRoutingMode) => onUpdatePreferences({ ...preferences, echRoutingMode })}
+            />
               icon={<LinDoIcons.Trash size={19} />}
               title="清理本地缓存"
               value={cacheClearedNotice ?? ""}
@@ -8380,6 +8391,68 @@ function SettingsSegmentedChoices<K extends string>({
   return (
     <div
       role="radiogroup"
+export function NetworkRoutingSetting({ mode, onSelect }: {
+  mode: UserPreferences["echRoutingMode"];
+  onSelect: (mode: "smart_auto" | "system_default") => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [status, setStatus] = useState<EchDesktopSnapshot>();
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ mode: string; text: string }>();
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    const unlisten = listen<EchDesktopSnapshot>("lindo://ech-updated", ({ payload }) => {
+      if (active) setStatus(payload);
+    }).catch(() => undefined);
+    void getEchStatus().then((next) => { if (active) setStatus(next); }).catch(() => {});
+    return () => {
+      active = false;
+      void unlisten.then((remove) => remove?.());
+    };
+  }, [expanded]);
+  const selected = mode === "system_default" ? mode : "smart_auto";
+  async function probeSelectedRoute() {
+    setProbing(true);
+    try {
+      setProbeResult({ mode: selected, text: await testForumConnection() });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || "");
+      setProbeResult({ mode: selected, text: message || "站点连接未完成，请检查当前网络" });
+    } finally {
+      setProbing(false);
+    }
+  }
+  const options = [
+    { key: "smart_auto", label: "智能推荐" },
+    { key: "system_default", label: "跟随系统网络" },
+  ] as const satisfies ReadonlyArray<{ key: EchRoutingModePref; label: string }>;
+  return (
+    <ExpandableSetting
+      icon={<LinDoIcons.Globe size={19} />}
+      title="网络设置"
+      value={options.find(({ key }) => key === selected)?.label ?? ""}
+      expanded={expanded}
+      onToggle={() => setExpanded((open) => !open)}
+    >
+      <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={onSelect} />
+      {status?.statusSubtitle && (
+        <p role="status" className="mt-2 text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+          {status.statusSubtitle}
+        </p>
+      )}
+      <button type="button" onClick={() => void probeSelectedRoute()}
+        disabled={probing || status?.mode !== selected}
+        className="lindo-interactive mt-2 min-h-8 rounded-lg px-2 text-[13px] disabled:opacity-50">
+        {probing ? "正在测试连接…" : "测试连接"}
+      </button>
+      {probeResult?.mode === selected && (
+        <p role="status" className="mt-1 text-[13px]" style={{ color: "var(--ink-secondary)" }}>{probeResult.text}</p>
+      )}
+    </ExpandableSetting>
+  );
+}
+
       className="grid gap-1.5"
       style={{
         gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,

@@ -135,6 +135,7 @@ import {
   QrLoginModal,
   SiteBadgesModal,
   WelcomeLoginScreen,
+  NetworkRoutingSetting,
 } from "./components/SecondaryScreens";
 
 const DEFAULT_PREFS: UserPreferences = {
@@ -320,6 +321,7 @@ export const App: React.FC = () => {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedErrorIsChallenge429, setFeedErrorIsChallenge429] = useState(false);
   const [feedRetryAt, setFeedRetryAt] = useState(0);
+  const [homeReadyAccount, setHomeReadyAccount] = useState<string>();
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [loadMoreErrorIsChallenge429, setLoadMoreErrorIsChallenge429] = useState(false);
   const [loadMoreRetryAt, setLoadMoreRetryAt] = useState(0);
@@ -530,7 +532,8 @@ export const App: React.FC = () => {
     if (pauseTimings) pauseAndDropPendingTimings();
     else resumeTimingsAfterVerify();
   }, [pauseTimings]);
-  const chatUnread = useDirectChatUnread(isAuthorized ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
+  const homeReady = homeReadyAccount === (currentUser?.username ?? "");
+  const chatUnread = useDirectChatUnread(isAuthorized && homeReady ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
   const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
@@ -872,6 +875,7 @@ export const App: React.FC = () => {
         feedLoadedOnceRef.current = true;
         setTopics(res.topics);
         setFeedPage(0);
+        setHomeReadyAccount(currentUser?.username ?? "");
         setHasMoreTopics(res.hasMore);
         lastFeedSyncedAtRef.current = Date.now();
       } catch (err: any) {
@@ -2228,6 +2232,9 @@ export const App: React.FC = () => {
         }),
         listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
           if (ev.payload?.visible) {
+        listen("lindo://cf-origin-without-challenge", () => {
+          setGlobalNotice("已连接到站点，本轮没有可完成的安全验证");
+        }),
             setChallengeLoopHint(ev.payload);
           } else {
             setChallengeLoopHint(null);
@@ -2521,7 +2528,7 @@ export const App: React.FC = () => {
   // Disciplined lightweight foreground unread-notification sync across ALL tabs (90s steady cadence, paused when hidden)
   // plus a 1.5s-deferred window focus/visibility check (30s dedupe) to avoid foreground burst collisions and 429s.
   useEffect(() => {
-    if (!inMainApp || !isAuthorized) return;
+    if (!inMainApp || !isAuthorized || !homeReady) return;
     unreadSyncConsecutiveFailuresRef.current = 0;
     unreadSyncRetryAtRef.current = 0;
     let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2544,11 +2551,11 @@ export const App: React.FC = () => {
       window.removeEventListener("focus", onForeground);
       document.removeEventListener("visibilitychange", onForeground);
     };
-  }, [inMainApp, isAuthorized, currentUser?.username, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.username, syncUnreadNotificationsSilently]);
 
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
-    if (!inMainApp || !isAuthorized || !currentUser?.userId) return;
+    if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
       (data) => {
@@ -2576,7 +2583,7 @@ export const App: React.FC = () => {
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, currentUser?.userId, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
 
   // Stable 75s background poll for `N 条新动态` capsule & unread notifications (never reset by pagination or topic clicks!)
   useEffect(() => {
@@ -2602,7 +2609,7 @@ export const App: React.FC = () => {
 
   // Also check quietly when switching back to HOME tab after >= 60s
   useEffect(() => {
-    if (!inMainApp || currentTab !== "HOME") return;
+    if (!inMainApp || !homeReady || currentTab !== "HOME") return;
     const latestSyncOrPollMs = Math.max(
       lastFeedSyncedAtRef.current,
       pendingFeedRef.current.fetchedAtMs
@@ -2613,7 +2620,7 @@ export const App: React.FC = () => {
       }, 450);
       return () => clearTimeout(t);
     }
-  }, [inMainApp, currentTab, checkPendingNewFeedSilently]);
+  }, [inMainApp, currentTab, homeReady, checkPendingNewFeedSilently]);
 
   const applyPendingNewTopicsNow = useCallback(() => {
     const nowMs = Date.now();
@@ -3617,6 +3624,10 @@ export const App: React.FC = () => {
           }}
           onToggleDark={toggleDarkPref}
         />
+          networkSettings={<NetworkRoutingSetting
+            mode={preferences.echRoutingMode}
+            onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })}
+          />}
       ) : (
         <>
           {/* 左侧导航栏 */}
@@ -3919,6 +3930,8 @@ export const App: React.FC = () => {
                     <HomeFeedPane
                       scrollToTopNonce={homeFeedScrollToTopNonce}
                       showHomeMotto={preferences.showHomeMotto}
+                      networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
+                        onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                       topics={topics}
                       categories={categories}
                       currentSort={currentSort}
@@ -4269,6 +4282,8 @@ export const App: React.FC = () => {
                 retryAt={feedRetryAt}
                 loadMoreError={loadMoreError}
                 loadMoreErrorIsChallenge429={loadMoreErrorIsChallenge429}
+                networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
+                  onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                 loadMoreRetryAt={loadMoreRetryAt}
                 cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                 isCompact={preferences.compactFeed}

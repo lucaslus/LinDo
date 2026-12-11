@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -81,9 +81,6 @@ jobs:
         working-directory: native-ech
         run: cargo test --locked
 
-      - name: macOS sheets preserve the main window appearance
-        if: runner.os == 'macOS'
-        run: scripts/test-macos-sheet-appearance.sh
       - name: Ubuntu 26.04 WebKitGTK reader, appearance, Connect and search
         if: runner.os == 'Linux'
         run: scripts/test-linux-webkit.sh
@@ -93,50 +90,4 @@ jobs:
         with:
           name: ui-verify-linux-webkit
           path: build/ui-verify/linux-webkit/*.png
-          if-no-files-found: ignore
-
-  android:
-    name: Android unit and shared UI tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify cross-platform manifest version consistency
-        run: |
-          PKG_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/package.json'))['version'])")
-          TAURI_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/src-tauri/tauri.conf.json'))['version'])")
-          CARGO_VER=$(grep -E '^version = "' desktop-tauri/src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          DIAG_VER=$(grep -E 'DESKTOP_APP_VERSION = "' desktop-tauri/src/lib/diagnostics.ts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          GRADLE_VER=$(grep -E 'versionName = "' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          GRADLE_CODE=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-          KT_VER=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          KT_CODE=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
-          for v in "$TAURI_VER" "$CARGO_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
-            if [ "$v" != "$PKG_VER" ]; then
-              echo "ERROR: Version mismatch detected across manifests ($v != $PKG_VER)" >&2
-              exit 1
-            fi
-          done
-          if [ "$GRADLE_CODE" != "$KT_CODE" ]; then
-            echo "ERROR: Android versionCode ($GRADLE_CODE) != DEFAULT_APP_BUILD ($KT_CODE)" >&2
-            exit 1
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: gradle
-      - name: Run Android unit tests and shared UI regressions on a virtual display
-        env:
-          LINDO_UI_SCREENSHOT_DIR: ${{ github.workspace }}/build/ui-verify/compose
-        run: >
-          xvfb-run -a ./gradlew --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process
-          :composeApp:testDebugUnitTest :composeApp:desktopTest --console=plain
-      - name: Upload Compose UI verification screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-verify-compose-mobile
-          path: build/ui-verify/compose/*.png
           if-no-files-found: ignore

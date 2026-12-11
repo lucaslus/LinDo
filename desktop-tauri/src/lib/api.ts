@@ -232,6 +232,19 @@ function formatHttpDiagDetail(
   return lines.join("\n");
 }
 
+export async function testForumConnection(): Promise<string> {
+  const response = await siteRequest("https://linux.do/about.json", "GET", undefined, {
+    "Cache-Control": "no-cache",
+    "X-LinDo-Connection-Probe": "1",
+  });
+  if (response.diag?.localCooldown) {
+    return "请求暂缓，请在冷却结束后再试";
+  }
+  if (!response.status) return "站点连接未完成，请检查当前网络";
+  const challenge = response.isChallenge ? " · 当前请求需要验证" : "";
+  return `站点已响应 · HTTP ${response.status}${challenge}`;
+}
+
 export async function siteRequest(
   url: string,
   method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
@@ -1163,10 +1176,11 @@ function extractDiscourseError(obj: any): string | null {
 function siteRateLimitError(res: SiteHttpResponse): SiteError {
   const wait = res.diag?.localCooldown ? 0 : res.rateLimitedMs ?? 0;
   const serverErr = extractDiscourseError(safeJson(res.body));
-  const isChallenge429 = Boolean(res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr);
+  const localChallengeBackoff = res.diag?.localCooldown && res.diag.isChallenge429;
+  const isChallenge429 = Boolean(localChallengeBackoff || (res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr));
   const reason = res.isChallenge ? "站点安全检查返回 HTTP 429" : "请求过于频繁";
   const fallback = wait > 0 ? `${reason}，请在 ${Math.ceil(wait / 1000)} 秒后再试` : `${reason}，请稍后再试`;
-  const message = serverErr || fallback;
+  const message = (localChallengeBackoff ? res.body : serverErr) || fallback;
   return new SiteError(message, { status: 429, retryAfterMs: wait, isChallenge429 });
 }
 

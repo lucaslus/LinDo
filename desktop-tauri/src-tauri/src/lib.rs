@@ -36,6 +36,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn lindo_macos_protect_main_webview(webview: *mut std::ffi::c_void);
+}
+
 pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static DROPPED_FILE_ALLOWLIST: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
 
@@ -3901,6 +3906,10 @@ pub fn run() {
             BridgeEngine::bind_app_handle(app.handle());
             bridge::enable_high_refresh();
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                main_win.with_webview(|webview| unsafe {
+                    lindo_macos_protect_main_webview(webview.inner());
+                })?;
                 let init_appearance = {
                     app.try_state::<Arc<BridgeEngine>>()
                         .map(|e| e.state.lock().unwrap().preferences.appearance.clone())

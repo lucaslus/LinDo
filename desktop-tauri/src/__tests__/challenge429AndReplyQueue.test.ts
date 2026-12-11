@@ -28,9 +28,21 @@ import { App } from "../App";
 import { HomeFeedPane } from "../components/HomeFeedPane";
 import { MessagesView } from "../components/SecondaryScreens";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, SiteError } from "../lib/api";
+import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, SiteError, testForumConnection } from "../lib/api";
 import { shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
+
+it("tests the selected route with one foreground read and reports the HTTP result without opening verification", async () => {
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue({ status: 403, isChallenge: true, body: "challenge" });
+  await expect(testForumConnection()).resolves.toBe("站点已响应 · HTTP 403 · 当前请求需要验证");
+  expect(invokeMock).toHaveBeenCalledTimes(1);
+  expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
+    url: "https://linux.do/about.json",
+    method: "GET",
+    headers: { "Cache-Control": "no-cache", "X-LinDo-Connection-Probe": "1" },
+  }));
+});
 
 const CURRENT_USER: UserProfile = {
   userId: 42,

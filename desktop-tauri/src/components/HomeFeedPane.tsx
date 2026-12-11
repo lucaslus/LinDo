@@ -70,6 +70,7 @@ interface HomeFeedPaneProps {
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onTriggerVerify: () => void;
+  networkSettings?: React.ReactNode;
   readerCollapsed?: boolean;
   centeredFeedMaxWidthPx?: number;
   scrollToTopNonce?: number;
@@ -390,6 +391,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onToggleCompact,
   onOpenAuth,
   onTriggerVerify,
+  networkSettings,
   readerCollapsed = false,
   centeredFeedMaxWidthPx,
   scrollToTopNonce = 0,
@@ -1481,6 +1483,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   {feedRecoveryAction ?? (!isAuthorized && errorMessage.includes("登录") ? "去登录" : "重试")}
                 </button>
               )}
+              <div className="mt-3 w-full max-w-xs text-left">{networkSettings}</div>
             </div>
           ) : (
             <div className="shrink-0 py-1">
