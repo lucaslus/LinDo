@@ -59,7 +59,7 @@ def configure_runner(work):
     hosts_entry = f'\n127.0.0.1 {HOST}\n'
     if WINDOWS:
         print('Trusting the generated fixture CA on the disposable Windows runner', flush=True)
-        subprocess.run(['certutil.exe', '-f', '-silent', '-addstore', 'Root', str(work / 'ca.crt')],
+        subprocess.run(['certutil.exe', '-f', '-addstore', 'Root', str(work / 'ca.crt')],
                        check=True, timeout=25)
         hosts = Path(os.environ['SystemRoot']) / 'System32/drivers/etc/hosts'
         with hosts.open('a', encoding='ascii') as stream:
