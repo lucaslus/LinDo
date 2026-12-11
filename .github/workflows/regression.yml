@@ -16,7 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        include:
+          - os: ubuntu-24.04
+            bundle: deb
+          - os: windows-latest
+            bundle: nsis
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -80,20 +84,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build the native app with the Issue 9 verification script
+      - name: Build the installer with the Issue 9 verification script
         working-directory: desktop-tauri
-        run: pnpm exec tauri build --debug --no-bundle --config ../scripts/fixtures/issue9/hosted-tauri.json -- --locked
+        run: pnpm exec tauri build --debug --bundles ${{ matrix.bundle }} --no-sign --config ../scripts/fixtures/issue9/hosted-tauri.json -- --locked
 
       - name: Issue 9 network UI on WebView2
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python scripts/fixtures/issue9/hosted-webview.py run --work "$env:RUNNER_TEMP/issue9" --binary desktop-tauri/src-tauri/target/debug/lindo-desktop.exe
+        run: |
+          $installer = Get-ChildItem desktop-tauri/src-tauri/target/debug/bundle/nsis/*-setup.exe
+          if (@($installer).Count -ne 1) { throw "Expected one NSIS test installer" }
+          $installDir = Join-Path $env:RUNNER_TEMP issue9-install
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "NSIS install failed: $($result.ExitCode)" }
+          $binary = Get-Item (Join-Path $installDir lindo-desktop.exe)
+          python scripts/fixtures/issue9/hosted-webview.py run --work "$env:RUNNER_TEMP/issue9" --binary $binary.FullName
 
       - name: Issue 9 network UI on WebKitGTK
         if: runner.os == 'Linux'
-        run: >-
-          dbus-run-session -- xvfb-run -a python scripts/fixtures/issue9/hosted-webview.py run
-          --work "$RUNNER_TEMP/issue9" --binary desktop-tauri/src-tauri/target/debug/lindo-desktop
+        run: |
+          shopt -s nullglob
+          bundles=(desktop-tauri/src-tauri/target/debug/bundle/deb/*.deb)
+          [[ "${#bundles[@]}" == 1 ]]
+          sudo dpkg -i "${bundles[0]}"
+          dbus-run-session -- xvfb-run -a python scripts/fixtures/issue9/hosted-webview.py run \
+            --work "$RUNNER_TEMP/issue9" --binary "$(command -v lindo-desktop)"
 
       - name: Upload Issue 9 logs
         if: always()
