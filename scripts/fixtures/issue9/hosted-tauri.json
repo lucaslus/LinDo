@@ -1,0 +1,5 @@
+{
+  "build": {
+    "beforeBuildCommand": "pnpm build && python ../scripts/fixtures/issue9/hosted-webview.py stage"
+  }
+}

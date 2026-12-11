@@ -76,6 +76,33 @@ jobs:
         working-directory: desktop-tauri/src-tauri
         run: cargo test --locked --lib
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the native app with the Issue 9 verification script
+        working-directory: desktop-tauri
+        run: pnpm exec tauri build --debug --no-bundle --config ../scripts/fixtures/issue9/hosted-tauri.json -- --locked
+
+      - name: Issue 9 network UI on WebView2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python scripts/fixtures/issue9/hosted-webview.py run --work "$env:RUNNER_TEMP/issue9" --binary desktop-tauri/src-tauri/target/debug/lindo-desktop.exe
+
+      - name: Issue 9 network UI on WebKitGTK
+        if: runner.os == 'Linux'
+        run: >-
+          dbus-run-session -- xvfb-run -a python scripts/fixtures/issue9/hosted-webview.py run
+          --work "$RUNNER_TEMP/issue9" --binary desktop-tauri/src-tauri/target/debug/lindo-desktop
+
+      - name: Upload Issue 9 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue9-${{ matrix.os }}
+          path: ${{ runner.temp }}/issue9/*.log
+          if-no-files-found: ignore
+
       - name: Run native-ech Rust gateway tests (ECH rotation, DoH & proxy)
         if: runner.os == 'Linux'
         working-directory: native-ech

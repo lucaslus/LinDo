@@ -5550,6 +5550,10 @@ export const ProfileSettingsView: React.FC<{
           {/* 6. 通用 */}
           <div className="lindo-hairline-b">
             <GroupHeader title="通用" />
+            <NetworkRoutingSetting
+              mode={preferences.echRoutingMode}
+              onSelect={(echRoutingMode) => onUpdatePreferences({ ...preferences, echRoutingMode })}
+            />
             {(() => {
               const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
               return (
@@ -5564,10 +5568,6 @@ export const ProfileSettingsView: React.FC<{
               );
             })()}
             <SettingRow
-            <NetworkRoutingSetting
-              mode={preferences.echRoutingMode}
-              onSelect={(echRoutingMode) => onUpdatePreferences({ ...preferences, echRoutingMode })}
-            />
               icon={<LinDoIcons.Trash size={19} />}
               title="清理本地缓存"
               value={cacheClearedNotice ?? ""}
@@ -8377,20 +8377,6 @@ const ExpandableSetting: React.FC<{
   </div>
 );
 
-/** 1:1 对齐移动端 SettingsChoices：无硬描边等宽柔和圆角分段块 */
-function SettingsSegmentedChoices<K extends string>({
-  options,
-  selected,
-  onSelect,
-}: {
-  options: Array<{ key: K; label: string; visual?: React.ReactNode }>;
-  selected: K;
-  onSelect: (key: K) => void;
-}) {
-  const perColWidth = options.some((opt) => opt.label.length > 5) ? 144 : 124;
-  return (
-    <div
-      role="radiogroup"
 export function NetworkRoutingSetting({ mode, onSelect }: {
   mode: UserPreferences["echRoutingMode"];
   onSelect: (mode: "smart_auto" | "system_default") => void;
@@ -8453,6 +8439,20 @@ export function NetworkRoutingSetting({ mode, onSelect }: {
   );
 }
 
+/** 1:1 对齐移动端 SettingsChoices：无硬描边等宽柔和圆角分段块 */
+function SettingsSegmentedChoices<K extends string>({
+  options,
+  selected,
+  onSelect,
+}: {
+  options: Array<{ key: K; label: string; visual?: React.ReactNode }>;
+  selected: K;
+  onSelect: (key: K) => void;
+}) {
+  const perColWidth = options.some((opt) => opt.label.length > 5) ? 144 : 124;
+  return (
+    <div
+      role="radiogroup"
       className="grid gap-1.5"
       style={{
         gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,

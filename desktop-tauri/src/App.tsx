@@ -319,9 +319,9 @@ export const App: React.FC = () => {
     feed: FeedReadRecovery; more: FeedReadRecovery; reader: boolean; message: boolean;
   }>({ feed: "idle", more: "idle", reader: false, message: false });
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [homeReadyAccount, setHomeReadyAccount] = useState<string>();
   const [feedErrorIsChallenge429, setFeedErrorIsChallenge429] = useState(false);
   const [feedRetryAt, setFeedRetryAt] = useState(0);
-  const [homeReadyAccount, setHomeReadyAccount] = useState<string>();
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [loadMoreErrorIsChallenge429, setLoadMoreErrorIsChallenge429] = useState(false);
   const [loadMoreRetryAt, setLoadMoreRetryAt] = useState(0);
@@ -873,9 +873,9 @@ export const App: React.FC = () => {
           );
         }
         feedLoadedOnceRef.current = true;
+        setHomeReadyAccount(currentUser?.username ?? "");
         setTopics(res.topics);
         setFeedPage(0);
-        setHomeReadyAccount(currentUser?.username ?? "");
         setHasMoreTopics(res.hasMore);
         lastFeedSyncedAtRef.current = Date.now();
       } catch (err: any) {
@@ -2230,11 +2230,11 @@ export const App: React.FC = () => {
           dispatchVerification({ type: "attention", needed });
           if (needed) setCfAttentionDismissed(false);
         }),
-        listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
-          if (ev.payload?.visible) {
         listen("lindo://cf-origin-without-challenge", () => {
           setGlobalNotice("已连接到站点，本轮没有可完成的安全验证");
         }),
+        listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
+          if (ev.payload?.visible) {
             setChallengeLoopHint(ev.payload);
           } else {
             setChallengeLoopHint(null);
@@ -3622,12 +3622,12 @@ export const App: React.FC = () => {
             setIsGuestMode(true);
             setAuthStatusHint(null);
           }}
-          onToggleDark={toggleDarkPref}
-        />
           networkSettings={<NetworkRoutingSetting
             mode={preferences.echRoutingMode}
             onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })}
           />}
+          onToggleDark={toggleDarkPref}
+        />
       ) : (
         <>
           {/* 左侧导航栏 */}
@@ -3928,10 +3928,10 @@ export const App: React.FC = () => {
                     />
                   ) : (
                     <HomeFeedPane
-                      scrollToTopNonce={homeFeedScrollToTopNonce}
-                      showHomeMotto={preferences.showHomeMotto}
                       networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                         onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
+                      scrollToTopNonce={homeFeedScrollToTopNonce}
+                      showHomeMotto={preferences.showHomeMotto}
                       topics={topics}
                       categories={categories}
                       currentSort={currentSort}
@@ -4278,12 +4278,12 @@ export const App: React.FC = () => {
                 isLoadingMore={loadingMoreTopics}
                 hasMore={hasMoreTopics}
                 errorMessage={feedError}
+                networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
+                  onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                 errorIsChallenge429={feedErrorIsChallenge429}
                 retryAt={feedRetryAt}
                 loadMoreError={loadMoreError}
                 loadMoreErrorIsChallenge429={loadMoreErrorIsChallenge429}
-                networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
-                  onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                 loadMoreRetryAt={loadMoreRetryAt}
                 cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                 isCompact={preferences.compactFeed}
