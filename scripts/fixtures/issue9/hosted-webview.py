@@ -51,14 +51,16 @@ def configure_runner(work):
          '-CAcreateserial', '-extfile', 'extensions.cnf', '-out', 'leaf.crt'],
     ]
     for args in commands:
-        result = subprocess.run([openssl, *args], cwd=work, capture_output=True, text=True)
+        result = subprocess.run([openssl, *args], cwd=work, capture_output=True, text=True, timeout=20)
         if result.returncode:
             raise RuntimeError(result.stderr)
     subprocess.run([openssl, 'verify', '-CAfile', 'ca.crt', '-verify_hostname', HOST, 'leaf.crt'],
-                   cwd=work, check=True)
+                   cwd=work, check=True, timeout=10)
     hosts_entry = f'\n127.0.0.1 {HOST}\n'
     if WINDOWS:
-        subprocess.run(['certutil.exe', '-f', '-user', '-addstore', 'Root', str(work / 'ca.crt')], check=True)
+        print('Trusting the generated fixture CA on the disposable Windows runner', flush=True)
+        subprocess.run(['certutil.exe', '-f', '-silent', '-addstore', 'Root', str(work / 'ca.crt')],
+                       check=True, timeout=25)
         hosts = Path(os.environ['SystemRoot']) / 'System32/drivers/etc/hosts'
         with hosts.open('a', encoding='ascii') as stream:
             stream.write(hosts_entry)
@@ -71,6 +73,7 @@ def configure_runner(work):
     resolved = {answer[4][0] for answer in socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)}
     if resolved != {'127.0.0.1'}:
         raise RuntimeError(f'Fixture is not using an isolated origin: {resolved}')
+    print(f'Fixture hostname {HOST} is confined to {resolved}', flush=True)
 
 
 def smoke(work, binary):
@@ -118,13 +121,24 @@ def smoke(work, binary):
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(work / 'leaf.crt', work / 'leaf.key')
-    with http.server.ThreadingHTTPServer(('127.0.0.1', 443), Origin) as server:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+
+    class TlsOrigin(http.server.ThreadingHTTPServer):
+        def get_request(self):
+            connection, address = super().get_request()
+            connection.settimeout(5)
+            try:
+                return context.wrap_socket(connection, server_side=True), address
+            except OSError:
+                connection.close()
+                raise
+
+    with TlsOrigin(('127.0.0.1', 443), Origin) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             with (work / 'application.log').open('w', encoding='utf-8') as log:
                 process = subprocess.Popen([str(binary)], stdout=log, stderr=subprocess.STDOUT)
+                print(f'Started installed application, PID {process.pid}', flush=True)
                 try:
                     if not finished.wait(65):
                         raise RuntimeError(f'No WebView result; app exit status: {process.poll()}, requests: {dict(requests)}')
@@ -134,7 +148,11 @@ def smoke(work, binary):
                 finally:
                     if process.poll() is None:
                         process.terminate()
-                        process.wait(timeout=10)
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
         finally:
             server.shutdown()
             thread.join(timeout=5)

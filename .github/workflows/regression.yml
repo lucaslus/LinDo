@@ -90,6 +90,7 @@ jobs:
 
       - name: Issue 9 network UI on WebView2
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $installer = Get-ChildItem desktop-tauri/src-tauri/target/debug/bundle/nsis/*-setup.exe
@@ -102,6 +103,7 @@ jobs:
 
       - name: Issue 9 network UI on WebKitGTK
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
           shopt -s nullglob
           bundles=(desktop-tauri/src-tauri/target/debug/bundle/deb/*.deb)
