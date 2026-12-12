@@ -1,0 +1,3239 @@
+import { inputMethod } from '@kit.IMEKit';
+import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';
+import { LinDoCopy } from '../core/copy/LinDoCopy';
+import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import {
+  BookmarkRowItem,
+  CurrentUserProfile,
+  FollowFeedRow,
+  formatRelativeTime,
+  GrantedBadgeItem,
+  stripHtmlToPlainText,
+  TopicSummary,
+  TopicUser,
+  UserActivityRow
+} from '../core/model/LinuxDoModels';
+import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
+import { EchImageCache } from '../core/network/EchImageCache';
+import {
+  LocalDraftEntry,
+  ReadHistoryEntry,
+  SavedAccountEntry,
+  SessionStore
+} from '../core/storage/SessionStore';
+import {
+  AppearanceMode,
+  BRAND_THEMES,
+  BrandThemeKey,
+  BrandThemeSpec,
+  DEFAULT_LIGHT_PALETTE,
+  FONT_SCALE_LABELS,
+  FONT_SCALE_PRESETS,
+  LinDoPalette,
+  withHexAlpha
+} from '../core/theme/LinDoPalette';
+import {
+  APP_STORAGE_KEYBOARD_HEIGHT_VP,
+  BackNavigationBridge,
+  HARMONY_LIST_CACHED_COUNT,
+  HARMONY_LIST_FLING_SPEED_LIMIT,
+  HARMONY_LIST_FRICTION
+} from '../state/AppState';
+import { AccountSettingsContent } from '../ui/AccountSettingsContent';
+import {
+  CustomizationSetting,
+  DEFAULT_DISCOVER_SECTION_ORDER,
+  DEFAULT_NAV_ORDER,
+  DiscoverSectionKey,
+  NavigationItemKey,
+  parseDiscoverSectionOrder,
+  parseNavOrder,
+  serializeDiscoverSectionOrder,
+  serializeNavOrder
+} from '../ui/CommunityCustomization';
+import { DebugDiagnosticsSheet } from '../ui/DebugDiagnosticsSheet';
+import { DraftsSheet } from '../ui/DraftsSheet';
+import { APP_ICON_ARTWORKS, AppIconArtworkKey, AppIconBgKey, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
+import {
+  LinearPulseLoadingFooter,
+  LinDoEmptyState,
+  LinDoLoadingIndicator,
+  LinDoStatusNotice
+} from '../ui/LinDoMascot';
+import { LindoAboutPage } from '../ui/LindoAboutPage';
+import {
+  ExpandableSettingRow,
+  SettingsActionRow,
+  SettingsAppearanceChoices,
+  SettingsChoiceItem,
+  SettingsChoices,
+  SettingsFontSlider,
+  SettingsGroupHeader,
+  SettingsThemeChoices,
+  SettingsToggleRow
+} from '../ui/SettingsControls';
+import { LinDoIcon } from '../ui/components/LinDoIcons';
+import {
+  BadgeDetailBottomSheet,
+  PostGrantedBadgeIcon,
+  SmartAvatar,
+  UniversalBadgeChip,
+  UserTitleTag
+} from '../ui/components/SmartAvatarAndBadges';
+
+@Component
+struct ProfileShortcutTile {
+  @Prop icon: string = '';
+  @Prop label: string = '';
+  @Prop countNum: number = 0;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  onClickTile: () => void = () => {};
+  @State private pressed: boolean = false;
+
+  build() {
+    Column({ space: 4 }) {
+      LinDoIcon({ name: this.icon, sizeVp: 20, color: this.palette.inkPrimary })
+      Text(this.label)
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.inkPrimary)
+        .maxLines(1)
+      Text(this.countNum > 0 ? this.countNum.toString() : ' ')
+        .fontSize(10.5)
+        .fontColor(this.palette.inkTertiary)
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .padding({ top: 10, bottom: 10, left: 4, right: 4 })
+    .borderRadius(10)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor(this.pressed ? this.palette.cardSurface : Color.Transparent)
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.pressed = true;
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        this.pressed = false;
+      }
+    })
+    .onClick(() => {
+      this.onClickTile();
+    })
+  }
+}
+
+@Component
+struct ProfileSubSheetHeader {
+  @Prop title: string = '';
+  @Prop rightLabel: string = '';
+  @Prop topAvoidVp: number = 0;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  onBack: () => void = () => {};
+  onRightClick: () => void = () => {};
+
+  build() {
+    Column() {
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
+        }
+        .width(42)
+        .height(42)
+        .onClick(() => {
+          this.onBack();
+        })
+
+        Text(this.title)
+          .layoutWeight(1)
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.inkPrimary)
+          .maxLines(1)
+
+        if (this.rightLabel.length > 0) {
+          Text(this.rightLabel)
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette.accent)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(12)
+            .backgroundColor(withHexAlpha(this.palette.accent, '16'))
+            .onClick(() => {
+              this.onRightClick();
+            })
+        }
+      }
+      .width('100%')
+      .height(52 + this.topAvoidVp)
+      .padding({ left: 8, right: 16, top: this.topAvoidVp })
+      .backgroundColor(this.palette.cardSurface)
+      .alignItems(VerticalAlign.Center)
+
+      Divider().color(this.palette.hairline).strokeWidth(0.5)
+    }
+    .width('100%')
+  }
+}
+
+type ProfileSubSheet =
+  'none' | 'bookmarks' | 'history' | 'drafts' | 'activity' | 'badges' | 'follow' | 'accounts' | 'about' | 'diagnostics';
+type BadgeWallMode = 'earned' | 'all';
+type ActivityFilterTabKey = '1,4,5' | '4' | '5' | '1' | 'pending';
+type FollowSubTabKey = 'feed' | 'following' | 'followers';
+
+class ActivityTabOption {
+  filter: ActivityFilterTabKey;
+  label: string;
+
+  constructor(filter: ActivityFilterTabKey, label: string) {
+    this.filter = filter;
+    this.label = label;
+  }
+}
+
+class BadgeTierOption {
+  tierId: number;
+  label: string;
+
+  constructor(tierId: number, label: string) {
+    this.tierId = tierId;
+    this.label = label;
+  }
+}
+
+class FollowTabOption {
+  key: FollowSubTabKey;
+  label: string;
+
+  constructor(key: FollowSubTabKey, label: string) {
+    this.key = key;
+    this.label = label;
+  }
+}
+
+const ACTIVITY_TABS: ActivityTabOption[] = [
+  new ActivityTabOption('1,4,5', '全部'),
+  new ActivityTabOption('4', '话题'),
+  new ActivityTabOption('5', '回复'),
+  new ActivityTabOption('1', '赞过'),
+  new ActivityTabOption('pending', '待审')
+];
+
+const FOLLOW_TABS: FollowTabOption[] = [
+  new FollowTabOption('feed', '关注动态'),
+  new FollowTabOption('following', '正在关注'),
+  new FollowTabOption('followers', '关注者')
+];
+
+const BADGE_TIERS: BadgeTierOption[] = [
+  new BadgeTierOption(0, '全部'),
+  new BadgeTierOption(1, '金'),
+  new BadgeTierOption(2, '银'),
+  new BadgeTierOption(3, '铜')
+];
+
+/**
+ * 1:1 复刻 Android `我的` 与设置页：
+ * - 单一连续 `cardSurface` 表面 + 组间全宽发丝线 + 组内 `50vp` 缩进分隔线（取消 8vp 灰底条）；
+ * - 52vp `SmartAvatar` + `18fp Bold` 昵称 + `Lv.N` + `@username` + `UserTitleTag`；
+ * - 14vp 圆角 `subtleSurface` 4 快捷条（收藏 / 历史[含搜索] / 草稿[DraftsSheet] / 活动[4 筛选]）；
+ * - 徽章横滚条 + 社区徽章墙（已获 / 全站 + 搜索 + 金银铜筛选）；
+ * - 严格对齐 4 分组（社区与账号 / 外观 / 阅读 / 通用）与独立红色退出行。
+ */
+@Component
+export struct ProfileTabView {
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop fontScale: number = 1.0;
+  @Prop fontScaleIndex: number = 2;
+  @Prop appearanceMode: AppearanceMode = 'system';
+  @Prop themeKey: BrandThemeKey = 'WARM_ORANGE';
+  @Prop isCompactFeed: boolean = true;
+  @Prop wideSplitEnabled: boolean = true;
+  @Prop enableAnimations: boolean = true;
+  @Prop showHomeMotto: boolean = false;
+  @Prop autoOpenFirstTopic: boolean = false;
+  @Prop keepOpenTopics: boolean = false;
+  @Prop rememberReadingFloor: boolean = true;
+  @Prop @Watch('onNavOrderCsvChanged') navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
+  @Prop @Watch('onDiscoverOrderCsvChanged') discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
+  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconBg: AppIconBgKey = 'system';
+  @Prop isWideSplit: boolean = false;
+  @Prop windowSupportsWide: boolean = false;
+  @Prop windowWidthVp: number = 390;
+  @Prop hasUpdate: boolean = false;
+  @Prop latestVersion: string = '';
+  @Prop betaChecking: boolean = false;
+  @Prop echRoutingMode: string = 'smart_auto';
+  @Prop echActiveRouteLabel: string = '';
+
+  @Prop topAvoidVp: number = 0;
+  @Prop bottomClearanceVp: number = 96;
+  @Prop @Watch('onCurrentUserChanged') currentUser: CurrentUserProfile | null = null;
+  @Prop savedAccounts: SavedAccountEntry[] = [];
+  @Prop userBadges: GrantedBadgeItem[] = [];
+  @Prop historyCount: number = 0;
+  @Prop draftCount: number = 0;
+  @Prop @Watch('onExternalBadgeSignal') openBadgesSignal: number = 0;
+
+  onConsumeOpenBadgesSignal: () => void = () => {};
+  onWebLogin: () => void = () => {};
+  onBrowserAuthLogin: (() => void) | null = null;
+  onReloginAccount: ((acc: SavedAccountEntry) => void) | null = null;
+  onOpenQrLogin: () => void = () => {};
+  onOpenAccountSwitcher: () => void = () => {};
+  onSwitchAccount: (acc: SavedAccountEntry) => void = () => {};
+  onRemoveSavedAccount: (username: string) => void = () => {};
+  onLogout: () => void = () => {};
+  onInspectSelf: () => void = () => {};
+  onInspectUser: (username: string) => void = () => {};
+  onUpdateUserTitle: (nextTitle: string) => void = () => {};
+  onOpenConnect: () => void = () => {};
+  onOpenPortalUrl: (url: string, title: string) => void = () => {};
+  onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};
+  onOpenDraftInComposer: (draft: LocalDraftEntry) => void = () => {};
+  onDraftsOrHistoryChanged: () => void = () => {};
+  onSelectAppearance: (mode: AppearanceMode) => void = () => {};
+  onSelectTheme: (key: BrandThemeKey) => void = () => {};
+  onSelectFontScaleIndex: (idx: number) => void = () => {};
+  onToggleCompactFeed: (val: boolean) => void = () => {};
+  onToggleWideSplit: (val: boolean) => void = () => {};
+  onToggleAnimations: (val: boolean) => void = () => {};
+  onEchRoutingModeChange: (mode: string) => void = () => {};
+  onToggleShowHomeMotto: (val: boolean) => void = () => {};
+  onToggleAutoOpenFirstTopic: (val: boolean) => void = () => {};
+  onToggleKeepOpenTopics: (val: boolean) => void = () => {};
+  onToggleRememberReadingFloor: (val: boolean) => void = () => {};
+  onUpdateNavOrderCsv: (csv: string) => void = () => {};
+  onUpdateDiscoverSectionOrderCsv: (csv: string) => void = () => {};
+  onOpenAppIconPicker: () => void = () => {};
+  onCheckUpdate: () => void = () => {};
+  onCheckBetaUpdate: () => void = () => {};
+  onToggleDarkQuick: () => void = () => {};
+  onToast: (msg: string) => void = () => {};
+  onSubOverlayChanged: (active: boolean) => void = () => {};
+
+  // 二级子页与弹窗
+  @State @Watch('notifySubOverlayState') private activeSheet: ProfileSubSheet = 'none';
+  @State private parsedNavOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
+  @State private parsedDiscoverOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
+  @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
+  @State @Watch('notifySubOverlayState') private showLogoutConfirm: boolean = false;
+  @State @Watch('notifySubOverlayState') private showExportConfirm: boolean = false;
+  @State @Watch('notifySubOverlayState') private showClearCacheConfirm: boolean = false;
+  @State @Watch('notifySubOverlayState') private showClearHistoryConfirm: boolean = false;
+  @State @Watch('notifySubOverlayState') private showFeedbackDialog: boolean = false;
+  @State @Watch('notifySubOverlayState') private showBetaConfirm: boolean = false;
+  @State private appIconRowPressed: boolean = false;
+  @State private logoutRowPressed: boolean = false;
+  @State private exportingData: boolean = false;
+  @State private removingBookmarkId: number = 0;
+
+  // 子页数据源
+  @State private bookmarks: BookmarkRowItem[] = [];
+  @State private bookmarksLoading: boolean = false;
+  @State private bookmarksError: string = '';
+
+  @State private readHistory: ReadHistoryEntry[] = [];
+  @State private historyQuery: string = '';
+  @State private historyPage: number = 0;
+  @State private historyHasMore: boolean = false;
+  @State private historyLoadingMore: boolean = false;
+  @State private drafts: LocalDraftEntry[] = [];
+
+  @State private activityRows: UserActivityRow[] = [];
+  @State private activityFilter: ActivityFilterTabKey = '1,4,5';
+  @State private activityLoading: boolean = false;
+  @State private activityLoadingMore: boolean = false;
+  @State private activityHasMore: boolean = false;
+  @State private activityError: string = '';
+
+  // 社区徽章墙状态
+  @State private badgeMode: BadgeWallMode = 'earned';
+  @State private badgeQuery: string = '';
+  @State private badgeTierFilter: number = 0;
+  @State private badgeAllowTitleOnly: boolean = false;
+  @State private allCommunityBadges: GrantedBadgeItem[] = [];
+  @State private allBadgesLoading: boolean = false;
+  @State @Watch('notifySubOverlayState') private selectedBadgeDetail: GrantedBadgeItem | null = null;
+  @State private badgeTitleBusy: boolean = false;
+
+  // 关注网络子页状态
+  @State private followSubTab: FollowSubTabKey = 'feed';
+  @State private followLoading: boolean = false;
+  @State private followError: string = '';
+  @State private followFeedRows: FollowFeedRow[] = [];
+  @State private followingUsers: TopicUser[] = [];
+  @State private followerUsers: TopicUser[] = [];
+
+  private backInterceptorId: number = 0;
+  private disposed: boolean = false;
+  private bookmarksReqSeq: number = 0;
+  private historyReqSeq: number = 0;
+  private activityReqSeq: number = 0;
+  private followReqSeq: number = 0;
+  private lastUserKey: string = '';
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    this.parsedNavOrder = parseNavOrder(this.navOrderCsv);
+    this.parsedDiscoverOrder = parseDiscoverSectionOrder(this.discoverSectionOrderCsv);
+    this.lastUserKey = this.currentUser !== null ? this.currentUser.username : '';
+    this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleProfileBackPress(), 10);
+    if (this.openBadgesSignal > 0) {
+      this.activeSheet = 'badges';
+      this.onConsumeOpenBadgesSignal();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.bookmarksReqSeq += 1;
+    this.historyReqSeq += 1;
+    this.activityReqSeq += 1;
+    this.followReqSeq += 1;
+    if (this.backInterceptorId > 0) {
+      BackNavigationBridge.unregister(this.backInterceptorId);
+      this.backInterceptorId = 0;
+    }
+    this.onSubOverlayChanged(false);
+  }
+
+  private notifySubOverlayState(): void {
+    const active: boolean = this.activeSheet !== 'none' ||
+      this.selectedBadgeDetail !== null ||
+      this.showLogoutConfirm ||
+      this.showExportConfirm ||
+      this.showClearCacheConfirm ||
+      this.showClearHistoryConfirm ||
+      this.showFeedbackDialog ||
+      this.showBetaConfirm;
+    this.onSubOverlayChanged(active);
+  }
+
+  private handleProfileBackPress(): boolean {
+    if (this.showLogoutConfirm) {
+      this.showLogoutConfirm = false;
+      return true;
+    }
+    if (this.showExportConfirm) {
+      this.showExportConfirm = false;
+      return true;
+    }
+    if (this.showClearCacheConfirm) {
+      this.showClearCacheConfirm = false;
+      return true;
+    }
+    if (this.showClearHistoryConfirm) {
+      this.showClearHistoryConfirm = false;
+      return true;
+    }
+    if (this.showFeedbackDialog) {
+      this.showFeedbackDialog = false;
+      return true;
+    }
+    if (this.showBetaConfirm) {
+      this.showBetaConfirm = false;
+      return true;
+    }
+    if (this.selectedBadgeDetail !== null) {
+      this.selectedBadgeDetail = null;
+      return true;
+    }
+    if (this.activeSheet !== 'none') {
+      this.dismissKeyboard();
+      this.activeSheet = 'none';
+      return true;
+    }
+    return false;
+  }
+
+  private onNavOrderCsvChanged(): void {
+    this.parsedNavOrder = parseNavOrder(this.navOrderCsv);
+  }
+
+  private onDiscoverOrderCsvChanged(): void {
+    this.parsedDiscoverOrder = parseDiscoverSectionOrder(this.discoverSectionOrderCsv);
+  }
+
+  private onCurrentUserChanged(): void {
+    const nextKey: string = this.currentUser !== null ? this.currentUser.username : '';
+    if (nextKey === this.lastUserKey) {
+      return;
+    }
+    this.lastUserKey = nextKey;
+    this.bookmarksReqSeq += 1;
+    this.historyReqSeq += 1;
+    this.activityReqSeq += 1;
+    this.followReqSeq += 1;
+    this.bookmarks = [];
+    this.bookmarksLoading = false;
+    this.bookmarksError = '';
+    this.activityRows = [];
+    this.activityLoading = false;
+    this.activityLoadingMore = false;
+    this.activityHasMore = false;
+    this.activityError = '';
+    this.followFeedRows = [];
+    this.followingUsers = [];
+    this.followerUsers = [];
+    this.followLoading = false;
+    this.followError = '';
+    this.historyLoadingMore = false;
+    this.selectedBadgeDetail = null;
+    this.removingBookmarkId = 0;
+    if (this.activeSheet === 'drafts') {
+      this.drafts = SessionStore.loadDrafts(nextKey);
+    } else if (this.activeSheet === 'history') {
+      this.readHistory = SessionStore.loadReadHistory();
+    } else if (
+      nextKey.length === 0 &&
+      (this.activeSheet === 'bookmarks' || this.activeSheet === 'activity' || this.activeSheet === 'follow')
+    ) {
+      this.activeSheet = 'none';
+    }
+  }
+
+  private dismissKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_err) {
+      // ignore
+    }
+    try {
+      inputMethod.getController().stopInputSession().catch(() => {
+        // ignore
+      });
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  private onExternalBadgeSignal(): void {
+    if (this.openBadgesSignal > 0) {
+      this.activeSheet = 'badges';
+      this.onConsumeOpenBadgesSignal();
+    }
+  }
+
+  private openBookmarksSheet(): void {
+    if (this.currentUser === null) {
+      this.onWebLogin();
+      return;
+    }
+    this.activeSheet = 'bookmarks';
+    this.loadBookmarks();
+  }
+
+  private async loadBookmarks(): Promise<void> {
+    if (this.currentUser === null) {
+      return;
+    }
+    const seq: number = ++this.bookmarksReqSeq;
+    const owner: string = this.currentUser.username;
+    this.bookmarksLoading = true;
+    this.bookmarksError = '';
+    const res: ApiResult<BookmarkRowItem[]> = await DiscourseClient.fetchUserBookmarks(owner, 0);
+    if (this.disposed || seq !== this.bookmarksReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+      return;
+    }
+    this.bookmarksLoading = false;
+    if (res.ok && res.data !== null) {
+      this.bookmarks = res.data;
+    } else {
+      this.bookmarksError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载收藏列表';
+    }
+  }
+
+  private mergeReadTopics(base: ReadHistoryEntry[], remoteTopics: TopicSummary[]): ReadHistoryEntry[] {
+    const merged: ReadHistoryEntry[] = base.slice();
+    const seen: Set<number> = new Set<number>();
+    for (let i = 0; i < merged.length; i++) {
+      seen.add(merged[i].topicId);
+    }
+    for (let i = 0; i < remoteTopics.length; i++) {
+      const t: TopicSummary = remoteTopics[i];
+      if (t.id <= 0 || seen.has(t.id)) {
+        continue;
+      }
+      seen.add(t.id);
+      const entry: ReadHistoryEntry = new ReadHistoryEntry();
+      entry.topicId = t.id;
+      entry.title = t.title;
+      entry.categoryName = t.categoryName;
+      entry.lastFloor = Math.max(1, t.lastReadPostNumber);
+      entry.visitedAtMs = Date.now() - (i + 1) * 60000;
+      merged.push(entry);
+    }
+    return merged;
+  }
+
+  private openHistorySheet(): void {
+    this.readHistory = SessionStore.loadReadHistory();
+    this.historyQuery = '';
+    this.historyPage = 0;
+    this.historyHasMore = this.currentUser !== null;
+    this.activeSheet = 'history';
+    if (this.currentUser !== null) {
+      this.loadMoreRemoteHistory(true);
+    }
+  }
+
+  private async loadMoreRemoteHistory(reset: boolean = false): Promise<void> {
+    if (this.currentUser === null || (!reset && this.historyLoadingMore)) {
+      return;
+    }
+    const seq: number = ++this.historyReqSeq;
+    const owner: string = this.currentUser.username;
+    const targetPage: number = reset ? 0 : (this.historyPage + 1);
+    this.historyLoadingMore = true;
+    const res: ApiResult<TopicSummary[]> = await DiscourseClient.fetchReadTopics(targetPage);
+    if (this.disposed || seq !== this.historyReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+      return;
+    }
+    this.historyLoadingMore = false;
+    if (res.ok && res.data !== null) {
+      this.historyPage = targetPage;
+      this.readHistory = this.mergeReadTopics(this.readHistory, res.data);
+      this.historyHasMore = res.data.length >= 20;
+    } else {
+      this.historyHasMore = false;
+    }
+  }
+
+  private filteredHistory(): ReadHistoryEntry[] {
+    const q: string = this.historyQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.readHistory;
+    }
+    const rawTokens: string[] = q.split(/\s+/);
+    const tokens: string[] = [];
+    for (let i = 0; i < rawTokens.length; i++) {
+      if (rawTokens[i].length > 0) {
+        tokens.push(rawTokens[i]);
+      }
+    }
+    if (tokens.length === 0) {
+      return this.readHistory;
+    }
+    const out: ReadHistoryEntry[] = [];
+    for (let i = 0; i < this.readHistory.length; i++) {
+      const h: ReadHistoryEntry = this.readHistory[i];
+      const hay: string = (h.title + ' ' + h.categoryName).toLowerCase();
+      let allMatched: boolean = true;
+      for (let t = 0; t < tokens.length; t++) {
+        if (!hay.includes(tokens[t])) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (allMatched) {
+        out.push(h);
+      }
+    }
+    return out;
+  }
+
+  private openDraftsSheet(): void {
+    const owner: string = this.currentUser !== null ? this.currentUser.username : '';
+    this.drafts = SessionStore.loadDrafts(owner);
+    this.activeSheet = 'drafts';
+  }
+
+  private async removeBookmark(bm: BookmarkRowItem): Promise<void> {
+    if (bm.id <= 0 || this.removingBookmarkId > 0) {
+      return;
+    }
+    this.removingBookmarkId = bm.id;
+    const res: ApiResult<number> = await DiscourseClient.togglePostBookmark(bm.bookmarkableId, bm.id);
+    this.removingBookmarkId = 0;
+    if (res.ok) {
+      this.bookmarks = this.bookmarks.filter((item: BookmarkRowItem) => item.id !== bm.id);
+      this.onToast('已取消收藏');
+    } else {
+      this.onToast(res.errorMessage.length > 0 ? res.errorMessage : '移除书签失败，请稍后重试');
+    }
+  }
+
+  private clearAllDraftsNow(): void {
+    const owner: string = this.currentUser !== null ? this.currentUser.username : '';
+    SessionStore.clearDraftsForOwner(owner);
+    this.drafts = [];
+    this.onDraftsOrHistoryChanged();
+    this.onToast('已清空全部本地草稿');
+  }
+
+  private earnedBadgesTotalGrants(): number {
+    let total: number = 0;
+    for (let i = 0; i < this.userBadges.length; i++) {
+      total += Math.max(1, this.userBadges[i].grantCount);
+    }
+    return total;
+  }
+
+  private cleanBadgeDesc(raw: string): string {
+    return stripHtmlToPlainText(raw, false).trim();
+  }
+
+  private deleteDraftByKey(draftKey: string): void {
+    const owner: string = this.currentUser !== null ? this.currentUser.username : '';
+    SessionStore.deleteDraft(owner, draftKey);
+    this.drafts = SessionStore.loadDrafts(owner);
+    this.onDraftsOrHistoryChanged();
+  }
+
+  private openActivitySheet(initialFilter: ActivityFilterTabKey = '1,4,5'): void {
+    if (this.currentUser === null) {
+      this.onWebLogin();
+      return;
+    }
+    this.activityFilter = initialFilter;
+    this.activeSheet = 'activity';
+    this.loadActivity(true);
+  }
+
+  private async loadActivity(reset: boolean = true): Promise<void> {
+    if (this.currentUser === null) {
+      return;
+    }
+    if (!reset && (this.activityLoadingMore || !this.activityHasMore || this.activityFilter === 'pending')) {
+      return;
+    }
+    const seq: number = ++this.activityReqSeq;
+    const owner: string = this.currentUser.username;
+    const filterKey: ActivityFilterTabKey = this.activityFilter;
+    if (reset) {
+      this.activityLoading = true;
+      this.activityLoadingMore = false;
+      this.activityError = '';
+      this.activityHasMore = false;
+    } else {
+      this.activityLoadingMore = true;
+    }
+    if (filterKey === 'pending') {
+      const pRes: ApiResult<UserActivityRow[]> = await DiscourseClient.fetchUserPendingPosts(owner);
+      if (this.disposed || seq !== this.activityReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+        return;
+      }
+      this.activityLoading = false;
+      this.activityHasMore = false;
+      if (pRes.ok && pRes.data !== null) {
+        this.activityRows = pRes.data;
+      } else {
+        this.activityError = pRes.errorMessage.length > 0 ? pRes.errorMessage : '无法加载待审列表';
+      }
+      return;
+    }
+    const offset: number = reset ? 0 : this.activityRows.length;
+    const res: ApiResult<UserActivityRow[]> = await DiscourseClient.fetchUserActions(
+      owner,
+      filterKey,
+      offset
+    );
+    if (this.disposed || seq !== this.activityReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+      return;
+    }
+    this.activityLoading = false;
+    this.activityLoadingMore = false;
+    if (res.ok && res.data !== null) {
+      this.activityRows = reset ? res.data : this.activityRows.concat(res.data);
+      this.activityHasMore = res.data.length >= 20;
+    } else if (reset) {
+      this.activityError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载个人动态';
+    }
+  }
+
+  private openFollowSheet(): void {
+    if (this.currentUser === null) {
+      this.onWebLogin();
+      return;
+    }
+    this.followSubTab = 'feed';
+    this.activeSheet = 'follow';
+    this.loadFollowTab();
+  }
+
+  private async loadFollowTab(): Promise<void> {
+    if (this.currentUser === null) {
+      return;
+    }
+    const seq: number = ++this.followReqSeq;
+    const owner: string = this.currentUser.username;
+    const tabKey: FollowSubTabKey = this.followSubTab;
+    this.followLoading = true;
+    this.followError = '';
+    if (tabKey === 'feed') {
+      const res: ApiResult<FollowFeedRow[]> = await DiscourseClient.fetchUserFollowFeed(owner);
+      if (this.disposed || seq !== this.followReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+        return;
+      }
+      this.followLoading = false;
+      if (res.ok && res.data !== null) {
+        this.followFeedRows = res.data;
+      } else {
+        this.followError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载关注动态';
+      }
+      return;
+    }
+    const kind: 'following' | 'followers' = tabKey === 'following' ? 'following' : 'followers';
+    const res: ApiResult<TopicUser[]> = await DiscourseClient.fetchUserFollowUsers(owner, kind);
+    if (this.disposed || seq !== this.followReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+      return;
+    }
+    this.followLoading = false;
+    if (res.ok && res.data !== null) {
+      if (tabKey === 'following') {
+        this.followingUsers = res.data;
+      } else {
+        this.followerUsers = res.data;
+      }
+    } else {
+      this.followError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载关注列表';
+    }
+  }
+
+  private async ensureAllBadgesLoaded(): Promise<void> {
+    if (this.allCommunityBadges.length > 0 || this.allBadgesLoading) {
+      return;
+    }
+    this.allBadgesLoading = true;
+    const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchAllCommunityBadges();
+    this.allBadgesLoading = false;
+    if (res.ok && res.data !== null) {
+      this.allCommunityBadges = res.data;
+    } else if (res.errorMessage.length > 0) {
+      this.onToast(res.errorMessage);
+    }
+  }
+
+  private visibleBadges(): GrantedBadgeItem[] {
+    const baseList: GrantedBadgeItem[] = this.badgeMode === 'all' ? this.allCommunityBadges : this.userBadges;
+    const q: string = this.badgeQuery.trim().toLowerCase();
+    const out: GrantedBadgeItem[] = [];
+    for (let i = 0; i < baseList.length; i++) {
+      const b: GrantedBadgeItem = baseList[i];
+      if (this.badgeAllowTitleOnly && !b.allowTitle) {
+        continue;
+      }
+      if (this.badgeTierFilter > 0 && b.badgeTypeId !== this.badgeTierFilter) {
+        continue;
+      }
+      if (q.length > 0 && !b.name.toLowerCase().includes(q) && !b.description.toLowerCase().includes(q)) {
+        continue;
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
+  private async handleBadgeTitleMutation(badge: GrantedBadgeItem | null, clear: boolean): Promise<void> {
+    if (this.currentUser === null || this.badgeTitleBusy) {
+      return;
+    }
+    const targetBadgeId: number = clear || badge === null ? 0 : badge.userBadgeId;
+    if (!clear && targetBadgeId <= 0) {
+      this.onToast('暂不支持将此徽章设为头衔');
+      return;
+    }
+    this.badgeTitleBusy = true;
+    const res: ApiResult<boolean> = await DiscourseClient.setUserBadgeTitle(this.currentUser.username, targetBadgeId);
+    this.badgeTitleBusy = false;
+    if (res.ok) {
+      const nextTitle: string = clear || badge === null ? '' : badge.name;
+      this.onUpdateUserTitle(nextTitle);
+      this.selectedBadgeDetail = null;
+      this.onToast(clear ? '已取消个人头衔' : ('已将「' + nextTitle + '」设为头衔'));
+    } else {
+      this.onToast(res.errorMessage.length > 0 ? res.errorMessage : '设置头衔失败');
+    }
+  }
+
+  private badgePreviewStrip(): GrantedBadgeItem[] {
+    return this.userBadges.slice(0, 12);
+  }
+
+  private currentAppearanceLabel(): string {
+    if (this.appearanceMode === 'light') {
+      return '浅色';
+    }
+    if (this.appearanceMode === 'dark') {
+      return '深色';
+    }
+    return '跟随系统';
+  }
+
+  private currentThemeLabel(): string {
+    for (let i = 0; i < BRAND_THEMES.length; i++) {
+      if (BRAND_THEMES[i].key === this.themeKey) {
+        return BRAND_THEMES[i].label;
+      }
+    }
+    return '橙';
+  }
+
+  private currentThemeSwatchHex(): string {
+    for (let i = 0; i < BRAND_THEMES.length; i++) {
+      if (BRAND_THEMES[i].key === this.themeKey) {
+        return BRAND_THEMES[i].swatchColor;
+      }
+    }
+    return this.palette.brandGold;
+  }
+
+  private densityChoiceItems(): SettingsChoiceItem[] {
+    return [
+      new SettingsChoiceItem('compact', '紧凑'),
+      new SettingsChoiceItem('comfortable', '宽松')
+    ];
+  }
+
+  private normalizedEchRoutingMode(): string {
+    const raw: string = this.echRoutingMode.trim().toLowerCase();
+    if (raw === 'ech_priority' || raw === 'direct_only') {
+      return 'ech_priority';
+    }
+    if (raw === 'system_default') {
+      return 'system_default';
+    }
+    return 'smart_auto';
+  }
+
+  private echRoutingChoiceItems(): SettingsChoiceItem[] {
+    return [
+      new SettingsChoiceItem('smart_auto', '智能推荐'),
+      new SettingsChoiceItem('ech_priority', '直连优先'),
+      new SettingsChoiceItem('system_default', '系统默认')
+    ];
+  }
+
+  private currentEchRoutingLabel(): string {
+    const mode: string = this.normalizedEchRoutingMode();
+    if (mode === 'ech_priority') {
+      return '直连优先';
+    }
+    if (mode === 'system_default') {
+      return '系统默认';
+    }
+    return '智能推荐';
+  }
+
+  private currentEchRoutingDesc(): string {
+    const mode: string = this.normalizedEchRoutingMode();
+    if (mode === 'ech_priority') {
+      return '优先通过内置 ECH + 国内 DoH 物理直连规避劣质代理弹盾，VPN 禁止绕过时自动回退；切换实时生效，无需重启';
+    }
+    if (mode === 'system_default') {
+      return '关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启';
+    }
+    return '无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启';
+  }
+
+  @Builder
+  private renderEchRoutingChoices() {
+    Column({ space: 8 }) {
+      SettingsChoices({
+        options: this.echRoutingChoiceItems(),
+        selectedKey: this.normalizedEchRoutingMode(),
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        onSelect: (k: string) => {
+          if (k !== this.normalizedEchRoutingMode()) {
+            this.onEchRoutingModeChange(k);
+          }
+        }
+      })
+
+      Text(this.currentEchRoutingDesc())
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(this.palette.inkSecondary)
+        .width('100%')
+
+      if (this.echActiveRouteLabel.trim().length > 0) {
+        Row({ space: 6 }) {
+          Row()
+            .width(6)
+            .height(6)
+            .borderRadius(3)
+            .backgroundColor(
+              this.normalizedEchRoutingMode() === 'system_default'
+                ? this.palette.inkTertiary
+                : '#10B981'
+            )
+          Text('当前链路：' + this.echActiveRouteLabel.trim())
+            .fontSize(11.5)
+            .lineHeight(16.5)
+            .fontColor(this.palette.inkTertiary)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .borderRadius(8)
+        .backgroundColor(this.palette.subtleSurface)
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private renderAppearanceChoices() {
+    SettingsAppearanceChoices({
+      selected: this.appearanceMode,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (mode: AppearanceMode) => {
+        this.onSelectAppearance(mode);
+      }
+    })
+  }
+
+  @Builder
+  private renderThemeChoices() {
+    SettingsThemeChoices({
+      selected: this.themeKey,
+      palette: this.palette,
+      onSelect: (k: BrandThemeKey) => {
+        this.onSelectTheme(k);
+      }
+    })
+  }
+
+  @Builder
+  private renderDensityChoices() {
+    SettingsChoices({
+      options: this.densityChoiceItems(),
+      selectedKey: this.isCompactFeed ? 'compact' : 'comfortable',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (k: string) => {
+        this.onToggleCompactFeed(k === 'compact');
+      }
+    })
+  }
+
+  @Builder
+  private renderFontSlider() {
+    SettingsFontSlider({
+      fontScaleIndex: this.fontScaleIndex,
+      palette: this.palette,
+      onSelectIndex: (idx: number) => {
+        this.onSelectFontScaleIndex(idx);
+      }
+    })
+  }
+
+  private currentAppIconLabel(): string {
+    for (let i = 0; i < APP_ICON_ARTWORKS.length; i++) {
+      if (APP_ICON_ARTWORKS[i].key === this.appIconArtwork) {
+        return APP_ICON_ARTWORKS[i].label;
+      }
+    }
+    return '开心';
+  }
+
+  private currentFontScaleLabel(): string {
+    const idx: number = Math.max(0, Math.min(FONT_SCALE_LABELS.length - 1, this.fontScaleIndex));
+    return FONT_SCALE_LABELS[idx];
+  }
+
+  private currentFontScale(): number {
+    const idx: number = Math.max(0, Math.min(FONT_SCALE_PRESETS.length - 1, this.fontScaleIndex));
+    return FONT_SCALE_PRESETS[idx];
+  }
+
+  private currentDisplayName(): string {
+    if (this.currentUser === null) {
+      return LinDoCopy.GUEST_PROFILE_TITLE;
+    }
+    return this.currentUser.name.trim().length > 0 ? this.currentUser.name.trim() : this.currentUser.username;
+  }
+
+  private clearLocalCacheNow(includeLogs: boolean): void {
+    const removed: number = EchImageCache.clearDiskCache();
+    if (includeLogs) {
+      DiagnosticLogger.clear();
+      this.onToast('已清理缓存与诊断日志');
+      return;
+    }
+    this.onToast(removed > 0 ? ('已清理图片与本地缓存（' + removed.toString() + ' 项）') : '已清理图片与解析缓存');
+  }
+
+  private async confirmExportData(): Promise<void> {
+    if (this.exportingData) {
+      return;
+    }
+    if (this.currentUser === null) {
+      this.showExportConfirm = false;
+      this.onWebLogin();
+      return;
+    }
+    this.exportingData = true;
+    const res: ApiResult<boolean> = await DiscourseClient.requestUserDataExport();
+    this.exportingData = false;
+    this.showExportConfirm = false;
+    if (res.ok) {
+      this.onToast('已向 LINUX DO 提交个人数据导出请求，完成后将通过站内私信发送下载链接');
+    } else {
+      this.onToast(res.errorMessage.length > 0 ? res.errorMessage : '提交导出请求失败');
+    }
+  }
+
+  @Builder
+  private rowInsetDivider() {
+    Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 50, right: 16 })
+  }
+
+  private pushSheetTransition(): TransitionEffect {
+    if (!this.enableAnimations) {
+      return TransitionEffect.IDENTITY.animation({ duration: 0 });
+    }
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.combine(TransitionEffect.move(TransitionEdge.END))
+        .animation({ duration: 220, curve: Curve.FastOutSlowIn }),
+      TransitionEffect.OPACITY.combine(TransitionEffect.move(TransitionEdge.END))
+        .animation({ duration: 180, curve: Curve.EaseIn })
+    ).combine(TransitionEffect.IDENTITY);
+  }
+
+  private scrimTransition(): TransitionEffect {
+    if (!this.enableAnimations) {
+      return TransitionEffect.IDENTITY.animation({ duration: 0 });
+    }
+    return TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut });
+  }
+
+  private dialogCardTransition(): TransitionEffect {
+    if (!this.enableAnimations) {
+      return TransitionEffect.IDENTITY.animation({ duration: 0 });
+    }
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
+        .animation({ duration: 180, curve: Curve.FastOutSlowIn }),
+      TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.96, y: 0.96 }))
+        .animation({ duration: 140, curve: Curve.EaseIn })
+    ).combine(TransitionEffect.IDENTITY);
+  }
+
+  private bottomSheetTransition(): TransitionEffect {
+    if (!this.enableAnimations) {
+      return TransitionEffect.IDENTITY.animation({ duration: 0 });
+    }
+    return TransitionEffect.asymmetric(
+      TransitionEffect.move(TransitionEdge.BOTTOM).combine(TransitionEffect.OPACITY)
+        .animation({ duration: 220, curve: Curve.FastOutSlowIn }),
+      TransitionEffect.move(TransitionEdge.BOTTOM).combine(TransitionEffect.OPACITY)
+        .animation({ duration: 180, curve: Curve.EaseIn })
+    ).combine(TransitionEffect.IDENTITY);
+  }
+
+  private accountSessionSummary(): string {
+    if (this.currentUser !== null && this.currentUser.username.trim().length > 0) {
+      return '@' + this.currentUser.username.trim();
+    }
+    if (this.savedAccounts.length > 0) {
+      return '已保存 ' + this.savedAccounts.length.toString() + ' 个账号';
+    }
+    return '登录 / 切换账号';
+  }
+
+  @Builder
+  private bookmarksSubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: '我的收藏',
+        rightLabel: LinDoCopy.REFRESH,
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          this.loadBookmarks();
+        }
+      })
+
+      if (this.bookmarksLoading) {
+        Column() {
+          LinDoLoadingIndicator({
+            label: LinDoCopy.LOADING,
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.bookmarksError.length > 0) {
+        Column() {
+          LinDoStatusNotice({
+            message: this.bookmarksError,
+            iconName: 'InfoCircle',
+            actionLabel: LinDoCopy.RETRY,
+            actionIconName: 'Refresh',
+            emphasizeAction: false,
+            showAction: true,
+            palette: this.palette,
+            onAction: () => {
+              this.loadBookmarks();
+            }
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.bookmarks.length === 0) {
+        Column() {
+          LinDoEmptyState({
+            message: '暂无收藏的书签',
+            actionLabel: '',
+            showMascot: true,
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List() {
+          ForEach(this.bookmarks, (bm: BookmarkRowItem) => {
+            ListItem() {
+              Column({ space: 5 }) {
+                Row({ space: 6 }) {
+                  if (bm.postNumber > 1) {
+                    Text('#' + bm.postNumber.toString() + ' 楼')
+                      .fontSize(11)
+                      .fontColor(this.palette.onTonalPill)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(6)
+                      .backgroundColor(this.palette.tonalPill)
+                  }
+                  Text(bm.title.length > 0 ? bm.title : ('话题 #' + bm.topicId.toString()))
+                    .layoutWeight(1)
+                    .fontSize(14.5 * this.fontScale)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.inkPrimary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (bm.id > 0) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (this.removingBookmarkId === bm.id) {
+                        LoadingProgress().width(14).height(14).color(this.palette.inkTertiary)
+                      } else {
+                        LinDoIcon({ name: 'Trash', sizeVp: 15, color: this.palette.inkTertiary })
+                      }
+                    }
+                    .width(30)
+                    .height(30)
+                    .onClick(() => {
+                      this.removeBookmark(bm);
+                    })
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                if (bm.excerpt.length > 0) {
+                  Text(bm.excerpt)
+                    .fontSize(12.5 * this.fontScale)
+                    .fontColor(this.palette.inkSecondary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+
+                Row({ space: 8 }) {
+                  if (bm.username.length > 0) {
+                    Text('@' + bm.username)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.inkSecondary)
+                  }
+                  if (bm.name.length > 0) {
+                    Text('备注: ' + bm.name)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.accent)
+                  }
+                  Blank()
+                  if (bm.createdAtIso.length > 0) {
+                    Text(formatRelativeTime(bm.createdAtIso))
+                      .fontSize(11)
+                      .fontColor(this.palette.inkTertiary)
+                  }
+                }
+                .width('100%')
+
+                Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+              .onClick(() => {
+                if (bm.topicId > 0) {
+                  this.activeSheet = 'none';
+                  this.onOpenTopicFloor(bm.topicId, Math.max(1, bm.postNumber));
+                }
+              })
+            }
+          }, (bm: BookmarkRowItem) => 'bm_' + bm.id.toString() + '_' + bm.name + '_' + bm.reminderAtIso)
+
+          ListItem() {
+            Row().height(this.bottomClearanceVp)
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .friction(HARMONY_LIST_FRICTION)
+        .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .cachedCount(HARMONY_LIST_CACHED_COUNT)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private historySubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: '浏览历史',
+        rightLabel: this.readHistory.length > 0 ? '清空' : '',
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.dismissKeyboard();
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          this.showClearHistoryConfirm = true;
+        }
+      })
+
+      Row({ space: 8 }) {
+        LinDoIcon({ name: 'Search', sizeVp: 15, color: this.palette.inkTertiary })
+        TextInput({ text: this.historyQuery, placeholder: '搜索浏览历史标题或版块…' })
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(13.5)
+          .fontColor(this.palette.inkPrimary)
+          .placeholderColor(this.palette.inkTertiary)
+          .backgroundColor(Color.Transparent)
+          .padding({ left: 0, right: 0 })
+          .onChange((val: string) => {
+            this.historyQuery = val;
+          })
+        if (this.historyQuery.length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            LinDoIcon({ name: 'Close', sizeVp: 13, color: this.palette.inkTertiary })
+          }
+          .width(24)
+          .height(24)
+          .onClick(() => {
+            this.historyQuery = '';
+          })
+        }
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+      .backgroundColor(this.palette.subtleSurface)
+      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+
+      if (this.filteredHistory().length === 0) {
+        Column() {
+          LinDoEmptyState({
+            message: this.readHistory.length === 0 ? '暂无本地阅读历史' : '没有匹配该关键词的历史记录',
+            actionLabel: '',
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List() {
+          ForEach(this.filteredHistory(), (item: ReadHistoryEntry) => {
+            ListItem() {
+              Column({ space: 5 }) {
+                Text(item.title)
+                  .fontSize(14.5 * this.fontScale)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkPrimary)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+
+                Row({ space: 8 }) {
+                  if (item.categoryName.length > 0) {
+                    Text(item.categoryName)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.onTonalPill)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(8)
+                      .backgroundColor(this.palette.tonalPill)
+                  }
+                  Text('读至第 ' + item.lastFloor.toString() + ' 楼')
+                    .fontSize(11.5)
+                    .fontColor(this.palette.inkSecondary)
+                  Blank()
+                }
+                .width('100%')
+
+                Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+              .onClick(() => {
+                this.dismissKeyboard();
+                this.activeSheet = 'none';
+                this.onOpenTopicFloor(item.topicId, item.lastFloor);
+              })
+            }
+          }, (item: ReadHistoryEntry) => 'hist_' + item.topicId.toString() + '_' + item.lastFloor.toString())
+
+          ListItem() {
+            LinearPulseLoadingFooter({
+              loading: this.historyLoadingMore,
+              hasMore: this.historyHasMore,
+              atEnd: !this.historyHasMore && !this.historyLoadingMore,
+              moreText: '加载更多云端历史',
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              onLoadMore: () => {
+                this.loadMoreRemoteHistory(false);
+              }
+            })
+          }
+
+          ListItem() {
+            Row().height(this.keyboardHeightVp > 0 ? 12 : this.bottomClearanceVp)
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .friction(HARMONY_LIST_FRICTION)
+        .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .cachedCount(HARMONY_LIST_CACHED_COUNT)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private activitySubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: '我的动态',
+        rightLabel: LinDoCopy.REFRESH,
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          this.loadActivity(true);
+        }
+      })
+
+      // 5 筛选标签：全部 / 话题 / 回复 / 赞过 / 待审
+      Scroll() {
+        Row({ space: 18 }) {
+          ForEach(ACTIVITY_TABS, (tab: ActivityTabOption) => {
+            Column({ space: 4 }) {
+              Text(tab.label)
+                .fontSize(13.5)
+                .fontWeight(this.activityFilter === tab.filter ? 600 : FontWeight.Normal)
+                .fontColor(this.activityFilter === tab.filter ? this.palette.inkPrimary : this.palette.inkTertiary)
+              Column()
+                .width(18)
+                .height(2)
+                .borderRadius(1)
+                .backgroundColor(this.activityFilter === tab.filter ? this.palette.tabIndicatorColor : Color.Transparent)
+                .animation(this.enableAnimations ? { duration: 180, curve: Curve.EaseOut } : { duration: 0 })
+            }
+            .padding({ top: 8, bottom: 4 })
+            .alignItems(HorizontalAlign.Center)
+            .onClick(() => {
+              if (this.activityFilter !== tab.filter) {
+                this.activityFilter = tab.filter;
+                this.loadActivity(true);
+              }
+            })
+          }, (tab: ActivityTabOption) => 'acttab_' + tab.filter)
+        }
+        .padding({ left: 16, right: 16 })
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .backgroundColor(this.palette.cardSurface)
+      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+
+      if (this.activityLoading) {
+        Column() {
+          LinDoLoadingIndicator({
+            label: LinDoCopy.LOADING,
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.activityError.length > 0) {
+        Column() {
+          LinDoStatusNotice({
+            message: this.activityError,
+            iconName: 'InfoCircle',
+            actionLabel: LinDoCopy.RETRY,
+            actionIconName: 'Refresh',
+            emphasizeAction: false,
+            showAction: true,
+            palette: this.palette,
+            onAction: () => {
+              this.loadActivity(true);
+            }
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.activityRows.length === 0) {
+        Column() {
+          LinDoEmptyState({
+            message: this.activityFilter === 'pending' ? '当前没有待审核发帖' : '近期暂无此类公开动态',
+            actionLabel: '',
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List() {
+          ForEach(this.activityRows, (row: UserActivityRow, idx: number) => {
+            ListItem() {
+              Column({ space: 5 }) {
+                Row({ space: 6 }) {
+                  Text('#' + row.postNumber.toString() + ' 楼')
+                    .fontSize(11)
+                    .fontColor(this.palette.onTonalPill)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(6)
+                    .backgroundColor(this.palette.tonalPill)
+                  Text(row.title)
+                    .layoutWeight(1)
+                    .fontSize(14.5 * this.fontScale)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.inkPrimary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .width('100%')
+
+                if (row.excerpt.length > 0) {
+                  Text(row.excerpt)
+                    .fontSize(12.5 * this.fontScale)
+                    .fontColor(this.palette.inkSecondary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+                if (row.createdAtIso.length > 0) {
+                  Text(formatRelativeTime(row.createdAtIso))
+                    .fontSize(11)
+                    .fontColor(this.palette.inkTertiary)
+                }
+                Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+              .onClick(() => {
+                if (row.topicId > 0) {
+                  this.activeSheet = 'none';
+                  this.onOpenTopicFloor(row.topicId, Math.max(1, row.postNumber));
+                }
+              })
+            }
+          }, (row: UserActivityRow, idx: number) => 'myact_' + row.topicId.toString() + '_' + row.postNumber.toString() + '_' + idx.toString())
+
+          if (this.activityFilter !== 'pending') {
+            ListItem() {
+              LinearPulseLoadingFooter({
+                loading: this.activityLoadingMore,
+                hasMore: this.activityHasMore,
+                atEnd: !this.activityHasMore && !this.activityLoadingMore,
+                palette: this.palette,
+                enableAnimations: this.enableAnimations,
+                onLoadMore: () => {
+                  this.loadActivity(false);
+                }
+              })
+            }
+          }
+
+          ListItem() {
+            Row().height(this.bottomClearanceVp)
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .friction(HARMONY_LIST_FRICTION)
+        .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .cachedCount(HARMONY_LIST_CACHED_COUNT)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private followSubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: '关注网络',
+        rightLabel: LinDoCopy.REFRESH,
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          this.loadFollowTab();
+        }
+      })
+
+      Row({ space: 20 }) {
+        ForEach(FOLLOW_TABS, (ft: FollowTabOption) => {
+          Column({ space: 4 }) {
+            Text(ft.label)
+              .fontSize(13.5)
+              .fontWeight(this.followSubTab === ft.key ? 600 : FontWeight.Normal)
+              .fontColor(this.followSubTab === ft.key ? this.palette.inkPrimary : this.palette.inkTertiary)
+            Column()
+              .width(20)
+              .height(2)
+              .borderRadius(1)
+              .backgroundColor(this.followSubTab === ft.key ? this.palette.tabIndicatorColor : Color.Transparent)
+              .animation(this.enableAnimations ? { duration: 180, curve: Curve.EaseOut } : { duration: 0 })
+          }
+          .padding({ top: 8, bottom: 4 })
+          .alignItems(HorizontalAlign.Center)
+          .onClick(() => {
+            if (this.followSubTab !== ft.key) {
+              this.followSubTab = ft.key;
+              this.loadFollowTab();
+            }
+          })
+        }, (ft: FollowTabOption) => 'flw_tab_' + ft.key)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16 })
+      .backgroundColor(this.palette.cardSurface)
+      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+
+      if (this.followLoading) {
+        Column() {
+          LinDoLoadingIndicator({
+            label: LinDoCopy.LOADING,
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.followError.length > 0) {
+        Column() {
+          LinDoStatusNotice({
+            message: this.followError,
+            iconName: 'InfoCircle',
+            actionLabel: LinDoCopy.RETRY,
+            actionIconName: 'Refresh',
+            emphasizeAction: false,
+            showAction: true,
+            palette: this.palette,
+            onAction: () => {
+              this.loadFollowTab();
+            }
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.followSubTab === 'feed') {
+        if (this.followFeedRows.length === 0) {
+          Column() {
+            LinDoEmptyState({
+              message: '关注的佬友近期暂无动态',
+              actionLabel: '',
+              palette: this.palette,
+              enableAnimations: this.enableAnimations
+            })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else {
+          List() {
+            ForEach(this.followFeedRows, (row: FollowFeedRow, idx: number) => {
+              ListItem() {
+                Column({ space: 6 }) {
+                  Row({ space: 8 }) {
+                    SmartAvatar({
+                      avatarTemplate: row.avatarTemplate,
+                      username: row.username,
+                      sizeVp: 26,
+                      palette: this.palette
+                    })
+                    Text(row.displayName.length > 0 ? row.displayName : ('@' + row.username))
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.inkPrimary)
+                      .layoutWeight(1)
+                    if (row.createdAtIso.length > 0) {
+                      Text(formatRelativeTime(row.createdAtIso))
+                        .fontSize(11.5)
+                        .fontColor(this.palette.inkTertiary)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text(row.title)
+                    .fontSize(14.5 * this.fontScale)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.inkPrimary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+
+                  if (row.excerpt.length > 0) {
+                    Text(row.excerpt)
+                      .fontSize(12.5 * this.fontScale)
+                      .fontColor(this.palette.inkSecondary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+
+                  Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 10, bottom: 4 })
+                .onClick(() => {
+                  this.activeSheet = 'none';
+                  this.onOpenTopicFloor(row.topicId, Math.max(1, row.postNumber));
+                })
+              }
+            }, (row: FollowFeedRow, idx: number) => 'flw_feed_' + row.topicId.toString() + '_' + row.postNumber.toString() + '_' + idx.toString())
+
+            ListItem() {
+              Row().height(this.bottomClearanceVp)
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .friction(HARMONY_LIST_FRICTION)
+          .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+          .cachedCount(HARMONY_LIST_CACHED_COUNT)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        }
+      } else {
+        if ((this.followSubTab === 'following' ? this.followingUsers : this.followerUsers).length === 0) {
+          Column() {
+            LinDoEmptyState({
+              message: this.followSubTab === 'following' ? '暂未关注任何佬友' : '暂无粉丝关注',
+              actionLabel: '',
+              palette: this.palette,
+              enableAnimations: this.enableAnimations
+            })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else {
+          List() {
+            ForEach(
+              this.followSubTab === 'following' ? this.followingUsers : this.followerUsers,
+              (u: TopicUser) => {
+                ListItem() {
+                  Row({ space: 12 }) {
+                    SmartAvatar({
+                      avatarTemplate: u.avatarTemplate,
+                      username: u.username,
+                      primaryGroupName: u.primaryGroupName,
+                      flairUrl: u.flairUrl,
+                      sizeVp: 40,
+                      palette: this.palette
+                    })
+                    Column({ space: 2 }) {
+                      Text(u.name.trim().length > 0 ? u.name : u.username)
+                        .fontSize(14.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.inkPrimary)
+                      Text('@' + u.username)
+                        .fontSize(12)
+                        .fontColor(this.palette.inkTertiary)
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+                  .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+                  .onClick(() => {
+                    this.activeSheet = 'none';
+                    this.onInspectUser(u.username);
+                  })
+                }
+              },
+              (u: TopicUser) => this.followSubTab + '_' + u.username
+            )
+
+            ListItem() {
+              Row().height(this.bottomClearanceVp)
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .friction(HARMONY_LIST_FRICTION)
+          .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+          .cachedCount(HARMONY_LIST_CACHED_COUNT)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private badgesSubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: '社区徽章墙',
+        rightLabel: '网页版',
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.dismissKeyboard();
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          this.activeSheet = 'none';
+          this.onOpenPortalUrl(LinDoCopy.DISCOVER_BADGES_URL, '全站徽章墙');
+        }
+      })
+
+      // 已获徽章 / 全站徽章切换 + 搜索 + 金/银/铜筛选
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          Row() {
+            Text('已获徽章 (' + this.userBadges.length.toString() + ')')
+              .fontSize(13)
+              .fontWeight(this.badgeMode === 'earned' ? 600 : FontWeight.Normal)
+              .fontColor(this.badgeMode === 'earned' ? this.palette.inkPrimary : this.palette.inkSecondary)
+          }
+          .layoutWeight(1)
+          .height(34)
+          .borderRadius(10)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.badgeMode === 'earned' ? this.palette.cardSurface : Color.Transparent)
+          .onClick(() => {
+            this.badgeMode = 'earned';
+          })
+
+          Row() {
+            Text('全站徽章')
+              .fontSize(13)
+              .fontWeight(this.badgeMode === 'all' ? 600 : FontWeight.Normal)
+              .fontColor(this.badgeMode === 'all' ? this.palette.inkPrimary : this.palette.inkSecondary)
+          }
+          .layoutWeight(1)
+          .height(34)
+          .borderRadius(10)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.badgeMode === 'all' ? this.palette.cardSurface : Color.Transparent)
+          .onClick(() => {
+            this.badgeMode = 'all';
+            this.ensureAllBadgesLoaded();
+          })
+        }
+        .width('100%')
+        .padding(3)
+        .borderRadius(12)
+        .backgroundColor(this.palette.subtleSurface)
+
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            LinDoIcon({ name: 'Search', sizeVp: 14, color: this.palette.inkTertiary })
+            TextInput({ text: this.badgeQuery, placeholder: '搜索徽章名称或解锁条件…' })
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(13)
+              .fontColor(this.palette.inkPrimary)
+              .placeholderColor(this.palette.inkTertiary)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .onChange((val: string) => {
+                this.badgeQuery = val;
+              })
+            if (this.badgeQuery.length > 0) {
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
+              }
+              .width(22)
+              .height(22)
+              .onClick(() => {
+                this.badgeQuery = '';
+              })
+            }
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10 })
+          .borderRadius(10)
+          .backgroundColor(this.palette.subtleSurface)
+
+          Row({ space: 6 }) {
+            ForEach(BADGE_TIERS, (t: BadgeTierOption) => {
+              Text(t.label)
+                .fontSize(12)
+                .fontWeight(this.badgeTierFilter === t.tierId ? 600 : FontWeight.Normal)
+                .fontColor(this.badgeTierFilter === t.tierId ? this.palette.activeChipText : this.palette.inkSecondary)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(10)
+                .backgroundColor(this.badgeTierFilter === t.tierId ? this.palette.activeChipBg : this.palette.subtleSurface)
+                .onClick(() => {
+                  this.badgeTierFilter = t.tierId;
+                })
+            }, (t: BadgeTierOption) => 'bt_' + t.tierId.toString())
+          }
+          .width('100%')
+        }
+        .width('100%')
+
+        Row() {
+          Text('仅看可设为个人头衔的徽章')
+            .fontSize(12.5)
+            .fontColor(this.palette.inkSecondary)
+            .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.badgeAllowTitleOnly })
+            .selectedColor(this.palette.brandGold)
+            .onChange((v: boolean) => {
+              this.badgeAllowTitleOnly = v;
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        if (this.badgeMode === 'earned' && this.userBadges.length > 0) {
+          Text('共解锁 ' + this.userBadges.length.toString() + ' 种徽章，累计获授 ' + this.earnedBadgesTotalGrants().toString() + ' 次')
+            .fontSize(11.5)
+            .fontColor(this.palette.inkTertiary)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+      .backgroundColor(this.palette.cardSurface)
+      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+
+      if (this.badgeMode === 'all' && this.allBadgesLoading) {
+        Column() {
+          LinDoLoadingIndicator({
+            label: '加载全站徽章',
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.visibleBadges().length === 0) {
+        Column() {
+          LinDoEmptyState({
+            message: this.badgeMode === 'earned' && this.currentUser === null
+              ? '登录后同步个人徽章'
+              : '没有符合筛选条件的徽章',
+            actionLabel: '',
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List() {
+          ForEach(this.visibleBadges(), (b: GrantedBadgeItem) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Column() {
+                  PostGrantedBadgeIcon({
+                    badge: b,
+                    sizeVp: 26
+                  })
+                }
+                .width(44)
+                .height(44)
+                .borderRadius(12)
+                .backgroundColor(this.palette.subtleSurface)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(b.name)
+                      .fontSize(14.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.inkPrimary)
+                    Text(UniversalBadgeEngine.badgeTierName(b.badgeTypeId))
+                      .fontSize(10.5)
+                      .fontWeight(600)
+                      .fontColor('#111827')
+                      .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                      .borderRadius(6)
+                      .backgroundColor(UniversalBadgeEngine.badgeTierColor(b.badgeTypeId))
+                    if (b.grantCount > 1) {
+                      Text('×' + b.grantCount.toString())
+                        .fontSize(11.5)
+                        .fontColor(this.palette.inkSecondary)
+                    }
+                  }
+                  if (this.cleanBadgeDesc(b.description).length > 0) {
+                    Text(this.cleanBadgeDesc(b.description))
+                      .fontSize(12)
+                      .fontColor(this.palette.inkSecondary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+              .onClick(() => {
+                this.selectedBadgeDetail = b;
+              })
+            }
+          }, (b: GrantedBadgeItem, idx: number) => 'myb_' + this.badgeMode + '_' + b.id.toString() + '_' + idx.toString())
+
+          ListItem() {
+            Row().height(this.keyboardHeightVp > 0 ? 12 : this.bottomClearanceVp)
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .friction(HARMONY_LIST_FRICTION)
+        .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .cachedCount(HARMONY_LIST_CACHED_COUNT)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        // 48vp 顶栏：左侧 "我的"，右侧快速明暗切换
+        Column() {
+          Row() {
+            Text(LinDoCopy.TAB_PROFILE)
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({
+                name: this.palette.isDark ? 'Sun' : 'Moon',
+                sizeVp: 20,
+                color: this.palette.inkPrimary
+              })
+            }
+            .width(42)
+            .height(42)
+            .onClick(() => {
+              this.onToggleDarkQuick();
+            })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 768 })
+          .height(48)
+          .padding({ left: 16, right: 12 })
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ top: this.topAvoidVp })
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.palette.cardSurface)
+        .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+
+        Scroll() {
+          Column() {
+            Column() {
+            // 1. Hero 身份区
+            if (this.currentUser !== null) {
+              Row({ space: 12 }) {
+                SmartAvatar({
+                  avatarTemplate: this.currentUser.avatarTemplate,
+                  username: this.currentUser.username,
+                  primaryGroupName: this.currentUser.primaryGroupName,
+                  flairUrl: this.currentUser.flairUrl,
+                  sizeVp: 52,
+                  palette: this.palette,
+                  onTap: () => {
+                    this.onInspectSelf();
+                  }
+                })
+
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(this.currentDisplayName())
+                      .fontSize(18)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.inkPrimary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    Text('Lv.' + this.currentUser.trustLevel.toString())
+                      .fontSize(10.5)
+                      .fontWeight(600)
+                      .fontColor(this.palette.activeChipText)
+                      .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                      .borderRadius(6)
+                      .backgroundColor(this.palette.activeChipBg)
+                      .flexShrink(0)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Row({ space: 6 }) {
+                    Text('@' + this.currentUser.username)
+                      .fontSize(12.5)
+                      .fontColor(this.palette.inkTertiary)
+                      .maxLines(1)
+                    UserTitleTag({
+                      title: this.currentUser.title,
+                      primaryGroupName: this.currentUser.primaryGroupName,
+                      palette: this.palette,
+                      fontSizeFp: 12
+                    })
+                  }
+                  .alignItems(VerticalAlign.Center)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .onClick(() => {
+                  this.onInspectSelf();
+                })
+
+                Row({ space: 4 }) {
+                  LinDoIcon({ name: 'Users', sizeVp: 14, color: this.palette.inkPrimary })
+                  Text(this.savedAccounts.length > 1 ? ('切换 (' + this.savedAccounts.length.toString() + ')') : LinDoCopy.SWITCH_ACCOUNT)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.inkPrimary)
+                }
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.subtleSurface)
+                .onClick(() => {
+                  this.activeSheet = 'accounts';
+                })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Column({ space: 12 }) {
+                Row({ space: 12 }) {
+                  Column() {
+                    Image($r('app.media.lindo_mark'))
+                      .width(34)
+                      .height(34)
+                      .objectFit(ImageFit.Contain)
+                  }
+                  .width(52)
+                  .height(52)
+                  .borderRadius(26)
+                  .backgroundColor(this.palette.subtleSurface)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Center)
+
+                  Column({ space: 3 }) {
+                    Text(LinDoCopy.GUEST_PROFILE_TITLE)
+                      .fontSize(18)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.inkPrimary)
+                    Text(LinDoCopy.GUEST_PROFILE_SUBTITLE)
+                      .fontSize(12.5)
+                      .fontColor(this.palette.inkSecondary)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+
+                Row({ space: 10 }) {
+                  Button(LinDoCopy.IN_APP_WEB_LOGIN)
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1)
+                    .height(38)
+                    .backgroundColor(this.palette.publishBtnBg)
+                    .fontColor(this.palette.publishBtnContent)
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .onClick(() => {
+                      this.onWebLogin();
+                    })
+                  Button(LinDoCopy.QR_SHORT_LOGIN)
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1)
+                    .height(38)
+                    .backgroundColor(this.palette.subtleSurface)
+                    .fontColor(this.palette.inkPrimary)
+                    .fontSize(13.5)
+                    .onClick(() => {
+                      this.onOpenQrLogin();
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+            }
+
+            // 2. 14vp 圆角 subtleSurface 4 快捷操作条（严格对齐 Android：收藏 / 历史 / 草稿 / 活动）
+            Row() {
+              ProfileShortcutTile({
+                icon: 'Bookmark',
+                label: '收藏',
+                countNum: 0,
+                palette: this.palette,
+                onClickTile: () => {
+                  this.openBookmarksSheet();
+                }
+              })
+              ProfileShortcutTile({
+                icon: 'HistoryClock',
+                label: '历史',
+                countNum: this.historyCount,
+                palette: this.palette,
+                onClickTile: () => {
+                  this.openHistorySheet();
+                }
+              })
+              ProfileShortcutTile({
+                icon: 'FileText',
+                label: '草稿',
+                countNum: this.draftCount,
+                palette: this.palette,
+                onClickTile: () => {
+                  this.openDraftsSheet();
+                }
+              })
+              ProfileShortcutTile({
+                icon: 'Calendar',
+                label: '活动',
+                countNum: 0,
+                palette: this.palette,
+                onClickTile: () => {
+                  this.openActivitySheet('1,4,5');
+                }
+              })
+            }
+            .margin({ left: 16, right: 16, top: 2, bottom: 10 })
+            .borderRadius(14)
+            .backgroundColor(this.palette.subtleSurface)
+
+            // 3. 个人徽章横向滚动条（有徽章时显示，点击单枚打开徽章详情）
+            if (this.userBadges.length > 0) {
+              Row({ space: 8 }) {
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(this.badgePreviewStrip(), (b: GrantedBadgeItem) => {
+                      UniversalBadgeChip({
+                        badge: b,
+                        palette: this.palette,
+                        compact: true,
+                        onTap: () => {
+                          this.selectedBadgeDetail = b;
+                        }
+                      })
+                    }, (b: GrantedBadgeItem) => 'strip_b_' + b.id.toString())
+                  }
+                }
+                .layoutWeight(1)
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+
+                Row({ space: 2 }) {
+                  Text('全部 ' + this.userBadges.length.toString() + ' 枚')
+                    .fontSize(11.5)
+                    .fontWeight(600)
+                    .fontColor(this.palette.inkSecondary)
+                  LinDoIcon({ name: 'ChevronRight', sizeVp: 12, color: this.palette.inkTertiary })
+                }
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.activeSheet = 'badges';
+                })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 4, bottom: 12 })
+              .alignItems(VerticalAlign.Center)
+            }
+
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
+
+            // 分组 1：社区与账号（严格对齐 Android 精简后的 5 行顺序，移除与顶部快捷栏重复的草稿入口）
+            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_ACCOUNT, palette: this.palette })
+
+            if (this.userBadges.length === 0) {
+              SettingsActionRow({
+                iconName: 'Trophy',
+                title: '社区徽章墙',
+                palette: this.palette,
+                onTap: () => {
+                  this.activeSheet = 'badges';
+                }
+              })
+              this.rowInsetDivider()
+            }
+
+            SettingsActionRow({
+              iconName: 'Users',
+              title: '关注与粉丝',
+              palette: this.palette,
+              onTap: () => {
+                this.openFollowSheet();
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'Sparkles',
+              title: 'Connect 保级与成长',
+              palette: this.palette,
+              onTap: () => {
+                this.onOpenConnect();
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'Globe',
+              title: '账号与登录',
+              valueText: this.accountSessionSummary(),
+              palette: this.palette,
+              onTap: () => {
+                this.activeSheet = 'accounts';
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'QrCode',
+              title: '登录二维码',
+              valueText: this.currentUser !== null ? '生成登录码' : '扫码 / 口令登录',
+              palette: this.palette,
+              onTap: () => {
+                this.onOpenQrLogin();
+              }
+            })
+
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
+
+            // 分组 2：外观
+            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_APPEARANCE, palette: this.palette })
+
+            ExpandableSettingRow({
+              iconName: 'Sun',
+              title: '外观',
+              valueText: this.currentAppearanceLabel(),
+              appearanceModeValue: this.appearanceMode,
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                this.renderAppearanceChoices()
+              }
+            })
+
+            ExpandableSettingRow({
+              iconName: 'Palette',
+              title: '主题色',
+              valueText: this.currentThemeLabel(),
+              swatchHex: this.currentThemeSwatchHex(),
+              fullWidth: true,
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                this.renderThemeChoices()
+              }
+            })
+
+            Row({ space: 12 }) {
+              LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.palette.inkSecondary })
+              Text(LinDoCopy.PROFILE_APP_ICON)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.inkPrimary)
+                .layoutWeight(1)
+              LinDoLauncherIconTile({
+                artwork: this.appIconArtwork,
+                bgKey: this.appIconBg,
+                sizeVp: 26,
+                systemDark: this.palette.isDark
+              })
+              Text(this.currentAppIconLabel())
+                .fontSize(13)
+                .fontColor(this.palette.inkTertiary)
+              LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 50 })
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.appIconRowPressed ? this.palette.subtleSurface : Color.Transparent)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                this.appIconRowPressed = true;
+              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                this.appIconRowPressed = false;
+              }
+            })
+            .onClick(() => {
+              this.onOpenAppIconPicker();
+            })
+
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
+
+            // 分组 3：阅读
+            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_READING, palette: this.palette })
+
+            ExpandableSettingRow({
+              iconName: this.isCompactFeed ? 'LayoutCompact' : 'LayoutCards',
+              title: '首页列表视图',
+              valueText: this.isCompactFeed ? '紧凑' : '宽松',
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                this.renderDensityChoices()
+              }
+            })
+
+            if (this.windowSupportsWide) {
+              SettingsToggleRow({
+                iconName: 'ColumnsSplit',
+                title: '宽屏布局',
+                checked: this.wideSplitEnabled,
+                palette: this.palette,
+                onChange: (val: boolean) => {
+                  this.onToggleWideSplit(val);
+                }
+              })
+            }
+
+            ExpandableSettingRow({
+              iconName: 'Sliders',
+              title: '阅读字号',
+              valueText: this.currentFontScaleLabel(),
+              fontBadgeLabel: 'Aa',
+              fontPreviewScale: this.currentFontScale(),
+              fullWidth: true,
+              showDivider: false,
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                this.renderFontSlider()
+              }
+            })
+
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
+
+            // 分组 4：定制
+            SettingsGroupHeader({ title: '定制', palette: this.palette })
+
+            CustomizationSetting({
+              palette: this.palette,
+              showHomeMotto: this.showHomeMotto,
+              autoOpenFirstTopic: this.autoOpenFirstTopic,
+              keepOpenTopics: this.keepOpenTopics,
+              rememberReadingFloor: this.rememberReadingFloor,
+              navOrder: this.parsedNavOrder,
+              discoverSectionOrder: this.parsedDiscoverOrder,
+              isWideSplit: this.isWideSplit,
+              enableAnimations: this.enableAnimations,
+              showDivider: false,
+              onToggleShowHomeMotto: (val: boolean) => {
+                this.onToggleShowHomeMotto(val);
+              },
+              onToggleAutoOpenFirstTopic: (val: boolean) => {
+                this.onToggleAutoOpenFirstTopic(val);
+              },
+              onToggleKeepOpenTopics: (val: boolean) => {
+                this.onToggleKeepOpenTopics(val);
+              },
+              onToggleRememberReadingFloor: (val: boolean) => {
+                this.onToggleRememberReadingFloor(val);
+              },
+              onUpdateNavOrder: (nextOrder: NavigationItemKey[]) => {
+                this.onUpdateNavOrderCsv(serializeNavOrder(nextOrder));
+              },
+              onUpdateDiscoverSectionOrder: (nextOrder: DiscoverSectionKey[]) => {
+                this.onUpdateDiscoverSectionOrderCsv(serializeDiscoverSectionOrder(nextOrder));
+              }
+            })
+
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
+
+            // 分组 5：通用
+            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_GENERAL, palette: this.palette })
+
+            SettingsToggleRow({
+              iconName: 'Sparkles',
+              title: '界面与头像动效',
+              checked: this.enableAnimations,
+              palette: this.palette,
+              onChange: (val: boolean) => {
+                this.onToggleAnimations(val);
+              }
+            })
+
+            ExpandableSettingRow({
+              iconName: 'ShieldCheck',
+              title: 'ECH 直连策略',
+              valueText: this.currentEchRoutingLabel(),
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                this.renderEchRoutingChoices()
+              }
+            })
+
+            SettingsActionRow({
+              iconName: 'Trash',
+              title: '清理本地缓存',
+              palette: this.palette,
+              onTap: () => {
+                this.showClearCacheConfirm = true;
+              }
+            })
+            this.rowInsetDivider()
+
+            if (this.currentUser !== null) {
+              SettingsActionRow({
+                iconName: 'Download',
+                title: '导出我的数据',
+                palette: this.palette,
+                onTap: () => {
+                  this.showExportConfirm = true;
+                }
+              })
+              this.rowInsetDivider()
+            }
+
+            SettingsActionRow({
+              iconName: 'MessageCircle',
+              title: '问题与建议反馈',
+              valueText: '@jedilus / GitHub',
+              palette: this.palette,
+              onTap: () => {
+                this.showFeedbackDialog = true;
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'FileText',
+              title: '诊断与崩溃日志',
+              palette: this.palette,
+              onTap: () => {
+                this.activeSheet = 'diagnostics';
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'Download',
+              title: '检查更新',
+              valueText: this.hasUpdate && this.latestVersion.length > 0
+                ? ('新版本 v' + this.latestVersion)
+                : LinDoCopy.VERSION_LABEL,
+              showDot: this.hasUpdate,
+              palette: this.palette,
+              onTap: () => {
+                this.onCheckUpdate();
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'Sparkles',
+              title: 'Beta 版本',
+              valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
+              palette: this.palette,
+              onTap: () => {
+                if (!this.betaChecking) {
+                  this.showBetaConfirm = true;
+                }
+              }
+            })
+            this.rowInsetDivider()
+
+            SettingsActionRow({
+              iconName: 'InfoCircle',
+              title: '关于 Lindo',
+              valueText: LinDoCopy.VERSION_LABEL,
+              palette: this.palette,
+              onTap: () => {
+                this.activeSheet = 'about';
+              }
+            })
+
+            // 独立红色退出登录行
+            if (this.currentUser !== null) {
+              Divider().color(this.palette.hairline).strokeWidth(0.5)
+              Row({ space: 8 }) {
+                LinDoIcon({ name: 'LogOut', sizeVp: 17, color: '#EF4444' })
+                Text(LinDoCopy.LOGOUT)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#EF4444')
+              }
+              .width('100%')
+              .height(52)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.logoutRowPressed ? this.palette.dangerBg : Color.Transparent)
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  this.logoutRowPressed = true;
+                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                  this.logoutRowPressed = false;
+                }
+              })
+              .onClick(() => {
+                this.showLogoutConfirm = true;
+              })
+            }
+
+            Column()
+              .width('100%')
+              .height(this.bottomClearanceVp + 16)
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 768 })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+          .backgroundColor(this.palette.cardSurface)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .friction(HARMONY_LIST_FRICTION)
+        .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .backgroundColor(this.palette.cardSurface)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.cardSurface)
+
+      // 二级子页路由（附带平滑推入/退出动效，并完整透传 enableAnimations）
+      if (this.activeSheet === 'bookmarks') {
+        Stack() {
+          this.bookmarksSubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'history') {
+        Stack() {
+          this.historySubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'drafts') {
+        Stack() {
+          DraftsSheet({
+            drafts: this.drafts,
+            isLoggedIn: this.currentUser !== null,
+            palette: this.palette,
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomClearanceVp,
+            enableAnimations: this.enableAnimations,
+            onOpenDraft: (d: LocalDraftEntry) => {
+              this.activeSheet = 'none';
+              this.onOpenDraftInComposer(d);
+            },
+            onDeleteDraft: (draftKey: string) => {
+              this.deleteDraftByKey(draftKey);
+            },
+            onClearAllDrafts: () => {
+              this.clearAllDraftsNow();
+            },
+            onClose: () => {
+              this.activeSheet = 'none';
+            },
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'activity') {
+        Stack() {
+          this.activitySubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'badges') {
+        Stack() {
+          this.badgesSubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'follow') {
+        Stack() {
+          this.followSubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'accounts') {
+        Stack() {
+          AccountSettingsContent({
+            palette: this.palette,
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomClearanceVp,
+            currentUser: this.currentUser,
+            savedAccounts: this.savedAccounts,
+            enableAnimations: this.enableAnimations,
+            onSwitchAccount: (acc: SavedAccountEntry) => {
+              this.activeSheet = 'none';
+              this.onSwitchAccount(acc);
+            },
+            onReloginAccount: (acc: SavedAccountEntry) => {
+              this.activeSheet = 'none';
+              if (this.onReloginAccount !== null) {
+                this.onReloginAccount(acc);
+              } else {
+                this.onWebLogin();
+              }
+            },
+            onRemoveAccount: (username: string) => {
+              this.onRemoveSavedAccount(username);
+            },
+            onWebLogin: () => {
+              this.activeSheet = 'none';
+              this.onWebLogin();
+            },
+            onBrowserAuthAddAccount: this.onBrowserAuthLogin !== null
+              ? (): void => {
+                  this.activeSheet = 'none';
+                  if (this.onBrowserAuthLogin !== null) {
+                    this.onBrowserAuthLogin();
+                  }
+                }
+              : null,
+            onOpenQrLogin: () => {
+              this.activeSheet = 'none';
+              this.onOpenQrLogin();
+            },
+            onLogout: () => {
+              this.activeSheet = 'none';
+              this.onLogout();
+            },
+            onClose: () => {
+              this.activeSheet = 'none';
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'about') {
+        Stack() {
+          LindoAboutPage({
+            palette: this.palette,
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomClearanceVp,
+            hasUpdate: this.hasUpdate,
+            latestVersion: this.latestVersion,
+            enableAnimations: this.enableAnimations,
+            onCheckUpdate: () => {
+              this.onCheckUpdate();
+            },
+            onOpenWebUrl: (url: string, title: string) => {
+              this.onOpenPortalUrl(url, title);
+            },
+            onInspectUser: (uname: string) => {
+              this.activeSheet = 'none';
+              this.onInspectUser(uname);
+            },
+            onDebugUnlocked: () => {
+              this.activeSheet = 'diagnostics';
+            },
+            onClose: () => {
+              this.activeSheet = 'none';
+            },
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'diagnostics') {
+        Stack() {
+          DebugDiagnosticsSheet({
+            palette: this.palette,
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomClearanceVp,
+            isLoggedIn: this.currentUser !== null,
+            enableAnimations: this.enableAnimations,
+            onClose: () => {
+              this.activeSheet = 'none';
+            },
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      }
+
+      if (this.selectedBadgeDetail !== null) {
+        BadgeDetailBottomSheet({
+          badge: this.selectedBadgeDetail,
+          palette: this.palette,
+          bottomAvoidVp: this.bottomClearanceVp,
+          canSetAsTitle: this.currentUser !== null && this.selectedBadgeDetail.granted && this.selectedBadgeDetail.userBadgeId > 0,
+          isCurrentTitle: this.currentUser !== null && this.currentUser.title.trim() === this.selectedBadgeDetail.name.trim(),
+          busy: this.badgeTitleBusy,
+          enableAnimations: this.enableAnimations,
+          onSetTitle: (b: GrantedBadgeItem) => {
+            this.handleBadgeTitleMutation(b, false);
+          },
+          onClearTitle: () => {
+            this.handleBadgeTitleMutation(null, true);
+          },
+          onDismiss: () => {
+            this.selectedBadgeDetail = null;
+          }
+        })
+      }
+
+      if (this.showClearCacheConfirm) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showClearCacheConfirm = false;
+            })
+          Column({ space: 12 }) {
+            Text('清理本地缓存')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .width('100%')
+            Text('请选择需要清理的范围。保留诊断日志有助于排查网络异常或崩溃问题。')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+
+            Column({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text('仅清理图片与数据缓存')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(this.palette.inkPrimary)
+                Text('释放图片磁盘缓存，保留诊断日志与已存账号')
+                  .fontSize(11.5)
+                  .fontColor(this.palette.inkSecondary)
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(12)
+              .backgroundColor(this.palette.subtleSurface)
+              .alignItems(HorizontalAlign.Start)
+              .onClick(() => {
+                this.showClearCacheConfirm = false;
+                this.clearLocalCacheNow(false);
+              })
+
+              Column({ space: 2 }) {
+                Text('同时清理缓存与诊断日志')
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(this.palette.dangerText)
+                Text('一并清空本地磁盘缓存与全部诊断崩溃日志')
+                  .fontSize(11.5)
+                  .fontColor(this.palette.inkSecondary)
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(12)
+              .backgroundColor(this.palette.dangerBg)
+              .alignItems(HorizontalAlign.Start)
+              .onClick(() => {
+                this.showClearCacheConfirm = false;
+                this.clearLocalCacheNow(true);
+              })
+            }
+            .width('100%')
+
+            Button(LinDoCopy.CANCEL)
+              .type(ButtonType.Capsule)
+              .width('100%')
+              .height(40)
+              .backgroundColor(this.palette.subtleSurface)
+              .fontColor(this.palette.inkPrimary)
+              .onClick(() => {
+                this.showClearCacheConfirm = false;
+              })
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 360 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+
+      if (this.showFeedbackDialog) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showFeedbackDialog = false;
+            })
+          Column({ space: 12 }) {
+            Text('问题与建议反馈')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .width('100%')
+            Text('请站内搜索 @jedilus 进行私信交流，或前往 GitHub 提交 Issue。')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+            Row({ space: 8 }) {
+              Button('查看 @jedilus')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .fontSize(13)
+                .onClick(() => {
+                  this.showFeedbackDialog = false;
+                  this.onInspectUser('jedilus');
+                })
+              Button('GitHub Issues')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .fontSize(13)
+                .fontWeight(600)
+                .onClick(() => {
+                  this.showFeedbackDialog = false;
+                  this.onOpenPortalUrl('https://github.com/lucaslus/LinDo/issues', '问题与建议反馈');
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 360 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+
+      if (this.showClearHistoryConfirm) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showClearHistoryConfirm = false;
+            })
+          Column({ space: 12 }) {
+            Text('清空本地浏览历史')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+            Text('确定要清除本机记录的所有最近阅读话题历史吗？（不影响社区云端已读同步）')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+            Row({ space: 10 }) {
+              Button(LinDoCopy.CANCEL)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .onClick(() => {
+                  this.showClearHistoryConfirm = false;
+                })
+              Button('确认清空')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor('#EF4444')
+                .fontColor('#FFFFFF')
+                .fontWeight(600)
+                .onClick(() => {
+                  this.showClearHistoryConfirm = false;
+                  SessionStore.clearReadHistory();
+                  this.readHistory = [];
+                  this.historyQuery = '';
+                  this.onDraftsOrHistoryChanged();
+                  this.onToast('已清空本地浏览历史');
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 360 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+
+      if (this.showExportConfirm) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showExportConfirm = false;
+            })
+
+          Column({ space: 12 }) {
+            Text('导出我的数据')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+            Text('将向 LINUX DO 发起个人数据（发帖、私信、书签与资料）归档导出请求，服务器打包完成后会发送站内私信通知。')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+
+            Row({ space: 10 }) {
+              Button(LinDoCopy.CANCEL)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .onClick(() => {
+                  this.showExportConfirm = false;
+                })
+              Button(this.exportingData ? '请求中…' : '确认导出')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .fontWeight(600)
+                .enabled(!this.exportingData)
+                .onClick(() => {
+                  this.confirmExportData();
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 370 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+
+      if (this.showBetaConfirm) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showBetaConfirm = false;
+            })
+          Column({ space: 12 }) {
+            Text('检查 Beta 尝鲜版本')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .width('100%')
+            Text('Beta 通道包含最新实验特性与问题修复，稳定性可能弱于正式版。是否立即检查并查看最新 Beta 预发布版本？')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+            Row({ space: 10 }) {
+              Button(LinDoCopy.CANCEL)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .onClick(() => {
+                  this.showBetaConfirm = false;
+                })
+              Button('检查 Beta 更新')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .fontWeight(600)
+                .onClick(() => {
+                  this.showBetaConfirm = false;
+                  this.onCheckBetaUpdate();
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 360 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+
+      if (this.showLogoutConfirm) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showLogoutConfirm = false;
+            })
+
+          Column({ space: 12 }) {
+            Row()
+              .width(36)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(this.palette.hairline)
+
+            Text('退出当前账号')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+            Text('退出后可随时通过「切换账号」重新恢复已保存的登录态，或重新扫码/网页登录。')
+              .fontSize(13)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+
+            Row({ space: 10 }) {
+              Button(LinDoCopy.CANCEL)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(42)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .onClick(() => {
+                  this.showLogoutConfirm = false;
+                })
+              Button('确认退出')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(42)
+                .backgroundColor(this.palette.dangerBg)
+                .fontColor(this.palette.dangerText)
+                .fontWeight(FontWeight.Medium)
+                .onClick(() => {
+                  this.showLogoutConfirm = false;
+                  this.onLogout();
+                })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 460 })
+          .padding({ left: 20, right: 20, top: 10, bottom: Math.max(24, this.bottomClearanceVp) })
+          .borderRadius({ topLeft: 18, topRight: 18 })
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.bottomSheetTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

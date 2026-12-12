@@ -1,0 +1,175 @@
+export type WebModalMode = 'none' | 'login' | 'verify' | 'browse';
+
+/**
+ * HarmonyOS NEXT / ArkUI 统一滚动物理与刷新参数（对齐 Android Compose LazyColumn / OverScroller 手感）：
+ * - ArkUI API 12+ 默认 friction=0.75、flingSpeedLimit=9000 vp/s，在 120Hz 旗舰屏上显得极滑过快；
+ * - 统一收紧阻尼与初速上限，并在所有垂直列表/滚动容器启用 `{ alwaysEnabled: true }` 弹簧边效。
+ */
+export const HARMONY_LIST_FRICTION: number = 1.8;
+export const HARMONY_LIST_FLING_SPEED_LIMIT: number = 4600;
+export const HARMONY_LIST_CACHED_COUNT: number = 6;
+export const HARMONY_READER_CACHED_COUNT: number = 4;
+export const HARMONY_REFRESH_PULL_DOWN_RATIO: number = 0.55;
+export const HARMONY_REFRESH_OFFSET_VP: number = 64;
+export const APP_STORAGE_KEYBOARD_HEIGHT_VP: string = 'lindoKeyboardHeightVp';
+export const APP_STORAGE_WINDOW_WIDTH_VP: string = 'lindoWindowWidthVp';
+export const APP_STORAGE_WINDOW_HEIGHT_VP: string = 'lindoWindowHeightVp';
+export const APP_STORAGE_TOP_AVOID_VP: string = 'lindoTopAvoidVp';
+export const APP_STORAGE_BOTTOM_AVOID_VP: string = 'lindoBottomAvoidVp';
+export const APP_STORAGE_LEFT_AVOID_VP: string = 'lindoLeftAvoidVp';
+export const APP_STORAGE_RIGHT_AVOID_VP: string = 'lindoRightAvoidVp';
+export const APP_STORAGE_FOLD_STATUS: string = 'lindoFoldStatus';
+
+/**
+ * 1:1 对齐 Android `LinDoApp.kt` 宽屏与折叠屏自适应布局常量与几何算法：
+ * - 直板机竖屏（~360-440vp）与双折叠闭合外屏（~344-430vp）：单栏移动布局；
+ * - 双折叠展开内屏（>=640x480vp）与平板/宽屏横屏（>=840vp）：主从双栏可调宽布局；
+ * - 移动端宽屏默认 0.5 对半（分隔线精准落于折叠屏中轴铰链），支持 0.28~0.62 拖拽调宽与双击复位。
+ */
+export const DEFAULT_MOBILE_SPLIT_FRACTION: number = 0.5;
+export const MIN_SPLIT_PANE_FRACTION: number = 0.28;
+export const MAX_SPLIT_PANE_FRACTION: number = 0.62;
+export const MIN_LEFT_PANE_WIDTH_VP: number = 280;
+export const MIN_RIGHT_PANE_WIDTH_VP: number = 320;
+export const FOLDABLE_COMPACT_MIN_LEFT_PANE_WIDTH_VP: number = 248;
+export const FOLDABLE_COMPACT_MIN_RIGHT_PANE_WIDTH_VP: number = 284;
+export const DUAL_FOLD_INNER_MIN_WIDTH_VP: number = 640;
+export const DUAL_FOLD_INNER_MIN_HEIGHT_VP: number = 480;
+export const WIDE_LANDSCAPE_MIN_WIDTH_VP: number = 840;
+
+export class SplitPaneBounds {
+  minLeftVp: number;
+  maxLeftVp: number;
+
+  constructor(minLeftVp: number, maxLeftVp: number) {
+    this.minLeftVp = minLeftVp;
+    this.maxLeftVp = maxLeftVp;
+  }
+}
+
+export function shouldUseWideSplitLayout(widthVp: number, heightVp: number): boolean {
+  if (!Number.isFinite(widthVp) || widthVp <= 0) {
+    return false;
+  }
+  if (widthVp >= WIDE_LANDSCAPE_MIN_WIDTH_VP) {
+    return true;
+  }
+  const safeHeight: number = (Number.isFinite(heightVp) && heightVp > 0) ? heightVp : 800;
+  return widthVp >= DUAL_FOLD_INNER_MIN_WIDTH_VP && safeHeight >= DUAL_FOLD_INNER_MIN_HEIGHT_VP;
+}
+
+export function clampSplitPaneFraction(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return DEFAULT_MOBILE_SPLIT_FRACTION;
+  }
+  return Math.max(MIN_SPLIT_PANE_FRACTION, Math.min(MAX_SPLIT_PANE_FRACTION, raw));
+}
+
+export function computeSplitPaneBoundsVp(availableContentWidthVp: number): SplitPaneBounds {
+  const isCompactFoldableInner: boolean = availableContentWidthVp < 700;
+  const baseMinLeft: number = isCompactFoldableInner ? FOLDABLE_COMPACT_MIN_LEFT_PANE_WIDTH_VP : MIN_LEFT_PANE_WIDTH_VP;
+  const baseMinRight: number = isCompactFoldableInner ? FOLDABLE_COMPACT_MIN_RIGHT_PANE_WIDTH_VP : MIN_RIGHT_PANE_WIDTH_VP;
+  const usable: number = Math.max(baseMinLeft, availableContentWidthVp - 1);
+  const minLeft: number = Math.min(baseMinLeft, usable * 0.45);
+  const maxLeft: number = Math.max(minLeft, usable - baseMinRight);
+  return new SplitPaneBounds(minLeft, maxLeft);
+}
+
+export function computeSplitPaneLeftWidthVp(availableContentWidthVp: number, fraction: number): number {
+  const bounds: SplitPaneBounds = computeSplitPaneBoundsVp(availableContentWidthVp);
+  const usable: number = Math.max(bounds.minLeftVp, availableContentWidthVp - 1);
+  const desired: number = usable * clampSplitPaneFraction(fraction);
+  return Math.max(bounds.minLeftVp, Math.min(bounds.maxLeftVp, desired));
+}
+
+export function computeUpdatedSplitFractionAfterDrag(
+  availableContentWidthVp: number,
+  currentLeftWidthVp: number,
+  dragDeltaVp: number
+): number {
+  const bounds: SplitPaneBounds = computeSplitPaneBoundsVp(availableContentWidthVp);
+  const usable: number = Math.max(bounds.minLeftVp, availableContentWidthVp - 1);
+  if (usable <= 0) {
+    return DEFAULT_MOBILE_SPLIT_FRACTION;
+  }
+  const nextLeft: number = Math.max(bounds.minLeftVp, Math.min(bounds.maxLeftVp, currentLeftWidthVp + dragDeltaVp));
+  return clampSplitPaneFraction(nextLeft / usable);
+}
+
+export class WebModalRequest {
+  mode: WebModalMode;
+  title: string;
+  url: string;
+
+  constructor(mode: WebModalMode, title: string, url: string) {
+    this.mode = mode;
+    this.title = title;
+    this.url = url;
+  }
+}
+
+class BackInterceptorEntry {
+  id: number;
+  layer: number;
+  handler: () => boolean;
+
+  constructor(id: number, handler: () => boolean, layer: number = 0) {
+    this.id = id;
+    this.layer = layer;
+    this.handler = handler;
+  }
+}
+
+/**
+ * 分层返回拦截栈（对齐 Android `BackNavigationBridge`，支持 Z-order 分层防错关底层弹窗）：
+ * - layer 100: WebModalOverlay
+ * - layer 80: ImageLightboxOverlay
+ * - layer 70: ComposerOverlay
+ * - layer 60: PublicUserCardOverlay
+ * - layer 10 (默认): TopicDetailView / MessagesTabView / ProfileTabView 内部子浮层
+ */
+export class BackNavigationBridge {
+  private static nextId: number = 1;
+  private static stack: BackInterceptorEntry[] = [];
+
+  static register(handler: () => boolean, layer: number = 10): number {
+    const id: number = BackNavigationBridge.nextId++;
+    BackNavigationBridge.stack.push(new BackInterceptorEntry(id, handler, layer));
+    return id;
+  }
+
+  static unregister(id: number): void {
+    if (id <= 0) {
+      return;
+    }
+    const next: BackInterceptorEntry[] = [];
+    for (let i = 0; i < BackNavigationBridge.stack.length; i++) {
+      if (BackNavigationBridge.stack[i].id !== id) {
+        next.push(BackNavigationBridge.stack[i]);
+      }
+    }
+    BackNavigationBridge.stack = next;
+  }
+
+  static tryDispatchAtLayer(layer: number): boolean {
+    for (let i = BackNavigationBridge.stack.length - 1; i >= 0; i--) {
+      if (BackNavigationBridge.stack[i].layer === layer && BackNavigationBridge.stack[i].handler()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static tryDispatch(): boolean {
+    for (let i = BackNavigationBridge.stack.length - 1; i >= 0; i--) {
+      if (BackNavigationBridge.stack[i].handler()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static clear(): void {
+    BackNavigationBridge.stack = [];
+  }
+}

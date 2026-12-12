@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.1.59",
+  "description": "LinDo HarmonyOS main entry HAP module",
+  "main": "",
+  "author": "Lindo Community",
+  "license": "MIT",
+  "dependencies": {
+    "liblindo_ech_napi.so": "file:./src/main/cpp/types/liblindo_ech_napi"
+  }
+}

@@ -41,3 +41,23 @@ website/next-env.d.ts
 website/tsconfig.tsbuildinfo
 website/test-results/
 website/AGENTS.md
+
+# HarmonyOS NEXT (DevEco Studio / Hvigor) build artifacts
+harmony-app/oh_modules/
+harmony-app/**/oh_modules/
+harmony-app/.hvigor/
+harmony-app/.preview/
+harmony-app/**/build/
+harmony-app/local.properties
+harmony-app/.sign/
+harmony-app/dist/
+harmony-app/**/.cxx/
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore
+*.hap
+*.app
+*.hsp
+*.har

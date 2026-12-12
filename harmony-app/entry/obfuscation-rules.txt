@@ -1,0 +1,5 @@
+# LinDo HarmonyOS obfuscation rules placeholder (release obfuscation disabled by default for sideload diagnostics)
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation
