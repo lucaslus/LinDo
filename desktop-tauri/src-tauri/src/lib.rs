@@ -158,6 +158,7 @@ impl From<&PersistedState> for BootstrapState {
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapPayload {
     pub is_authorized: bool,
+    pub recent_browser_login_ms: u64,
     state: BootstrapState,
     pub platform: String,
 }
@@ -178,6 +179,7 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
         });
     }
     engine.spawn_warmup();
+    let recent_browser_login_ms = engine.recent_browser_login_ms(std::time::Instant::now());
     let snapshot = BootstrapState::from(&*engine.state.lock().unwrap());
     let is_authorized = snapshot.current_user.is_some();
     let platform = if cfg!(target_os = "macos") {
@@ -190,6 +192,7 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
     .to_string();
     Ok(BootstrapPayload {
         is_authorized,
+        recent_browser_login_ms,
         state: snapshot,
         platform,
     })

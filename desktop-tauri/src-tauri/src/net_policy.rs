@@ -557,7 +557,13 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn confirm(&mut self, operation: Option<u64>, now: Instant) -> bool {
-        if self.until.is_some_and(|until| now < until) || (self.operation.is_some() && self.operation != operation) {
+        self.confirm_read(operation, now, false)
+    }
+
+    pub fn confirm_read(&mut self, operation: Option<u64>, now: Instant, explicit_retry: bool) -> bool {
+        if self.operation.is_some() && self.operation != operation { return false; }
+        if self.until.is_some_and(|until| now < until)
+            && !(explicit_retry && operation.is_some() && self.operation == operation) {
             return false;
         }
         self.reset();
@@ -2829,6 +2835,18 @@ mod tests {
         assert!(!snap_healed.unresolved_write_challenge);
         assert_eq!(snap_healed.ineffective_strikes, 0);
         assert_eq!(snap_healed.cooldown_remain_ms, 0);
+    }
+
+    #[test]
+    fn explicit_confirmation_during_backoff_only_resolves_the_same_read() {
+        let mut c = Cf429AdaptiveClassifier::default();
+        let now = Instant::now();
+        c.for_operation(now, Some(1), false);
+        let early = now + Duration::from_secs(1);
+        assert!(!c.confirm(Some(1), early));
+        assert!(!c.confirm_read(Some(2), early, true));
+        assert!(c.confirm_read(Some(1), early, true));
+        assert_eq!(c.consecutive_hits(), 0);
     }
 
     #[test]

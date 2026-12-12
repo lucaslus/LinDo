@@ -33,10 +33,13 @@ jobs:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: desktop-tauri/pnpm-lock.yaml
-      - name: Install desktop frontend dependencies, typecheck, build & test
+      - name: Install desktop frontend dependencies
+        working-directory: desktop-tauri
+        run: pnpm install --frozen-lockfile
+      - name: Windows frontend typecheck, build & test
+        if: runner.os == 'Windows'
         working-directory: desktop-tauri
         run: |
-          pnpm install --frozen-lockfile
           pnpm exec tsc --noEmit
           pnpm build
           pnpm exec vitest run --maxWorkers 2 --testTimeout 15000
@@ -76,7 +79,11 @@ jobs:
             native-ech -> target
           key: regression-${{ matrix.os }}
 
+      - name: Linux desktop fast verification (TypeScript, Vite, Vitest, Rust)
+        if: runner.os == 'Linux'
+        run: scripts/fast-verify.sh --desktop-only --with-vite-build
       - name: Run Desktop Rust unit tests & platform compile gate
+        if: runner.os == 'Windows'
         working-directory: desktop-tauri/src-tauri
         run: cargo test --locked --lib
 

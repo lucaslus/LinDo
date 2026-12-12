@@ -37,6 +37,8 @@ import {
   dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
+  currentRecoveryEpoch,
+  resetNotificationReadState,
   drainPendingMarkReads,
   extractTauriErrorMessage,
   fetchPostsByIds,
@@ -756,16 +758,23 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [globalNotice]);
 
+  const browserLoginUntil = useRef(0);
+  const initialSessionSyncedAccountRef = useRef<string | null>(null);
   const accountOwner = useRef<string | null | undefined>(undefined);
   const syncFromRustState = useCallback(async () => {
+    const started = performance.now();
     const boot = await bootstrapApp();
+    browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
     const username = boot.state.currentUser?.username ?? null;
     if (accountOwner.current !== undefined && accountOwner.current !== username) {
+      resetNotificationReadState();
       setLoginHint("none");
       verificationBlocked.current = { feed: "idle", more: "idle", reader: false, message: false };
       ++feedGenerationRef.current;
       ++topicReqSeqRef.current;
       ++msgReqSeqRef.current;
+      setHomeReadyAccount(undefined);
+      initialSessionSyncedAccountRef.current = null;
       setTopics([]);
       setFeedError(null);
       setFeedErrorIsChallenge429(false);
@@ -2113,11 +2122,44 @@ export const App: React.FC = () => {
   const loadFeedRef = useRef(loadFeed);
   loadFeedRef.current = loadFeed;
   const homeFeedVisible = inMainApp && currentTab === "HOME" && (isWideLayout ? !feedCollapsed : !narrowShowingReader);
+  const recoveryRead = useRef<Promise<void>>(Promise.resolve());
+  const recoveryStarted = useRef(0);
+  // A native verified event and the manual click can describe the same round.
+  // Resume the visible read first. Never hold its UI busy on background work.
+  useEffect(() => {
+    if (!lastVerifiedAtMs || !isAuthorized) return;
+    const epoch = recoveryStarted.current;
+    const round = recoveryRead.current;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => !disposed && !document.hidden && !manualVerifyInFlight.current &&
+      round === recoveryRead.current && epoch === currentRecoveryEpoch();
+    void round.then(() => {
+      if (disposed) return;
+      timer = setTimeout(async () => {
+        if (!active()) return;
+        await drainPendingMarkReads().catch(() => {});
+        if (active()) timer = setTimeout(() => {
+          if (active()) void flushTopicTimingsNow().catch(() => {});
+        }, 1_200);
+      }, 900);
+    }).catch(() => {});
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [lastVerifiedAtMs, isAuthorized, currentUser?.username]);
+
   const recoverVerifiedView = useRef<() => Promise<void>>(async () => {});
   recoverVerifiedView.current = async () => {
     if (!isAuthorized && !isGuestMode) return;
     const readerVisible = isWideLayout || narrowShowingReader;
     const blocked = verificationBlocked.current;
+    const narrowReaderOverlay = !isWideLayout && narrowShowingReader;
+    if ((currentTab === "HOME" || narrowReaderOverlay) && readerVisible &&
+        blocked.reader && activeSummary && readerError && !readerLoading) {
+      const epoch = currentRecoveryEpoch();
+      await openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false });
+      // Do not release a second blocked read until the visible reader has finished.
+      if (epoch !== currentRecoveryEpoch() || blocked !== verificationBlocked.current || blocked.reader) return;
+    }
     if (blocked.feed === "blocked" || blocked.more === "blocked") {
       if (!homeFeedVisible) {
         diagLog("INFO", "NETWORK", "HomeFeed", "站点验证已通过，列表显示时重试", `tab=${currentTab} read=${blocked.feed === "blocked" ? "feed" : "more"}`);
@@ -2129,14 +2171,7 @@ export const App: React.FC = () => {
       await openMessageTopic(msgSummary, { floor: msgTargetFloor, inPlace: true, onlyOp: msgOnlyOp, summary: msgSummaryFilter, forceRefresh: true });
       return;
     }
-    const narrowReaderOverlay = !isWideLayout && narrowShowingReader;
-    if (currentTab !== "HOME" && !narrowReaderOverlay) return;
-    const reads: Promise<unknown>[] = [];
-    if (readerVisible && blocked.reader && activeSummary && readerError && !readerLoading) {
-      reads.push(openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false }));
-    }
-    reads.push(retryVerifiedHomeFeed());
-    await Promise.all(reads);
+    if (currentTab === "HOME" && homeFeedVisible) await retryVerifiedHomeFeed();
   };
   const bootRanRef = useRef(false);
 
@@ -2178,9 +2213,6 @@ export const App: React.FC = () => {
               if (b.state.currentUser?.username) {
                 setGlobalNotice(`已登录 @${b.state.currentUser.username}`);
               }
-              fetchSiteCategories(true)
-                .then(setCategories)
-                .catch(() => {});
             }
           });
         }),
@@ -2191,14 +2223,11 @@ export const App: React.FC = () => {
           // When manualVerifyInFlight is active, handleTriggerVerify owns setLastVerifiedAtMs,
           // view recovery, and draining queued mark-reads/timings AFTER siteVerify clears caches.
           if (manualVerifyInFlight.current) return;
-          setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
-          const refreshView = payload?.refreshBlocked === false
+          recoveryStarted.current = currentRecoveryEpoch();
+          recoveryRead.current = payload?.refreshBlocked === false
             ? Promise.resolve()
             : recoverVerifiedView.current();
-          void refreshView.then(async () => {
-            await drainPendingMarkReads();
-            await flushTopicTimingsNow();
-          }).catch(() => {});
+          setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
         }),
         listen<{ level?: string; category?: string; tag?: string; summary?: string; detail?: string }>(
           "lindo://diag-event",
@@ -2356,7 +2385,6 @@ export const App: React.FC = () => {
 
   // Sync initial session profile & unread count only after initial home feed succeeds (`homeReady`),
   // preventing cold-start request stampedes if the primary feed hits a Cloudflare challenge or network error.
-  const initialSessionSyncedAccountRef = useRef<string | null>(null);
   useEffect(() => {
     if (!bootstrapped || !inMainApp || !isAuthorized) {
       if (!isAuthorized) {
@@ -2369,6 +2397,7 @@ export const App: React.FC = () => {
     if (initialSessionSyncedAccountRef.current === accountKey) return;
     initialSessionSyncedAccountRef.current = accountKey;
     lastUnreadSyncAtRef.current = Date.now();
+    if (performance.now() < browserLoginUntil.current) return;
     let cancelled = false;
     refreshCurrentUserSession()
       .then(({ profile, unread }) => {
@@ -2392,12 +2421,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!bootstrapped || !inMainApp || !homeReady) return;
     const timer = setTimeout(() => {
-      fetchSiteCategories()
-        .then(setCategories)
+      fetchSiteCategories(false, currentUser?.username ?? "")
+        .then(rows => { if (accountOwner.current === (currentUser?.username ?? null)) setCategories(rows); })
         .catch(() => {});
     }, 900);
     return () => clearTimeout(timer);
-  }, [bootstrapped, inMainApp, homeReady, isAuthorized]);
+  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username]);
 
   // The current username is part of the follow feed URL.
   useEffect(() => {
@@ -2892,9 +2921,6 @@ export const App: React.FC = () => {
       const ok = await siteVerify(true, isDark);
       if (ok) {
         await syncFromRustState();
-        fetchSiteCategories(true)
-          .then(setCategories)
-          .catch(() => {});
       } else {
         setAuthStatusHint("登录尚未完成，请重试。");
       }
@@ -2916,9 +2942,6 @@ export const App: React.FC = () => {
         setMsgSummary(null);
         setMsgDetail(null);
         await syncFromRustState();
-        fetchSiteCategories(true)
-          .then(setCategories)
-          .catch(() => {});
       }
     } catch (error) {
       setGlobalNotice(typeof error === "string" ? error : "添加账号未完成，请重试");
@@ -2965,9 +2988,6 @@ export const App: React.FC = () => {
         const ok = await switchSavedAccount(uname);
         if (ok) {
           await syncFromRustState();
-          fetchSiteCategories(true)
-            .then(setCategories)
-            .catch(() => {});
           setGlobalNotice(`已切换至 @${uname}`);
         } else if (isAuthorized) {
           setAuthStatusHint(`@${uname} 登录已过期，请重新登录`);
@@ -2995,12 +3015,12 @@ export const App: React.FC = () => {
         if (ok) {
           dispatchVerification({ type: "verified" });
           setCfAttentionDismissed(false);
+          recoveryStarted.current = currentRecoveryEpoch();
+          recoveryRead.current = recoverVerifiedView.current();
           setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
           resumeTimingsAfterVerify();
           setGlobalNotice("站点验证已完成");
-          await recoverVerifiedView.current();
-          await drainPendingMarkReads().catch(() => {});
-          await flushTopicTimingsNow().catch(() => {});
+          await recoveryRead.current;
         }
       } catch {
         setGlobalNotice("连接未完成，请重试");
@@ -4651,9 +4671,6 @@ export const App: React.FC = () => {
               browserAuthWatchdogRef.current = null;
             }
             await syncFromRustState();
-            fetchSiteCategories(true)
-              .then(setCategories)
-              .catch(() => {});
           }}
           onClose={() => {
             setShowQrLoginModal(false);

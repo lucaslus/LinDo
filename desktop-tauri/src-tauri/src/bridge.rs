@@ -1062,10 +1062,10 @@ impl SiteHttpResponse {
         }
     }
 
-    fn challenge_backoff(remaining: Duration) -> Self {
+    fn challenge_backoff() -> Self {
         Self {
             status: 429,
-            body: format!("站点暂缓请求，请在 {} 秒后重试", remaining.as_secs_f64().ceil()),
+            body: "站点安全检查返回 HTTP 429，可直接重试".into(),
             is_challenge: true,
             is_unauthenticated: false,
             rate_limited_ms: None,
@@ -1150,11 +1150,18 @@ fn bootstrap_navigation_error(status: &Value) -> Option<&str> {
     status.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty())
 }
 
+struct SessionRecoveryResult {
+    key: [u8; 32],
+    finished: Instant,
+    recovered: bool,
+}
+
 pub struct BridgeEngine {
     pub state: StdMutex<PersistedState>,
     bootstrap_lock: Mutex<()>,
     bootstrap_flights: BootstrapFlights,
     bootstrap_route_generation: AtomicU64,
+    session_recovery: Mutex<Option<SessionRecoveryResult>>,
     cookie_lock: Mutex<()>,
     verify_lock: Mutex<()>,
     account_lock: RwLock<()>,
@@ -1920,12 +1927,14 @@ struct BridgeRuntime {
     last_challenge_url: Option<String>,
     last_cookie_sync: Option<Instant>,
     last_login_at: Option<Instant>,
-    last_expiry_check: Option<Instant>,
+    browser_login_proof: Option<([u8; 32], Instant)>,
+    last_expiry_check: Option<([u8; 32], Instant)>,
     rate_limit_until: Option<Instant>,
     background_read_wait_until: Option<Instant>,
     upload_wait_until: Option<Instant>,
     rate_limit_epoch: u64,
     fg_challenge_until: Option<Instant>,
+    fg_challenge_operation: Option<u64>,
     bg_challenge_until: Option<Instant>,
     media_cooldown_until: Option<Instant>,
     challenge_429_streak: u32,
@@ -1948,17 +1957,43 @@ impl BridgeRuntime {
         *slot = Some(slot.map_or(until, |old| old.max(until)));
     }
 
+    fn begin_expiry_check(&mut self, key: [u8; 32], now: Instant) -> bool {
+        if self.verifying || self.last_expiry_check.is_some_and(|(previous, at)| {
+            previous == key && now.saturating_duration_since(at) < Duration::from_secs(25)
+        }) {
+            return false;
+        }
+        self.last_expiry_check = Some((key, now));
+        true
+    }
+
     fn upload_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
-        self.request_backoff(now).or_else(|| {
+        self.request_backoff_for(now, None).or_else(|| {
             let wait = self.upload_wait_until?.checked_duration_since(now)?;
             (!wait.is_zero()).then(|| SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64))
         })
     }
 
-    fn request_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
+    fn request_backoff_for(&self, now: Instant, operation: Option<u64>) -> Option<SiteHttpResponse> {
+        self.request_backoff_for_dispatch(now, operation, false)
+    }
+
+    fn request_backoff_for_dispatch(
+        &self, now: Instant, operation: Option<u64>, explicit_retry: bool,
+    ) -> Option<SiteHttpResponse> {
         self.rate_limit_response(now).or_else(|| {
+            // A deliberate retry can test the original read, without waking background work.
+            if explicit_retry && operation.is_some() && operation == self.fg_challenge_operation {
+                return None;
+            }
             let remaining = self.fg_challenge_until?.checked_duration_since(now)?;
-            (!remaining.is_zero()).then(|| SiteHttpResponse::challenge_backoff(remaining))
+            if remaining.is_zero() { return None; }
+            // A global pause blocks every request. Only the original read owns the verify action.
+            Some(if operation.is_some() && operation == self.fg_challenge_operation {
+                SiteHttpResponse::challenge_backoff()
+            } else {
+                SiteHttpResponse::cooldown(remaining.as_millis().max(1) as u64)
+            })
         })
     }
 
@@ -2009,6 +2044,7 @@ impl BridgeEngine {
             bootstrap_lock: Mutex::new(()),
             bootstrap_flights: BootstrapFlights::default(),
             bootstrap_route_generation: AtomicU64::new(0),
+            session_recovery: Mutex::new(None),
             cookie_lock: Mutex::new(()),
             verify_lock: Mutex::new(()),
             account_lock: RwLock::new(()),
@@ -2040,12 +2076,14 @@ impl BridgeEngine {
                 last_challenge_url: None,
                 last_cookie_sync: None,
                 last_login_at: None,
+                browser_login_proof: None,
                 last_expiry_check: None,
                 rate_limit_until: None,
                 background_read_wait_until: None,
                 upload_wait_until: None,
                 rate_limit_epoch: 0,
                 fg_challenge_until: None,
+                fg_challenge_operation: None,
                 bg_challenge_until: None,
                 media_cooldown_until: None,
                 challenge_429_streak: 0,
@@ -2805,6 +2843,22 @@ impl BridgeEngine {
         self.record_operation_challenge(challenge, wait, verifying, now, Some(0), true)
     }
 
+    fn challenge_read_key(session_gen: u64, method: &str, url: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        (session_gen, method).hash(&mut key);
+        // In-place refresh can omit visit tracking. Preserve the floor and all other filters.
+        if let Some((path, query)) = url.split_once('?').filter(|(p, _)| p.starts_with("https://linux.do/t/")) {
+            path.hash(&mut key);
+            for item in query.split('&').filter(|s| !s.starts_with("track_visit=")) {
+                item.hash(&mut key);
+            }
+        } else {
+            url.hash(&mut key);
+        }
+        key.finish()
+    }
+
     fn record_operation_challenge(
         &self,
         is_challenge_429: bool,
@@ -2824,6 +2878,7 @@ impl BridgeEngine {
         let until = classifier.for_operation(now, operation, manual);
         let mut rt = self.inner.lock().unwrap();
         if rt.fg_challenge_until != Some(until) {
+            rt.fg_challenge_operation = operation;
             rt.rate_limit_epoch = rt.rate_limit_epoch.wrapping_add(1);
         }
         rt.challenge_429_streak = classifier.consecutive_hits();
@@ -3786,6 +3841,15 @@ impl BridgeEngine {
         };
 
         let idempotent = !in_verification && !connection_probe && (method_upper == "GET" || method_upper == "HEAD");
+        let operation = (idempotent && !is_background)
+            .then(|| Self::challenge_read_key(session_gen, &method_upper, url));
+        // Background identity checks must not trigger a second recovery+replay chain
+        // alongside the independent session/document confirmation below.
+        let passive_auth_read = idempotent && is_background
+            && !is_logout_exempt_from_session_recovery(&method_upper, url)
+            && (url.starts_with("https://linux.do/session/current.json")
+                || url.starts_with("https://linux.do/notifications.json")
+                || url.starts_with("https://linux.do/chat/api/me/channels"));
         let mut budget = AttemptBudget::for_request(idempotent);
         let mut call_deadline = CallDeadline::for_request(idempotent, is_background, Instant::now());
         let mut auth_replayed = false;
@@ -3833,7 +3897,7 @@ impl BridgeEngine {
                     if rt.login_window_open {
                         return Err("正在确认登录账号，请稍后再试".into());
                     }
-                    if let Some(response) = rt.request_backoff(Instant::now()) {
+                    if let Some(response) = rt.request_backoff_for_dispatch(Instant::now(), operation, explicit_retry) {
                         return Ok(response);
                     }
                     rate_limit_epoch_at_dispatch = rt.rate_limit_epoch;
@@ -3876,7 +3940,7 @@ impl BridgeEngine {
                 let (verifying_now, boot_challenged) = {
                     let rt = self.inner.lock().unwrap();
                     if rt.login_window_open { return Err("正在确认登录账号，请稍后再试".into()); }
-                    if let Some(response) = rt.request_backoff(Instant::now()) {
+                    if let Some(response) = rt.request_backoff_for_dispatch(Instant::now(), operation, explicit_retry) {
                         return Ok(response);
                     }
                     (rt.verifying, rt.bootstrap_challenged)
@@ -4042,6 +4106,7 @@ impl BridgeEngine {
             }
 
             if idempotent
+                && !passive_auth_read
                 && !auth_replayed
                 && is_logged_in
                 && !is_timings_req
@@ -4073,7 +4138,7 @@ impl BridgeEngine {
                     drop(_fg_guard);
                     drop(_permit);
                     drop(_acct);
-                    if self.recover_session_for_replay().await {
+                    if self.shared_session_recovery(session_gen, navigation, is_background, self.recover_session_for_replay()).await {
                         if self.session_generation.load(Ordering::Acquire) != session_gen {
                             return Err("账号会话已切换，请求已取消".to_string());
                         }
@@ -4097,6 +4162,8 @@ impl BridgeEngine {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if !in_verification
+            && !passive_auth_read
+            && !auth_replayed
             && is_logged_in
             && !logged_out_hdr.is_empty()
             && !is_logout_exempt_from_session_recovery(&method_upper, url)
@@ -4105,7 +4172,7 @@ impl BridgeEngine {
                 let eng_clone = Arc::clone(&eng);
                 let app_clone = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if eng_clone.recover_session_for_replay().await {
+                    if eng_clone.shared_session_recovery(session_gen, request_navigation, true, eng_clone.recover_session_for_replay()).await {
                         emit_diag(
                             &app_clone,
                             "INFO",
@@ -4168,12 +4235,6 @@ impl BridgeEngine {
             .unwrap_or(false);
         let is_unauth = Self::is_unauthenticated_response(status, &body);
 
-        let operation = (idempotent && !is_background).then(|| {
-            use std::hash::{Hash, Hasher};
-            let mut key = std::collections::hash_map::DefaultHasher::new();
-            (session_gen, &method_upper, url).hash(&mut key);
-            key.finish()
-        });
         let mut rate_limited_ms = None;
         if status == 429 {
             let now = Instant::now();
@@ -4265,7 +4326,7 @@ impl BridgeEngine {
             }
             let healthy_after_challenge = !is_background && same_epoch
                 && (confirmed_read || is_write)
-                && self.cf_429_classifier.lock().unwrap().confirm(operation, now);
+                && self.cf_429_classifier.lock().unwrap().confirm_read(operation, now, explicit_retry);
             let has_unresolved_bg_writes = {
                 let mut tr = self.bg_challenge_tracker.lock().unwrap();
                 tr.note_healthy_response(is_write);
@@ -4400,31 +4461,21 @@ impl BridgeEngine {
                 || (status == 403
                     && (body.contains("\"invalid_access\"")
                         || body.contains("\"not_logged_in\""))));
-        if !in_verification && (is_unauth || had_unauth_logged_hdr || session_rejected) {
-            let should_check = {
-                let has_user = self.state.lock().unwrap().current_user.is_some();
-                if !has_user {
-                    false
-                } else {
-                    let mut rt = self.inner.lock().unwrap();
-                    let due = rt
-                        .last_expiry_check
-                        .map(|t| t.elapsed() >= Duration::from_secs(25))
-                        .unwrap_or(true);
-                    if due {
-                        rt.last_expiry_check = Some(Instant::now());
-                        true
-                    } else {
-                        false
-                    }
-                }
-            };
-            if should_check {
-                if let Some(eng) = app.try_state::<Arc<BridgeEngine>>() {
+        let weak_background_signal = passive_auth_read && !logged_out_hdr.is_empty();
+        if !in_verification && !is_challenge && status != 429
+            && (is_unauth || had_unauth_logged_hdr || session_rejected || weak_background_signal)
+        {
+            if let (Some(key), Some(eng)) = (
+                self.session_recovery_key(session_gen, request_navigation),
+                app.try_state::<Arc<BridgeEngine>>(),
+            ) {
+                if self.inner.lock().unwrap().begin_expiry_check(key, Instant::now()) {
                     let eng_clone = Arc::clone(&eng);
                     let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
-                        eng_clone.confirm_passive_expiry(&app_clone, session_gen, request_navigation).await;
+                        eng_clone.confirm_passive_expiry(
+                            &app_clone, session_gen, request_navigation, key, passive_auth_read,
+                        ).await;
                     });
                 }
             }
@@ -4505,7 +4556,7 @@ impl BridgeEngine {
                     credentials: 'include',
                     cache: 'no-store',
                     referrer: 'https://linux.do/',
-                    headers: { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' },
+                    headers: { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Background': 'true' },
                     signal: AbortSignal.timeout(8000)
                 });
                 return {
@@ -4547,6 +4598,66 @@ impl BridgeEngine {
                 })
                 .unwrap_or(false);
         Some(logged_in)
+    }
+
+    // A saved account is not a fresh browser login. Never persist or reuse proof
+    // after a credential change. Passive expiry checks deliberately ignore this.
+    fn browser_login_key(&self) -> Option<[u8; 32]> {
+        let generation = self.session_generation.load(Ordering::Acquire);
+        let (name, token) = self.passive_identity(generation, self.nav_nonce_seq.load(Ordering::Acquire))?;
+        let token = token.filter(|t| !t.is_empty())?;
+        Some(Self::identity_digest(generation, 0, name, token))
+    }
+
+    fn note_browser_login(&self, now: Instant) {
+        let proof = self.browser_login_key().map(|key| (key, now));
+        self.inner.lock().unwrap().browser_login_proof = proof;
+    }
+
+    pub fn recent_browser_login_ms(&self, now: Instant) -> u64 {
+        let Some((key, at)) = self.inner.lock().unwrap().browser_login_proof else { return 0 };
+        if self.browser_login_key() != Some(key) { return 0; }
+        Duration::from_secs(8).saturating_sub(now.saturating_duration_since(at)).as_millis() as u64
+    }
+
+    fn session_recovery_key(&self, generation: u64, navigation: u64) -> Option<[u8; 32]> {
+        let (account, token) = self.passive_identity(generation, navigation)?;
+        Some(Self::identity_digest(generation, navigation, account, token.unwrap_or_default()))
+    }
+
+    fn identity_digest(generation: u64, navigation: u64, account: String, token: String) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(generation.to_be_bytes());
+        digest.update(navigation.to_be_bytes());
+        digest.update(Sha256::digest(account));
+        digest.update(token);
+        digest.finalize().into()
+    }
+
+    // Share the entire seed/probe/confirm sequence, not just the cookie write.
+    // Only overlapping callers may use a positive result to replay their own read.
+    async fn shared_session_recovery(
+        &self, generation: u64, navigation: u64, background: bool,
+        check: impl std::future::Future<Output = bool>,
+    ) -> bool {
+        const BACKGROUND_QUIET: Duration = Duration::from_secs(8);
+        let started = Instant::now();
+        let Some(key) = self.session_recovery_key(generation, navigation) else { return false };
+        let mut last = self.session_recovery.lock().await;
+        let still_current = || self.session_recovery_key(generation, navigation) == Some(key)
+            && !self.inner.lock().unwrap().verifying;
+        if !still_current() { return false; }
+        if let Some(result) = last.as_ref().filter(|r| r.key == key) {
+            if result.finished >= started { return result.recovered; }
+            if background && !result.recovered && result.finished.elapsed() < BACKGROUND_QUIET {
+                return false;
+            }
+        }
+        let recovered = check.await;
+        if !still_current() { return false; }
+        *last = Some(SessionRecoveryResult { key, finished: Instant::now(), recovered });
+        recovered
     }
 
     async fn recover_session_for_replay(&self) -> bool {
@@ -4642,12 +4753,26 @@ impl BridgeEngine {
         Some(ConfirmedGuestSession { generation, navigation, identity, browser_token })
     }
 
-    async fn confirm_passive_expiry(&self, app: &AppHandle, generation: u64, navigation: u64) {
-        {
-            let rt = self.inner.lock().unwrap();
-            if rt.verifying || rt.last_login_at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) { return; }
+    async fn confirm_passive_expiry(
+        &self, app: &AppHandle, generation: u64, navigation: u64, key: [u8; 32], restore: bool,
+    ) {
+        let current = || self.session_recovery_key(generation, navigation) == Some(key)
+            && !self.inner.lock().unwrap().verifying;
+        if !current() { return; }
+        if restore {
+            // Preserve the browser cookie barrier while avoiding a replay of the background read.
+            if self.seed_session_verified(true).await.is_err() || !current() { return; }
+            // Match Android's confirmation interval, outside all locks.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !current() || self.inner.lock().unwrap().request_backoff_for(Instant::now(), None).is_some() {
+                return;
+            }
         }
+        let allow_expiry = self.inner.lock().unwrap().last_login_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+        if !allow_expiry && !restore { return; }
         let Some(guest) = self.observe_guest_session(app, generation, navigation, false).await else { return };
+        if !allow_expiry || !current() { return; }
         // Give an interactive window priority. It checks its own guest document in the new navigation.
         let Ok(_verify) = self.verify_lock.try_lock() else { return };
         self.expire_confirmed_session(app, guest).await;
@@ -5412,6 +5537,12 @@ impl BridgeEngine {
             status["mainFrameStatus"] == 404 && status["mainFrameChallenge"] != true
     }
 
+    // Only used for a page the user has already asked to open. Login, OTP and
+    // interactive controls are immediate. Never navigate a second time to show it.
+    fn present_site_window(needs_user: bool, interactive: bool, age: Duration) -> bool {
+        needs_user || interactive || age >= Duration::from_millis(1200)
+    }
+
     fn verify_poll_interval(loading: bool, origin_committed: bool, needs_user: bool) -> Duration {
         Self::verify_poll_interval_for_state(loading, origin_committed, needs_user, false)
     }
@@ -5558,9 +5689,11 @@ impl BridgeEngine {
                 self.replace_account_cookies_locked(cookies).await?;
                 let me = self.request_unlocked(app, "https://linux.do/session/current.json", "GET", None, None, true).await?;
                 if !me.is_challenge {
-                    let profile = Self::extract_current_user(&me.body)
+                    let data: Value = serde_json::from_str(&me.body).unwrap_or(Value::Null);
+                    let profile = Self::user_from_json(&data["current_user"])
                         .ok_or("凭证校验未通过，请重新登录")?;
-                    return Ok(if self.commit_browser_login(app, profile).await?.is_some() { SiteWindowResult::Completed } else { SiteWindowResult::Closed });
+                    let unread = Self::login_unread(&data["current_user"]);
+                    return Ok(if self.commit_browser_login(app, profile, unread).await?.is_some() { SiteWindowResult::Completed } else { SiteWindowResult::Closed });
                 }
                 "https://linux.do/".to_string()
             }
@@ -5569,7 +5702,9 @@ impl BridgeEngine {
         let mut leaving = self.next_nav_nonce();
         self.stamp_leaving_nonce(&leaving).await;
         native_call("navigate", json!({ "url": target }), 10).await?;
-        native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8).await?;
+        let show = || native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8);
+        let mut shown = Self::present_site_window(needs_user, false, Duration::ZERO);
+        if shown { show().await?; }
         let opened = Instant::now();
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let make_login_check = |nonce: &str| -> String {
@@ -5603,7 +5738,7 @@ impl BridgeEngine {
                     Some(&json!({"state": reason, "http": observation.1, "sinceOpenMs": opened.elapsed().as_millis()}).to_string()));
             }
         };
-        emit_diag(app, "INFO", "AUTH", "SiteWindow", "已打开站点页面，等待用户完成操作",
+        emit_diag(app, "INFO", "AUTH", "SiteWindow", "已开始加载站点页面",
             Some(&format!("openMs={}", opened.duration_since(started).as_millis())));
         let deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
@@ -5645,6 +5780,11 @@ impl BridgeEngine {
                 next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
                 continue;
             }
+            if !closed && !shown && Self::present_site_window(false, status["interactiveRequired"] == true, opened.elapsed()) {
+                show().await?;
+                shown = true;
+                emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口", None);
+            }
             // Zero JS injection while the native bridge already knows the main frame is an HTTP 4xx/5xx or CF challenge.
             if Self::should_skip_verify_evaluate(&status, needs_user) {
                 report_observation("main_frame_blocked", &status);
@@ -5685,7 +5825,8 @@ impl BridgeEngine {
                 match page["state"].as_str() {
                     Some("ready") => {
                         let Some(profile) = Self::user_from_json(&page["user"]) else { continue; };
-                        let Some(store) = self.commit_browser_login(app, profile).await? else {
+                        let unread = Self::login_unread(&page["user"]);
+                        let Some(store) = self.commit_browser_login(app, profile, unread).await? else {
                             if identity_ready_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3) && !reported_cookie_wait {
                                 reported_cookie_wait = true;
                                 let _ = app.emit("lindo://auth-notice", "站点已识别账号，正在等待浏览器保存登录会话。");
@@ -5763,11 +5904,16 @@ impl BridgeEngine {
                     _ => "awaiting_forum",
                 };
                 report_observation(observation, &status);
+                if !closed && !shown && observation == "widget" {
+                    show().await?;
+                    shown = true;
+                    emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口", None);
+                }
                 if connection_result == Some(true) {
                     // The manual interaction is finished. A separate account check can take seconds.
                     native_call("hide", json!({}), 5).await?;
-                    emit_diag(app, "INFO", "AUTH", "SiteWindow", "已进入论坛页面并收起安全确认窗口",
-                        Some(&format!("visibleMs={}", opened.elapsed().as_millis())));
+                    emit_diag(app, "INFO", "AUTH", "SiteWindow", "站点已返回论坛页面",
+                        Some(&format!("panelShown={shown} elapsedMs={}", opened.elapsed().as_millis())));
                 }
                 if !guest_checked && page["guest"] == true {
                     guest_checked = true;
@@ -5855,6 +6001,7 @@ impl BridgeEngine {
         Ok(SiteWindowResult::Closed)
     }
 
+    #[cfg(test)]
     fn extract_current_user(body: &str) -> Option<UserProfile> {
         let root: Value = serde_json::from_str(body).ok()?;
         Self::user_from_json(root.get("current_user")?)
@@ -5909,20 +6056,30 @@ impl BridgeEngine {
         Some(raw)
     }
 
+    // Keep this consistent with parseSessionUnreadCount. A missing count must
+    // never inherit a badge from a different account.
+    fn login_unread(user: &Value) -> i32 {
+        let count = |field: &str| user[field].as_u64().unwrap_or(0).min(i32::MAX as u64) as i32;
+        count("all_unread_notifications_count")
+            .max(count("unread_notifications").saturating_add(count("unread_high_priority_notifications")))
+            .max(count("unread_private_messages"))
+    }
+
     async fn commit_browser_login(
         &self,
         app: &AppHandle,
         profile: UserProfile,
+        unread: i32,
     ) -> Result<Option<Value>, String> {
         let store = native_call("cookies", json!({}), 5).await?;
         let Some(cookies) = Self::forum_account_cookies(&store) else {
             return Ok(None);
         };
-        self.commit_authenticated_user(app, profile, cookies);
+        self.commit_authenticated_user(app, profile, cookies, unread);
         Ok(Some(store))
     }
 
-    fn commit_authenticated_user(&self, app: &AppHandle, profile: UserProfile, cookies: String) {
+    fn commit_authenticated_user(&self, app: &AppHandle, profile: UserProfile, cookies: String, unread: i32) {
         let logged_username = profile.username.clone();
         self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.verify_coord.lock().unwrap().reset_on_session_change();
@@ -5939,8 +6096,10 @@ impl BridgeEngine {
         {
             let mut st = self.state.lock().unwrap();
             Self::apply_authenticated_session(&mut st, profile, cookies);
+            st.unread_notifications = unread;
             save_state(&st);
         }
+        self.note_browser_login(Instant::now());
         emit_diag(
             app,
             "INFO",
@@ -7617,6 +7776,121 @@ mod tests {
     }
 
     #[test]
+    fn issue9_login_carries_its_own_unread_badge_without_another_request() {
+        assert_eq!(BridgeEngine::login_unread(&json!({
+            "unread_notifications": 2, "unread_high_priority_notifications": 3,
+            "all_unread_notifications_count": 4, "unread_private_messages": 1
+        })), 5);
+        assert_eq!(BridgeEngine::login_unread(&json!({"unread_private_messages": 6})), 6);
+        assert_eq!(BridgeEngine::login_unread(&json!({})), 0);
+    }
+
+    #[test]
+    fn issue9_quick_navigation_does_not_flash_a_panel() {
+        use std::time::Duration;
+        assert!(BridgeEngine::present_site_window(true, false, Duration::ZERO));
+        assert!(BridgeEngine::present_site_window(false, true, Duration::ZERO));
+        assert!(!BridgeEngine::present_site_window(false, false, Duration::from_millis(500)));
+        assert!(BridgeEngine::present_site_window(false, false, Duration::from_millis(1200)));
+    }
+
+    #[test]
+    fn issue9_home_proof_does_not_survive_restoration_rotation_or_expiry() {
+        let mut state = PersistedState::default();
+        state.current_user = BridgeEngine::user_from_json(&json!({"id":1,"username":"fixture"}));
+        state.raw_cookies = "_t=first".into();
+        let engine = BridgeEngine::new(state);
+        let now = std::time::Instant::now();
+        assert_eq!(engine.recent_browser_login_ms(now), 0);
+        engine.note_browser_login(now);
+        assert_eq!(engine.recent_browser_login_ms(now), 8000);
+        assert_eq!(engine.recent_browser_login_ms(now + std::time::Duration::from_secs(9)), 0);
+        engine.state.lock().unwrap().raw_cookies = "_t=second".into();
+        assert_eq!(engine.recent_browser_login_ms(now), 0);
+        engine.note_browser_login(now);
+        engine.session_generation.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(engine.recent_browser_login_ms(now), 0);
+    }
+
+    #[tokio::test]
+    async fn issue9_background_auth_burst_shares_checks_but_not_rotated_credentials() {
+        let mut state = PersistedState::default();
+        state.current_user = BridgeEngine::user_from_json(&json!({"id":1,"username":"fixture"}));
+        state.raw_cookies = "_t=first".into();
+        let engine = BridgeEngine::new(state);
+        let calls = AtomicUsize::new(0);
+        let check = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            false
+        };
+        let (a,b) = tokio::join!(
+            engine.shared_session_recovery(1, 1, true, check()),
+            engine.shared_session_recovery(1, 1, true, check()),
+        );
+        assert!(!a && !b);
+        assert!(!engine.shared_session_recovery(1, 1, true, check()).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        engine.state.lock().unwrap().raw_cookies = "_t=second".into();
+        assert!(!engine.shared_session_recovery(1, 1, true, check()).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!engine.shared_session_recovery(1, 1, false, check()).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "fresh foreground signals must still be checked");
+        engine.next_nav_nonce();
+        assert!(!engine.shared_session_recovery(1, 1, true, check()).await);
+        assert!(!engine.shared_session_recovery(1, 2, true, check()).await);
+        engine.session_generation.fetch_add(1, Ordering::SeqCst);
+        assert!(!engine.shared_session_recovery(1, 2, true, check()).await);
+        assert!(!engine.shared_session_recovery(2, 2, true, check()).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(!engine.shared_session_recovery(2, 2, false, async {
+            engine.state.lock().unwrap().raw_cookies = "_t=third".into();
+            true
+        }).await, "do not replay on evidence from the previous credential");
+    }
+
+    #[test]
+    fn issue9_passive_confirmation_throttle_is_scoped_to_the_credential() {
+        let engine = BridgeEngine::new(PersistedState::default());
+        let mut rt = engine.inner.lock().unwrap();
+        let now = Instant::now();
+        assert!(rt.begin_expiry_check([1; 32], now));
+        assert!(!rt.begin_expiry_check([1; 32], now + Duration::from_secs(2)));
+        assert!(rt.begin_expiry_check([2; 32], now + Duration::from_secs(2)));
+        assert!(rt.begin_expiry_check([2; 32], now + Duration::from_secs(27)));
+        rt.verifying = true;
+        assert!(!rt.begin_expiry_check([3; 32], now + Duration::from_secs(28)));
+    }
+
+    #[test]
+    fn issue9_visit_tracking_does_not_change_the_challenge_owner() {
+        let key = |generation, url| BridgeEngine::challenge_read_key(generation, "GET", url);
+        let original = key(1, "https://linux.do/t/42.json");
+        assert_eq!(original, key(1, "https://linux.do/t/42.json?track_visit=true"));
+        assert_ne!(original, key(2, "https://linux.do/t/42.json"));
+        assert_ne!(original, key(1, "https://linux.do/t/42.json?filter=summary"));
+    }
+
+    #[test]
+    fn issue9_local_retry_preserves_only_the_original_challenged_read() {
+        let engine = BridgeEngine::new(PersistedState::default());
+        let now = Instant::now();
+        engine.record_operation_challenge(true, None, false, now, Some(17), false);
+        let mut rt = engine.inner.lock().unwrap();
+        let local = rt.request_backoff_for(now, Some(17)).unwrap();
+        assert!(rt.request_backoff_for_dispatch(now, Some(17), true).is_none());
+        assert!(rt.request_backoff_for_dispatch(now, Some(18), true).is_some());
+        assert!(rt.request_backoff_for_dispatch(now, None, true).is_some());
+        assert!(local.is_challenge && local.diag.unwrap().is_challenge_429);
+        assert!(!rt.request_backoff_for(now, Some(18)).unwrap().is_challenge);
+        assert!(!rt.request_backoff_for(now, None).unwrap().is_challenge);
+        assert!(rt.request_backoff_for(now + Duration::from_secs(30), Some(17)).is_none());
+        rt.extend_rate_limit(now, Duration::from_secs(75));
+        assert!(rt.request_backoff_for_dispatch(now, Some(17), true).is_some());
+        assert!(!rt.request_backoff_for(now, Some(17)).unwrap().is_challenge);
+    }
+
+    #[test]
     fn passive_expiry_discards_observations_after_rotation_switch_or_site_window() {
         let mut state = PersistedState::default();
         state.current_user = BridgeEngine::user_from_json(&json!({"id":1,"username":"fixture"}));
@@ -8232,10 +8506,10 @@ mod tests {
         let mut rt = eng.inner.lock().unwrap();
         rt.record_wait(t, 75000, true, false);
         assert!(rt.background_read_wait_until.unwrap() >= t + Duration::from_secs(75));
-        assert!(rt.request_backoff(t).is_none());
+        assert!(rt.request_backoff_for(t, None).is_none());
         rt.record_wait(t, 75000, false, true);
         assert!(rt.upload_backoff(t + Duration::from_secs(74)).is_some());
-        assert!(rt.request_backoff(t).is_none());
+        assert!(rt.request_backoff_for(t, None).is_none());
         assert!(rt.upload_backoff(t + Duration::from_secs(75)).is_none());
     }
 

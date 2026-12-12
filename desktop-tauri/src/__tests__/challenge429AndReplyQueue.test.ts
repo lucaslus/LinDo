@@ -28,7 +28,7 @@ import { App } from "../App";
 import { HomeFeedPane } from "../components/HomeFeedPane";
 import { MessagesView } from "../components/SecondaryScreens";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, SiteError, testForumConnection } from "../lib/api";
+import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, markManualRetryIntent, SiteError, testForumConnection } from "../lib/api";
 import { shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
 
@@ -190,7 +190,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
       isChallenge429: true,
       retryReadAfterVerification: true,
       retryAfterMs: 0,
-      message: "站点安全检查返回 HTTP 429，请稍后再试",
+      message: "站点安全检查返回 HTTP 429，可直接重试",
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -213,7 +213,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
 
     expect(
       shouldOfferManualVerifyEscape({
-        message: "站点安全检查返回 HTTP 429，请稍后再试",
+        message: "站点安全检查返回 HTTP 429，可直接重试",
         isChallenge429: true,
         retrySecs: 0,
       })
@@ -234,6 +234,44 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     ).toBe(false);
   });
 
+  it("keeps the original verification action on an early retry without treating local time as Retry-After", async () => {
+    invokeMock.mockResolvedValueOnce({
+      status: 429, isChallenge: true, isUnauthenticated: false, rateLimitedMs: null,
+      body: "站点暂缓请求，请在 24 秒后重试",
+      diag: { localCooldown: true, isChallenge429: true },
+    });
+    const err = await fetchTopicDetail(3303051, { forceRefresh: true }).catch((e) => e);
+    expect(err).toMatchObject({
+      message: "站点安全检查返回 HTTP 429，可直接重试",
+      isChallenge429: true, isVerification: false, retryAfterMs: 0,
+    });
+    expect(shouldOfferManualVerifyEscape(err)).toBe(true);
+    invokeMock.mockResolvedValueOnce({
+      status: 429, isChallenge: false, isUnauthenticated: false, rateLimitedMs: 24000,
+      body: '{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}',
+      diag: { localCooldown: true, isChallenge429: false },
+    });
+    const limited = await fetchTopicDetail(3303051, { forceRefresh: true }).catch((e) => e);
+    expect(shouldOfferManualVerifyEscape(limited)).toBe(false);
+  });
+
+  it("coalesces rapid explicit retries of a challenged read without scheduling a timer", async () => {
+    invokeMock.mockResolvedValue({
+      status: 429, isChallenge: true, isUnauthenticated: false, rateLimitedMs: null,
+      body: "<html>Just a moment...</html>", diag: { isChallenge429: true },
+    });
+    const attempts = Array.from({ length: 4 }, () => {
+      markManualRetryIntent();
+      return fetchTopicDetail(3303051, { forceRefresh: true }).catch(e => e);
+    });
+    const replies = await Promise.all(attempts);
+    expect(invokeMock.mock.calls.filter(([command]) => command === "site_request")).toHaveLength(1);
+    for (const reply of replies) {
+      expect(reply).toMatchObject({ retryAfterMs: 0, isChallenge429: true });
+      expect(reply.message).not.toContain("稍后");
+    }
+  });
+
   it("renders both 去验证 and 重试 on TopicReaderPane & HomeFeedPane for challenge-429, and pure 重试 for Discourse JSON 429", () => {
     const onTriggerVerify = vi.fn();
     const onRefresh = vi.fn();
@@ -243,7 +281,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         summary: makeSummary(3303051),
         detail: null,
         isLoading: false,
-        errorMessage: "站点安全检查返回 HTTP 429，请稍后再试",
+        errorMessage: "站点安全检查返回 HTTP 429，可直接重试",
         errorIsChallenge429: true,
         retryAt: 0,
         targetFloor: null,
@@ -336,7 +374,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         isLoading: false,
         isLoadingMore: false,
         hasMore: false,
-        errorMessage: "站点安全检查返回 HTTP 429，请稍后再试",
+        errorMessage: "站点安全检查返回 HTTP 429，可直接重试",
         errorIsChallenge429: true,
         retryAt: 0,
         loadMoreError: null,
@@ -491,7 +529,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     await flushMicrotasks(6);
 
     expect(topicReads).toBe(1);
-    expect(node.textContent).toContain("站点安全检查返回 HTTP 429，请稍后再试");
+    expect(node.textContent).toContain("站点安全检查返回 HTTP 429，可直接重试");
     const verifyBtn = [...node.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "去验证"
     );
@@ -728,7 +766,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     await flushMicrotasks(6);
 
     expect(notifReads).toBe(1);
-    expect(host.textContent).toContain("站点安全检查返回 HTTP 429，请稍后再试");
+    expect(host.textContent).toContain("站点安全检查返回 HTTP 429，可直接重试");
     const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(buttons).toContain("去验证");
     expect(buttons).toContain("重试");

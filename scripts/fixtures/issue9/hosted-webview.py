@@ -80,11 +80,28 @@ def smoke(work, binary):
     requests = collections.Counter()
     finished = threading.Event()
     report = {}
+    history = []
+    user = dict(id=11, username='fixture', name='Fixture', unread_notifications=2,
+                unread_high_priority_notifications=3)
+    topic = dict(id=900001, title='Issue nine topic', fancy_title='Issue nine topic', slug='fixture',
+                 posts_count=1, highest_post_number=1, reply_count=0, category_id=1,
+                 posters=[dict(user_id=11)], created_at='2026-12-11T10:00:00Z', last_posted_at='2026-12-11T10:00:00Z')
+    post = dict(id=77, topic_id=900001, post_number=1, post_type=1, username='fixture', name='Fixture',
+                cooked='<p>Recovered issue nine body</p>', created_at='2026-12-11T10:00:00Z')
+    forum = ('<html><head><meta name="csrf-token" content="local"></head><body data-discourse-setup>'
+             '<script id="data-preloaded" type="application/json">' + json.dumps(dict(currentUser=user)) +
+             '</script><div id="main-outlet">Fixture</div></body></html>').encode()
+    auth_checks = 0
 
     class Origin(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
+            nonlocal auth_checks
             requests[url.path] += 1
+            path = url.path
+            history.append((path, self.headers.get('Discourse-Background')))
+            if self.headers.get('X-LinDo-Force-Retry'):
+                raise RuntimeError('Internal retry flag leaked to the server')
             if url.path == '/issue9-ci-result':
                 report.update(json.loads(urllib.parse.parse_qs(url.query)['report'][0]))
                 self.send_response(204)
@@ -92,17 +109,71 @@ def smoke(work, binary):
                 finished.set()
             elif url.path == '/about':
                 self.send_body(200, 'text/html', b'<!doctype html><title>About</title><div data-discourse-setup></div>')
+            elif path.startswith('/issue9-ci-stage/'):
+                self.send_body(204, 'text/plain', b'')
+            elif path == '/login':
+                self.send_body(200, 'text/html', b"<html><script>location.replace('/local-login')</script></html>")
+            elif path == '/local-login':
+                self.send_body(200, 'text/html', forum, {'Set-Cookie': '_t=fixture; Path=/; Secure; HttpOnly'})
+            elif path == '/latest.json':
+                if requests[path] == 1:
+                    self.challenge()
+                else:
+                    self.send_json(dict(users=[user], topic_list=dict(topics=[topic], per_page=30)))
+            elif path == '/t/900001.json':
+                if requests[path] < 3:
+                    self.challenge()
+                else:
+                    self.send_json(dict(**topic, post_stream=dict(posts=[post], stream=[77])))
+            elif path == '/t/900001':
+                self.send_body(403, 'text/html', b"<html><title>Just a moment...</title><body id='challenge-running'>"
+                               b"<script>setTimeout(()=>location.replace('/confirmed'),500)</script></body></html>",
+                               {'cf-mitigated': 'challenge'})
+            elif path in ('/confirmed', '/'):
+                self.send_body(200, 'text/html', forum)
+            elif path == '/notifications.json' and 'issue9=1' in url.query:
+                auth_checks += 1
+                if auth_checks == 1:
+                    self.send_json(dict(notifications=[]))
+                else:
+                    self.send_body(403, 'application/json', b'{"error_type":"not_logged_in","errors":["Login required"]}',
+                                   {'discourse-logged-out': '1'})
+            elif path == '/session/current.json' and auth_checks >= 2:
+                self.send_body(404, 'application/json', b'')
+            elif path == '/session/current.json':
+                self.send_json(dict(current_user=user))
+            elif path == '/chat/api/me/channels':
+                self.send_json(dict(channels=[]))
+            elif path == '/site.json':
+                self.send_json(dict(categories=[dict(id=1, name='General', slug='general', color='729AC7')]))
+            elif path == '/issue9-limit.json':
+                self.send_body(429, 'application/json', b'{"errors":["Slow down"]}', {'Retry-After': '75'})
             elif url.path == '/issue9-bg.json':
                 self.send_body(429, 'text/html', b'<!doctype html><title>Just a moment...</title>',
                                {'cf-mitigated': 'challenge', 'Retry-After': '75'})
-            elif url.path == '/issue9-ci-challenge.json':
-                self.send_body(429, 'text/html', b'<!doctype html><title>Just a moment...</title><div id="challenge-running"></div>',
-                               {'cf-mitigated': 'challenge'})
+            elif path == '/issue9-ci-challenge.json' and requests[path] < 3:
+                self.challenge()
             else:
-                self.send_body(200, 'application/json', b'{"about":{"title":"LinDo Issue 9 fixture"}}')
+                self.send_json(dict(about=dict(title='LinDo Issue 9 fixture')))
+
+        def do_POST(self):
+            path = urllib.parse.urlsplit(self.path).path
+            requests[path] += 1
+            if path != '/topics/timings':
+                self.send_error(405)
+            else:
+                self.send_json({})
+
+        def send_json(self, data):
+            self.send_body(200, 'application/json', json.dumps(data).encode())
+
+        def challenge(self):
+            self.send_body(429, 'text/html', b'<!doctype html><title>Just a moment...</title><div id="challenge-running"></div>',
+                           {'cf-mitigated': 'challenge'})
 
         def send_body(self, status, mime, data, headers=None):
             self.send_response(status)
+            self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(data)))
             for name, value in (headers or {}).items():
@@ -143,11 +214,33 @@ def smoke(work, binary):
                 process = subprocess.Popen([str(binary)], stdout=log, stderr=subprocess.STDOUT)
                 print(f'Started installed application, PID {process.pid}', flush=True)
                 try:
-                    if not finished.wait(65):
+                    if not finished.wait(110):
                         raise RuntimeError(f'No WebView result; app exit status: {process.poll()}, requests: {dict(requests)}')
                     print(f'WebView result: {json.dumps(report)}', flush=True)
-                    if report.get('ok') is not True or requests['/about.json'] != 1 or requests['/issue9-ci-challenge.json'] != 1 or requests['/issue9-bg.json'] != 1:
+                    expected = {'/about.json': 1, '/login': 1, '/local-login': 1, '/latest.json': 2,
+                                '/t/900001.json': 3, '/t/900001': 1, '/confirmed': 1,
+                                '/challenge': 0, '/issue9-ci-challenge.json': 3, '/issue9-bg.json': 1,
+                                '/issue9-other.json': 0, '/issue9-limit.json': 1, '/posts.json': 0}
+                    if report.get('ok') is not True or any(requests[k] != n for k, n in expected.items()):
                         raise RuntimeError(f'Issue 9 smoke failed: {report}; requests: {dict(requests)}')
+                    paths = [path for path, _ in history]
+                    critical = ['/latest.json', '/issue9-ci-stage/retry-feed', '/latest.json',
+                                '/issue9-ci-stage/open-topic', '/t/900001.json', '/issue9-ci-stage/retry-topic',
+                                '/t/900001.json', '/issue9-ci-stage/open-verification', '/t/900001', '/confirmed',
+                                '/t/900001.json', '/issue9-ci-stage/check-auth', '/issue9-ci-stage/check-waits']
+                    if [path for path in paths if path in critical] != critical:
+                        raise RuntimeError(f'Unexpected dispatch order: {paths}')
+                    login = paths[:paths.index('/issue9-ci-stage/open-topic')]
+                    blocked = login[login.index('/latest.json') + 1:login.index('/issue9-ci-stage/retry-feed')]
+                    if any(p.endswith('.json') or p.startswith('/chat/') for p in blocked):
+                        raise RuntimeError(f'Background reads before home: {blocked}')
+                    if '/session/current.json' in login or login.count('/site.json') != 1:
+                        raise RuntimeError(f'Unexpected fresh login reads: {login}')
+                    auth = history[paths.index('/issue9-ci-stage/check-auth'):paths.index('/issue9-ci-stage/check-waits')]
+                    checks = [(p, bg) for p, bg in auth if p in ('/session/current.json', '/')]
+                    if auth_checks != 2 or checks != [('/session/current.json', 'true'), ('/', 'true')]:
+                        raise RuntimeError(f'Unexpected background identity checks: {checks}')
+                    print(f'PASS fresh login and blocked home, manual retry, explicit site return, background auth {checks}')
                 finally:
                     if process.poll() is None:
                         process.terminate()

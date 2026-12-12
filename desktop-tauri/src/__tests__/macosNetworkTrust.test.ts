@@ -29,4 +29,11 @@ describe("macOS ECH trust boundaries", () => {
     expect(native).toContain("@\"^[hH][tT][tT][pP]://\"");
     expect(native).toContain("lindoLoadProtectedRequest");
   });
+
+  it("sanitizes SCDynamicStore property lists and hashes full buffers without uncaught JSON exceptions", () => {
+    expect(native).toContain("lindoSanitizePropertyListForJson");
+    expect(native).toContain("lindoDigestDynamicStoreDictionary(dns)");
+    expect(native).toContain("lindoFnv1a64(canonical.bytes, canonical.length)");
+    expect(native).not.toContain("dnsJSON.hash");
+  });
 });
