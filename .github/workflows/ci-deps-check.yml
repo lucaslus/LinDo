@@ -1,0 +1,54 @@
+name: Validate Maven mirror and dependency cache
+on:
+  push:
+    branches: ['codex/ci-maven-429-check']
+permissions:
+  contents: read
+jobs:
+  cold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: ./.github/actions/gradle-dependencies
+      - name: Resolve buildSrc, plugins, Android and desktop starting empty
+        run: |
+          set -euo pipefail
+          test ! -e ~/.gradle/caches/modules-2/files-2.1
+          log="$RUNNER_TEMP/deps.log"
+          ./gradlew --no-build-cache --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process --console=plain --info :composeApp:testDebugUnitTest --tests '*.CommunityToolsTest' :composeApp:compileTestKotlinDesktop > "$log" 2>&1 || { tail -60 "$log";exit 1; }
+          python3 - "$log" <<'PY'
+          import pathlib,sys
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          urls=[l.strip() for l in lines if 'Downloading https://' in l]
+          mirror='maven-central.storage-download.googleapis.com/maven2/'
+          for piece in ['org/ow2/asm/asm/9.7.1/asm-9.7.1.pom','org/jetbrains/kotlin/kotlin-gradle-plugin/','io/ktor/']:
+              hit=[url for url in urls if mirror+piece in url]
+              assert hit,piece
+              print(hit[0].split(' to ')[0])
+          direct=[url for url in urls if 'repo.maven.apache.org/maven2/' in url]
+          print('Google mirror downloads',sum(mirror in url for url in urls),'direct Central downloads',len(direct))
+          assert not direct,direct[:3]
+          PY
+  warm:
+    needs: cold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Simulate a version bump on the disposable checkout
+        run: sed -i 's/versionCode = 164/versionCode = 165/' composeApp/build.gradle.kts
+      - uses: ./.github/actions/gradle-dependencies
+      - name: Resolve the same Gradle dependencies with downloads disabled
+        run: |
+          set -euo pipefail
+          test -d ~/.gradle/caches/modules-2/files-2.1/org.ow2.asm/asm/9.7.1
+          ./gradlew --offline --no-build-cache --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process --console=plain :composeApp:testDebugUnitTest --tests '*.CommunityToolsTest' :composeApp:compileTestKotlinDesktop
