@@ -921,6 +921,29 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
   useEffect(() => () => replyFetchQueue.cancelPending(), [replyFetchQueue]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // WebView2 can anchor to estimated rows below the viewport as they are appended.
+  // Exclude only this layout and the first measurement of the new rows. Prepending
+  // older posts and later image resizes still need the browser's normal anchoring.
+  const previousPage = useRef<{ topic: number; last: number; count: number } | null>(null);
+  const lastPostId = detail?.posts.at(-1)?.id;
+  useLayoutEffect(() => {
+    const previous = previousPage.current;
+    const root = scrollContainerRef.current;
+    previousPage.current = detail && lastPostId != null
+      ? { topic: detail.id, last: lastPostId, count: detail.posts.length }
+      : null;
+    if (!root || !previous || !detail || previous.topic !== detail.id ||
+        previous.count >= detail.posts.length || detail.posts[previous.count - 1]?.id !== previous.last ||
+        document.documentElement.dataset.platform !== "windows") return;
+    const saved = root.style.overflowAnchor;
+    const restore = () => { root.style.overflowAnchor = saved; };
+    root.style.overflowAnchor = "none";
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restore); });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (root.style.overflowAnchor === "none") restore();
+    };
+  }, [detail?.id, lastPostId, detail?.posts.length]);
   const headlineRef = useRef<HTMLHeadingElement | null>(null);
   const [headlineAboveToolbar, setHeadlineAboveToolbar] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
