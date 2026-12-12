@@ -131,6 +131,10 @@ async function exercisePagination(page) {
   await page.locator('[data-topic-id="711"]').first().click();
   const floor = n => page.locator('[data-floor="'+n+'"]').first();
   await floor(801).waitFor();
+  console.log("browser",page.context().browser()?.version(),process.env.MOD);
+  if(process.env.MOD==="stable")await page.addStyleTag({content:"html[data-platform=windows] .lindo-reader-scroll article[data-floor] {content-visibility:auto;contain-intrinsic-size:auto 220px;}"});
+  if(process.env.MOD==="off")await page.addStyleTag({content:".lindo-reader-scroll {overflow-anchor:none !important;}"});
+  if(process.env.MOD==="pause")await page.addStyleTag({content:"html[data-platform=windows] .lindo-offscreen-floor {content-visibility:visible !important;}"});
   const root = page.locator(".lindo-reader-scroll").first();
   await page.waitForTimeout(700);
   const top = n => floor(n).evaluate(el=>el.getBoundingClientRect().top);
@@ -188,11 +192,21 @@ async function exercisePagination(page) {
     return Number(row?.dataset.floor);
   });
   assert(visibleFloor>800 && visibleFloor<=820,"no visible floor at the lower edge");
-  const tailBefore = await top(visibleFloor);
-  await page.evaluate(()=>window.completePage());
-  await floor(840).waitFor();
+  const snap=() => root.evaluate(el=>({
+ top:el.scrollTop, height:el.scrollHeight,
+ sized:[...el.querySelectorAll("article[data-floor]")].slice(0,40).map(x => (x.classList.contains("lindo-offscreen-floor")?"":"*")+Math.round(x.getBoundingClientRect().height)).join(",")
+ }));
+ const tailBefore = await top(visibleFloor);
+ const s0=await snap();
+  const css=process.env.MOD;
+ if(css==="anchor")await page.addStyleTag({content:".lindo-reader-scroll {overflow-anchor:none !important;}"});
+ if(css==="visible")await page.addStyleTag({content:"html[data-platform=windows] .lindo-offscreen-floor {content-visibility:visible !important;}"});
+ await page.evaluate(()=>window.completePage());
+ await floor(840).waitFor();
+  console.log("immediate", JSON.stringify(await snap()));
   await page.waitForTimeout(500);
   const tailAfter = await top(visibleFloor);
+ console.log(JSON.stringify([s0,await snap()]));
   const requests = await page.evaluate(()=>window.pageRequests.map(ids=>ids.map(id=>id%10000)));
   console.log(JSON.stringify({before,pending,after,label,nextLabel,height,loadingHeight,floorDelta,hiddenHeight,retreat,visibleFloor,tailBefore,tailAfter,batches:requests.map(r=>[r[0],r.length])}));
   assert.deepEqual(requests,[781,821].map(start=>Array.from({length:20},(_,i)=>start+i)));
