@@ -183,6 +183,10 @@ pub struct UserPreferences {
     #[serde(default)]
     pub hide_mascot: bool,
     #[serde(default)]
+    pub expand_floor_replies_by_default: bool,
+    #[serde(default = "default_true")]
+    pub compact_adjacent_reply_quote: bool,
+    #[serde(default)]
     pub floating_refresh_button: bool,
     #[serde(default = "default_floating_refresh_edge")]
     pub floating_refresh_edge: String,
@@ -278,6 +282,8 @@ impl Default for UserPreferences {
             auto_open_first_topic: false,
             keep_open_topics: false,
             hide_mascot: false,
+            expand_floor_replies_by_default: false,
+            compact_adjacent_reply_quote: true,
             floating_refresh_button: false,
             floating_refresh_edge: default_floating_refresh_edge(),
             floating_refresh_y_ratio: default_floating_refresh_y_ratio(),
@@ -1044,6 +1050,8 @@ mod tests {
     fn floating_refresh_preferences_default_off_and_roundtrip() {
         let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert!(!legacy_prefs.floating_refresh_button);
+        assert!(!legacy_prefs.expand_floor_replies_by_default);
+        assert!(legacy_prefs.compact_adjacent_reply_quote);
         assert_eq!(legacy_prefs.floating_refresh_edge, "right");
         assert!((legacy_prefs.floating_refresh_y_ratio - 0.82).abs() < 0.001);
 
@@ -1054,16 +1062,22 @@ mod tests {
         let path = dir.join("tauri_state.json");
         let mut st = PersistedState::default();
         st.preferences.floating_refresh_button = true;
+        st.preferences.expand_floor_replies_by_default = true;
+        st.preferences.compact_adjacent_reply_quote = false;
         st.preferences.floating_refresh_edge = "left".into();
         st.preferences.floating_refresh_y_ratio = 0.35;
         save_state_to_path(&st, &path);
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"floatingRefreshButton\""));
+        assert!(raw.contains("\"expandFloorRepliesByDefault\""));
+        assert!(raw.contains("\"compactAdjacentReplyQuote\""));
         assert!(raw.contains("\"floatingRefreshEdge\""));
         assert!(raw.contains("\"floatingRefreshYRatio\""));
         let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
         assert!(reloaded.preferences.floating_refresh_button);
+        assert!(reloaded.preferences.expand_floor_replies_by_default);
+        assert!(!reloaded.preferences.compact_adjacent_reply_quote);
         assert_eq!(reloaded.preferences.floating_refresh_edge, "left");
         assert!((reloaded.preferences.floating_refresh_y_ratio - 0.35).abs() < 0.001);
         let _ = fs::remove_dir_all(&dir);

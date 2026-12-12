@@ -7,7 +7,7 @@ import {
   markManualRetryIntent,
   normalizeBrowseTagInput,
   searchBrowseTags,
-  useRateLimitAutoRecovery,
+  useServerWait,
 } from "../lib/api";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { useImeSearchInput } from "../lib/imeSearch";
@@ -70,13 +70,12 @@ interface HomeFeedPaneProps {
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onTriggerVerify: () => void;
+  networkSettings?: React.ReactNode;
   readerCollapsed?: boolean;
   centeredFeedMaxWidthPx?: number;
   scrollToTopNonce?: number;
   onToggleReaderCollapse?: () => void;
 }
-
-const NOOP_RETRY_CALLBACK = () => {};
 
 const POPULAR_BROWSE_TAGS: readonly string[] = [
   "人工智能",
@@ -390,6 +389,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onToggleCompact,
   onOpenAuth,
   onTriggerVerify,
+  networkSettings,
   readerCollapsed = false,
   centeredFeedMaxWidthPx,
   scrollToTopNonce = 0,
@@ -752,28 +752,18 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   const feedRecoveryAction = forumRecoveryAction(errorMessage);
   const moreRecoveryAction = forumRecoveryAction(loadMoreError);
 
-  const feedRetrySecs = useRateLimitAutoRecovery(
-    errorMessage && (topics.length === 0) ? retryAt : 0,
-    onRefresh
-  );
-  const inlineFeedRetrySecs = useRateLimitAutoRecovery(
-    errorMessage && topics.length > 0 ? retryAt : 0,
-    NOOP_RETRY_CALLBACK
-  );
-  const moreRetrySecs = useRateLimitAutoRecovery(
-    loadMoreError ? loadMoreRetryAt : 0,
-    NOOP_RETRY_CALLBACK
-  );
+  const feedWait = useServerWait(errorMessage ? retryAt : 0);
+  const moreWait = useServerWait(loadMoreError ? loadMoreRetryAt : 0);
   const showFeedVerifyEscape = shouldOfferManualVerifyEscape({
     message: errorMessage,
     isChallenge429: errorIsChallenge429,
-    retrySecs: topics.length === 0 ? feedRetrySecs : inlineFeedRetrySecs,
+    retrySecs: feedWait.seconds,
     retryAt,
   });
   const showMoreVerifyEscape = shouldOfferManualVerifyEscape({
     message: loadMoreError,
     isChallenge429: loadMoreErrorIsChallenge429,
-    retrySecs: moreRetrySecs,
+    retrySecs: moreWait.seconds,
     retryAt: loadMoreRetryAt,
   });
 
@@ -1424,9 +1414,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
             <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
               <MascotIllustration pose="retry" sizePx={58} className="mb-3 opacity-95" />
               <p className="text-[13.5px]" style={{ color: "var(--ink-secondary)" }}>
-                {feedRetrySecs > 0
-                  ? `请求较频繁，${feedRetrySecs} 秒后自动恢复…`
-                  : errorMessage}
+                {feedWait.hint ?? errorMessage}
               </p>
               {showFeedVerifyEscape || feedRecoveryAction === "去验证" ? (
                 <div className="mt-3.5 flex items-center justify-center gap-2.5">
@@ -1461,6 +1449,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 </div>
               ) : (
                 <button
+                  disabled={feedWait.seconds > 0}
                   type="button"
                   onClick={() => {
                     if (feedRecoveryAction) {
@@ -1481,6 +1470,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   {feedRecoveryAction ?? (!isAuthorized && errorMessage.includes("登录") ? "去登录" : "重试")}
                 </button>
               )}
+              <div className="mt-3 w-full max-w-xs text-left">{networkSettings}</div>
             </div>
           ) : (
             <div className="shrink-0 py-1">
@@ -1496,9 +1486,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   }}
                 >
                   <span className="min-w-0 flex-1 truncate">
-                    {feedRetrySecs > 0
-                      ? `刷新较频繁，${feedRetrySecs} 秒后自动恢复…`
-                      : errorMessage}
+                    {feedWait.hint ?? errorMessage}
                   </span>
                   {showFeedVerifyEscape || feedRecoveryAction === "去验证" ? (
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -1533,6 +1521,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     </div>
                   ) : (
                     <button
+                      disabled={feedWait.seconds > 0}
                       type="button"
                       onClick={() => {
                         if (feedRecoveryAction) {
@@ -1752,7 +1741,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   showMoreVerifyEscape || moreRecoveryAction === "去验证" ? (
                     <div className="flex flex-wrap items-center justify-center gap-2 rounded-full px-3 py-1.5 text-[12px]">
                       <MascotIllustration pose="retry" sizePx={22} />
-                      <span style={{ color: "var(--ink-secondary)" }}>{loadMoreError}</span>
+                      <span style={{ color: "var(--ink-secondary)" }}>{moreWait.hint ?? loadMoreError}</span>
                       <button
                         type="button"
                         onClick={onTriggerVerify}
@@ -1766,7 +1755,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={onLoadMore}
+                        onClick={() => { markManualRetryIntent(); onLoadMore(); }}
                         title="直接刷新重试（误判时无需验证）"
                         className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold cursor-pointer"
                         style={{
@@ -1781,12 +1770,13 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     </div>
                   ) : (
                     <button
+                      disabled={moreWait.seconds > 0}
                       type="button"
                       onClick={moreRecoveryAction ? onTriggerVerify : onLoadMore}
                       className="lindo-interactive flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]"
                     >
                       <MascotIllustration pose="retry" sizePx={22} />
-                      <span style={{ color: "var(--ink-secondary)" }}>{loadMoreError}</span>
+                      <span style={{ color: "var(--ink-secondary)" }}>{moreWait.hint ?? loadMoreError}</span>
                       <span className="font-semibold" style={{ color: "var(--active-chip-text)" }}>
                         {moreRecoveryAction ?? "重试"}
                       </span>

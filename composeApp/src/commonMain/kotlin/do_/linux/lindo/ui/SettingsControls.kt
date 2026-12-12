@@ -1,5 +1,10 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
+import do_.linux.lindo.core.network.LinuxDoRepository
+import kotlinx.coroutines.launch
+
 import androidx.compose.animation.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
@@ -295,5 +300,47 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         // The surrounding density already includes the selected app scale.
         Text("恰好的字号，让阅读更舒服。", fontSize = (16 * preview.scale / selected.scale).sp,
             lineHeight = (24 * preview.scale / selected.scale).sp, color = palette.inkSecondary)
+    }
+}
+@Composable
+internal fun NetworkRoutingSetting() {
+    if (!EchRoutingPolicy.snapshot.supported) return
+    val selected = EchRoutingMode.fromSelectablePref(EchRoutingPolicy.mode.prefValue)
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
+    var result by remember(selected) { mutableStateOf<String?>(null) }
+    ExpandableSetting(LinDoIcons.Globe, "网络设置", selected.labelZh) {
+        SettingsChoices(
+            options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
+            selected = selected,
+            label = { it.labelZh },
+            onSelect = EchRoutingPolicy::selectMode
+        )
+        Text(EchRoutingPolicy.statusSubtitle(), color = LocalPalette.current.inkSecondary)
+        TextButton(
+            enabled = !probing && EchRoutingPolicy.snapshot.mode == selected,
+            onClick = {
+                probing = true
+                scope.launch {
+                    try {
+                        result = LinuxDoRepository.testForumConnection()
+                    } finally {
+                        probing = false
+                    }
+                }
+            }
+        ) {
+            Text(if (probing) "正在测试连接…" else "测试连接")
+        }
+        EchRoutingPolicy.clearNetworkMemory?.let { clear ->
+            Text("智能模式仅在本机记住最近 24 小时的网络判定，最多 16 条。当前检测结果优先。", color = LocalPalette.current.inkSecondary)
+            TextButton(enabled = !probing, onClick = {
+                scope.launch {
+                    val cleared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { clear() }
+                    result = if (cleared) "已清除网络记忆，保留当前模式" else "网络记忆清除失败，请重试"
+                }
+            }) { Text("清除网络记忆") }
+        }
+        result?.let { Text(it, color = LocalPalette.current.inkSecondary) }
     }
 }

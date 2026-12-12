@@ -1387,12 +1387,13 @@ describe("P1-11: Reader archived reply lock & non-contiguous middle-gap floor lo
     expect(replyBtn).toBeTruthy();
     expect(replyBtn!.disabled).toBe(true);
 
-    // Local replies render immediately. Offscreen gaps make no request.
+    // Floor inline replies start collapsed by default (user toggle in 佬友定制), and expand cleanly without extra network calls.
     const toggle = findButtonByText(el, "1 条回复")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    act(() => toggle.click());
     expect(invokeMock.mock.calls.some(([, args]) => args?.url?.includes("/posts/10/replies.json"))).toBe(false);
     expect(intersections.size).toBe(1);
     const visible = [...intersections.values()][0];

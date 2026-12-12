@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -699,6 +700,23 @@ internal fun PostInlineChildRepliesSection(
     val failureIsChallenge429 = cached?.takeIf { needsMore && it.count == post.replyCount }?.isChallenge429 == true
     var manualRetryRequested by remember(post.id) { mutableStateOf(false) }
     var inlineLikedChildOverrides by remember(post.id) { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var childActionError by remember(post.id) { mutableStateOf<String?>(null) }
+    val siteVerifyVer = do_.linux.lindo.ui.components.LocalSiteVerificationRestoreVersion.current
+    var baselineSiteVerifyVer by remember(post.id) { mutableIntStateOf(siteVerifyVer) }
+    LaunchedEffect(siteVerifyVer) {
+        if (siteVerifyVer != baselineSiteVerifyVer) {
+            baselineSiteVerifyVer = siteVerifyVer
+            if (childActionError.isVerificationRecoverableError()) {
+                childActionError = null
+            }
+        }
+    }
+    LaunchedEffect(childActionError) {
+        if (childActionError != null && !childActionError.isVerificationRecoverableError()) {
+            kotlinx.coroutines.delay(4_200L)
+            childActionError = null
+        }
+    }
 
     LaunchedEffect(post.id, post.replyCount, loadingRemoteReplies) {
         if (loadingRemoteReplies) {
@@ -732,7 +750,7 @@ internal fun PostInlineChildRepliesSection(
     }
 
     val emptyResult = needsMore && cached?.count == post.replyCount && failure == null && mergedChildReplies.isEmpty()
-    AnimatedVisibility(visible = effectiveShowInlineReplies && (mergedChildReplies.isNotEmpty() || loadingRemoteReplies || failure != null || emptyResult)) {
+    AnimatedVisibility(visible = effectiveShowInlineReplies && (mergedChildReplies.isNotEmpty() || loadingRemoteReplies || failure != null || emptyResult || childActionError != null)) {
         val threadLineColor = if (palette.isDark) {
             palette.hairline.copy(alpha = 0.95f)
         } else {
@@ -810,6 +828,13 @@ internal fun PostInlineChildRepliesSection(
                     )
                 }
             }
+            childActionError?.let { actionErr ->
+                LinDoFeedbackRow(
+                    message = actionErr,
+                    state = LinDoMascotState.NetworkError,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
             mergedChildReplies.forEachIndexed { cIdx, child ->
                 if (cIdx > 0) {
                     HorizontalDivider(
@@ -834,17 +859,25 @@ internal fun PostInlineChildRepliesSection(
                                 GuestGateScenario.REACTION.subtitleCopy.text
                             ) ?: onRequestLogin()
                         } else {
+                            childActionError = null
                             inlineLikedChildOverrides = inlineLikedChildOverrides + (child.id to willLike)
                             scope.launch {
-                                val ok = runCatching {
-                                    LinuxDoRepository.togglePostReaction(child.id, "heart")
-                                }.getOrDefault(false)
-                                if (!ok) {
+                                val res = runCatching {
+                                    LinuxDoRepository.togglePostReactionDetailed(child.id, "heart")
+                                }.getOrElse { err ->
+                                    LinuxDoRepository.ReactionToggleResult(
+                                        ok = false,
+                                        errorMessage = err.message
+                                    )
+                                }
+                                if (!res.ok) {
                                     inlineLikedChildOverrides = if (prevOverride == null) {
                                         inlineLikedChildOverrides - child.id
                                     } else {
                                         inlineLikedChildOverrides + (child.id to prevOverride)
                                     }
+                                    childActionError = res.errorMessage
+                                        ?: do_.linux.lindo.core.copy.LinDoNetworkCopy.REACTION_NOT_APPLIED.text
                                 }
                             }
                         }
@@ -1101,5 +1134,53 @@ private fun PostInlineChildReplyActions(
             )
             Text("回复", fontSize = 11.5.sp, color = palette.inkTertiary)
         }
+    }
+}
+
+@Composable
+internal fun CompactAdjacentReplyHint(
+    targetReplyFloorNum: Int,
+    targetReplyDisplayName: String,
+    loadingReplyTarget: Boolean,
+    onJumpToFloorNumber: (Int) -> Unit
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .testTag("compact_adjacent_reply_hint_$targetReplyFloorNum")
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                enabled = !loadingReplyTarget,
+                onClickLabel = LinDoReaderCopy.JUMP_TO_FLOOR_LABEL.format(targetReplyFloorNum),
+                onClick = { onJumpToFloorNumber(targetReplyFloorNum) }
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = LinDoIcons.Reply,
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = palette.inkTertiary
+        )
+        Text("回复", fontSize = 12.sp, color = palette.inkTertiary, maxLines = 1)
+        Text(
+            text = targetReplyDisplayName,
+            fontSize = 12.sp,
+            color = palette.inkSecondary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        Text(
+            text = "· ${LinDoReaderCopy.FLOOR_LABEL.format(targetReplyFloorNum)}",
+            fontSize = 12.sp,
+            color = palette.inkTertiary,
+            maxLines = 1
+        )
     }
 }

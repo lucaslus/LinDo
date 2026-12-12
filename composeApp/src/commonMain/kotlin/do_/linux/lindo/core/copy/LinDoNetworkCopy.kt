@@ -19,6 +19,7 @@ enum class LinDoNetworkCopy(override val text: String) : LinDoCopyEntry {
     TOPIC_PERMISSION_DENIED("当前账号暂无访问该话题的权限"),
     CATEGORY_TRUST_LEVEL_DENIED("当前信任等级暂无权访问该版块"),
     SITE_VERIFICATION_REQUIRED("需要完成站点验证"),
+    SITE_CHECK_READ_RETRY("站点安全检查返回 HTTP 429，可直接重试"),
     SITE_CHECK_RATE_LIMITED("站点安全检查返回 HTTP 429，请稍后再试"),
     RATE_LIMITED_RETRY("请求过于频繁，请稍后重试"),
     RATE_LIMITED_SHORT("请求太频繁，请稍后再试"),

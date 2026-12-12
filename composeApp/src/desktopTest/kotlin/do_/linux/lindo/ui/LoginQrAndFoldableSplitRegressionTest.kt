@@ -54,7 +54,7 @@ class LoginQrAndFoldableSplitRegressionTest {
         UserApiKeyAuthManager.webViewHttpExecutor = { url, method, formParams, _ ->
             handleHttp(url, method, formParams)
         }
-        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, _ ->
+        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, _, _ ->
             androidx.compose.runtime.LaunchedEffect(url) { openedWebUrls.add(url) }
             androidx.compose.material3.TextButton(onClick = dismiss) {
                 androidx.compose.material3.Text("测试关闭内嵌网页")
@@ -296,7 +296,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                     else baseExecutor(url, method, formParams, headers)
                 } else baseExecutor(url, method, formParams, headers)
             }
-            PlatformWebLoginHost.webLoginRenderer = { url, _, onSuccess ->
+            PlatformWebLoginHost.webLoginRenderer = { url, _, onSuccess, _ ->
                 androidx.compose.runtime.LaunchedEffect(url) { openedWebUrls.add(url) }
                 androidx.compose.material3.TextButton(onClick = onSuccess) {
                     androidx.compose.material3.Text("测试完成站点验证")
@@ -773,7 +773,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             }
 
             var completeEmbeddedVerify: (() -> Unit)? = null
-            PlatformWebLoginHost.webLoginRenderer = { _, _, onSuccess ->
+            PlatformWebLoginHost.webLoginRenderer = { _, _, onSuccess, _ ->
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     embeddedVerifyOpens.incrementAndGet()
                     completeEmbeddedVerify = onSuccess
@@ -804,7 +804,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             edt { onNodeWithText("消息").performClick() }
             waitForText("来自消息页的通知回复主帖")
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，请稍后再试")
+            waitForText("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeVerify = topicFetchAttempts.get()
             assertTrue(attemptsBeforeVerify >= 1)
 
@@ -832,7 +832,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             blockTopicWithChallenge429.set(true)
             useRecentPassShortCircuit.set(true)
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，请稍后再试")
+            waitForText("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeRecentPass = topicFetchAttempts.get()
             blockTopicWithChallenge429.set(false)
             edt { onNodeWithText("去验证").performClick() }

@@ -85,6 +85,7 @@ import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.copy.MediaBlockKind
 import do_.linux.lindo.core.copy.UnsupportedBlockKind
 import do_.linux.lindo.core.copy.isSiteVerificationError
+import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import coil3.compose.AsyncImage
@@ -1530,7 +1531,7 @@ private fun NativePostPoll(
     androidx.compose.runtime.LaunchedEffect(siteVerifyVer) {
         if (siteVerifyVer == baselineSiteVerifyVer) return@LaunchedEffect
         baselineSiteVerifyVer = siteVerifyVer
-        if (error.isSiteVerificationError()) {
+        if (error.isVerificationRecoverableError()) {
             error = null
         }
     }
@@ -1566,7 +1567,10 @@ private fun NativePostPoll(
                     voters = latest.voters
                     isClosed = poll.closed || latest.closed
                 } else {
-                    error = if (submitted) LinDoReaderCopy.POLL_UPDATE_FAILED_RETRY.text else LinDoReaderCopy.POLL_SUBMIT_FAILED_RETRY.text
+                    error = LinuxDoRepository.lastMutationErrorOr(
+                        if (submitted) LinDoReaderCopy.POLL_UPDATE_FAILED_RETRY.text
+                        else LinDoReaderCopy.POLL_SUBMIT_FAILED_RETRY.text
+                    )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1597,7 +1601,7 @@ private fun NativePostPoll(
                     voters = removed.voters
                     isClosed = poll.closed || removed.closed
                 } else {
-                    error = LinDoReaderCopy.POLL_WITHDRAW_FAILED_RETRY.text
+                    error = LinuxDoRepository.lastMutationErrorOr(LinDoReaderCopy.POLL_WITHDRAW_FAILED_RETRY.text)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

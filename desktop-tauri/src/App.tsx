@@ -37,6 +37,8 @@ import {
   dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
+  currentRecoveryEpoch,
+  resetNotificationReadState,
   drainPendingMarkReads,
   extractTauriErrorMessage,
   fetchPostsByIds,
@@ -135,6 +137,7 @@ import {
   QrLoginModal,
   SiteBadgesModal,
   WelcomeLoginScreen,
+  NetworkRoutingSetting,
 } from "./components/SecondaryScreens";
 
 const DEFAULT_PREFS: UserPreferences = {
@@ -149,6 +152,8 @@ const DEFAULT_PREFS: UserPreferences = {
   showHomeMotto: false,
   autoOpenFirstTopic: false,
   hideMascot: false,
+  expandFloorRepliesByDefault: false,
+  compactAdjacentReplyQuote: true,
   floatingRefreshButton: false,
   floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
@@ -318,6 +323,7 @@ export const App: React.FC = () => {
     feed: FeedReadRecovery; more: FeedReadRecovery; reader: boolean; message: boolean;
   }>({ feed: "idle", more: "idle", reader: false, message: false });
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [homeReadyAccount, setHomeReadyAccount] = useState<string>();
   const [feedErrorIsChallenge429, setFeedErrorIsChallenge429] = useState(false);
   const [feedRetryAt, setFeedRetryAt] = useState(0);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
@@ -530,7 +536,8 @@ export const App: React.FC = () => {
     if (pauseTimings) pauseAndDropPendingTimings();
     else resumeTimingsAfterVerify();
   }, [pauseTimings]);
-  const chatUnread = useDirectChatUnread(isAuthorized ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
+  const homeReady = homeReadyAccount === (currentUser?.username ?? "");
+  const chatUnread = useDirectChatUnread(isAuthorized && homeReady ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
   const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
@@ -753,16 +760,23 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [globalNotice]);
 
+  const browserLoginUntil = useRef(0);
+  const initialSessionSyncedAccountRef = useRef<string | null>(null);
   const accountOwner = useRef<string | null | undefined>(undefined);
   const syncFromRustState = useCallback(async () => {
+    const started = performance.now();
     const boot = await bootstrapApp();
+    browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
     const username = boot.state.currentUser?.username ?? null;
     if (accountOwner.current !== undefined && accountOwner.current !== username) {
+      resetNotificationReadState();
       setLoginHint("none");
       verificationBlocked.current = { feed: "idle", more: "idle", reader: false, message: false };
       ++feedGenerationRef.current;
       ++topicReqSeqRef.current;
       ++msgReqSeqRef.current;
+      setHomeReadyAccount(undefined);
+      initialSessionSyncedAccountRef.current = null;
       setTopics([]);
       setFeedError(null);
       setFeedErrorIsChallenge429(false);
@@ -870,6 +884,7 @@ export const App: React.FC = () => {
           );
         }
         feedLoadedOnceRef.current = true;
+        setHomeReadyAccount(currentUser?.username ?? "");
         setTopics(res.topics);
         setFeedPage(0);
         setHasMoreTopics(res.hasMore);
@@ -2109,11 +2124,44 @@ export const App: React.FC = () => {
   const loadFeedRef = useRef(loadFeed);
   loadFeedRef.current = loadFeed;
   const homeFeedVisible = inMainApp && currentTab === "HOME" && (isWideLayout ? !feedCollapsed : !narrowShowingReader);
+  const recoveryRead = useRef<Promise<void>>(Promise.resolve());
+  const recoveryStarted = useRef(0);
+  // A native verified event and the manual click can describe the same round.
+  // Resume the visible read first. Never hold its UI busy on background work.
+  useEffect(() => {
+    if (!lastVerifiedAtMs || !isAuthorized) return;
+    const epoch = recoveryStarted.current;
+    const round = recoveryRead.current;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => !disposed && !document.hidden && !manualVerifyInFlight.current &&
+      round === recoveryRead.current && epoch === currentRecoveryEpoch();
+    void round.then(() => {
+      if (disposed) return;
+      timer = setTimeout(async () => {
+        if (!active()) return;
+        await drainPendingMarkReads().catch(() => {});
+        if (active()) timer = setTimeout(() => {
+          if (active()) void flushTopicTimingsNow().catch(() => {});
+        }, 1_200);
+      }, 900);
+    }).catch(() => {});
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [lastVerifiedAtMs, isAuthorized, currentUser?.username]);
+
   const recoverVerifiedView = useRef<() => Promise<void>>(async () => {});
   recoverVerifiedView.current = async () => {
     if (!isAuthorized && !isGuestMode) return;
     const readerVisible = isWideLayout || narrowShowingReader;
     const blocked = verificationBlocked.current;
+    const narrowReaderOverlay = !isWideLayout && narrowShowingReader;
+    if ((currentTab === "HOME" || narrowReaderOverlay) && readerVisible &&
+        blocked.reader && activeSummary && readerError && !readerLoading) {
+      const epoch = currentRecoveryEpoch();
+      await openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false });
+      // Do not release a second blocked read until the visible reader has finished.
+      if (epoch !== currentRecoveryEpoch() || blocked !== verificationBlocked.current || blocked.reader) return;
+    }
     if (blocked.feed === "blocked" || blocked.more === "blocked") {
       if (!homeFeedVisible) {
         diagLog("INFO", "NETWORK", "HomeFeed", "站点验证已通过，列表显示时重试", `tab=${currentTab} read=${blocked.feed === "blocked" ? "feed" : "more"}`);
@@ -2125,14 +2173,7 @@ export const App: React.FC = () => {
       await openMessageTopic(msgSummary, { floor: msgTargetFloor, inPlace: true, onlyOp: msgOnlyOp, summary: msgSummaryFilter, forceRefresh: true });
       return;
     }
-    const narrowReaderOverlay = !isWideLayout && narrowShowingReader;
-    if (currentTab !== "HOME" && !narrowReaderOverlay) return;
-    const reads: Promise<unknown>[] = [];
-    if (readerVisible && blocked.reader && activeSummary && readerError && !readerLoading) {
-      reads.push(openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false }));
-    }
-    reads.push(retryVerifiedHomeFeed());
-    await Promise.all(reads);
+    if (currentTab === "HOME" && homeFeedVisible) await retryVerifiedHomeFeed();
   };
   const bootRanRef = useRef(false);
 
@@ -2174,9 +2215,6 @@ export const App: React.FC = () => {
               if (b.state.currentUser?.username) {
                 setGlobalNotice(`已登录 @${b.state.currentUser.username}`);
               }
-              fetchSiteCategories(true)
-                .then(setCategories)
-                .catch(() => {});
             }
           });
         }),
@@ -2187,14 +2225,11 @@ export const App: React.FC = () => {
           // When manualVerifyInFlight is active, handleTriggerVerify owns setLastVerifiedAtMs,
           // view recovery, and draining queued mark-reads/timings AFTER siteVerify clears caches.
           if (manualVerifyInFlight.current) return;
-          setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
-          const refreshView = payload?.refreshBlocked === false
+          recoveryStarted.current = currentRecoveryEpoch();
+          recoveryRead.current = payload?.refreshBlocked === false
             ? Promise.resolve()
             : recoverVerifiedView.current();
-          void refreshView.then(async () => {
-            await drainPendingMarkReads();
-            await flushTopicTimingsNow();
-          }).catch(() => {});
+          setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
         }),
         listen<{ level?: string; category?: string; tag?: string; summary?: string; detail?: string }>(
           "lindo://diag-event",
@@ -2225,6 +2260,9 @@ export const App: React.FC = () => {
           const needed = Boolean(ev.payload);
           dispatchVerification({ type: "attention", needed });
           if (needed) setCfAttentionDismissed(false);
+        }),
+        listen("lindo://cf-origin-without-challenge", () => {
+          setGlobalNotice("已连接到站点，本轮没有可完成的安全验证");
         }),
         listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
           if (ev.payload?.visible) {
@@ -2269,20 +2307,6 @@ export const App: React.FC = () => {
         bootRanRef.current = true;
         const boot = await syncFromRustStateRef.current();
         diagLog("INFO", "SYSTEM", "Bootstrap", `已读取本机会话 (authorized=${boot.isAuthorized})`);
-        if (boot.isAuthorized) {
-          lastUnreadSyncAtRef.current = Date.now();
-          refreshCurrentUserSession()
-            .then(({ profile, unread }) => {
-              lastUnreadSyncAtRef.current = Date.now();
-              if (profile) {
-                setIsAuthorized(true);
-                setCurrentUser(profile);
-                setUnreadCount(unread);
-              }
-            })
-            .catch(() => {});
-        }
-
       }
     })();
 
@@ -2361,16 +2385,50 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Load site category catalog calmly after main feed boots (single-flight + 5-min TTL inside api.ts)
+  // Sync initial session profile & unread count only after initial home feed succeeds (`homeReady`),
+  // preventing cold-start request stampedes if the primary feed hits a Cloudflare challenge or network error.
   useEffect(() => {
-    if (!bootstrapped || !inMainApp) return;
+    if (!bootstrapped || !inMainApp || !isAuthorized) {
+      if (!isAuthorized) {
+        initialSessionSyncedAccountRef.current = null;
+      }
+      return;
+    }
+    if (!homeReady) return;
+    const accountKey = currentUser?.username ?? "__authorized__";
+    if (initialSessionSyncedAccountRef.current === accountKey) return;
+    initialSessionSyncedAccountRef.current = accountKey;
+    lastUnreadSyncAtRef.current = Date.now();
+    if (performance.now() < browserLoginUntil.current) return;
+    let cancelled = false;
+    refreshCurrentUserSession()
+      .then(({ profile, unread }) => {
+        if (cancelled) return;
+        lastUnreadSyncAtRef.current = Date.now();
+        if (profile) {
+          initialSessionSyncedAccountRef.current = profile.username;
+          setHomeReadyAccount(profile.username);
+          setIsAuthorized(true);
+          setCurrentUser(profile);
+          setUnreadCount(unread);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrapped, inMainApp, isAuthorized, homeReady, currentUser?.username]);
+
+  // Load site category catalog calmly after main feed boots (`homeReady`, single-flight + 5-min TTL inside api.ts)
+  useEffect(() => {
+    if (!bootstrapped || !inMainApp || !homeReady) return;
     const timer = setTimeout(() => {
-      fetchSiteCategories()
-        .then(setCategories)
+      fetchSiteCategories(false, currentUser?.username ?? "")
+        .then(rows => { if (accountOwner.current === (currentUser?.username ?? null)) setCategories(rows); })
         .catch(() => {});
     }, 900);
     return () => clearTimeout(timer);
-  }, [bootstrapped, inMainApp, isAuthorized]);
+  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username]);
 
   // The current username is part of the follow feed URL.
   useEffect(() => {
@@ -2521,7 +2579,7 @@ export const App: React.FC = () => {
   // Disciplined lightweight foreground unread-notification sync across ALL tabs (90s steady cadence, paused when hidden)
   // plus a 1.5s-deferred window focus/visibility check (30s dedupe) to avoid foreground burst collisions and 429s.
   useEffect(() => {
-    if (!inMainApp || !isAuthorized) return;
+    if (!inMainApp || !isAuthorized || !homeReady) return;
     unreadSyncConsecutiveFailuresRef.current = 0;
     unreadSyncRetryAtRef.current = 0;
     let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2544,11 +2602,11 @@ export const App: React.FC = () => {
       window.removeEventListener("focus", onForeground);
       document.removeEventListener("visibilitychange", onForeground);
     };
-  }, [inMainApp, isAuthorized, currentUser?.username, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.username, syncUnreadNotificationsSilently]);
 
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
-    if (!inMainApp || !isAuthorized || !currentUser?.userId) return;
+    if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
       (data) => {
@@ -2576,7 +2634,7 @@ export const App: React.FC = () => {
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, currentUser?.userId, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
 
   // Stable 75s background poll for `N 条新动态` capsule & unread notifications (never reset by pagination or topic clicks!)
   useEffect(() => {
@@ -2602,7 +2660,7 @@ export const App: React.FC = () => {
 
   // Also check quietly when switching back to HOME tab after >= 60s
   useEffect(() => {
-    if (!inMainApp || currentTab !== "HOME") return;
+    if (!inMainApp || !homeReady || currentTab !== "HOME") return;
     const latestSyncOrPollMs = Math.max(
       lastFeedSyncedAtRef.current,
       pendingFeedRef.current.fetchedAtMs
@@ -2613,7 +2671,7 @@ export const App: React.FC = () => {
       }, 450);
       return () => clearTimeout(t);
     }
-  }, [inMainApp, currentTab, checkPendingNewFeedSilently]);
+  }, [inMainApp, currentTab, homeReady, checkPendingNewFeedSilently]);
 
   const applyPendingNewTopicsNow = useCallback(() => {
     const nowMs = Date.now();
@@ -2865,9 +2923,6 @@ export const App: React.FC = () => {
       const ok = await siteVerify(true, isDark);
       if (ok) {
         await syncFromRustState();
-        fetchSiteCategories(true)
-          .then(setCategories)
-          .catch(() => {});
       } else {
         setAuthStatusHint("登录尚未完成，请重试。");
       }
@@ -2889,9 +2944,6 @@ export const App: React.FC = () => {
         setMsgSummary(null);
         setMsgDetail(null);
         await syncFromRustState();
-        fetchSiteCategories(true)
-          .then(setCategories)
-          .catch(() => {});
       }
     } catch (error) {
       setGlobalNotice(typeof error === "string" ? error : "添加账号未完成，请重试");
@@ -2938,9 +2990,6 @@ export const App: React.FC = () => {
         const ok = await switchSavedAccount(uname);
         if (ok) {
           await syncFromRustState();
-          fetchSiteCategories(true)
-            .then(setCategories)
-            .catch(() => {});
           setGlobalNotice(`已切换至 @${uname}`);
         } else if (isAuthorized) {
           setAuthStatusHint(`@${uname} 登录已过期，请重新登录`);
@@ -2968,12 +3017,12 @@ export const App: React.FC = () => {
         if (ok) {
           dispatchVerification({ type: "verified" });
           setCfAttentionDismissed(false);
+          recoveryStarted.current = currentRecoveryEpoch();
+          recoveryRead.current = recoverVerifiedView.current();
           setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
           resumeTimingsAfterVerify();
           setGlobalNotice("站点验证已完成");
-          await recoverVerifiedView.current();
-          await drainPendingMarkReads().catch(() => {});
-          await flushTopicTimingsNow().catch(() => {});
+          await recoveryRead.current;
         }
       } catch {
         setGlobalNotice("连接未完成，请重试");
@@ -3615,6 +3664,10 @@ export const App: React.FC = () => {
             setIsGuestMode(true);
             setAuthStatusHint(null);
           }}
+          networkSettings={<NetworkRoutingSetting
+            mode={preferences.echRoutingMode}
+            onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })}
+          />}
           onToggleDark={toggleDarkPref}
         />
       ) : (
@@ -3917,6 +3970,8 @@ export const App: React.FC = () => {
                     />
                   ) : (
                     <HomeFeedPane
+                      networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
+                        onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                       scrollToTopNonce={homeFeedScrollToTopNonce}
                       showHomeMotto={preferences.showHomeMotto}
                       topics={topics}
@@ -4068,6 +4123,8 @@ export const App: React.FC = () => {
                   >
                     {renderOpenTopics(activeRightSummary?.id)}
                     <TopicReaderPane
+                      expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
+                      compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
                       onViewportFloor={preferences.keepOpenTopics ? rememberOpenFloor : undefined}
                       onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
@@ -4265,6 +4322,8 @@ export const App: React.FC = () => {
                 isLoadingMore={loadingMoreTopics}
                 hasMore={hasMoreTopics}
                 errorMessage={feedError}
+                networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
+                  onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                 errorIsChallenge429={feedErrorIsChallenge429}
                 retryAt={feedRetryAt}
                 loadMoreError={loadMoreError}
@@ -4301,6 +4360,8 @@ export const App: React.FC = () => {
               >
                 {renderOpenTopics(activeSummary.id)}
                 <TopicReaderPane
+                  expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
+                  compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
                   onViewportFloor={preferences.keepOpenTopics ? rememberOpenFloor : undefined}
                   onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                   resumeScrollTop={homeResumeTop}
@@ -4616,9 +4677,6 @@ export const App: React.FC = () => {
               browserAuthWatchdogRef.current = null;
             }
             await syncFromRustState();
-            fetchSiteCategories(true)
-              .then(setCategories)
-              .catch(() => {});
           }}
           onClose={() => {
             setShowQrLoginModal(false);

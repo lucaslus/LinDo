@@ -9,6 +9,7 @@ import { discoverSectionOrder } from "../lib/customization";
 import type { DiscoverSectionId } from "../lib/types";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
@@ -58,6 +59,7 @@ import type {
   CustomEmojiItem,
   DesktopUpdateInfo,
   DiagRuntimeSnapshot,
+  EchDesktopSnapshot,
   EchRoutingModePref,
   FlairInfo,
   FollowUserEntry,
@@ -89,8 +91,11 @@ import {
   fetchPendingPosts,
   fetchPrivateMessages,
   fetchPublicUserProfile,
+  getEchStatus,
+  clearNetworkMemory,
+  testForumConnection,
   markManualRetryIntent,
-  useRateLimitAutoRecovery,
+  useServerWait,
   serverRetryDeadline,
   fetchReadHistoryTopics,
   fetchRecentTopicsForLinkPicker,
@@ -1422,6 +1427,7 @@ export const WelcomeLoginScreen: React.FC<{
   onOpenQrLogin?: () => void;
   onOpenSavedAccounts?: () => void;
   onGuestBrowse?: () => void;
+  networkSettings?: React.ReactNode;
   onToggleDark?: () => void;
 }> = ({
   isDark,
@@ -1434,6 +1440,7 @@ export const WelcomeLoginScreen: React.FC<{
   onOpenQrLogin,
   onOpenSavedAccounts,
   onGuestBrowse,
+  networkSettings,
   onToggleDark,
 }) => {
   const isWaitingBrowserCallback = Boolean(
@@ -1558,6 +1565,7 @@ export const WelcomeLoginScreen: React.FC<{
               先逛逛
             </button>
           )}
+          {networkSettings}
 
           {showHeader && (
             <div
@@ -2648,16 +2656,13 @@ export const MessagesView: React.FC<{
   }, [pmActionNotice]);
 
   const messageRecoveryAction = forumRecoveryAction(loadError);
-  const msgRetrySecs = useRateLimitAutoRecovery(loadError ? retryAt : 0, () => {
-    if (subTab === "PM") void loadPms(pmBox);
-    else if (subTab === "NOTIFICATIONS") void loadNotifications(true);
-  });
+  const msgWait = useServerWait(loadError ? retryAt : 0);
   const showMessageVerifyEscape =
     Boolean(onTriggerVerify) &&
     shouldOfferManualVerifyEscape({
       message: loadError,
       isChallenge429: loadErrorChallenge429,
-      retrySecs: msgRetrySecs,
+      retrySecs: msgWait.seconds,
       retryAt,
     });
 
@@ -3510,9 +3515,7 @@ export const MessagesView: React.FC<{
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <MascotIllustration pose="retry" sizePx={54} className="mb-3" />
               <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                {msgRetrySecs > 0
-                  ? `请求较频繁，${msgRetrySecs} 秒后自动恢复…`
-                  : loadError}
+                {msgWait.hint ?? loadError}
               </p>
               {(showMessageVerifyEscape || messageRecoveryAction === "去验证") && onTriggerVerify ? (
                 <div className="mt-3 flex items-center justify-center gap-2.5">
@@ -3548,6 +3551,7 @@ export const MessagesView: React.FC<{
                 </div>
               ) : (
                 <button
+                  disabled={msgWait.seconds > 0}
                   type="button"
                   onClick={() => {
                     if (messageRecoveryAction && onTriggerVerify) {
@@ -5508,6 +5512,20 @@ export const ProfileSettingsView: React.FC<{
                   checked={Boolean(preferences.keepOpenTopics)}
                   onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
                 <ToggleSettingRow
+                  title="默认展开楼层关联回复"
+                  checked={preferences.expandFloorRepliesByDefault === true}
+                  onChange={(expandFloorRepliesByDefault) =>
+                    onUpdatePreferences({ ...preferences, expandFloorRepliesByDefault })
+                  }
+                />
+                <ToggleSettingRow
+                  title="精简紧邻上一楼引用"
+                  checked={preferences.compactAdjacentReplyQuote !== false}
+                  onChange={(compactAdjacentReplyQuote) =>
+                    onUpdatePreferences({ ...preferences, compactAdjacentReplyQuote })
+                  }
+                />
+                <ToggleSettingRow
                   title="悬浮刷新按钮"
                   checked={preferences.floatingRefreshButton === true}
                   onChange={(floatingRefreshButton) =>
@@ -5543,6 +5561,10 @@ export const ProfileSettingsView: React.FC<{
           {/* 6. 通用 */}
           <div className="lindo-hairline-b">
             <GroupHeader title="通用" />
+            <NetworkRoutingSetting
+              mode={preferences.echRoutingMode}
+              onSelect={(echRoutingMode) => onUpdatePreferences({ ...preferences, echRoutingMode })}
+            />
             {(() => {
               const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
               return (
@@ -8365,6 +8387,81 @@ const ExpandableSetting: React.FC<{
     )}
   </div>
 );
+
+export function NetworkRoutingSetting({ mode, onSelect }: {
+  mode: UserPreferences["echRoutingMode"];
+  onSelect: (mode: "smart_auto" | "system_default") => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [status, setStatus] = useState<EchDesktopSnapshot>();
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ mode: string; text: string }>();
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    const unlisten = listen<EchDesktopSnapshot>("lindo://ech-updated", ({ payload }) => {
+      if (active) setStatus(payload);
+    }).catch(() => undefined);
+    void getEchStatus().then((next) => { if (active) setStatus(next); }).catch(() => {});
+    return () => {
+      active = false;
+      void unlisten.then((remove) => remove?.());
+    };
+  }, [expanded]);
+  const selected = mode === "system_default" ? mode : "smart_auto";
+  async function probeSelectedRoute() {
+    setProbing(true);
+    try {
+      setProbeResult({ mode: selected, text: await testForumConnection() });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || "");
+      setProbeResult({ mode: selected, text: message || "站点连接未完成，请检查当前网络" });
+    } finally {
+      setProbing(false);
+    }
+  }
+  const options = [
+    { key: "smart_auto", label: "智能推荐" },
+    { key: "system_default", label: "跟随系统网络" },
+  ] as const satisfies ReadonlyArray<{ key: EchRoutingModePref; label: string }>;
+  return (
+    <ExpandableSetting
+      icon={<LinDoIcons.Globe size={19} />}
+      title="网络设置"
+      value={options.find(({ key }) => key === selected)?.label ?? ""}
+      expanded={expanded}
+      onToggle={() => setExpanded((open) => !open)}
+    >
+      <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={onSelect} />
+      {status?.statusSubtitle && (
+        <p role="status" className="mt-2 text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+          {status.statusSubtitle}
+        </p>
+      )}
+      <button type="button" onClick={() => void probeSelectedRoute()}
+        disabled={probing || status?.mode !== selected}
+        className="lindo-interactive mt-2 min-h-8 rounded-lg px-2 text-[13px] disabled:opacity-50">
+        {probing ? "正在测试连接…" : "测试连接"}
+      </button>
+      <p className="mt-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+        智能模式仅在本机记住最近 24 小时的网络判定，最多 16 条。当前检测结果优先。
+      </p>
+      <button type="button" disabled={probing}
+        className="lindo-interactive min-h-8 text-[13px]"
+        onClick={async () => {
+          try {
+            await clearNetworkMemory();
+            setProbeResult({ mode: selected, text: "已清除网络记忆，保留当前模式" });
+          } catch {
+            setProbeResult({ mode: selected, text: "网络记忆清除失败，请重试" });
+          }
+        }}>清除网络记忆</button>
+      {probeResult?.mode === selected && (
+        <p role="status" className="mt-1 text-[13px]" style={{ color: "var(--ink-secondary)" }}>{probeResult.text}</p>
+      )}
+    </ExpandableSetting>
+  );
+}
 
 /** 1:1 对齐移动端 SettingsChoices：无硬描边等宽柔和圆角分段块 */
 function SettingsSegmentedChoices<K extends string>({

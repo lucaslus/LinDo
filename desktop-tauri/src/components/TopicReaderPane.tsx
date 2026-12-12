@@ -54,7 +54,7 @@ import {
   SiteError,
   togglePostBookmark,
   togglePostReaction,
-  useRateLimitAutoRecovery,
+  useServerWait,
   voteInPoll,
 } from "../lib/api";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
@@ -111,6 +111,8 @@ import {
 } from "../lib/postReplyJump";
 
 interface TopicReaderPaneProps {
+  expandFloorRepliesByDefault?: boolean;
+  compactAdjacentReplyQuote?: boolean;
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
   resumeScrollTop?: number;
   onViewportFloor?: (topicId: number, floor: number) => void;
@@ -402,7 +404,20 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
   return (
     <div ref={ref} className="relative min-h-px text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>
       {onScrollUp && state === "waiting" && <button type="button" className="sr-only focus:not-sr-only" onClick={() => setAttempt(n => n + 1)}>加载{label}</button>}
-      {state === "loading" && <span role="status" className={onScrollUp ? "pointer-events-none absolute inset-x-0 bottom-0" : undefined}>{label}加载中…</span>}
+      {state === "loading" && (
+        <span
+          role="status"
+          data-lazy-reader-loading={label}
+          className={
+            onScrollUp
+              ? "pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 py-1.5"
+              : "inline-flex items-center justify-center gap-2 py-3"
+          }
+        >
+          <MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />
+          <span>{label}加载中…</span>
+        </span>
+      )}
       {state === "failed" && <button type="button" onClick={() => { setState("waiting"); setAttempt(n => n + 1); }}>{error} · 点击重试</button>}
     </div>
   );
@@ -775,6 +790,8 @@ function ToolbarTopicTitle({ title }: { title: string }) {
 }
 
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
+  expandFloorRepliesByDefault = false,
+  compactAdjacentReplyQuote = true,
   onViewportFloor,
   onViewportScroll,
   resumeScrollTop,
@@ -1250,6 +1267,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const expandedRepliesMapRef = useRef(expandedRepliesMap);
   expandedRepliesMapRef.current = expandedRepliesMap;
   const [replyExpansion, setReplyExpansion] = useState<Record<number, boolean>>({});
+  const prevExpandFloorRepliesRef = useRef(expandFloorRepliesByDefault);
+  useEffect(() => {
+    if (prevExpandFloorRepliesRef.current === expandFloorRepliesByDefault) return;
+    prevExpandFloorRepliesRef.current = expandFloorRepliesByDefault;
+    setReplyExpansion({});
+  }, [expandFloorRepliesByDefault]);
   const [fetchedReplyCounts, setFetchedReplyCounts] = useState<Record<number, number>>({});
   const [resolvedParentMap, setResolvedParentMap] = useState<Record<number, PostItemModel>>({});
   const [loadingParentFloors, setLoadingParentFloors] = useState<Set<number>>(() => new Set());
@@ -2878,14 +2901,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   };
 
   const readerRecoveryAction = forumRecoveryAction(errorMessage);
-  const readerRetrySecs = useRateLimitAutoRecovery(
-    errorMessage && (!detail || detail.posts.length === 0) ? retryAt : 0,
-    onRefresh
-  );
+  const readerWait = useServerWait(errorMessage ? retryAt : 0);
   const showReaderVerifyEscape = shouldOfferManualVerifyEscape({
     message: errorMessage,
     isChallenge429: errorIsChallenge429,
-    retrySecs: readerRetrySecs,
+    retrySecs: readerWait.seconds,
     retryAt,
   });
 
@@ -3840,9 +3860,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <MascotIllustration pose="retry" sizePx={58} className="mb-3" />
             <p className="text-[13.5px]" style={{ color: "var(--ink-secondary)" }}>
-              {readerRetrySecs > 0
-                ? `请求较频繁，${readerRetrySecs} 秒后自动恢复…`
-                : errorMessage}
+              {readerWait.hint ?? errorMessage}
             </p>
             {showReaderVerifyEscape || readerRecoveryAction === "去验证" ? (
               <div className="mt-3.5 flex items-center justify-center gap-2.5">
@@ -3877,6 +3895,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               </div>
             ) : (
               <button
+                disabled={readerWait.seconds > 0}
                 type="button"
                 onClick={() => {
                   if (readerRecoveryAction) {
@@ -4111,7 +4130,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
                   ? targetInlineReply.replyPost
                   : null;
-              const repliesOpen = forcedInlineReply ? true : (replyExpansion[post.id] ?? true);
+              const repliesOpen = forcedInlineReply
+                ? true
+                : (replyExpansion[post.id] ?? expandFloorRepliesByDefault);
               const remoteReplies = includeRemoteReplies
                 ? forcedInlineReply
                   ? mergeInlineReplies(expandedRepliesMap[post.id] ?? [], [forcedInlineReply])
@@ -4123,6 +4144,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 : Math.max(localChildReplies.length, inlineReplies.length);
               const targetReplyFloor =
                 post.replyToPostNumber && post.replyToPostNumber > 0 ? post.replyToPostNumber : null;
+              const prevVisiblePost = postIdx > 0 ? detail?.posts[postIdx - 1] : undefined;
+              const prevHasMiddleGap = Boolean(
+                prevVisiblePost && (middleGaps.get(prevVisiblePost.id)?.length ?? 0) > 0
+              );
+              const isCompactAdjacentReplyHint = Boolean(
+                compactAdjacentReplyQuote &&
+                  targetReplyFloor &&
+                  prevVisiblePost &&
+                  prevVisiblePost.postNumber === targetReplyFloor &&
+                  !prevVisiblePost.isDeletedTombstone &&
+                  !prevVisiblePost.isSmallAction &&
+                  !prevHasMiddleGap
+              );
               const repliedPost = targetReplyFloor ? postsByFloor.get(targetReplyFloor) : undefined;
               const selfPreviewMeta = targetReplyFloor
                 ? extractPostReplyPreview(post.id, post.cookedHtml)
@@ -4405,9 +4439,29 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
               const floorContentBody = (
                 <>
-                  {/* 回复目标楼层上下文预览卡片（若正文首段已直接引用同楼层，则由单张引用卡统一承担，避免双重头部堆叠） */}
+                  {/* 回复目标楼层上下文预览卡片（紧邻上一楼且开启精简时仅显示一行轻量提示；否则展示完整上下文摘录卡） */}
                   {targetReplyFloor && !alreadyQuotedSameFloor && (
+                    isCompactAdjacentReplyHint ? (
+                      <button
+                        type="button"
+                        data-compact-reply-hint={targetReplyFloor}
+                        onClick={() => {
+                          void jumpToFloor(targetReplyFloor, post.postNumber);
+                        }}
+                        title={`定位至 #${targetReplyFloor} 楼`}
+                        className="lindo-interactive mt-1 inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 text-[11.8px] cursor-pointer"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        <LinDoIcons.Reply size={12} className="shrink-0 opacity-75" />
+                        <span className="shrink-0">回复</span>
+                        <span className="truncate font-medium" style={{ color: "var(--ink-secondary)" }}>
+                          {targetReplyDisplayName}
+                        </span>
+                        <span className="shrink-0 tabular-nums">· #{targetReplyFloor} 楼</span>
+                      </button>
+                    ) : (
                     <div
+                      data-full-reply-card={targetReplyFloor}
                       onClick={() => {
                         void jumpToFloor(targetReplyFloor, post.postNumber);
                       }}
@@ -4503,6 +4557,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         </div>
                       )}
                     </div>
+                    )
                   )}
 
                   {/* 正文富文本渲染（独立 Memo 隔离，零楼层悬浮重绘，紧凑清晰阅读节奏） */}
@@ -5938,9 +5993,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
             {loadingMoreBottom && (
               <div
-                className="flex items-center justify-center py-4 text-[12px]"
+                role="status"
+                data-reader-loading-bottom="1"
+                className="flex items-center justify-center gap-2 py-4 text-[12px]"
                 style={{ color: "var(--ink-secondary)" }}
               >
+                <MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />
                 <span>正在加载后续楼层...</span>
               </div>
             )}

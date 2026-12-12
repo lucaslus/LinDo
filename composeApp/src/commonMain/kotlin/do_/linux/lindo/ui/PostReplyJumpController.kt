@@ -1,9 +1,13 @@
 package do_.linux.lindo.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -406,14 +410,26 @@ internal fun TopicMiddleGapSlot(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (failure != null) Modifier.clickable { dispatchGap(retry = true) } else Modifier)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = if (failure == null) "正在加载中间楼层…" else "$failure · 点击重试",
-            fontSize = 12.sp,
-            color = palette.inkSecondary
-        )
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LinDoMascot(
+                state = if (failure == null) LinDoMascotState.Loading else LinDoMascotState.NetworkError,
+                compact = true,
+                size = 20.dp,
+                animate = failure == null
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = if (failure == null) "正在加载中间楼层…" else "$failure · 点击重试",
+                fontSize = 12.sp,
+                color = palette.inkSecondary
+            )
+        }
     }
 }
 

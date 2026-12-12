@@ -103,14 +103,29 @@ class CloudflareShieldSimulationInstrumentedTest {
 
     @After
     fun tearDown() {
-        MainActivity.webViewTestInterceptor = null
-        EchGatewayManager.testForceSystemDefault = false
-        scenario?.close()
-        scenario = null
-        NetworkPolicyEngine.resetForTesting()
-        CfClearanceAuthority.reset()
-        LinuxDoRepository.clearTransientRateLimit()
-        LinuxDoRepository.clearChallengeCooldown()
+        try {
+            scenario?.let { active ->
+                val destroyed = androidx.lifecycle.Lifecycle.State.DESTROYED
+                if (active.state != destroyed) {
+                    // Finish the real activity before AndroidX tries to resume its helper activity.
+                    active.onActivity { it.finish() }
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 5_000L
+                    while (active.state != destroyed && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        android.os.SystemClock.sleep(25L)
+                    }
+                    assertEquals("Fixture activity must shut down", destroyed, active.state)
+                }
+                active.close()
+            }
+        } finally {
+            scenario = null
+            MainActivity.webViewTestInterceptor = null
+            EchGatewayManager.testForceSystemDefault = false
+            NetworkPolicyEngine.resetForTesting()
+            CfClearanceAuthority.reset()
+            LinuxDoRepository.clearTransientRateLimit()
+            LinuxDoRepository.clearChallengeCooldown()
+        }
     }
 
     private fun seedLoggedInPrefsAndCookies(initialCf: String? = null) {
@@ -578,6 +593,36 @@ class CloudflareShieldSimulationInstrumentedTest {
     }
 
     @Test
+    fun quickSiteRedirectFinishesInOneBrowserWithoutFlashingTheCard() {
+        seedLoggedInPrefsAndCookies()
+        val result = AtomicReference<VerificationDialogResult?>()
+        val loads = CopyOnWriteArrayList<String>()
+        MainActivity.webViewTestInterceptor = MainActivity.WebViewTestInterceptor { role, req ->
+            when {
+                req.url.host != "linux.do" -> empty204()
+                role == MainActivity.WebViewHostRole.INTERACTIVE_MODAL && req.isForMainFrame -> {
+                    loads.add(req.url.path.orEmpty())
+                    if (req.url.path == "/confirmed") htmlResp(200, "OK", "<body data-discourse-setup></body>")
+                    else htmlResp(403, "Forbidden", """<title>Just a moment...</title>
+                        <div id="challenge-running">Local fixture</div>
+                        <script>setTimeout(() => location.replace('/confirmed'), 180)</script>""",
+                        mapOf("cf-mitigated" to "challenge"))
+                }
+                req.isForMainFrame -> bridgeBootstrap200Resp()
+                else -> jsonResp(200, "OK", "{}")
+            }
+        }
+        launchAndWaitReady()
+        scenario!!.onActivity { PlatformSessionRecovery.openEmbeddedVerifyModal!!.invoke(result::set) }
+        composeRule.waitUntil(8_000) { loads.size >= 2 }
+        composeRule.onNodeWithTag(VerificationModalTestTags.CARD).assertDoesNotExist()
+        composeRule.waitUntil(10_000) { result.get() != null }
+        assertEquals(VerificationDialogResult.Passed, result.get())
+        assertEquals(listOf("/", "/confirmed"), loads.toList())
+        assertFalse(LinDoDiagnosticLogger.snapshotEntries().any { it.summary.startsWith("Verification card presented") })
+    }
+
+    @Test
     fun directVerificationKeepsOneVisiblePageAndPausesAppRequests() {
         seedLoggedInPrefsAndCookies()
         val modalLoads = java.util.concurrent.atomic.AtomicInteger()
@@ -683,7 +728,121 @@ class CloudflareShieldSimulationInstrumentedTest {
     }
 
     @Test
-    fun foregroundTopicOpensOnlyForAConfirmedChallengeAndRespectsDismissal() {
+    fun coldStartWaitsForHomeBeforeDispatchingBackgroundNotificationsAndChat() {
+        seedLoggedInPrefsAndCookies()
+        val homeDispatched = AtomicBoolean()
+        val backgroundRequests = java.util.concurrent.atomic.AtomicInteger()
+        val releaseHome = CountDownLatch(1)
+        MainActivity.webViewTestInterceptor = MainActivity.WebViewTestInterceptor { _, request ->
+            when {
+                request.url.host != "linux.do" -> empty204()
+                request.isForMainFrame -> bridgeBootstrap200Resp()
+                request.url.path == "/latest.json" -> {
+                    homeDispatched.set(true)
+                    releaseHome.await(8, TimeUnit.SECONDS)
+                    jsonResp(200, "OK", """{"users":[],"topic_list":{"topics":[]}}""")
+                }
+                request.url.path == "/notifications.json" || request.url.path == "/chat/api/me/channels" -> {
+                    backgroundRequests.incrementAndGet()
+                    jsonResp(200, "OK", """{"notifications":[],"channels":[]}""")
+                }
+                else -> jsonResp(200, "OK", "{}")
+            }
+        }
+        try {
+            launchAndWaitReady()
+            composeRule.waitUntil(5_000) { homeDispatched.get() }
+            val waitUntil = android.os.SystemClock.elapsedRealtime() + 1_500
+            composeRule.waitUntil(5_000) { android.os.SystemClock.elapsedRealtime() >= waitUntil }
+            assertEquals(0, backgroundRequests.get())
+        } finally {
+            releaseHome.countDown()
+        }
+        composeRule.waitUntil(10_000) { backgroundRequests.get() > 0 }
+        assertFalse(NetworkRecoveryPolicy.androidVerifying)
+    }
+
+    @Test
+    fun challenge429StopsAdditionalBusinessReadsDuringTheLocalBackoff() {
+        seedLoggedInPrefsAndCookies()
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        MainActivity.webViewTestInterceptor = MainActivity.WebViewTestInterceptor { _, request ->
+            when {
+                request.url.host != "linux.do" -> empty204()
+                request.isForMainFrame -> bridgeBootstrap200Resp()
+                request.url.path == "/issue9-cooldown.json" -> {
+                    requests.incrementAndGet()
+                    htmlResp(429, "Too Many Requests", "<title>Just a moment...</title>", mapOf("cf-mitigated" to "challenge"))
+                }
+                else -> jsonResp(200, "OK", """{"users":[],"topic_list":{"topics":[]},"notifications":[]}""")
+            }
+        }
+        launchAndWaitReady()
+        fun readFixture() = kotlinx.coroutines.runBlocking {
+            runCatching { LinuxDoRepository.fetchTopicsPage("/issue9-cooldown.json", categoryId = null, page = 0) }
+        }
+        val challenge = readFixture().exceptionOrNull() as ApiReadException
+        assertTrue(challenge.isChallenge429)
+        assertTrue(LinuxDoRepository.isRateLimitedNow())
+        val paused = readFixture().exceptionOrNull() as ApiReadException
+        assertTrue("Early retry must retain the manual verification action", paused.isChallenge429)
+        assertEquals(challenge.message, paused.message)
+        assertEquals("The second read must not reach WebView while cooling down", 1, requests.get())
+        assertTrue(NetworkPolicyEngine.verifyAttentionNeeded)
+        assertFalse(NetworkRecoveryPolicy.androidVerifying)
+    }
+
+    @Test
+    fun notificationAuthFailurePausesRestoringTheRejectedBrowserSnapshot() {
+        seedLoggedInPrefsAndCookies()
+        val samples = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
+        val notificationCalls = java.util.concurrent.atomic.AtomicInteger()
+        val modalLoads = java.util.concurrent.atomic.AtomicInteger()
+        MainActivity.webViewTestInterceptor = MainActivity.WebViewTestInterceptor { role, request ->
+            when {
+                request.url.host != "linux.do" -> empty204()
+                role == MainActivity.WebViewHostRole.INTERACTIVE_MODAL -> {
+                    modalLoads.incrementAndGet()
+                    bridgeBootstrap200Resp()
+                }
+                request.isForMainFrame -> bridgeBootstrap200Resp()
+                request.url.path == "/notifications.json" && request.url.getQueryParameter("fixture") == "auth" -> {
+                    if (notificationCalls.incrementAndGet() == 1) {
+                        jsonResp(200, "OK", """{"notifications":[]}""")
+                    } else {
+                        jsonResp(403, "Forbidden", """{"error_type":"not_logged_in","errors":["Sign in required"]}""")
+                    }
+                }
+                request.url.path == "/session/current.json" && request.url.getQueryParameter("fixture") == "auth" -> {
+                    samples.add(CookieManager.getInstance().getCookie("https://linux.do").orEmpty().contains("_t=sim_session_t_token"))
+                    jsonResp(404, "Not Found", "")
+                }
+                else -> jsonResp(200, "OK", "{}")
+            }
+        }
+        launchAndWaitReady()
+        val notifications = "https://linux.do/notifications.json?fixture=auth"
+        assertEquals(200, executeViaBridgeSync(notifications)?.first)
+        assertEquals(403, executeViaBridgeSync(notifications)?.first)
+        val removed = CountDownLatch(1)
+        mainHandler.post {
+            val cm = CookieManager.getInstance()
+            cm.setCookie("https://linux.do", "_t=; Domain=.linux.do; Path=/; Max-Age=0; Secure; HttpOnly") {
+                cm.setCookie("https://linux.do", "_t=; Path=/; Max-Age=0; Secure; HttpOnly") {
+                    cm.flush()
+                    removed.countDown()
+                }
+            }
+        }
+        assertTrue(removed.await(5, TimeUnit.SECONDS))
+        assertEquals(404, executeViaBridgeSync("https://linux.do/session/current.json?fixture=auth")?.first)
+        assertEquals(listOf(false), samples.toList())
+        assertEquals(0, modalLoads.get())
+        assertFalse(NetworkRecoveryPolicy.androidVerifying)
+    }
+
+    @Test
+    fun foregroundTopicChallengeRequiresExplicitVerificationAndRespectsDismissal() {
         seedLoggedInPrefsAndCookies()
         val url = "https://linux.do/t/712345.json"
         val challenged = AtomicBoolean()
@@ -710,6 +869,9 @@ class CloudflareShieldSimulationInstrumentedTest {
         assertEquals(0, modalRequests.get())
         challenged.set(true)
         assertEquals(403, executeViaBridgeSync(url)?.first)
+        composeRule.waitUntil(10_000) { NetworkPolicyEngine.verifyAttentionNeeded }
+        assertEquals(0, modalRequests.get())
+        composeRule.onNodeWithTag("verify_attention").performTouchInput { click() }
         composeRule.waitUntil(10_000) { modalRequests.get() == 1 && NetworkRecoveryPolicy.androidVerifying }
         composeRule.onNodeWithTag(VerificationModalTestTags.CLOSE_BUTTON).performClick()
         composeRule.waitUntil(10_000) { !NetworkRecoveryPolicy.androidVerifying && !NetworkPolicyEngine.verifyCoordinator.isActive() }
@@ -717,6 +879,45 @@ class CloudflareShieldSimulationInstrumentedTest {
         assertEquals(403, executeViaBridgeSync(url)?.first)
         assertEquals(1, modalRequests.get())
         assertTrue(NetworkPolicyEngine.verifyAttentionNeeded)
+    }
+
+    @Test
+    fun explicitVerificationReturnsToReaderAfterUnchallengedFallback404() {
+        seedLoggedInPrefsAndCookies()
+        val fallbackLoads = java.util.concurrent.atomic.AtomicInteger()
+        MainActivity.webViewTestInterceptor = MainActivity.WebViewTestInterceptor { role, request ->
+            when {
+                request.url.host != "linux.do" -> empty204()
+                role == MainActivity.WebViewHostRole.INTERACTIVE_MODAL && request.isForMainFrame &&
+                    request.url.path == "/challenge" -> {
+                    fallbackLoads.incrementAndGet()
+                    htmlResp(404, "Not Found", "<title>Not Found</title>")
+                }
+                request.url.path == "/t/712347.json" ->
+                    htmlResp(403, "Forbidden", "Verification required", mapOf("cf-mitigated" to "challenge"))
+                role == MainActivity.WebViewHostRole.INTERACTIVE_MODAL && request.isForMainFrame ->
+                    htmlResp(200, "OK", "<html><body data-discourse-setup><div id='main-outlet'>Forum</div></body></html>")
+                request.isForMainFrame -> bridgeBootstrap200Resp()
+                else -> jsonResp(200, "OK", "{}")
+            }
+        }
+        launchAndWaitReady()
+        assertEquals(403, executeViaBridgeSync("https://linux.do/t/712347.json")?.first)
+        composeRule.waitUntil(10_000) { NetworkPolicyEngine.verifyAttentionNeeded }
+        assertFalse(NetworkRecoveryPolicy.androidVerifying)
+        composeRule.onNodeWithTag("verify_attention").performTouchInput { click() }
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("返回原页面").fetchSemanticsNodes().isNotEmpty()
+        }
+        repeat(3) {
+            composeRule.onNodeWithTag(VerificationModalTestTags.REFRESH_BUTTON).performTouchInput { click() }
+        }
+        assertEquals(1, fallbackLoads.get())
+        composeRule.onNodeWithText("返回原页面").performTouchInput { click() }
+        composeRule.waitUntil(10_000) { !NetworkRecoveryPolicy.androidVerifying }
+        composeRule.onNodeWithText("安全验证已刷新").assertDoesNotExist()
+        assertEquals(1, fallbackLoads.get())
+        assertFalse(PlatformSessionRecovery.verifyPillVisible)
     }
 
     @Test
@@ -902,6 +1103,9 @@ class CloudflareShieldSimulationInstrumentedTest {
         }
         assertEquals(403, send("保留这份草稿")?.first)
         assertEquals(1, posts.get())
+        composeRule.waitUntil(10_000) { NetworkPolicyEngine.verifyAttentionNeeded }
+        assertTrue(visibleUrls.isEmpty())
+        composeRule.onNodeWithTag("verify_attention").performTouchInput { click() }
         composeRule.waitUntil(15_000) { visibleUrls.size == 1 }
         android.os.SystemClock.sleep(700)
         composeRule.waitUntil(15_000) {

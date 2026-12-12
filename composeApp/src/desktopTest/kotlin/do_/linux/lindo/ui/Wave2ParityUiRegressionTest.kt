@@ -326,7 +326,7 @@ class Wave2ParityUiRegressionTest {
         runDesktopComposeUiTest(width = 430, height = 860) {
             // Trigger a live 429 cooldown via noteRetryAfter so the countdown banner appears
             NetworkRecoveryPolicy.androidEnabled = true
-            LinuxDoRepository.noteRetryAfter("12")
+            LinuxDoRepository.noteRetryAfter("5")
 
             val topics = listOf(
                 TopicSummary(
@@ -374,11 +374,14 @@ class Wave2ParityUiRegressionTest {
             waitForTag("rate_limit_countdown_banner")
             edt {
                 onNodeWithTag("rate_limit_countdown_banner").assertIsDisplayed()
+                assertTrue(onAllNodesWithText("立即重试").fetchSemanticsNodes().isEmpty())
                 onNodeWithTag("topic_closed_icon_301", useUnmergedTree = true).assertIsDisplayed()
                 onNodeWithTag("topic_solved_icon_301", useUnmergedTree = true).assertIsDisplayed()
-                onNodeWithText("立即重试").performClick()
             }
-            assertTrue(refreshedCount >= 1)
+            waitUntil(timeoutMillis = 10_000L) {
+                edt { onAllNodesWithTag("rate_limit_countdown_banner").fetchSemanticsNodes().isEmpty() }
+            }
+            edt { assertEquals(0, refreshedCount, "A server deadline must not trigger a feed request") }
         }
 
     @Test
@@ -606,9 +609,11 @@ class Wave2ParityUiRegressionTest {
     @Test
     fun p1_18_remoteRepliesParentAutoFetchRevisionBadgeAndPollProgressBars() =
         runDesktopComposeUiTest(width = 440, height = 920) {
+            val childRequests = CopyOnWriteArrayList<String>()
             UserApiKeyAuthManager.requireBrowserTransportOnly = true
             UserApiKeyAuthManager.recordWebSessionLogin("alice", "Alice", "", trustLevel = 3, userId = 10)
             UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/posts/7002/replies.json")) childRequests.add(url)
                 when {
                     url.contains("/t/700.json") -> 200 to """
                         {
@@ -752,8 +757,12 @@ class Wave2ParityUiRegressionTest {
             waitForText("这是自动补拉的一楼完整原帖正文内容", substring = true)
             edt { onNodeWithTag("reply_parent_expand_toggle").assertDoesNotExist() }
 
-            // 2. Remote child replies load on display; an already-liked child reply can unlike (3 -> 2).
+            // 2. A collapsed floor must not prefetch replies. Expanding it loads the child once.
+            waitForTag("post_child_replies_toggle_2")
+            assertTrue(childRequests.isEmpty())
+            edt { onNodeWithTag("post_child_replies_toggle_2").performClick() }
             waitForText("这是远程拉取的子回复文本", substring = true)
+            assertEquals(1, childRequests.size)
             waitForTag("child_reply_like_btn_7003")
             edt {
                 onNodeWithText("3").assertIsDisplayed()
@@ -1151,7 +1160,7 @@ class Wave2ParityUiRegressionTest {
             val capturedForceRefreshFlags = CopyOnWriteArrayList<Boolean>()
             var onDismissCallback by mutableStateOf<(() -> Unit)?>(null)
             var onVerifiedCallback by mutableStateOf<(() -> Unit)?>(null)
-            PlatformWebLoginHost.webLoginRenderer = { url, onDismiss, onVerified ->
+            PlatformWebLoginHost.webLoginRenderer = { url, onDismiss, onVerified, _ ->
                 val isVerify = do_.linux.lindo.core.network.webPagePurpose(url) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION
                 val fr = remember(url) { PlatformWebLoginHost.consumeOneShotForceRefresh(isVerify) }
                 LaunchedEffect(url) {

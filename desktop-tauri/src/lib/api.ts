@@ -1,7 +1,7 @@
 import { siteEmojiGroup } from "./siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import type {
   BootstrapPayload,
@@ -106,6 +106,9 @@ export function serverRetryDeadline(error: unknown): number {
 }
 
 let forceNextRetryUntilMs = 0;
+let recoveryEpoch = 0;
+export function currentRecoveryEpoch(): number { return recoveryEpoch; }
+
 const inflightGetRequests = new Map<string, Promise<SiteHttpResponse>>();
 
 /**
@@ -118,42 +121,24 @@ export function markManualRetryIntent(): void {
   shortNotifCache = null;
 }
 
-/**
- * React hook for automatic rate-limit countdown & zero-touch self-recovery:
- * Whenever a view displays a 429 rate-limit message, counts down remaining cooldown seconds
- * and automatically triggers `onRecover()` as soon as the cooldown window completes.
- */
-export function useRateLimitAutoRecovery(
-  deadline: number,
-  onRecover: () => void
-): number {
-  const onRecoverRef = useRef(onRecover);
-  onRecoverRef.current = onRecover;
-  const [remainSecs, setRemainSecs] = useState(0);
-
+/** A server deadline only changes what the user can do. Timers never send requests. */
+export function useServerWait(deadline: number) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!deadline || deadline <= Date.now()) {
-      setRemainSecs(0);
-      return;
-    }
-    const updateTick = () => {
-      const leftMs = deadline - Date.now();
-      if (leftMs <= 0) {
-        setRemainSecs(0);
-        onRecoverRef.current();
-        return true;
-      }
-      setRemainSecs(Math.max(1, Math.ceil(leftMs / 1000)));
-      return false;
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time < deadline) timer = setTimeout(tick, Math.min(1_000, deadline - time));
     };
-    if (updateTick()) return;
-    const timer = setInterval(() => {
-      if (updateTick()) clearInterval(timer);
-    }, 500);
-    return () => clearInterval(timer);
+    tick();
+    return () => clearTimeout(timer);
   }, [deadline]);
 
-  return deadline > Date.now() ? remainSecs : 0;
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
+  const hint = seconds > 0 ? `站点要求等待，${seconds} 秒后可重试` : deadline ? "等待已结束，可以重试" : null;
+  return { seconds, hint };
 }
 
 export async function bootstrapApp(): Promise<BootstrapPayload> {
@@ -232,6 +217,19 @@ function formatHttpDiagDetail(
   return lines.join("\n");
 }
 
+export async function testForumConnection(): Promise<string> {
+  const response = await siteRequest("https://linux.do/about.json", "GET", undefined, {
+    "Cache-Control": "no-cache",
+    "X-LinDo-Connection-Probe": "1",
+  });
+  if (response.diag?.localCooldown) {
+    return "请求暂缓，请在冷却结束后再试";
+  }
+  if (!response.status) return "站点连接未完成，请检查当前网络";
+  const challenge = response.isChallenge ? " · 当前请求需要验证" : "";
+  return `站点已响应 · HTTP ${response.status}${challenge}`;
+}
+
 export async function siteRequest(
   url: string,
   method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
@@ -243,7 +241,8 @@ export async function siteRequest(
   const isWrite = method === "POST" || method === "PUT" || method === "DELETE";
   const isForceRetry = headers?.["X-LinDo-Force-Retry"] === "1";
   const bgKey = headers?.["Discourse-Background"] === "true" ? "bg" : "fg";
-  const dedupeKey = isGet && !isForceRetry ? `${opts?.readOwner ?? ""}:${bgKey}:${url}` : null;
+  // A manual read skips stale cache entries, but simultaneous taps share one live request.
+  const dedupeKey = isGet ? `${opts?.readOwner ?? ""}:${bgKey}:${isForceRetry ? "manual" : "auto"}:${url}` : null;
   const diagPath = extractDiagPath(url);
 
   if (dedupeKey) {
@@ -257,6 +256,7 @@ export async function siteRequest(
     try {
       const res = await invoke<SiteHttpResponse>("site_request", { url, method, form, headers });
       const ms = Math.round(performance.now() - t0);
+      if (res.isChallenge || res.isUnauthenticated || res.status === 429) recoveryEpoch++;
       recordApiTraffic(method, url, res.status, ms, bgKey, Boolean(res.isChallenge));
       const withTrafficTrail = (baseDetail: string): string => {
         const trail = formatLast10sApiTraffic();
@@ -468,6 +468,7 @@ export async function siteVerify(
     forceRefresh: effectiveForceRefresh,
   });
   if (ok) {
+    if (login) { cardReads.clear(); inflightGetRequests.clear(); recoveryEpoch++; }
     shortFeedCache.clear();
     shortNotifCache = null;
   }
@@ -799,6 +800,10 @@ export async function openInAppForumPanel(
 
 export async function savePreferencesToRust(preferences: UserPreferences): Promise<void> {
   return invoke("save_preferences", { preferences });
+}
+
+export async function clearNetworkMemory(): Promise<void> {
+  return invoke("clear_network_memory");
 }
 
 export async function getEchStatus(): Promise<EchDesktopSnapshot> {
@@ -1163,10 +1168,11 @@ function extractDiscourseError(obj: any): string | null {
 function siteRateLimitError(res: SiteHttpResponse): SiteError {
   const wait = res.diag?.localCooldown ? 0 : res.rateLimitedMs ?? 0;
   const serverErr = extractDiscourseError(safeJson(res.body));
-  const isChallenge429 = Boolean(res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr);
+  const localChallengeBackoff = res.diag?.localCooldown && res.diag.isChallenge429;
+  const isChallenge429 = Boolean(localChallengeBackoff || (res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr));
   const reason = res.isChallenge ? "站点安全检查返回 HTTP 429" : "请求过于频繁";
   const fallback = wait > 0 ? `${reason}，请在 ${Math.ceil(wait / 1000)} 秒后再试` : `${reason}，请稍后再试`;
-  const message = serverErr || fallback;
+  const message = isChallenge429 ? "站点安全检查返回 HTTP 429，可直接重试" : serverErr || fallback;
   return new SiteError(message, { status: 429, retryAfterMs: wait, isChallenge429 });
 }
 
@@ -1576,7 +1582,24 @@ let lastCategoriesFetchedAt = 0;
 let inflightCategoriesPromise: Promise<CategoryMeta[]> | null = null;
 const CATEGORIES_TTL_MS = 5 * 60 * 1000;
 
-export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]> {
+let categoriesOwner = "";
+let categoriesGeneration = 0;
+
+function pausedRead(error: unknown): boolean {
+  return error instanceof SiteError &&
+    (error.status === 429 || error.retryReadAfterVerification || error.isAuthRequired);
+}
+
+export async function fetchSiteCategories(force = false, owner = categoriesOwner): Promise<CategoryMeta[]> {
+  if (owner !== categoriesOwner) {
+    categoriesOwner = owner;
+    categoriesGeneration++;
+    categoryCatalog = [...CANONICAL_TOP_CATEGORIES, ...CANONICAL_DEFAULT_SUBS];
+    siteCanCreateTag = false;
+    lastCategoriesFetchedAt = 0;
+    inflightCategoriesPromise = null;
+  }
+  const generation = categoriesGeneration;
   if (!force && lastCategoriesFetchedAt > 0 && Date.now() - lastCategoriesFetchedAt < CATEGORIES_TTL_MS) {
     return categoryCatalog;
   }
@@ -1588,6 +1611,7 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
     try {
       // Primary: `/site.json` contains user-accessible Lv1–Lv3 subcategories, `permission` bitmasks, `can_create_tag`, and `topic_template`!
       const siteRoot = await getJsonOrThrow("https://linux.do/site.json", !force);
+      if (generation !== categoriesGeneration) return categoryCatalog;
       if (typeof siteRoot?.can_create_tag === "boolean") {
         siteCanCreateTag = siteRoot.can_create_tag;
       }
@@ -1596,12 +1620,14 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
         lastCategoriesFetchedAt = Date.now();
         return categoryCatalog;
       }
-    } catch {
+    } catch (error) {
+      if (generation !== categoriesGeneration || pausedRead(error)) return categoryCatalog;
       // Fallback to public `/categories.json?include_subcategories=true` if `/site.json` fails
     }
 
     try {
       const data = await getJsonOrThrow("https://linux.do/categories.json?include_subcategories=true", true);
+      if (generation !== categoriesGeneration) return categoryCatalog;
       const rawList: any[] = data?.category_list?.categories ?? [];
       if (rawList.length > 0) {
         categoryCatalog = mergeCategoriesFromRawArray(rawList, false);
@@ -1612,7 +1638,7 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
     }
     return categoryCatalog;
   })().finally(() => {
-    inflightCategoriesPromise = null;
+    if (generation === categoriesGeneration) inflightCategoriesPromise = null;
   });
 
   return inflightCategoriesPromise;
@@ -2372,6 +2398,9 @@ function ensureNotificationOwner(username?: string | null): void {
 }
 
 export function resetNotificationReadState(): void {
+  recoveryEpoch++;
+  inflightGetRequests.clear();
+  cardReads.clear();
   notificationOwner = "";
   locallyReadNotifIds.clear();
   pendingMarkReadNotifIds.clear();
@@ -2486,6 +2515,7 @@ export function getShortCachedUnreadCount(): number | null {
 }
 
 export function clearTopicDetailCache(): void {
+  cardReads.clear();
   topicDetailMemoryCache.clear();
   shortFeedCache.clear();
   shortNotifCache = null;
@@ -4794,8 +4824,22 @@ export async function deleteCloudDraft(draftKey: string, sequence = 0, verify = 
   }
 }
 
-export async function fetchUserCardDetail(username: string): Promise<any> {
-  return getJsonOrThrow(`https://linux.do/u/${encodeURIComponent(username)}/card.json`);
+// Reuse successful reads only. A rejected request must not mask a manual retry.
+const cardReads = new Map<string, { expires: number; promise: Promise<any> }>();
+
+export function fetchUserCardDetail(username: string): Promise<any> {
+  const key = username.trim().replace(/^@/, "").toLowerCase();
+  const prior = cardReads.get(key);
+  if (prior && prior.expires > performance.now()) return prior.promise;
+  const promise = getJsonOrThrow(`https://linux.do/u/${encodeURIComponent(key)}/card.json`);
+  const entry = { expires: Infinity, promise };
+  setBoundedMapEntry(cardReads, key, entry, 64);
+  const remove = () => { if (cardReads.get(key) === entry) cardReads.delete(key); };
+  promise.then(data => {
+    if (data?.user?.username?.toLowerCase() === key) entry.expires = performance.now() + 8000;
+    else remove();
+  }, remove);
+  return promise;
 }
 
 function parseUserBadgesFromPayload(root: any): GrantedBadge[] {
@@ -4839,12 +4883,13 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
   const clean = username.trim().replace(/^@/, "");
   const encoded = encodeURIComponent(clean);
 
-  const [userRoot, summaryRoot] = await Promise.all([
-    getJsonOrThrow(`https://linux.do/u/${encoded}.json`).catch(() =>
-      getJsonOrThrow(`https://linux.do/u/${encoded}/card.json`)
-    ),
-    getJsonOrThrow(`https://linux.do/u/${encoded}/summary.json`).catch(() => null),
-  ]);
+  const userRoot = await getJsonOrThrow(`https://linux.do/u/${encoded}.json`).catch(error => {
+    if (pausedRead(error)) throw error;
+    return fetchUserCardDetail(clean);
+  });
+  const summaryRoot = userRoot?.user
+    ? await getJsonOrThrow(`https://linux.do/u/${encoded}/summary.json`).catch(() => null)
+    : null;
 
   const u = userRoot?.user;
   if (!u || typeof u !== "object") {

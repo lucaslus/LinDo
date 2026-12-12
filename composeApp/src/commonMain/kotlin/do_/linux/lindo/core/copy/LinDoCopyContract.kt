@@ -76,7 +76,8 @@ fun String?.isSiteVerificationError(): Boolean {
  */
 fun String?.isChallenge429Error(): Boolean {
     if (this.isNullOrBlank()) return false
-    return this.contains(LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text)
+    return this.contains(LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text) ||
+        this.contains(LinDoNetworkCopy.SITE_CHECK_READ_RETRY.text)
 }
 
 /**

@@ -45,6 +45,8 @@ export interface UserPreferences {
   keepOpenTopics?: boolean;
   autoOpenFirstTopic?: boolean;
   hideMascot?: boolean;
+  expandFloorRepliesByDefault?: boolean;
+  compactAdjacentReplyQuote?: boolean;
   floatingRefreshButton?: boolean;
   floatingRefreshEdge?: FloatingRefreshEdge;
   floatingRefreshYRatio?: number;
@@ -107,6 +109,7 @@ export interface BootstrapState {
 }
 
 export interface BootstrapPayload {
+  recentBrowserLoginMs?: number;
   isAuthorized: boolean;
   state: BootstrapState;
   platform: "macos" | "windows" | "linux";

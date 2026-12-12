@@ -251,7 +251,7 @@ class PreLaunchFullAppUiE2ETest {
     @Test
     fun primaryLoginOpensEmbeddedPageDirectlyAndCanCancelOrComplete() = runDesktopComposeUiTest(width = 390, height = 840) {
         val opened = CopyOnWriteArrayList<String>()
-        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, success ->
+        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, success, _ ->
             androidx.compose.runtime.LaunchedEffect(url) { opened.add(url) }
             androidx.compose.foundation.layout.Column {
                 androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("测试取消网页") }
@@ -301,7 +301,7 @@ class PreLaunchFullAppUiE2ETest {
             do_.linux.lindo.core.network.AuthenticatedUserProfile(userId = 1, username = "lucas", displayName = "Lucas", trustLevel = 3),
             rawCookies = "_t=e2e_valid_session_token"
         )
-        PlatformWebLoginHost.webLoginRenderer = { _, dismiss, _ ->
+        PlatformWebLoginHost.webLoginRenderer = { _, dismiss, _, _ ->
             androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("测试取消添加账号") }
         }
         setContent { LinDoApp(systemAnimationsEnabled = false) }
@@ -840,7 +840,7 @@ class PreLaunchFullAppUiE2ETest {
                 if (explicit) 200 to """{"topic_list":{"topics":[]}}""" else response.await()
             }
         }
-        PlatformWebLoginHost.webLoginRenderer = { _, _, pass ->
+        PlatformWebLoginHost.webLoginRenderer = { _, _, pass, _ ->
             androidx.compose.material3.TextButton(onClick = pass) { androidx.compose.material3.Text("测试完成站点验证") }
         }
         setContent { LinDoApp(systemAnimationsEnabled = false) }

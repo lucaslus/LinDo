@@ -523,6 +523,100 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     expect(el.querySelector('[data-inline-reply-id="1081"]')).toBeNull();
   });
 
+  it("collapses floor inline replies by default and honors expandFloorRepliesByDefault=true", () => {
+    const post1 = makePost(2001, 1, { username: "alice", replyCount: 1 });
+    const post2 = makePost(2002, 2, {
+      username: "bob",
+      replyToPostNumber: 1,
+      cookedHtml: "<p>紧跟回复</p>",
+    });
+    const detail = makeDetail([post1, post2]);
+    const base = baseReaderProps();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+
+    // Default (expandFloorRepliesByDefault omitted -> false): collapsed by default
+    act(() => {
+      root.render(React.createElement(TopicReaderPane, { ...base, detail }));
+    });
+    const toggleBtn = () =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).find((b) =>
+        b.textContent?.includes("1 条回复")
+      )!;
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).toBeNull();
+
+    // Clicking manually expands inline reply
+    act(() => {
+      toggleBtn().click();
+    });
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).not.toBeNull();
+
+    // Enabling expandFloorRepliesByDefault=true expands by default
+    act(() => {
+      root.render(
+        React.createElement(TopicReaderPane, {
+          ...base,
+          detail,
+          expandFloorRepliesByDefault: true,
+        })
+      );
+    });
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).not.toBeNull();
+  });
+
+  it("compacts adjacent reply quote cards by default, preserves non-adjacent quote cards, and restores full cards when toggled off", () => {
+    const post1 = makePost(3001, 1, { username: "alice", cookedHtml: "<p>一楼原文</p>", replyCount: 2 });
+    const post2 = makePost(3002, 2, {
+      username: "bob",
+      replyToPostNumber: 1,
+      replyToUsername: "alice",
+      cookedHtml: "<p>紧邻回复一楼</p>",
+    });
+    const post3 = makePost(3003, 3, {
+      username: "carol",
+      replyToPostNumber: 1,
+      replyToUsername: "alice",
+      cookedHtml: "<p>跨楼回复一楼</p>",
+    });
+    const detail = makeDetail([post1, post2, post3]);
+    const base = baseReaderProps();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+
+    // Default (compactAdjacentReplyQuote = true): #2 uses 1-line compact hint, #3 keeps full quote card
+    act(() => {
+      root.render(React.createElement(TopicReaderPane, { ...base, detail }));
+    });
+    const floor2 = el.querySelector('[data-floor="2"]')!;
+    const floor3 = el.querySelector('[data-floor="3"]')!;
+    expect(floor2.querySelector('[data-compact-reply-hint="1"]')).not.toBeNull();
+    expect(floor2.querySelector('[data-full-reply-card="1"]')).toBeNull();
+    expect(floor3.querySelector('[data-compact-reply-hint="1"]')).toBeNull();
+    expect(floor3.querySelector('[data-full-reply-card="1"]')).not.toBeNull();
+
+    // Toggled OFF (compactAdjacentReplyQuote = false): #2 restores full quote card
+    act(() => {
+      root.render(
+        React.createElement(TopicReaderPane, {
+          ...base,
+          detail,
+          compactAdjacentReplyQuote: false,
+        })
+      );
+    });
+    expect(floor2.querySelector('[data-compact-reply-hint="1"]')).toBeNull();
+    expect(floor2.querySelector('[data-full-reply-card="1"]')).not.toBeNull();
+  });
+
   it("Finding #5: SideRail raises rail to z-40, uses var(--card-surface) in lightweight mode, and clamps popover inside short viewports", () => {
     const origInnerHeight = window.innerHeight;
     Object.defineProperty(window, "innerHeight", { value: 640, configurable: true });

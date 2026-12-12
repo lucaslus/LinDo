@@ -102,6 +102,8 @@ internal data class CustomizationPreferences(
     val rememberReadingFloor: Boolean = true,
     val discoverSectionOrder: List<DiscoverSection> = DiscoverSection.entries.toList(),
     val hideMascot: Boolean = false,
+    val expandFloorRepliesByDefault: Boolean = false,
+    val compactAdjacentReplyQuote: Boolean = true,
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
     val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
@@ -122,7 +124,9 @@ internal object CommunityCustomization {
         hideMascot: Boolean = false,
         floatingRefreshButton: Boolean = false,
         floatingRefreshOnRight: Boolean = true,
-        floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
+        floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+        expandFloorRepliesByDefault: Boolean = false,
+        compactAdjacentReplyQuote: Boolean = true
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -132,6 +136,8 @@ internal object CommunityCustomization {
             rememberReadingFloor = rememberReadingFloor,
             discoverSectionOrder = DiscoverSection.restore(discoverSectionOrder),
             hideMascot = hideMascot,
+            expandFloorRepliesByDefault = expandFloorRepliesByDefault,
+            compactAdjacentReplyQuote = compactAdjacentReplyQuote,
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
             floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio)
@@ -161,6 +167,12 @@ internal fun CustomizationSetting() {
             }
             SettingsToggleRow(null, "记住上次查看楼层", prefs.rememberReadingFloor) {
                 CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
+            }
+            SettingsToggleRow(null, "默认展开楼层关联回复", prefs.expandFloorRepliesByDefault) {
+                CommunityCustomization.update(prefs.copy(expandFloorRepliesByDefault = it))
+            }
+            SettingsToggleRow(null, "精简紧邻上一楼引用", prefs.compactAdjacentReplyQuote) {
+                CommunityCustomization.update(prefs.copy(compactAdjacentReplyQuote = it))
             }
             SettingsToggleRow(null, "悬浮刷新按钮", prefs.floatingRefreshButton) {
                 CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))

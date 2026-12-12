@@ -95,6 +95,8 @@ private enum class AvatarGlowPreset(val color: Color, val pulseDurationMs: Int) 
     }
 }
 
+internal val LocalAllowAvatarLookup = androidx.compose.runtime.compositionLocalOf { true }
+
 /**
  * LinDo 双栈智能动态头像组件 (`SmartAvatar`)
  *
@@ -129,8 +131,9 @@ fun SmartAvatar(
                 ?: LinuxDoRepository.getCachedUserAvatar(username).orEmpty()
         )
     }
-    LaunchedEffect(username, effectiveTemplate, networkRestoreVersion, siteVerificationRestoreVersion) {
-        if (effectiveTemplate.isBlank()) {
+    val allowLookup = LocalAllowAvatarLookup.current
+    LaunchedEffect(username, effectiveTemplate, networkRestoreVersion, siteVerificationRestoreVersion, allowLookup) {
+        if (effectiveTemplate.isBlank() && allowLookup) {
             val clean = username.trim().removePrefix("@")
             if (clean.isNotEmpty() && clean != "L" && !clean.startsWith("user_")) {
                 val resolved = LinuxDoRepository.resolveUserAvatarTemplate(clean)
