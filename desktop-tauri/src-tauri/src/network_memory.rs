@@ -126,6 +126,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn different_process_reads_only_same_network_before_expiration() {
+        const CHILD: &str = "LINDO_TEST_NETWORK_HISTORY_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let file = PathBuf::from(dir).join("cache");
+            let restored = History::load(file.clone(), 101);
+            assert!(restored.hint(&restored.key("home|dns-a"), 101));
+            assert!(!restored.hint(&restored.key("office|dns-a"), 101));
+            assert!(!restored.hint(&restored.key("home|dns-b"), 101));
+            assert!(!restored.hint(&restored.key("home|dns-a"), 100 + TTL));
+            return;
+        }
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let mut first = History::load(dir.join("cache"), 100);
+        first.record(&first.key("home|dns-a"), true, 100);
+        drop(first);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("different_process_reads_only_same_network_before_expiration")
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[test]
     fn restart_scopes_history_and_rejects_stale_or_damaged_entries() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).unwrap();

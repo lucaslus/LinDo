@@ -2528,6 +2528,12 @@ impl BridgeEngine {
             })
     }
 
+    fn healthy_api_payload(body: &str) -> bool {
+        let trimmed = body.trim_start();
+        (trimmed.starts_with('{') || trimmed.starts_with('['))
+            && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok()
+    }
+
     fn is_unauthenticated_response(status: u16, body: &str) -> bool {
         if status == 401 {
             return true;
@@ -4249,12 +4255,17 @@ impl BridgeEngine {
         } else if (200..300).contains(&status) {
             let now = Instant::now();
             self.api_pacer.lock().unwrap().on_success(now);
-            if operation.is_some() && (body.trim_start().starts_with('{') || body.trim_start().starts_with('[')) {
+            let same_epoch = self.inner.lock().unwrap().rate_limit_epoch == rate_limit_epoch_at_dispatch;
+            let confirmed_read = operation.is_some()
+                && same_epoch
+                && !had_unauth_logged_hdr
+                && Self::healthy_api_payload(&body);
+            if confirmed_read {
                 crate::ech_desktop::record_route_success(route_ticket);
             }
-            let same_epoch = self.inner.lock().unwrap().rate_limit_epoch == rate_limit_epoch_at_dispatch;
-            let healthy_after_challenge = !is_background && same_epoch &&
-                self.cf_429_classifier.lock().unwrap().confirm(operation, now);
+            let healthy_after_challenge = !is_background && same_epoch
+                && (confirmed_read || is_write)
+                && self.cf_429_classifier.lock().unwrap().confirm(operation, now);
             let has_unresolved_bg_writes = {
                 let mut tr = self.bg_challenge_tracker.lock().unwrap();
                 tr.note_healthy_response(is_write);
@@ -4285,7 +4296,7 @@ impl BridgeEngine {
                     rt.fg_challenge_until = None;
                 }
                 if !is_background {
-                    if !is_write {
+                    if confirmed_read {
                         rt.clear_rate_limit_if_epoch(rate_limit_epoch_at_dispatch);
                     }
                     rt.bootstrap_challenged = false;
@@ -8203,6 +8214,15 @@ mod tests {
         assert!(eng.cf_authority.lock().unwrap().has_healthy_incumbent());
         eng.reset_challenge_429_state();
         assert_eq!(eng.inner.lock().unwrap().fg_challenge_until, None);
+    }
+
+    #[test]
+    fn recovery_cannot_be_confirmed_by_login_html_or_malformed_api_body() {
+        assert!(!BridgeEngine::healthy_api_payload("<html>login</html>"));
+        assert!(!BridgeEngine::healthy_api_payload(" {broken"));
+        assert!(!BridgeEngine::healthy_api_payload(""));
+        assert!(BridgeEngine::healthy_api_payload(" [{}]"));
+        assert!(BridgeEngine::healthy_api_payload(r#"{"topic_list":{}}"#));
     }
 
     #[test]
