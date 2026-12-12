@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = Path(__file__).resolve().parent
 WINDOWS = os.name == 'nt'
 HOST = 'linux.do'
+# The synthetic destination exists only on the disposable runner's loopback.
+FAKE = '198.18.0.43'
 
 
 def stage():
@@ -30,7 +32,8 @@ def stage():
 
 
 def configure_runner(work):
-    if os.environ.get('GITHUB_ACTIONS') != 'true':
+    if (os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('LINDO_RUNNER_ENV') != 'github-hosted'):
         raise RuntimeError('The TLS and hosts fixture must run on the disposable GitHub runner')
     openssl = shutil.which('openssl')
     if openssl is None and WINDOWS:
@@ -56,22 +59,32 @@ def configure_runner(work):
             raise RuntimeError(result.stderr)
     subprocess.run([openssl, 'verify', '-CAfile', 'ca.crt', '-verify_hostname', HOST, 'leaf.crt'],
                    cwd=work, check=True, timeout=10)
-    hosts_entry = f'\n127.0.0.1 {HOST}\n'
+    hosts_entry = f'\n{FAKE} {HOST}\n'
     if WINDOWS:
         print('Trusting the generated fixture CA on the disposable Windows runner', flush=True)
         subprocess.run(['certutil.exe', '-f', '-addstore', 'Root', str(work / 'ca.crt')],
                        check=True, timeout=25)
+        # Derive the loopback interface from its address; never touch the default NIC.
+        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                        "$ErrorActionPreference='Stop'; "
+                        "$lo = Get-NetIPAddress -IPAddress 127.0.0.1 -AddressFamily IPv4; "
+                        "if (@($lo).Count -ne 1) { throw 'loopback not unique' }; "
+                        f"New-NetIPAddress -InterfaceIndex $lo.InterfaceIndex -IPAddress {FAKE} "
+                        "-PrefixLength 32 -SkipAsSource $true -PolicyStore ActiveStore | Out-Null"],
+                       check=True, timeout=30)
         hosts = Path(os.environ['SystemRoot']) / 'System32/drivers/etc/hosts'
         with hosts.open('a', encoding='ascii') as stream:
             stream.write(hosts_entry)
+        subprocess.run(['ipconfig.exe', '/flushdns'], check=True, timeout=15)
     else:
         subprocess.run(['sudo', 'install', '-m', '0644', str(work / 'ca.crt'),
                         '/usr/local/share/ca-certificates/lindo-issue9-ci.crt'], check=True)
         subprocess.run(['sudo', 'update-ca-certificates'], check=True)
+        subprocess.run(['sudo', 'ip', 'addr', 'add', f'{FAKE}/32', 'dev', 'lo'], check=True)
         subprocess.run(['sudo', 'tee', '-a', '/etc/hosts'], input=hosts_entry, text=True, check=True)
         subprocess.run(['sudo', 'sysctl', '-w', 'net.ipv4.ip_unprivileged_port_start=443'], check=True)
     resolved = {answer[4][0] for answer in socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)}
-    if resolved != {'127.0.0.1'}:
+    if resolved != {FAKE}:
         raise RuntimeError(f'Fixture is not using an isolated origin: {resolved}')
     print(f'Fixture hostname {HOST} is confined to {resolved}', flush=True)
 
@@ -188,10 +201,10 @@ def smoke(work, binary):
     configure_runner(work)
     state_dir = Path.home() / '.lindo'
     state_dir.mkdir(exist_ok=True)
+    # Start with default preferences. The in-app control must persist the mode.
     state_file = state_dir / 'tauri_state.json'
     if state_file.exists():
         raise RuntimeError('Expected a clean runner application profile')
-    state_file.write_text(json.dumps({'preferences': {'echRoutingMode': 'system_default'}}), encoding='utf-8')
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(work / 'leaf.crt', work / 'leaf.key')
@@ -206,7 +219,7 @@ def smoke(work, binary):
                 connection.close()
                 raise
 
-    with TlsOrigin(('127.0.0.1', 443), Origin) as server:
+    with TlsOrigin((FAKE, 443), Origin) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -216,8 +229,11 @@ def smoke(work, binary):
                 try:
                     if not finished.wait(110):
                         raise RuntimeError(f'No WebView result; app exit status: {process.poll()}, requests: {dict(requests)}')
-                    print(f'WebView result: {json.dumps(report)}', flush=True)
-                    expected = {'/about.json': 1, '/login': 1, '/local-login': 1, '/latest.json': 2,
+                    print(f'WebView result: {json.dumps(report, ensure_ascii=True)}', flush=True)
+                    if (report.get('ok') and
+                            json.loads(state_file.read_text(encoding='utf-8'))['preferences']['echRoutingMode'] != 'system_default'):
+                        raise RuntimeError('Mode was not persisted')
+                    expected = {'/about.json': 2, '/login': 1, '/local-login': 1, '/latest.json': 2,
                                 '/t/900001.json': 3, '/t/900001': 1, '/confirmed': 1,
                                 '/challenge': 0, '/issue9-ci-challenge.json': 3, '/issue9-bg.json': 1,
                                 '/issue9-other.json': 0, '/issue9-limit.json': 1, '/posts.json': 0}
@@ -255,7 +271,7 @@ def smoke(work, binary):
             startup = state_dir / 'startup.log'
             if startup.exists():
                 shutil.copyfile(startup, work / 'startup.log')
-    print('PASS native WebView, system routing, 200, 429, and actual cooldown dispatch count')
+    print('PASS installed WebView, Fake-IP smart route, system switch saved, HTTP 200, 429 and dispatch counts')
 
 
 def main():

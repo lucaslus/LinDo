@@ -96,6 +96,8 @@ jobs:
         run: pnpm exec tauri build --debug --bundles ${{ matrix.bundle }} --no-sign --config ../scripts/fixtures/issue9/hosted-tauri.json -- --locked
 
       - name: Issue 9 network UI on WebView2
+        env:
+          LINDO_RUNNER_ENV: ${{ runner.environment }}
         if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: pwsh
@@ -109,6 +111,8 @@ jobs:
           python scripts/fixtures/issue9/hosted-webview.py run --work "$env:RUNNER_TEMP/issue9" --binary $binary.FullName
 
       - name: Issue 9 network UI on WebKitGTK
+        env:
+          LINDO_RUNNER_ENV: ${{ runner.environment }}
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: |

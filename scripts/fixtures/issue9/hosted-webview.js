@@ -16,14 +16,36 @@ const request = (headers = null) => invoke('site_request', {
 });
 
 async function report(result) {
+  const diag = await Promise.race([
+    invoke('get_diag_runtime_snapshot').catch(() => null),
+    new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+  ]);
+  if (diag) {
+    result.verifying = diag.verifying;
+    result.native = (diag.nativeDiagRing ?? []).filter(s => /SiteWindow|SessionCheck/.test(s)).slice(-6)
+      .map(s => s.slice(-155));
+  }
   const url = `https://linux.do/issue9-ci-result?report=${encodeURIComponent(JSON.stringify(result))}`;
   await fetch(url, { mode: 'no-cors', cache: 'no-store' });
 }
 
 try {
   (await waitFor(() => button('网络设置'), 'the welcome network settings')).click();
+  await waitFor(() => button('测试连接'), 'ready network settings');
+  const smart = await invoke('get_ech_status');
+  if (smart.mode !== 'smart_auto' || smart.active || smart.proxyOrVpnActive ||
+      !smart.upstreamFakeIp || smart.echHandshakeCount !== 0) {
+    throw new Error('Cold start did not yield to the upstream Fake-IP: ' +
+      JSON.stringify([smart.mode, smart.active, smart.proxyOrVpnActive, smart.upstreamFakeIp, smart.echHandshakeCount]));
+  }
   (await waitFor(() => button('测试连接'), 'the enabled connection test')).click();
   await waitFor(() => document.body.innerText.includes('站点已响应 · HTTP 200'), 'HTTP 200 in the settings UI');
+  const afterProbe = await invoke('get_ech_status');
+  if (!afterProbe.upstreamFakeIp || afterProbe.echHandshakeCount !== 0) throw new Error('Probe changed route');
+  (await waitFor(() => button('跟随系统网络'), 'the system route switch')).click();
+  await waitFor(() => !document.body.innerText.includes('站点已响应 · HTTP 200'), 'old result cleared');
+  (await waitFor(() => button('测试连接'), 'connection test after the mode change')).click();
+  await waitFor(() => document.body.innerText.includes('站点已响应 · HTTP 200'), 'system connection');
   const route = await invoke('get_ech_status');
   if (route.mode !== 'system_default' || route.active !== false) {
     throw new Error(`Unexpected routing state ${route.mode}/${route.active}`);
@@ -100,7 +122,7 @@ try {
   if ((await limited()).rateLimitedMs !== 75000 || !(await limited()).diag?.localCooldown) {
     throw new Error('Server wait must block even an explicit retry');
   }
-  await report({ ok: true, mode: route.mode, challenge: challenged.status, localCooldown: true,
+  await report({ ok: true, mode: route.mode, smartFakeIp: smart.upstreamFakeIp, challenge: challenged.status, localCooldown: true,
     login: true, feed: [429, 200], topic: [429, 429, 200], manual: true, serverWait: true });
 } catch (error) {
   await report({ ok: false, error: String(error), screen: document.body.innerText.slice(0, 280) });

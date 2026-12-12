@@ -36,7 +36,7 @@ static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
-static BRIDGE_CHALLENGE_SEEN: AtomicBool = AtomicBool::new(false);
+static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -292,8 +292,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             {
                 if window_label == BRIDGE_WINDOW_LABEL {
                     if crate::platform_bridge::is_cloudflare_challenge_nav_url(url) {
-                        BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
-                    } else if BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed)
+                        CHALLENGE.observe();
+                    } else if CHALLENGE.seen()
                         && is_forum_host(url.host_str())
                     {
                         POST_CHALLENGE_NAVS.fetch_add(1, Ordering::Relaxed);
@@ -424,6 +424,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             let Some(args) = args else { return Ok(()) };
             let mut id = 0;
             args.NavigationId(&mut id)?;
+            CHALLENGE.begin_document();
             NAVIGATION_ID.store(id, Ordering::Release);
             NAVIGATION_ERROR.store(0, Ordering::Release);
             MAIN_STATUS.store(0, Ordering::Release);
@@ -431,7 +432,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             BRIDGE_LOADING.store(true, Ordering::Release);
             Ok(())
         }));
-        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             let mut id = 0;
             args.NavigationId(&mut id)?;
@@ -447,6 +448,21 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 args.WebErrorStatus(&mut reason)?;
                 if reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     NAVIGATION_ERROR.store(reason.0, Ordering::Release);
+                }
+            }
+            // Completion can wake the verifier before the queued title-change callback.
+            // Check the same top-level document before publishing its error status.
+            if code >= 400 {
+                if let Some(view) = sender {
+                    let mut uri = PWSTR::null();
+                    let mut title = PWSTR::null();
+                    if view.Source(&mut uri).is_ok()
+                        && Url::parse(&take_pwstr(uri)).is_ok_and(|u| crate::platform_bridge::is_verification_origin(&u))
+                        && view.DocumentTitle(&mut title).is_ok()
+                        && crate::platform_bridge::is_cloudflare_challenge_title(&take_pwstr(title))
+                    {
+                        CHALLENGE.observe();
+                    }
                 }
             }
             MAIN_STATUS.store(code.max(0) as u64, Ordering::Release);
@@ -481,7 +497,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .on_document_title_changed(move |window, title| {
             if crate::platform_bridge::is_cloudflare_challenge_title(&title)
                 && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
-                BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+                CHALLENGE.observe();
                 if let Some(engine) =
                     app_for_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                 {
@@ -934,7 +950,7 @@ pub async fn native_call(
     match method {
         "init" => {
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             register_windows_url_protocols_once();
             let wv = ensure_bridge_window(&app)?;
@@ -989,7 +1005,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 wv.hide().map_err(|err| err.to_string())?;
@@ -1025,16 +1041,18 @@ pub async fn native_call(
                     }
                 }
             }
+            let main_status = MAIN_STATUS.load(Ordering::Acquire);
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
                 "error": match NAVIGATION_ERROR.load(Ordering::Acquire) {
                     0 => String::new(), code => format!("WebView2 导航失败 ({code})"),
                 },
-                "mainFrameStatus": MAIN_STATUS.load(Ordering::Acquire),
+                "mainFrameStatus": main_status,
+                "mainFrameChallenge": CHALLENGE.protects_error(main_status),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
-                "observedMainFrameChallenge": BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed),
+                "observedMainFrameChallenge": CHALLENGE.seen(),
                 "userReloading": false,
                 "reloadEpoch": RELOAD_EPOCH.load(Ordering::Relaxed),
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
@@ -1065,7 +1083,7 @@ pub async fn native_call(
             MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
             BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
@@ -1114,7 +1132,7 @@ pub async fn native_call(
             };
             if let Ok(ref val) = eval_res {
                 if val.get("challenge").and_then(|v| v.as_bool()) == Some(true) {
-                    BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+                    CHALLENGE.observe();
                 }
                 if val.get("origin404").and_then(|v| v.as_bool()) == Some(true) {
                     BRIDGE_ORIGIN_404.store(true, Ordering::Relaxed);

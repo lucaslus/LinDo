@@ -40,7 +40,7 @@ static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
-static BRIDGE_CHALLENGE_SEEN: AtomicBool = AtomicBool::new(false);
+static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
 static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static RELOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -372,14 +372,28 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
         });
 
         if is_bridge_host {
+            // Read the URI on the same WebKit object that delivered the title.
+            let app_title = app_for_events.clone();
+            inner.connect_title_notify(move |view| {
+                if view.title().is_some_and(|t| crate::platform_bridge::is_cloudflare_challenge_title(&t))
+                    && view.uri().and_then(|s| Url::parse(&s).ok())
+                        .is_some_and(|url| crate::platform_bridge::is_verification_origin(&url))
+                {
+                    CHALLENGE.observe();
+                    if let Some(eng) = app_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+                        eng.notify_verify_event();
+                    }
+                }
+            });
             let app_load = app_for_events.clone();
             inner.connect_load_changed(move |web_view, event| match event {
                 LoadEvent::Started => {
+                    CHALLENGE.begin_document();
                     MAIN_STATUS.store(0, Ordering::Release);
                     BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
                     BRIDGE_LOADING.store(true, Ordering::Relaxed);
                     set_bridge_last_error("");
-                    if BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed) {
+                    if CHALLENGE.seen() {
                         POST_CHALLENGE_NAVS.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -387,6 +401,13 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                     use webkit2gtk::{WebResourceExt, URIResponseExt};
                     if let Some(response) = web_view.main_resource().and_then(|r| r.response()) {
                         if response.uri() == web_view.uri() {
+                            let forum = response.uri().and_then(|s| Url::parse(&s).ok())
+                                .is_some_and(|url| crate::platform_bridge::is_verification_origin(&url));
+                            if forum && response.http_headers().and_then(|h| h.one("cf-mitigated"))
+                                .is_some_and(|value| value.trim().eq_ignore_ascii_case("challenge"))
+                            {
+                                CHALLENGE.observe();
+                            }
                             MAIN_STATUS.store(response.status_code() as u64, Ordering::Release);
                         }
                     }
@@ -471,7 +492,7 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
         if window_label == BRIDGE_WINDOW_LABEL
             && crate::platform_bridge::is_cloudflare_challenge_nav_url(nav_url)
         {
-            BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+            CHALLENGE.observe();
         }
         true
     });
@@ -486,23 +507,11 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .parse()
         .map_err(|e| format!("Invalid blank URL: {e}"))?;
 
-    let app_for_title = app.clone();
     let wv = configure_forum_webview(
         WebviewWindowBuilder::new(app, BRIDGE_WINDOW_LABEL, WebviewUrl::External(init_url)),
         app,
         BRIDGE_WINDOW_LABEL,
     )
-    .on_document_title_changed(move |window, title| {
-        if crate::platform_bridge::is_cloudflare_challenge_title(&title)
-                && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
-            BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
-            if let Some(eng) =
-                app_for_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
-            {
-                eng.notify_verify_event();
-            }
-        }
-    })
     .title("安全确认")
     .inner_size(480.0, 380.0)
     .min_inner_size(380.0, 340.0)
@@ -1112,7 +1121,7 @@ pub async fn native_call(
     match method {
         "init" => {
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let wv = ensure_bridge_window(&app)?;
             purge_storage_auth_js(&wv);
@@ -1165,7 +1174,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 wv.hide().map_err(|err| err.to_string())?;
@@ -1206,14 +1215,16 @@ pub async fn native_call(
                 }
             }
             let nav_err = get_bridge_last_error();
+            let main_status = MAIN_STATUS.load(Ordering::Acquire);
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
                 "error": nav_err,
-                "mainFrameStatus": MAIN_STATUS.load(Ordering::Acquire),
+                "mainFrameStatus": main_status,
+                "mainFrameChallenge": CHALLENGE.protects_error(main_status),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
-                "observedMainFrameChallenge": BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed),
+                "observedMainFrameChallenge": CHALLENGE.seen(),
                 "userReloading": false,
                 "reloadEpoch": RELOAD_EPOCH.load(Ordering::Relaxed),
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
@@ -1243,7 +1254,7 @@ pub async fn native_call(
             MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
             BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
@@ -1329,7 +1340,7 @@ pub async fn native_call(
             };
             if let Ok(ref val) = eval_res {
                 if val.get("challenge").and_then(|v| v.as_bool()) == Some(true) {
-                    BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+                    CHALLENGE.observe();
                 }
                 if val.get("origin404").and_then(|v| v.as_bool()) == Some(true) {
                     BRIDGE_ORIGIN_404.store(true, Ordering::Relaxed);
