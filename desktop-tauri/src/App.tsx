@@ -15,6 +15,7 @@ import type {
   ChallengeLoopHintEvent,
   ComposerLaunchRequest,
   DesktopUpdateInfo,
+  EchDesktopSnapshot,
   FeedSort,
   GrantedBadge,
   LocalDraftRecord,
@@ -60,6 +61,7 @@ import {
   pauseAndDropPendingTimings,
   putCachedTopicDetail,
   recordConfirmedTopicFloorForNotifications,
+  recordLastViewedFloorInRust,
   recordLocalTopicVisit,
   recordReadFloorInRust,
   refreshCurrentUserSession,
@@ -87,6 +89,7 @@ import {
   resolveRestrictedCategorySelection,
 } from "./lib/guestLoginFlow";
 import { isCompactForumPanelUrl, parseInternalTopicLink } from "./lib/cooked";
+import { setDesktopEchActiveForMedia } from "./lib/forumMedia";
 import { applyTopicFilterResult } from "./lib/topicTransition";
 import {
   type InlineReplyJumpTarget,
@@ -153,6 +156,11 @@ const DEFAULT_PREFS: UserPreferences = {
   floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
   echRoutingMode: "smart_auto",
+  customDohUrl: "",
+  rememberReadingFloor: true,
+  expandInlineReplies: true,
+  topicLayout: "lindo",
+  directGuestBrowse: true,
 };
 
 function sanitizeSplitFraction(value: unknown): number {
@@ -161,7 +169,7 @@ function sanitizeSplitFraction(value: unknown): number {
   return Math.min(0.75, Math.max(0.24, numeric));
 }
 
-function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
+export function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
   const merged: UserPreferences = { ...DEFAULT_PREFS };
   if (raw && typeof raw === "object") {
     for (const [key, val] of Object.entries(raw)) {
@@ -337,6 +345,8 @@ export const App: React.FC = () => {
   // Home topic reader state
   const [activeSummary, setActiveSummary] = useState<TopicSummary | null>(null);
   const [openTopics, setOpenTopics] = useState<TopicSummary[]>([]);
+  const [profileWorkspaceOpen, setProfileWorkspaceOpen] = useState(false);
+  const closeOpenTopicRef = useRef<(id: number, activeId?: number) => void>(() => {});
   const openFloors = useRef(new Map<number, number>());
   const tabViews = useMemo(() => new Map<number, OpenTopicView>(), [
     preferences.keepOpenTopics, currentUser?.username, isAuthorized,
@@ -358,8 +368,26 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const rememberOpenFloor = useCallback((id: number, floor: number) => {
-    openFloors.current.set(id, floor);
+  const [lastViewedFloors, setLastViewedFloors] = useState<Record<string, number>>({});
+  const lastViewedFloorsRef = useRef<Record<string, number>>({});
+  lastViewedFloorsRef.current = lastViewedFloors;
+  const lastPersistedFloorRef = useRef<Map<number, number>>(new Map());
+
+  const rememberOpenFloor = useCallback((id: number, floor: number, immediate = false) => {
+    if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(floor) || floor < 1) return;
+    const normalized = Math.floor(floor);
+    openFloors.current.set(id, normalized);
+    const key = String(id);
+    if (lastViewedFloorsRef.current[key] !== normalized) {
+      const nextMap = { ...lastViewedFloorsRef.current, [key]: normalized };
+      lastViewedFloorsRef.current = nextMap;
+      setLastViewedFloors(nextMap);
+    }
+    const prevPersisted = lastPersistedFloorRef.current.get(id);
+    if (immediate || prevPersisted !== normalized) {
+      lastPersistedFloorRef.current.set(id, normalized);
+      recordLastViewedFloorInRust(id, normalized, Boolean(immediate)).catch(() => {});
+    }
   }, []);
   const [activeDetail, setActiveDetail] = useState<TopicDetailModel | null>(null);
   const activeDetailRef = useRef<TopicDetailModel | null>(null);
@@ -533,6 +561,7 @@ export const App: React.FC = () => {
   const chatUnread = useDirectChatUnread(isAuthorized ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
   const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
+  const [echStatus, setEchStatus] = useState<EchDesktopSnapshot | null>(null);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
@@ -801,7 +830,8 @@ export const App: React.FC = () => {
     setIsAuthorized(boot.isAuthorized);
     setCurrentUser(boot.state.currentUser ?? null);
     setExpiredUsername(boot.state.expiredUsername ?? null);
-    if (boot.state.expiredUsername && !boot.isAuthorized) {
+    const normalizedPrefs = normalizeUserPreferences(boot.state.preferences);
+    if (!boot.isAuthorized && (boot.state.expiredUsername || normalizedPrefs.directGuestBrowse !== false)) {
       setIsGuestMode(true);
     }
     if (boot.isAuthorized) {
@@ -809,8 +839,18 @@ export const App: React.FC = () => {
       setAuthStatusHint(null);
     }
     setSavedAccounts(boot.state.savedAccounts ?? []);
-    setPreferences(normalizeUserPreferences(boot.state.preferences));
+    setPreferences(normalizedPrefs);
     setReadFloors(boot.state.readFloors ?? {});
+    const restoredLastViewed = boot.state.lastViewedFloors ?? {};
+    lastViewedFloorsRef.current = restoredLastViewed;
+    setLastViewedFloors(restoredLastViewed);
+    lastPersistedFloorRef.current.clear();
+    for (const [k, v] of Object.entries(restoredLastViewed)) {
+      const tid = Number(k);
+      if (tid > 0 && Number.isFinite(v) && v >= 1) {
+        lastPersistedFloorRef.current.set(tid, Math.floor(v));
+      }
+    }
     setDrafts(boot.state.drafts ?? {});
     setPinnedTopics(normalizePinnedTopicList(boot.state.pinnedTopics ?? []));
     setUnreadCount(boot.state.unreadNotifications ?? 0);
@@ -1047,8 +1087,22 @@ export const App: React.FC = () => {
       const savedView = opts?.resumeTab ? tabViews.get(topic.id) : undefined;
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
-      const resumeFloor = preferences.keepOpenTopics && !opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh
-        ? openFloors.current.get(topic.id) : undefined;
+      const rememberReadingFloor = preferences.rememberReadingFloor !== false;
+      let resumeFloor: number | undefined;
+      if (!opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh) {
+        const tabFloor = preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined;
+        if (tabFloor && tabFloor > 0) {
+          resumeFloor = tabFloor;
+        } else if (rememberReadingFloor) {
+          const savedLast = lastViewedFloorsRef.current[String(topic.id)];
+          if (savedLast !== undefined && savedLast >= 1) {
+            // Explicit saved floor (including #1 when user scrolled back to OP) takes precedence over server floor
+            resumeFloor = savedLast;
+          } else if (topic.lastReadPostNumber && topic.lastReadPostNumber > 1) {
+            resumeFloor = topic.lastReadPostNumber;
+          }
+        }
+      }
       const desiredFloor =
         opts?.floor ?? (opts?.focusFooter ? 1 : (resumeFloor && resumeFloor > 1 ? resumeFloor : null));
       const curDetail = activeDetailRef.current;
@@ -1369,8 +1423,22 @@ export const App: React.FC = () => {
       const savedView = opts?.resumeTab ? tabViews.get(topic.id) : undefined;
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
-      const resumeFloor = preferences.keepOpenTopics && !opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh
-        ? openFloors.current.get(topic.id) : undefined;
+      const rememberReadingFloor = preferences.rememberReadingFloor !== false;
+      let resumeFloor: number | undefined;
+      if (!opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh) {
+        const tabFloor = preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined;
+        if (tabFloor && tabFloor > 0) {
+          resumeFloor = tabFloor;
+        } else if (rememberReadingFloor) {
+          const savedLast = lastViewedFloorsRef.current[String(topic.id)];
+          if (savedLast !== undefined && savedLast >= 1) {
+            // Explicit saved floor (including #1 when user scrolled back to OP) takes precedence over server floor
+            resumeFloor = savedLast;
+          } else if (topic.lastReadPostNumber && topic.lastReadPostNumber > 1) {
+            resumeFloor = topic.lastReadPostNumber;
+          }
+        }
+      }
       const desiredFloor =
         opts?.floor ?? (opts?.focusFooter ? 1 : (resumeFloor && resumeFloor > 1 ? resumeFloor : null));
       const curMsgDetail = msgDetailRef.current;
@@ -1564,11 +1632,12 @@ export const App: React.FC = () => {
       fallbackTitle: string,
       postNumber?: number,
       forceRefresh = false,
-      focusFooter = false
+      focusFooter = false,
+      stayInCurrentTab = false
     ) => {
       const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
       const summary = makeSummaryById(topicId, fallbackTitle, effectiveFloor ?? undefined);
-      if (isWideLayout) setCurrentTab("HOME");
+      if (isWideLayout && !stayInCurrentTab) setCurrentTab("HOME");
       openTopic(summary, {
         floor: effectiveFloor,
         highlightFloor: Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter)),
@@ -2146,8 +2215,20 @@ export const App: React.FC = () => {
 
     (async () => {
       // Refresh native routing at startup even when the profile page is never opened.
-      void getEchStatus().catch(() => {});
+      void getEchStatus()
+        .then((snap) => {
+          if (!cancelled && snap) {
+            setEchStatus(snap);
+            setDesktopEchActiveForMedia(Boolean(snap.active));
+          }
+        })
+        .catch(() => {});
       const registered = await Promise.all([
+        listen<EchDesktopSnapshot>("lindo://ech-updated", ({ payload }) => {
+          if (!payload) return;
+          setEchStatus(payload);
+          setDesktopEchActiveForMedia(Boolean(payload.active));
+        }),
         listen<{ username: string; needed: boolean }>("lindo://session-login-hint", ({ payload }) => {
           if (payload.username !== accountOwner.current) return;
           if (payload.needed) {
@@ -2256,6 +2337,16 @@ export const App: React.FC = () => {
         }),
         listen<boolean>("lindo://window-focus", (ev) => {
           setWindowFocusedState(Boolean(ev.payload));
+          if (!ev.payload) {
+            const activeId = activeSummaryRef.current?.id;
+            if (activeId) {
+              const curFloor =
+                openFloors.current.get(activeId) ?? lastViewedFloorsRef.current[String(activeId)];
+              if (curFloor && curFloor >= 1) {
+                recordLastViewedFloorInRust(activeId, curFloor, true).catch(() => {});
+              }
+            }
+          }
         }),
       ]);
 
@@ -2736,6 +2827,87 @@ export const App: React.FC = () => {
         }
         return;
       }
+      // 桌面端多标签页快捷键（论坛 #308）：⌘/Ctrl+W 关闭当前标签页，Ctrl+Tab / Ctrl+Shift+Tab 切换，⌘/Ctrl+1..9 跳转
+      if (
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "w" &&
+        inMainApp &&
+        !hasBlockingOverlay &&
+        !isEditableNode(e.target) &&
+        !isEditableNode(document.activeElement)
+      ) {
+        const activeTabTopic =
+          currentTab === "MESSAGES" && isWideLayout
+            ? msgSummary
+            : currentTab === "HOME" ||
+                (currentTab === "PROFILE" && isWideLayout && profileWorkspaceOpen) ||
+                (!isWideLayout && narrowShowingReader)
+              ? activeSummary
+              : null;
+        if (activeTabTopic) {
+          e.preventDefault();
+          closeOpenTopicRef.current(activeTabTopic.id, activeTabTopic.id);
+          return;
+        }
+      }
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key === "Tab" &&
+        inMainApp &&
+        preferences.keepOpenTopics &&
+        openTopics.length > 1 &&
+        !hasBlockingOverlay
+      ) {
+        e.preventDefault();
+        const curTopic = currentTab === "MESSAGES" && isWideLayout ? msgSummary : activeSummary;
+        const curIdx = curTopic ? openTopics.findIndex((t) => t.id === curTopic.id) : -1;
+        const step = e.shiftKey ? -1 : 1;
+        const nextIdx = curIdx < 0 ? 0 : (curIdx + step + openTopics.length) % openTopics.length;
+        const nextTopic = openTopics[nextIdx];
+        if (nextTopic) {
+          if (currentTab === "MESSAGES" && isWideLayout) {
+            void openMessageTopic(nextTopic, { resumeTab: true });
+          } else {
+            if (isWideLayout && currentTab !== "HOME" && !(currentTab === "PROFILE" && profileWorkspaceOpen)) {
+              setCurrentTab("HOME");
+            }
+            void openTopic(nextTopic, { resumeTab: true });
+          }
+        }
+        return;
+      }
+      if (
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        /^[1-9]$/.test(e.key) &&
+        inMainApp &&
+        preferences.keepOpenTopics &&
+        openTopics.length > 0 &&
+        !hasBlockingOverlay &&
+        !isEditableNode(e.target) &&
+        !isEditableNode(document.activeElement)
+      ) {
+        e.preventDefault();
+        const targetIdx =
+          e.key === "9" ? openTopics.length - 1 : Math.min(openTopics.length - 1, Number(e.key) - 1);
+        const targetTopic = openTopics[targetIdx];
+        if (targetTopic) {
+          if (currentTab === "MESSAGES" && isWideLayout) {
+            void openMessageTopic(targetTopic, { resumeTab: true });
+          } else {
+            if (isWideLayout && currentTab !== "HOME" && !(currentTab === "PROFILE" && profileWorkspaceOpen)) {
+              setCurrentTab("HOME");
+            }
+            void openTopic(targetTopic, { resumeTab: true });
+          }
+        }
+        return;
+      }
       if (
         mod &&
         !e.altKey &&
@@ -2850,6 +3022,9 @@ export const App: React.FC = () => {
     betaModalInfo,
     platform,
     requestGuestLogin,
+    preferences.keepOpenTopics,
+    openTopics,
+    profileWorkspaceOpen,
   ]);
 
   const handlePrimaryWebLogin = useCallback(async () => {
@@ -3235,6 +3410,10 @@ export const App: React.FC = () => {
     if (multi ? index < 0 : activeId !== id) return;
     const neighbour = multi ? openTopics[index + 1] ?? openTopics[index - 1] : undefined;
     const close = () => {
+      const closingFloor = openFloors.current.get(id) ?? lastViewedFloorsRef.current[String(id)];
+      if (closingFloor && closingFloor >= 1) {
+        recordLastViewedFloorInRust(id, closingFloor, true).catch(() => {});
+      }
       if (lastOpenTopic.current?.id === id) lastOpenTopic.current = null;
       openFloors.current.delete(id);
       tabViews.delete(id);
@@ -3287,6 +3466,7 @@ export const App: React.FC = () => {
       composerExitGuardRef.current(close);
     } else close();
   };
+  closeOpenTopicRef.current = closeOpenTopic;
 
   const renderOpenTopics = (activeId?: number) => preferences.keepOpenTopics && (
     <OpenTopicBar topics={openTopics} activeId={activeId}
@@ -3643,6 +3823,13 @@ export const App: React.FC = () => {
             onUnpinTopic={unpinTopic}
             onMovePinnedTopic={movePinnedTopic}
             onTriggerVerify={() => { void handleTriggerVerify({ source: "sidebar" }); }}
+            onOpenMicroApp={(url, requiresAuth, gTitle, gSub) => {
+              if (requiresAuth && !isAuthorized) {
+                requestGuestLogin(gTitle, gSub);
+              } else {
+                handleOpenInAppUrl(url, { compact: true });
+              }
+            }}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
                 if (!isWideLayout && narrowShowingReader) {
@@ -3754,74 +3941,248 @@ export const App: React.FC = () => {
                 onRefreshStateChange={setDiscoverRefreshState}
               />
             ) : currentTab === "PROFILE" ? (
-              <ProfileSettingsView
-                isAuthorized={isAuthorized}
-                isDark={isDark}
-                currentUser={currentUser}
-                savedAccounts={savedAccounts}
-                preferences={preferences}
-                readFloors={readFloors}
-                drafts={drafts}
-                knownTopics={topics}
-                onUpdatePreferences={updatePreferences}
-                onToggleDark={toggleDarkPref}
-                onRequestLogin={() =>
-                  requestGuestLogin(
-                    PROFILE_GUEST_LOGIN_PROMPT.title,
-                    PROFILE_GUEST_LOGIN_PROMPT.subtitle
-                  )
-                }
-                onOpenAuthSheet={openAccountManagement}
-                onOpenQrLoginSheet={() => {
-                  setQrLoginInitialMode(isAuthorized ? "generate" : "redeem");
-                  setShowQrLoginModal(true);
-                }}
-                onRequestGuestLogin={requestGuestLogin}
-                onOpenInAppUrl={handleOpenInAppUrl}
-                onRequestLogout={() => setShowLogoutConfirm(true)}
-                onOpenTopicById={(tid, title, floor) => {
-                  setHomeReaderHistory([]);
-                  openTopicById(tid, title, floor, true);
-                }}
-                onStartPm={(recipient) => {
-                  if (!isAuthorized) {
-                    requestGuestLogin("登录后发送私信", "登录 LINUX DO 账号即可私信交流");
-                    return;
-                  }
-                  setPendingPmRecipient(recipient);
-                  setNarrowShowingReader(false);
-                  setCurrentTab("MESSAGES");
-                }}
-                pinnedTopics={pinnedTopics}
-                onUnpinTopic={unpinTopic}
-                onMovePinnedTopic={movePinnedTopic}
-                onResumeComposerDraft={(req) => launchOrAppendComposer(req)}
-                onInspectUser={(uname) => setInspectedUsername(uname)}
-                onInspectBadge={(b) => setInspectedBadge(b)}
-                onHistoryCleared={() => setReadFloors({})}
-                onDraftsChanged={() => syncFromRustState()}
-                onProfileUpdated={() => syncFromRustState()}
-                updateInfo={updateInfo}
-                checkingUpdate={update.checking}
-                onCheckUpdate={() => {
-                  setUpdateError(null);
-                  void update.checkManually();
-                }}
-                checkingBetaUpdate={checkingBetaUpdate}
-                installingBetaUpdate={installingBetaUpdate}
-                betaUpdateProgress={installingBetaUpdate ? updateProgress : null}
-                onConfirmBetaUpdate={() => {
-                  void handleConfirmBetaUpdate();
-                }}
-                onOpenMessages={() => {
-                  setNarrowShowingReader(false);
-                  setCurrentTab("MESSAGES");
-                }}
-                openSheetRequest={profileOpenRequest}
-                onConsumeOpenSheetRequest={() => setProfileOpenRequest(null)}
-                lastVerifiedAtMs={lastVerifiedAtMs}
-                onTriggerVerify={handleReactiveVerify}
-              />
+              (() => {
+                const showProfileSplit = isWideLayout && profileWorkspaceOpen;
+                const safeSplitFraction = sanitizeSplitFraction(preferences.splitFraction);
+                const splitFractionPct = Math.round(safeSplitFraction * 1000) / 10;
+                return (
+                  <div className="flex h-full w-full min-w-0">
+                    <div
+                      className={
+                        showProfileSplit
+                          ? "lindo-hairline-r relative h-full shrink-0 overflow-hidden"
+                          : "h-full w-full min-w-0"
+                      }
+                      style={showProfileSplit ? { width: `${splitFractionPct}%` } : undefined}
+                    >
+                      <ProfileSettingsView
+                        isAuthorized={isAuthorized}
+                        isDark={isDark}
+                        currentUser={currentUser}
+                        savedAccounts={savedAccounts}
+                        preferences={preferences}
+                        readFloors={readFloors}
+                        lastViewedFloors={lastViewedFloors}
+                        drafts={drafts}
+                        knownTopics={topics}
+                        platform={platform}
+                        isWideLayout={isWideLayout}
+                        activeWorkspaceTopicId={activeSummary?.id ?? null}
+                        onWorkspaceActiveChange={setProfileWorkspaceOpen}
+                        onOpenTopicInWorkspace={(tid, title, floor) => {
+                          setHomeReaderHistory([]);
+                          openTopicById(tid, title, floor, false, false, true);
+                        }}
+                        onUpdatePreferences={updatePreferences}
+                        onToggleDark={toggleDarkPref}
+                        onRequestLogin={() =>
+                          requestGuestLogin(
+                            PROFILE_GUEST_LOGIN_PROMPT.title,
+                            PROFILE_GUEST_LOGIN_PROMPT.subtitle
+                          )
+                        }
+                        onOpenAuthSheet={openAccountManagement}
+                        onOpenQrLoginSheet={() => {
+                          setQrLoginInitialMode(isAuthorized ? "generate" : "redeem");
+                          setShowQrLoginModal(true);
+                        }}
+                        onRequestGuestLogin={requestGuestLogin}
+                        onOpenInAppUrl={handleOpenInAppUrl}
+                        onRequestLogout={() => setShowLogoutConfirm(true)}
+                        onOpenTopicById={(tid, title, floor) => {
+                          setHomeReaderHistory([]);
+                          openTopicById(tid, title, floor, true);
+                        }}
+                        onStartPm={(recipient) => {
+                          if (!isAuthorized) {
+                            requestGuestLogin("登录后发送私信", "登录 LINUX DO 账号即可私信交流");
+                            return;
+                          }
+                          setPendingPmRecipient(recipient);
+                          setNarrowShowingReader(false);
+                          setCurrentTab("MESSAGES");
+                        }}
+                        pinnedTopics={pinnedTopics}
+                        onUnpinTopic={unpinTopic}
+                        onMovePinnedTopic={movePinnedTopic}
+                        onResumeComposerDraft={(req) => launchOrAppendComposer(req)}
+                        onInspectUser={(uname) => setInspectedUsername(uname)}
+                        onInspectBadge={(b) => setInspectedBadge(b)}
+                        onHistoryCleared={() => {
+                          setReadFloors({});
+                          lastViewedFloorsRef.current = {};
+                          setLastViewedFloors({});
+                          lastPersistedFloorRef.current.clear();
+                        }}
+                        onDraftsChanged={() => syncFromRustState()}
+                        onProfileUpdated={() => syncFromRustState()}
+                        updateInfo={updateInfo}
+                        checkingUpdate={update.checking}
+                        onCheckUpdate={() => {
+                          setUpdateError(null);
+                          void update.checkManually();
+                        }}
+                        checkingBetaUpdate={checkingBetaUpdate}
+                        installingBetaUpdate={installingBetaUpdate}
+                        betaUpdateProgress={installingBetaUpdate ? updateProgress : null}
+                        onConfirmBetaUpdate={() => {
+                          void handleConfirmBetaUpdate();
+                        }}
+                        onOpenMessages={() => {
+                          setNarrowShowingReader(false);
+                          setCurrentTab("MESSAGES");
+                        }}
+                        openSheetRequest={profileOpenRequest}
+                        onConsumeOpenSheetRequest={() => setProfileOpenRequest(null)}
+                        lastVerifiedAtMs={lastVerifiedAtMs}
+                        onTriggerVerify={handleReactiveVerify}
+                        echStatus={echStatus}
+                      />
+                    </div>
+                    {showProfileSplit && (
+                      <>
+                        <div className="relative z-30 h-full w-0 shrink-0 select-none">
+                          <div
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-label="左右拖动调整栏宽，双击恢复默认比例"
+                            title="左右拖动调整栏宽 · 双击恢复默认"
+                            onMouseDown={startSplitDrag}
+                            onDoubleClick={() =>
+                              updatePreferences({ ...preferences, splitFraction: 0.42 })
+                            }
+                            className="group absolute inset-y-0 -left-[6px] w-[12px] cursor-col-resize"
+                          >
+                            <div
+                              className={`pointer-events-none mx-auto h-full w-[2px] transition-opacity duration-150 ${
+                                isDraggingSplit
+                                  ? "opacity-100"
+                                  : "opacity-0 group-hover:opacity-90"
+                              }`}
+                              style={{ backgroundColor: "var(--brand-gold)" }}
+                            />
+                          </div>
+                        </div>
+                        <div
+                          data-testid="profile-split-reader-pane"
+                          className="relative flex flex-1 min-w-0 h-full flex-col overflow-hidden"
+                        >
+                          {renderOpenTopics(activeSummary?.id)}
+                          <TopicReaderPane
+                            onViewportFloor={rememberOpenFloor}
+                            onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
+                            resumeScrollTop={homeResumeTop}
+                            expandInlineReplies={preferences.expandInlineReplies !== false}
+                            topicLayout={preferences.topicLayout === "official" ? "official" : "lindo"}
+                            onChangeTopicLayout={(nextLayout) =>
+                              updatePreferences({ ...preferences, topicLayout: nextLayout })
+                            }
+                            onToggleExpandInlineReplies={(nextExpand) =>
+                              updatePreferences({ ...preferences, expandInlineReplies: nextExpand })
+                            }
+                            pauseLiveUpdates={
+                              pauseTimings ||
+                              Boolean(composerReq || guestPrompt) ||
+                              showAuthModal ||
+                              showQrLoginModal ||
+                              authCompleting ||
+                              switchingBusy
+                            }
+                            summary={activeSummary}
+                            detail={activeDetail}
+                            isLoading={readerLoading}
+                            isFilterSwitching={readerFilterLoading}
+                            filterSettledNonce={filterSettledNonce}
+                            errorMessage={readerError}
+                            errorIsChallenge429={readerErrorIsChallenge429}
+                            retryAt={readerRetryAt}
+                            targetFloor={targetFloor}
+                            highlightTargetFloor={targetFloorHighlight}
+                            focusTargetFooter={targetFloorFocusFooter}
+                            targetJumpNonce={targetJumpNonce}
+                            targetInlineReply={targetInlineReply}
+                            onlyOpFilter={onlyOpFilter}
+                            summaryFilter={summaryFilter}
+                            isAuthorized={isAuthorized}
+                            currentUser={currentUser}
+                            isPinned={Boolean(activeSummary && pinnedTopicIdSet.has(activeSummary.id))}
+                            onTogglePin={
+                              activeSummary
+                                ? () => togglePinTopic(activeSummary, activeDetail)
+                                : undefined
+                            }
+                            confirmedReadFloor={Math.max(
+                              activeDetail?.lastReadPostNumber ?? 0,
+                              activeSummary ? readFloors[String(activeSummary.id)] ?? 0 : 0
+                            )}
+                            showBackButton={false}
+                            canGoBackHistory={homeReaderHistory.length > 0}
+                            previousTopicTitle={
+                              homeReaderHistory[homeReaderHistory.length - 1]?.summary.title ?? null
+                            }
+                            onGoBackHistory={goBackInReaderHistory}
+                            onCloseTopic={
+                              !preferences.keepOpenTopics && activeSummary
+                                ? () => closeOpenTopic(activeSummary.id, activeSummary.id)
+                                : undefined
+                            }
+                            emptyPlaceholderText="选择左侧收藏、历史或活动中的帖子开始阅读"
+                            onBack={() => {}}
+                            onRefresh={(opts) => {
+                              markManualRetryIntent();
+                              const useInPlace = opts?.inPlace ?? true;
+                              if (activeSummary) {
+                                return openTopic(activeSummary, {
+                                  floor: opts?.currentFloor ?? targetFloor,
+                                  onlyOp: onlyOpFilter,
+                                  summary: summaryFilter,
+                                  forceRefresh: true,
+                                  inPlace: useInPlace,
+                                });
+                              }
+                            }}
+                            onToggleOnlyOp={() => {
+                              if (activeSummary) {
+                                openTopic(activeSummary, {
+                                  onlyOp: !onlyOpFilter,
+                                  summary: false,
+                                  filterSwitch: true,
+                                });
+                              }
+                            }}
+                            onToggleSummaryFilter={() => {
+                              if (activeSummary) {
+                                openTopic(activeSummary, {
+                                  onlyOp: false,
+                                  summary: !summaryFilter,
+                                  filterSwitch: true,
+                                });
+                              }
+                            }}
+                            onAppendPosts={appendPostsToActiveReader}
+                            onUpdateDetail={updateActiveReaderDetail}
+                            onRemovePost={removePostFromActiveReader}
+                            onOpenComposer={launchOrAppendComposer}
+                            onInspectUser={handleInspectUser}
+                            onInspectBadge={handleInspectBadge}
+                            onOpenImageLightbox={handleOpenImageLightbox}
+                            onNavigateTopicLink={navigateTopicLinkInReader}
+                            onSelectCategory={handleSelectCategoryFromReader}
+                            onSelectTag={handleSelectTagFromReader}
+                            onOpenInAppUrl={handleOpenInAppUrl}
+                            onPmArchiveChanged={() => setPmRefreshNonce((n) => n + 1)}
+                            onRequestGuestLogin={requestGuestLogin}
+                            onTriggerVerify={handleReactiveVerify}
+                            cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
+                            onDismissCfAttention={() => setCfAttentionDismissed(true)}
+                            onFloorSeen={handleFloorSeen}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })()
             ) : isWideLayout ? (
               (() => {
                 const railWidthPx = platform === "macos" ? 76 : 72;
@@ -4068,9 +4429,17 @@ export const App: React.FC = () => {
                   >
                     {renderOpenTopics(activeRightSummary?.id)}
                     <TopicReaderPane
-                      onViewportFloor={preferences.keepOpenTopics ? rememberOpenFloor : undefined}
+                      onViewportFloor={rememberOpenFloor}
                       onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
+                      expandInlineReplies={preferences.expandInlineReplies !== false}
+                      topicLayout={preferences.topicLayout === "official" ? "official" : "lindo"}
+                      onChangeTopicLayout={(nextLayout) =>
+                        updatePreferences({ ...preferences, topicLayout: nextLayout })
+                      }
+                      onToggleExpandInlineReplies={(nextExpand) =>
+                        updatePreferences({ ...preferences, expandInlineReplies: nextExpand })
+                      }
                       pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
                       summary={activeRightSummary}
                       detail={activeRightDetail}
@@ -4296,14 +4665,22 @@ export const App: React.FC = () => {
             )}
             {!isWideLayout && narrowShowingReader && activeSummary && (
               <div
-                className="absolute inset-0 z-20 flex flex-col min-w-0 h-full"
+                className="lindo-narrow-reader-enter absolute inset-0 z-20 flex flex-col min-w-0 h-full"
                 style={{ backgroundColor: "var(--canvas)" }}
               >
                 {renderOpenTopics(activeSummary.id)}
                 <TopicReaderPane
-                  onViewportFloor={preferences.keepOpenTopics ? rememberOpenFloor : undefined}
+                  onViewportFloor={rememberOpenFloor}
                   onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                   resumeScrollTop={homeResumeTop}
+                  expandInlineReplies={preferences.expandInlineReplies !== false}
+                  topicLayout={preferences.topicLayout === "official" ? "official" : "lindo"}
+                  onChangeTopicLayout={(nextLayout) =>
+                    updatePreferences({ ...preferences, topicLayout: nextLayout })
+                  }
+                  onToggleExpandInlineReplies={(nextExpand) =>
+                    updatePreferences({ ...preferences, expandInlineReplies: nextExpand })
+                  }
                   pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
                   summary={activeSummary}
                   detail={activeDetail}
@@ -4645,7 +5022,7 @@ export const App: React.FC = () => {
             homeReaderManuallyCollapsedRef.current = false;
             msgReaderManuallyCollapsedRef.current = false;
             setPendingFeed(createEmptyPendingFeedSnapshot());
-            setIsGuestMode(false);
+            setIsGuestMode(preferences.directGuestBrowse !== false);
             setTopics([]);
             setActiveSummary(null);
             setActiveDetail(null);
@@ -4945,6 +5322,28 @@ export const App: React.FC = () => {
                     : "当前网络出口短时间内多次触发站点验证，建议稍后再试、切换网络环境或查看排查方法。"}
               </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {challengeLoopHint.echMode !== "system_default" && (
+                  <button
+                    type="button"
+                    data-testid="challenge-loop-switch-system-default"
+                    onClick={() => {
+                      updatePreferences({
+                        ...preferences,
+                        echRoutingMode: "system_default",
+                      });
+                      setChallengeLoopHint(null);
+                      void dismissChallengeLoopHint().catch(() => {});
+                      setGlobalNotice("已切换至系统默认网络模式");
+                    }}
+                    className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--active-chip-bg)",
+                      color: "var(--active-chip-text)",
+                    }}
+                  >
+                    切至系统默认网络
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

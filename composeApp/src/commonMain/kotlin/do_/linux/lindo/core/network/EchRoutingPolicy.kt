@@ -54,6 +54,7 @@ data class EchRuntimeSnapshot(
     val lastBindErrno: Int = 0,
     val echHandshakeCount: Long = 0L,
     val lastEchAccepted: Boolean = false,
+    val customDohUrl: String = "",
     val lastError: String = ""
 )
 
@@ -130,8 +131,14 @@ object EchRoutingPolicy {
     var snapshot by mutableStateOf(EchRuntimeSnapshot())
         private set
 
+    var customDohUrl by mutableStateOf("")
+        private set
+
     @Volatile
     var onSelectMode: ((EchRoutingMode) -> Unit)? = null
+
+    @Volatile
+    var onUpdateCustomDohUrl: ((String) -> Result<String>)? = null
 
     @Volatile
     var leafVerifier: ((derBytes: ByteArray, expectedHost: String) -> Boolean)? = null
@@ -143,18 +150,42 @@ object EchRoutingPolicy {
         onSelectMode?.invoke(next)
     }
 
+    fun updateCustomDohUrl(raw: String): Result<String> {
+        val handler = onUpdateCustomDohUrl
+        val res = if (handler != null) {
+            handler(raw)
+        } else {
+            SmartDohDns.normalizeCustomDohUrl(raw).onSuccess { normalized ->
+                SmartDohDns.updateCustomDohUrl(normalized)
+            }
+        }
+        res.onSuccess { normalized ->
+            runUiSafeStateWrite {
+                customDohUrl = normalized
+                snapshot = snapshot.copy(customDohUrl = normalized)
+            }
+        }
+        return res
+    }
+
     fun publishSnapshot(next: EchRuntimeSnapshot) {
         runUiSafeStateWrite {
             mode = next.mode
+            if (next.customDohUrl.isNotBlank() || customDohUrl.isBlank()) {
+                customDohUrl = next.customDohUrl
+            }
             snapshot = next
         }
     }
 
     fun resetForTest() {
         onSelectMode = null
+        onUpdateCustomDohUrl = null
         leafVerifier = null
+        SmartDohDns.updateCustomDohUrl("")
         runUiSafeStateWrite {
             mode = EchRoutingMode.SMART_AUTO
+            customDohUrl = ""
             snapshot = EchRuntimeSnapshot()
         }
     }
@@ -207,7 +238,13 @@ object EchRoutingPolicy {
             return "已关闭 · 使用系统默认网络"
         }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
-            (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
+            snap.upstreamFakeIpDetected &&
+            !snap.active
+        ) {
+            return "检测到透明代理 (Fake-IP) · 已自动使用系统网络"
+        }
+        if (snap.mode == EchRoutingMode.SMART_AUTO &&
+            (snap.vpnActive || snap.vpnLockdownYielded) &&
             !snap.active
         ) {
             return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
@@ -239,6 +276,7 @@ object EchRoutingPolicy {
             "lastEch=${s.lastEchAccepted}" +
             (if (s.upstreamFakeIpDetected) " fakeIp=true" else "") +
             (if (s.tlsBridgeOnly && s.okhttpBridgePort > 0) " tlsBridge=true bridgePort=${s.okhttpBridgePort}" else "") +
+            (if (s.customDohUrl.isNotBlank()) " customDoh=${s.customDohUrl}" else "") +
             if (s.lastError.isNotBlank()) " err=${s.lastError}" else ""
     }
 }

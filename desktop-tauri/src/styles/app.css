@@ -341,9 +341,10 @@ html.lindo-reduce-motion .lindo-avatar-halo {
   }
 }
 
-/* Skip layout/paint & GPU tile allocation for far-offscreen floors on Windows WebView2 and during split-pane transitions */
-html.lindo-pane-animating .lindo-offscreen-floor,
-html[data-platform="windows"] .lindo-offscreen-floor {
+/* Skip layout/paint & GPU tile allocation ONLY during active split-pane animation.
+   Never apply permanent `content-visibility: auto` on idle Windows floors, because Blink
+   substitutes `220px` placeholder heights above restored floors and shifts scroll position. */
+html.lindo-pane-animating .lindo-offscreen-floor {
   content-visibility: auto;
   contain-intrinsic-size: auto 220px;
 }
@@ -362,6 +363,66 @@ html.lindo-theme-switching *::after {
   animation-duration: 155ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   mix-blend-mode: normal;
+}
+
+/* Smooth page & topic content entrance animations (#287).
+   Uses `animation-fill-mode: none` so idle containers NEVER retain a `transform`
+   containing block (preserving `position: fixed` popovers/modals per AGENTS.md). */
+@keyframes lindoPageFadeEnter {
+  from {
+    opacity: 0.01;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes lindoNarrowReaderEnter {
+  from {
+    opacity: 0.01;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.lindo-page-enter {
+  animation: lindoPageFadeEnter 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lindo-narrow-reader-enter {
+  animation: lindoNarrowReaderEnter 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.lindo-reduce-motion .lindo-page-enter,
+html.lindo-reduce-motion .lindo-narrow-reader-enter,
+html.lindo-theme-lightweight .lindo-page-enter,
+html.lindo-theme-lightweight .lindo-narrow-reader-enter {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lindo-page-enter,
+  .lindo-narrow-reader-enter {
+    animation: none !important;
+  }
+}
+
+/* Official Discourse web reading layout mode (#314) */
+.lindo-reader--official article[data-floor] {
+  padding-top: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.lindo-reader--official .lindo-topic-headline {
+  font-size: 23px;
+  line-height: 1.32;
+  letter-spacing: -0.01em;
 }
 
 /* Static vibrant holographic rainbow text gradient (0% CPU: avoids 120Hz WebKit software text repaints from background-position animation) */

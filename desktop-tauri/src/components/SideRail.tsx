@@ -36,6 +36,7 @@ interface SideRailProps {
   onPublishClick: () => void;
   onToggleTheme: () => void;
   onTriggerVerify?: () => void;
+  onOpenMicroApp?: (url: string, requiresAuth: boolean, guestTitle: string, guestSub: string) => void;
 }
 
 export const SideRail: React.FC<SideRailProps> = ({
@@ -61,17 +62,46 @@ export const SideRail: React.FC<SideRailProps> = ({
   onPublishClick,
   onToggleTheme,
   onTriggerVerify,
+  onOpenMicroApp,
 }) => {
   const { hideMascot, lightweight } = useUiVisualMode();
   const [pinPopoverOpen, setPinPopoverOpen] = useState(false);
+  const [microAppsOpen, setMicroAppsOpen] = useState(false);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
     left: isMacos ? 76 : 72,
     width: 420,
   });
   const pinAnchorRef = useRef<HTMLDivElement | null>(null);
   const pinDrawerRef = useRef<HTMLDivElement | null>(null);
+  const microAppsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const microAppsMenuRef = useRef<HTMLDivElement | null>(null);
   const getAnchorRectRef = useRef(getPinnedDrawerAnchorRect);
   getAnchorRectRef.current = getPinnedDrawerAnchorRect;
+
+  useEffect(() => {
+    if (!microAppsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposingEvent(e)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMicroAppsOpen(false);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (microAppsAnchorRef.current?.contains(target)) return;
+      if (microAppsMenuRef.current?.contains(target)) return;
+      setMicroAppsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+    };
+  }, [microAppsOpen]);
 
   useEffect(() => {
     if (!pinPopoverOpen) return;
@@ -329,16 +359,198 @@ export const SideRail: React.FC<SideRailProps> = ({
         <div className="flex w-full flex-col items-center gap-[2px]">
           {navigationOrder(navOrder).map((id) => items[id])}
 
-          {/* 固定帖子（内置标品，位于底部明暗切换上方） */}
+          {/* 固定帖子与微应用快捷入口 */}
           <div
             className="my-1.5 h-[0.5px] w-5 rounded-full"
             style={{ backgroundColor: "var(--hairline)" }}
           />
+          {onOpenMicroApp && (
+            <div ref={microAppsAnchorRef} className="relative flex items-center justify-center">
+              <button
+                type="button"
+                data-testid="siderail-microapps-btn"
+                onClick={() => {
+                  setPinPopoverOpen(false);
+                  setMicroAppsOpen((v) => !v);
+                }}
+                title="社区微应用"
+                aria-label="社区微应用"
+                aria-expanded={microAppsOpen}
+                className="lindo-no-drag lindo-interactive relative mb-1 flex h-9 w-9 items-center justify-center rounded-full cursor-pointer select-none"
+                style={{
+                  color: microAppsOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
+                  backgroundColor: microAppsOpen
+                    ? lightweight
+                      ? "var(--selected-card-bg)"
+                      : "color-mix(in srgb, var(--brand-gold) 13%, transparent)"
+                    : undefined,
+                  border: microAppsOpen
+                    ? "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)"
+                    : undefined,
+                }}
+              >
+                <LinDoIcons.AppsGrid size={17.5} />
+              </button>
+
+              {microAppsOpen &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={microAppsMenuRef}
+                    role="dialog"
+                    aria-label="社区微应用快捷入口"
+                    data-testid="siderail-microapps-popover"
+                    className={`lindo-no-drag fixed z-50 w-[264px] overflow-hidden shadow-2xl ${
+                      lightweight ? "rounded-none" : "rounded-2xl"
+                    }`}
+                    style={{
+                      left: `${(isMacos ? 76 : 72) + 8}px`,
+                      bottom: "64px",
+                      backgroundColor: "var(--card-surface)",
+                      border: "0.5px solid var(--hairline)",
+                    }}
+                  >
+                    <div
+                      className="flex items-center justify-between px-3.5 py-2.5"
+                      style={{ borderBottom: "0.5px solid var(--hairline)" }}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span style={{ color: "var(--brand-gold)" }}>
+                          <LinDoIcons.AppsGrid size={14.5} />
+                        </span>
+                        <span
+                          className="text-[13px] font-semibold"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          社区微应用
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="关闭微应用菜单"
+                        onClick={() => setMicroAppsOpen(false)}
+                        className="lindo-interactive flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                        style={{ color: "var(--ink-secondary)" }}
+                      >
+                        <LinDoIcons.Close size={13} />
+                      </button>
+                    </div>
+                    <div className="p-1.5 space-y-0.5">
+                      {[
+                        {
+                          title: "微应用广场",
+                          sub: "linux.do/apps · 官方微应用目录",
+                          url: "https://linux.do/apps",
+                          color: "#0EA5E9",
+                          requiresAuth: true,
+                          guestTitle: "登录后打开社区微应用",
+                          guestSub: "使用 LINUX DO 社区微应用需先登录账号",
+                          icon: <LinDoIcons.AppsGrid size={15.5} />,
+                        },
+                        {
+                          title: "Connect 中心",
+                          sub: "保级指标 / 信任等级 / 权益",
+                          url: "https://connect.linux.do/",
+                          color: "#3B82F6",
+                          requiresAuth: true,
+                          guestTitle: "登录后访问 Connect 中心",
+                          guestSub: "查看信任等级进度、保级指标与专属社区权益",
+                          icon: <LinDoIcons.ShieldCheck size={15.5} />,
+                        },
+                        {
+                          title: "Credit 积分与红包",
+                          sub: "积分流转 / 红包与服务认证",
+                          url: "https://credit.linux.do/",
+                          color: "#F59E0B",
+                          requiresAuth: true,
+                          guestTitle: "登录后访问 Credit 积分",
+                          guestSub: "积分流转与服务认证需通过 LINUX DO 账号授权",
+                          icon: <LinDoIcons.Coins size={15.5} />,
+                        },
+                        {
+                          title: "CDK 福利分发",
+                          sub: "社区福利领取与发布",
+                          url: "https://cdk.linux.do/",
+                          color: "#EC4899",
+                          requiresAuth: true,
+                          guestTitle: "登录后访问 CDK 分发",
+                          guestSub: "领取或发布社区福利需登录 LINUX DO 账号",
+                          icon: <LinDoIcons.Gift size={15.5} />,
+                        },
+                        {
+                          title: "Lottery 抽奖",
+                          sub: "官方楼层开奖工具",
+                          url: "https://lottery.linux.do/",
+                          color: "#F97316",
+                          requiresAuth: true,
+                          guestTitle: "登录后访问 Lottery 抽奖",
+                          guestSub: "使用官方楼层开奖与抽奖工具需登录 LINUX DO 账号",
+                          icon: <LinDoIcons.AwardBadge size={15.5} />,
+                        },
+                        {
+                          title: "LD Hub 生态聚合",
+                          sub: "AI 与社区工具聚合中心",
+                          url: "https://hub.linux.do/",
+                          color: "#8B5CF6",
+                          requiresAuth: true,
+                          guestTitle: "登录后访问 LD Hub",
+                          guestSub: "访问生态 AI 与聚合中心需登录 LINUX DO 账号",
+                          icon: <LinDoIcons.Sparkles size={15.5} />,
+                        },
+                      ].map((app) => (
+                        <button
+                          key={app.url}
+                          type="button"
+                          onClick={() => {
+                            setMicroAppsOpen(false);
+                            onOpenMicroApp(
+                              app.url,
+                              app.requiresAuth,
+                              app.guestTitle,
+                              app.guestSub
+                            );
+                          }}
+                          className="lindo-interactive flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer"
+                        >
+                          <span
+                            className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg"
+                            style={{
+                              backgroundColor: `${app.color}18`,
+                              color: app.color,
+                            }}
+                          >
+                            {app.icon}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span
+                              className="block truncate text-[12.8px] font-semibold leading-tight"
+                              style={{ color: "var(--ink-primary)" }}
+                            >
+                              {app.title}
+                            </span>
+                            <span
+                              className="mt-0.5 block truncate text-[11px] leading-tight"
+                              style={{ color: "var(--ink-tertiary)" }}
+                            >
+                              {app.sub}
+                            </span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>,
+                  document.body
+                )}
+            </div>
+          )}
           <div ref={pinAnchorRef} className="relative flex items-center justify-center">
             <button
               type="button"
               data-testid="siderail-pinned-btn"
-              onClick={() => setPinPopoverOpen((v) => !v)}
+              onClick={() => {
+                setMicroAppsOpen(false);
+                setPinPopoverOpen((v) => !v);
+              }}
               title={
                 pinnedTopics.length > 0
                   ? `固定帖子 (${pinnedTopics.length}/${MAX_PINNED_TOPICS})`

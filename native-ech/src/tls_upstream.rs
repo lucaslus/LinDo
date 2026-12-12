@@ -860,28 +860,45 @@ impl UpstreamPool {
                         list,
                     ),
                     Err(doh_err) => {
-                        if net_bind::bypass_vpn() {
+                        if let Some(cached_ech) = self.doh.cached_ech_config_fallback() {
+                            let fallback_ip = self
+                                .doh
+                                .cached_sticky_ip_sync()
+                                .unwrap_or(crate::doh::CURATED_CF_IPS[0]);
+                            let alt_addrs: Vec<SocketAddr> = crate::doh::CURATED_CF_IPS
+                                .iter()
+                                .copied()
+                                .filter(|&ip| ip != fallback_ip)
+                                .map(|ip| SocketAddr::new(IpAddr::V4(ip), 443))
+                                .collect();
+                            (
+                                alt_addrs,
+                                SocketAddr::new(IpAddr::V4(fallback_ip), 443),
+                                cached_ech,
+                            )
+                        } else if net_bind::bypass_vpn() {
                             return Err(format!(
                                 "DoH unavailable under bypass_vpn for {host} (OS DNS fallback disabled): {doh_err}"
                             ));
+                        } else {
+                            // Fall back to standard OS DNS + TLS 1.3 only when bypass_vpn is off,
+                            // filtering out Clash/Sing-box 198.18.0.0/15 FakeIPs.
+                            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, 443))
+                                .await
+                                .map_err(|e| format!("DoH unavailable and OS DNS failed for {host}: {e}"))?
+                                .filter(|addr| match addr.ip() {
+                                    IpAddr::V4(v4) => {
+                                        v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4)
+                                    }
+                                    IpAddr::V6(v6) => !v6.is_unspecified(),
+                                })
+                                .collect();
+                            let first = resolved
+                                .first()
+                                .copied()
+                                .ok_or_else(|| format!("OS DNS yielded no clean public addresses for {host}"))?;
+                            (resolved.into_iter().skip(1).collect(), first, Vec::new())
                         }
-                        // Fall back to standard OS DNS + TLS 1.3 only when bypass_vpn is off,
-                        // filtering out Clash/Sing-box 198.18.0.0/15 FakeIPs.
-                        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, 443))
-                            .await
-                            .map_err(|e| format!("DoH unavailable and OS DNS failed for {host}: {e}"))?
-                            .filter(|addr| match addr.ip() {
-                                IpAddr::V4(v4) => {
-                                    v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4)
-                                }
-                                IpAddr::V6(v6) => !v6.is_unspecified(),
-                            })
-                            .collect();
-                        let first = resolved
-                            .first()
-                            .copied()
-                            .ok_or_else(|| format!("OS DNS yielded no clean public addresses for {host}"))?;
-                        (resolved.into_iter().skip(1).collect(), first, Vec::new())
                     }
                 }
             };

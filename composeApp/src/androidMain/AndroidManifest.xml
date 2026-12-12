@@ -53,6 +53,14 @@
                 <data android:scheme="lindo" android:host="qr-login" />
                 <data android:scheme="discourse" android:host="auth_redirect" />
             </intent-filter>
+            <!-- App Links 支持直接用 Lindo 打开 https://linux.do 帖子与站内链接（论坛 #174） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="linux.do" />
+                <data android:scheme="https" android:host="www.linux.do" />
+            </intent-filter>
         </activity>
 
         <!-- Only one launcher alias is enabled. Deep links continue to target MainActivity. -->

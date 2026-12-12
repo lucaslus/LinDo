@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="lindo_updates_cache" path="updates/" />
     <external-cache-path name="lindo_updates_ext_cache" path="updates/" />
+    <cache-path name="lindo_exports_cache" path="exports/" />
 </paths>

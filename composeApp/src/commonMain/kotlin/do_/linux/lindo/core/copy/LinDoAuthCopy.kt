@@ -69,6 +69,8 @@ enum class LinDoAuthCopy(override val text: String) : LinDoCopyEntry {
     GUEST_HUB_SUBTITLE("访问生态 AI 与聚合中心需登录 LINUX DO 账号"),
     GUEST_LOTTERY_TITLE("登录后访问 Lottery 抽奖"),
     GUEST_LOTTERY_SUBTITLE("使用官方楼层开奖与抽奖工具需登录 LINUX DO 账号"),
+    GUEST_MICRO_APPS_TITLE("登录后访问社区微应用"),
+    GUEST_MICRO_APPS_SUBTITLE("探索和使用 LINUX DO 社区微应用需先登录账号"),
     GUEST_PUBLISH_CONTENT_TITLE("登录后发布内容"),
     GUEST_PUBLISH_CONTENT_SUBTITLE("登录 LINUX DO 账号后可发布新话题或发送私信"),
     GUEST_PUBLISH_TOPIC_TITLE("登录后发布话题"),

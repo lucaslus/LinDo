@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -94,6 +96,19 @@ internal enum class DiscoverSection(val key: String, val label: String) {
     }
 }
 
+internal enum class TopicReaderLayoutMode(val prefValue: String, val labelZh: String) {
+    LINDO("lindo", "LinDo 视图"),
+    OFFICIAL("official", "官方网页版");
+
+    companion object {
+        fun fromPref(raw: String?): TopicReaderLayoutMode =
+            entries.find {
+                it.prefValue.equals(raw?.trim(), ignoreCase = true) ||
+                    it.name.equals(raw?.trim(), ignoreCase = true)
+            } ?: LINDO
+    }
+}
+
 internal data class CustomizationPreferences(
     val showHomeMotto: Boolean = false,
     val keepOpenTopics: Boolean = false,
@@ -104,7 +119,10 @@ internal data class CustomizationPreferences(
     val hideMascot: Boolean = false,
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
-    val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
+    val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+    val expandInlineReplies: Boolean = true,
+    val topicLayout: TopicReaderLayoutMode = TopicReaderLayoutMode.LINDO,
+    val directGuestBrowse: Boolean = true
 )
 
 internal object CommunityCustomization {
@@ -122,7 +140,10 @@ internal object CommunityCustomization {
         hideMascot: Boolean = false,
         floatingRefreshButton: Boolean = false,
         floatingRefreshOnRight: Boolean = true,
-        floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
+        floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+        expandInlineReplies: Boolean = true,
+        topicLayout: String? = null,
+        directGuestBrowse: Boolean = true
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -134,7 +155,10 @@ internal object CommunityCustomization {
             hideMascot = hideMascot,
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
-            floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio)
+            floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio),
+            expandInlineReplies = expandInlineReplies,
+            topicLayout = TopicReaderLayoutMode.fromPref(topicLayout),
+            directGuestBrowse = directGuestBrowse
         )
     }
 
@@ -162,6 +186,43 @@ internal fun CustomizationSetting() {
             SettingsToggleRow(null, "记住上次查看楼层", prefs.rememberReadingFloor) {
                 CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
             }
+            SettingsToggleRow(
+                icon = null,
+                title = "未登录启动直接进入逛逛",
+                checked = prefs.directGuestBrowse,
+                hint = "跳过欢迎登录页，直接浏览社区公开内容"
+            ) {
+                CommunityCustomization.update(prefs.copy(directGuestBrowse = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = "楼层内默认展开子回复",
+                checked = prefs.expandInlineReplies,
+                hint = "关闭后可避免回复在原楼层与后续楼层重复刷屏"
+            ) {
+                CommunityCustomization.update(prefs.copy(expandInlineReplies = it))
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("帖子阅读布局", fontSize = 15.sp, color = palette.inkPrimary)
+                Text(
+                    "「官方网页版」贴近 Discourse 网页端顺序流式阅读并默认收起嵌套子回复",
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = palette.inkTertiary
+                )
+                SettingsChoices(
+                    options = TopicReaderLayoutMode.entries,
+                    selected = prefs.topicLayout,
+                    label = { it.labelZh },
+                    onSelect = { selected ->
+                        CommunityCustomization.update(prefs.copy(topicLayout = selected))
+                    }
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
             SettingsToggleRow(null, "悬浮刷新按钮", prefs.floatingRefreshButton) {
                 CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
             }

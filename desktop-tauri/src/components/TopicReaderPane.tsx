@@ -19,6 +19,7 @@ import type {
   PostItemModel,
   PostPollModel,
   TopicDetailModel,
+  TopicLayoutPref,
   TopicSummary,
   UserProfile,
 } from "../lib/types";
@@ -104,6 +105,8 @@ import {
 } from "./SecondaryScreens";
 
 import { SiteEmojiPicker } from "./SiteEmojiPicker";
+import { TopicMarkdownExportModal } from "./TopicMarkdownExportModal";
+import { OfficialTimelineRail } from "./OfficialTimelineRail";
 import { useLiveTopicReplies } from "../lib/useLiveTopicReplies";
 import {
   type InlineReplyJumpTarget,
@@ -113,7 +116,7 @@ import {
 interface TopicReaderPaneProps {
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
   resumeScrollTop?: number;
-  onViewportFloor?: (topicId: number, floor: number) => void;
+  onViewportFloor?: (topicId: number, floor: number, immediate?: boolean) => void;
   pauseLiveUpdates?: boolean;
   summary: TopicSummary | null;
   detail: TopicDetailModel | null;
@@ -168,6 +171,10 @@ interface TopicReaderPaneProps {
   cfAttentionNeeded?: boolean;
   onDismissCfAttention?: () => void;
   onFloorSeen: (topicId: number, floor: number) => void;
+  expandInlineReplies?: boolean;
+  topicLayout?: TopicLayoutPref;
+  onChangeTopicLayout?: (next: TopicLayoutPref) => void;
+  onToggleExpandInlineReplies?: (next: boolean) => void;
 }
 
 const REACTION_LABEL_MAP: Record<string, string> = {
@@ -829,7 +836,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   cfAttentionNeeded = false,
   onDismissCfAttention,
   onFloorSeen,
+  expandInlineReplies = true,
+  topicLayout = "lindo",
+  onChangeTopicLayout,
+  onToggleExpandInlineReplies,
 }) => {
+  const isOfficialLayout = topicLayout === "official";
+  const defaultExpandInlineReplies = isOfficialLayout ? false : expandInlineReplies;
   const { hideMascot } = useUiVisualMode();
   const onOpenComposer = useCallback(
     (req: ComposerLaunchRequest) => {
@@ -1110,6 +1123,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     (highest, post) => Math.max(highest, post.postNumber),
     Math.max(postCount, detail?.highestPostNumber ?? 0, summary?.highestPostNumber ?? 0)
   ), [postCount, detail?.posts, detail?.highestPostNumber, summary?.highestPostNumber]);
+  const lastFloorRef = useRef(lastFloor);
+  lastFloorRef.current = lastFloor;
+  const lastHandledInitialJumpKeyRef = useRef<string>("");
   const jumpSequence = useRef(0);
   const [pendingScroll, setPendingScroll] = useState<{
     floor: number;
@@ -1259,6 +1275,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     () => {}
   );
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [mdExportOpen, setMdExportOpen] = useState(false);
   const [locallyViewedFloors, setLocallyViewedFloors] = useState<Set<number>>(() => new Set());
   const locallyViewedRef = useRef<Set<number>>(new Set());
   const confirmedReadFloorRef = useRef(confirmedReadFloor);
@@ -1981,12 +1998,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setReturnFloor(null);
     setTocOpen(false);
     setFindOpen(false);
+    setMdExportOpen(false);
     setFootnotePopover(null);
     setRevisionModal(null);
     setReactionUsersModal(null);
     setBookmarkModalPost(null);
-    visibleFloorRef.current = 1;
-    setCurrentVisibleFloor(1);
+    const seedFloor = targetFloorRef.current && targetFloorRef.current > 0 ? targetFloorRef.current : 1;
+    visibleFloorRef.current = seedFloor;
+    setCurrentVisibleFloor(seedFloor);
+    lastHandledInitialJumpKeyRef.current = "";
     activeJumpTargetFloorRef.current = targetFloorRef.current;
     lastHandledInlineJumpNonceRef.current = 0;
     cancelActiveJumpWatch();
@@ -2065,10 +2085,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [toastMsg]);
 
   // Zero-flash synchronous layout jump BEFORE browser paint when opening a specific floor!
+  // Intentionally excludes `lastFloor` from deps and deduplicates via `lastHandledInitialJumpKeyRef`
+  // so pagination, live replies, or real `postsCount` hydration NEVER snap scroll back to floor #1.
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || !detail || detail.posts.length === 0) return;
+    const jumpKey = `${detail.id}|${targetFloor ?? 0}|${focusTargetFooter ? 1 : 0}|${targetJumpNonce}|${resumeScrollTop ?? "none"}`;
+    if (lastHandledInitialJumpKeyRef.current === jumpKey) return;
     if (resumeScrollTop !== undefined) {
+      lastHandledInitialJumpKeyRef.current = jumpKey;
       container.scrollTop = resumeScrollTop;
       clearFloorFlash();
       return;
@@ -2084,6 +2109,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         }
       }
       if (el) {
+        lastHandledInitialJumpKeyRef.current = jumpKey;
         cancelActiveJumpWatch();
         activeJumpTargetFloorRef.current = resolvedFloor;
         jumpSettlingUntilRef.current = performance.now() + 750;
@@ -2096,19 +2122,25 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             behavior: "instant" as ScrollBehavior,
           });
         alignTarget();
-        if (focusTargetFooter || highlightTargetFloor) {
-          cleanupWatch = attachJumpSettleWatch(
-            container,
-            [targetEl],
-            alignTarget,
-            focusTargetFooter ? 1500 : 650
-          );
+        // Always attach settle watch when jumping/resuming to a non-#1 floor so late image/embed
+        // layout shifts above the restored floor never drift it out of view.
+        const settleObserved: HTMLElement[] = [targetEl];
+        const contentRoot = targetEl.parentElement;
+        if (contentRoot && contentRoot !== container) {
+          settleObserved.push(contentRoot);
         }
+        cleanupWatch = attachJumpSettleWatch(
+          container,
+          settleObserved,
+          alignTarget,
+          focusTargetFooter ? 1500 : 800
+        );
         visibleFloorRef.current = resolvedFloor;
         setCurrentVisibleFloor(resolvedFloor);
         if (floorBadgeTextRef.current) {
-          const clamped = Math.min(Math.max(1, resolvedFloor), lastFloor);
-          floorBadgeTextRef.current.textContent = `${clamped} / ${lastFloor} 楼`;
+          const curLast = lastFloorRef.current;
+          const clamped = Math.min(Math.max(1, resolvedFloor), curLast);
+          floorBadgeTextRef.current.textContent = `${clamped} / ${curLast} 楼`;
         }
         if (highlightTargetFloor) {
           triggerFloorFlash(detail.id, resolvedFloor);
@@ -2118,6 +2150,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         return cleanupWatch;
       }
     } else if (!targetFloor) {
+      lastHandledInitialJumpKeyRef.current = jumpKey;
       cancelActiveJumpWatch();
       activeJumpTargetFloorRef.current = null;
       clearFloorFlash();
@@ -2128,12 +2161,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }
   }, [
     detail?.id,
+    detail?.posts.length,
     targetFloor,
     highlightTargetFloor,
     focusTargetFooter,
     targetJumpNonce,
     resumeScrollTop,
-    lastFloor,
     alignFloorElement,
     attachJumpSettleWatch,
     cancelActiveJumpWatch,
@@ -2463,6 +2496,31 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
     };
 
+    const flushImmediatePosition = () => {
+      const curDetail = detailRef.current;
+      if (!curDetail || curDetail.id !== detail.id) return;
+      const curFloor = visibleFloorRef.current;
+      if (curFloor >= 1) {
+        viewportFloorCallback.current?.(curDetail.id, curFloor, true);
+      }
+      if (pendingDwell.size > 0) {
+        let maxFloor = curFloor;
+        pendingDwell.forEach((f) => {
+          if (f > maxFloor) maxFloor = f;
+          locallyViewedRef.current.add(f);
+          seenServerBatch.add(f);
+        });
+        pendingDwell.clear();
+        onFloorSeenRef.current(curDetail.id, computeEffectiveFloor(curDetail, maxFloor));
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        flushImmediatePosition();
+      }
+    };
+
     // Immediately inspect initial viewport so visible unread dots fade out smoothly even without scrolling!
     const initRaf = requestAnimationFrame(() => {
       if (targetFloor && targetFloor > 0 && floorNumbers.includes(targetFloor)) {
@@ -2472,12 +2530,21 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     });
 
     container.addEventListener("scroll", handleScroll, { passive: true });
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", flushImmediatePosition);
+    window.addEventListener("beforeunload", flushImmediatePosition);
     return () => {
       container.removeEventListener("scroll", handleScroll);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", flushImmediatePosition);
+      window.removeEventListener("beforeunload", flushImmediatePosition);
       cancelAnimationFrame(initRaf);
       if (rafId !== 0) cancelAnimationFrame(rafId);
       if (settleTimer) clearTimeout(settleTimer);
       if (dwellTimer) clearTimeout(dwellTimer);
+      if (detailRef.current?.id === detail.id && visibleFloorRef.current >= 1) {
+        viewportFloorCallback.current?.(detail.id, visibleFloorRef.current, true);
+      }
       if (pendingDwell.size > 0 && detailRef.current?.id === detail.id && performance.now() - topicEnteredAtMs >= 450) {
         const curDetail = detailRef.current;
         let maxFloor = visibleFloorRef.current;
@@ -3671,6 +3738,55 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
           <button
             type="button"
+            data-testid="reader-export-md-btn"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setMdExportOpen(true);
+            }}
+            className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            <LinDoIcons.Download size={14} />
+            <span>导出 Markdown</span>
+          </button>
+
+          {onChangeTopicLayout && (
+            <button
+              type="button"
+              data-testid="reader-layout-toggle-btn"
+              onClick={() => {
+                const next: TopicLayoutPref = isOfficialLayout ? "lindo" : "official";
+                onChangeTopicLayout(next);
+                setToastMsg(next === "official" ? "已切换为官方网页版阅读布局" : "已切换为 LinDo 视图");
+              }}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+              style={{ color: isOfficialLayout ? "var(--brand-gold)" : "var(--ink-primary)" }}
+            >
+              <LinDoIcons.LayoutCards size={14} />
+              <span>{isOfficialLayout ? "官方阅读模式" : "切换官方布局"}</span>
+            </button>
+          )}
+
+          {onToggleExpandInlineReplies && !isOfficialLayout && (
+            <button
+              type="button"
+              data-testid="reader-inline-replies-toggle-btn"
+              onClick={() => {
+                const next = !expandInlineReplies;
+                onToggleExpandInlineReplies(next);
+                setReplyExpansion({});
+                setToastMsg(next ? "已恢复楼层内默认展开子回复" : "已关闭楼层内默认展开子回复（避免重复展示）");
+              }}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+              style={{ color: !expandInlineReplies ? "var(--brand-gold)" : "var(--ink-primary)" }}
+            >
+              <LinDoIcons.MessageCircle size={14} />
+              <span>{expandInlineReplies ? "折叠楼中楼" : "已防重复展示"}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => {
               navigator.clipboard.writeText(`https://linux.do/t/topic/${summary.id}`);
               setCopiedLink(true);
@@ -3722,14 +3838,26 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   );
 
   return (
-    <main className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col" style={{ backgroundColor: "var(--canvas)" }}>
+    <main
+      data-reader-layout={topicLayout}
+      className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col${
+        isOfficialLayout ? " lindo-reader--official" : ""
+      }`}
+      style={{ backgroundColor: "var(--canvas)" }}
+    >
       <div
         ref={scrollContainerRef}
         className="lindo-scroll lindo-reader-scroll relative flex-1 min-h-0"
         style={{ scrollPaddingTop: header.height }}
       >
         {topBar}
-        <div className="isolate mx-auto w-full max-w-[900px] px-5">
+        <div
+          key={summary.id}
+          className={`lindo-page-enter isolate mx-auto w-full px-5 ${
+            isOfficialLayout ? "flex max-w-[960px] items-start justify-center" : "max-w-[900px]"
+          }`}
+        >
+        <div className={isOfficialLayout ? "min-w-0 flex-1 max-w-[770px]" : "w-full"}>
         {/* 话题大标题与元数据区 */}
         <div
           className="pt-3.5 pb-3"
@@ -4111,7 +4239,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
                   ? targetInlineReply.replyPost
                   : null;
-              const repliesOpen = forcedInlineReply ? true : (replyExpansion[post.id] ?? true);
+              const repliesOpen = forcedInlineReply ? true : (replyExpansion[post.id] ?? defaultExpandInlineReplies);
               const remoteReplies = includeRemoteReplies
                 ? forcedInlineReply
                   ? mergeInlineReplies(expandedRepliesMap[post.id] ?? [], [forcedInlineReply])
@@ -5717,7 +5845,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         : undefined
                     }
                   >
-                    {isReplyFloor ? (
+                    {isReplyFloor || isOfficialLayout ? (
                       <div className="flex items-start gap-3">
                         {authorAvatarButton}
                         <div className="min-w-0 flex-1">
@@ -5736,7 +5864,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     )}
                   </article>
 
-                  {isReplyFloor && !isLastRenderedPost && (
+                  {isReplyFloor && !isOfficialLayout && !isLastRenderedPost && (
                     <div
                       className="ml-[46px] h-[0.5px]"
                       style={{ backgroundColor: "var(--hairline-soft)" }}
@@ -6093,6 +6221,26 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           </div>
         )}
         </div>
+        {isOfficialLayout && detail && !isLoading && (
+          <OfficialTimelineRail
+            currentFloor={currentVisibleFloor}
+            lastFloor={lastFloor}
+            createdAtLabel={detail.posts[0]?.createdAt ? formatRelativeTime(detail.posts[0].createdAt) : "#1 主楼"}
+            lastPostedLabel={summary.lastPostedAt ? formatRelativeTime(summary.lastPostedAt) : `#${lastFloor} 最新`}
+            onJumpToFloor={(floorNum) => void jumpToFloor(floorNum, undefined, true)}
+            onReplyTopic={
+              !hideQuickReplyBar && !detail.closed && !detail.archived
+                ? () =>
+                    onOpenComposer({
+                      action: "REPLY",
+                      topicId: summary.id,
+                      topicTitle: detail.title || summary.title,
+                    })
+                : undefined
+            }
+          />
+        )}
+        </div>
       </div>
 
       {/* 划词悬浮「引用并回复」胶囊（Portal 至 document.body 避免被 split-pane transform/backdrop 裁切） */}
@@ -6445,6 +6593,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           );
           return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
         })()}
+
+      {/* 导出帖子为 Markdown (.md) 弹窗 (#279) */}
+      <TopicMarkdownExportModal
+        open={mdExportOpen}
+        summary={summary}
+        detail={detail}
+        onClose={() => setMdExportOpen(false)}
+        onExportSuccess={(msg) => setToastMsg(msg)}
+      />
 
       {/* 帖子编辑历史弹窗 */}
       {revisionModal &&

@@ -142,10 +142,18 @@ export function clearUploadShortUrlCache(): void {
   }
 }
 
+let desktopEchActiveForMedia = false;
+
+export function setDesktopEchActiveForMedia(active: boolean): void {
+  desktopEchActiveForMedia = Boolean(active);
+}
+
 /**
  * Returns true if the resolved URL points to `linux.do` or `*.linux.do`
  * (meaning cross-site `<img>` from `tauri://localhost` / `http://tauri.localhost`
- * would lack `SameSite=Lax` `_t` / ITP-blocked `cf_clearance` and must use same-origin bridge).
+ * would lack `SameSite=Lax` `_t` / ITP-blocked `cf_clearance` and must use same-origin bridge),
+ * OR points to `*.ldstatic.com` while Desktop ECH gateway is active (so the main window never
+ * bypasses ECH or hits untrusted local CA on macOS 14+ / Windows / Linux).
  */
 export function needsSameOriginMediaBridge(url?: string | null): boolean {
   if (!url) return false;
@@ -153,15 +161,23 @@ export function needsSameOriginMediaBridge(url?: string | null): boolean {
     url.startsWith("/") ||
     url.startsWith("data:") ||
     url.startsWith("blob:") ||
-    url.startsWith("https://cdn.ldstatic.com/") ||
     url.startsWith("https://avatars.discourse-cdn.com/")
   ) {
+    return false;
+  }
+  if (url.startsWith("https://cdn.ldstatic.com/") && !desktopEchActiveForMedia) {
     return false;
   }
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    return host === "linux.do" || host.endsWith(".linux.do");
+    if (host === "linux.do" || host.endsWith(".linux.do")) {
+      return true;
+    }
+    if (desktopEchActiveForMedia && (host === "ldstatic.com" || host.endsWith(".ldstatic.com"))) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

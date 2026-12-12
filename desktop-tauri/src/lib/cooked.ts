@@ -482,11 +482,12 @@ export function classifyForumSpecialEmbed(
     };
   }
 
-  // 3. LINUX DO Discourse Mini Apps / MAPPs (`linux.do/apps/...`, `/apps-sandbox/...`, or embedded `linux.do` iframes)
-  const isForumAppHost = host === "linux.do" || host === "mapp.linux.do" || host === "app.linux.do";
+  // 3. LINUX DO Discourse Mini Apps / MAPPs (`linux.do/apps/...`, `/apps-sandbox/...`, `mapp.linux.do`, `app.linux.do`, or embedded `linux.do` iframes)
+  const isDedicatedMiniAppHost = host === "mapp.linux.do" || host === "app.linux.do";
+  const isForumAppHost = host === "linux.do" || isDedicatedMiniAppHost;
   const isMiniAppPath = /^\/(?:apps(?:-sandbox)?|mapp|mini-?apps?)(?:\/|$)/i.test(lowerPath);
   const isNonAppForumAsset = /^\/(?:uploads|images|user_avatar|letter_avatar|t|c|u|users|p|tag|tags)\//i.test(lowerPath);
-  if (isForumAppHost && (isMiniAppPath || (Boolean(opts?.fromIframe) && !isNonAppForumAsset))) {
+  if (isForumAppHost && (isDedicatedMiniAppHost || isMiniAppPath || (Boolean(opts?.fromIframe) && !isNonAppForumAsset))) {
     const combinedHint = `${hint} ${lowerPath} ${u.search.toLowerCase()}`;
     if (RED_ENVELOPE_HINT_RE.test(combinedHint)) {
       return {

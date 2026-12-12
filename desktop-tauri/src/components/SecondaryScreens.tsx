@@ -1,4 +1,5 @@
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
 import { isWindowActive, subscribeWindowActive } from "../lib/scrollActivity";
 import {
@@ -58,6 +59,7 @@ import type {
   CustomEmojiItem,
   DesktopUpdateInfo,
   DiagRuntimeSnapshot,
+  EchDesktopSnapshot,
   EchRoutingModePref,
   FlairInfo,
   FollowUserEntry,
@@ -1710,6 +1712,16 @@ export const DiscoverView: React.FC<{
       guestTitle: "登录后访问 Connect 中心",
       guestSub: "查看信任等级进度、保级指标与专属社区权益",
       icon: <LinDoIcons.ShieldCheck size={19} />,
+    },
+    {
+      title: "社区微应用",
+      sub: "官方微应用广场与工具",
+      url: "https://linux.do/apps",
+      color: "#0EA5E9",
+      requiresAuth: true,
+      guestTitle: "登录后访问社区微应用",
+      guestSub: "探索和使用 LINUX DO 社区微应用需先登录账号",
+      icon: <LinDoIcons.AppsGrid size={19} />,
     },
     {
       title: "全站徽章墙",
@@ -4505,6 +4517,7 @@ export const ProfileSettingsView: React.FC<{
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
+  lastViewedFloors?: Record<string, number>;
   drafts: Record<string, LocalDraftRecord>;
   knownTopics: TopicSummary[];
   onUpdatePreferences: (next: UserPreferences) => void;
@@ -4552,6 +4565,12 @@ export const ProfileSettingsView: React.FC<{
   connectionPending?: boolean;
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
+  echStatus?: EchDesktopSnapshot | null;
+  platform?: string;
+  isWideLayout?: boolean;
+  activeWorkspaceTopicId?: number | null;
+  onWorkspaceActiveChange?: (active: boolean) => void;
+  onOpenTopicInWorkspace?: (topicId: number, title: string, targetFloor?: number) => void;
 }> = ({
   isAuthorized,
   isDark,
@@ -4559,6 +4578,7 @@ export const ProfileSettingsView: React.FC<{
   savedAccounts,
   preferences,
   readFloors,
+  lastViewedFloors = {},
   drafts,
   knownTopics,
   onUpdatePreferences,
@@ -4592,10 +4612,26 @@ export const ProfileSettingsView: React.FC<{
   onConsumeOpenSheetRequest,
   lastVerifiedAtMs = null,
   onTriggerVerify,
+  echStatus = null,
+  platform = "windows",
+  isWideLayout = false,
+  activeWorkspaceTopicId = null,
+  onWorkspaceActiveChange,
+  onOpenTopicInWorkspace,
 }) => {
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "theme" | "density" | "font" | "custom" | null
+    "appearance" | "themeStyle" | "theme" | "density" | "topicLayout" | "font" | "custom" | "network" | null
   >(null);
+  const [customDohDraft, setCustomDohDraft] = useState(preferences.customDohUrl ?? "");
+  const [customDohFeedback, setCustomDohFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    setCustomDohDraft(preferences.customDohUrl ?? "");
+  }, [preferences.customDohUrl]);
+  useEffect(() => {
+    if (!customDohFeedback) return;
+    const t = setTimeout(() => setCustomDohFeedback(null), 3200);
+    return () => clearTimeout(t);
+  }, [customDohFeedback]);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
     | "history"
@@ -4608,6 +4644,34 @@ export const ProfileSettingsView: React.FC<{
     | null
   >(null);
   const [showAuthorFeedback, setShowAuthorFeedback] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const isPersonalWorkspaceInline = Boolean(
+    isWideLayout &&
+      (subSheet === "bookmarks" ||
+        subSheet === "history" ||
+        subSheet === "drafts" ||
+        subSheet === "activity")
+  );
+  useEffect(() => {
+    onWorkspaceActiveChange?.(isPersonalWorkspaceInline);
+  }, [isPersonalWorkspaceInline, onWorkspaceActiveChange]);
+  useEffect(() => {
+    return () => {
+      onWorkspaceActiveChange?.(false);
+    };
+  }, [onWorkspaceActiveChange]);
+  const openTopicFromPersonalList = (
+    tid: number,
+    title: string,
+    floor?: number
+  ) => {
+    if (isPersonalWorkspaceInline && onOpenTopicInWorkspace) {
+      onOpenTopicInWorkspace(tid, title, floor);
+    } else {
+      setSubSheet(null);
+      onOpenTopicById(tid, title, floor);
+    }
+  };
 
   useEffect(() => {
     if (!showAuthorFeedback) return;
@@ -5065,6 +5129,8 @@ export const ProfileSettingsView: React.FC<{
       className="flex h-full w-full flex-col"
       style={{ backgroundColor: "var(--card-surface)" }}
     >
+      {!isPersonalWorkspaceInline && (
+        <>
       {/* 顶栏：我的 + 昼夜切换 */}
       <header
         onMouseDown={handleTitlebarMouseDown}
@@ -5490,6 +5556,42 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
+            <ExpandableSetting
+              icon={<LinDoIcons.LayoutCards size={19} />}
+              title="帖子阅读布局"
+              value={preferences.topicLayout === "official" ? "官方网页版" : "LinDo 视图"}
+              expanded={expandedRow === "topicLayout"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "topicLayout" ? null : "topicLayout")
+              }
+            >
+              <div className="space-y-1.5" data-testid="settings-topic-layout-panel">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "lindo" as const, label: "LinDo 视图" },
+                    { key: "official" as const, label: "官方网页版" },
+                  ]}
+                  selected={preferences.topicLayout === "official" ? "official" : "lindo"}
+                  onSelect={(nextLayout) =>
+                    onUpdatePreferences({ ...preferences, topicLayout: nextLayout })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {preferences.topicLayout === "official"
+                    ? "官方网页版：对齐 linux.do 网页习惯（统一左侧头像列、宽屏右侧竖向时间轴、默认折叠楼中楼减少重复）"
+                    : "LinDo 视图（默认）：宽屏现代阅读排布，突出主贴正文与楼中楼对话上下文"}
+                </p>
+              </div>
+            </ExpandableSetting>
+            <ToggleSettingRow
+              icon={<LinDoIcons.MessageCircle size={19} />}
+              title="默认展开楼中楼"
+              hint="关闭后仅按楼层顺序展示，避免同一评论在原楼层与后续楼层重复出现（仍可手动点开查看）"
+              checked={preferences.expandInlineReplies !== false}
+              onChange={(expandInlineReplies) =>
+                onUpdatePreferences({ ...preferences, expandInlineReplies })
+              }
+            />
           </div>
 
           {/* 5. 定制 */}
@@ -5504,9 +5606,24 @@ export const ProfileSettingsView: React.FC<{
                 <ToggleSettingRow title="自动打开首页第一帖"
                   checked={preferences.autoOpenFirstTopic === true}
                   onChange={(autoOpenFirstTopic) => onUpdatePreferences({ ...preferences, autoOpenFirstTopic })} />
-                <ToggleSettingRow title="保留多个打开的帖子"
+                <ToggleSettingRow
+                  title="保留多个打开的帖子"
                   checked={Boolean(preferences.keepOpenTopics)}
-                  onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
+                  onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })}
+                />
+                <ToggleSettingRow title="记住上次查看楼层"
+                  checked={preferences.rememberReadingFloor !== false}
+                  onChange={(rememberReadingFloor) =>
+                    onUpdatePreferences({ ...preferences, rememberReadingFloor })
+                  } />
+                <ToggleSettingRow
+                  title="未登录启动直接进入逛逛"
+                  hint="未登录打开客户端时跳过欢迎登录页，直接浏览公开社区内容"
+                  checked={preferences.directGuestBrowse !== false}
+                  onChange={(directGuestBrowse) =>
+                    onUpdatePreferences({ ...preferences, directGuestBrowse })
+                  }
+                />
                 <ToggleSettingRow
                   title="悬浮刷新按钮"
                   checked={preferences.floatingRefreshButton === true}
@@ -5543,6 +5660,169 @@ export const ProfileSettingsView: React.FC<{
           {/* 6. 通用 */}
           <div className="lindo-hairline-b">
             <GroupHeader title="通用" />
+            {(() => {
+              const rawMode = (preferences.echRoutingMode || "smart_auto").toLowerCase();
+              const normalizedMode: "smart_auto" | "ech_priority" | "system_default" =
+                rawMode === "ech_priority" || rawMode === "direct_only"
+                  ? "ech_priority"
+                  : rawMode === "system_default"
+                    ? "system_default"
+                    : "smart_auto";
+              const modeLabelMap = {
+                smart_auto: "智能推荐",
+                ech_priority: "直连优先",
+                system_default: "系统默认",
+              } as const;
+              const modeDescMap = {
+                smart_auto:
+                  "无代理时自动启用 ECH 免代理直连；检测到系统代理、TUN 或 Fake-IP 旁路由时自动让行；探活不通自动回退系统默认网络。",
+                ech_priority:
+                  "优先通过内置 ECH + DoH 直连规避代理弹盾（全局 TUN 接管时自动回退）。",
+                system_default:
+                  "关闭内置 ECH 直连，100% 沿用系统默认 DNS 与网络栈（旁路由/透明代理环境推荐）。",
+              } as const;
+              const validateCustomDoh = (raw: string): { ok: true; value: string } | { ok: false; error: string } => {
+                const trimmed = raw.trim();
+                if (!trimmed) return { ok: true, value: "" };
+                if (!/^https:\/\//i.test(trimmed)) {
+                  return { ok: false, error: "自定义 DoH 必须以 https:// 开头" };
+                }
+                if (/\s/.test(trimmed)) {
+                  return { ok: false, error: "自定义 DoH 地址不能包含空白字符" };
+                }
+                try {
+                  const u = new URL(trimmed);
+                  if (u.username || u.password) {
+                    return { ok: false, error: "自定义 DoH 不支持内嵌账号密码" };
+                  }
+                  const host = u.hostname.toLowerCase();
+                  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "0.0.0.0") {
+                    return { ok: false, error: "自定义 DoH 主机名无效" };
+                  }
+                  const cleanPath = u.pathname && u.pathname !== "/" ? u.pathname : "/dns-query";
+                  const portPart = u.port && u.port !== "443" ? `:${u.port}` : "";
+                  return { ok: true, value: `https://${host}${portPart}${cleanPath}` };
+                } catch {
+                  return { ok: false, error: "自定义 DoH 地址格式无效" };
+                }
+              };
+              const applyCustomDoh = () => {
+                const check = validateCustomDoh(customDohDraft);
+                if (!check.ok) {
+                  setCustomDohFeedback({ ok: false, text: check.error });
+                  return;
+                }
+                setCustomDohDraft(check.value);
+                onUpdatePreferences({ ...preferences, customDohUrl: check.value });
+                setCustomDohFeedback({
+                  ok: true,
+                  text: check.value ? "已应用自定义 DoH" : "已恢复内置 DoH",
+                });
+              };
+              return (
+                <ExpandableSetting
+                  icon={<LinDoIcons.Globe size={19} />}
+                  title="网络模式与 DoH"
+                  value={modeLabelMap[normalizedMode]}
+                  expanded={expandedRow === "network"}
+                  onToggle={() =>
+                    setExpandedRow((prev) => (prev === "network" ? null : "network"))
+                  }
+                >
+                  <div className="space-y-3" data-testid="settings-network-routing-panel">
+                    <SettingsSegmentedChoices
+                      options={[
+                        { key: "smart_auto" as const, label: "智能推荐" },
+                        { key: "ech_priority" as const, label: "直连优先" },
+                        { key: "system_default" as const, label: "系统默认" },
+                      ]}
+                      selected={normalizedMode}
+                      onSelect={(nextMode) => {
+                        if (nextMode !== normalizedMode) {
+                          onUpdatePreferences({
+                            ...preferences,
+                            echRoutingMode: nextMode,
+                          });
+                        }
+                      }}
+                    />
+                    <div className="text-[12px] font-medium" style={{ color: "var(--active-chip-text)" }}>
+                      {echStatus?.statusSubtitle || modeDescMap[normalizedMode]}
+                    </div>
+                    <div className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                      {modeDescMap[normalizedMode]}
+                    </div>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11.5px] font-medium" style={{ color: "var(--ink-secondary)" }}>
+                        自定义 DoH 地址（可选，留空使用内置国内 DoH）
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={customDohDraft}
+                          onChange={(e) => setCustomDohDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              applyCustomDoh();
+                            }
+                          }}
+                          placeholder="https://dns.alidns.com/dns-query"
+                          data-testid="settings-custom-doh-input"
+                          className="min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-[12.5px] outline-none"
+                          style={{
+                            backgroundColor: "var(--subtle-surface)",
+                            border: "0.5px solid var(--hairline)",
+                            color: "var(--ink-primary)",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={applyCustomDoh}
+                          data-testid="settings-custom-doh-save"
+                          className="shrink-0 rounded-lg px-3 py-1.5 text-[12px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: "var(--active-chip-bg)",
+                            color: "var(--active-chip-text)",
+                          }}
+                        >
+                          应用
+                        </button>
+                        {(customDohDraft || preferences.customDohUrl) && (
+                          <button
+                            type="button"
+                            data-testid="settings-custom-doh-reset"
+                            onClick={() => {
+                              setCustomDohDraft("");
+                              onUpdatePreferences({ ...preferences, customDohUrl: "" });
+                              setCustomDohFeedback({ ok: true, text: "已恢复内置 DoH" });
+                            }}
+                            className="shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] cursor-pointer"
+                            style={{
+                              backgroundColor: "var(--subtle-surface)",
+                              border: "0.5px solid var(--hairline)",
+                              color: "var(--ink-secondary)",
+                            }}
+                          >
+                            恢复默认
+                          </button>
+                        )}
+                      </div>
+                      {customDohFeedback && (
+                        <div
+                          className="text-[11.5px]"
+                          style={{
+                            color: customDohFeedback.ok ? "var(--active-chip-text)" : "#EF4444",
+                          }}
+                        >
+                          {customDohFeedback.text}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </ExpandableSetting>
+              );
+            })()}
             {(() => {
               const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
               return (
@@ -5617,6 +5897,12 @@ export const ProfileSettingsView: React.FC<{
                 )}
               </>
             )}
+            <SettingRow
+              icon={<LinDoIcons.Terminal size={19} />}
+              title="快捷键说明"
+              value={platform === "macos" ? "⌘W · Ctrl+Tab · ⌘K" : "Ctrl+W · Ctrl+Tab · Ctrl+K"}
+              onClick={() => setShowShortcutsModal(true)}
+            />
             <SettingRow
               icon={<LinDoIcons.MessageCircle size={19} />}
               title="问题与建议反馈"
@@ -5693,6 +5979,8 @@ export const ProfileSettingsView: React.FC<{
           )}
         </div>
       </div>
+        </>
+      )}
 
       {/* Beta 测试版体验确认框 */}
       {showBetaConfirm && (
@@ -5779,26 +6067,140 @@ export const ProfileSettingsView: React.FC<{
         />
       )}
 
-      {/* 快捷子抽屉：收藏 / 历史 / 草稿 / 活动 / 关注与粉丝 / 徽章 / 诊断 / 关于 */}
+      {/* 快捷子抽屉：宽屏个人入口（收藏/历史/草稿/活动）内联为类首页左侧栏；其余保持弹窗 */}
       {subSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
-          onClick={() => setSubSheet(null)}
+          data-testid={isPersonalWorkspaceInline ? "profile-personal-workspace" : undefined}
+          className={
+            isPersonalWorkspaceInline
+              ? "flex h-full w-full flex-col overflow-hidden"
+              : "fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
+          }
+          onClick={isPersonalWorkspaceInline ? undefined : () => setSubSheet(null)}
         >
           <div
-            className={`flex flex-col rounded-2xl shadow-2xl overflow-hidden ${
-              subSheet === "about"
-                ? "w-[420px]"
-                : subSheet === "diagnostics"
-                  ? "h-[min(660px,84vh)] w-[680px] max-w-full"
-                  : "h-[min(640px,82vh)] w-[640px] max-w-full"
-            }`}
-            style={{
-              backgroundColor: "var(--card-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-            onClick={(e) => e.stopPropagation()}
+            className={
+              isPersonalWorkspaceInline
+                ? "flex h-full w-full flex-col overflow-hidden"
+                : `flex flex-col rounded-2xl shadow-2xl overflow-hidden ${
+                    subSheet === "about"
+                      ? "w-[420px]"
+                      : subSheet === "diagnostics"
+                        ? "h-[min(660px,84vh)] w-[680px] max-w-full"
+                        : "h-[min(640px,82vh)] w-[640px] max-w-full"
+                  }`
+            }
+            style={
+              isPersonalWorkspaceInline
+                ? { backgroundColor: "var(--card-surface)" }
+                : {
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                  }
+            }
+            onClick={isPersonalWorkspaceInline ? undefined : (e) => e.stopPropagation()}
           >
+            {isPersonalWorkspaceInline ? (
+              <header
+                onMouseDown={handleTitlebarMouseDown}
+                className="lindo-hairline-b flex h-[50px] shrink-0 items-center justify-between gap-2 px-3"
+              >
+                <div className="flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="返回我的"
+                    title="返回我的设置"
+                    onClick={() => setSubSheet(null)}
+                    className="lindo-no-drag lindo-interactive flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium cursor-pointer shrink-0"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <LinDoIcons.ArrowLeft size={15} />
+                    <span>我的</span>
+                  </button>
+                  <span
+                    className="mx-0.5 h-3.5 w-[0.5px] shrink-0"
+                    style={{ backgroundColor: "var(--hairline)" }}
+                  />
+                  <div
+                    role="tablist"
+                    aria-label="个人入口切换"
+                    className="lindo-no-drag flex items-center gap-0.5 overflow-x-auto"
+                  >
+                    {(
+                      [
+                        {
+                          key: "bookmarks" as const,
+                          label: "收藏",
+                          guestTitle: "登录后使用我的收藏",
+                          guestSub: "随时收藏干货好帖，跨端同步书签记录",
+                        },
+                        { key: "history" as const, label: "历史", guestTitle: "", guestSub: "" },
+                        { key: "drafts" as const, label: "草稿", guestTitle: "", guestSub: "" },
+                        {
+                          key: "activity" as const,
+                          label: "活动",
+                          guestTitle: "登录后查看个人动态",
+                          guestSub: "登录 LINUX DO 账号后可查看发帖、回复与点赞记录",
+                        },
+                      ]
+                    ).map((tab) => {
+                      const active = subSheet === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => {
+                            if ((tab.key === "bookmarks" || tab.key === "activity") && !isAuthorized) {
+                              onRequestGuestLogin(tab.guestTitle, tab.guestSub);
+                            } else {
+                              setSubSheet(tab.key);
+                            }
+                          }}
+                          className="lindo-interactive relative whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13.5px] cursor-pointer"
+                          style={{
+                            color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                            fontWeight: active ? 600 : 500,
+                            backgroundColor: active ? "var(--subtle-surface)" : "transparent",
+                          }}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="lindo-no-drag flex shrink-0 items-center gap-1">
+                  {subSheet === "drafts" && (localDraftList.length > 0 || cloudDrafts.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowClearAllDraftsConfirm(true)}
+                      className="lindo-interactive rounded-lg px-2 py-1 text-[11.5px] cursor-pointer"
+                      style={{ color: "#EF4444" }}
+                    >
+                      清空草稿
+                    </button>
+                  )}
+                  {subSheet === "history" && localHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        clearLocalTopicHistory();
+                        setLocalHistory([]);
+                        await clearReadHistoryInRust().catch(() => {});
+                        onHistoryCleared();
+                        setToast("已清空本地阅读记录");
+                      }}
+                      className="lindo-interactive rounded-lg px-2 py-1 text-[11.5px] cursor-pointer"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      清空本地
+                    </button>
+                  )}
+                </div>
+              </header>
+            ) : (
             <div
               className={`flex shrink-0 items-center justify-between px-5 ${
                 subSheet === "diagnostics"
@@ -5929,6 +6331,7 @@ export const ProfileSettingsView: React.FC<{
                 </button>
               </div>
             </div>
+            )}
 
             {/* 二级切换标签栏 / 阅读历史搜索栏 */}
             {subSheet === "history" && (
@@ -6218,17 +6621,19 @@ export const ProfileSettingsView: React.FC<{
                       const excerptText = bm.excerpt
                         ? String(bm.excerpt).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
                         : "";
+                      const bmTopicId = Number(bm.topic_id || bm.bookmarkable_id);
+                      const isSelectedBm = isPersonalWorkspaceInline && activeWorkspaceTopicId === bmTopicId;
                       return (
                         <div
                           key={bm.id}
                           className="flex items-start justify-between gap-2 px-4 py-3"
+                          style={isSelectedBm ? { backgroundColor: "var(--selected-card-bg)" } : undefined}
                         >
                           <button
                             type="button"
                             onClick={() => {
-                              setSubSheet(null);
-                              onOpenTopicById(
-                                Number(bm.topic_id || bm.bookmarkable_id),
+                              openTopicFromPersonalList(
+                                bmTopicId,
                                 String(bm.title || bm.fancy_title || "收藏话题"),
                                 floorNum
                               );
@@ -6398,6 +6803,8 @@ export const ProfileSettingsView: React.FC<{
 
                   // 1. 优先展示本次/本地真实访问记录（含完整标题、作者、分类、时间）
                   for (const loc of localHistory) {
+                    const savedLast = lastViewedFloors[String(loc.topicId)];
+                    const savedRead = readFloors[String(loc.topicId)];
                     mergedMap.set(loc.topicId, {
                       topicId: loc.topicId,
                       title: loc.title,
@@ -6408,13 +6815,18 @@ export const ProfileSettingsView: React.FC<{
                       authorAvatar: loc.authorAvatar,
                       replyCount: loc.replyCount,
                       timeIso: loc.visitedAt,
-                      resumeFloor: readFloors[String(loc.topicId)] || undefined,
+                      resumeFloor: savedLast ?? savedRead ?? undefined,
                     });
                   }
 
-                  // 2. 合并服务端跨设备 `/read.json` 完整阅读历史
+                  // 2. 合并服务端跨设备 `/read.json` 完整阅读历史（不丢弃服务端 lastReadPostNumber！）
                   for (const st of historyTopics) {
-                    if (!mergedMap.has(st.id)) {
+                    const existing = mergedMap.get(st.id);
+                    const savedLast = lastViewedFloors[String(st.id)];
+                    const mergedFloor =
+                      savedLast ??
+                      (Math.max(readFloors[String(st.id)] || 0, st.lastReadPostNumber || 0) || undefined);
+                    if (!existing) {
                       mergedMap.set(st.id, {
                         topicId: st.id,
                         title: st.title,
@@ -6427,9 +6839,10 @@ export const ProfileSettingsView: React.FC<{
                         replyCount: st.replyCount,
                         timeIso: st.lastPostedAt || st.createdAt,
                         tags: st.tags,
-                        resumeFloor:
-                          readFloors[String(st.id)] || st.lastReadPostNumber || undefined,
+                        resumeFloor: mergedFloor,
                       });
+                    } else if (mergedFloor && (!existing.resumeFloor || savedLast === undefined && mergedFloor > existing.resumeFloor)) {
+                      existing.resumeFloor = mergedFloor;
                     }
                   }
 
@@ -6574,15 +6987,16 @@ export const ProfileSettingsView: React.FC<{
                           h.categoryName || "",
                           h.categoryColorHex
                         );
+                        const isSelectedHist = isPersonalWorkspaceInline && activeWorkspaceTopicId === h.topicId;
                         return (
                           <button
                             key={h.topicId}
                             type="button"
                             onClick={() => {
-                              setSubSheet(null);
-                              onOpenTopicById(h.topicId, h.title, h.resumeFloor);
+                              openTopicFromPersonalList(h.topicId, h.title, h.resumeFloor);
                             }}
                             className="cursor-pointer flex w-full items-start gap-3 px-4 py-3 text-left"
+                            style={isSelectedHist ? { backgroundColor: "var(--selected-card-bg)" } : undefined}
                           >
                             <AvatarWithFlair
                               username={h.authorUsername}
@@ -7003,8 +7417,7 @@ export const ProfileSettingsView: React.FC<{
                             type="button"
                             onClick={() => {
                               if (isReplyPending && item.topicId) {
-                                setSubSheet(null);
-                                onOpenTopicById(item.topicId, item.title || "待审核话题", 1);
+                                openTopicFromPersonalList(item.topicId, item.title || "待审核话题", 1);
                               } else {
                                 setExpandedPendingId((prev) => (prev === item.id ? null : item.id));
                               }
@@ -7116,19 +7529,21 @@ export const ProfileSettingsView: React.FC<{
                       const catMeta = catId ? findCategoryMeta(catId) : undefined;
                       const cv = catMeta ? resolveCategoryVisual(catMeta.name, catMeta.colorHex) : null;
                       const postNum = Number(act.post_number || 1);
+                      const actTopicId = Number(act.topic_id);
+                      const isSelectedAct = isPersonalWorkspaceInline && activeWorkspaceTopicId === actTopicId;
                       return (
                         <button
                           key={`${act.topic_id}_${act.post_number}_${idx}`}
                           type="button"
                           onClick={() => {
-                            setSubSheet(null);
-                            onOpenTopicById(
-                              Number(act.topic_id),
+                            openTopicFromPersonalList(
+                              actTopicId,
                               String(act.title || "社区动态"),
                               postNum
                             );
                           }}
                           className="cursor-pointer flex w-full flex-col px-4 py-3 text-left"
+                          style={isSelectedAct ? { backgroundColor: "var(--selected-card-bg)" } : undefined}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span
@@ -8063,6 +8478,13 @@ export const ProfileSettingsView: React.FC<{
             </div>
           </div>
         </div>
+      )}
+
+      {showShortcutsModal && (
+        <KeyboardShortcutsModal
+          isMacos={platform === "macos"}
+          onClose={() => setShowShortcutsModal(false)}
+        />
       )}
 
       {showAuthorFeedback && (

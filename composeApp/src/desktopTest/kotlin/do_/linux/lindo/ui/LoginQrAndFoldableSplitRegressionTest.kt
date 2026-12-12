@@ -108,6 +108,8 @@ class LoginQrAndFoldableSplitRegressionTest {
         LinuxDoRepository.clearTransientRateLimit()
         ScreenTrackEngine.resetSessionState()
         UserPresenceService.setAppForeground(true)
+        CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null, directGuestBrowse = false)
+        do_.linux.lindo.core.site.IncomingDeepLinkBus.resetForTest()
 
         var safety = 0
         while (BackNavigationBridge.hasActiveInterceptors && safety++ < 20) {

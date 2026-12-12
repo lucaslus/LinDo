@@ -96,8 +96,40 @@ struct GatewayStatusPayload {
     last_ech_accepted: bool,
     #[serde(rename = "lastBindErrno")]
     last_bind_errno: i32,
+    #[serde(rename = "customDohUrl")]
+    custom_doh_url: String,
     #[serde(rename = "lastError")]
     last_error: String,
+}
+
+pub fn set_custom_doh_url(raw: &str) -> Result<String, String> {
+    let normalized = doh::set_custom_doh_url(raw)?;
+    let warm_doh = {
+        let guard = gateway_lock().lock();
+        if let Some(ref state) = *guard {
+            state.doh.clear_caches_for_doh_change();
+            state.upstream.clear_h2_pool();
+            if state.server.route_mode() == proxy::GatewayRouteMode::EchDirect {
+                Some(Arc::clone(&state.doh))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(doh_ref) = warm_doh {
+        if let Ok(rt) = runtime() {
+            rt.spawn(async move {
+                let _ = doh_ref.get_ech_and_sticky_ip().await;
+            });
+        }
+    }
+    Ok(normalized)
+}
+
+pub fn current_custom_doh_url() -> String {
+    doh::current_custom_doh_url()
 }
 
 pub fn generate_ca_json() -> Result<String, String> {
@@ -345,14 +377,16 @@ pub fn rotate_sticky_ip() {
         })
     };
     if let Some((handle, bypass, is_ech_direct, doh, upstream)) = meta {
-        if is_ech_direct {
-            doh.note_degraded_current_sticky_ip();
+        if !is_ech_direct {
+            upstream.clear_h2_pool();
+            return;
         }
+        doh.note_degraded_current_sticky_ip();
         net_bind::update_network(handle, bypass);
         let new_gen = net_bind::network_gen();
         upstream.clear_h2_pool();
-        if is_ech_direct {
-            let _ = doh.try_advance_sticky_ip_for_gen_sync(new_gen);
+        let advanced = doh.try_advance_sticky_ip_for_gen_sync(new_gen);
+        if advanced.is_none() {
             if let Ok(rt) = runtime() {
                 rt.spawn(async move {
                     doh.refresh_sticky_ip_after_rotation().await;
@@ -441,6 +475,7 @@ pub fn get_status_json() -> String {
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
             last_bind_errno: net_bind::last_bind_errno(),
+            custom_doh_url: doh::current_custom_doh_url(),
             last_error: last_error_string(),
         }
     } else {
@@ -456,6 +491,7 @@ pub fn get_status_json() -> String {
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
             last_bind_errno: net_bind::last_bind_errno(),
+            custom_doh_url: doh::current_custom_doh_url(),
             last_error: last_error_string(),
         }
     };
@@ -662,6 +698,32 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeGetStatus
     new_jstring(&env, &json)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeSetCustomDohUrl<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    url: JString<'local>,
+) -> jstring {
+    let raw = if url.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&url) {
+            Ok(s) => s.to_string_lossy().into_owned(),
+            Err(_) => {
+                set_last_error("invalid customDohUrl JNI string");
+                return new_jstring(&env, "__ERR__:invalid JNI string");
+            }
+        }
+    };
+    match set_custom_doh_url(&raw) {
+        Ok(normalized) => new_jstring(&env, &normalized),
+        Err(err) => {
+            set_last_error(err.clone());
+            new_jstring(&env, &format!("__ERR__:{err}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,6 +734,34 @@ mod tests {
     use base64::Engine as _;
     use boring2::ssl::{Ssl, SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
     use boring2::x509::store::X509StoreBuilder;
+
+    #[test]
+    fn test_parse_custom_doh_url_variants() {
+        assert_eq!(doh::parse_custom_doh_url("").unwrap(), None);
+        assert_eq!(doh::parse_custom_doh_url("   ").unwrap(), None);
+
+        let ip_doh = doh::parse_custom_doh_url("https://223.5.5.5/dns-query")
+            .unwrap()
+            .expect("ip doh");
+        assert_eq!(ip_doh.ip, Some(Ipv4Addr::new(223, 5, 5, 5)));
+        assert_eq!(ip_doh.port, 443);
+        assert_eq!(ip_doh.path, "/dns-query");
+        assert_eq!(ip_doh.raw_url, "https://223.5.5.5/dns-query");
+
+        let domain_doh = doh::parse_custom_doh_url("https://dns.alidns.com:8443")
+            .unwrap()
+            .expect("domain doh");
+        assert_eq!(domain_doh.ip, None);
+        assert_eq!(domain_doh.host, "dns.alidns.com");
+        assert_eq!(domain_doh.port, 8443);
+        assert_eq!(domain_doh.path, "/dns-query");
+        assert_eq!(domain_doh.raw_url, "https://dns.alidns.com:8443/dns-query");
+
+        assert!(doh::parse_custom_doh_url("http://223.5.5.5/dns-query").is_err());
+        assert!(doh::parse_custom_doh_url("https://127.0.0.1/dns-query").is_err());
+        assert!(doh::parse_custom_doh_url("https://localhost/dns-query").is_err());
+        assert!(doh::parse_custom_doh_url("https://user:pass@dns.google/dns-query").is_err());
+    }
     use foreign_types::ForeignTypeRef;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

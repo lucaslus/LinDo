@@ -5370,10 +5370,14 @@ object LinuxDoRepository {
                 if (encodedTag == null) "$catPrefix$sortSuffix" else "tags/$catPrefix/$encodedTag$sortSuffix"
             }
             encodedTag != null -> "tag/$encodedTag$sortSuffix"
+            sortMode == "created" -> "latest.json"
             else -> path
         }
 
         val queryParams = mutableListOf("no_definitions=true")
+        if (sortMode == "created") {
+            queryParams.add("order=created")
+        }
         if (sortMode == "top" && !topPeriod.isNullOrBlank()) {
             queryParams.add("period=$topPeriod")
         }
@@ -6252,6 +6256,29 @@ object LinuxDoRepository {
                     val text = rawRes.second.trim()
                     if (text.isNotEmpty()) return@withContext text
                 }
+            }
+        }
+        null
+    }
+
+    /**
+     * 拉取整帖原始 Markdown 文本 (`GET /raw/{topicId}`)，用于「导出为 Markdown」整帖导出模式
+     */
+    suspend fun fetchTopicRawMarkdown(topicId: Int): String? = withContext(Dispatchers.IO) {
+        if (topicId <= 0) return@withContext null
+        val rawRes = executeHttp(
+            url = "https://linux.do/raw/$topicId",
+            method = "GET",
+            extraHeaders = mapOf("Accept" to "text/plain"),
+            preserveFailure = true
+        )
+        if (rawRes != null && rawRes.first in 200..299 && !looksLikeCloudflareChallenge(rawRes.second)) {
+            val trimmedStart = rawRes.second.trimStart()
+            if (!trimmedStart.startsWith("<!DOCTYPE", ignoreCase = true) &&
+                !trimmedStart.startsWith("<html", ignoreCase = true)
+            ) {
+                val text = rawRes.second.trim()
+                if (text.isNotEmpty()) return@withContext text
             }
         }
         null
@@ -9422,7 +9449,7 @@ object LinuxDoRepository {
                 originalPoster = op,
                 participantAvatars = posters
             )
-        }
+        }.distinctBy { it.id }
     }
 
     data class UserVisualMeta(

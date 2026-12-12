@@ -813,6 +813,21 @@ export async function recordReadFloorInRust(topicId: number, floor: number): Pro
   return invoke("record_read_floor", { topicId, floor });
 }
 
+export async function recordLastViewedFloorInRust(
+  topicId: number,
+  floor: number,
+  immediate = false
+): Promise<void> {
+  return invoke("record_last_viewed_floor", { topicId, floor, immediate });
+}
+
+export async function exportTopicMarkdownInRust(
+  fileName: string,
+  content: string
+): Promise<string> {
+  return invoke<string>("export_topic_markdown", { fileName, content });
+}
+
 export async function clearReadHistoryInRust(): Promise<void> {
   return invoke("clear_read_history");
 }
@@ -2034,7 +2049,11 @@ export async function fetchTopicFeed(params: {
   }
 
   // Standard Discourse topic list routes (aligned 1:1 with LinDoNetworkStack.kt lines 3153–3202)
-  const sortSuffix = ["top", "new", "unread", "hot"].includes(sort) ? `/l/${sort}.json` : ".json";
+  const isCreatedOrder = sort === "created";
+  const effectiveSort = isCreatedOrder ? "latest" : sort;
+  const sortSuffix = ["top", "new", "unread", "hot"].includes(effectiveSort)
+    ? `/l/${effectiveSort}.json`
+    : ".json";
   let basePath: string;
   const encodedTag = params.tag?.trim() ? encodeURIComponent(params.tag.trim()) : null;
   if (params.categoryId) {
@@ -2048,11 +2067,14 @@ export async function fetchTopicFeed(params: {
   } else if (encodedTag) {
     basePath = `tag/${encodedTag}${sortSuffix}`;
   } else {
-    basePath = `${sort}.json`;
+    basePath = `${effectiveSort}.json`;
   }
 
   const qs = ["no_definitions=true"];
-  if (sort === "top") {
+  if (isCreatedOrder) {
+    qs.push("order=created");
+  }
+  if (effectiveSort === "top") {
     qs.push(`period=${encodeURIComponent(params.topPeriod || "daily")}`);
   }
   if (page > 0) {
@@ -4481,6 +4503,25 @@ export async function fetchPostRawMarkdown(postId: number): Promise<string> {
   const raw = data?.raw ?? data?.post?.raw;
   if (typeof raw !== "string" || !raw.trim()) throw new SiteError("无法读取原帖正文，请重新打开编辑器");
   return raw;
+}
+
+/**
+ * Fetches Discourse's full plain-text raw Markdown export for a topic (`/raw/{topicId}`).
+ * Fails softly (returns null) if blocked, rate-limited, or non-text so callers fall back to loaded posts.
+ */
+export async function fetchTopicRawMarkdown(topicId: number): Promise<string | null> {
+  if (!Number.isFinite(topicId) || topicId <= 0) return null;
+  try {
+    const res = await siteRequest(`https://linux.do/raw/${topicId}`, "GET", undefined, {
+      Accept: "text/plain, text/markdown;q=0.9, */*;q=0.8",
+    });
+    if (res.status < 200 || res.status >= 300 || res.isChallenge) return null;
+    const body = (res.body || "").trim();
+    if (!body || /^<!doctype html|^<html/i.test(body)) return null;
+    return body;
+  } catch {
+    return null;
+  }
 }
 
 export async function publishTopic(params: {

@@ -659,7 +659,12 @@ fn is_ecosystem_subdomain_cookie(domain: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         clean.as_str(),
-        "credit.linux.do" | "cdk.linux.do" | "hub.linux.do" | "lottery.linux.do"
+        "credit.linux.do"
+            | "cdk.linux.do"
+            | "hub.linux.do"
+            | "lottery.linux.do"
+            | "mapp.linux.do"
+            | "app.linux.do"
     )
 }
 
