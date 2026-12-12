@@ -147,6 +147,8 @@ pub struct SavedAccountEntry {
     #[serde(default)]
     pub read_floors: HashMap<String, i32>,
     #[serde(default)]
+    pub last_viewed_floors: HashMap<String, i32>,
+    #[serde(default)]
     pub drafts: HashMap<String, LocalDraftRecord>,
     #[serde(default)]
     pub pinned_topics: Vec<PinnedTopicRecord>,
@@ -195,6 +197,17 @@ pub struct UserPreferences {
     /// "smart_auto" | "ech_priority" | "system_default"
     #[serde(default = "default_ech_routing_mode")]
     pub ech_routing_mode: String,
+    #[serde(default)]
+    pub custom_doh_url: String,
+    #[serde(default = "default_true")]
+    pub remember_reading_floor: bool,
+    #[serde(default = "default_true")]
+    pub expand_inline_replies: bool,
+    /// "lindo" | "official"
+    #[serde(default = "default_topic_layout")]
+    pub topic_layout: String,
+    #[serde(default = "default_true")]
+    pub direct_guest_browse: bool,
 }
 
 fn default_appearance() -> String {
@@ -262,6 +275,16 @@ fn default_floating_refresh_y_ratio() -> f32 {
 fn default_ech_routing_mode() -> String {
     "smart_auto".to_string()
 }
+fn default_topic_layout() -> String {
+    "lindo".to_string()
+}
+pub fn normalize_topic_layout(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("official") {
+        "official".to_string()
+    } else {
+        "lindo".to_string()
+    }
+}
 
 impl Default for UserPreferences {
     fn default() -> Self {
@@ -284,6 +307,11 @@ impl Default for UserPreferences {
             nav_order: Vec::new(),
             discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
+            custom_doh_url: String::new(),
+            remember_reading_floor: true,
+            expand_inline_replies: true,
+            topic_layout: default_topic_layout(),
+            direct_guest_browse: true,
         }
     }
 }
@@ -340,6 +368,8 @@ pub struct PersistedState {
     pub preferences: UserPreferences,
     #[serde(default)]
     pub read_floors: HashMap<String, i32>,
+    #[serde(default)]
+    pub last_viewed_floors: HashMap<String, i32>,
     #[serde(default)]
     pub drafts: HashMap<String, LocalDraftRecord>,
     #[serde(default)]
@@ -583,6 +613,7 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
                     cookies: s.cookies,
                     needs_login: s.needs_login,
                     read_floors: HashMap::new(),
+                    last_viewed_floors: HashMap::new(),
                     drafts: HashMap::new(),
                     pinned_topics: Vec::new(),
                 })
@@ -652,6 +683,7 @@ pub fn snapshot_active_account_state(st: &mut PersistedState) {
     {
         entry.profile = active.clone();
         entry.read_floors = st.read_floors.clone();
+        entry.last_viewed_floors = st.last_viewed_floors.clone();
         entry.drafts = st.drafts.clone();
         entry.pinned_topics = st.pinned_topics.clone();
     } else {
@@ -660,6 +692,7 @@ pub fn snapshot_active_account_state(st: &mut PersistedState) {
             cookies: st.raw_cookies.clone(),
             needs_login: false,
             read_floors: st.read_floors.clone(),
+            last_viewed_floors: st.last_viewed_floors.clone(),
             drafts: st.drafts.clone(),
             pinned_topics: st.pinned_topics.clone(),
         });
@@ -683,6 +716,7 @@ pub fn apply_switch_saved_account_state(
     st.raw_cookies = target.cookies.clone();
     st.expired_username = None;
     st.read_floors = target.read_floors.clone();
+    st.last_viewed_floors = target.last_viewed_floors.clone();
     st.drafts = target.drafts.clone();
     st.pinned_topics = normalize_pinned_topics(target.pinned_topics.clone());
     Some(target)
@@ -702,6 +736,7 @@ pub fn apply_logout_state(st: &mut PersistedState, remove_saved: bool) {
     st.expired_username = None;
     st.unread_notifications = 0;
     st.read_floors.clear();
+    st.last_viewed_floors.clear();
     st.drafts.clear();
     st.pinned_topics.clear();
     let cf_only: Vec<String> = st
@@ -752,6 +787,7 @@ static STATE_FILE_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::s
 pub fn save_state_to_path(state: &PersistedState, path: &Path) {
     let mut sanitized = state.clone();
     prune_read_floors_map(&mut sanitized.read_floors, MAX_PERSISTED_READ_FLOORS);
+    prune_read_floors_map(&mut sanitized.last_viewed_floors, MAX_PERSISTED_READ_FLOORS);
     sanitized.pinned_topics = normalize_pinned_topics(sanitized.pinned_topics);
     for acct in &mut sanitized.saved_accounts {
         acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
@@ -779,10 +815,24 @@ pub fn save_state_to_path(state: &PersistedState, path: &Path) {
         .unwrap_or_else(|e| e.into_inner());
     let tmp = path.with_extension("json.tmp");
     if let Ok(serialized) = serde_json::to_string_pretty(&sanitized) {
-        if fs::write(&tmp, serialized).is_ok() {
+        if fs::write(&tmp, &serialized).is_ok() {
             enforce_private_file_permissions(&tmp);
-            if fs::rename(&tmp, path).is_ok() {
-                enforce_private_file_permissions(path);
+            let mut renamed = false;
+            for attempt in 0..5u64 {
+                if fs::rename(&tmp, path).is_ok() {
+                    enforce_private_file_permissions(path);
+                    renamed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
+            }
+            if !renamed {
+                // Windows Defender / Search Indexer may transiently lock rename targets;
+                // fall back to direct atomic-content overwrite so reading floors are never lost.
+                if fs::write(path, &serialized).is_ok() {
+                    enforce_private_file_permissions(path);
+                }
+                let _ = fs::remove_file(&tmp);
             }
         }
     }
@@ -887,6 +937,7 @@ mod tests {
             cookies: "_t=tok_alice".to_string(),
             needs_login: false,
             read_floors: HashMap::new(),
+            last_viewed_floors: HashMap::new(),
             drafts: HashMap::new(),
             pinned_topics: Vec::new(),
         });
@@ -895,6 +946,7 @@ mod tests {
             cookies: "_t=tok_bob".to_string(),
             needs_login: false,
             read_floors: bob_floors,
+            last_viewed_floors: HashMap::new(),
             drafts: bob_drafts,
             pinned_topics: Vec::new(),
         });
@@ -1164,6 +1216,7 @@ mod tests {
             cookies: "_t=tok_alice".to_string(),
             needs_login: false,
             read_floors: HashMap::new(),
+            last_viewed_floors: HashMap::new(),
             drafts: HashMap::new(),
             pinned_topics: Vec::new(),
         });
@@ -1172,6 +1225,7 @@ mod tests {
             cookies: "_t=tok_bob".to_string(),
             needs_login: false,
             read_floors: HashMap::new(),
+            last_viewed_floors: HashMap::new(),
             drafts: HashMap::new(),
             pinned_topics: vec![sample_pinned(2002, "Bob 固定话题")],
         });

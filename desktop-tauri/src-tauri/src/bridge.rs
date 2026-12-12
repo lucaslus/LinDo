@@ -1914,6 +1914,7 @@ impl BridgeEngine {
             .collect();
         initial.raw_cookies = cleaned_cookies.join("; ");
         initial.cf_clearance_updated_at_ms = 0;
+        let _ = crate::ech_desktop::apply_custom_doh_url(&initial.preferences.custom_doh_url);
 
         let saved_ua = initial.last_bridge_ua.clone();
         Arc::new(Self {
@@ -2028,7 +2029,6 @@ impl BridgeEngine {
                             .clone();
                         let mode = crate::ech_desktop::EchRoutingMode::from_pref(&mode_pref);
                         crate::ech_desktop::notify_network_route_changed();
-                        crate::ech_desktop::rotate_sticky_ip();
                         let _ = crate::ech_desktop::reconcile_with_mode(mode);
                     }
                 }
@@ -2138,7 +2138,6 @@ impl BridgeEngine {
             .clone();
         let mode = crate::ech_desktop::EchRoutingMode::from_pref(&mode_pref);
         crate::ech_desktop::notify_network_route_changed();
-        crate::ech_desktop::rotate_sticky_ip();
         let ech_snap = crate::ech_desktop::reconcile_with_mode(mode);
         crate::ech_desktop::notify_ui_ech_updated(app, &ech_snap);
         let route_flipped = prev_snap.active != ech_snap.active;
@@ -2179,7 +2178,6 @@ impl BridgeEngine {
             .clone();
         let mode = crate::ech_desktop::EchRoutingMode::from_pref(&mode_pref);
         crate::ech_desktop::notify_network_route_changed();
-        crate::ech_desktop::rotate_sticky_ip();
         let ech_snap = crate::ech_desktop::reconcile_with_mode(mode);
         crate::ech_desktop::notify_ui_ech_updated(app, &ech_snap);
         let exit_changed = prev_snap.active != ech_snap.active
@@ -2340,6 +2338,23 @@ impl BridgeEngine {
 
     fn is_allowed_forum_url(url: &str) -> bool {
         url == "https://linux.do" || url.starts_with("https://linux.do/")
+    }
+
+    fn is_allowed_forum_media_url(url: &str) -> bool {
+        if Self::is_allowed_forum_url(url) {
+            return true;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let lower = host.to_ascii_lowercase();
+        lower == "ldstatic.com" || lower.ends_with(".ldstatic.com")
     }
 
     pub fn looks_like_challenge(body: &str) -> bool {
@@ -2840,130 +2855,260 @@ impl BridgeEngine {
         }
 
         // A matching URL alone also matches a stalled navigation or HTTP error page.
+        let mut last_boot_err = String::new();
         if !self.inner.lock().unwrap().verifying {
             let _nav_guard = self.nav_lock.write().await;
             if self.inner.lock().unwrap().verifying { return Ok(()); }
-            {
-                let mut rt = self.inner.lock().unwrap();
-                rt.origin_ready = false;
-                rt.bootstrap_challenged = false;
-            }
-            let nav_nonce = self.next_nav_nonce();
-            self.stamp_leaving_nonce(&nav_nonce).await;
-            // Bootstrap same-origin `https://linux.do` via lightweight `/about` HTML document:
-            // establishes genuine `Sec-Fetch-Mode: navigate` HTML context (`__cf_bm` + `_forum_session` + `<meta name="csrf-token">`)
-            // without loading heavy 30-topic image streams!
-            native_call("navigate", json!({ "url": "https://linux.do/about" }), 10).await?;
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            let boot_probe_script = format!(
-                r#"(() => {{
-                    if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
-                    if (window.__lindoLeavingNonce === {nonce_json}) return {{ state: 'waiting' }};
-                    const page = ({FORUM_DOCUMENT})(document);
-                    if (page.challenge) return {{state:'challenge'}};
-                    if (document.readyState !== 'loading' && (page.forum || page.csrf ||
-                        document.querySelector('header.d-header, #main-outlet, #d-splash, meta[name="lindo-bridge-document"]'))) {{
-                        return {{state:'ready', csrf:page.csrf, guest:page.guest}};
-                    }}
-                    return {{ state: 'waiting' }};
-                }})()"#,
-                nonce_json = json!(nav_nonce)
-            );
-            let deadline = Instant::now() + Duration::from_secs(12);
-            let mut challenge_seen_since: Option<Instant> = None;
-            while Instant::now() < deadline {
+            for boot_attempt in 0..2u8 {
                 if self.inner.lock().unwrap().verifying {
                     break;
                 }
-                let st_obj = native_call("status", json!({}), 5).await.ok();
-                let is_loading = st_obj
-                    .as_ref()
-                    .and_then(|s| s.get("loading")?.as_bool())
-                    .unwrap_or(false);
-                let is_interactive = st_obj
-                    .as_ref()
-                    .and_then(|s| s.get("interactiveRequired")?.as_bool())
-                    .unwrap_or(false);
+                {
+                    let mut rt = self.inner.lock().unwrap();
+                    rt.origin_ready = false;
+                    rt.bootstrap_challenged = false;
+                }
+                let nav_nonce = self.next_nav_nonce();
+                self.stamp_leaving_nonce(&nav_nonce).await;
+                // Bootstrap same-origin `https://linux.do` via lightweight `/about` HTML document:
+                // establishes genuine `Sec-Fetch-Mode: navigate` HTML context (`__cf_bm` + `_forum_session` + `<meta name="csrf-token">`)
+                // without loading heavy 30-topic image streams!
+                native_call("navigate", json!({ "url": "https://linux.do/about" }), 10).await?;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let boot_probe_script = format!(
+                    r#"(() => {{
+                        if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
+                        if (window.__lindoLeavingNonce === {nonce_json}) return {{ state: 'waiting' }};
+                        const page = ({FORUM_DOCUMENT})(document);
+                        if (page.challenge) return {{state:'challenge'}};
+                        if (document.readyState !== 'loading' && (page.forum || page.csrf ||
+                            document.querySelector('header.d-header, #main-outlet, #d-splash, meta[name="lindo-bridge-document"]'))) {{
+                            return {{state:'ready', csrf:page.csrf, guest:page.guest}};
+                        }}
+                        return {{ state: 'waiting' }};
+                    }})()"#,
+                    nonce_json = json!(nav_nonce)
+                );
+                let deadline = Instant::now() + Duration::from_secs(if boot_attempt == 0 { 10 } else { 12 });
+                let mut challenge_seen_since: Option<Instant> = None;
+                let mut attempt_err = String::new();
+                while Instant::now() < deadline {
+                    if self.inner.lock().unwrap().verifying {
+                        break;
+                    }
+                    let st_obj = native_call("status", json!({}), 5).await.ok();
+                    let is_loading = st_obj
+                        .as_ref()
+                        .and_then(|s| s.get("loading")?.as_bool())
+                        .unwrap_or(false);
+                    let is_interactive = st_obj
+                        .as_ref()
+                        .and_then(|s| s.get("interactiveRequired")?.as_bool())
+                        .unwrap_or(false);
+                    let nav_error = st_obj
+                        .as_ref()
+                        .and_then(|s| s.get("error")?.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let main_frame_status = st_obj
+                        .as_ref()
+                        .and_then(|s| s.get("mainFrameStatus")?.as_i64())
+                        .unwrap_or(0);
+                    let main_frame_challenge = st_obj
+                        .as_ref()
+                        .and_then(|s| s.get("mainFrameChallenge")?.as_bool())
+                        .unwrap_or(false);
 
-                let boot_state = native_call(
-                    "evaluate",
-                    json!({
-                        "isolated": true,
-                        "script": boot_probe_script
-                    }),
-                    5,
-                )
-                .await
-                .ok();
-
-                if let Some(ref obj) = boot_state {
-                    match obj.get("state").and_then(|v| v.as_str()) {
-                        Some("ready") => {
-                            let tok_val = obj.get("csrf").and_then(|v| v.as_str()).unwrap_or("");
-                            let unauth_bootstrap_mismatch = obj["guest"] == true && self.state.lock().unwrap().current_user.is_some();
-                            if unauth_bootstrap_mismatch {
-                                // Cold-start WKHTTPCookieStore propagation race: `/about` loaded before `_t` flushed to Networking XPC.
-                                // Re-verify & flush `_t` now and discard anonymous DOM CSRF so the first API call runs authenticated!
-                                let _ = self.seed_session_verified(true).await;
+                    if main_frame_challenge {
+                        let first_at = *challenge_seen_since.get_or_insert_with(Instant::now);
+                        if is_interactive || (!is_loading && first_at.elapsed() >= Duration::from_millis(3200)) {
+                            let should_emit_attention = {
+                                let mut rt = self.inner.lock().unwrap();
+                                rt.origin_ready = false;
+                                rt.bootstrap_challenged = true;
+                                if !rt.cf_attention_notified {
+                                    rt.cf_attention_notified = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if should_emit_attention {
+                                if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                                    let _ = app.emit("lindo://cf-attention-needed", true);
+                                }
                             }
-                            let fallback_csrf = if unauth_bootstrap_mismatch {
-                                String::new()
-                            } else {
-                                self.matching_verified_csrf().unwrap_or_default()
-                            };
-                            let eff_tok = if unauth_bootstrap_mismatch {
-                                ""
-                            } else if !tok_val.is_empty() {
-                                tok_val
-                            } else {
-                                fallback_csrf.as_str()
-                            };
-                            let csrf_owner = self.current_csrf_owner();
-                            let quiet_js = format!(
-                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
-                                tok = json!(eff_tok),
-                                owner = json!(csrf_owner),
-                                clear = unauth_bootstrap_mismatch,
-                                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
-                            );
-                            let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
-                            Self::park_hidden_bridge_frame().await;
-                            let mut rt = self.inner.lock().unwrap();
-                            rt.origin_ready = true;
-                            rt.bootstrap_challenged = false;
                             break;
                         }
-                        Some("challenge") => {
-                            let first_at = *challenge_seen_since.get_or_insert_with(Instant::now);
-                            // Give Cloudflare's invisible JS challenge up to ~3.2s to auto-pass before flagging `bootstrap_challenged`
-                            if is_interactive || (!is_loading && first_at.elapsed() >= Duration::from_millis(3200)) {
-                                let should_emit_attention = {
-                                    let mut rt = self.inner.lock().unwrap();
-                                    rt.origin_ready = false;
-                                    rt.bootstrap_challenged = true;
-                                    if !rt.cf_attention_notified {
-                                        rt.cf_attention_notified = true;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                };
-                                if should_emit_attention {
-                                    if let Some(app) = GLOBAL_APP_HANDLE.get() {
-                                        let _ = app.emit("lindo://cf-attention-needed", true);
-                                    }
+                    }
+
+                    let boot_state = native_call(
+                        "evaluate",
+                        json!({
+                            "isolated": true,
+                            "script": boot_probe_script
+                        }),
+                        5,
+                    )
+                    .await
+                    .ok();
+
+                    if let Some(ref obj) = boot_state {
+                        match obj.get("state").and_then(|v| v.as_str()) {
+                            Some("ready") => {
+                                let tok_val = obj.get("csrf").and_then(|v| v.as_str()).unwrap_or("");
+                                let unauth_bootstrap_mismatch = obj["guest"] == true && self.state.lock().unwrap().current_user.is_some();
+                                if unauth_bootstrap_mismatch {
+                                    // Cold-start WKHTTPCookieStore propagation race: `/about` loaded before `_t` flushed to Networking XPC.
+                                    // Re-verify & flush `_t` now and discard anonymous DOM CSRF so the first API call runs authenticated!
+                                    let _ = self.seed_session_verified(true).await;
                                 }
+                                let fallback_csrf = if unauth_bootstrap_mismatch {
+                                    String::new()
+                                } else {
+                                    self.matching_verified_csrf().unwrap_or_default()
+                                };
+                                let eff_tok = if unauth_bootstrap_mismatch {
+                                    ""
+                                } else if !tok_val.is_empty() {
+                                    tok_val
+                                } else {
+                                    fallback_csrf.as_str()
+                                };
+                                let csrf_owner = self.current_csrf_owner();
+                                let quiet_js = format!(
+                                    "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
+                                    tok = json!(eff_tok),
+                                    owner = json!(csrf_owner),
+                                    clear = unauth_bootstrap_mismatch,
+                                    neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
+                                );
+                                let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
+                                Self::park_hidden_bridge_frame().await;
+                                let mut rt = self.inner.lock().unwrap();
+                                rt.origin_ready = true;
+                                rt.bootstrap_challenged = false;
                                 break;
                             }
+                            Some("challenge") => {
+                                let first_at = *challenge_seen_since.get_or_insert_with(Instant::now);
+                                // Give Cloudflare's invisible JS challenge up to ~3.2s to auto-pass before flagging `bootstrap_challenged`
+                                if is_interactive || (!is_loading && first_at.elapsed() >= Duration::from_millis(3200)) {
+                                    let should_emit_attention = {
+                                        let mut rt = self.inner.lock().unwrap();
+                                        rt.origin_ready = false;
+                                        rt.bootstrap_challenged = true;
+                                        if !rt.cf_attention_notified {
+                                            rt.cf_attention_notified = true;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if should_emit_attention {
+                                        if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                                            let _ = app.emit("lindo://cf-attention-needed", true);
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                    }
+
+                    // Fail fast if native WebView finished with an explicit navigation error or upstream 502/5xx
+                    if !is_loading && !main_frame_challenge && challenge_seen_since.is_none() {
+                        if !nav_error.is_empty() {
+                            attempt_err = nav_error;
+                            break;
+                        }
+                        if main_frame_status == 502 || main_frame_status >= 500 {
+                            attempt_err = format!("HTTP {main_frame_status}");
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                }
+
+                let (ready_now, challenged_now, verifying_now) = {
+                    let rt = self.inner.lock().unwrap();
+                    (rt.origin_ready, rt.bootstrap_challenged, rt.verifying)
+                };
+                if ready_now || challenged_now || verifying_now {
+                    break;
+                }
+                if attempt_err.is_empty() {
+                    attempt_err = "探活超时".to_string();
+                }
+                last_boot_err = attempt_err.clone();
+                if boot_attempt == 0 {
+                    let ech_snap = crate::ech_desktop::current_snapshot();
+                    let mode_pref = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .preferences
+                        .ech_routing_mode
+                        .clone();
+                    let mode = crate::ech_desktop::EchRoutingMode::from_pref(&mode_pref);
+                    if ech_snap.active {
+                        if mode == crate::ech_desktop::EchRoutingMode::SmartAuto {
+                            if crate::ech_desktop::note_ech_bootstrap_failed(mode, &attempt_err) {
+                                let updated = crate::ech_desktop::current_snapshot();
+                                if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                                    crate::ech_desktop::notify_ui_ech_updated(app, &updated);
+                                    emit_diag(
+                                        app,
+                                        "WARN",
+                                        "NET",
+                                        "EchAutoFallback",
+                                        "ECH 直连探活失败，已自动回退至系统默认网络并重试",
+                                        Some(&format!("err={attempt_err} | {}", updated.diag_line)),
+                                    );
+                                }
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                continue;
+                            }
+                        } else {
+                            crate::ech_desktop::rotate_sticky_ip();
+                            if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                                emit_diag(
+                                    app,
+                                    "WARN",
+                                    "NET",
+                                    "EchBootstrapRotate",
+                                    "ECH 直连探活失败，已轮换边缘节点并重试",
+                                    Some(&format!("err={attempt_err} | {}", ech_snap.diag_line)),
+                                );
+                            }
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            continue;
+                        }
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(90)).await;
+                break;
             }
         }
         let rt = self.inner.lock().unwrap();
         if !rt.origin_ready && !rt.bootstrap_challenged && !rt.verifying {
+            let ech_snap = crate::ech_desktop::current_snapshot();
+            if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                emit_diag(
+                    app,
+                    "ERROR",
+                    "NET",
+                    "BootstrapFailed",
+                    "站点初始连接探活失败",
+                    Some(&format!("err={last_boot_err} | {}", ech_snap.diag_line)),
+                );
+            }
+            if !last_boot_err.is_empty() {
+                return Err(format!(
+                    "站点连接尚未恢复（{last_boot_err}），可在「我的 → 网络连接」切换网络模式后重试"
+                ));
+            }
             return Err("站点连接尚未恢复，请稍后重试".to_string());
         }
         Ok(())
@@ -3392,6 +3537,7 @@ impl BridgeEngine {
                 cookies,
                 needs_login,
                 read_floors: HashMap::new(),
+                last_viewed_floors: HashMap::new(),
                 drafts: HashMap::new(),
                 pinned_topics: Vec::new(),
             });
@@ -3756,7 +3902,7 @@ impl BridgeEngine {
             // Check transient network/origin failure or retryable 502/503/504 (STRICTLY idempotent GET/HEAD only!)
             // On IPC timeout/channel error (`Err`), probe actual WebView status/origin instead of blindly assuming
             // `originLost = true` (which previously force-reloaded `/about` and aborted sibling in-flight fetches!).
-            let (is_net_or_origin_err, is_origin_lost, is_transient_5xx) = match &raw_eval {
+            let (is_net_or_origin_err, is_origin_lost, is_transient_5xx, is_local_ech_502) = match &raw_eval {
                 Ok(v) if v.is_object() => {
                     let origin_lost = v.get("originLost").and_then(|b| b.as_bool()) == Some(true);
                     let net_err = v.get("netErr").is_some();
@@ -3769,6 +3915,7 @@ impl BridgeEngine {
                         origin_lost || net_err,
                         origin_lost,
                         !origin_lost && !net_err && is_transient_retryable_status(st, is_cf),
+                        !origin_lost && !net_err && st == 502 && !is_cf,
                     )
                 }
                 _ => {
@@ -3793,7 +3940,7 @@ impl BridgeEngine {
                         .and_then(|b| b.as_bool())
                         .unwrap_or(true)
                     };
-                    (true, !origin_ok, false)
+                    (true, !origin_ok, false, false)
                 }
             };
 
@@ -3807,6 +3954,12 @@ impl BridgeEngine {
                         self.inner.lock().unwrap().origin_ready = false;
                         let _ = self.ensure_ready(true).await;
                     } else {
+                        if is_local_ech_502
+                            && attempt_idx == 0
+                            && crate::ech_desktop::current_snapshot().active
+                        {
+                            crate::ech_desktop::rotate_sticky_ip();
+                        }
                         let wait_ms = transient_backoff_ms(attempt_idx, rand::random::<f64>());
                         // Release permit during backoff sleep so other lanes keep moving!
                         drop(_fg_guard);
@@ -4844,7 +4997,7 @@ impl BridgeEngine {
     /// (`tauri://localhost` / `http://tauri.localhost`) NEVER sends cross-site requests without `cf_clearance` / `_t`!
     pub async fn fetch_media(&self, url: &str) -> Result<ForumMediaPayload, String> {
         let clean_url = url.trim();
-        if !Self::is_allowed_forum_url(clean_url) {
+        if !Self::is_allowed_forum_media_url(clean_url) {
             return Err("Blocked non-forum media URL".to_string());
         }
 
@@ -4955,10 +5108,12 @@ impl BridgeEngine {
         #[cfg(target_os = "linux")]
         crate::linux_webview_bridge::ensure_host_cert_pinned_for_url(clean_url).await;
         let cache_mode = if is_emoji || is_avatar { "force-cache" } else { "default" };
+        let same_origin_forum = Self::is_allowed_forum_url(clean_url);
         let cfg = json!({
             "url": clean_url,
             "cacheMode": cache_mode,
-            "maxBytes": MAX_MEDIA_BRIDGE_FETCH_BYTES
+            "maxBytes": MAX_MEDIA_BRIDGE_FETCH_BYTES,
+            "sameOrigin": same_origin_forum
         });
         let script = format!(
             r#"(async () => {{
@@ -4967,7 +5122,7 @@ impl BridgeEngine {
                 const maxBytes = Number(c.maxBytes) || 12582912;
                 const r = await fetch(c.url, {{
                     method: 'GET',
-                    credentials: 'include',
+                    credentials: c.sameOrigin ? 'include' : 'omit',
                     cache: c.cacheMode || 'default',
                     referrer: 'https://linux.do/',
                     referrerPolicy: 'strict-origin-when-cross-origin',
@@ -5739,10 +5894,12 @@ impl BridgeEngine {
                 .cloned()
             {
                 st.read_floors = saved.read_floors;
+                st.last_viewed_floors = saved.last_viewed_floors;
                 st.drafts = saved.drafts;
                 st.pinned_topics = normalize_pinned_topics(saved.pinned_topics);
             } else {
                 st.read_floors.clear();
+                st.last_viewed_floors.clear();
                 st.drafts.clear();
                 st.pinned_topics.clear();
             }

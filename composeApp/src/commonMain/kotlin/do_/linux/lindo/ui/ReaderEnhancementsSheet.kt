@@ -17,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,10 +30,15 @@ import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.PostRevisionDetail
 import do_.linux.lindo.core.model.ReactionUserGroup
+import do_.linux.lindo.core.model.TopicDetailModel
+import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.render.PostBlockNode
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
+import do_.linux.lindo.core.site.MarkdownExportScope
+import do_.linux.lindo.core.site.PlatformTopicExport
+import do_.linux.lindo.core.site.TopicMarkdownExporter
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.SmartAvatar
 import java.time.Instant
@@ -606,5 +613,338 @@ internal fun TopicTocDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * 帖子导出为 Markdown (.md) 弹窗（论坛 #279）：
+ * 支持导出仅主楼、已加载楼层或从 /raw/{topicId} 拉取的整帖全文，提供保存文件、系统分享与一键复制。
+ */
+@Composable
+internal fun TopicMarkdownExportDialog(
+    summary: TopicSummary,
+    detail: TopicDetailModel?,
+    posts: List<PostItemModel>,
+    onDismiss: () -> Unit,
+    onFeedback: (String) -> Unit
+) {
+    val palette = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    var exportScope by remember(summary.id) { mutableStateOf(MarkdownExportScope.LOADED) }
+    var fullRawText by remember(summary.id) { mutableStateOf<String?>(null) }
+    var loadingRaw by remember(summary.id) { mutableStateOf(false) }
+    var rawUnavailable by remember(summary.id) { mutableStateOf(false) }
+    var busyAction by remember(summary.id) { mutableStateOf(false) }
+    var statusText by remember(summary.id) { mutableStateOf<String?>(null) }
+    var isStatusError by remember(summary.id) { mutableStateOf(false) }
+
+    LaunchedEffect(summary.id, exportScope) {
+        if (exportScope == MarkdownExportScope.FULL_RAW && fullRawText == null && !loadingRaw && !rawUnavailable) {
+            loadingRaw = true
+            val fetched = runCatching { LinuxDoRepository.fetchTopicRawMarkdown(summary.id) }.getOrNull()
+            loadingRaw = false
+            if (!fetched.isNullOrBlank()) {
+                fullRawText = fetched
+            } else {
+                rawUnavailable = true
+            }
+        }
+    }
+
+    val effectiveTitle = detail?.title?.takeIf { it.isNotBlank() } ?: summary.title
+    val suggestedFileName = remember(summary.id, effectiveTitle) {
+        TopicMarkdownExporter.buildFileName(summary.id, effectiveTitle)
+    }
+    val markdownContent = remember(summary, detail, posts, exportScope, fullRawText) {
+        TopicMarkdownExporter.buildDocument(
+            summary = summary,
+            detail = detail,
+            posts = posts,
+            scope = exportScope,
+            fullTopicRaw = fullRawText,
+            exportedAt = Instant.now().toString()
+        )
+    }
+    val lineCount = remember(markdownContent) { markdownContent.count { it == '\n' } + 1 }
+    val saveHandler = PlatformTopicExport.saveMarkdownFile
+    val shareHandler = PlatformTopicExport.shareMarkdownFile
+
+    Dialog(
+        onDismissRequest = { if (!busyAction) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 500.dp)
+                .fillMaxWidth(0.92f)
+                .testTag("topic_markdown_export_dialog")
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.cardSurface)
+                .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "导出帖子为 Markdown",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkPrimary
+                    )
+                    Text(
+                        suggestedFileName,
+                        fontSize = 12.sp,
+                        color = palette.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { if (!busyAction) onDismiss() }) {
+                    Icon(LinDoIcons.Close, "关闭", tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MarkdownExportScope.entries.forEach { option ->
+                    val selected = option == exportScope
+                    val chipLabel = when (option) {
+                        MarkdownExportScope.OP -> "仅主楼"
+                        MarkdownExportScope.LOADED -> "已加载 (${posts.size} 楼)"
+                        MarkdownExportScope.FULL_RAW -> "整帖全文 (/raw)"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .testTag("export_scope_${option.key}")
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (selected) palette.activeChipBg else palette.subtleSurface)
+                            .clickable(enabled = !busyAction) {
+                                exportScope = option
+                                statusText = null
+                                isStatusError = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = chipLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) palette.activeChipText else palette.inkSecondary
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.subtleSurface)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "预计大小：约 ${markdownContent.length} 字符 · $lineCount 行（含 YAML Frontmatter 元信息）",
+                    fontSize = 12.5.sp,
+                    color = palette.inkSecondary
+                )
+                if (exportScope == MarkdownExportScope.FULL_RAW) {
+                    when {
+                        loadingRaw -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = palette.brandGold
+                                )
+                                Text("正在拉取 /raw/${summary.id} 原文…", fontSize = 12.sp, color = palette.inkTertiary)
+                            }
+                        }
+                        rawUnavailable -> {
+                            Text(
+                                "未能获取 /raw 原文（可能是权限帖或触发频控），已自动回退为当前已加载的 ${posts.size} 楼。",
+                                fontSize = 12.sp,
+                                color = palette.inkTertiary
+                            )
+                        }
+                        else -> {
+                            Text(
+                                "已获取完整 /raw 原文，可直接归档或发给 AI 阅读。",
+                                fontSize = 12.sp,
+                                color = palette.brandGold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!statusText.isNullOrBlank()) {
+                Text(
+                    text = statusText.orEmpty(),
+                    fontSize = 12.5.sp,
+                    color = if (isStatusError) MaterialTheme.colorScheme.error else palette.brandGold
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    enabled = !busyAction && !loadingRaw,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(markdownContent))
+                        onFeedback("已复制 Markdown 到剪贴板")
+                        onDismiss()
+                    }
+                ) {
+                    Text("复制", fontSize = 13.sp, color = palette.inkPrimary)
+                }
+                if (shareHandler != null) {
+                    OutlinedButton(
+                        enabled = !busyAction && !loadingRaw,
+                        onClick = {
+                            busyAction = true
+                            statusText = null
+                            isStatusError = false
+                            shareHandler(suggestedFileName, markdownContent) { ok, msg ->
+                                busyAction = false
+                                if (ok) {
+                                    onFeedback(msg)
+                                    onDismiss()
+                                } else {
+                                    statusText = msg
+                                    isStatusError = true
+                                }
+                            }
+                        }
+                    ) {
+                        Text("分享 .md", fontSize = 13.sp, color = palette.inkPrimary)
+                    }
+                }
+                if (saveHandler != null) {
+                    Button(
+                        enabled = !busyAction && !loadingRaw,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.brandGold,
+                            contentColor = palette.onAccent
+                        ),
+                        onClick = {
+                            busyAction = true
+                            statusText = null
+                            isStatusError = false
+                            saveHandler(suggestedFileName, markdownContent) { ok, msg ->
+                                busyAction = false
+                                if (ok) {
+                                    onFeedback(msg)
+                                    onDismiss()
+                                } else {
+                                    statusText = msg
+                                    isStatusError = true
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (busyAction) "导出中…" else "保存 .md", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 阅读器顶部「更多操作」条中的扩展动作（导出 Markdown、官方网页版布局切换、楼层内默认展开子回复开关）
+ * 独立抽取为轻量子 Composable，避免增长 CommunityTopicReaderPane 字节码寄存器数。
+ */
+@Composable
+internal fun ReaderExtraModeActionChips(
+    chipModifier: Modifier,
+    onOpenMarkdownExport: () -> Unit,
+    onFeedback: (String) -> Unit
+) {
+    val palette = LocalPalette.current
+    val customPrefs = CommunityCustomization.preferences
+    val isOfficial = customPrefs.topicLayout == TopicReaderLayoutMode.OFFICIAL
+
+    Row(
+        modifier = chipModifier
+            .testTag("reader_export_markdown_trigger")
+            .clickable { onOpenMarkdownExport() }
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = LinDoIcons.Download,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = palette.inkSecondary
+        )
+        Text(
+            text = "导出 MD",
+            fontSize = 12.2.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.inkPrimary
+        )
+    }
+
+    Row(
+        modifier = chipModifier
+            .testTag("reader_layout_mode_toggle")
+            .clickable {
+                val next = if (isOfficial) TopicReaderLayoutMode.LINDO else TopicReaderLayoutMode.OFFICIAL
+                CommunityCustomization.update(customPrefs.copy(topicLayout = next))
+                onFeedback("已切换为：${next.labelZh}")
+            }
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = if (isOfficial) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = if (isOfficial) palette.brandGold else palette.inkSecondary
+        )
+        Text(
+            text = if (isOfficial) "官方布局" else "LinDo 布局",
+            fontSize = 12.2.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (isOfficial) palette.brandGold else palette.inkPrimary
+        )
+    }
+
+    Row(
+        modifier = chipModifier
+            .testTag("reader_inline_replies_toggle")
+            .clickable {
+                val next = !customPrefs.expandInlineReplies
+                CommunityCustomization.update(customPrefs.copy(expandInlineReplies = next))
+                onFeedback(if (next) "已开启楼层内默认展开子回复" else "已关闭默认展开子回复（防重复刷屏）")
+            }
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = LinDoIcons.Layers,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = if (!customPrefs.expandInlineReplies) palette.brandGold else palette.inkSecondary
+        )
+        Text(
+            text = if (customPrefs.expandInlineReplies) "子回复展开" else "子回复折叠",
+            fontSize = 12.2.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (!customPrefs.expandInlineReplies) palette.brandGold else palette.inkPrimary
+        )
     }
 }

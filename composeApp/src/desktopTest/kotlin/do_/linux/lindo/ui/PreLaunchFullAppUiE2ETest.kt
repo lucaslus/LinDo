@@ -133,6 +133,8 @@ class PreLaunchFullAppUiE2ETest {
         AppAppearance.onPersist = null
         AppAppearance.onApplyIconAppearance = null
         AppAppearance.onSystemAppearanceChanged = null
+        CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null, directGuestBrowse = false)
+        do_.linux.lindo.core.site.IncomingDeepLinkBus.resetForTest()
         PlatformSessionRecovery.loginSession = null
         PlatformSessionRecovery.verifySession = null
         PlatformSessionRecovery.verificationMessage = null
@@ -470,7 +472,7 @@ class PreLaunchFullAppUiE2ETest {
         val title = "Lindo 预发版全功能自动化巡检主贴"
         val empty = "选一篇帖子，开始阅读"
         try {
-            CommunityCustomization.restore(true, false, null)
+            CommunityCustomization.restore(true, false, null, directGuestBrowse = false)
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("先逛逛")
             onNodeWithText("先逛逛").edtClick()

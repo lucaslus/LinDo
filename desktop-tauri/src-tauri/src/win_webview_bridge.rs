@@ -39,6 +39,24 @@ static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static RELOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
 static PROTOCOL_REGISTERED: OnceLock<()> = OnceLock::new();
 static CACHED_BRIDGE_UA: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+static BRIDGE_LAST_ERROR: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+
+fn bridge_last_error_lock() -> &'static std::sync::Mutex<String> {
+    BRIDGE_LAST_ERROR.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
+
+fn set_bridge_last_error(msg: impl Into<String>) {
+    if let Ok(mut guard) = bridge_last_error_lock().lock() {
+        *guard = msg.into();
+    }
+}
+
+fn get_bridge_last_error() -> String {
+    bridge_last_error_lock()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
 
 #[repr(C)]
 #[allow(non_snake_case)]
@@ -321,6 +339,7 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             match payload.event() {
                 PageLoadEvent::Started => {
                     BRIDGE_LOADING.store(true, Ordering::Relaxed);
+                    set_bridge_last_error("");
                     if is_forum_host(payload.url().host_str()) {
                         if let Some(engine) =
                             load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
@@ -331,10 +350,18 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                 }
                 PageLoadEvent::Finished => {
                     BRIDGE_LOADING.store(false, Ordering::Relaxed);
-                    if let Some(engine) =
-                        load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                    let finished_url = payload.url().as_str();
+                    if finished_url.starts_with("chrome-error://")
+                        || finished_url.starts_with("edge://")
                     {
-                        engine.notify_verify_event();
+                        set_bridge_last_error(format!("WebView2 导航失败 ({finished_url})"));
+                    } else if is_forum_host(payload.url().host_str()) {
+                        set_bridge_last_error("");
+                        if let Some(engine) =
+                            load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                        {
+                            engine.notify_verify_event();
+                        }
                     }
                 }
             }
@@ -359,6 +386,8 @@ fn is_ecosystem_subdomain(clean_domain: &str) -> bool {
             | "cdk.linux.do"
             | "hub.linux.do"
             | "lottery.linux.do"
+            | "mapp.linux.do"
+            | "app.linux.do"
     )
 }
 
@@ -942,10 +971,11 @@ pub async fn native_call(
                     }
                 }
             }
+            let nav_err = get_bridge_last_error();
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
-                "error": "",
+                "error": nav_err,
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
                 "userReloading": false,

@@ -73,11 +73,29 @@ internal object NativeEchBridge {
     external fun nativeVerifyLeafDer(leafDer: ByteArray, host: String): Boolean
     external fun nativeRotateStickyIp()
     external fun nativeGetStatusJson(): String
+    external fun nativeSetCustomDohUrl(url: String): String
+
+    fun safeSetCustomDohUrl(url: String): Result<String> {
+        if (!loaded) return Result.success(url)
+        return try {
+            val res = nativeSetCustomDohUrl(url)
+            if (res.startsWith("__ERR__:")) {
+                Result.failure(IllegalArgumentException(res.removePrefix("__ERR__:")))
+            } else {
+                Result.success(res)
+            }
+        } catch (_: UnsatisfiedLinkError) {
+            Result.success(url)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
 }
 
 object EchGatewayManager {
     private const val PREF_NAME = "lindo_auth_prefs"
     private const val PREF_KEY_MODE = "ech_routing_mode"
+    private const val PREF_KEY_CUSTOM_DOH_URL = "ech_custom_doh_url"
     private const val CA_DIR = "ech_ca"
     private const val CA_CERT_FILE = "ca_cert.pem"
     private const val CA_KEY_FILE = "ca_key.pem"
@@ -176,10 +194,18 @@ object EchGatewayManager {
             return
         }
 
+        val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         currentMode = if (testForceSystemDefault) {
             EchRoutingMode.SYSTEM_DEFAULT
         } else {
-            EchRoutingMode.SMART_AUTO
+            EchRoutingMode.fromPref(prefs.getString(PREF_KEY_MODE, null))
+        }
+        val savedCustomDoh = prefs.getString(PREF_KEY_CUSTOM_DOH_URL, null).orEmpty().trim()
+        if (savedCustomDoh.isNotEmpty()) {
+            do_.linux.lindo.core.network.SmartDohDns.normalizeCustomDohUrl(savedCustomDoh).onSuccess { normalized ->
+                do_.linux.lindo.core.network.SmartDohDns.updateCustomDohUrl(normalized)
+                NativeEchBridge.safeSetCustomDohUrl(normalized)
+            }
         }
 
         EchRoutingPolicy.leafVerifier = { der, host ->
@@ -187,6 +213,9 @@ object EchGatewayManager {
         }
         EchRoutingPolicy.onSelectMode = { nextMode ->
             onModeSelected(nextMode)
+        }
+        EchRoutingPolicy.onUpdateCustomDohUrl = { rawUrl ->
+            onCustomDohUpdated(rawUrl)
         }
 
         connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -211,6 +240,8 @@ object EchGatewayManager {
 
     fun rotateStickyIpAsync() {
         if (!initialized.get() || !NativeEchBridge.loaded) return
+        val snap = EchRoutingPolicy.snapshot
+        if (!snap.active || snap.tlsBridgeOnly) return
         val now = System.currentTimeMillis()
         val prev = lastStickyRotateAtMs.get()
         if (prev > 0L && now - prev < STICKY_ROTATE_COOLDOWN_MS) return
@@ -360,6 +391,31 @@ object EchGatewayManager {
             }
             scheduleDelayedStatusRefresh()
         }
+    }
+
+    private fun onCustomDohUpdated(rawUrl: String): Result<String> {
+        val parsed = do_.linux.lindo.core.network.SmartDohDns.normalizeCustomDohUrl(rawUrl)
+        val normalized = parsed.getOrElse { return Result.failure(it) }
+        val nativeRes = NativeEchBridge.safeSetCustomDohUrl(normalized)
+        if (nativeRes.isFailure) return nativeRes
+        do_.linux.lindo.core.network.SmartDohDns.updateCustomDohUrl(normalized)
+        if (initialized.get()) {
+            appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_KEY_CUSTOM_DOH_URL, normalized)
+                .apply()
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "EchGateway",
+                "Updated custom DoH -> ${normalized.ifBlank { "<builtin>" }}"
+            )
+            reconcileExecutor.execute {
+                runCatching {
+                    publishStatusFromNative()
+                }
+            }
+        }
+        return Result.success(normalized)
     }
 
     private fun reconcileSync() {
@@ -945,10 +1001,10 @@ object EchGatewayManager {
             }
         } else {
             val sysProxyEndpoint = if (hasSysProxy) resolveSystemHttpProxyEndpoint() else null
-            val sysProxySupportedForBridge = !hasSysProxy || sysProxyEndpoint != null
-            val wantTlsBridge = mode != EchRoutingMode.SYSTEM_DEFAULT &&
-                (vpnNow || fakeIpDetected || hasSysProxy) &&
-                sysProxySupportedForBridge
+            // Do NOT force an OkHttp-only BoringSSL MITM bridge when yielding to VPN, soft-router
+            // Fake-IP, or system HTTP proxy: splitting OkHttp (BoringSSL bridge) from WebView (native
+            // network stack) breaks Cloudflare cf_clearance binding and causes verification -> 429 loops.
+            val wantTlsBridge = false
 
             if (wantTlsBridge) {
                 val bridgeHost = sysProxyEndpoint?.first.orEmpty()
@@ -1350,6 +1406,7 @@ object EchGatewayManager {
             lastBindErrno = json.optInt("lastBindErrno", 0),
             echHandshakeCount = json.optLong("echHandshakeCount", 0L),
             lastEchAccepted = json.optBoolean("lastEchAccepted", false),
+            customDohUrl = do_.linux.lindo.core.network.SmartDohDns.customDohUrl,
             lastError = json.optString("lastError", NativeEchBridge.loadError)
         )
         val prevActiveCount = if (EchRoutingPolicy.snapshot.active) EchRoutingPolicy.snapshot.echHandshakeCount else 0L

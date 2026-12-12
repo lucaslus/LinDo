@@ -582,7 +582,10 @@ private object DesktopStateStore {
             props.getProperty("ui_hide_mascot")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_floating_refresh_button")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_floating_refresh_on_right")?.toBooleanStrictOrNull() ?: true,
-            props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO)
+            props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO,
+            props.getProperty("ui_expand_inline_replies")?.toBooleanStrictOrNull() ?: true,
+            props.getProperty("ui_topic_layout"),
+            props.getProperty("ui_direct_guest_browse")?.toBooleanStrictOrNull() ?: true)
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiHomeSearchExpanded = props.getProperty("ui_home_search_expanded")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiSplitFraction =
@@ -740,6 +743,9 @@ private object DesktopStateStore {
                 setProperty("ui_floating_refresh_button", custom.floatingRefreshButton.toString())
                 setProperty("ui_floating_refresh_on_right", custom.floatingRefreshOnRight.toString())
                 setProperty("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio.toString())
+                setProperty("ui_expand_inline_replies", custom.expandInlineReplies.toString())
+                setProperty("ui_topic_layout", custom.topicLayout.prefValue)
+                setProperty("ui_direct_guest_browse", custom.directGuestBrowse.toString())
             }
         }
         UserApiKeyAuthManager.onPersistHomeSearchExpanded = { expanded ->

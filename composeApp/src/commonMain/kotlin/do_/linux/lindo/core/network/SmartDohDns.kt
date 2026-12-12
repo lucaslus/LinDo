@@ -35,8 +35,53 @@ object SmartDohDns : Dns {
 
     private val dohEndpoints = listOf(
         "https://223.5.5.5/resolve",
-        "https://1.12.12.12/resolve"
+        "https://1.12.12.12/resolve",
+        "https://1.1.1.1/dns-query"
     )
+
+    @Volatile
+    var customDohUrl: String = ""
+        private set
+
+    fun normalizeCustomDohUrl(raw: String): Result<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return Result.success("")
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("https://")) {
+            return Result.failure(IllegalArgumentException("自定义 DoH 必须以 https:// 开头"))
+        }
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+            return Result.failure(IllegalArgumentException("自定义 DoH 地址不能包含空白或控制字符"))
+        }
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("自定义 DoH 地址格式无效"))
+        if (!uri.userInfo.isNullOrEmpty()) {
+            return Result.failure(IllegalArgumentException("自定义 DoH 不支持内嵌账号密码"))
+        }
+        val host = uri.host?.trim()?.trimEnd('.')?.lowercase().orEmpty()
+        if (host.isEmpty() || host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "0.0.0.0") {
+            return Result.failure(IllegalArgumentException("自定义 DoH 主机名无效"))
+        }
+        val port = uri.port
+        if (port != -1 && port !in 1..65535) {
+            return Result.failure(IllegalArgumentException("自定义 DoH 端口无效"))
+        }
+        val path = uri.rawPath?.takeIf { it.isNotBlank() && it != "/" } ?: "/dns-query"
+        val normalized = if (port == -1 || port == 443) {
+            "https://$host$path"
+        } else {
+            "https://$host:$port$path"
+        }
+        return Result.success(normalized)
+    }
+
+    fun updateCustomDohUrl(normalized: String) {
+        val clean = normalized.trim()
+        if (customDohUrl != clean) {
+            customDohUrl = clean
+            cache.clear()
+        }
+    }
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -127,6 +172,11 @@ object SmartDohDns : Dns {
             return lookupSystem(hostname)
         }
 
+        // Pure System Default mode bypasses DoH completely and obeys system DNS/router unconditionally
+        if (EchRoutingPolicy.mode == EchRoutingMode.SYSTEM_DEFAULT) {
+            return lookupSystem(hostname)
+        }
+
         // Preserve Fake-IP & TUN DNS strictly when VPN or proxy is active
         if (isProxyOrVpnActive()) {
             return lookupSystem(hostname)
@@ -202,8 +252,15 @@ object SmartDohDns : Dns {
     }
 
     private fun resolveViaDoh(hostname: String): List<InetAddress> {
-        for (endpoint in dohEndpoints) {
-            val url = "$endpoint?name=$hostname&type=1"
+        val custom = customDohUrl.trim()
+        val orderedEndpoints = if (custom.isNotEmpty()) {
+            listOf(custom) + dohEndpoints.filterNot { it.equals(custom, ignoreCase = true) }
+        } else {
+            dohEndpoints
+        }
+        for (endpoint in orderedEndpoints) {
+            val sep = if (endpoint.contains('?')) '&' else '?'
+            val url = "$endpoint${sep}name=$hostname&type=1"
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/dns-json")

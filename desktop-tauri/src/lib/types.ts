@@ -2,7 +2,7 @@ export type MainTab = "HOME" | "DISCOVER" | "MESSAGES" | "PROFILE";
 
 export type DiscoverSectionId = "hot-topics" | "categories" | "tags" | "ecosystem";
 
-export type FeedSort = "latest" | "top" | "new" | "unread" | "follow";
+export type FeedSort = "latest" | "created" | "top" | "new" | "unread" | "follow";
 export type TopPeriod = "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "all";
 
 export interface UserProfile {
@@ -30,6 +30,8 @@ export type EchRoutingModePref =
 
 export type ThemeStylePref = "standard" | "lightweight";
 
+export type TopicLayoutPref = "lindo" | "official";
+
 export type FloatingRefreshEdge = "left" | "right";
 
 export interface UserPreferences {
@@ -51,6 +53,11 @@ export interface UserPreferences {
   navOrder?: string[];
   discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only";
+  customDohUrl?: string;
+  rememberReadingFloor?: boolean;
+  expandInlineReplies?: boolean;
+  topicLayout?: TopicLayoutPref;
+  directGuestBrowse?: boolean;
 }
 
 export interface LocalDraftRecord {
@@ -102,6 +109,7 @@ export interface BootstrapState {
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
+  lastViewedFloors?: Record<string, number>;
   drafts: Record<string, LocalDraftRecord>;
   pinnedTopics?: PinnedTopicRecord[];
 }
@@ -141,6 +149,10 @@ export interface EchDesktopSnapshot {
   stickyIp: string;
   proxyOrVpnActive: boolean;
   tunActive: boolean;
+  fakeIpDetected?: boolean;
+  autoFallbackActive?: boolean;
+  customDohUrl?: string;
+  lastError?: string;
   httpProxy: string;
   routeIface: string;
   vpnYielded: boolean;

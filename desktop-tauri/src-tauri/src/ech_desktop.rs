@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::{c_char, CStr};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,14 @@ pub struct EchDesktopSnapshot {
     pub sticky_ip: String,
     pub proxy_or_vpn_active: bool,
     pub tun_active: bool,
+    #[serde(default)]
+    pub fake_ip_detected: bool,
+    #[serde(default)]
+    pub auto_fallback_active: bool,
+    #[serde(default)]
+    pub custom_doh_url: String,
+    #[serde(default)]
+    pub last_error: String,
     pub http_proxy: String,
     pub route_iface: String,
     pub vpn_yielded: bool,
@@ -69,6 +78,7 @@ pub struct NetEnv {
     pub proxy_bypass: String,
     pub raw_proxy_server: String,
     pub tun_active: bool,
+    pub fake_ip_detected: bool,
     pub route_iface: String,
 }
 
@@ -82,20 +92,21 @@ impl NetEnv {
             .unwrap_or_default();
         let pac_str = self.pac_url.as_deref().unwrap_or("");
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.sys_proxy,
             proxy_str,
             pac_str,
             self.proxy_bypass,
             self.raw_proxy_server,
             self.tun_active,
+            self.fake_ip_detected,
             self.local_ip,
             self.route_iface
         )
     }
 
     pub fn has_proxy_or_vpn(&self) -> bool {
-        self.sys_proxy || self.tun_active
+        self.sys_proxy || self.tun_active || self.fake_ip_detected
     }
 
     pub fn display_proxy(&self) -> String {
@@ -181,10 +192,21 @@ extern "C" {
 static STOP_SEQ: AtomicU64 = AtomicU64::new(0);
 static DESIRED_ECH: AtomicBool = AtomicBool::new(false);
 static PROXY_TUNNEL_UNREACHABLE: AtomicBool = AtomicBool::new(false);
+static ECH_BOOTSTRAP_FALLBACK_SYSTEM: AtomicBool = AtomicBool::new(false);
+static LAST_FALLBACK_REASON: OnceLock<Mutex<String>> = OnceLock::new();
+static FAKE_IP_PROBE_CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
 static LAST_ENV_SIGNATURE: OnceLock<Mutex<String>> = OnceLock::new();
 static LAST_SNAPSHOT: OnceLock<Mutex<EchDesktopSnapshot>> = OnceLock::new();
 static CA_MATERIAL_CACHE: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
 static RECONCILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn last_fallback_reason_lock() -> &'static Mutex<String> {
+    LAST_FALLBACK_REASON.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn fake_ip_probe_cache_lock() -> &'static Mutex<Option<(Instant, bool)>> {
+    FAKE_IP_PROBE_CACHE.get_or_init(|| Mutex::new(None))
+}
 
 fn last_env_sig_lock() -> &'static Mutex<String> {
     LAST_ENV_SIGNATURE.get_or_init(|| Mutex::new(String::new()))
@@ -315,9 +337,52 @@ fn is_fake_or_tun_ip(ip_str: &str) -> bool {
     let Ok(ip) = ip_str.parse::<Ipv4Addr>() else {
         return false;
     };
+    is_fake_or_tun_ipv4(ip)
+}
+
+fn is_fake_or_tun_ipv4(ip: Ipv4Addr) -> bool {
     let oct = ip.octets();
     // 198.18.0.0/15 FakeIP/benchmark TUN, 172.19.0.0/16 Clash TUN
     (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) || (oct[0] == 172 && oct[1] == 19)
+}
+
+/// Probes OS DNS for `linux.do` to detect upstream transparent Fake-IP routers (e.g. OpenWrt/Mihomo/Sing-box
+/// returning `198.18.0.0/15` or `172.19.0.0/16` without any local VPN/TUN/system proxy).
+/// Confirms TCP:443 reachability within 400ms so stale leftover DNS entries never misclassify direct users.
+fn probe_upstream_fake_ip_dns() -> bool {
+    if let Ok(guard) = fake_ip_probe_cache_lock().lock() {
+        if let Some((at, cached)) = *guard {
+            if at.elapsed() < Duration::from_secs(12) {
+                return cached;
+            }
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("lindo-fakeip-probe".to_string())
+        .spawn(move || {
+            let detected = ("linux.do", 443)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|addrs| {
+                    addrs.into_iter().find(|addr| match addr.ip() {
+                        IpAddr::V4(v4) => is_fake_or_tun_ipv4(v4),
+                        IpAddr::V6(_) => false,
+                    })
+                })
+                .map(|fake_addr| {
+                    TcpStream::connect_timeout(&fake_addr, Duration::from_millis(400)).is_ok()
+                })
+                .unwrap_or(false);
+            let _ = tx.send(detected);
+        });
+    let result = rx
+        .recv_timeout(Duration::from_millis(550))
+        .unwrap_or(false);
+    if let Ok(mut guard) = fake_ip_probe_cache_lock().lock() {
+        *guard = Some((Instant::now(), result));
+    }
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -353,6 +418,9 @@ pub fn detect_net_env() -> NetEnv {
                 .unwrap_or(false)
                 || is_fake_or_tun_ip(&env.local_ip);
         }
+    }
+    if !env.sys_proxy && !env.tun_active {
+        env.fake_ip_detected = probe_upstream_fake_ip_dns();
     }
     env
 }
@@ -397,6 +465,11 @@ pub fn detect_net_env() -> NetEnv {
         }
     }
     let tun_active = is_fake_or_tun_ip(&local_ip);
+    let fake_ip_detected = if !sys_proxy && !tun_active {
+        probe_upstream_fake_ip_dns()
+    } else {
+        false
+    };
     NetEnv {
         local_ip,
         sys_proxy,
@@ -406,6 +479,7 @@ pub fn detect_net_env() -> NetEnv {
         proxy_bypass,
         raw_proxy_server,
         tun_active,
+        fake_ip_detected,
         route_iface: if tun_active {
             "tun".to_string()
         } else {
@@ -529,6 +603,11 @@ pub fn detect_net_env() -> NetEnv {
     let iface_is_tun = false;
 
     let tun_active = is_fake_or_tun_ip(&local_ip) || iface_is_tun;
+    let fake_ip_detected = if !sys_proxy && !tun_active {
+        probe_upstream_fake_ip_dns()
+    } else {
+        false
+    };
     NetEnv {
         local_ip,
         sys_proxy,
@@ -538,6 +617,7 @@ pub fn detect_net_env() -> NetEnv {
         proxy_bypass,
         raw_proxy_server: redact_proxy_string(&env_proxy_raw),
         tun_active,
+        fake_ip_detected,
         route_iface,
     }
 }
@@ -577,6 +657,45 @@ pub fn note_proxy_tunnel_unreachable() -> bool {
     false
 }
 
+/// Evaluates whether ECH direct mode should run, accounting for automatic fallback to SystemDefault
+/// when `SmartAuto` previously failed bootstrap probing on the current network signature
+/// (for instance behind a non-Fake-IP router transparent proxy or DoH-blocking network).
+pub fn decide_effective_ech_with_bootstrap_fallback(
+    mode: EchRoutingMode,
+    env: &NetEnv,
+    proxy_tunnel_unreachable: bool,
+    bootstrap_fallback_to_system: bool,
+) -> (bool, bool, bool) {
+    let (should_ech, vpn_yielded) =
+        decide_should_use_ech_with_fallback(mode, env, proxy_tunnel_unreachable);
+    if mode == EchRoutingMode::SmartAuto && should_ech && bootstrap_fallback_to_system {
+        (false, false, true)
+    } else {
+        (should_ech, vpn_yielded, false)
+    }
+}
+
+/// Arms automatic fallback from `EchDirect` to `SystemDefault` for the current network signature
+/// when `SmartAuto` bootstrap fails (e.g. transparent proxy without Fake-IP or blocked DoH).
+/// Returns `true` if fallback was newly activated and reconciled.
+pub fn note_ech_bootstrap_failed(mode: EchRoutingMode, reason: &str) -> bool {
+    if mode != EchRoutingMode::SmartAuto {
+        return false;
+    }
+    if ECH_BOOTSTRAP_FALLBACK_SYSTEM.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    if let Ok(mut guard) = last_fallback_reason_lock().lock() {
+        *guard = reason.trim().to_string();
+    }
+    let _ = reconcile_with_mode(mode);
+    true
+}
+
+pub fn apply_custom_doh_url(raw: &str) -> Result<String, String> {
+    lindo_ech::set_custom_doh_url(raw)
+}
+
 pub fn format_status_subtitle(
     supported: bool,
     mode: EchRoutingMode,
@@ -584,6 +703,18 @@ pub fn format_status_subtitle(
     env: &NetEnv,
     vpn_yielded: bool,
     sticky_ip: &str,
+) -> String {
+    format_status_subtitle_ext(supported, mode, active, env, vpn_yielded, sticky_ip, false)
+}
+
+pub fn format_status_subtitle_ext(
+    supported: bool,
+    mode: EchRoutingMode,
+    active: bool,
+    env: &NetEnv,
+    vpn_yielded: bool,
+    sticky_ip: &str,
+    auto_fallback: bool,
 ) -> String {
     if !supported {
         return if cfg!(target_os = "macos") {
@@ -594,6 +725,12 @@ pub fn format_status_subtitle(
     }
     if mode == EchRoutingMode::SystemDefault {
         return "已关闭 · 使用系统默认网络".to_string();
+    }
+    if mode == EchRoutingMode::SmartAuto && auto_fallback && !active {
+        return "直连探活未通 · 已自动回退至系统默认网络（透明代理/旁路由环境适用）".to_string();
+    }
+    if mode == EchRoutingMode::SmartAuto && env.fake_ip_detected && !env.sys_proxy && !env.tun_active && !active {
+        return "检测到透明代理 (Fake-IP) · 已自动使用系统网络".to_string();
     }
     if mode == EchRoutingMode::SmartAuto && env.has_proxy_or_vpn() && !active {
         return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）".to_string();
@@ -638,33 +775,48 @@ pub fn ensure_linux_ech_reconciled(initial_mode: &str) {
 }
 
 #[cfg(target_os = "windows")]
-static WINDOWS_WEBVIEW_ARGS_LOCK: OnceLock<(String, std::path::PathBuf)> = OnceLock::new();
+static WINDOWS_WEBVIEW_ARGS_LOCK: OnceLock<Mutex<Option<(String, std::path::PathBuf)>>> =
+    OnceLock::new();
 
 #[cfg(target_os = "windows")]
 pub fn windows_webview_proxy_args(initial_mode: &str) -> Option<(String, std::path::PathBuf)> {
     // WebView2 requires every window sharing the same `data_directory` to pass identical
     // `additional_browser_args` (otherwise secondary windows fail with ERROR_INVALID_STATE).
-    // Pin the args once for the process lifetime and always preserve the `webview2-forum` profile dir.
-    let pair = WINDOWS_WEBVIEW_ARGS_LOCK.get_or_init(|| {
-        let mode = EchRoutingMode::from_pref(initial_mode);
+    // Retry gateway startup once if transient init failed before locking args for the process.
+    let lock = WINDOWS_WEBVIEW_ARGS_LOCK.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref existing) = *guard {
+        return Some(existing.clone());
+    }
+    let mode = EchRoutingMode::from_pref(initial_mode);
+    let mut port = 0u16;
+    let mut spki = String::new();
+    for attempt in 0..2 {
         let _snap = reconcile_with_mode(mode);
-        let port = lindo_ech::current_gateway_port();
-        let spki = lindo_ech::current_ca_spki_sha256();
-        let data_dir = legacy::lindo_home_dir().join("webview2-forum");
-        let _ = fs::create_dir_all(&data_dir);
-        let args = if port > 0 && !spki.is_empty() {
-            format!(
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-                 --proxy-server=http://127.0.0.1:{port} \
-                 --proxy-bypass-list=<-loopback> \
-                 --ignore-certificate-errors-spki-list={spki}"
-            )
-        } else {
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string()
-        };
-        (args, data_dir)
-    });
-    Some(pair.clone())
+        port = lindo_ech::current_gateway_port();
+        spki = lindo_ech::current_ca_spki_sha256();
+        if port > 0 && !spki.is_empty() {
+            break;
+        }
+        if attempt == 0 {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    let data_dir = legacy::lindo_home_dir().join("webview2-forum");
+    let _ = fs::create_dir_all(&data_dir);
+    let args = if port > 0 && !spki.is_empty() {
+        format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --proxy-server=http://127.0.0.1:{port} \
+             --proxy-bypass-list=<-loopback> \
+             --ignore-certificate-errors-spki-list={spki}"
+        )
+    } else {
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string()
+    };
+    let pair = (args, data_dir);
+    *guard = Some(pair.clone());
+    Some(pair)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -691,18 +843,23 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         if *sig_guard != cur_sig || mode_changed {
             *sig_guard = cur_sig;
             PROXY_TUNNEL_UNREACHABLE.store(false, Ordering::Release);
+            ECH_BOOTSTRAP_FALLBACK_SYSTEM.store(false, Ordering::Release);
+            if let Ok(mut reason) = last_fallback_reason_lock().lock() {
+                reason.clear();
+            }
         }
         changed
     };
     let supported = is_platform_supported();
-    let (mut should_ech, vpn_yielded) = if supported {
-        decide_should_use_ech_with_fallback(
+    let (mut should_ech, vpn_yielded, auto_fallback_active) = if supported {
+        decide_effective_ech_with_bootstrap_fallback(
             mode,
             &env,
             PROXY_TUNNEL_UNREACHABLE.load(Ordering::Acquire),
+            ECH_BOOTSTRAP_FALLBACK_SYSTEM.load(Ordering::Acquire),
         )
     } else {
-        (false, false)
+        (false, false, false)
     };
 
     DESIRED_ECH.store(should_ech, Ordering::SeqCst);
@@ -777,7 +934,6 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         } else if supported {
             if lindo_ech::current_gateway_port() > 0 {
                 lindo_ech::set_gateway_route_mode(build_system_route_for_env(&env));
-                lindo_ech::rotate_sticky_ip();
                 lindo_ech::notify_network_changed();
             }
             #[cfg(target_os = "macos")]
@@ -856,6 +1012,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         last_err = gw_err.to_string();
     }
 
+    let custom_doh_url = lindo_ech::current_custom_doh_url();
     let is_ech_active = supported
         && should_ech
         && listen_port > 0
@@ -866,7 +1023,15 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let subtitle = if !last_err.is_empty() && !is_ech_active && should_ech {
         format!("网关异常：{last_err}")
     } else {
-        format_status_subtitle(supported, mode, is_ech_active, &env, vpn_yielded, &sticky_ip)
+        format_status_subtitle_ext(
+            supported,
+            mode,
+            is_ech_active,
+            &env,
+            vpn_yielded,
+            &sticky_ip,
+            auto_fallback_active,
+        )
     };
     let http_proxy_str = env.display_proxy();
     let diag_line = format_diag_line(
@@ -877,6 +1042,8 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         &env,
         &http_proxy_str,
         vpn_yielded,
+        auto_fallback_active,
+        &custom_doh_url,
         ech_handshake_count,
         last_ech_accepted,
         &last_err,
@@ -890,6 +1057,10 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         sticky_ip,
         proxy_or_vpn_active: env.has_proxy_or_vpn(),
         tun_active: env.tun_active,
+        fake_ip_detected: env.fake_ip_detected,
+        auto_fallback_active,
+        custom_doh_url,
+        last_error: last_err,
         http_proxy: http_proxy_str,
         route_iface: env.route_iface,
         vpn_yielded,
@@ -911,24 +1082,33 @@ fn format_diag_line(
     env: &NetEnv,
     http_proxy_str: &str,
     vpn_yielded: bool,
+    auto_fallback: bool,
+    custom_doh_url: &str,
     ech_handshake_count: u64,
     last_ech_accepted: bool,
     last_err: &str,
 ) -> String {
     format!(
-        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} sysProxy={} httpProxy={} iface={} yield={} echCount={} lastEch={}{}",
+        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} fakeIp={} sysProxy={} httpProxy={} iface={} yield={} fallback={} echCount={} lastEch={}{}{}",
         mode.as_str(),
         is_ech_active,
         listen_port,
         if sticky_ip.is_empty() { "pending" } else { sticky_ip },
         env.has_proxy_or_vpn(),
         env.tun_active,
+        env.fake_ip_detected,
         env.sys_proxy,
         if http_proxy_str.is_empty() { "none" } else { http_proxy_str },
         if env.route_iface.is_empty() { "none" } else { env.route_iface.as_str() },
         vpn_yielded,
+        auto_fallback,
         ech_handshake_count,
         last_ech_accepted,
+        if custom_doh_url.is_empty() {
+            String::new()
+        } else {
+            format!(" customDoh={custom_doh_url}")
+        },
         if last_err.is_empty() {
             String::new()
         } else {
@@ -980,8 +1160,18 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
                 lindo_ech::current_gateway_route_mode(),
                 Some(GatewayRouteMode::EchDirect)
             );
-        let subtitle =
-            format_status_subtitle(prev.supported, mode, is_ech_active, &env, prev.vpn_yielded, &sticky_ip);
+        let auto_fallback =
+            mode == EchRoutingMode::SmartAuto && ECH_BOOTSTRAP_FALLBACK_SYSTEM.load(Ordering::Acquire);
+        let custom_doh_url = lindo_ech::current_custom_doh_url();
+        let subtitle = format_status_subtitle_ext(
+            prev.supported,
+            mode,
+            is_ech_active,
+            &env,
+            prev.vpn_yielded,
+            &sticky_ip,
+            auto_fallback,
+        );
         let http_proxy_str = env.display_proxy();
         let diag_line = format_diag_line(
             mode,
@@ -991,6 +1181,8 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             &env,
             &http_proxy_str,
             prev.vpn_yielded,
+            auto_fallback,
+            &custom_doh_url,
             ech_handshake_count,
             last_ech_accepted,
             gw_err,
@@ -1003,6 +1195,10 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             sticky_ip,
             proxy_or_vpn_active: env.has_proxy_or_vpn(),
             tun_active: env.tun_active,
+            fake_ip_detected: env.fake_ip_detected,
+            auto_fallback_active: auto_fallback,
+            custom_doh_url,
+            last_error: gw_err.to_string(),
             http_proxy: http_proxy_str,
             route_iface: env.route_iface,
             vpn_yielded: prev.vpn_yielded,
@@ -1144,6 +1340,34 @@ mod tests {
         assert_eq!(
             format_status_subtitle(true, EchRoutingMode::EchPriority, true, &env, false, "104.16.132.229"),
             "已开启直连 (en0 · 固定边缘 104.16.132.229)"
+        );
+
+        let fake_ip_env = NetEnv {
+            local_ip: "192.168.1.50".to_string(),
+            fake_ip_detected: true,
+            ..Default::default()
+        };
+        assert!(fake_ip_env.has_proxy_or_vpn());
+        assert_eq!(
+            decide_should_use_ech(EchRoutingMode::SmartAuto, &fake_ip_env),
+            (false, false)
+        );
+        assert_eq!(
+            format_status_subtitle_ext(true, EchRoutingMode::SmartAuto, false, &fake_ip_env, false, "", false),
+            "检测到透明代理 (Fake-IP) · 已自动使用系统网络"
+        );
+
+        let direct_env = NetEnv {
+            local_ip: "192.168.1.50".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_effective_ech_with_bootstrap_fallback(EchRoutingMode::SmartAuto, &direct_env, false, true),
+            (false, false, true)
+        );
+        assert_eq!(
+            format_status_subtitle_ext(true, EchRoutingMode::SmartAuto, false, &direct_env, false, "", true),
+            "直连探活未通 · 已自动回退至系统默认网络（透明代理/旁路由环境适用）"
         );
     }
 

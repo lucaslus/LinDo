@@ -20,9 +20,9 @@ use bridge::{
 use futures_util::StreamExt;
 use legacy::{
     load_or_migrate_state, normalize_discover_section_order, normalize_pinned_topics,
-    normalize_theme_style, prune_read_floors_map, save_state, snapshot_active_account_state,
-    LocalDraftRecord, PersistedState, PinnedTopicRecord, UserPreferences, UserProfile,
-    MAX_PERSISTED_READ_FLOORS,
+    normalize_theme_style, normalize_topic_layout, prune_read_floors_map, save_state,
+    snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
+    UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -126,6 +126,7 @@ struct BootstrapState {
     saved_accounts: Vec<AccountSummary>,
     preferences: UserPreferences,
     read_floors: HashMap<String, i32>,
+    last_viewed_floors: HashMap<String, i32>,
     drafts: HashMap<String, LocalDraftRecord>,
     pinned_topics: Vec<PinnedTopicRecord>,
 }
@@ -142,6 +143,7 @@ impl From<&PersistedState> for BootstrapState {
             }).collect(),
             preferences: state.preferences.clone(),
             read_floors: state.read_floors.clone(),
+            last_viewed_floors: state.last_viewed_floors.clone(),
             drafts: state.drafts.clone(),
             pinned_topics: state.pinned_topics.clone(),
         }
@@ -412,13 +414,17 @@ async fn save_preferences(
     mut preferences: UserPreferences,
 ) -> Result<(), String> {
     preferences.theme_style = normalize_theme_style(&preferences.theme_style);
+    preferences.topic_layout = normalize_topic_layout(&preferences.topic_layout);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
+    let normalized_doh = ech_desktop::apply_custom_doh_url(&preferences.custom_doh_url)?;
+    preferences.custom_doh_url = normalized_doh.clone();
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();
     let ech_changed = {
         let mut st = engine.state.lock().unwrap();
-        let changed = st.preferences.ech_routing_mode != next_ech_mode;
+        let changed = st.preferences.ech_routing_mode != next_ech_mode
+            || st.preferences.custom_doh_url != normalized_doh;
         st.preferences = preferences;
         save_state(&st);
         changed
@@ -442,7 +448,7 @@ async fn save_preferences(
 
 static READ_FLOOR_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
 static READ_FLOOR_SAVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const READ_FLOOR_SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
+const READ_FLOOR_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 
 fn apply_read_floor_update(st: &mut PersistedState, topic_id: i64, floor: i32) -> bool {
     let key = topic_id.to_string();
@@ -455,6 +461,20 @@ fn apply_read_floor_update(st: &mut PersistedState, topic_id: i64, floor: i32) -
     true
 }
 
+fn apply_last_viewed_floor_update(st: &mut PersistedState, topic_id: i64, floor: i32) -> bool {
+    if topic_id <= 0 || floor < 1 {
+        return false;
+    }
+    let key = topic_id.to_string();
+    let prev = st.last_viewed_floors.get(&key).copied();
+    if prev == Some(floor) {
+        return false;
+    }
+    st.last_viewed_floors.insert(key, floor);
+    prune_read_floors_map(&mut st.last_viewed_floors, MAX_PERSISTED_READ_FLOORS);
+    true
+}
+
 fn schedule_debounced_read_floor_save(engine: Arc<BridgeEngine>, delay: Duration) {
     READ_FLOOR_SAVE_DIRTY.store(true, Ordering::Release);
     let gen = READ_FLOOR_SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
@@ -463,7 +483,7 @@ fn schedule_debounced_read_floor_save(engine: Arc<BridgeEngine>, delay: Duration
         if READ_FLOOR_SAVE_GEN.load(Ordering::Acquire) != gen {
             return;
         }
-        if !READ_FLOOR_SAVE_DIRTY.swap(false, Ordering::AcqRel) {
+        if !READ_FLOOR_SAVE_DIRTY.load(Ordering::Acquire) {
             return;
         }
         let snapshot = { engine.state.lock().unwrap().clone() };
@@ -471,16 +491,21 @@ fn schedule_debounced_read_floor_save(engine: Arc<BridgeEngine>, delay: Duration
             save_state(&snapshot);
         })
         .await;
+        // Clear dirty ONLY AFTER disk write finishes and ONLY if no newer write arrived in flight
+        if READ_FLOOR_SAVE_GEN.load(Ordering::Acquire) == gen {
+            READ_FLOOR_SAVE_DIRTY.store(false, Ordering::Release);
+        }
     });
 }
 
 fn flush_dirty_read_floors_sync(app: &AppHandle) {
-    if !READ_FLOOR_SAVE_DIRTY.swap(false, Ordering::AcqRel) {
+    if !READ_FLOOR_SAVE_DIRTY.load(Ordering::Acquire) {
         return;
     }
     if let Some(engine) = app.try_state::<Arc<BridgeEngine>>() {
         let snapshot = { engine.state.lock().unwrap().clone() };
         save_state(&snapshot);
+        READ_FLOOR_SAVE_DIRTY.store(false, Ordering::Release);
     }
 }
 
@@ -492,9 +517,44 @@ async fn record_read_floor(
 ) -> Result<(), String> {
     let mutated = {
         let mut st = engine.state.lock().unwrap();
-        apply_read_floor_update(&mut st, topic_id, floor)
+        let a = apply_read_floor_update(&mut st, topic_id, floor);
+        let b = apply_last_viewed_floor_update(&mut st, topic_id, floor);
+        a || b
     };
     if mutated {
+        schedule_debounced_read_floor_save(Arc::clone(engine.inner()), READ_FLOOR_SAVE_DEBOUNCE);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn record_last_viewed_floor(
+    engine: State<'_, Arc<BridgeEngine>>,
+    topic_id: i64,
+    floor: i32,
+    immediate: Option<bool>,
+) -> Result<(), String> {
+    let (mutated, snapshot_if_immediate) = {
+        let mut st = engine.state.lock().unwrap();
+        let changed = apply_last_viewed_floor_update(&mut st, topic_id, floor);
+        let snap = if changed && immediate.unwrap_or(false) {
+            Some(st.clone())
+        } else {
+            None
+        };
+        (changed, snap)
+    };
+    if let Some(snapshot) = snapshot_if_immediate {
+        READ_FLOOR_SAVE_DIRTY.store(true, Ordering::Release);
+        let gen = READ_FLOOR_SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = tokio::task::spawn_blocking(move || {
+            save_state(&snapshot);
+        })
+        .await;
+        if READ_FLOOR_SAVE_GEN.load(Ordering::Acquire) == gen {
+            READ_FLOOR_SAVE_DIRTY.store(false, Ordering::Release);
+        }
+    } else if mutated {
         schedule_debounced_read_floor_save(Arc::clone(engine.inner()), READ_FLOOR_SAVE_DEBOUNCE);
     }
     Ok(())
@@ -506,6 +566,7 @@ async fn clear_read_history(engine: State<'_, Arc<BridgeEngine>>) -> Result<(), 
     let snapshot = {
         let mut st = engine.state.lock().unwrap();
         st.read_floors.clear();
+        st.last_viewed_floors.clear();
         st.clone()
     };
     let _ = tokio::task::spawn_blocking(move || {
@@ -1865,6 +1926,63 @@ async fn dismiss_challenge_loop_hint(
 ) -> Result<(), String> {
     engine.dismiss_challenge_loop_hint(&app);
     Ok(())
+}
+
+#[tauri::command]
+async fn export_topic_markdown(file_name: String, content: String) -> Result<String, String> {
+    let mut safe_stem: String = file_name
+        .trim()
+        .trim_end_matches(".md")
+        .trim_end_matches(".MD")
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    safe_stem = safe_stem.trim().trim_matches('.').to_string();
+    if safe_stem.is_empty() {
+        safe_stem = "lindo-topic".to_string();
+    }
+    // Keep filename comfortable on Windows MAX_PATH
+    if safe_stem.chars().count() > 80 {
+        safe_stem = safe_stem.chars().take(80).collect();
+    }
+    let downloads_dir = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .ok_or_else(|| "无法定位下载目录".to_string())?;
+    std::fs::create_dir_all(&downloads_dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
+    let mut target_path = downloads_dir.join(format!("{safe_stem}.md"));
+    if target_path.exists() {
+        for idx in 1..=999 {
+            let candidate = downloads_dir.join(format!("{safe_stem} ({idx}).md"));
+            if !candidate.exists() {
+                target_path = candidate;
+                break;
+            }
+        }
+    }
+    std::fs::write(&target_path, content.as_bytes())
+        .map_err(|e| format!("写入 Markdown 文件失败: {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tokio::process::Command::new("/usr/bin/open")
+            .args(["-R", target_path.to_str().unwrap_or("")])
+            .status()
+            .await;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(p) = target_path.to_str() {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{p}"))
+                .spawn();
+        }
+    }
+    Ok(target_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -4061,6 +4179,7 @@ pub fn run() {
             download_and_open_site_attachment,
             save_preferences,
             record_read_floor,
+            record_last_viewed_floor,
             clear_read_history,
             clear_local_caches,
             save_local_draft,
@@ -4075,6 +4194,7 @@ pub fn run() {
             get_ech_status,
             dismiss_challenge_loop_hint,
             export_diagnostic_log,
+            export_topic_markdown,
             quit_app
         ]);
 

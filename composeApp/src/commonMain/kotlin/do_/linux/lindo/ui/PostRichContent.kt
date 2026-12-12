@@ -633,17 +633,18 @@ private fun PostRichContentBody(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val titleIsClickableTopic = isCrossTopic && targetLinkUrl != null
+                            val safeTargetLinkUrl = targetLinkUrl
+                            val titleIsClickableTopic = isCrossTopic && safeTargetLinkUrl != null
                             Text(
                                 text = headerLabel ?: "引用",
                                 modifier = Modifier
                                     .weight(1f)
                                     .then(
-                                        if (titleIsClickableTopic) {
+                                        if (titleIsClickableTopic && safeTargetLinkUrl != null) {
                                             Modifier
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable { onOpenLink(targetLinkUrl!!) }
+                                                .clickable { onOpenLink(safeTargetLinkUrl) }
                                         } else Modifier
                                     ),
                                 color = if (titleIsClickableTopic) palette.activeChipText else palette.inkPrimary,
@@ -661,10 +662,13 @@ private fun PostRichContentBody(
                                             if (expandedFullNodes != null) {
                                                 expandedFullNodes = null
                                             } else {
+                                                val quoteTopicId = node.topicId
+                                                val quotePostNum = quoteFloorNum
+                                                if (quoteTopicId == null || quotePostNum == null) return@clickable
                                                 expandingFull = true
                                                 quoteScope.launch {
                                                     val fullPost = runCatching {
-                                                        LinuxDoRepository.fetchPostByNumber(node.topicId!!, quoteFloorNum!!)
+                                                        LinuxDoRepository.fetchPostByNumber(quoteTopicId, quotePostNum)
                                                     }.getOrNull()
                                                     if (fullPost != null && fullPost.cookedHtml.isNotBlank()) {
                                                         expandedFullNodes = DiscourseAstParser.parseOrGetCached(fullPost.id, fullPost.cookedHtml)
@@ -917,10 +921,11 @@ private fun PostRichContentBody(
                     val declaredW = node.widths.getOrNull(index)
                     val declaredH = node.heights.getOrNull(index)
                     val declaredAr = node.aspectRatios.getOrNull(index)
-                    val effectiveW = measuredOverride?.first ?: declaredW ?: cachedDims?.first
-                    val effectiveH = measuredOverride?.second ?: declaredH ?: cachedDims?.second
-                    val effectiveAr = if (measuredOverride != null) {
-                        measuredOverride!!.first.toFloat() / measuredOverride!!.second.coerceAtLeast(1).toFloat()
+                    val measuredSnap = measuredOverride
+                    val effectiveW = measuredSnap?.first ?: declaredW ?: cachedDims?.first
+                    val effectiveH = measuredSnap?.second ?: declaredH ?: cachedDims?.second
+                    val effectiveAr = if (measuredSnap != null) {
+                        measuredSnap.first.toFloat() / measuredSnap.second.coerceAtLeast(1).toFloat()
                     } else {
                         declaredAr ?: cachedDims?.let { (cw, ch) -> cw.toFloat() / ch.coerceAtLeast(1).toFloat() }
                     }

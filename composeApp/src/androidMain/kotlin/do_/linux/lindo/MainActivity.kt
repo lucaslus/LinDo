@@ -270,6 +270,9 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_floating_refresh_button", custom.floatingRefreshButton)
         .putBoolean("ui_floating_refresh_on_right", custom.floatingRefreshOnRight)
         .putFloat("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio)
+        .putBoolean("ui_expand_inline_replies", custom.expandInlineReplies)
+        .putString("ui_topic_layout", custom.topicLayout.prefValue)
+        .putBoolean("ui_direct_guest_browse", custom.directGuestBrowse)
         .apply()
 }
 
@@ -284,7 +287,10 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         hideMascot = prefs.getBoolean("ui_hide_mascot", false),
         floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),
         floatingRefreshOnRight = prefs.getBoolean("ui_floating_refresh_on_right", true),
-        floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO)
+        floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO),
+        expandInlineReplies = prefs.getBoolean("ui_expand_inline_replies", true),
+        topicLayout = prefs.getString("ui_topic_layout", null),
+        directGuestBrowse = prefs.getBoolean("ui_direct_guest_browse", true)
     )
 }
 
@@ -901,6 +907,8 @@ class MainActivity : ComponentActivity() {
     private var pendingWebFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingLogExportContent: String? = null
     private var pendingLogExportCallback: ((Boolean, String) -> Unit)? = null
+    private var pendingMarkdownExportContent: String? = null
+    private var pendingMarkdownExportCallback: ((Boolean, String) -> Unit)? = null
     private var pendingApkInstall: Pair<java.io.File, String>? = null
 
     private fun extractSigningDigests(pkg: android.content.pm.PackageInfo?): Set<String> {
@@ -1155,6 +1163,40 @@ class MainActivity : ComponentActivity() {
                         "Exported diagnostic report via SAF (${content.length} chars)"
                     )
                     cb(true, LinDoMessagesCopy.EXPORT_SUCCESS_ANDROID.text)
+                } else {
+                    cb(
+                        false,
+                        LinDoMessagesCopy.EXPORT_FAILED_REASON.format(
+                            result.exceptionOrNull()?.message ?: LinDoMessagesCopy.WRITE_ERROR_SHORT.text
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private val markdownExportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri: Uri? ->
+        val content = pendingMarkdownExportContent
+        val cb = pendingMarkdownExportCallback
+        pendingMarkdownExportContent = null
+        pendingMarkdownExportCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (uri == null || content == null) {
+            cb(false, LinDoMessagesCopy.EXPORT_CANCELLED.text)
+            return@registerForActivityResult
+        }
+        activityScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: error(LinDoMessagesCopy.CANNOT_WRITE_TARGET_FILE.text)
+            }
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) {
+                    cb(true, "已导出 Markdown 文件")
                 } else {
                     cb(
                         false,
@@ -1790,6 +1832,56 @@ class MainActivity : ComponentActivity() {
                     pendingLogExportContent = null
                     pendingLogExportCallback = null
                     onResult(false, LinDoMessagesCopy.CANNOT_OPEN_FILE_PICKER.format(err.message ?: err::class.simpleName))
+                }
+            }
+        }
+        do_.linux.lindo.core.site.PlatformTopicExport.saveMarkdownFile = { suggestedFileName, content, onResult ->
+            runOnUiThread {
+                try {
+                    pendingMarkdownExportContent = content
+                    pendingMarkdownExportCallback = onResult
+                    markdownExportDocumentLauncher.launch(suggestedFileName)
+                } catch (err: Throwable) {
+                    pendingMarkdownExportContent = null
+                    pendingMarkdownExportCallback = null
+                    onResult(false, LinDoMessagesCopy.CANNOT_OPEN_FILE_PICKER.format(err.message ?: err::class.simpleName))
+                }
+            }
+        }
+        do_.linux.lindo.core.site.PlatformTopicExport.shareMarkdownFile = { suggestedFileName, content, onResult ->
+            activityScope.launch(Dispatchers.IO) {
+                val safeName = do_.linux.lindo.core.site.TopicMarkdownExporter
+                    .sanitizeFileName(suggestedFileName.removeSuffix(".md")) + ".md"
+                val shareResult = runCatching {
+                    val dir = java.io.File(cacheDir, "exports").apply { mkdirs() }
+                    val targetFile = java.io.File(dir, safeName)
+                    targetFile.writeText(content, Charsets.UTF_8)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${applicationContext.packageName}.fileprovider",
+                        targetFile
+                    )
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/markdown"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, safeName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    val sendIntent = shareResult.getOrNull()
+                    if (sendIntent != null) {
+                        val launched = runCatching {
+                            startActivity(Intent.createChooser(sendIntent, "分享 Markdown 文件"))
+                        }
+                        if (launched.isSuccess) {
+                            onResult(true, "已调起系统分享")
+                        } else {
+                            onResult(false, "无法打开系统分享：${launched.exceptionOrNull()?.message ?: "未知错误"}")
+                        }
+                    } else {
+                        onResult(false, "准备分享文件失败：${shareResult.exceptionOrNull()?.message ?: "未知错误"}")
+                    }
                 }
             }
         }
@@ -2539,7 +2631,13 @@ class MainActivity : ComponentActivity() {
                 pendingTransportRecycleOnNextUse = false
                 return@withLock true
             }
-            if (!force && apiWebView != null && apiWebViewReady.isCompleted && now - lastApiWebViewRebuildAtMs < 2_500L) {
+            if (!force &&
+                apiWebView != null &&
+                apiWebViewOriginHealthy &&
+                apiWebViewReady.isCompleted &&
+                runCatching { apiWebViewReady.getCompleted() }.getOrDefault(false) &&
+                now - lastApiWebViewRebuildAtMs < 2_500L
+            ) {
                 return@withLock true
             }
             lastApiWebViewRebuildAtMs = now
@@ -3535,7 +3633,13 @@ class MainActivity : ComponentActivity() {
         }
         val bridgeTimeoutMs = timeoutBudget.kotlinTimeoutMs
         val queueStartMs = System.currentTimeMillis()
-        httpSemaphore.acquire()
+        val acquired = withTimeoutOrNull(if (isBackground) 12_000L else 18_000L) {
+            httpSemaphore.acquire()
+            true
+        } ?: false
+        if (!acquired) {
+            return 0 to "[BRIDGE_DIAG:semaphore_timeout] queueWaitMs=${System.currentTimeMillis() - queueStartMs} ${buildKotlinDiagContext()}"
+        }
         val queueWaitMs = System.currentTimeMillis() - queueStartMs
         var readyWaitMs = 0L
         var completedFromJs = false
@@ -3758,7 +3862,13 @@ class MainActivity : ComponentActivity() {
                 bridgeResult!!.first,
                 bridgeResult!!.second
             )
-            if (needsExternalRotate && do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+            val echSnapNow = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+            if (needsExternalRotate &&
+                echSnapNow.active &&
+                !echSnapNow.tlsBridgeOnly &&
+                !NetworkRecoveryPolicy.androidVerifying &&
+                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(12_000L)
+            ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
             LinDoDiagnosticLogger.warn(
@@ -3773,7 +3883,15 @@ class MainActivity : ComponentActivity() {
                 unconfirmedRestoredTempCf = null
             }
         } else if (!completedFromJs) {
-            do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
+            val echSnapNow = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+            if (echSnapNow.active &&
+                !echSnapNow.tlsBridgeOnly &&
+                !NetworkRecoveryPolicy.androidVerifying &&
+                consecutiveTimeoutBlackholeCount.incrementAndGet() >= 2 &&
+                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(15_000L)
+            ) {
+                do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
+            }
             // 仅在 JS 硬上限（jsHardCapMs）之后再过 6s 仍彻底无回调（Blink/渲染进程真挂死）时才重建 WebView；
             // 若当前为后台请求超时且存在在途前台请求（尤其写操作），严禁立即 rebuildApiWebView 腰斩在途前台请求！
             if (UserPresenceService.isForeground) {
@@ -3817,7 +3935,14 @@ class MainActivity : ComponentActivity() {
                 rawZero.startsWith("[BRIDGE_DIAG:csrf_timeout]") ||
                 rawZero.startsWith("[BRIDGE_DIAG:js_fetch_err]") ||
                 rawZero.startsWith("[BRIDGE_DIAG:csrf_net_err]")
-            if (isRealNetTimeoutOrDrop && do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+            val echSnapNow = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+            if (isRealNetTimeoutOrDrop &&
+                echSnapNow.active &&
+                !echSnapNow.tlsBridgeOnly &&
+                !NetworkRecoveryPolicy.androidVerifying &&
+                consecutiveTimeoutBlackholeCount.incrementAndGet() >= 2 &&
+                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(15_000L)
+            ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
             val enriched = if (rawZero.startsWith("[BRIDGE_DIAG:")) {
@@ -4612,6 +4737,15 @@ class MainActivity : ComponentActivity() {
                     "Rejected incoming QR deep link: ${accepted.exceptionOrNull()?.message ?: "invalid"}"
                 )
             }
+        } else if (do_.linux.lindo.core.site.IncomingDeepLinkBus.isSupportedForumLink(dataUri)) {
+            if (do_.linux.lindo.core.site.IncomingDeepLinkBus.dispatch(dataUri)) {
+                intent.data = null
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.SYSTEM,
+                    "AppLink",
+                    "Queued incoming forum App Link"
+                )
+            }
         }
     }
 
@@ -4639,7 +4773,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            for (host in listOf("linux.do", "connect.linux.do", "credit.linux.do", "cdk.linux.do", "hub.linux.do", "lottery.linux.do")) {
+            for (host in listOf("linux.do", "connect.linux.do", "credit.linux.do", "cdk.linux.do", "hub.linux.do", "lottery.linux.do", "mapp.linux.do", "app.linux.do")) {
                 val origin = "https://$host"
                 val names = cm.getCookie(origin).orEmpty().split(';').map { it.trim().substringBefore('=') }.toSet() + setOf("_t", "_forum_session")
                 for (name in names.filter { it.isNotBlank() && it !in CookieSentinel.cfTrustCookieNames }) {
@@ -4912,7 +5046,16 @@ class MainActivity : ComponentActivity() {
                 )
                 return@configure
             }
-            check(appPrefs.edit().putString("saved_accounts", encoded).commit()) { "Could not save account list" }
+            val committed = runCatching {
+                appPrefs.edit().putString("saved_accounts", encoded).commit()
+            }.getOrDefault(false)
+            if (!committed) {
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.AUTH,
+                    "SavedAccounts",
+                    "Failed to persist saved_accounts due to transient Keystore/disk error; keeping in-memory accounts"
+                )
+            }
         }
         return true
     }
@@ -5296,6 +5439,8 @@ class MainActivity : ComponentActivity() {
         pendingQrImageCallback = null
         pendingLogExportContent = null
         pendingLogExportCallback = null
+        pendingMarkdownExportContent = null
+        pendingMarkdownExportCallback = null
         pendingLegacyWritePermissionDeferred?.complete(false)
         pendingLegacyWritePermissionDeferred = null
         pendingSafImageSaveDeferred?.complete(null)
@@ -5326,6 +5471,8 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.onPersistReadTopics = null
             do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = null
             do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = null
+            do_.linux.lindo.core.site.PlatformTopicExport.saveMarkdownFile = null
+            do_.linux.lindo.core.site.PlatformTopicExport.shareMarkdownFile = null
             UserApiKeyAuthManager.onPersistUiPrefs = null
             UserApiKeyAuthManager.onPersistThemeAndDensity = null
             RecentSearches.onPersist = null
@@ -5508,9 +5655,9 @@ class MainActivity : ComponentActivity() {
             // 深度休眠满 5 分钟且唤醒期间尚未因切网完成重建：标记在下次发请求前无损刷新常驻 apiWebView，防止复用僵尸连接超时
             pendingTransportRecycleOnNextUse = true
         }
-        if (pausedMs >= 60_000L) {
+        if (pausedMs >= 60_000L || apiWebView == null || !apiWebViewOriginHealthy) {
             activityScope.launch {
-                ensureHealthyApiWebView(forceCheck = false)
+                ensureHealthyApiWebView(forceCheck = apiWebView == null || !apiWebViewOriginHealthy)
                 runOnCookieIo {
                     runCatching { ensureAuthCookiesInWebKit(MainActivity.currentWebViewCookieManager()) }
                 }
@@ -6832,8 +6979,12 @@ internal fun AndroidWebLoginModal(
                     while (!completed && !dismissed && webViewRef === view) {
                         if (observedEpoch != epochGate.currentEpoch()) break
                         if (circuitBroken || noChallengePrompted || autoResetInProgress || !epochGate.shouldEvaluateCommittedForum(observedEpoch)) break
+                        if (NativeWebViewReleaseGuard.isReleased(view)) return@LaunchedEffect
                         val result = CompletableDeferred<String?>()
-                        view.evaluateJavascript(verifyScript) { result.complete(it) }
+                        val evalOk = runCatching {
+                            view.evaluateJavascript(verifyScript) { result.complete(it) }
+                        }.isSuccess
+                        if (!evalOk) return@LaunchedEffect
                         val raw = withTimeoutOrNull(1_500L) { result.await() }
                         if (completed || dismissed || webViewRef !== view) return@LaunchedEffect
                         if (observedEpoch != epochGate.currentEpoch()) break
@@ -6883,7 +7034,9 @@ internal fun AndroidWebLoginModal(
                                         "SiteVerify",
                                         "Forum page loaded without challenge or cf_clearance; escalating once to /challenge"
                                     )
-                                    view.loadUrl(AndroidVerificationEnginePolicy.CHALLENGE_FALLBACK_URL)
+                                    if (!NativeWebViewReleaseGuard.isReleased(view)) {
+                                        runCatching { view.loadUrl(AndroidVerificationEnginePolicy.CHALLENGE_FALLBACK_URL) }
+                                    }
                                     break
                                 }
                                 AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.STAY_AND_PROMPT_NO_CHALLENGE -> {
@@ -6954,7 +7107,11 @@ internal fun AndroidWebLoginModal(
                     handledRetry = loginRetry
                     script = probeScript()
                 }
-                view.evaluateJavascript(script) { result.complete(it) }
+                if (NativeWebViewReleaseGuard.isReleased(view)) return@LaunchedEffect
+                val evalOk = runCatching {
+                    view.evaluateJavascript(script) { result.complete(it) }
+                }.isSuccess
+                if (!evalOk) return@LaunchedEffect
                 val raw = withTimeoutOrNull(1_500L) { result.await() }
                 if (dismissed || view !== webViewRef) return@LaunchedEffect
                 val obj = decodeJsStringResult(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }

@@ -604,12 +604,12 @@ internal fun AndroidInlineVideoPlayer(
             }
             runCatching {
                 val headers = buildMediaHeaders(playbackUrl)
+                val controller = MediaController(ctx)
                 val videoView = VideoView(ctx).apply {
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    val controller = MediaController(ctx)
                     controller.setAnchorView(this)
                     setMediaController(controller)
                     setVideoURI(Uri.parse(playbackUrl), headers)
@@ -620,12 +620,13 @@ internal fun AndroidInlineVideoPlayer(
                         }
                     }
                     setOnErrorListener { _, _, _ ->
+                        runCatching { controller.hide() }
                         runCatching { stopPlayback() }
                         fallbackExternal()
                         true
                     }
                 }
-                container.tag = videoView
+                container.tag = videoView to controller
                 container.addView(videoView)
             }.onFailure {
                 container.post { fallbackExternal() }
@@ -633,8 +634,13 @@ internal fun AndroidInlineVideoPlayer(
             container
         },
         onRelease = { container ->
-            val videoView = container.tag as? VideoView
+            val tagged = container.tag
             container.tag = null
+            val pair = tagged as? Pair<*, *>
+            val videoView = (pair?.first as? VideoView) ?: (tagged as? VideoView)
+            val controller = pair?.second as? MediaController
+            runCatching { controller?.hide() }
+            runCatching { videoView?.setMediaController(null) }
             runCatching { videoView?.stopPlayback() }
             runCatching { container.removeAllViews() }
         }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use boring2::ssl::{SslConnector, SslMethod, SslVerifyMode};
@@ -41,6 +41,116 @@ struct DohUpstream {
     ip: Ipv4Addr,
     sni: &'static str,
     path: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomDohUpstream {
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub ip: Option<Ipv4Addr>,
+    pub raw_url: String,
+}
+
+static CUSTOM_DOH_UPSTREAM: OnceLock<Mutex<Option<CustomDohUpstream>>> = OnceLock::new();
+
+fn custom_doh_lock() -> &'static Mutex<Option<CustomDohUpstream>> {
+    CUSTOM_DOH_UPSTREAM.get_or_init(|| Mutex::new(None))
+}
+
+/// Validates and parses a user-supplied RFC 8484 DoH endpoint (`https://host[:port][/path]`).
+/// Passing an empty/whitespace string clears the custom upstream and restores built-in DoH resolvers.
+pub fn parse_custom_doh_url(raw: &str) -> Result<Option<CustomDohUpstream>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+        .ok_or_else(|| "自定义 DoH 必须以 https:// 开头".to_string())?;
+    if rest.is_empty() || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("自定义 DoH 地址包含非法空白或控制字符".to_string());
+    }
+    let (authority, raw_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/dns-query"),
+    };
+    if authority.contains('@') {
+        return Err("自定义 DoH 地址不支持内嵌账号密码".to_string());
+    }
+    let (host_raw, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str
+            .parse::<u16>()
+            .map_err(|_| format!("自定义 DoH 端口无效: {p_str}"))?;
+        if p == 0 {
+            return Err("自定义 DoH 端口不能为 0".to_string());
+        }
+        (h, p)
+    } else {
+        (authority, 443u16)
+    };
+    let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return Err("自定义 DoH 主机名无效".to_string());
+    }
+    let ip = host.parse::<Ipv4Addr>().ok();
+    if let Some(v4) = ip {
+        if v4.is_loopback() || v4.is_unspecified() || v4.is_multicast() {
+            return Err("自定义 DoH 不允许使用回环或保留地址".to_string());
+        }
+    } else if !host.contains('.') {
+        return Err("自定义 DoH 域名格式无效".to_string());
+    }
+    let clean_path = raw_path
+        .split('#')
+        .next()
+        .unwrap_or("/dns-query");
+    let path = if clean_path.is_empty() || clean_path == "/" {
+        "/dns-query".to_string()
+    } else {
+        clean_path.to_string()
+    };
+    let normalized = if port == 443 {
+        format!("https://{host}{path}")
+    } else {
+        format!("https://{host}:{port}{path}")
+    };
+    Ok(Some(CustomDohUpstream {
+        host,
+        port,
+        path,
+        ip,
+        raw_url: normalized,
+    }))
+}
+
+pub fn set_custom_doh_url(raw: &str) -> Result<String, String> {
+    let parsed = parse_custom_doh_url(raw)?;
+    let normalized = parsed
+        .as_ref()
+        .map(|u| u.raw_url.clone())
+        .unwrap_or_default();
+    *custom_doh_lock().lock() = parsed;
+    Ok(normalized)
+}
+
+pub fn current_custom_doh_url() -> String {
+    custom_doh_lock()
+        .lock()
+        .as_ref()
+        .map(|u| u.raw_url.clone())
+        .unwrap_or_default()
+}
+
+fn snapshot_custom_doh() -> Option<CustomDohUpstream> {
+    custom_doh_lock().lock().clone()
 }
 
 const DOH_UPSTREAMS: &[DohUpstream] = &[
@@ -105,6 +215,7 @@ pub struct DohResolver {
     tls_connector: Arc<SslConnector>,
     bootstrap_flight: tokio::sync::Mutex<()>,
     ech_cache: Mutex<Option<EchBootstrap>>,
+    last_known_ech_config: Mutex<Option<Vec<u8>>>,
     host_cache: Mutex<HashMap<String, HostCacheEntry>>,
     last_sticky_ip: Mutex<Option<(u64, Ipv4Addr)>>,
     avoid_sticky_ip: Mutex<Option<Ipv4Addr>>,
@@ -130,6 +241,7 @@ impl DohResolver {
             tls_connector: Arc::new(builder.build()),
             bootstrap_flight: tokio::sync::Mutex::new(()),
             ech_cache: Mutex::new(None),
+            last_known_ech_config: Mutex::new(None),
             host_cache: Mutex::new(HashMap::new()),
             last_sticky_ip: Mutex::new(None),
             avoid_sticky_ip: Mutex::new(None),
@@ -231,6 +343,9 @@ impl DohResolver {
                 .map(|c| c.network_gen > cur_gen && !c.ech_config_list.is_empty())
                 .unwrap_or(false);
             if !newer_present && net_bind::network_gen() == cur_gen {
+                if crate::tls_upstream::is_valid_ech_config_list(&ech_list) {
+                    *self.last_known_ech_config.lock() = Some(ech_list.clone());
+                }
                 *self.last_sticky_ip.lock() = Some((cur_gen, sticky_ip));
                 *guard = Some(EchBootstrap {
                     ech_config_list: ech_list.clone(),
@@ -246,6 +361,18 @@ impl DohResolver {
         }
 
         Ok((ech_list, sticky_ip))
+    }
+
+    pub fn cached_ech_config_fallback(&self) -> Option<Vec<u8>> {
+        self.last_known_ech_config
+            .lock()
+            .clone()
+            .filter(|cfg| crate::tls_upstream::is_valid_ech_config_list(cfg))
+    }
+
+    pub fn clear_caches_for_doh_change(&self) {
+        *self.ech_cache.lock() = None;
+        self.host_cache.lock().clear();
     }
 
     pub fn cached_sticky_ip_sync(&self) -> Option<Ipv4Addr> {
@@ -588,13 +715,29 @@ impl DohResolver {
 
     async fn query_first(&self, domain: &str, qtype: u16) -> Result<ParsedDnsResponse, String> {
         let query: Arc<[u8]> = Arc::from(build_dns_query(domain, qtype).into_boxed_slice());
+        let mut last_err = String::from("no DoH upstream succeeded");
+        if let Some(custom) = snapshot_custom_doh() {
+            match query_custom_upstream_with_connector(&self.tls_connector, &custom, &query).await {
+                Ok(parsed) => {
+                    if (qtype == QTYPE_A && !parsed.ipv4.is_empty())
+                        || (qtype == QTYPE_HTTPS
+                            && (!parsed.ech_configs.is_empty() || !parsed.ipv4_hints.is_empty()))
+                    {
+                        return Ok(parsed);
+                    }
+                    last_err = format!("{} returned empty answers for {domain}", custom.raw_url);
+                }
+                Err(err) => {
+                    last_err = format!("{}: {err}", custom.raw_url);
+                }
+            }
+        }
         let waves: [&[DohUpstream]; 2] = [
             // Wave 1: race diverse primary resolvers (AliDNS + DNSPod + Cloudflare) concurrently
             &[DOH_UPSTREAMS[0], DOH_UPSTREAMS[2], DOH_UPSTREAMS[4]],
             // Wave 2: fallback secondary resolvers only if all primaries fail
             &[DOH_UPSTREAMS[1], DOH_UPSTREAMS[3], DOH_UPSTREAMS[5]],
         ];
-        let mut last_err = String::from("no DoH upstream succeeded");
         for wave in waves {
             let mut set = JoinSet::new();
             for &upstream in wave {
@@ -640,31 +783,64 @@ impl DohResolver {
     }
 }
 
+async fn query_custom_upstream_with_connector(
+    tls_connector: &SslConnector,
+    custom: &CustomDohUpstream,
+    dns_wire: &[u8],
+) -> Result<ParsedDnsResponse, String> {
+    let addr = if let Some(ip) = custom.ip {
+        SocketAddr::new(IpAddr::V4(ip), custom.port)
+    } else {
+        let mut resolved = timeout(
+            Duration::from_millis(1800),
+            tokio::net::lookup_host((custom.host.as_str(), custom.port)),
+        )
+        .await
+        .map_err(|_| "custom doh dns timeout".to_string())?
+        .map_err(|e| format!("custom doh dns: {e}"))?;
+        resolved
+            .find(|a| a.is_ipv4())
+            .or_else(|| None)
+            .ok_or_else(|| "custom doh dns yielded no ipv4".to_string())?
+    };
+    query_doh_addr_with_connector(tls_connector, addr, &custom.host, &custom.path, dns_wire).await
+}
+
 async fn query_single_upstream_with_connector(
     tls_connector: &SslConnector,
     upstream: DohUpstream,
     dns_wire: &[u8],
 ) -> Result<ParsedDnsResponse, String> {
     let addr = SocketAddr::new(IpAddr::V4(upstream.ip), 443);
-    let (tcp, _) = net_bind::connect_tcp(addr, Duration::from_millis(2500))
+    query_doh_addr_with_connector(tls_connector, addr, upstream.sni, upstream.path, dns_wire).await
+}
+
+async fn query_doh_addr_with_connector(
+    tls_connector: &SslConnector,
+    addr: SocketAddr,
+    sni: &str,
+    path: &str,
+    dns_wire: &[u8],
+) -> Result<ParsedDnsResponse, String> {
+    let (tcp, _) = net_bind::connect_tcp(addr, Duration::from_millis(2000))
         .await
         .map_err(|e| format!("tcp connect: {e}"))?;
 
     let ssl = tls_connector
         .configure()
         .map_err(|e| format!("ssl configure: {e}"))?
-        .into_ssl(upstream.sni)
+        .into_ssl(sni)
         .map_err(|e| format!("ssl sni: {e}"))?;
     let mut tls = SslStream::new(ssl, tcp).map_err(|e| format!("ssl wrap: {e}"))?;
-    timeout(Duration::from_millis(3000), Pin::new(&mut tls).connect())
+    timeout(Duration::from_millis(2500), Pin::new(&mut tls).connect())
         .await
         .map_err(|_| "doh tls timeout".to_string())?
         .map_err(|e| format!("doh tls handshake: {e}"))?;
 
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        upstream.path,
-        upstream.sni,
+        path,
+        sni,
         dns_wire.len()
     );
     tls.write_all(req.as_bytes())
@@ -678,7 +854,7 @@ async fn query_single_upstream_with_connector(
         .map_err(|e| format!("doh flush: {e}"))?;
 
     let mut buf = Vec::with_capacity(2048);
-    let read_res = timeout(Duration::from_millis(3000), async {
+    let read_res = timeout(Duration::from_millis(2500), async {
         let mut tmp = [0u8; 2048];
         loop {
             match tls.read(&mut tmp).await {

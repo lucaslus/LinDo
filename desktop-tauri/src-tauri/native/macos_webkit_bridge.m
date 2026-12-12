@@ -149,9 +149,12 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
             BOOL httpEn = [settings[(__bridge NSString *)kCFNetworkProxiesHTTPEnable] boolValue];
             BOOL httpsEn = [settings[(__bridge NSString *)kCFNetworkProxiesHTTPSEnable] boolValue];
             BOOL socksEn = [settings[(__bridge NSString *)kCFNetworkProxiesSOCKSEnable] boolValue];
-            BOOL pacEn = [settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoConfigEnable] boolValue];
-            BOOL autoDisc = [settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoDiscoveryEnable] boolValue];
-            sysProxy = httpEn || httpsEn || socksEn || pacEn || autoDisc;
+            BOOL pacFlag = [settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoConfigEnable] boolValue];
+            NSString *pacUrlStr = settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoConfigURLString];
+            BOOL pacEn = pacFlag && [pacUrlStr isKindOfClass:NSString.class] && pacUrlStr.length > 0;
+            // Do NOT treat bare WPAD (`ProxyAutoDiscoveryEnable`) without an active proxy/PAC as `sysProxy`,
+            // because many corporate/campus/ISP Wi-Fi networks toggle WPAD on by default with no proxy server.
+            sysProxy = httpEn || httpsEn || socksEn || pacEn;
             if (httpEn) {
                 NSString *h = settings[(__bridge NSString *)kCFNetworkProxiesHTTPProxy];
                 NSNumber *p = settings[(__bridge NSString *)kCFNetworkProxiesHTTPPort];

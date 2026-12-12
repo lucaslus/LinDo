@@ -1264,8 +1264,7 @@ class Wave2ParityUiRegressionTest {
             edt {
                 onAllNodes(hasScrollToNodeAction()).onFirst()
                     .performScrollToNode(hasText("清理本地缓存"))
-                onNodeWithText("网络").assertDoesNotExist()
-                onNodeWithText("网络加速 (ECH)").assertDoesNotExist()
+                onNodeWithText("网络模式与 DoH").assertExists()
                 onNodeWithTag("settings_site_verify_row").assertDoesNotExist()
             }
             do_.linux.lindo.core.network.EchRoutingPolicy.resetForTest()
