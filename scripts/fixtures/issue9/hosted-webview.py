@@ -9,6 +9,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 import urllib.parse
 
 
@@ -139,6 +140,8 @@ def smoke(work, binary):
                 else:
                     self.send_json(dict(**topic, post_stream=dict(posts=[post], stream=[77])))
             elif path == '/t/900001':
+                # The previous forum document must not finish this still-pending navigation.
+                time.sleep(0.2)
                 self.send_body(403, 'text/html', b"<html><title>Just a moment...</title><body id='challenge-running'>"
                                b"<script>setTimeout(()=>location.replace('/confirmed'),500)</script></body></html>",
                                {'cf-mitigated': 'challenge'})

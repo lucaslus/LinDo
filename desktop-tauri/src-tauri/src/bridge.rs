@@ -5526,7 +5526,7 @@ impl BridgeEngine {
     }
 
     fn verification_result_with_status(page: &Value, status: &Value, closed: bool) -> Option<bool> {
-        if Self::main_frame_status_blocks_verification(status) {
+        if status["documentPending"] == true || Self::main_frame_status_blocks_verification(status) {
             return closed.then_some(false);
         }
         Self::verification_result(page, closed)
@@ -5566,7 +5566,7 @@ impl BridgeEngine {
     }
 
     fn should_skip_verify_evaluate(status: &Value, needs_user: bool) -> bool {
-        !needs_user && Self::main_frame_status_blocks_verification(status)
+        status["documentPending"] == true || (!needs_user && Self::main_frame_status_blocks_verification(status))
     }
 
     fn should_fallback_verify_subpath_to_root(
@@ -5785,11 +5785,13 @@ impl BridgeEngine {
                 shown = true;
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口", None);
             }
-            // Zero JS injection while the native bridge already knows the main frame is an HTTP 4xx/5xx or CF challenge.
+            // Until the new document commits, WebKit can still return the previous
+            // forum's DOM. Do not treat it as a completed login or verification.
             if Self::should_skip_verify_evaluate(&status, needs_user) {
-                report_observation("main_frame_blocked", &status);
-                challenge_active = true;
-                next_poll_delay = Self::verify_poll_interval_for_state(loading, origin_committed, needs_user, true);
+                let pending = status["documentPending"] == true;
+                report_observation(if pending { "awaiting_document" } else { "main_frame_blocked" }, &status);
+                challenge_active = !pending;
+                next_poll_delay = Self::verify_poll_interval_for_state(loading || pending, origin_committed, needs_user, !pending);
                 if closed { return Ok(SiteWindowResult::Closed); }
                 continue;
             }
@@ -8325,6 +8327,21 @@ mod tests {
         assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("data-discourse-setup"));
         assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains(".cf-turnstile"));
         assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("challenges.cloudflare.com"));
+    }
+
+    #[test]
+    fn previous_forum_document_cannot_resolve_a_pending_navigation() {
+        let previous = json!({"forum":true,"challenge":false});
+        for loading in [true, false] {
+            let pending = json!({"documentPending":true,"loading":loading,"mainFrameStatus":0});
+            assert!(BridgeEngine::should_skip_verify_evaluate(&pending, false));
+            assert!(BridgeEngine::should_skip_verify_evaluate(&pending, true));
+            assert_eq!(BridgeEngine::verification_result_with_status(&previous, &pending, false), None);
+            assert_eq!(BridgeEngine::verification_result_with_status(&previous, &pending, true), Some(false));
+        }
+        let committed = json!({"documentPending":false,"loading":true,"mainFrameStatus":200});
+        assert!(!BridgeEngine::should_skip_verify_evaluate(&committed, false));
+        assert_eq!(BridgeEngine::verification_result_with_status(&previous, &committed, false), Some(true));
     }
 
     #[test]

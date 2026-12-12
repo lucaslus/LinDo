@@ -37,6 +37,7 @@ const FORUM_ECH_PINNED_HOSTS: [&str; 17] = [
 static ACTIVE_PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
+static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
@@ -388,6 +389,7 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
             let app_load = app_for_events.clone();
             inner.connect_load_changed(move |web_view, event| match event {
                 LoadEvent::Started => {
+                    DOCUMENT_PENDING.store(true, Ordering::Release);
                     CHALLENGE.begin_document();
                     MAIN_STATUS.store(0, Ordering::Release);
                     BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
@@ -411,6 +413,7 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                             MAIN_STATUS.store(response.status_code() as u64, Ordering::Release);
                         }
                     }
+                    DOCUMENT_PENDING.store(false, Ordering::Release);
                     if let Some(eng) =
                         app_load.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                     {
@@ -1215,11 +1218,13 @@ pub async fn native_call(
                 }
             }
             let nav_err = get_bridge_last_error();
+            let pending = DOCUMENT_PENDING.load(Ordering::Acquire);
             let main_status = MAIN_STATUS.load(Ordering::Acquire);
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
                 "error": nav_err,
+                "documentPending": pending,
                 "mainFrameStatus": main_status,
                 "mainFrameChallenge": CHALLENGE.protects_error(main_status),
                 "origin404": origin_404,
@@ -1267,6 +1272,7 @@ pub async fn native_call(
             }
             let target_str = parsed.as_str().to_string();
             let cur_port = ACTIVE_PROXY_PORT.load(Ordering::SeqCst);
+            DOCUMENT_PENDING.store(true, Ordering::Release);
             BRIDGE_LOADING.store(true, Ordering::Relaxed);
             wv.with_webview(move |platform_wv| {
                 use webkit2gtk::WebViewExt;

@@ -33,6 +33,7 @@ const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
+static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
@@ -424,12 +425,22 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             let Some(args) = args else { return Ok(()) };
             let mut id = 0;
             args.NavigationId(&mut id)?;
+            DOCUMENT_PENDING.store(true, Ordering::Release);
             CHALLENGE.begin_document();
             NAVIGATION_ID.store(id, Ordering::Release);
             NAVIGATION_ERROR.store(0, Ordering::Release);
             MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
             BRIDGE_LOADING.store(true, Ordering::Release);
+            Ok(())
+        }));
+        let content = webview2_com::ContentLoadingEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            if id == NAVIGATION_ID.load(Ordering::Acquire) {
+                DOCUMENT_PENDING.store(false, Ordering::Release);
+            }
             Ok(())
         }));
         let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
@@ -466,6 +477,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 }
             }
             MAIN_STATUS.store(code.max(0) as u64, Ordering::Release);
+            DOCUMENT_PENDING.store(false, Ordering::Release);
             BRIDGE_LOADING.store(false, Ordering::Release);
             if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
                 engine.notify_verify_event();
@@ -476,6 +488,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             core.add_NavigationCompleted(&completed, &mut token).is_err() {
             log::warn!("WebView2 main navigation reporting unavailable");
         }
+        let _ = core.add_ContentLoading(&content, &mut token);
     }).map_err(|e| e.to_string())
 }
 
@@ -1041,6 +1054,7 @@ pub async fn native_call(
                     }
                 }
             }
+            let pending = DOCUMENT_PENDING.load(Ordering::Acquire);
             let main_status = MAIN_STATUS.load(Ordering::Acquire);
             Ok(json!({
                 "cancelled": cancelled,
@@ -1048,6 +1062,7 @@ pub async fn native_call(
                 "error": match NAVIGATION_ERROR.load(Ordering::Acquire) {
                     0 => String::new(), code => format!("WebView2 导航失败 ({code})"),
                 },
+                "documentPending": pending,
                 "mainFrameStatus": main_status,
                 "mainFrameChallenge": CHALLENGE.protects_error(main_status),
                 "origin404": origin_404,
@@ -1079,6 +1094,7 @@ pub async fn native_call(
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
             BRIDGE_LOADING.store(true, Ordering::Relaxed);
             NAVIGATION_ID.store(u64::MAX, Ordering::Release);
+            DOCUMENT_PENDING.store(true, Ordering::Release);
             NAVIGATION_ERROR.store(0, Ordering::Release);
             MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
