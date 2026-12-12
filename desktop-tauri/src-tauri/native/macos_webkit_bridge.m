@@ -258,6 +258,122 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
     }
 }
 
+static uint64_t lindoFnv1a64(const void *bytes, size_t len) {
+    const uint8_t *p = (const uint8_t *)bytes;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static id lindoSanitizePropertyListForJson(id obj, NSUInteger depth) {
+    if (!obj || obj == NSNull.null || depth > 16) return NSNull.null;
+    if ([obj isKindOfClass:NSString.class]) return obj;
+    if ([obj isKindOfClass:NSNumber.class]) {
+        double d = [(NSNumber *)obj doubleValue];
+        return (isnan(d) || isinf(d)) ? @0 : obj;
+    }
+    if ([obj isKindOfClass:NSData.class]) {
+        return [(NSData *)obj base64EncodedStringWithOptions:0] ?: @"";
+    }
+    if ([obj isKindOfClass:NSDate.class]) {
+        return [NSString stringWithFormat:@"%.6f", [(NSDate *)obj timeIntervalSince1970]];
+    }
+    if ([obj isKindOfClass:NSArray.class]) {
+        NSArray *arr = (NSArray *)obj;
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:arr.count];
+        for (id item in arr) {
+            [out addObject:lindoSanitizePropertyListForJson(item, depth + 1)];
+        }
+        return out;
+    }
+    if ([obj isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = (NSDictionary *)obj;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:dict.count];
+        for (id key in dict) {
+            NSString *strKey = [key isKindOfClass:NSString.class] ? (NSString *)key : ([key description] ?: @"");
+            out[strKey] = lindoSanitizePropertyListForJson(dict[key], depth + 1);
+        }
+        return out;
+    }
+    return [obj description] ?: @"";
+}
+
+static NSString *lindoDigestDynamicStoreDictionary(NSDictionary *dns) {
+    if (![dns isKindOfClass:NSDictionary.class] || dns.count == 0) {
+        return @"";
+    }
+    @try {
+        id sanitized = lindoSanitizePropertyListForJson(dns, 0);
+        if ([sanitized isKindOfClass:NSDictionary.class] && [NSJSONSerialization isValidJSONObject:sanitized]) {
+            NSData *canonical = [NSJSONSerialization dataWithJSONObject:sanitized
+                                                                options:NSJSONWritingSortedKeys
+                                                                  error:nil];
+            if (canonical.length > 0) {
+                uint64_t digest = lindoFnv1a64(canonical.bytes, canonical.length);
+                return [NSString stringWithFormat:@"%016llx", (unsigned long long)digest];
+            }
+        }
+        NSData *plist = [NSPropertyListSerialization dataWithPropertyList:dns
+                                                                   format:NSPropertyListXMLFormat_v1_0
+                                                                  options:0
+                                                                    error:nil];
+        if (plist.length > 0) {
+            uint64_t digest = lindoFnv1a64(plist.bytes, plist.length);
+            return [NSString stringWithFormat:@"%016llx", (unsigned long long)digest];
+        }
+    } @catch (NSException * _) {
+    }
+    return @"";
+}
+
+__attribute__((visibility("default"))) int lindo_macos_test_dns_digest_safety(void) {
+    @autoreleasepool {
+        const uint8_t rawBytes[] = {0xde, 0xad, 0xbe, 0xef, 0x00, 0x42};
+        NSData *binaryBlob = [NSData dataWithBytes:rawBytes length:sizeof(rawBytes)];
+        NSDate *stamp = [NSDate dateWithTimeIntervalSince1970:1700000000.125];
+        NSString *longPadding = [@"" stringByPaddingToLength:140 withString:@"x" startingAtIndex:0];
+
+        NSMutableDictionary *d1 = [NSMutableDictionary new];
+        d1[@"State:/Network/Global/DNS"] = @{
+            @"ServerAddresses": @[@"192.168.1.1"],
+            @"VendorData": binaryBlob,
+            @"UpdatedAt": stamp,
+            @"BadMetric": @(NAN),
+            @"Padding": longPadding,
+        };
+        d1[@"State:/Network/Service/AAAA-BBBB-CCCC/DNS"] = @{
+            @"ServerAddresses": @[@"8.8.8.8", @"8.8.4.4"],
+        };
+
+        NSMutableDictionary *d2 = [NSMutableDictionary new];
+        d2[@"State:/Network/Service/AAAA-BBBB-CCCC/DNS"] = @{
+            @"ServerAddresses": @[@"8.8.8.8", @"8.8.4.4"],
+        };
+        d2[@"State:/Network/Global/DNS"] = @{
+            @"Padding": longPadding,
+            @"BadMetric": @(INFINITY),
+            @"UpdatedAt": stamp,
+            @"VendorData": binaryBlob,
+            @"ServerAddresses": @[@"192.168.1.1"],
+        };
+
+        NSMutableDictionary *d3 = [d1 mutableCopy];
+        d3[@"State:/Network/Service/AAAA-BBBB-CCCC/DNS"] = @{
+            @"ServerAddresses": @[@"8.8.8.8", @"1.1.1.1"],
+        };
+
+        NSString *h1 = lindoDigestDynamicStoreDictionary(d1);
+        NSString *h2 = lindoDigestDynamicStoreDictionary(d2);
+        NSString *h3 = lindoDigestDynamicStoreDictionary(d3);
+        if (h1.length != 16 || ![h1 isEqualToString:h2]) return 1;
+        if ([h1 isEqualToString:h3]) return 2;
+        return 0;
+    }
+}
+
 __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const char *local_ip_utf8, char *buf, size_t buf_len) {
     if (!buf || buf_len == 0) return;
     buf[0] = '\0';
@@ -323,14 +439,28 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
         CFDictionaryRef dnsState = SCDynamicStoreCopyMultiple(NULL, NULL,
             (__bridge CFArrayRef)@[@"State:/Network/Global/DNS", @"State:/Network/Service/[^/]+/DNS"]);
         NSDictionary *dns = CFBridgingRelease(dnsState);
-        NSData *dnsJSON = dns ? [NSJSONSerialization dataWithJSONObject:dns options:NSJSONWritingSortedKeys error:nil] : nil;
-        NSString *dnsConfiguration = dnsJSON ? [NSString stringWithFormat:@"%lu", (unsigned long)dnsJSON.hash] : @"";
+        NSString *dnsConfiguration = lindoDigestDynamicStoreDictionary(dns);
+        // Only accept a service signature for the actual IPv4 interface. Never export the
+        // dynamic store's raw router address, Wi-Fi name, or network signature.
+        NSDictionary *ipv4 = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, CFSTR("State:/Network/Global/IPv4")));
+        NSString *service = ipv4[@"PrimaryService"];
+        NSString *identity = @"";
+        if ([service isKindOfClass:NSString.class] && routeIface.length &&
+            [routeIface isEqual:ipv4[@"PrimaryInterface"]]) {
+            NSString *key = [NSString stringWithFormat:@"State:/Network/Service/%@/IPv4", service];
+            NSDictionary *info = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, (__bridge CFStringRef)key));
+            id signature = info[@"NetworkSignatureHash"] ?: info[@"ARPResolvedHardwareAddress"];
+            if (signature && [routeIface isEqual:info[@"InterfaceName"]]) {
+                identity = lindoDigestDynamicStoreDictionary(@{@"signature":signature, @"interface":routeIface});
+            }
+        }
         NSDictionary *out = @{
             @"sysProxy": @(sysProxy),
             @"httpProxy": httpProxy,
             @"routeIface": routeIface,
             @"hasTunIface": @(hasTunIface),
             @"dnsConfiguration": dnsConfiguration,
+            @"networkIdentity": identity,
         };
         NSData *jsonData = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
         if (jsonData.length > 0) {

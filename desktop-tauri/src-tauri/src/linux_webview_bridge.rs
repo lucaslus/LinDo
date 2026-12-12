@@ -14,9 +14,6 @@ const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 const ISOLATED_WORLD_NAME: &str = "lindo_isolated";
 
-const LINUX_ORIGIN_HTML: &str =
-    r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="lindo-bridge-document"></head><body></body></html>"#;
-
 const FORUM_ECH_PINNED_HOSTS: [&str; 17] = [
     "linux.do",
     "www.linux.do",
@@ -39,6 +36,7 @@ const FORUM_ECH_PINNED_HOSTS: [&str; 17] = [
 
 static ACTIVE_PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
+static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
@@ -375,8 +373,10 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
 
         if is_bridge_host {
             let app_load = app_for_events.clone();
-            inner.connect_load_changed(move |_web_view, event| match event {
+            inner.connect_load_changed(move |web_view, event| match event {
                 LoadEvent::Started => {
+                    MAIN_STATUS.store(0, Ordering::Release);
+                    BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
                     BRIDGE_LOADING.store(true, Ordering::Relaxed);
                     set_bridge_last_error("");
                     if BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed) {
@@ -384,6 +384,12 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                     }
                 }
                 LoadEvent::Committed => {
+                    use webkit2gtk::{WebResourceExt, URIResponseExt};
+                    if let Some(response) = web_view.main_resource().and_then(|r| r.response()) {
+                        if response.uri() == web_view.uri() {
+                            MAIN_STATUS.store(response.status_code() as u64, Ordering::Release);
+                        }
+                    }
                     if let Some(eng) =
                         app_load.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                     {
@@ -402,12 +408,13 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
             });
 
             let app_fail = app_for_events.clone();
-            inner.connect_load_failed(move |_web_view, _event, failing_uri, err| {
-                if err.matches(webkit2gtk::NetworkError::Cancelled) {
+            inner.connect_load_failed(move |web_view, _event, failing_uri, err| {
+                if err.matches(webkit2gtk::NetworkError::Cancelled) ||
+                    web_view.uri().is_some_and(|u| u.as_str() != failing_uri) {
                     return false;
                 }
                 BRIDGE_LOADING.store(false, Ordering::Relaxed);
-                set_bridge_last_error(&format!("{err} ({failing_uri})"));
+                set_bridge_last_error(&format!("WebKitGTK 导航失败 ({:?})", err.domain()));
                 if let Some(eng) =
                     app_fail.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                 {
@@ -416,8 +423,7 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                 false
             });
 
-            // Establish clean zero-network same-origin `https://linux.do/about` context immediately (<2ms)
-            inner.load_html(LINUX_ORIGIN_HTML, Some("https://linux.do/about"));
+
         }
     });
 }
@@ -462,6 +468,11 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             });
             return false;
         }
+        if window_label == BRIDGE_WINDOW_LABEL
+            && crate::platform_bridge::is_cloudflare_challenge_nav_url(nav_url)
+        {
+            BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+        }
         true
     });
     builder
@@ -475,11 +486,23 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .parse()
         .map_err(|e| format!("Invalid blank URL: {e}"))?;
 
+    let app_for_title = app.clone();
     let wv = configure_forum_webview(
         WebviewWindowBuilder::new(app, BRIDGE_WINDOW_LABEL, WebviewUrl::External(init_url)),
         app,
         BRIDGE_WINDOW_LABEL,
     )
+    .on_document_title_changed(move |window, title| {
+        if crate::platform_bridge::is_cloudflare_challenge_title(&title)
+                && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
+            BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+            if let Some(eng) =
+                app_for_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+            {
+                eng.notify_verify_event();
+            }
+        }
+    })
     .title("安全确认")
     .inner_size(480.0, 380.0)
     .min_inner_size(380.0, 340.0)
@@ -1187,8 +1210,10 @@ pub async fn native_call(
                 "cancelled": cancelled,
                 "loading": loading,
                 "error": nav_err,
+                "mainFrameStatus": MAIN_STATUS.load(Ordering::Acquire),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
+                "observedMainFrameChallenge": BRIDGE_CHALLENGE_SEEN.load(Ordering::Relaxed),
                 "userReloading": false,
                 "reloadEpoch": RELOAD_EPOCH.load(Ordering::Relaxed),
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
@@ -1215,6 +1240,7 @@ pub async fn native_call(
             let wv = ensure_bridge_window(&app)?;
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
             set_bridge_last_error("");
+            MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
             BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
             BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
@@ -1235,11 +1261,8 @@ pub async fn native_call(
                 use webkit2gtk::WebViewExt;
                 let inner = platform_wv.inner();
                 apply_proxy_and_certs_on_inner(&inner, cur_port);
-                if target_str == "https://linux.do/about" {
-                    inner.load_html(LINUX_ORIGIN_HTML, Some("https://linux.do/about"));
-                } else {
-                    inner.load_uri(&target_str);
-                }
+                // Explicit bootstrap must observe the actual document status, not our parked frame.
+                inner.load_uri(&target_str);
             })
             .map_err(|e| format!("WebKitGTK 导航失败: {e}"))?;
             Ok(json!({}))
@@ -1251,7 +1274,7 @@ pub async fn native_call(
                 .get("isolated")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if isolated {
+            let eval_res = if isolated {
                 // Fast-path synchronous expressions in 1 IPC round-trip inside WebKitGTK's isolated script world
                 // (`lindo_isolated` — zero globals/listeners exposed to `pageWorld` on `/challenge`!),
                 // and attach `.then(...)` directly onto the ALREADY-CREATED Promise in the same single evaluation
@@ -1303,7 +1326,16 @@ pub async fn native_call(
                 }
             } else {
                 eval_async_promise_in_world(&wv, script, timeout_secs, None).await
+            };
+            if let Ok(ref val) = eval_res {
+                if val.get("challenge").and_then(|v| v.as_bool()) == Some(true) {
+                    BRIDGE_CHALLENGE_SEEN.store(true, Ordering::Relaxed);
+                }
+                if val.get("origin404").and_then(|v| v.as_bool()) == Some(true) {
+                    BRIDGE_ORIGIN_404.store(true, Ordering::Relaxed);
+                }
             }
+            eval_res
         }
         "cookies" => {
             let wv = ensure_bridge_window(&app)?;

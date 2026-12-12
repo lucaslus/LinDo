@@ -92,6 +92,9 @@ def smoke(work, binary):
                 finished.set()
             elif url.path == '/about':
                 self.send_body(200, 'text/html', b'<!doctype html><title>About</title><div data-discourse-setup></div>')
+            elif url.path == '/issue9-bg.json':
+                self.send_body(429, 'text/html', b'<!doctype html><title>Just a moment...</title>',
+                               {'cf-mitigated': 'challenge', 'Retry-After': '75'})
             elif url.path == '/issue9-ci-challenge.json':
                 self.send_body(429, 'text/html', b'<!doctype html><title>Just a moment...</title><div id="challenge-running"></div>',
                                {'cf-mitigated': 'challenge'})
@@ -143,7 +146,7 @@ def smoke(work, binary):
                     if not finished.wait(65):
                         raise RuntimeError(f'No WebView result; app exit status: {process.poll()}, requests: {dict(requests)}')
                     print(f'WebView result: {json.dumps(report)}', flush=True)
-                    if report.get('ok') is not True or requests['/about.json'] != 1 or requests['/issue9-ci-challenge.json'] != 1:
+                    if report.get('ok') is not True or requests['/about.json'] != 1 or requests['/issue9-ci-challenge.json'] != 1 or requests['/issue9-bg.json'] != 1:
                         raise RuntimeError(f'Issue 9 smoke failed: {report}; requests: {dict(requests)}')
                 finally:
                     if process.poll() is None:

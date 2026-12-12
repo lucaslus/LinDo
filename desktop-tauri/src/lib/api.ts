@@ -814,6 +814,10 @@ export async function savePreferencesToRust(preferences: UserPreferences): Promi
   return invoke("save_preferences", { preferences });
 }
 
+export async function clearNetworkMemory(): Promise<void> {
+  return invoke("clear_network_memory");
+}
+
 export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
 }

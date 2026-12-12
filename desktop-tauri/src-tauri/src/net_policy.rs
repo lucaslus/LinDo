@@ -528,6 +528,7 @@ impl VerifyPresentation {
 
 #[derive(Debug, Default)]
 pub struct Cf429AdaptiveClassifier {
+    operation: Option<u64>,
     until: Option<Instant>,
     consecutive_hits: u32,
 }
@@ -536,17 +537,34 @@ impl Cf429AdaptiveClassifier {
     const FIRST_BACKOFF: Duration = Duration::from_secs(30);
     const REPEAT_BACKOFF: Duration = Duration::from_secs(60);
 
+    #[cfg(test)]
     pub fn backoff_until(&mut self, now: Instant) -> Instant {
+        self.for_operation(now, Some(0), true)
+    }
+
+    pub fn for_operation(&mut self, now: Instant, operation: Option<u64>, manual: bool) -> Instant {
         if let Some(until) = self.until.filter(|until| *until > now) {
             return until;
         }
-        let wait = if self.until.is_some() { Self::REPEAT_BACKOFF } else { Self::FIRST_BACKOFF };
+        let repeat = manual && operation.is_some() && operation == self.operation;
+        self.operation = operation;
+        if !repeat { self.consecutive_hits = 0; }
+        let wait = if repeat { Self::REPEAT_BACKOFF } else { Self::FIRST_BACKOFF };
         let until = now + wait;
         self.until = Some(until);
         self.consecutive_hits = self.consecutive_hits.saturating_add(1);
         until
     }
 
+    pub fn confirm(&mut self, operation: Option<u64>, now: Instant) -> bool {
+        if self.until.is_some_and(|until| now < until) || (self.operation.is_some() && self.operation != operation) {
+            return false;
+        }
+        self.reset();
+        true
+    }
+
+    #[cfg(test)]
     pub fn note_healthy_2xx(&mut self) {
         self.reset();
     }
@@ -2811,6 +2829,19 @@ mod tests {
         assert!(!snap_healed.unresolved_write_challenge);
         assert_eq!(snap_healed.ineffective_strikes, 0);
         assert_eq!(snap_healed.cooldown_remain_ms, 0);
+    }
+
+    #[test]
+    fn only_the_same_manually_retried_read_escalates() {
+        let mut c = Cf429AdaptiveClassifier::default();
+        let now = Instant::now();
+        let first = c.for_operation(now, Some(1), false);
+        assert!(!c.confirm(Some(2), first));
+        let second = c.for_operation(first, Some(1), true);
+        assert_eq!(second - first, Duration::from_secs(60));
+        assert_eq!(c.for_operation(second, Some(2), true) - second, Duration::from_secs(30));
+        let third = second + Duration::from_secs(30);
+        assert_eq!(c.for_operation(third, Some(2), false) - third, Duration::from_secs(30));
     }
 
     #[test]

@@ -2,6 +2,7 @@ pub mod bridge;
 pub(crate) mod forum_recovery;
 pub mod crypto_rsa;
 pub mod ech_desktop;
+mod network_memory;
 pub mod legacy;
 #[cfg(target_os = "macos")]
 mod macos_update;
@@ -1853,6 +1854,11 @@ async fn get_diag_runtime_snapshot(
 }
 
 #[tauri::command]
+async fn clear_network_memory() -> Result<(), String> {
+    ech_desktop::clear_network_memory()
+}
+
+#[tauri::command]
 async fn get_ech_status(
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<ech_desktop::EchDesktopSnapshot, String> {
@@ -2550,6 +2556,7 @@ fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
     if parsed.scheme() != "https" {
         return Err("仅支持通过 HTTPS 下载社区附件".to_string());
     }
+    validate_attachment_redirect_url(&parsed)?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("附件链接包含非法凭据段".to_string());
     }
@@ -2654,8 +2661,8 @@ fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
 }
 
 fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), String> {
-    if next_url.scheme() != "https" {
-        return Err("已拦截非 HTTPS 的附件重定向".to_string());
+    if next_url.scheme() != "https" || next_url.port().is_some() {
+        return Err("附件仅支持标准 HTTPS 端口".to_string());
     }
     if !next_url.username().is_empty() || next_url.password().is_some() {
         return Err("已拦截包含凭据段的附件重定向".to_string());
@@ -3316,8 +3323,10 @@ async fn download_attachment_via_http(
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
     let mut current_url = start_url.clone();
-    let mut tried_direct_fallback = false;
-    let mut active_client = client;
+    // A cross-origin redirect must never regain the original credentials later in the chain.
+    let mut send_session = platform_bridge::is_verification_origin(original_url)
+        && start_url.origin() == original_url.origin();
+    let active_client = client;
 
     let (resp, final_url) = {
         let mut hop = 0usize;
@@ -3330,7 +3339,7 @@ async fn download_attachment_via_http(
 
             // Strictly scope Discourse/Cloudflare cookies to `linux.do` origin ONLY;
             // never leak `_t` / `_forum_session` to CDN or third-party redirect hops.
-            if current_url.host_str().is_some_and(is_linux_do_host)
+            if send_session && current_url.origin() == original_url.origin()
                 && !snapshot.cookie_header.is_empty()
             {
                 req = req.header("Cookie", &snapshot.cookie_header);
@@ -3338,12 +3347,6 @@ async fn download_attachment_via_http(
 
             let resp = match req.send().await {
                 Ok(r) => r,
-                Err(e) if ech_active && !tried_direct_fallback && hop == 0 => {
-                    tried_direct_fallback = true;
-                    active_client = build_attachment_http_client(&snapshot.user_agent, false)?;
-                    let _ = e;
-                    continue;
-                }
                 Err(e) => {
                     return Ok(SiteAttachmentDownloadResult::err(
                         0,
@@ -3385,6 +3388,7 @@ async fn download_attachment_via_http(
                         err_msg,
                     ));
                 }
+                send_session &= next_url.origin() == original_url.origin();
                 current_url = next_url;
                 hop += 1;
                 continue;
@@ -3564,7 +3568,7 @@ async fn download_and_open_site_attachment(
 
     // Stage 1: For `linux.do` origin URLs, try same-origin WebView fetch first so we leverage
     // the WebView's authentic TLS fingerprint, cookies, `cf_clearance`, and ECH gateway directly.
-    if is_forum_origin && snapshot.origin_ready {
+    if is_forum_origin && platform_bridge::is_verification_origin(&parsed_url) && snapshot.origin_ready {
         if let Ok(wv_res) = engine
             .fetch_site_attachment_via_webview(parsed_url.as_str(), MAX_WEBVIEW_ATTACHMENT_BYTES)
             .await
@@ -4082,6 +4086,7 @@ pub fn run() {
             clear_startup_log,
             get_diag_runtime_snapshot,
             get_ech_status,
+            clear_network_memory,
             dismiss_challenge_loop_hint,
             export_diagnostic_log,
             quit_app
@@ -5035,6 +5040,7 @@ mod tests {
         )
         .is_ok());
         for bad_redir in [
+            "https://linux.do:8443/uploads/test.pdf",
             "http://cdn3.ldstatic.com/original/file.pdf",
             "https://127.0.0.1/secret.pdf",
             "https://192.168.1.10/secret.pdf",

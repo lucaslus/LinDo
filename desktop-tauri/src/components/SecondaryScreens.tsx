@@ -92,6 +92,7 @@ import {
   fetchPrivateMessages,
   fetchPublicUserProfile,
   getEchStatus,
+  clearNetworkMemory,
   testForumConnection,
   markManualRetryIntent,
   useRateLimitAutoRecovery,
@@ -8432,6 +8433,19 @@ export function NetworkRoutingSetting({ mode, onSelect }: {
         className="lindo-interactive mt-2 min-h-8 rounded-lg px-2 text-[13px] disabled:opacity-50">
         {probing ? "正在测试连接…" : "测试连接"}
       </button>
+      <p className="mt-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+        智能模式仅在本机记住最近 24 小时的网络判定，最多 16 条。当前检测结果优先。
+      </p>
+      <button type="button" disabled={probing}
+        className="lindo-interactive min-h-8 text-[13px]"
+        onClick={async () => {
+          try {
+            await clearNetworkMemory();
+            setProbeResult({ mode: selected, text: "已清除网络记忆，保留当前模式" });
+          } catch {
+            setProbeResult({ mode: selected, text: "网络记忆清除失败，请重试" });
+          }
+        }}>清除网络记忆</button>
       {probeResult?.mode === selected && (
         <p role="status" className="mt-1 text-[13px]" style={{ color: "var(--ink-secondary)" }}>{probeResult.text}</p>
       )}

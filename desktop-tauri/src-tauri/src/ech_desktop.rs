@@ -74,6 +74,7 @@ pub struct NetEnv {
     pub ipv4_unavailable: bool,
     pub upstream_fake_ip: bool,
     dns_configuration: String,
+    network_identity: String,
 }
 
 impl NetEnv {
@@ -86,7 +87,7 @@ impl NetEnv {
             .unwrap_or_default();
         let pac_str = self.pac_url.as_deref().unwrap_or("");
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.sys_proxy,
             proxy_str,
             pac_str,
@@ -95,7 +96,7 @@ impl NetEnv {
             self.tun_active,
             self.local_ip,
             self.route_iface,
-            self.dns_configuration
+            self.dns_configuration, self.network_identity
         )
     }
 
@@ -158,10 +159,21 @@ struct FakeIpProbe {
     resolved_at: Option<Instant>,
     in_flight: bool,
     waited_for_startup: bool,
+    memory_key: Option<String>,
+    provisional: bool,
+    confirmed: bool,
 }
 
 impl FakeIpProbe {
+    fn use_system(&self) -> bool {
+        self.detected || self.provisional
+    }
+
     fn record(&mut self, result: DnsClassification) {
+        if result != DnsClassification::Unknown {
+            self.confirmed = true;
+            self.provisional = false;
+        }
         match result {
             DnsClassification::FakeIp => {
                 self.detected = true;
@@ -189,6 +201,42 @@ const DNS_PROBE_TTL: Duration = Duration::from_secs(15);
 const DNS_STARTUP_WAIT: Duration = Duration::from_millis(250);
 static SYSTEM_DNS_PROBE: OnceLock<(Mutex<FakeIpProbe>, Condvar)> = OnceLock::new();
 
+fn history() -> &'static Mutex<crate::network_memory::History> {
+    static HISTORY: OnceLock<Mutex<crate::network_memory::History>> = OnceLock::new();
+    HISTORY.get_or_init(|| Mutex::new(crate::network_memory::History::load(
+        legacy::lindo_home_dir().join("routing-history-v1.json"), crate::network_memory::now())))
+}
+
+pub fn clear_network_memory() -> Result<(), String> {
+    let (state, _) = SYSTEM_DNS_PROBE.get_or_init(|| (Mutex::default(), Condvar::new()));
+    let mut probe = state.lock().unwrap();
+    history().lock().unwrap().clear().map_err(|_| "网络记忆清除失败".to_owned())?;
+    probe.memory_key = None;
+    probe.provisional = false;
+    crate::bridge::notify_system_dns_changed();
+    Ok(())
+}
+
+pub fn route_ticket() -> Option<(u64, bool)> {
+    let probe = SYSTEM_DNS_PROBE.get()?.0.lock().ok()?;
+    probe.memory_key.as_ref()?;
+    let snapshot = current_snapshot();
+    if snapshot.mode != "smart_auto" || snapshot.proxy_or_vpn_active ||
+        snapshot.upstream_fake_ip != probe.use_system() { return None; }
+    Some((probe.generation, snapshot.active))
+}
+
+pub fn record_route_success(ticket: Option<(u64, bool)>) {
+    let Some((generation, ech)) = ticket else { return };
+    let Some((state, _)) = SYSTEM_DNS_PROBE.get() else { return };
+    let probe = state.lock().unwrap();
+    if probe.generation == generation && probe.confirmed && probe.detected != ech {
+        if let Some(key) = &probe.memory_key {
+            history().lock().unwrap().success(key, ech, crate::network_memory::now());
+        }
+    }
+}
+
 fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) -> bool {
     let (state, settled) = SYSTEM_DNS_PROBE.get_or_init(|| (Mutex::default(), Condvar::new()));
     let mut probe = state.lock().unwrap();
@@ -202,6 +250,16 @@ fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) ->
     let signature = env.signature();
     if probe.signature != signature {
         probe.reset(signature.clone());
+        if !env.network_identity.is_empty() && !env.dns_configuration.is_empty() {
+            let memory = history().lock().unwrap();
+            let key = memory.key(&format!("{}|{}|{}", env.network_identity, env.route_iface, env.dns_configuration));
+            probe.provisional = memory.hint(&key, crate::network_memory::now());
+            probe.memory_key = Some(key);
+        }
+    }
+    if probe.provisional {
+        probe.provisional = probe.memory_key.as_ref().is_some_and(|key|
+            history().lock().unwrap().hint(key, crate::network_memory::now()));
     }
     let generation = probe.generation;
     if !probe.in_flight && probe.resolved_at.is_none_or(|at| at.elapsed() >= DNS_PROBE_TTL) {
@@ -219,10 +277,15 @@ fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) ->
                 settled.notify_all();
                 return;
             }
-            let was_detected = probe.detected;
+            let was_detected = probe.use_system();
             probe.record(result);
+            if result != DnsClassification::Unknown && probe.consecutive_public == 0 {
+                if let Some(key) = &probe.memory_key {
+                    history().lock().unwrap().record(key, probe.detected, crate::network_memory::now());
+                }
+            }
             settled.notify_all();
-            if was_detected != probe.detected {
+            if was_detected != probe.use_system() {
                 crate::bridge::notify_system_dns_changed();
             }
         });
@@ -237,7 +300,7 @@ fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) ->
             probe.generation == generation && probe.in_flight
         }).unwrap();
     }
-    probe.generation == generation && probe.detected
+    probe.generation == generation && probe.use_system()
 }
 
 pub fn needs_dns_route_reconcile(mode: EchRoutingMode) -> bool {
@@ -473,6 +536,7 @@ pub fn detect_net_env() -> NetEnv {
     if let Ok(text) = std::str::from_utf8(&buf[..end]) {
         if let Ok(v) = serde_json::from_str::<Value>(text) {
             env.sys_proxy = v.get("sysProxy").and_then(|x| x.as_bool()).unwrap_or(false);
+            env.network_identity = v.get("networkIdentity").and_then(Value::as_str).unwrap_or_default().into();
             env.dns_configuration = v.get("dnsConfiguration").and_then(Value::as_str).unwrap_or_default().into();
             let proxy_raw = v.get("httpProxy").and_then(|x| x.as_str()).unwrap_or("");
             env.http_proxy = parse_http_proxy_addr(proxy_raw);
@@ -491,6 +555,93 @@ pub fn detect_net_env() -> NetEnv {
         }
     }
     env
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn canonicalize_windows_dns_entries(
+    global_ns: &str,
+    global_dhcp_ns: &str,
+    interface_entries: &[(String, String, String)],
+) -> String {
+    let mut parts = Vec::new();
+    let g_ns = global_ns.trim();
+    let g_dhcp = global_dhcp_ns.trim();
+    if !g_ns.is_empty() || !g_dhcp.is_empty() {
+        parts.push(format!("global:{g_ns}/{g_dhcp}"));
+    }
+    let mut active_ifaces: Vec<(String, &str, &str)> = interface_entries
+        .iter()
+        .filter_map(|(id, ns, dhcp)| {
+            let ns_trim = ns.trim();
+            let dhcp_trim = dhcp.trim();
+            if ns_trim.is_empty() && dhcp_trim.is_empty() {
+                None
+            } else {
+                Some((id.trim().to_ascii_lowercase(), ns_trim, dhcp_trim))
+            }
+        })
+        .collect();
+    active_ifaces.sort_by(|a, b| a.0.cmp(&b.0));
+    for (id, ns, dhcp) in active_ifaces {
+        parts.push(format!("{id}:{ns}/{dhcp}"));
+    }
+    parts.join(";")
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_dns_configuration() -> String {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut global_ns = String::new();
+    let mut global_dhcp = String::new();
+    let mut ifaces = Vec::new();
+
+    for (prefix, path, dhcp_key) in [
+        (
+            "v4",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+            "DhcpNameServer",
+        ),
+        (
+            "v6",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+            "Dhcpv6DNSServers",
+        ),
+    ] {
+        let Ok(params) = hklm.open_subkey(path) else {
+            continue;
+        };
+        let ns: String = params.get_value("NameServer").unwrap_or_default();
+        let dhcp: String = params.get_value(dhcp_key).unwrap_or_default();
+        if !ns.trim().is_empty() {
+            if !global_ns.is_empty() {
+                global_ns.push(',');
+            }
+            global_ns.push_str(ns.trim());
+        }
+        if !dhcp.trim().is_empty() {
+            if !global_dhcp.is_empty() {
+                global_dhcp.push(',');
+            }
+            global_dhcp.push_str(dhcp.trim());
+        }
+        if let Ok(ifaces_root) = params.open_subkey("Interfaces") {
+            for sub_res in ifaces_root.enum_keys() {
+                let Ok(sub_name) = sub_res else { continue };
+                let Ok(sub_key) = ifaces_root.open_subkey(&sub_name) else {
+                    continue;
+                };
+                let sub_ns: String = sub_key.get_value("NameServer").unwrap_or_default();
+                let sub_dhcp: String = sub_key.get_value(dhcp_key).unwrap_or_default();
+                if !sub_ns.trim().is_empty() || !sub_dhcp.trim().is_empty() {
+                    ifaces.push((format!("{prefix}:{sub_name}"), sub_ns, sub_dhcp));
+                }
+            }
+        }
+    }
+    canonicalize_windows_dns_entries(&global_ns, &global_dhcp, &ifaces)
 }
 
 #[cfg(target_os = "windows")]
@@ -533,6 +684,7 @@ pub fn detect_net_env() -> NetEnv {
         }
     }
     let tun_active = is_fake_or_tun_ip(&local_ip);
+    let dns_configuration = read_windows_dns_configuration();
     NetEnv {
         ipv4_unavailable: local_ip.is_empty(),
         local_ip,
@@ -548,6 +700,8 @@ pub fn detect_net_env() -> NetEnv {
         } else {
             String::new()
         },
+        dns_configuration,
+        network_identity: crate::network_memory::gateway_identity().unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -677,6 +831,8 @@ pub fn detect_net_env() -> NetEnv {
         proxy_bypass,
         raw_proxy_server: redact_proxy_string(&env_proxy_raw),
         tun_active,
+        #[cfg(target_os = "linux")]
+        network_identity: crate::network_memory::gateway_identity(&route_iface).unwrap_or_default(),
         route_iface,
         dns_configuration: fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
         ..Default::default()
@@ -1195,6 +1351,11 @@ mod tests {
 
     #[test]
     fn fake_ip_dns_classification_and_network_history_match_android() {
+        let mut historical = FakeIpProbe { provisional: true, ..Default::default() };
+        historical.record(DnsClassification::Unknown);
+        assert!(historical.use_system());
+        historical.record(DnsClassification::Public);
+        assert!(!historical.use_system());
         let fake = "198.18.0.43".parse().unwrap();
         let public = "2606:4700::1111".parse().unwrap();
         for answers in [vec![fake, public], vec![public, fake]] {
@@ -1485,5 +1646,48 @@ mod tests {
             }
             other => panic!("expected Unresolvable route, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_windows_dns_canonicalization_is_sorted_and_updates_net_env_signature() {
+        let entries_a = vec![
+            ("v4:{BBBB}".to_string(), "".to_string(), "192.168.1.1".to_string()),
+            ("v4:{empty}".to_string(), "  ".to_string(), "".to_string()),
+            ("v4:{AAAA}".to_string(), "198.18.0.2".to_string(), "192.168.1.1".to_string()),
+        ];
+        let entries_b = vec![
+            ("v4:{aaaa}".to_string(), "198.18.0.2".to_string(), "192.168.1.1".to_string()),
+            ("v4:{bbbb}".to_string(), "".to_string(), "192.168.1.1".to_string()),
+        ];
+        let c1 = canonicalize_windows_dns_entries("", "", &entries_a);
+        let c2 = canonicalize_windows_dns_entries("", "", &entries_b);
+        assert_eq!(c1, c2);
+        assert_eq!(c1, "v4:{aaaa}:198.18.0.2/192.168.1.1;v4:{bbbb}:/192.168.1.1");
+
+        let changed = canonicalize_windows_dns_entries(
+            "",
+            "",
+            &[("v4:{aaaa}".to_string(), "8.8.8.8".to_string(), "192.168.1.1".to_string())],
+        );
+        let env1 = NetEnv {
+            local_ip: "192.168.1.15".to_string(),
+            dns_configuration: c1,
+            ..Default::default()
+        };
+        let env2 = NetEnv {
+            local_ip: "192.168.1.15".to_string(),
+            dns_configuration: changed,
+            ..Default::default()
+        };
+        assert_ne!(env1.signature(), env2.signature());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_macos_scdynamicstore_plist_digest_handles_binary_date_nan_and_long_payloads() {
+        extern "C" {
+            fn lindo_macos_test_dns_digest_safety() -> i32;
+        }
+        assert_eq!(unsafe { lindo_macos_test_dns_digest_safety() }, 0);
     }
 }

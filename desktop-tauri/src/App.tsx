@@ -2276,20 +2276,6 @@ export const App: React.FC = () => {
         bootRanRef.current = true;
         const boot = await syncFromRustStateRef.current();
         diagLog("INFO", "SYSTEM", "Bootstrap", `已读取本机会话 (authorized=${boot.isAuthorized})`);
-        if (boot.isAuthorized) {
-          lastUnreadSyncAtRef.current = Date.now();
-          refreshCurrentUserSession()
-            .then(({ profile, unread }) => {
-              lastUnreadSyncAtRef.current = Date.now();
-              if (profile) {
-                setIsAuthorized(true);
-                setCurrentUser(profile);
-                setUnreadCount(unread);
-              }
-            })
-            .catch(() => {});
-        }
-
       }
     })();
 
@@ -2368,16 +2354,50 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Load site category catalog calmly after main feed boots (single-flight + 5-min TTL inside api.ts)
+  // Sync initial session profile & unread count only after initial home feed succeeds (`homeReady`),
+  // preventing cold-start request stampedes if the primary feed hits a Cloudflare challenge or network error.
+  const initialSessionSyncedAccountRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!bootstrapped || !inMainApp) return;
+    if (!bootstrapped || !inMainApp || !isAuthorized) {
+      if (!isAuthorized) {
+        initialSessionSyncedAccountRef.current = null;
+      }
+      return;
+    }
+    if (!homeReady) return;
+    const accountKey = currentUser?.username ?? "__authorized__";
+    if (initialSessionSyncedAccountRef.current === accountKey) return;
+    initialSessionSyncedAccountRef.current = accountKey;
+    lastUnreadSyncAtRef.current = Date.now();
+    let cancelled = false;
+    refreshCurrentUserSession()
+      .then(({ profile, unread }) => {
+        if (cancelled) return;
+        lastUnreadSyncAtRef.current = Date.now();
+        if (profile) {
+          initialSessionSyncedAccountRef.current = profile.username;
+          setHomeReadyAccount(profile.username);
+          setIsAuthorized(true);
+          setCurrentUser(profile);
+          setUnreadCount(unread);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrapped, inMainApp, isAuthorized, homeReady, currentUser?.username]);
+
+  // Load site category catalog calmly after main feed boots (`homeReady`, single-flight + 5-min TTL inside api.ts)
+  useEffect(() => {
+    if (!bootstrapped || !inMainApp || !homeReady) return;
     const timer = setTimeout(() => {
       fetchSiteCategories()
         .then(setCategories)
         .catch(() => {});
     }, 900);
     return () => clearTimeout(timer);
-  }, [bootstrapped, inMainApp, isAuthorized]);
+  }, [bootstrapped, inMainApp, homeReady, isAuthorized]);
 
   // The current username is part of the follow feed URL.
   useEffect(() => {

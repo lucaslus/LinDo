@@ -398,6 +398,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             }
         };
     };
+    let targetDispatched = false;
     const hardTimer = setTimeout(() => {
         for (const ctrl of Array.from(activeControllers)) {
             try { ctrl.abort(); } catch (_) {}
@@ -408,7 +409,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
         finish({
             netErr: 'bridge_js_hard_timeout:' + phase + ':' + hardCapMs + 'ms',
             originLost: originLostNow,
-            phase, responseStatus, timedOut: true
+            phase, responseStatus, targetDispatched, timedOut: true
         });
     }, hardCapMs);
 
@@ -521,6 +522,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             let r;
             let bodyText;
             try {
+                targetDispatched = true;
                 r = await fetch(c.url, {
                     method: c.method,
                     headers: c.headers,
@@ -617,7 +619,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             try { originLostNow = location.origin !== 'https://linux.do'; } catch (_) { originLostNow = true; }
             return finish({
                 netErr: String((err && err.message) || err || 'Network error'),
-                originLost: originLostNow, phase, responseStatus, timedOut: localTimerFired
+                originLost: originLostNow, phase, responseStatus, targetDispatched, timedOut: localTimerFired
             });
         }
     })();
@@ -1921,6 +1923,7 @@ struct BridgeRuntime {
     last_expiry_check: Option<Instant>,
     rate_limit_until: Option<Instant>,
     background_read_wait_until: Option<Instant>,
+    upload_wait_until: Option<Instant>,
     rate_limit_epoch: u64,
     fg_challenge_until: Option<Instant>,
     bg_challenge_until: Option<Instant>,
@@ -1936,6 +1939,22 @@ struct BridgeRuntime {
 }
 
 impl BridgeRuntime {
+    fn record_wait(&mut self, now: Instant, ms: u64, background: bool, upload: bool) {
+        let wait = Duration::from_millis(ms);
+        let slot = if background { &mut self.background_read_wait_until }
+            else if upload { &mut self.upload_wait_until }
+            else { return self.extend_rate_limit(now, wait); };
+        let until = now + wait;
+        *slot = Some(slot.map_or(until, |old| old.max(until)));
+    }
+
+    fn upload_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
+        self.request_backoff(now).or_else(|| {
+            let wait = self.upload_wait_until?.checked_duration_since(now)?;
+            (!wait.is_zero()).then(|| SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64))
+        })
+    }
+
     fn request_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
         self.rate_limit_response(now).or_else(|| {
             let remaining = self.fg_challenge_until?.checked_duration_since(now)?;
@@ -2024,6 +2043,7 @@ impl BridgeEngine {
                 last_expiry_check: None,
                 rate_limit_until: None,
                 background_read_wait_until: None,
+                upload_wait_until: None,
                 rate_limit_epoch: 0,
                 fg_challenge_until: None,
                 bg_challenge_until: None,
@@ -2761,13 +2781,32 @@ impl BridgeEngine {
         rt.fg_challenge_until = None;
     }
 
+    fn apply_verified_site_window_cooldown_reset(&self, needs_user: bool, saw_challenge: bool) {
+        if needs_user || saw_challenge {
+            self.reset_challenge_429_state();
+        }
+        if !needs_user {
+            self.challenge_loop_detector
+                .lock()
+                .unwrap()
+                .note_verify_passed(now_epoch_ms());
+        }
+    }
+
     /// A Cloudflare API challenge without a server wait arms a local backoff and exposes a manual action.
-    fn record_fg_challenge_429_for_passive_attention(
+    #[cfg(test)]
+    fn record_fg_challenge_429_for_passive_attention(&self, challenge: bool, wait: Option<u64>, verifying: bool, now: Instant) -> bool {
+        self.record_operation_challenge(challenge, wait, verifying, now, Some(0), true)
+    }
+
+    fn record_operation_challenge(
         &self,
         is_challenge_429: bool,
         server_wait_ms: Option<u64>,
         in_verification: bool,
         now: Instant,
+        operation: Option<u64>,
+        manual: bool,
     ) -> bool {
         if in_verification || !is_challenge_429 || server_wait_ms.is_some() {
             return false;
@@ -2776,7 +2815,7 @@ impl BridgeEngine {
             return false;
         }
         let mut classifier = self.cf_429_classifier.lock().unwrap();
-        let until = classifier.backoff_until(now);
+        let until = classifier.for_operation(now, operation, manual);
         let mut rt = self.inner.lock().unwrap();
         if rt.fg_challenge_until != Some(until) {
             rt.rate_limit_epoch = rt.rate_limit_epoch.wrapping_add(1);
@@ -3013,7 +3052,8 @@ impl BridgeEngine {
                     .unwrap_or(false);
                 if !is_loading && !is_interactive {
                     let status = st_obj.as_ref().and_then(|s| s.get("mainFrameStatus")?.as_u64());
-                    let challenged = st_obj.as_ref().is_some_and(|s| s["mainFrameChallenge"] == true);
+                    let challenged = st_obj.as_ref().is_some_and(|s| s["mainFrameChallenge"] == true ||
+                        s["observedMainFrameChallenge"] == true);
                     if let Some(code @ 500..=599) = status.filter(|_| !challenged) {
                         return Err(format!("站点暂时不可用（HTTP {code}），请稍后重试"));
                     }
@@ -3745,12 +3785,13 @@ impl BridgeEngine {
         let mut auth_replayed = false;
         let mut force_no_store_replay = false;
         let mut rate_limit_epoch_at_dispatch: u64;
+        let route_ticket = crate::ech_desktop::route_ticket();
 
         // Execute fetch inside scoped `account_lock.read()` + `PriorityGate` (always released before verification!)
         let (eval_res, request_navigation) = loop {
             {
                 let rt = self.inner.lock().unwrap();
-                if is_background && !is_write && !in_verification {
+                if is_background && !in_verification {
                     if let Some(wait) = rt.background_read_wait_until.and_then(|t| t.checked_duration_since(Instant::now())) {
                         return Ok(SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64));
                     }
@@ -3981,7 +4022,12 @@ impl BridgeEngine {
                 }
             }
 
-            let val = raw_eval?;
+            let forum_write = creating_post || (is_write && url.starts_with("https://linux.do/posts/"));
+            let unconfirmed = "发布结果暂未确认，草稿已保留，请先查看原帖或话题列表再决定是否重发";
+            let val = raw_eval.map_err(|err| if forum_write { unconfirmed.to_string() } else { err })?;
+            if forum_write && val["targetDispatched"] != false && (val["originLost"] == true || val["netErr"].is_string()) {
+                return Err(unconfirmed.into());
+            }
             if val.get("originLost").and_then(|v| v.as_bool()) == Some(true) {
                 return Err("内置网页上下文正在唤醒，请重试".to_string());
             }
@@ -4116,8 +4162,14 @@ impl BridgeEngine {
             .unwrap_or(false);
         let is_unauth = Self::is_unauthenticated_response(status, &body);
 
+        let operation = (idempotent && !is_background).then(|| {
+            use std::hash::{Hash, Hasher};
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            (session_gen, &method_upper, url).hash(&mut key);
+            key.finish()
+        });
         let mut rate_limited_ms = None;
-        if status == 429 && !is_timings_req {
+        if status == 429 {
             let now = Instant::now();
             self.api_pacer.lock().unwrap().on_rate_limit(now);
             rate_limited_ms = server_wait_ms(&eval_res, (now_epoch_ms() / 1000) as i64);
@@ -4125,12 +4177,8 @@ impl BridgeEngine {
                 let is_action_only_write_429 =
                     is_write && !is_challenge && body.trim_start().starts_with('{');
                 let mut rt = self.inner.lock().unwrap();
-                let wait = Duration::from_millis(ms);
-                if is_background && !is_write && !is_challenge {
-                    let until = now + wait;
-                    rt.background_read_wait_until = Some(rt.background_read_wait_until.map_or(until, |old| old.max(until)));
-                } else if !is_background && !is_action_only_write_429 {
-                    rt.extend_rate_limit(now, wait);
+                if !is_action_only_write_429 {
+                    rt.record_wait(now, ms, is_background, false);
                 }
             }
         }
@@ -4183,11 +4231,8 @@ impl BridgeEngine {
                         .unwrap()
                         .note_challenge_429(now_epoch_ms());
                     self.emit_challenge_loop_hint_if_changed(app);
-                    self.record_fg_challenge_429_for_passive_attention(
-                        true,
-                        rate_limited_ms,
-                        in_verification,
-                        Instant::now(),
+                    self.record_operation_challenge(
+                        true, rate_limited_ms, in_verification, Instant::now(), operation, explicit_retry,
                     )
                 } else if !in_verification
                     && self.verify_coord.lock().unwrap().pending_connection().is_none()
@@ -4204,11 +4249,12 @@ impl BridgeEngine {
         } else if (200..300).contains(&status) {
             let now = Instant::now();
             self.api_pacer.lock().unwrap().on_success(now);
-            let healthy_after_challenge = !is_background &&
-                self.inner.lock().unwrap().fg_challenge_until.is_none_or(|until| now >= until);
-            if healthy_after_challenge {
-                self.cf_429_classifier.lock().unwrap().note_healthy_2xx();
+            if operation.is_some() && (body.trim_start().starts_with('{') || body.trim_start().starts_with('[')) {
+                crate::ech_desktop::record_route_success(route_ticket);
             }
+            let same_epoch = self.inner.lock().unwrap().rate_limit_epoch == rate_limit_epoch_at_dispatch;
+            let healthy_after_challenge = !is_background && same_epoch &&
+                self.cf_429_classifier.lock().unwrap().confirm(operation, now);
             let has_unresolved_bg_writes = {
                 let mut tr = self.bg_challenge_tracker.lock().unwrap();
                 tr.note_healthy_response(is_write);
@@ -4654,7 +4700,7 @@ impl BridgeEngine {
                 }),
             }));
         }
-        Ok(rt.request_backoff(Instant::now()))
+        Ok(rt.upload_backoff(Instant::now()))
     }
 
     pub async fn upload(
@@ -4785,6 +4831,9 @@ impl BridgeEngine {
         let is_challenge_429 = status == 429 && is_challenge;
         let is_unauthenticated = Self::is_unauthenticated_response(status, &body);
         let rate_limited_ms = server_wait_ms(&res, (now_epoch_ms() / 1000) as i64);
+        if let Some(ms) = rate_limited_ms {
+            self.inner.lock().unwrap().record_wait(Instant::now(), ms, false, true);
+        }
         if is_challenge {
             let emit_cf_attention = if is_challenge_429 {
                 self.challenge_loop_detector
@@ -4792,12 +4841,7 @@ impl BridgeEngine {
                     .unwrap()
                     .note_challenge_429(now_epoch_ms());
                 self.emit_challenge_loop_hint_if_changed(app);
-                self.record_fg_challenge_429_for_passive_attention(
-                    true,
-                    rate_limited_ms,
-                    false,
-                    Instant::now(),
-                )
+                self.record_operation_challenge(true, rate_limited_ms, false, Instant::now(), None, false)
             } else if self.verify_coord.lock().unwrap().pending_connection().is_none() {
                 self.inner.lock().unwrap().cf_attention_notified = true;
                 true
@@ -4810,10 +4854,7 @@ impl BridgeEngine {
         } else if (200..300).contains(&status) && !is_challenge {
             let now = Instant::now();
             self.api_pacer.lock().unwrap().on_success(now);
-            let healthy_after_challenge = self.inner.lock().unwrap().fg_challenge_until.is_none_or(|until| now >= until);
-            if healthy_after_challenge {
-                self.reset_challenge_429_state();
-            }
+            let healthy_after_challenge = self.cf_429_classifier.lock().unwrap().confirm(None, now);
             let has_bg_writes = {
                 let mut tr = self.bg_challenge_tracker.lock().unwrap();
                 tr.note_healthy_response(true);
@@ -5779,14 +5820,7 @@ impl BridgeEngine {
                 snapshot
             };
             let cookies = reply_cookie_digests(&cookies_val);
-            if needs_user {
-                self.reset_challenge_429_state();
-            } else {
-                self.challenge_loop_detector
-                    .lock()
-                    .unwrap()
-                    .note_verify_passed(now_epoch_ms());
-            }
+            self.apply_verified_site_window_cooldown_reset(needs_user, saw_challenge);
             {
                 let mut rt = self.inner.lock().unwrap();
                 rt.origin_ready = true;
@@ -7033,9 +7067,9 @@ impl BridgeEngine {
                 try {{
                     r = await fetch(c.url, {{
                         method: 'GET',
-                        credentials: 'include',
+                        credentials: 'same-origin',
                         cache: 'no-store',
-                        redirect: 'follow',
+                        redirect: 'manual',
                         referrer: 'https://linux.do/',
                         referrerPolicy: 'strict-origin-when-cross-origin',
                         headers: {{ 'Accept': 'application/pdf,application/octet-stream,*/*;q=0.9' }},
@@ -7049,6 +7083,9 @@ impl BridgeEngine {
                 }}
                 const cf = r.headers.get('cf-mitigated') || '';
                 const ct = r.headers.get('content-type') || '';
+                if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) {{
+                    return {{ fallbackToHttp: true, fallbackReason: 'validate_redirect_hops' }};
+                }}
                 const cd = r.headers.get('content-disposition') || '';
                 const finalUrl = r.url || c.url;
                 const ctLower = ct.toLowerCase();
@@ -8166,6 +8203,49 @@ mod tests {
         assert!(eng.cf_authority.lock().unwrap().has_healthy_incumbent());
         eng.reset_challenge_429_state();
         assert_eq!(eng.inner.lock().unwrap().fg_challenge_until, None);
+    }
+
+    #[test]
+    fn server_wait_survives_background_challenge_and_upload_retries() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        let t = Instant::now();
+        let mut rt = eng.inner.lock().unwrap();
+        rt.record_wait(t, 75000, true, false);
+        assert!(rt.background_read_wait_until.unwrap() >= t + Duration::from_secs(75));
+        assert!(rt.request_backoff(t).is_none());
+        rt.record_wait(t, 75000, false, true);
+        assert!(rt.upload_backoff(t + Duration::from_secs(74)).is_some());
+        assert!(rt.request_backoff(t).is_none());
+        assert!(rt.upload_backoff(t + Duration::from_secs(75)).is_none());
+    }
+
+    #[test]
+    fn passed_challenge_verification_clears_local_fg_challenge_backoff_without_clearing_server_rate_limit() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        let t0 = Instant::now();
+        assert!(eng.record_fg_challenge_429_for_passive_attention(true, None, false, t0));
+        eng.inner
+            .lock()
+            .unwrap()
+            .extend_rate_limit(t0, Duration::from_secs(45));
+
+        // Unchallenged fallback (OriginReachedWithoutChallenge / saw_challenge == false) keeps local backoff.
+        eng.apply_verified_site_window_cooldown_reset(false, false);
+        {
+            let rt = eng.inner.lock().unwrap();
+            assert_eq!(rt.fg_challenge_until, Some(t0 + Duration::from_secs(30)));
+            assert_eq!(rt.rate_limit_until, Some(t0 + Duration::from_secs(45)));
+        }
+
+        // Genuine challenge completion (saw_challenge == true) clears local fg_challenge_until
+        // so immediate post-verify reload is not self-blocked, while preserving server rate_limit_until.
+        eng.apply_verified_site_window_cooldown_reset(false, true);
+        {
+            let rt = eng.inner.lock().unwrap();
+            assert_eq!(rt.fg_challenge_until, None);
+            assert_eq!(rt.challenge_429_streak, 0);
+            assert_eq!(rt.rate_limit_until, Some(t0 + Duration::from_secs(45)));
+        }
     }
 
     #[test]

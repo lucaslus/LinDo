@@ -28,6 +28,14 @@ try {
   if (route.mode !== 'system_default' || route.active !== false) {
     throw new Error(`Unexpected routing state ${route.mode}/${route.active}`);
   }
+  (await waitFor(() => button('清除网络记忆'), 'clear network history')).click();
+  await waitFor(() => document.body.innerText.includes('已清除网络记忆'), 'history cleared');
+  const background = () => invoke('site_request', {
+    url: 'https://linux.do/issue9-bg.json', method: 'GET', form: null, headers: { 'Discourse-Background': 'true' },
+  });
+  const blocked = await background();
+  if (blocked.status !== 429 || blocked.rateLimitedMs !== 75000) throw new Error('Missing background wait');
+  await background();
   const challenged = await request();
   if (challenged.status !== 429 || challenged.isChallenge !== true) {
     throw new Error(`Expected challenge 429, got ${challenged.status}/${challenged.isChallenge}`);
