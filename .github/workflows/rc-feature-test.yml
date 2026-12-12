@@ -81,16 +81,25 @@ jobs:
            }else if(tabs){
             row(17).scrollIntoView({block:"start",behavior:"instant"});
             await delay(950);
+            // The test scroll targets an offscreen estimate. Place floor 17 under the
+            // toolbar after WebView2 has measured its actual text, before testing tab changes.
+            const initial=top(17);
+            const target=root.getBoundingClientRect().top+parseFloat(getComputedStyle(root).scrollPaddingTop);
+            if(Math.abs(initial-target)>1){
+             root.scrollTop+=initial-target;
+             await delay(750);
+            }
             const expected=top(17);
+            check(Math.abs(expected-target)<=1,"fixture setup "+JSON.stringify({initial,target,expected}));
             await goTopic(712);
             await wait(()=>document.querySelector(".lindo-topic-tab[data-active=true]")?.innerText.includes("712"));
             await delay(650);await goTopic(711);
             await wait(()=>document.querySelector(".lindo-topic-tab[data-active=true]")?.innerText.includes("711"));
             await delay(850);
-            const restored=top(17);check(Math.abs(restored-expected)<120,"switch "+restored);
+            const restored=top(17);check(Math.abs(restored-expected)<120,"switch "+JSON.stringify({initial,target,expected,restored}));
             window.dispatchEvent(new KeyboardEvent("keydown",{key:"w",ctrlKey:true,bubbles:true,cancelable:true}));
             await wait(()=>document.querySelectorAll(".lindo-topic-tab").length===1 && document.querySelector(".lindo-topic-tab")?.innerText.includes("712"));
-            await report({expected,restored,ctrlW:true});
+            await report({initial,target,expected,restored,ctrlW:true});
             location.href="/?mode=single";
            }else{
             const offset=top(17)-root.getBoundingClientRect().top;
