@@ -1,7 +1,7 @@
 import { siteEmojiGroup } from "./siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import type {
   BootstrapPayload,
@@ -121,42 +121,24 @@ export function markManualRetryIntent(): void {
   shortNotifCache = null;
 }
 
-/**
- * React hook for automatic rate-limit countdown & zero-touch self-recovery:
- * Whenever a view displays a 429 rate-limit message, counts down remaining cooldown seconds
- * and automatically triggers `onRecover()` as soon as the cooldown window completes.
- */
-export function useRateLimitAutoRecovery(
-  deadline: number,
-  onRecover: () => void
-): number {
-  const onRecoverRef = useRef(onRecover);
-  onRecoverRef.current = onRecover;
-  const [remainSecs, setRemainSecs] = useState(0);
-
+/** A server deadline only changes what the user can do. Timers never send requests. */
+export function useServerWait(deadline: number) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!deadline || deadline <= Date.now()) {
-      setRemainSecs(0);
-      return;
-    }
-    const updateTick = () => {
-      const leftMs = deadline - Date.now();
-      if (leftMs <= 0) {
-        setRemainSecs(0);
-        onRecoverRef.current();
-        return true;
-      }
-      setRemainSecs(Math.max(1, Math.ceil(leftMs / 1000)));
-      return false;
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time < deadline) timer = setTimeout(tick, Math.min(1_000, deadline - time));
     };
-    if (updateTick()) return;
-    const timer = setInterval(() => {
-      if (updateTick()) clearInterval(timer);
-    }, 500);
-    return () => clearInterval(timer);
+    tick();
+    return () => clearTimeout(timer);
   }, [deadline]);
 
-  return deadline > Date.now() ? remainSecs : 0;
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
+  const hint = seconds > 0 ? `站点要求等待，${seconds} 秒后可重试` : deadline ? "等待已结束，可以重试" : null;
+  return { seconds, hint };
 }
 
 export async function bootstrapApp(): Promise<BootstrapPayload> {

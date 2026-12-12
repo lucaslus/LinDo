@@ -54,7 +54,7 @@ import {
   SiteError,
   togglePostBookmark,
   togglePostReaction,
-  useRateLimitAutoRecovery,
+  useServerWait,
   voteInPoll,
 } from "../lib/api";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
@@ -2878,14 +2878,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   };
 
   const readerRecoveryAction = forumRecoveryAction(errorMessage);
-  const readerRetrySecs = useRateLimitAutoRecovery(
-    errorMessage && (!detail || detail.posts.length === 0) ? retryAt : 0,
-    onRefresh
-  );
+  const readerWait = useServerWait(errorMessage ? retryAt : 0);
   const showReaderVerifyEscape = shouldOfferManualVerifyEscape({
     message: errorMessage,
     isChallenge429: errorIsChallenge429,
-    retrySecs: readerRetrySecs,
+    retrySecs: readerWait.seconds,
     retryAt,
   });
 
@@ -3840,9 +3837,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <MascotIllustration pose="retry" sizePx={58} className="mb-3" />
             <p className="text-[13.5px]" style={{ color: "var(--ink-secondary)" }}>
-              {readerRetrySecs > 0
-                ? `请求较频繁，${readerRetrySecs} 秒后自动恢复…`
-                : errorMessage}
+              {readerWait.hint ?? errorMessage}
             </p>
             {showReaderVerifyEscape || readerRecoveryAction === "去验证" ? (
               <div className="mt-3.5 flex items-center justify-center gap-2.5">
@@ -3877,6 +3872,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               </div>
             ) : (
               <button
+                disabled={readerWait.seconds > 0}
                 type="button"
                 onClick={() => {
                   if (readerRecoveryAction) {

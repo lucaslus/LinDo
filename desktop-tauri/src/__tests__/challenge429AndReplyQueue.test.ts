@@ -28,7 +28,7 @@ import { App } from "../App";
 import { HomeFeedPane } from "../components/HomeFeedPane";
 import { MessagesView } from "../components/SecondaryScreens";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, markManualRetryIntent, SiteError, testForumConnection } from "../lib/api";
+import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, fetchTopicFeed, markManualRetryIntent, SiteError, testForumConnection } from "../lib/api";
 import { shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
 
@@ -894,11 +894,13 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     expect(inFlight).toBe(0);
   });
 
-  it("never renders 去验证 on HomeFeedPane inline banner or load-more footer during explicit Retry-After 429s even if cfAttentionNeeded is true", () => {
-    const futureRetryAt = Date.now() + 60_000;
-    const feed = mount(
+  function mountLimitedFeed(
+    topics: TopicSummary[], retryAt: number, onRefresh: () => void,
+    overrides: Partial<React.ComponentProps<typeof HomeFeedPane>> = {}
+  ) {
+    return mount(
       React.createElement(HomeFeedPane, {
-        topics: [makeSummary(101, "已有缓存的话题")],
+        topics,
         categories: [],
         currentSort: "latest",
         topPeriod: "daily",
@@ -914,7 +916,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         hasMore: true,
         errorMessage: "站点安全检查返回 HTTP 429，请在 60 秒后再试",
         errorIsChallenge429: false,
-        retryAt: futureRetryAt,
+        retryAt,
         loadMoreError: "您执行此操作的次数过多。请等待 29 秒后再试。",
         loadMoreErrorIsChallenge429: false,
         loadMoreRetryAt: Date.now() + 29_000,
@@ -926,7 +928,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         onSelectCategory: vi.fn(),
         onSelectTag: vi.fn(),
         onSelectTopic: vi.fn(),
-        onRefresh: vi.fn(),
+        onRefresh,
         onApplyPendingNew: vi.fn(),
         onLoadMore: vi.fn(),
         onToggleCompact: vi.fn(),
@@ -934,8 +936,54 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         onOpenNotifications: vi.fn(),
         onOpenAuth: vi.fn(),
         onTriggerVerify: vi.fn(),
+        ...overrides,
       })
     );
+  }
+
+  it("marks only an explicit pagination retry as manual after a challenge without Retry-After", async () => {
+    invokeMock.mockResolvedValue({ status: 200, body: '{"topic_list":{"topics":[]}}' });
+    const loadPage = () => fetchTopicFeed({ sort: "latest", page: 2 });
+    const feed = mountLimitedFeed([makeSummary(123)], 0, vi.fn(), {
+      errorMessage: null,
+      loadMoreError: "站点安全检查返回 HTTP 429，可直接重试",
+      loadMoreErrorIsChallenge429: true,
+      loadMoreRetryAt: 0,
+      onLoadMore: loadPage,
+    });
+    const retry = [...feed.querySelectorAll("button")].find(b => b.textContent?.trim() === "重试")!;
+    await act(async () => { retry.click(); });
+    await loadPage();
+    const reads = invokeMock.mock.calls.filter(([command]) => command === "site_request");
+    expect(reads).toHaveLength(2);
+    expect(reads[0][1].headers?.["X-LinDo-Force-Retry"]).toBe("1");
+    expect(reads[1][1].headers?.["X-LinDo-Force-Retry"]).toBeUndefined();
+  });
+
+  it("lets a server wait expire on an empty feed without sending another request until a click", () => {
+    vi.useFakeTimers();
+    try {
+      const refresh = vi.fn();
+      const feed = mountLimitedFeed([], Date.now() + 75_000, refresh);
+      const retry = [...feed.querySelectorAll("button")].find(b => b.textContent?.trim() === "重试")!;
+      act(() => { vi.advanceTimersByTime(74_999); });
+      expect(retry.disabled).toBe(true);
+      act(() => retry.click());
+      expect(refresh).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(5_001); });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(retry.disabled).toBe(false);
+      expect(feed.textContent).not.toContain("60 秒后");
+      act(() => retry.click());
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never renders 去验证 on HomeFeedPane inline banner or load-more footer during explicit Retry-After 429s even if cfAttentionNeeded is true", () => {
+    const futureRetryAt = Date.now() + 60_000;
+    const feed = mountLimitedFeed([makeSummary(101, "已有缓存的话题")], futureRetryAt, vi.fn());
 
     const buttons = [...feed.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(buttons).not.toContain("去验证");

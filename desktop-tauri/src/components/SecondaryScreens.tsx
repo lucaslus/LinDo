@@ -95,7 +95,7 @@ import {
   clearNetworkMemory,
   testForumConnection,
   markManualRetryIntent,
-  useRateLimitAutoRecovery,
+  useServerWait,
   serverRetryDeadline,
   fetchReadHistoryTopics,
   fetchRecentTopicsForLinkPicker,
@@ -2656,16 +2656,13 @@ export const MessagesView: React.FC<{
   }, [pmActionNotice]);
 
   const messageRecoveryAction = forumRecoveryAction(loadError);
-  const msgRetrySecs = useRateLimitAutoRecovery(loadError ? retryAt : 0, () => {
-    if (subTab === "PM") void loadPms(pmBox);
-    else if (subTab === "NOTIFICATIONS") void loadNotifications(true);
-  });
+  const msgWait = useServerWait(loadError ? retryAt : 0);
   const showMessageVerifyEscape =
     Boolean(onTriggerVerify) &&
     shouldOfferManualVerifyEscape({
       message: loadError,
       isChallenge429: loadErrorChallenge429,
-      retrySecs: msgRetrySecs,
+      retrySecs: msgWait.seconds,
       retryAt,
     });
 
@@ -3518,9 +3515,7 @@ export const MessagesView: React.FC<{
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <MascotIllustration pose="retry" sizePx={54} className="mb-3" />
               <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                {msgRetrySecs > 0
-                  ? `请求较频繁，${msgRetrySecs} 秒后自动恢复…`
-                  : loadError}
+                {msgWait.hint ?? loadError}
               </p>
               {(showMessageVerifyEscape || messageRecoveryAction === "去验证") && onTriggerVerify ? (
                 <div className="mt-3 flex items-center justify-center gap-2.5">
@@ -3556,6 +3551,7 @@ export const MessagesView: React.FC<{
                 </div>
               ) : (
                 <button
+                  disabled={msgWait.seconds > 0}
                   type="button"
                   onClick={() => {
                     if (messageRecoveryAction && onTriggerVerify) {
