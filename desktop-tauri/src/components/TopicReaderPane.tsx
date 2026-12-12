@@ -921,6 +921,40 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
   useEffect(() => () => replyFetchQueue.cancelPending(), [replyFetchQueue]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // On WebView2 the offscreen estimates can change again after the visible floor
+  // updates. During a tail append that can make Chromium move a stationary reader.
+  const previousPage = useRef<{ topic: number; last: number; count: number } | null>(null);
+  const lastPostId = detail?.posts.at(-1)?.id;
+  useLayoutEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || document.documentElement.dataset.platform !== "windows") return;
+    const previous = previousPage.current;
+    previousPage.current = detail && lastPostId != null
+      ? { topic: detail.id, last: lastPostId, count: detail.posts.length }
+      : null;
+    // Keep normal anchoring for earlier pages, gaps, topic switches and replacements.
+    if (!previous || !detail || previous.topic !== detail.id ||
+        previous.count >= detail.posts.length || detail.posts[previous.count - 1]?.id !== previous.last) return;
+    const saved = root.style.overflowAnchor;
+    root.style.overflowAnchor = "none";
+    let height = -1, stableFrames = 0, frames = 0;
+    const restore = () => { root.style.overflowAnchor = saved; };
+    const measure = () => {
+      const next = root.scrollHeight;
+      stableFrames = next === height ? stableFrames + 1 : 0;
+      height = next;
+      // Stop after two unchanged frames, bounded even if media keeps resizing.
+      if (stableFrames >= 2 || ++frames >= 8) restore();
+      else frame = requestAnimationFrame(measure);
+    };
+    let frame = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      restore();
+    };
+  }, [detail?.id, lastPostId, detail?.posts.length]);
+
   const headlineRef = useRef<HTMLHeadingElement | null>(null);
   const [headlineAboveToolbar, setHeadlineAboveToolbar] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -2365,27 +2399,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const onViewportScrollRef = useRef(onViewportScroll);
   onViewportScrollRef.current = onViewportScroll;
 
-  // WebView2 may anchor to an estimated offscreen row during a tail append.
-  // Opt out before React inserts the rows, only through their first layout.
-  // Keep normal browser anchoring while fetching, prepending or loading images.
-  const restoreTailAnchor = useRef<(() => void) | null>(null);
-  useLayoutEffect(() => () => { restoreTailAnchor.current?.(); }, [detail?.id, onlyOpFilter, summaryFilter]);
-  const prepareTailAppend = (root: HTMLElement) => {
-    if (document.documentElement.dataset.platform !== "windows") return;
-    restoreTailAnchor.current?.();
-    const saved = root.style.overflowAnchor;
-    root.style.overflowAnchor = "none";
-    // Commit the opt-out against the old layout, before the post list changes.
-    void root.offsetHeight;
-    const restore = () => {
-      cancelAnimationFrame(frame);
-      root.style.overflowAnchor = saved;
-      restoreTailAnchor.current = null;
-    };
-    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restore); });
-    restoreTailAnchor.current = restore;
-  };
-
   // Windows replaces estimated offscreen heights when the active floor changes.
   // If the user was at the edge, keep that same edge until the next batch arrives.
   const waitingAtEdge = useRef<{ posts: PostItemModel[]; scrollTop: number; floor: number; jump: number } | null>(null);
@@ -2535,10 +2548,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 effLastRead > 0 ? effLastRead : curDetail.lastReadPostNumber
               )
                 .then((more) => {
-                  if (!more.length || detailRef.current?.id !== curDetail.id ||
-                      scrollContainerRef.current !== container) return;
-                  prepareTailAppend(container);
-                  onAppendPostsRef.current(more, "after");
+                  if (more.length > 0) onAppendPostsRef.current(more, "after");
                 })
                 .catch(() => {})
                 .finally(() => {

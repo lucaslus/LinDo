@@ -1,4 +1,4 @@
-name: 1.1.61 candidate - trace Chromium frame offsets
+name: 1.1.61 candidate - validate tail append anchoring
 on:
   push:
     branches: ['codex/v1.1.61-rc-arm64-check']
@@ -28,7 +28,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm exec vite build
-          # pnpm exec vitest run --maxWorkers 2 --testTimeout 25000 src/__tests__/androidBinaryRecovery.test.ts src/__tests__/chatWorkspace.test.ts src/__tests__/communityActions.test.ts src/__tests__/communityCustomization.test.ts src/__tests__/communityTools.test.ts src/__tests__/directChatUnread.test.ts src/__tests__/imageResume.test.ts src/__tests__/loginUnification.test.ts src/__tests__/miniApps.test.ts src/__tests__/shortcutGuide.test.ts src/__tests__/topicResume.test.ts src/__tests__/networkVerificationPage.test.ts src/__tests__/challenge429AndReplyQueue.test.ts
+          pnpm exec vitest run --maxWorkers 2 --testTimeout 25000 src/__tests__/androidBinaryRecovery.test.ts src/__tests__/chatWorkspace.test.ts src/__tests__/communityActions.test.ts src/__tests__/communityCustomization.test.ts src/__tests__/communityTools.test.ts src/__tests__/directChatUnread.test.ts src/__tests__/imageResume.test.ts src/__tests__/loginUnification.test.ts src/__tests__/miniApps.test.ts src/__tests__/shortcutGuide.test.ts src/__tests__/topicResume.test.ts src/__tests__/networkVerificationPage.test.ts src/__tests__/challenge429AndReplyQueue.test.ts
           node --test ../scripts/test-web-login-session-probe.mjs
       - name: Isolated browser / pagination and restart
         shell: bash
@@ -37,8 +37,6 @@ jobs:
           export NODE_PATH="$(node -e 'console.log(require("path").join(process.env.RUNNER_TEMP,"reader","node_modules"))')"
           if [[ "$RUNNER_OS" == Linux ]]; then export P1_CHROME=$(which google-chrome); fi
           if [[ "$RUNNER_OS" == macOS ]]; then export P1_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; fi
-          status=0
-          for MOD in trace early long pre css; do
-            MOD=$MOD node scripts/fixtures/p1/reader.cjs desktop-tauri/dist --pagination --fast-scroll || status=1
-          done
-          exit $status
+          node scripts/fixtures/p1/reader.cjs desktop-tauri/dist --pagination
+          node scripts/fixtures/p1/reader.cjs desktop-tauri/dist --pagination --fast-scroll
+          node scripts/fixtures/p1/reader.cjs desktop-tauri/dist --pagination --fast-scroll --move-away

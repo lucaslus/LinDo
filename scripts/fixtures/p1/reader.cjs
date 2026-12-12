@@ -189,30 +189,9 @@ async function exercisePagination(page) {
   });
   assert(visibleFloor>800 && visibleFloor<=820,"no visible floor at the lower edge");
   const tailBefore = await top(visibleFloor);
-  console.log("CASE",process.env.MOD);
-  await root.evaluate(async (root,cmd)=>{
-    const css=cmd==="css"?document.createElement('style'):null;
-    const old=root.style.overflowAnchor;
-    if (css) {css.textContent=".lindo-reader-scroll{overflow-anchor:none!important}"; document.head.appendChild(css);}
-    if (cmd==="early") {root.style.overflowAnchor="none"; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}
-    if (cmd==="pre") {root.style.overflowAnchor="none";await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}
-    let i=0;
-    window.trace=[];
-    function capture(){
-      const at=root.querySelector('[data-floor="817"]');
-      window.trace.push([i,root.scrollTop,Math.round(at.getBoundingClientRect().top),root.scrollHeight,root.style.overflowAnchor,getComputedStyle(root).overflowAnchor,root.querySelectorAll('article[data-floor]').length]);
-      if(i++ < 10)requestAnimationFrame(capture);
-      else{if (cmd==="early" || cmd==="pre") root.style.overflowAnchor=old; if(css) css.remove();}
-    }
-    if(cmd==="long")root.style.setProperty("overflow-anchor","none","important");
-    if(cmd==="long")setTimeout(()=>{root.style.overflowAnchor=old},190);
-    if(cmd==="pre")root.style.overflowAnchor=old;
-    if(cmd==="trace")capture();else requestAnimationFrame(capture);
-    window.completePage();
-  },process.env.MOD);
+  await page.evaluate(()=>window.completePage());
   await floor(840).waitFor();
   await page.waitForTimeout(500);
-  console.log(JSON.stringify(await page.evaluate(()=>window.trace)));
   const tailAfter = await top(visibleFloor);
   assert.equal(await root.evaluate(el=>getComputedStyle(el).overflowAnchor), "auto",
     "browser anchoring was not restored after appending floors");
