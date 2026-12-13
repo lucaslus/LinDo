@@ -4,6 +4,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { clearTopicDetailCache } from "../lib/api";
+import { formatExactPostTime, formatRelativeTime } from "../lib/palette";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +20,7 @@ afterEach(() => {
   host = null;
   clearMocks();
   clearTopicDetailCache();
+  localStorage.removeItem("lindo.reader.exactPostTime");
   vi.unstubAllGlobals();
 });
 
@@ -68,7 +70,7 @@ async function boot(
               posts_count: 1,
               post_stream: {
                 stream: [matched.id],
-                posts: [{ id: matched.id, post_number: 1, username: "reader", cooked: "<p>正文</p>" }],
+                posts: [{ id: matched.id, post_number: 1, username: "reader", created_at: "2026-12-09T14:25:00Z", cooked: "<p>正文</p>" }],
               },
             }),
           };
@@ -125,6 +127,29 @@ describe("Right reader pane defaults to collapsed when no topic is open (per spl
     });
     expect(right().dataset.collapsed).toBe("false");
     expect(left().dataset.centered).toBe("false");
+  });
+
+  it("switches from relative to full post timestamps and persists the choice", async () => {
+    const el = await boot(false);
+    const iso = "2026-12-09T14:25:00Z";
+    await act(async () => {
+      el.querySelector<HTMLElement>('[data-topic-id="601"]')!.click();
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    const timestamp = () => el.querySelector<HTMLTimeElement>(`time[datetime="${iso}"]`)!;
+    expect(timestamp().textContent).toBe(formatRelativeTime(iso));
+    expect(timestamp().title).toBe(formatExactPostTime(iso));
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('button[title="更多操作"]')!.click();
+    });
+    const toggle = [...el.querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent?.trim() === "显示发帖日期和时间")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => { toggle.click(); });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(timestamp().textContent).toBe(formatExactPostTime(iso));
+    expect(localStorage.getItem("lindo.reader.exactPostTime")).toBe("1");
+    expect(formatExactPostTime("invalid")).toBe("");
   });
 
   it("keeps MESSAGES' right pane collapsed (own state) after a topic was opened on HOME", async () => {

@@ -1163,6 +1163,24 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   animation: none;
 }
 
+.lindo-cooked .lindo-retry-image {
+  display: inline-flex;
+  align-items: center;
+  margin: 4px 0;
+  padding: 4px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--subtle-surface);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lindo-cooked .lindo-retry-image:focus-visible {
+  outline: 2px solid var(--brand-gold);
+  outline-offset: 2px;
+}
+
 .lindo-cooked img[data-lindo-icon-error="1"] {
   display: none !important;
 }
