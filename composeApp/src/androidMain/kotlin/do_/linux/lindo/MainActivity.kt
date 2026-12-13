@@ -3637,18 +3637,22 @@ class MainActivity : ComponentActivity() {
             httpSemaphore.acquire()
             true
         } ?: false
-        if (!acquired) {
-            return 0 to "[BRIDGE_DIAG:semaphore_timeout] queueWaitMs=${System.currentTimeMillis() - queueStartMs} ${buildKotlinDiagContext()}"
-        }
         val queueWaitMs = System.currentTimeMillis() - queueStartMs
         var readyWaitMs = 0L
+        var observedGen = apiWebViewGeneration
+        fun buildKotlinDiagContext(): String {
+            val netSig = activeTransportSignature.ifBlank { "none" }
+            return "queueWait=${queueWaitMs}ms readyWait=${readyWaitMs}ms bg=$isBackground fg=${UserPresenceService.isForeground} gen=$observedGen inflight=${pendingHttpCallbacks.size} consecFail=${consecutiveBridgeFailures.get()} net=$netSig"
+        }
+        if (!acquired) {
+            return 0 to "[BRIDGE_DIAG:semaphore_timeout] queueWaitMs=${queueWaitMs} ${buildKotlinDiagContext()}"
+        }
         var completedFromJs = false
         var rawRetryAfter: String? = null
         var edgeMeta: PendingHttpEdgeMeta? = null
         var bridgeResult: Pair<Int, String>? = null
         var verificationWindowAtDispatch = 0L
         var dispatchedWv: WebView? = null
-        var observedGen = apiWebViewGeneration
         val preCfVal = getCookieValue(preExecCookies, "cf_clearance")
             ?: CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
         val carriedCfTag = LinDoDiagnosticLogger.secretTag("cf", preCfVal)
@@ -3664,11 +3668,13 @@ class MainActivity : ComponentActivity() {
             sink.refPath = safeRefererPath
             sink.isBackground = isBackground
         }
-        fun buildKotlinDiagContext(): String {
-            val netSig = activeTransportSignature.ifBlank { "none" }
-            return "queueWait=${queueWaitMs}ms readyWait=${readyWaitMs}ms bg=$isBackground fg=${UserPresenceService.isForeground} gen=$observedGen inflight=${pendingHttpCallbacks.size} consecFail=${consecutiveBridgeFailures.get()} net=$netSig"
-        }
         var dispatchedClearances: List<String> = emptyList()
+        fun hasFreshlyRotatedClearance(maxAgeMs: Long): Boolean =
+            if (dispatchedClearances.isEmpty()) {
+                CfClearanceAuthority.isFreshlyRotatedWithin(preCfVal, maxAgeMs = maxAgeMs)
+            } else {
+                dispatchedClearances.any { CfClearanceAuthority.isFreshlyRotatedWithin(it, maxAgeMs = maxAgeMs) }
+            }
         try {
             if (apiWebView == null && !isFinishing && !isDestroyed) {
                 withContext(Dispatchers.Main) {
@@ -3867,7 +3873,7 @@ class MainActivity : ComponentActivity() {
                 echSnapNow.active &&
                 !echSnapNow.tlsBridgeOnly &&
                 !NetworkRecoveryPolicy.androidVerifying &&
-                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(12_000L)
+                !hasFreshlyRotatedClearance(12_000L)
             ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
@@ -3888,7 +3894,7 @@ class MainActivity : ComponentActivity() {
                 !echSnapNow.tlsBridgeOnly &&
                 !NetworkRecoveryPolicy.androidVerifying &&
                 consecutiveTimeoutBlackholeCount.incrementAndGet() >= 2 &&
-                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(15_000L)
+                !hasFreshlyRotatedClearance(15_000L)
             ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
@@ -3941,7 +3947,7 @@ class MainActivity : ComponentActivity() {
                 !echSnapNow.tlsBridgeOnly &&
                 !NetworkRecoveryPolicy.androidVerifying &&
                 consecutiveTimeoutBlackholeCount.incrementAndGet() >= 2 &&
-                !do_.linux.lindo.core.network.CfClearanceAuthority.isFreshlyRotatedWithin(15_000L)
+                !hasFreshlyRotatedClearance(15_000L)
             ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }

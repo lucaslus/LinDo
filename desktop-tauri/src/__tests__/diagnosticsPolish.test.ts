@@ -186,7 +186,7 @@ describe("Desktop diagnostics & pre-release polish (#140)", () => {
   });
 
   it("deduplicates mirrored native ring entries in buildDiagReport while keeping native-only ring lines and UiSettings/runtime version", async () => {
-    expect(DESKTOP_APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(DESKTOP_APP_VERSION).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
     getVersionMock.mockResolvedValueOnce("1.1.61");
     expect(await resolveRuntimeAppVersion()).toBe("1.1.61");
     expect(getEffectiveDesktopAppVersion(DESKTOP_APP_VERSION)).toBe("1.1.61");

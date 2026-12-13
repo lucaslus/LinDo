@@ -3295,7 +3295,7 @@ internal fun LinDoApp(
                     postsCount = topic.postsCount,
                     views = topic.views,
                     likeCount = topic.likeCount,
-                    opUsername = topic.originalPoster.username,
+                    originalPosterUsername = topic.originalPoster.username,
                     posts = emptyList(),
                     loadError = LinDoCommonCopy.NETWORK_ERROR.text
                 )

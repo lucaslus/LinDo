@@ -87,7 +87,7 @@ class PlanAFixesAndFeaturesTest {
             postsCount = 2,
             views = 123,
             likeCount = 9,
-            originalPoster = TopicUser(id = 1, username = "lucas", displayName = "Lucas")
+            originalPoster = TopicUser(id = 1, username = "lucas", name = "Lucas")
         )
         val posts = listOf(
             PostItemModel(
