@@ -655,6 +655,21 @@ export function formatRelativeTime(iso?: string | null): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+const exactPostTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function formatExactPostTime(iso?: string | null): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) ? exactPostTimeFormatter.format(ts) : "";
+}
+
 export function formatCompactCount(n?: number | null): string {
   const val = n ?? 0;
   if (val >= 10000) return `${(val / 10000).toFixed(1).replace(/\.0$/, "")}w`;

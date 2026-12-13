@@ -70,13 +70,14 @@ import {
   prepareCookedHtmlCached,
   rememberTrustedExternalHost,
 } from "../lib/cooked";
-import { observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
+import { detachQuoteImages, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
 import { observeCookedRichContent } from "../lib/richDecorators";
 import {
   computeFilterScrollTarget,
   describeRepliesFilterBar,
 } from "../lib/topicTransition";
 import { mergeIncrementalTailPosts } from "../lib/topicTailRefresh";
+import { holdReaderOverflowAnchor, isReaderTailAppend, type ReaderTailPage } from "../lib/readerTailAnchor";
 import {
   BookmarkReminderModal,
   extractPostHeadings,
@@ -90,6 +91,7 @@ import {
 import {
   computeBoostStats,
   formatCompactCount,
+  formatExactPostTime,
   formatRelativeTime,
   isHolographicTitle,
   resolveAvatarUrl,
@@ -114,6 +116,8 @@ import {
 } from "../lib/postReplyJump";
 
 interface TopicReaderPaneProps {
+  showExactPostTime?: boolean;
+  onToggleExactPostTime?: (next: boolean) => void;
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
   resumeScrollTop?: number;
   onViewportFloor?: (topicId: number, floor: number, immediate?: boolean) => void;
@@ -708,6 +712,23 @@ const ReplyThumbPreview = React.memo<{
   );
 });
 
+const expandedQuoteCleanup = new WeakMap<HTMLElement, () => void>();
+
+function releaseQuote(quote: HTMLElement) {
+  expandedQuoteCleanup.get(quote)?.();
+  expandedQuoteCleanup.delete(quote);
+  detachQuoteImages(quote);
+}
+
+function replaceQuote(quote: HTMLElement, html: string) {
+  quote.querySelectorAll<HTMLElement>("blockquote").forEach(releaseQuote);
+  releaseQuote(quote);
+  quote.innerHTML = html;
+  const images = observeCookedForumImages(quote);
+  const rich = observeCookedRichContent(quote);
+  expandedQuoteCleanup.set(quote, () => { images(); rich(); });
+}
+
 /**
  * Memoized post HTML body so scrolling, visible-floor updates, or quote popovers NEVER re-run
  * `prepareCookedHtml` or `dangerouslySetInnerHTML`, keeping native text selection 100% intact & 120fps smooth.
@@ -736,9 +757,11 @@ const MemoizedCookedBody = React.memo<{
       [rawHtml, stripPolls, currentTopicId]
     );
     useEffect(() => {
-      const cleanupImgs = observeCookedForumImages(bodyRef.current);
-      const cleanupRich = observeCookedRichContent(bodyRef.current);
+      const body = bodyRef.current;
+      const cleanupImgs = observeCookedForumImages(body);
+      const cleanupRich = observeCookedRichContent(body);
       return () => {
+        body?.querySelectorAll<HTMLElement>("blockquote").forEach(releaseQuote);
         cleanupImgs();
         cleanupRich();
       };
@@ -781,7 +804,16 @@ function ToolbarTopicTitle({ title }: { title: string }) {
   );
 }
 
+function PostTimestamp({ iso, exact }: { iso?: string | null; exact: boolean }) {
+  const absolute = formatExactPostTime(iso);
+  return absolute && iso
+    ? <time dateTime={iso} title={absolute}>{exact ? absolute : formatRelativeTime(iso)}</time>
+    : <>{formatRelativeTime(iso)}</>;
+}
+
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
+  showExactPostTime = false,
+  onToggleExactPostTime,
   onViewportFloor,
   onViewportScroll,
   resumeScrollTop,
@@ -879,6 +911,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
   useEffect(() => () => replyFetchQueue.cancelPending(), [replyFetchQueue]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const previousTailPage = useRef<ReaderTailPage | null>(null);
+  const lastPostId = detail?.posts.at(-1)?.id;
+  useLayoutEffect(() => {
+    const root = scrollContainerRef.current;
+    const previous = previousTailPage.current;
+    previousTailPage.current = detail && lastPostId != null
+      ? { topic: detail.id, last: lastPostId, count: detail.posts.length }
+      : null;
+    if (!root || document.documentElement.dataset.platform !== "windows" ||
+        !isReaderTailAppend(previous, detail)) return;
+    return holdReaderOverflowAnchor(root);
+  }, [detail?.id, lastPostId, detail?.posts.length]);
+
   const headlineRef = useRef<HTMLHeadingElement | null>(null);
   const [headlineAboveToolbar, setHeadlineAboveToolbar] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -1688,9 +1733,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         if (isExpanded) {
           const orig = bq.dataset.lindoQuoteExcerptHtml;
           if (orig !== undefined) {
-            bq.innerHTML = orig;
-            observeCookedForumImages(bq);
-            observeCookedRichContent(bq);
+            replaceQuote(bq, orig);
           }
           quoteExpandBtn.setAttribute("aria-expanded", "false");
           quoteExpandBtn.setAttribute("title", "展开完整引用");
@@ -1702,9 +1745,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           if (bq.dataset.lindoQuoteExcerptHtml === undefined) {
             bq.dataset.lindoQuoteExcerptHtml = bq.innerHTML;
           }
-          bq.innerHTML = cachedFull;
-          observeCookedForumImages(bq);
-          observeCookedRichContent(bq);
+          replaceQuote(bq, cachedFull);
           quoteExpandBtn.setAttribute("aria-expanded", "true");
           quoteExpandBtn.setAttribute("title", "收起完整引用");
           return;
@@ -1730,9 +1771,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               currentTopicId: qTopicId,
             });
             bq.dataset.lindoQuoteFullHtml = fullPrepared;
-            bq.innerHTML = fullPrepared;
-            observeCookedForumImages(bq);
-            observeCookedRichContent(bq);
+            replaceQuote(bq, fullPrepared);
             quoteExpandBtn.setAttribute("aria-expanded", "true");
             quoteExpandBtn.setAttribute("title", "收起完整引用");
           })
@@ -3767,6 +3806,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             </button>
           )}
 
+          {onToggleExactPostTime && (
+            <button
+              type="button"
+              aria-pressed={showExactPostTime}
+              onClick={() => onToggleExactPostTime(!showExactPostTime)}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+              style={{ color: showExactPostTime ? "var(--brand-gold)" : "var(--ink-primary)" }}
+            >
+              <LinDoIcons.HistoryClock size={14} />
+              <span>显示发帖日期和时间</span>
+            </button>
+          )}
+
           {onToggleExpandInlineReplies && !isOfficialLayout && (
             <button
               type="button"
@@ -4141,7 +4193,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         <span>（帖子已被作者删除）</span>
                       </div>
                       <span className="shrink-0 tabular-nums">
-                        {formatRelativeTime(post.createdAt)} · #{post.postNumber}
+                        <PostTimestamp iso={post.createdAt} exact={showExactPostTime} /> · #{post.postNumber}
                       </span>
                     </div>
                   </React.Fragment>
@@ -4196,7 +4248,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         className="shrink-0 text-[11.5px] tabular-nums"
                         style={{ color: "var(--ink-tertiary)" }}
                       >
-                        {formatRelativeTime(post.createdAt)}
+                        <PostTimestamp iso={post.createdAt} exact={showExactPostTime} />
                       </span>
                     </div>
                   </React.Fragment>
@@ -4399,7 +4451,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     </div>
 
                     <div
-                      className="flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums"
+                      className={showExactPostTime ? "flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 text-right text-[11.5px] tabular-nums" : "flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums"}
                       style={{ color: "var(--ink-tertiary)" }}
                     >
                       {isAuthorized &&
@@ -4434,7 +4486,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                           <span>{(post.version ?? 2) - 1}</span>
                         </button>
                       )}
-                      <span>{formatRelativeTime(post.createdAt)}</span>
+                      <span><PostTimestamp iso={post.createdAt} exact={showExactPostTime} /></span>
                       <span>#{post.postNumber}</span>
                     </div>
                   </div>
@@ -5582,7 +5634,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     style={{ color: "var(--ink-tertiary)" }}
                                   >
                                     <span>
-                                      {formatRelativeTime(rep.createdAt)} · #{rep.postNumber}
+                                      <PostTimestamp iso={rep.createdAt} exact={showExactPostTime} /> · #{rep.postNumber}
                                     </span>
                                     <LinDoIcons.ChevronRight size={11.5} className="opacity-70" />
                                   </button>

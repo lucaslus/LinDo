@@ -446,6 +446,15 @@ export const App: React.FC = () => {
   const [switchingBusy, setSwitchingBusy] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [guestPrompt, setGuestPrompt] = useState<{ title: string; subtitle: string } | null>(null);
+  const [showExactPostTime, setShowExactPostTime] = useState(() => {
+    try { return localStorage.getItem("lindo.reader.exactPostTime") === "1"; }
+    catch { return false; }
+  });
+  const updateExactPostTime = useCallback((next: boolean) => {
+    setShowExactPostTime(next);
+    try { localStorage.setItem("lindo.reader.exactPostTime", next ? "1" : "0"); }
+    catch { /* The preference is still available for this session. */ }
+  }, []);
   const [showGlobalSearch, setShowGlobalSearch] = useState<boolean | null>(null);
   const [composerReq, setComposerReq] = useState<ComposerLaunchRequest | null>(null);
   const [composerAppendQuote, setComposerAppendQuote] = useState<{
@@ -4069,6 +4078,8 @@ export const App: React.FC = () => {
                         >
                           {renderOpenTopics(activeSummary?.id)}
                           <TopicReaderPane
+                            showExactPostTime={showExactPostTime}
+                            onToggleExactPostTime={updateExactPostTime}
                             onViewportFloor={rememberOpenFloor}
                             onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                             resumeScrollTop={homeResumeTop}
@@ -4429,6 +4440,8 @@ export const App: React.FC = () => {
                   >
                     {renderOpenTopics(activeRightSummary?.id)}
                     <TopicReaderPane
+                      showExactPostTime={showExactPostTime}
+                      onToggleExactPostTime={updateExactPostTime}
                       onViewportFloor={rememberOpenFloor}
                       onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
@@ -4670,6 +4683,8 @@ export const App: React.FC = () => {
               >
                 {renderOpenTopics(activeSummary.id)}
                 <TopicReaderPane
+                  showExactPostTime={showExactPostTime}
+                  onToggleExactPostTime={updateExactPostTime}
                   onViewportFloor={rememberOpenFloor}
                   onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
                   resumeScrollTop={homeResumeTop}
