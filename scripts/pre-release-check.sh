@@ -532,7 +532,18 @@ check_compose_ui_e2e() {
   acquire_gradle_lock || return 1
   local rc=0
   local ui_classes=()
+  # Whenever Compose production code (`composeApp/src/commonMain/` or `desktopMain/`) changes before a release,
+  # run ALL desktopTest-defined UI suites (still 100% deduplicating commonTest!) so zero cross-screen regressions
+  # inside monolithic shared files (`LinDoApp.kt`, `LinDoNetworkStack.kt`) can ever slip past local pre-release into CI.
+  local run_all_desktop_ui=false
   if [[ "$FULL_MODE" == "true" ]]; then
+    run_all_desktop_ui=true
+  elif git -C "$ROOT_DIR" diff --name-only ${DETECTED_BASE_REF:+"$DETECTED_BASE_REF"} -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
+    run_all_desktop_ui=true
+  elif git -C "$ROOT_DIR" status --porcelain -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
+    run_all_desktop_ui=true
+  fi
+  if [[ "$run_all_desktop_ui" == "true" ]]; then
     # Run ONLY desktopTest-defined suites so commonTest is NEVER duplicated after testDebugUnitTest!
     while IFS= read -r cls; do
       [[ -n "$cls" ]] && ui_classes+=("$cls")
@@ -545,7 +556,7 @@ for p in sorted(base.rglob("*Test.kt")):
     print(rel)
 PYUITESTS
     )
-    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated)..."
+    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated; shared Compose sources changed)..."
   else
     ui_classes=(
       "do_.linux.lindo.ui.TopicResumeFloorUiRegressionTest"

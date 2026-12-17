@@ -141,9 +141,12 @@ jobs:
       - name: Run Android unit tests and shared UI regressions on a virtual display
         env:
           LINDO_UI_SCREENSHOT_DIR: ${{ github.workspace }}/build/ui-verify/compose
-        run: >
-          xvfb-run -a ./gradlew --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process
-          :composeApp:testDebugUnitTest :composeApp:desktopTest --console=plain
+        run: |
+          mapfile -t UI_ARGS < <(python3 -c 'import pathlib; base = pathlib.Path("composeApp/src/desktopTest/kotlin"); [print(x) for p in sorted(base.rglob("*Test.kt")) for x in ("--tests", str(p.relative_to(base))[:-3].replace("/", "."))]')
+          ./gradlew --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process \
+            :composeApp:testDebugUnitTest --console=plain
+          xvfb-run -a ./gradlew --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process \
+            :composeApp:desktopTest "${UI_ARGS[@]}" --console=plain
       - name: Upload Compose UI verification screenshots
         if: always()
         uses: actions/upload-artifact@v4

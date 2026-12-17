@@ -2472,7 +2472,7 @@ internal fun LinDoApp(
             if (opUser.isNotEmpty() && opUser != "linuxdo" && opAvatar.isNotEmpty()) {
                 PinnedTopicsStore.updateMetadataIfPinned(
                     topicId = entry.topicId,
-                    title = live.title,
+                    title = "",
                     categoryName = live.categoryName,
                     categoryColorHex = live.categoryColorHex,
                     tags = live.tags,
@@ -2485,7 +2485,9 @@ internal fun LinDoApp(
     }
     LaunchedEffect(listSession, searchOwner, PinnedTopicsStore.entries) {
         val pending = PinnedTopicsStore.entries.filter {
-            !it.opVerified && attemptedPinnedOpHealIds.add(it.topicId)
+            !it.opVerified &&
+                (it.authorUsername.isNotBlank() || it.authorAvatarTemplate.isNotBlank()) &&
+                attemptedPinnedOpHealIds.add(it.topicId)
         }
         for (entry in pending) {
             val detail = runCatching {
@@ -2506,7 +2508,7 @@ internal fun LinDoApp(
                 }.orEmpty()
             PinnedTopicsStore.updateMetadataIfPinned(
                 topicId = entry.topicId,
-                title = detail.title,
+                title = "",
                 categoryName = detail.categoryName,
                 categoryColorHex = detail.categoryColorHex,
                 tags = detail.tags,
