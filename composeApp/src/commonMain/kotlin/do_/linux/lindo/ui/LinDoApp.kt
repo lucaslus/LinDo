@@ -2421,8 +2421,9 @@ internal fun LinDoApp(
     var fullUserProfile by remember { mutableStateOf<UserFullProfileSummary?>(UserApiKeyAuthManager.fullProfileCache) }
     var liveUnreadNotificationCount by remember {
         mutableIntStateOf(
-            UserApiKeyAuthManager.fullProfileCache?.unreadNotifications
-                ?: UserApiKeyAuthManager.cachedUnreadNotificationCount
+            UserApiKeyAuthManager.fullProfileCache?.unreadNotifications?.let {
+                NotificationReadCoordinator.adjustExternalServerUnreadCount(it)
+            } ?: UserApiKeyAuthManager.cachedUnreadNotificationCount
         )
     }
 
@@ -2431,7 +2432,11 @@ internal fun LinDoApp(
     val currentUser = remember(authVersion, globalAuthTick, fullUserProfile) { UserApiKeyAuthManager.currentUser }
 
     val community = remember(isAuthorized, currentUser?.username) {
-        CommunityPanelState(if (isAuthorized) currentUser?.username.orEmpty() else "")
+        CommunityPanelState(if (isAuthorized) currentUser?.username.orEmpty() else "").also { state ->
+            if (isAuthorized && state.owner.isNotBlank()) {
+                state.bindPersistentCoordinator()
+            }
+        }
     }
     var editProfileRequest by remember(community) { mutableStateOf<EditProfileRequest?>(null) }
     val showEditProfileSheet = editProfileRequest != null
@@ -3108,11 +3113,12 @@ internal fun LinDoApp(
             val profile = LinuxDoRepository.fetchCurrentUserProfile(background = background)
             if (profile != null && session == UserApiKeyAuthManager.sessionGeneration) {
                 val prevUnread = liveUnreadNotificationCount
-                fullUserProfile = profile
-                liveUnreadNotificationCount = profile.unreadNotifications
+                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(profile.unreadNotifications)
+                fullUserProfile = profile.copy(unreadNotifications = adjustedUnread)
+                liveUnreadNotificationCount = adjustedUnread
                 lastUnreadSyncedAtMs = System.currentTimeMillis()
                 lastProfileSyncedAtMs = System.currentTimeMillis()
-                if (profile.unreadNotifications > prevUnread) community.nudgePoll()
+                if (adjustedUnread > prevUnread) community.nudgePoll()
             }
             // 不在启动/资料同步时预拉取全站 /badges.json 或 /emojis.json（避免触发 Cloudflare 429 突发挑战），改为打开徽章页或表情面板时按需懒加载
         }
@@ -4195,8 +4201,9 @@ internal fun LinDoApp(
             }
             val fetched = preFetchedProfile
             if (fetched != null && (nowUsername == null || fetched.username.equals(nowUsername, ignoreCase = true))) {
-                fullUserProfile = fetched
-                liveUnreadNotificationCount = fetched.unreadNotifications
+                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(fetched.unreadNotifications)
+                fullUserProfile = fetched.copy(unreadNotifications = adjustedUnread)
+                liveUnreadNotificationCount = adjustedUnread
             }
             wasAuthorized = true
             lastAuthenticatedUsername = nowUsername
@@ -4292,8 +4299,9 @@ internal fun LinDoApp(
         } else {
             val fetched = preFetchedProfile
             if (fetched != null) {
-                fullUserProfile = fetched
-                liveUnreadNotificationCount = fetched.unreadNotifications
+                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(fetched.unreadNotifications)
+                fullUserProfile = fetched.copy(unreadNotifications = adjustedUnread)
+                liveUnreadNotificationCount = adjustedUnread
             }
             if (!nowAuth && currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
                 currentSort = FeedSortFilter.LATEST
@@ -4397,9 +4405,10 @@ internal fun LinDoApp(
                 }
                 if (unreadDirect != null || unreadHigh != null) {
                     val total = (unreadDirect ?: 0) + (unreadHigh ?: 0)
+                    val adjusted = NotificationReadCoordinator.adjustExternalServerUnreadCount(total)
                     scope.launch {
-                        liveUnreadNotificationCount = total
-                        fullUserProfile = fullUserProfile?.copy(unreadNotifications = total)
+                        liveUnreadNotificationCount = adjusted
+                        fullUserProfile = fullUserProfile?.copy(unreadNotifications = adjusted)
                     }
                 } else {
                     syncUnreadNotificationsNow(background = true, force = false)
@@ -7284,6 +7293,7 @@ internal fun LinDoApp(
                                             checkPassedConnection(explicitRetry = false)
                                         } else {
                                             do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+                                            do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
                                             LinuxDoRepository.clearChallengeCooldown()
                                             LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                                             LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
@@ -7301,9 +7311,15 @@ internal fun LinDoApp(
                                                             delay(25L)
                                                         }
                                                     }
+                                                    community.syncFromCoordinatorIfBound()
+                                                    LinuxDoRepository.drainPendingNotificationReadsAsync()
+                                                    LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
                                                     siteVerificationRestoreVersion++
                                                 }
                                             } else {
+                                                community.syncFromCoordinatorIfBound()
+                                                LinuxDoRepository.drainPendingNotificationReadsAsync()
+                                                LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
                                                 siteVerificationRestoreVersion++
                                             }
                                         }
@@ -23528,8 +23544,13 @@ internal fun GlobalSearchModalSheet(
                                 searchFieldValue = TextFieldValue("")
                                 submittedQuery = ""
                                 appliedQuery = ""
+                                results = emptyList()
+                                userHits = emptyList()
+                                tagHits = emptyList()
+                                hasMoreResults = false
                                 loadError = null
                                 loadMoreJob?.cancel()
+                                listState.requestScrollToItem(0)
                                 focusRequester.requestFocus()
                             }) {
                                 Icon(
@@ -23847,6 +23868,45 @@ internal fun GlobalSearchModalSheet(
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         }
 
+        // Freeze all snapshot state in composition before building LazyColumn intervals, and keep the
+        // empty-results loading state outside LazyColumn so an async search state flip between composition
+        // and Skiko/Desktop measure never shrinks MutableIntervalList mid-measure (IndexOutOfBoundsException).
+        val frozenRecentTerms = RecentSearches.entries(historyOwner).toList()
+        val frozenRecognizedLink = recognizedLink
+        val frozenResolvingDirectLink = resolvingDirectLink
+        val frozenQueryBlank = query.isBlank()
+        val frozenDraftChanged = draftChanged
+        val frozenSubmittedScope = submittedScope
+        val frozenSearchScope = searchScope
+        val frozenAppliedQueryBlank = appliedQuery.isBlank()
+        val frozenResults = results
+        val frozenUserHits = userHits
+        val frozenTagHits = tagHits
+        val frozenIsSearching = isSearching
+        val frozenLoadError = loadError
+        val frozenIsLoadingMore = isLoadingMore
+        val frozenHasMoreResults = hasMoreResults
+        val frozenLoadMoreError = loadMoreError
+
+        val showStandaloneSearching = frozenIsSearching &&
+            frozenResults.isEmpty() &&
+            frozenUserHits.isEmpty() &&
+            frozenRecognizedLink == null &&
+            !(frozenQueryBlank && frozenRecentTerms.isNotEmpty()) &&
+            !frozenDraftChanged
+
+        if (showStandaloneSearching) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(palette.cardSurface)
+                    .padding(vertical = 48.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                LinDoLoadingIndicator(label = LinDoCommonCopy.SEARCHING.text)
+            }
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -23855,25 +23915,24 @@ internal fun GlobalSearchModalSheet(
                 .background(palette.cardSurface),
             contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
         ) {
-            val recentTerms = RecentSearches.entries(historyOwner)
-            if (recognizedLink != null) {
+            if (frozenRecognizedLink != null) {
                 item(key = "direct_topic_link") {
                     SearchDirectTopicLinkCard(
-                        target = recognizedLink,
-                        resolving = resolvingDirectLink,
-                        onClick = { openDirectLink(recognizedLink) },
+                        target = frozenRecognizedLink,
+                        resolving = frozenResolvingDirectLink,
+                        onClick = { openDirectLink(frozenRecognizedLink) },
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
             }
-            if (query.isBlank() && recentTerms.isNotEmpty()) {
+            if (frozenQueryBlank && frozenRecentTerms.isNotEmpty()) {
                 item(key = "search_history_header") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("搜索记录", Modifier.weight(1f), color = palette.inkSecondary, fontSize = 13.sp)
                         TextButton(onClick = { RecentSearches.clear(historyOwner) }) { Text("清空记录") }
                     }
                 }
-                items(recentTerms, key = { "recent:$it" }) { term ->
+                items(frozenRecentTerms, key = { "recent:$it" }) { term ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(term, Modifier.weight(1f).clickable { query = term; performSearch(term) }.padding(8.dp),
                             color = palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -23883,22 +23942,22 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             }
-            if (draftChanged && recognizedLink == null) {
-                item { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
+            if (frozenDraftChanged && frozenRecognizedLink == null) {
+                item(key = "search_draft_prompt") { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
                 return@LazyColumn
             }
-            if (submittedScope == GlobalSearchScope.ALL && (userHits.isNotEmpty() || tagHits.isNotEmpty())) {
+            if (frozenSubmittedScope == GlobalSearchScope.ALL && (frozenUserHits.isNotEmpty() || frozenTagHits.isNotEmpty())) {
                 item(key = "search_entities") {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (userHits.isNotEmpty()) {
+                        if (frozenUserHits.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                userHits.take(6).forEach { u ->
+                                frozenUserHits.take(6).forEach { u ->
                                     Row(
                                         modifier = Modifier
                                             .clip(CircleShape)
@@ -23943,12 +24002,12 @@ internal fun GlobalSearchModalSheet(
                                 }
                             }
                         }
-                        if (tagHits.isNotEmpty()) {
+                        if (frozenTagHits.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                tagHits.take(8).forEach { t ->
+                                frozenTagHits.take(8).forEach { t ->
                                     Box(
                                         modifier = Modifier
                                             .testTag("search_tag_hit_${t.name}")
@@ -23974,9 +24033,9 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             }
-            if (appliedQuery.isBlank() && results.isEmpty() && userHits.isEmpty() && !isSearching && loadError == null && recognizedLink == null) {
-                if (searchScope == GlobalSearchScope.USERS) {
-                    item {
+            if (frozenAppliedQueryBlank && frozenResults.isEmpty() && frozenUserHits.isEmpty() && !frozenIsSearching && frozenLoadError == null && frozenRecognizedLink == null) {
+                if (frozenSearchScope == GlobalSearchScope.USERS) {
+                    item(key = "search_users_placeholder") {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
                             contentAlignment = Alignment.Center
@@ -23989,7 +24048,7 @@ internal fun GlobalSearchModalSheet(
                         }
                     }
                 } else {
-                item {
+                item(key = "search_hot_keywords") {
                     val hotKeywordRows = remember {
                         listOf(
                             "Claude", "DeepSeek", "MCP", "人工智能",
@@ -24047,8 +24106,8 @@ internal fun GlobalSearchModalSheet(
                     )
                 }
                 }
-            } else if (isSearching && results.isEmpty() && userHits.isEmpty()) {
-                item {
+            } else if (frozenIsSearching && frozenResults.isEmpty() && frozenUserHits.isEmpty()) {
+                item(key = "search_inline_loading") {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                         contentAlignment = Alignment.Center
@@ -24056,10 +24115,10 @@ internal fun GlobalSearchModalSheet(
                         LinDoLoadingIndicator(label = LinDoCommonCopy.SEARCHING.text)
                     }
                 }
-            } else if (loadError != null && results.isEmpty() && userHits.isEmpty()) {
-                val errText = loadError!!
+            } else if (frozenLoadError != null && frozenResults.isEmpty() && frozenUserHits.isEmpty()) {
+                val errText = frozenLoadError
                 val guestNeedsLogin = isGuestLoginRequiredError(UserApiKeyAuthManager.isAuthorized(), errText)
-                item {
+                item(key = "search_load_error") {
                     val requestLogin = LocalRequestGuestLogin.current
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
@@ -24085,9 +24144,9 @@ internal fun GlobalSearchModalSheet(
                         )
                     }
                 }
-            } else if (submittedScope == GlobalSearchScope.USERS) {
-                if (userHits.isEmpty() && !isSearching) {
-                    item {
+            } else if (frozenSubmittedScope == GlobalSearchScope.USERS) {
+                if (frozenUserHits.isEmpty() && !frozenIsSearching) {
+                    item(key = "search_users_empty") {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                             contentAlignment = Alignment.Center
@@ -24096,7 +24155,7 @@ internal fun GlobalSearchModalSheet(
                         }
                     }
                 } else {
-                    items(userHits, key = { "user_dir_${it.username}" }) { u ->
+                    items(frozenUserHits, key = { "user_dir_${it.username}" }) { u ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -24199,8 +24258,8 @@ internal fun GlobalSearchModalSheet(
                         }
                     }
                 }
-            } else if (results.isEmpty() && userHits.isEmpty() && tagHits.isEmpty() && !isSearching) {
-                item {
+            } else if (frozenResults.isEmpty() && frozenUserHits.isEmpty() && frozenTagHits.isEmpty() && !frozenIsSearching) {
+                item(key = "search_no_results") {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                         contentAlignment = Alignment.Center
@@ -24209,7 +24268,7 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             } else {
-                itemsIndexed(results, key = { idx, item -> "${item.topicId}_${item.postNumber}_$idx" }, contentType = { _, _ -> "search-result" }) { _, item ->
+                itemsIndexed(frozenResults, key = { idx, item -> "${item.topicId}_${item.postNumber}_$idx" }, contentType = { _, _ -> "search-result" }) { _, item ->
                     val resultKey = item.topicId to item.postNumber
                     val opened = resultKey in openedResults || item.visited || ScreenTrackEngine.isTopicVisitedLocally(item.topicId)
                     val catDotColor = remember(item.categoryName, item.categoryColorHex, palette.isDark) {
@@ -24340,19 +24399,20 @@ internal fun GlobalSearchModalSheet(
                     )
                 }
 
-                if (results.isNotEmpty()) {
+                if (frozenResults.isNotEmpty()) {
                     item(key = "search_results_end_footer") {
                         LinearPulseLoadingFooter(
-                            isLoadingMore = isLoadingMore,
-                            hasMore = hasMoreResults,
-                            loadedCount = results.size,
-                            isError = loadMoreError,
-                            doneText = LinDoFeedCopy.SEARCH_END_TOTAL_COUNT.format(results.size),
+                            isLoadingMore = frozenIsLoadingMore,
+                            hasMore = frozenHasMoreResults,
+                            loadedCount = frozenResults.size,
+                            isError = frozenLoadMoreError,
+                            doneText = LinDoFeedCopy.SEARCH_END_TOTAL_COUNT.format(frozenResults.size),
                             onLoadMore = ::loadMoreSearchResults
                         )
                     }
                 }
             }
+        }
         }
     }
 }

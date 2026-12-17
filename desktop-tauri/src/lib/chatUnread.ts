@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchChatChannels, markManualRetryIntent, SiteError } from "./api";
+import { fetchChatChannels, markChatRead, markManualRetryIntent, SiteError } from "./api";
 import { diagLog } from "./diagnostics";
 import { discourseMessageBus } from "./messageBus";
 
@@ -42,17 +42,34 @@ export function parseDirectChatSnapshot(data: any, userId: number): ChatSnapshot
 
 export function useChatReads(owner: string) {
   const records = useMemo(() => ({
-    confirmed: new Map<number, ChatRead>(), attempted: new Map<number, number>(), pending: new Set<number>(),
+    confirmed: new Map<number, ChatRead>(),
+    attempted: new Map<number, number>(),
+    pending: new Set<number>(),
+    queued: new Map<number, number>(),
   }), [owner]);
   const [, redraw] = useState(0);
   const confirm = useCallback((id: number, through: number, row?: Channel) => {
+    const prevQueued = records.queued.get(id);
+    if (prevQueued != null && prevQueued <= through) {
+      records.queued.delete(id);
+    }
     const prev = records.confirmed.get(id);
     if (prev && prev.through > through) return;
     if (prev && prev.through === through && (!row || prev.row === row)) return;
     records.confirmed.set(id, { through, row: row ?? prev?.row });
     redraw(n => n + 1);
   }, [records]);
-  return { ...records, confirm };
+  const queueChallenged = useCallback((id: number, through: number, queueMsgId: number, row?: Channel) => {
+    if (queueMsgId > (records.queued.get(id) ?? 0)) {
+      records.queued.set(id, queueMsgId);
+    }
+    const prev = records.confirmed.get(id);
+    if (!prev || prev.through < through || (prev.through === through && row && prev.row !== row)) {
+      records.confirmed.set(id, { through: Math.max(prev?.through ?? 0, through), row: row ?? prev?.row });
+      redraw(n => n + 1);
+    }
+  }, [records]);
+  return { ...records, confirm, queueChallenged };
 }
 
 // Read receipts and new-message events invalidate the same server snapshot. Keeping
@@ -223,7 +240,18 @@ export function useDirectChatUnread(
             }, cursor));
           }
         }
+        for (const ch of next.channels) {
+          const queuedTarget = receipts.queued.get(ch.id);
+          if (queuedTarget != null) {
+            if ((ch.memberRead ?? 0) >= queuedTarget || ch.unread <= (ch.threadUnread || 0)) {
+              receipts.queued.delete(ch.id);
+            }
+          }
+        }
         setSnapshot({ owner, unread: next.unread, channels: next.channels });
+        if (receipts.queued.size > 0) {
+          void drainPendingReads();
+        }
       } catch (error) {
         if (disposed) return;
         if (error instanceof SiteError && error.isLocalCooldown) {
@@ -346,9 +374,43 @@ export function useDirectChatUnread(
     lastNudgeRef.current = nudgeNonce;
     if (!paused && owner) nudge.current?.();
   }, [nudgeNonce, paused, owner]);
+  const drainingRef = useRef(false);
+  const drainPendingReads = useCallback(async () => {
+    if (!owner || paused || drainingRef.current || receipts.queued.size === 0) return;
+    drainingRef.current = true;
+    try {
+      const entries = Array.from(receipts.queued.entries());
+      for (const [channelId, msgId] of entries) {
+        if (!owner || paused) break;
+        const currentQueued = receipts.queued.get(channelId);
+        if (!currentQueued || currentQueued > msgId) continue;
+        try {
+          await markChatRead(channelId, msgId);
+          const cur = receipts.queued.get(channelId);
+          if (cur != null && cur <= msgId) {
+            receipts.queued.delete(channelId);
+          }
+        } catch (err) {
+          if (
+            err instanceof SiteError &&
+            !err.isVerification &&
+            !err.isChallenge429 &&
+            !err.wasChallengedResponse &&
+            (err.status === 400 || err.status === 404 || err.status === 410 || err.status === 422)
+          ) {
+            receipts.queued.delete(channelId);
+            continue;
+          }
+          break;
+        }
+      }
+    } finally {
+      drainingRef.current = false;
+    }
+  }, [owner, paused, receipts]);
   const chatList = {
     ready, failed, loading, deferred: !!owner && deferredOwner === owner, paused: paused || !owner, listen, receipts,
-    fallbackPollingNeeded, noteRoomLatest,
+    fallbackPollingNeeded, noteRoomLatest, drainPendingReads,
     retry: () => { if (failed && !paused) retry.current?.(); },
     refresh: () => { if (!paused && owner) refresh.current?.(); },
   };

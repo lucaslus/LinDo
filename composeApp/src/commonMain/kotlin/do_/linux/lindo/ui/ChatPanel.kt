@@ -648,8 +648,8 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.elevatedCardSurface) {
                 DropdownMenuItem(text = { Text("标为已读") },
                     enabled = enabled && !state.paused && state.pendingReads[id] == null && latestLoadedId > 0L && (
-                        latestLoadedId > maxOf(channel?.memberRead ?: 0L, state.readThrough[id] ?: 0L) ||
-                            (channel != null && state.remaining(channel) > channel.threadUnread)
+                        latestLoadedId > maxOf(channel?.memberRead ?: 0L, state.serverConfirmedThrough[id] ?: 0L) ||
+                            (channel != null && state.needsServerReadReceipt(channel))
                         ),
                     leadingIcon = { Icon(LinDoIcons.Check, null, Modifier.size(18.dp)) },
                     onClick = { menu = false; perform(ChatTask.READ) })
@@ -795,8 +795,8 @@ private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: 
     var retryTick by remember(id) { mutableIntStateOf(0) }
     var transientFailures by remember(id, latest) { mutableIntStateOf(0) }
     var backingOff by remember(id, latest) { mutableStateOf(false) }
-    val hasMainUnread = row != null && state.remaining(row) > row.threadUnread
-    val needsReadReceipt = maxOf(row?.memberRead ?: 0L, state.readThrough[id] ?: 0L) < latest || hasMainUnread
+    val hasMainUnread = row != null && state.needsServerReadReceipt(row)
+    val needsReadReceipt = maxOf(row?.memberRead ?: 0L, state.serverConfirmedThrough[id] ?: 0L) < latest || hasMainUnread
     if (row == null || obscured || state.channel != id || state.page != CommunityPage.CHAT || state.paused ||
         !timeline.ready || timeline.task != null || timeline.lastFailure != null ||
         !hasMainUnread || (row.lastId ?: 0L) > latest || transientFailures >= 3 || backingOff ||
@@ -809,10 +809,13 @@ private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: 
     }
     if (!atEnd) return
     LaunchedEffect(id, latest, row, retryTick) {
-        // Coalesce rapid arrivals. Challenged writes never auto-replay; transient local rate-limit deferrals retry calmly.
+        // Coalesce rapid arrivals. Clear the visible unread badge immediately once the user has read
+        // the bottom message, while queueing server read-receipt confirmation across challenges/restarts.
         delay(450)
         if (!atEnd || state.paused || state.channel != id || timeline.seen != state.updates[id] ||
             (state.attempted[id] ?: 0L) >= latest || state.pendingReads[id] != null) return@LaunchedEffect
+        val targetReadId = maxOf(latest, row.lastId ?: 0L)
+        state.acknowledgeVisibleRead(row, id, targetReadId)
         val prevAttempted = state.attempted[id]
         state.attempted[id] = latest
         state.pendingReads[id] = latest
@@ -820,7 +823,7 @@ private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: 
             var retryWaitMs = 0L
             try {
                 LinuxDoRepository.markChatRead(state.owner, id, latest)
-                state.confirmRead(row, id, maxOf(latest, row.lastId ?: 0L))
+                state.confirmRead(row, id, targetReadId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

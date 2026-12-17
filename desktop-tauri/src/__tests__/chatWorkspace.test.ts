@@ -106,7 +106,10 @@ it("never replays a challenged receipt on focus, re-render or switching back", a
     Object.defineProperty(document.querySelector(".chat-log")!, "clientHeight", { value: 120 });
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(view.requests).toEqual(["GET-7-0","PUT-7-0","GET-8-0","GET-7-0"]);
-    expect(document.querySelectorAll(".chat-room b")).toHaveLength(2);
+    // Room 7 was visibly read (badge cleared locally & queued for post-verify sync) without replaying PUT-7-0; room 8 remains unread
+    expect(document.querySelector(".chat-room:nth-of-type(1) b")).toBeNull();
+    expect(document.querySelector(".chat-room:nth-of-type(2) b")).toBeTruthy();
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
   } finally { focus.mockRestore(); vi.useRealTimers(); await view.stop(); }
 });
 
@@ -933,6 +936,81 @@ it("recovers from transient 429 rate-limit cooldown on markChatRead and clears s
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
     expect(putAttempts).toBe(3);
     expect(document.querySelectorAll(".chat-room b")).toHaveLength(0);
+  } finally {
+    focus.mockRestore();
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
+
+it("clears visible unread badge immediately when markChatRead hits Cloudflare 403 challenge and flushes after verification", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  mockWindows("main");
+
+  let challenged = true;
+  const putMessages: string[] = [];
+  mockIPC((cmd, args: any) => {
+    if (cmd !== "site_request") return {};
+    if (args.method === "GET") return result(88);
+    if (args.method === "PUT") {
+      if (challenged) {
+        return {
+          status: 403,
+          isChallenge: true,
+          body: "<html>Just a moment...</html>",
+        };
+      }
+      putMessages.push(String(args.form?.message_id ?? ""));
+      return { status: 200, body: '{"success":"OK"}' };
+    }
+    return {};
+  });
+
+  const { useChatReads } = await import("../lib/chatUnread");
+  let capturedReceipts: ReturnType<typeof useChatReads> | null = null;
+  function Harness() {
+    const receipts = useChatReads("challenged-reader");
+    capturedReceipts = receipts;
+    return createElement(TestChatWorkspace, {
+      initial: 9,
+      username: "challenged-reader",
+      channels: [{ id: 9, title: "hallay", direct: true, unread: 1, lastId: 88, memberRead: 87 }],
+      chatList: {
+        ready: true,
+        failed: false,
+        paused: false,
+        deferred: false,
+        receipts,
+        retry: () => {},
+        listen: () => () => {},
+      },
+      onWeb: vi.fn(),
+    });
+  }
+
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const log = document.querySelector<HTMLDivElement>(".chat-log")!;
+    Object.defineProperties(log, { clientHeight: { value: 120 }, scrollHeight: { value: 120 } });
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    // Even though PUT /chat/api/channels/9/read hit 403 challenge, the visible red "1" badge clears immediately and queues msg 88!
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(0);
+    expect(capturedReceipts!.queued.get(9)).toBe(88);
+
+    // Once verification passes, draining queued reads flushes 88 to server
+    challenged = false;
+    const { markChatRead } = await import("../lib/api");
+    await act(async () => {
+      await markChatRead(9, capturedReceipts!.queued.get(9)!);
+      capturedReceipts!.confirm(9, 88);
+    });
+    expect(putMessages).toEqual(["88"]);
+    expect(capturedReceipts!.queued.has(9)).toBe(false);
   } finally {
     focus.mockRestore();
     vi.useRealTimers();

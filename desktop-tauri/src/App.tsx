@@ -2787,6 +2787,7 @@ export const App: React.FC = () => {
       timer = setTimeout(async () => {
         if (!active()) return;
         await drainPendingMarkReads().catch(() => {});
+        await chatList.drainPendingReads?.().catch(() => {});
         if (active()) timer = setTimeout(() => {
           if (active()) void flushTopicTimingsNow().catch(() => {});
         }, 1_200);
@@ -6684,14 +6685,14 @@ export const App: React.FC = () => {
                 style={{ color: "var(--ink-secondary)" }}
               >
                 {challengeLoopHint.env === "fake_ip"
-                  ? "检测到路由器/网关透明代理（Fake-IP），请确认 linux.do 与 challenges.cloudflare.com 走同一出口。"
+                  ? "检测到透明代理（Fake-IP），当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
                   : challengeLoopHint.env === "tun"
-                    ? "请检查 TUN / 全局代理的分流规则，验证期间尽量保持同一出口。"
+                    ? "当前使用 TUN / 全局代理，网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
                     : challengeLoopHint.env === "system_proxy"
-                      ? "请检查系统代理的分流规则，验证期间尽量保持同一出口。"
+                      ? "当前使用系统代理，网络出口可能波动，建议切换更稳定的代理节点或稍后再试。"
                       : challengeLoopHint.echMode !== "system_default"
                         ? "当前为直连/ECH 通道（已自动为您切换边缘节点）；若路由器已开启透明代理（Redir-Host），建议在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志以便排查。"
-                        : "若验证后仍反复出现，请导出全部诊断日志以便排查。"}
+                        : "建议稍缓连续刷新或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。"}
               </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button

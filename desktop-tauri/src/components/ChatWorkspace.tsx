@@ -22,6 +22,7 @@ export type ChatListState = {
   listen: (id: number, handler: (row: Message, seq: number, previous?: number) => void) => () => void;
   fallbackPollingNeeded?: () => boolean;
   noteRoomLatest?: (channelId: number, last: Message) => void;
+  drainPendingReads?: () => Promise<void>;
 };
 type Props = {
   username: string;
@@ -305,10 +306,10 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
       window.removeEventListener("blur", blur);
     };
   }, []);
-  const { attempted, pending, confirm } = receipts;
+  const { attempted, pending, confirm, queueChallenged, queued } = receipts;
   const hasMainUnread = Boolean(room && remainingUnread(room, receipt) > (room.threadUnread || 0));
   const eligible = Boolean(room && hasMainUnread && (room.lastId || 0) <= latest);
-  const needsReadReceipt = latest > 0 && (read < latest || eligible);
+  const needsReadReceipt = latest > 0 && (read < latest || eligible || queued.has(id));
   const exhaustedTransientRead =
     readTransientFailuresRef.current.target === latest && readTransientFailuresRef.current.count >= 3;
   useEffect(() => {
@@ -332,7 +333,11 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
         const isChallenged =
           err instanceof SiteError &&
           (err.isVerification || err.isChallenge429 || err.wasChallengedResponse);
-        if (!isChallenged) {
+        if (isChallenged) {
+          // Clear the visible unread badge immediately once the user has read the bottom message,
+          // and queue the read receipt so post-verify recovery flushes it automatically.
+          queueChallenged(id, Math.max(latest, room?.lastId ?? 0), latest, room);
+        } else {
           // Local 429 quiet-window deferral or transient non-challenge failure must NOT permanently
           // poison `attempted` across future room opens; back off calmly up to 3 times per room view.
           if (prevAttempted != null) attempted.set(id, prevAttempted);
@@ -561,7 +566,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     try {
       if (action === "read") {
         const last = rows?.at(-1)?.id;
-        if (!last || (!hasMainUnread && read >= last) || pending.has(id)) return;
+        if (!last || (!hasMainUnread && read >= last && !queued.has(id)) || pending.has(id)) return;
         await markChatRead(id, last);
         if (!mounted.current) return;
         readTransientFailuresRef.current = { target: last, count: 0 };
