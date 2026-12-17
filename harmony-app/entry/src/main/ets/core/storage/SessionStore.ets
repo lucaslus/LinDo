@@ -4,7 +4,7 @@ import { preferences } from '@kit.ArkData';
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
-import { AppearanceMode, BrandThemeKey, findBrandTheme } from '../theme/LinDoPalette';
+import { AppearanceMode, BrandThemeKey, ColorSchemePreset, findBrandTheme, normalizeColorSchemePreset } from '../theme/LinDoPalette';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { asArray, asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 import { LinuxDoSiteRules } from '../site/LinuxDoSiteRules';
@@ -77,6 +77,7 @@ export type GuestChoice = 'welcome' | 'browse' | 'expired';
 export class StoredPreferencesSnapshot {
   appearance: AppearanceMode = 'system';
   themeKey: BrandThemeKey = 'WARM_ORANGE';
+  colorSchemePreset: ColorSchemePreset = 'lindo_default';
   lightweight: boolean = false;
   fontScaleIndex: number = 2;
   guestEntered: boolean = false;
@@ -128,6 +129,7 @@ export class SessionStore {
   private static readonly KEY_APPEARANCE: string = 'appearance';
   private static readonly KEY_LIGHTWEIGHT: string = 'lightweight_style';
   private static readonly KEY_THEME: string = 'brand_theme';
+  private static readonly KEY_COLOR_SCHEME: string = 'color_scheme_preset';
   private static readonly KEY_FONT_SCALE_INDEX: string = 'font_scale_index';
   private static readonly KEY_GUEST_ENTERED: string = 'guest_entered';
   private static readonly KEY_GUEST_CHOICE: string = 'guest_choice_v1';
@@ -270,6 +272,8 @@ export class SessionStore {
     }
     const rawTheme: string = SessionStore.readPart<string>('theme', () => p.getSync(SessionStore.KEY_THEME, 'WARM_ORANGE') as string, 'WARM_ORANGE');
     snap.themeKey = findBrandTheme(rawTheme).key;
+    snap.colorSchemePreset = normalizeColorSchemePreset(SessionStore.readPart<string>('colorSchemePreset',
+      () => p.getSync(SessionStore.KEY_COLOR_SCHEME, 'lindo_default') as string, 'lindo_default'));
     snap.lightweight = SessionStore.readPart<boolean>('lightweight',
       () => p.getSync(SessionStore.KEY_LIGHTWEIGHT, false) as boolean, false);
     const rawScaleIdx: number = SessionStore.readPart<number>('fontScaleIndex', () => p.getSync(SessionStore.KEY_FONT_SCALE_INDEX, 2) as number, 2);
@@ -327,6 +331,10 @@ export class SessionStore {
 
   static saveTheme(themeKey: BrandThemeKey): void {
     SessionStore.putSyncAndFlush(SessionStore.KEY_THEME, themeKey);
+  }
+
+  static saveColorSchemePreset(preset: ColorSchemePreset): void {
+    SessionStore.putSyncAndFlush(SessionStore.KEY_COLOR_SCHEME, preset);
   }
 
   static saveFontScaleIndex(index: number): void {

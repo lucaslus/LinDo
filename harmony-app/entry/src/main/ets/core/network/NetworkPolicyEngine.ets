@@ -241,6 +241,7 @@ export function isPassiveBackgroundPollUrl(method: string, url: string): boolean
   if (upperMethod === 'GET') {
     if (
       cleanPath === 'latest.json' ||
+      cleanPath === 'hot.json' ||
       cleanPath === 'new.json' ||
       cleanPath === 'unread.json' ||
       cleanPath === 'top.json' ||

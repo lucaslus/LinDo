@@ -1055,14 +1055,13 @@ function tryParseObsidianCalloutHtml(innerHtml: string, depth: number): RichBloc
 }
 
 function parseParagraphWithImages(pBody: string, out: RichBlockNode[]): void {
-  // Match linked images (<a ...><img ...></a>) or standalone images (<img ...>)
-  const imgOrLinkImgRe: RegExp = /<a\b[^>]*>\s*<img\b[^>]*>\s*<\/a>|<img\b[^>]*>/gi;
+  const imgOrLinkImgRe: RegExp = /<a\b[^>]*>\s*<img\b[^>]*>(?:\s*<\/a>)?|<img\b[^>]*>/gi;
   let pCursor: number = 0;
   let im: RegExpExecArray | null = imgOrLinkImgRe.exec(pBody);
   let pushedNonEmojiImage: boolean = false;
 
   while (im !== null) {
-    const token: string = im[0];
+    let token: string = im[0];
     let imgTag: string = token;
     let linkHref: string = '';
     if (token.toLowerCase().startsWith('<a')) {
@@ -1070,6 +1069,13 @@ function parseParagraphWithImages(pBody: string, out: RichBlockNode[]): void {
       const innerImgM: RegExpExecArray | null = /<img\b[^>]*>/i.exec(token);
       if (aOpenM !== null) {
         linkHref = readAttr(aOpenM[0], 'href');
+        if (hasClassToken(aOpenM[0], 'lightbox') && !/<\/a>$/i.test(token)) {
+          const linked: BalancedBlockMatch = findMatchingCloseTag(pBody, 'a', im.index, im.index + aOpenM[0].length);
+          if (/<\/a\s*>$/i.test(linked.fullHtml)) {
+            // Discourse adds a metadata node after the preview image inside this link.
+            token = linked.fullHtml;
+          }
+        }
       }
       imgTag = innerImgM !== null ? innerImgM[0] : '';
     }
@@ -1087,6 +1093,7 @@ function parseParagraphWithImages(pBody: string, out: RichBlockNode[]): void {
       appendOrMergeImage(out, candidate);
       pushedNonEmojiImage = true;
       pCursor = im.index + token.length;
+      imgOrLinkImgRe.lastIndex = pCursor;
     }
     if (imgOrLinkImgRe.lastIndex === im.index) {
       imgOrLinkImgRe.lastIndex += 1;
@@ -1173,6 +1180,7 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
     const fullOpenTag: string = m[0];
     const tagEnd: number = tagStart + fullOpenTag.length;
     const tagName: string = (m[1] ?? '').toLowerCase();
+    const isLightboxLink: boolean = tagName === 'a' && hasClassToken(fullOpenTag, 'lightbox');
 
     const isBlockCandidate: boolean =
       tagName === 'div' ||
@@ -1194,6 +1202,7 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
       tagName === 'style' ||
       tagName === 'noscript' ||
       tagName === 'template' ||
+      isLightboxLink ||
       /^h[1-6]$/.test(tagName) ||
       (tagName === 'img' && !isEmojiImgTag(fullOpenTag));
 
@@ -1315,7 +1324,7 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
       }
       mediaNode.mediaLabel = friendlyMediaLabel(mediaNode.mediaUrl, mediaNode.mediaKind, readAttr(fullOpenTag, 'title'));
       out.push(mediaNode);
-    } else if (tagName === 'div' && hasClassToken(fullOpenTag, 'lightbox-wrapper')) {
+    } else if (isLightboxLink || (tagName === 'div' && hasClassToken(fullOpenTag, 'lightbox-wrapper'))) {
       const imgM: RegExpExecArray | null = /<img\b[^>]*>/i.exec(balanced.innerHtml);
       if (imgM !== null) {
         const imgItem: RichImageItem | null = extractImageFromTag(imgM[0], balanced.fullHtml);

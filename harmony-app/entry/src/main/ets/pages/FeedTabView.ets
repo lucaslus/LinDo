@@ -156,7 +156,6 @@ export struct FeedTabView {
 
   private listScroller: ListScroller = new ListScroller();
   private lastFirstVisibleIdx: number = 0;
-  private filterStartIdx: number = 0;
   private filterScrollVp: number = 0;
   @State private paneHeight: number = 800;
   private rateLimitTimerId: number = -1;
@@ -483,7 +482,6 @@ export struct FeedTabView {
 
   private toggleFilter(tags: boolean): void {
     const open: boolean = tags ? !this.tagBarExpanded : !this.categoryBarExpanded;
-    this.filterStartIdx = this.lastFirstVisibleIdx;
     this.filterScrollVp = 0;
     this.runSafeAnimateTo(200, () => {
       this.categoryBarExpanded = !tags && open;
@@ -491,10 +489,20 @@ export struct FeedTabView {
     });
   }
 
-  private handleScrollIndex(startIdx: number, endIdx: number): void {
-    if (startIdx > this.filterStartIdx) {
+  private handleFilterScroll(offset: number, source: ScrollSource): void {
+    // An expanded panel changes the list's header height and visible indexes.
+    // Only input on the list should dismiss it.
+    if (!(this.categoryBarExpanded || this.tagBarExpanded) ||
+      (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT && source !== ScrollSource.SCROLL_BAR)) {
+      return;
+    }
+    this.filterScrollVp = Math.max(0, this.filterScrollVp + offset);
+    if (this.getUIContext().vp2px(this.filterScrollVp) > 24) {
       this.dismissFilters();
     }
+  }
+
+  private handleScrollIndex(startIdx: number, endIdx: number): void {
     this.lastFirstVisibleIdx = startIdx;
     const bodyLen: number = this.getBodyTopics().length;
     if (this.loadMoreError && bodyLen > 6 && endIdx < bodyLen - 4) {
@@ -931,7 +939,7 @@ export struct FeedTabView {
       .borderRadius(19)
       .attributeModifier(new TitleGlass(this.palette, this.glassPillBg(),
         { width: 0.65, color: this.glassPillBorder() },
-        { radius: 14, color: this.palette.isDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 4 }))
+        { radius: 14, color: this.palette.isDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 4 }, false, false))
       .alignItems(VerticalAlign.Center)
       .margin({ top: 8 })
       .hitTestBehavior(HitTestMode.None)
@@ -951,7 +959,7 @@ export struct FeedTabView {
       .attributeModifier(new TitleGlass(this.palette, this.glassPillBg(),
         { width: 0.65, color: this.glassPillBorder() },
         { radius: 14, color: this.palette.isDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 4 },
-        this.enableAnimations))
+        false, false))
       .alignItems(VerticalAlign.Center)
       .margin({ top: 6 })
       .stateStyles({
@@ -1268,6 +1276,7 @@ export struct FeedTabView {
                     this.onInspectUser(uname);
                   }
                 })
+                .id('home_topic_' + topic.id.toString())
               }
             }, (topic: TopicSummary, idx: number) => this.topicItemKey(topic, idx))
 
@@ -1302,13 +1311,8 @@ export struct FeedTabView {
           .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
           .cachedCount(HARMONY_LIST_CACHED_COUNT)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-          .onDidScroll((offset: number, state: ScrollState) => {
-            if (state === ScrollState.Scroll && (this.categoryBarExpanded || this.tagBarExpanded)) {
-              this.filterScrollVp += offset;
-              if (this.getUIContext().vp2px(this.filterScrollVp) > 24) {
-                this.dismissFilters();
-              }
-            }
+          .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
+            this.handleFilterScroll(offset, source);
           })
           .onScrollStart(() => { this.isListScrolling = true; })
           .onScrollStop(() => { this.isListScrolling = false; })
@@ -1335,332 +1339,296 @@ export struct FeedTabView {
         .height('100%')
       }
 
-      GlassTitleBar({ palette: this.palette, initialHeight: this.headerHeightVp }) {
-        Column({ space: 0 }) {
-          // Row 1: 品牌字标 + 搜索圆按钮 + 铃铛（仅登录可见）+ 头像/无框登录
-          Row({ space: 0 }) {
-            Row() {
-              LinDoBrandWordmark({
-                palette: this.palette,
-                fontSizeVp: 24.5,
-                showIcon: true,
-                iconSizeVp: 35,
-                showMotto: this.showHomeMotto,
-                appIconArtwork: this.appIconArtwork
-              })
-            }
-            .layoutWeight(1)
-            .clip(true)
-            .onClick(() => {
-              this.scrollFeedToTop(this.enableAnimations);
-              this.onRefresh();
-            })
-
-            Column().width(8)
-
-            Stack({ alignContent: Alignment.TopEnd }) {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: this.pinnedTopicCount > 0 ? 'PinFilled' : 'Pin',
-                  sizeVp: 18,
-                  color: this.pinnedTopicCount > 0 ? this.palette.brandGold : this.palette.inkPrimary
+      Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          GlassTitleBar({
+            palette: this.palette,
+            heightVp: this.headerHeightVp,
+            surfaceColor: this.headerFrostedBg(),
+            surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }
+          })
+          Column({ space: 0 }) {
+            // Row 1: 品牌字标 + 搜索圆按钮 + 铃铛（仅登录可见）+ 头像/无框登录
+            Row({ space: 0 }) {
+              Row() {
+                LinDoBrandWordmark({
+                  palette: this.palette,
+                  fontSizeVp: 24.5,
+                  showIcon: true,
+                  iconSizeVp: 35,
+                  showMotto: this.showHomeMotto,
+                  appIconArtwork: this.appIconArtwork
                 })
+              }
+              .layoutWeight(1)
+              .clip(true)
+              .onClick(() => {
+                this.scrollFeedToTop(this.enableAnimations);
+                this.onRefresh();
+              })
+
+              Column().width(8)
+
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({
+                    name: this.pinnedTopicCount > 0 ? 'PinFilled' : 'Pin',
+                    sizeVp: 18,
+                    color: this.pinnedTopicCount > 0 ? this.palette.brandGold : this.palette.inkPrimary
+                  })
+                }
+                .width(36)
+                .height(36)
+                if (this.pinnedTopicCount > 0) {
+                  Row()
+                    .width(6.5)
+                    .height(6.5)
+                    .borderRadius(3.25)
+                    .backgroundColor(this.palette.brandGold)
+                    .margin({ top: 5, right: 5 })
+                }
               }
               .width(36)
               .height(36)
-              if (this.pinnedTopicCount > 0) {
-                Row()
-                  .width(6.5)
-                  .height(6.5)
-                  .borderRadius(3.25)
-                  .backgroundColor(this.palette.brandGold)
-                  .margin({ top: 5, right: 5 })
-              }
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(18)
-            .stateStyles({
-              normal: {
-                .opacity(1.0)
-              },
-              pressed: {
-                .opacity(0.65)
-              }
-            })
-            .accessibilityText('固定帖子，' + this.pinnedTopicCount.toString() + ' 个')
-            .onClick(() => {
-              this.onOpenPinnedTopics();
-            })
-
-            Column().width(4)
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({
-                name: 'Search',
-                sizeVp: 18,
-                color: this.palette.inkPrimary
+              .borderRadius(18)
+              .stateStyles({
+                normal: {
+                  .opacity(1.0)
+                },
+                pressed: {
+                  .opacity(0.65)
+                }
               })
-            }
-            .width(32)
-            .height(32)
-            .borderRadius(16)
-            .stateStyles({
-              normal: {
-                .opacity(1.0)
-              },
-              pressed: {
-                .opacity(0.65)
+              .accessibilityText('固定帖子，' + this.pinnedTopicCount.toString() + ' 个')
+              .onClick(() => {
+                this.onOpenPinnedTopics();
+              })
+
+              Column().width(4)
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({
+                  name: 'Search',
+                  sizeVp: 18,
+                  color: this.palette.inkPrimary
+                })
               }
-            })
-            .id('home_global_search')
-            .accessibilityText('全站搜索')
-            .onClick(() => {
-              this.onOpenSearch();
-            })
+              .width(32)
+              .height(32)
+              .borderRadius(16)
+              .stateStyles({
+                normal: {
+                  .opacity(1.0)
+                },
+                pressed: {
+                  .opacity(0.65)
+                }
+              })
+              .id('home_global_search')
+              .accessibilityText('全站搜索')
+              .onClick(() => {
+                this.onOpenSearch();
+              })
 
-            Column().width(4)
+              Column().width(4)
 
-            if (this.isLoggedIn && this.currentUser !== null) {
-              Stack({ alignContent: Alignment.TopEnd }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({ name: 'Bell', sizeVp: 18.5, color: this.palette.inkPrimary })
+              if (this.isLoggedIn && this.currentUser !== null) {
+                Stack({ alignContent: Alignment.TopEnd }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    LinDoIcon({ name: 'Bell', sizeVp: 18.5, color: this.palette.inkPrimary })
+                  }
+                  .width(32)
+                  .height(32)
+                  if (this.hasBellUnread()) {
+                    Row()
+                      .width(8)
+                      .height(8)
+                      .borderRadius(4)
+                      .backgroundColor('#D92D3F')
+                      .margin({ top: 4.5, right: 4.5 })
+                  }
                 }
                 .width(32)
                 .height(32)
-                if (this.hasBellUnread()) {
-                  Row()
-                    .width(8)
-                    .height(8)
-                    .borderRadius(4)
-                    .backgroundColor('#D92D3F')
-                    .margin({ top: 4.5, right: 4.5 })
-                }
-              }
-              .width(32)
-              .height(32)
-              .borderRadius(16)
-              .stateStyles({
-                normal: {
-                  .opacity(1.0)
-                },
-                pressed: {
-                  .opacity(0.65)
-                }
-              })
-              .accessibilityText('通知')
-              .onClick(() => {
-                this.onOpenMessages();
-              })
-
-              Column().width(6)
-
-              SmartAvatar({
-                avatarTemplate: this.currentUser.avatarTemplate,
-                animatedAvatar: this.currentUser.animatedAvatar,
-                motionEnabled: this.enableAnimations,
-                username: this.currentUser.username,
-                primaryGroupName: this.currentUser.primaryGroupName,
-                flairUrl: this.currentUser.flairUrl,
-                sizeVp: 32,
-                palette: this.palette,
-                onTap: () => {
-                  this.onOpenProfile();
-                }
-              })
-            } else {
-              Text(LinDoCopy.LOGIN)
-                .fontSize(14)
-                .fontWeight(600)
-                .fontColor(this.palette.activeChipText)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(16)
+                .stateStyles({
+                  normal: {
+                    .opacity(1.0)
+                  },
+                  pressed: {
+                    .opacity(0.65)
+                  }
+                })
+                .accessibilityText('通知')
                 .onClick(() => {
-                  this.onRequireLogin();
+                  this.onOpenMessages();
                 })
-            }
-            if (this.isWideSplit) {
-              Column().width(4)
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: this.readerCollapsed ? 'PanelRightOpen' : 'PanelRightClose',
-                  sizeVp: 18,
-                  color: this.palette.inkSecondary
+
+                Column().width(6)
+
+                SmartAvatar({
+                  avatarTemplate: this.currentUser.avatarTemplate,
+                  animatedAvatar: this.currentUser.animatedAvatar,
+                  motionEnabled: this.enableAnimations,
+                  username: this.currentUser.username,
+                  primaryGroupName: this.currentUser.primaryGroupName,
+                  flairUrl: this.currentUser.flairUrl,
+                  sizeVp: 32,
+                  palette: this.palette,
+                  onTap: () => {
+                    this.onOpenProfile();
+                  }
+                })
+              } else {
+                Text(LinDoCopy.LOGIN)
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(this.palette.activeChipText)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .onClick(() => {
+                    this.onRequireLogin();
+                  })
+              }
+              if (this.isWideSplit) {
+                Column().width(4)
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({
+                    name: this.readerCollapsed ? 'PanelRightOpen' : 'PanelRightClose',
+                    sizeVp: 18,
+                    color: this.palette.inkSecondary
+                  })
+                }
+                .width(32)
+                .height(32)
+                .borderRadius(16)
+                .stateStyles({
+                  normal: {
+                    .opacity(1.0)
+                  },
+                  pressed: {
+                    .opacity(0.65)
+                  }
+                })
+                .accessibilityGroup(true)
+                .accessibilityText(this.readerCollapsed ? '展开阅读区' : '收起阅读区')
+                .focusable(true)
+                .onClick(() => {
+                  this.onToggleReaderPaneCollapse();
                 })
               }
-              .width(32)
-              .height(32)
-              .borderRadius(16)
-              .stateStyles({
-                normal: {
-                  .opacity(1.0)
-                },
-                pressed: {
-                  .opacity(0.65)
-                }
-              })
-              .accessibilityGroup(true)
-              .accessibilityText(this.readerCollapsed ? '展开阅读区' : '收起阅读区')
-              .focusable(true)
-              .onClick(() => {
-                this.onToggleReaderPaneCollapse();
-              })
-            }
 
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          FeedToolbar({
-            palette: this.palette,
-            wide: this.isWideSplit,
-            authorized: this.isLoggedIn,
-            chromeScale: this.chromeScale(),
-            sortKey: this.sortKey,
-            categoryOpen: this.categoryBarExpanded,
-            categorySelected: this.selectedCategory !== null,
-            tagOpen: this.tagBarExpanded,
-            tagSelected: this.selectedTag.length > 0,
-            compact: this.isCompact,
-            loading: this.loading || this.refreshing,
-            failed: this.errorMessage.length > 0 || this.challengeRequired,
-            animate: this.enableAnimations,
-            onSort: (key: FeedSortKey) => this.onSelectSort(key),
-            onCategory: () => this.toggleFilter(false),
-            onTag: () => this.toggleFilter(true),
-            onRefresh: () => this.onRefresh(),
-            onLayout: () => this.onToggleCompact()
-          })
-            .margin({ top: 10 })
-
-          if (this.categoryBarExpanded) {
-            Scroll() {
-              Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
-                this.categoryOption(null, this.selectedCategory === null)
-                ForEach(this.categories, (cat: CategoryMeta) => {
-                  this.categoryOption(cat, this.isCategoryHighlightedInBar(cat))
-                }, (cat: CategoryMeta) => cat.id.toString())
-              }.width('100%')
             }
             .width('100%')
-            .id('home_category_filter_panel')
-            .constraintSize({ maxHeight: Math.min(292, Math.max(80, this.paneHeight - this.topAvoidVp - 180)) })
-            .scrollBar(BarState.Auto)
-            .margin({ top: 8 }).padding(10)
-            .backgroundColor(this.palette.subtleSurface)
-            .borderRadius(this.palette.isLightweight ? 0 : 12)
-            .border({ width: 0.5, color: this.palette.hairline })
-            .transition(this.panelTransition())
-          } else if (this.tagBarExpanded) {
-            FeedTagFilterPanel({
+            .alignItems(VerticalAlign.Center)
+
+            FeedToolbar({
               palette: this.palette,
-              selectedTag: this.selectedTag,
-              topics: this.topics,
-              maxFlowHeight: Math.min(188, Math.max(38, this.paneHeight - this.topAvoidVp - 256)),
-              onSubmitTag: (tag: string) => this.onSelectFeedTag(tag),
-              onDismiss: () => this.onSetTagBar(false)
+              wide: this.isWideSplit,
+              authorized: this.isLoggedIn,
+              chromeScale: this.chromeScale(),
+              sortKey: this.sortKey,
+              categoryOpen: this.categoryBarExpanded,
+              categorySelected: this.selectedCategory !== null,
+              tagOpen: this.tagBarExpanded,
+              tagSelected: this.selectedTag.length > 0,
+              compact: this.isCompact,
+              loading: this.loading || this.refreshing,
+              failed: this.errorMessage.length > 0 || this.challengeRequired,
+              animate: this.enableAnimations,
+              onSort: (key: FeedSortKey) => this.onSelectSort(key),
+              onCategory: () => this.toggleFilter(false),
+              onTag: () => this.toggleFilter(true),
+              onRefresh: () => this.onRefresh(),
+              onLayout: () => this.onToggleCompact()
             })
+              .margin({ top: 10 })
+
+            if (this.categoryBarExpanded) {
+              Scroll() {
+                Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
+                  this.categoryOption(null, this.selectedCategory === null)
+                  ForEach(this.categories, (cat: CategoryMeta) => {
+                    this.categoryOption(cat, this.isCategoryHighlightedInBar(cat))
+                  }, (cat: CategoryMeta) => cat.id.toString())
+                }.width('100%')
+              }
+              .width('100%')
+              .id('home_category_filter_panel')
+              .constraintSize({ maxHeight: Math.min(292, Math.max(80, this.paneHeight - this.topAvoidVp - 180)) })
+              .scrollBar(BarState.Auto)
+              .margin({ top: 8 }).padding(10)
+              .backgroundColor(this.palette.subtleSurface)
+              .borderRadius(this.palette.isLightweight ? 0 : 12)
+              .border({ width: 0.5, color: this.palette.hairline })
               .transition(this.panelTransition())
-          }
+            } else if (this.tagBarExpanded) {
+              FeedTagFilterPanel({
+                palette: this.palette,
+                selectedTag: this.selectedTag,
+                topics: this.topics,
+                maxFlowHeight: Math.min(188, Math.max(38, this.paneHeight - this.topAvoidVp - 256)),
+                onSubmitTag: (tag: string) => this.onSelectFeedTag(tag),
+                onDismiss: () => this.onSetTagBar(false)
+              })
+                .transition(this.panelTransition())
+            }
 
-          // 无边框活跃筛选条（分类 + Lv1..Lv3 子分类 + 官方图标标签 + 热门周期）
-          if (this.hasActiveFilterStrip()) {
-            Scroll() {
-              Row({ space: 12 }) {
-                if (this.selectedCategory !== null) {
-                  Row() {
-                    Row({ space: 4 }) {
-                      LinDoIcon({
-                        name: this.categoryVisualIcon(this.selectedCategory),
-                        sizeVp: 13,
-                        color: this.categoryVisualColor(this.selectedCategory)
-                      })
-                      if (this.selectedCategory.readRestricted) {
-                        LinDoIcon({ name: 'FaLock', sizeVp: 10.5, color: this.palette.inkSecondary })
+            // 无边框活跃筛选条（分类 + Lv1..Lv3 子分类 + 官方图标标签 + 热门周期）
+            if (this.hasActiveFilterStrip()) {
+              Scroll() {
+                Row({ space: 12 }) {
+                  if (this.selectedCategory !== null) {
+                    Row() {
+                      Row({ space: 4 }) {
+                        LinDoIcon({
+                          name: this.categoryVisualIcon(this.selectedCategory),
+                          sizeVp: 13,
+                          color: this.categoryVisualColor(this.selectedCategory)
+                        })
+                        if (this.selectedCategory.readRestricted) {
+                          LinDoIcon({ name: 'FaLock', sizeVp: 10.5, color: this.palette.inkSecondary })
+                        }
+                        Text(this.activeCategoryDisplayName())
+                          .fontSize(12.5)
+                          .fontWeight(600)
+                          .fontColor(this.palette.inkPrimary)
+                          .maxLines(1)
                       }
-                      Text(this.activeCategoryDisplayName())
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.inkPrimary)
-                        .maxLines(1)
-                    }
-                    .height(26).padding({ left: 2, right: 4 })
-                    .accessibilityText('切换分类 ' + this.activeCategoryDisplayName())
-                    .onClick(() => this.toggleFilter(false))
-                    Stack() {
-                      LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
-                    }
-                    .width(22).height(26)
-                    .accessibilityText('清除分类筛选')
-                    .onClick(() => this.onSelectCategory(null, null))
-                  }
-                  .height(26).borderRadius(6)
-
-                  if (this.activeFilterParent() !== null) {
-                    Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
-
-                    Row({ space: 14 }) {
-                      Column({ space: 2 }) {
-                        Text(LinDoCopy.ALL_LABEL)
-                          .fontSize(12)
-                          .fontWeight(
-                            this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
-                              ? FontWeight.Bold
-                              : FontWeight.Normal
-                          )
-                          .fontColor(
-                            this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
-                              ? this.palette.activeChipText
-                              : this.palette.inkTertiary
-                          )
-                        Row()
-                          .width(10)
-                          .height(2)
-                          .borderRadius(1)
-                          .backgroundColor(
-                            this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
-                              ? this.palette.tabIndicatorColor
-                              : Color.Transparent
-                          )
+                      .height(26).padding({ left: 2, right: 4 })
+                      .accessibilityText('切换分类 ' + this.activeCategoryDisplayName())
+                      .onClick(() => this.toggleFilter(false))
+                      Stack() {
+                        LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
                       }
-                      .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                      .alignItems(HorizontalAlign.Center)
-                      .onClick(() => {
-                        this.onSelectCategory(this.activeFilterParent(), this.activeFilterParent());
-                      })
+                      .width(22).height(26)
+                      .accessibilityText('清除分类筛选')
+                      .onClick(() => this.onSelectCategory(null, null))
+                    }
+                    .height(26).borderRadius(6)
 
-                      ForEach((this.activeFilterParent() as CategoryMeta).subcategories, (sub: CategoryMeta) => {
+                    if (this.activeFilterParent() !== null) {
+                      Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
+
+                      Row({ space: 14 }) {
                         Column({ space: 2 }) {
-                          Row({ space: 2.5 }) {
-                            if (sub.readRestricted) {
-                              LinDoIcon({
-                                name: 'FaLock',
-                                sizeVp: 9.5,
-                                color: this.selectedCategory !== null && this.selectedCategory.id === sub.id
-                                  ? this.palette.activeChipText
-                                  : this.palette.inkTertiary
-                              })
-                            }
-                            Text(this.shortSubcategoryLabel(sub.name))
-                              .fontSize(12)
-                              .fontWeight(
-                                this.selectedCategory !== null && this.selectedCategory.id === sub.id
-                                  ? FontWeight.Bold
-                                  : FontWeight.Normal
-                              )
-                              .fontColor(
-                                this.selectedCategory !== null && this.selectedCategory.id === sub.id
-                                  ? this.palette.activeChipText
-                                  : this.palette.inkTertiary
-                              )
-                          }
-                          .alignItems(VerticalAlign.Center)
-
+                          Text(LinDoCopy.ALL_LABEL)
+                            .fontSize(12)
+                            .fontWeight(
+                              this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
+                                ? FontWeight.Bold
+                                : FontWeight.Normal
+                            )
+                            .fontColor(
+                              this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
+                                ? this.palette.activeChipText
+                                : this.palette.inkTertiary
+                            )
                           Row()
                             .width(10)
                             .height(2)
                             .borderRadius(1)
                             .backgroundColor(
-                              this.selectedCategory !== null && this.selectedCategory.id === sub.id
+                              this.selectedCategory.id === (this.activeFilterParent() as CategoryMeta).id
                                 ? this.palette.tabIndicatorColor
                                 : Color.Transparent
                             )
@@ -1668,109 +1636,155 @@ export struct FeedTabView {
                         .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                         .alignItems(HorizontalAlign.Center)
                         .onClick(() => {
-                          if (this.selectedCategory !== null && this.selectedCategory.id === sub.id) {
-                            this.onSelectCategory(this.activeFilterParent(), this.activeFilterParent());
-                          } else {
-                            this.onSelectCategory(sub, this.activeFilterParent());
-                          }
+                          this.onSelectCategory(this.activeFilterParent(), this.activeFilterParent());
                         })
-                      }, (sub: CategoryMeta) => sub.id.toString())
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
-                }
 
-                if (this.selectedTag.trim().length > 0) {
-                  Row() {
-                    Row({ space: 4 }) {
-                      LinDoIcon({
-                        name: this.activeTagVisual().iconName,
-                        sizeVp: this.activeTagVisual().isFallback ? 10.5 : 12,
-                        color: !this.activeTagVisual().isFallback && this.activeTagVisual().colorHex.length > 0
-                          ? this.activeTagVisual().colorHex
-                          : this.palette.activeChipText
+                        ForEach((this.activeFilterParent() as CategoryMeta).subcategories, (sub: CategoryMeta) => {
+                          Column({ space: 2 }) {
+                            Row({ space: 2.5 }) {
+                              if (sub.readRestricted) {
+                                LinDoIcon({
+                                  name: 'FaLock',
+                                  sizeVp: 9.5,
+                                  color: this.selectedCategory !== null && this.selectedCategory.id === sub.id
+                                    ? this.palette.activeChipText
+                                    : this.palette.inkTertiary
+                                })
+                              }
+                              Text(this.shortSubcategoryLabel(sub.name))
+                                .fontSize(12)
+                                .fontWeight(
+                                  this.selectedCategory !== null && this.selectedCategory.id === sub.id
+                                    ? FontWeight.Bold
+                                    : FontWeight.Normal
+                                )
+                                .fontColor(
+                                  this.selectedCategory !== null && this.selectedCategory.id === sub.id
+                                    ? this.palette.activeChipText
+                                    : this.palette.inkTertiary
+                                )
+                            }
+                            .alignItems(VerticalAlign.Center)
+
+                            Row()
+                              .width(10)
+                              .height(2)
+                              .borderRadius(1)
+                              .backgroundColor(
+                                this.selectedCategory !== null && this.selectedCategory.id === sub.id
+                                  ? this.palette.tabIndicatorColor
+                                  : Color.Transparent
+                              )
+                          }
+                          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                          .alignItems(HorizontalAlign.Center)
+                          .onClick(() => {
+                            if (this.selectedCategory !== null && this.selectedCategory.id === sub.id) {
+                              this.onSelectCategory(this.activeFilterParent(), this.activeFilterParent());
+                            } else {
+                              this.onSelectCategory(sub, this.activeFilterParent());
+                            }
+                          })
+                        }, (sub: CategoryMeta) => sub.id.toString())
+                      }
+                      .alignItems(VerticalAlign.Center)
+                    }
+                  }
+
+                  if (this.selectedTag.trim().length > 0) {
+                    Row() {
+                      Row({ space: 4 }) {
+                        LinDoIcon({
+                          name: this.activeTagVisual().iconName,
+                          sizeVp: this.activeTagVisual().isFallback ? 10.5 : 12,
+                          color: !this.activeTagVisual().isFallback && this.activeTagVisual().colorHex.length > 0
+                            ? this.activeTagVisual().colorHex
+                            : this.palette.activeChipText
+                        })
+                        Text(this.cleanTagName(this.selectedTag))
+                          .fontSize(12.5)
+                          .fontWeight(600)
+                          .fontColor(this.palette.inkPrimary)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: 180 })
+                      }
+                      .height(26)
+                      .padding({ left: 7, right: 5 })
+                      .accessibilityText('修改或切换标签 ' + this.selectedTag)
+                      .onClick(() => this.toggleFilter(true))
+                      Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
+                      Stack() {
+                        LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
+                      }
+                      .width(24).height(26)
+                      .accessibilityText('清除标签筛选')
+                      .onClick(() => {
+                        this.dismissFilters();
+                        this.onClearTag();
                       })
-                      Text(this.cleanTagName(this.selectedTag))
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.inkPrimary)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: 180 })
                     }
                     .height(26)
-                    .padding({ left: 7, right: 5 })
-                    .accessibilityText('修改或切换标签 ' + this.selectedTag)
-                    .onClick(() => this.toggleFilter(true))
-                    Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
-                    Stack() {
-                      LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
+                    .borderRadius(this.palette.isLightweight ? 0 : 6)
+                    .border({ width: 0.5, color: this.palette.hairline })
+                    .backgroundColor(withHexAlpha(this.palette.subtleSurface, this.palette.isDark ? '8C' : 'B8'))
+                  }
+
+                  if (this.sortKey === 'top') {
+                    if (this.selectedCategory !== null || this.selectedTag.trim().length > 0) {
+                      Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
                     }
-                    .width(24).height(26)
-                    .accessibilityText('清除标签筛选')
-                    .onClick(() => {
-                      this.dismissFilters();
-                      this.onClearTag();
-                    })
+                    ForEach(TOP_PERIODS, (pd: PeriodSpec) => {
+                      Text(pd.label)
+                        .fontSize(12)
+                        .fontWeight(this.topPeriod === pd.key ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.topPeriod === pd.key ? this.palette.activeChipText : this.palette.inkTertiary)
+                        .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .onClick(() => {
+                          this.onSelectPeriod(pd.key);
+                        })
+                    }, (pd: PeriodSpec) => pd.key)
                   }
-                  .height(26)
-                  .borderRadius(this.palette.isLightweight ? 0 : 6)
-                  .border({ width: 0.5, color: this.palette.hairline })
-                  .backgroundColor(withHexAlpha(this.palette.subtleSurface, this.palette.isDark ? '8C' : 'B8'))
                 }
-
-                if (this.sortKey === 'top') {
-                  if (this.selectedCategory !== null || this.selectedTag.trim().length > 0) {
-                    Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
-                  }
-                  ForEach(TOP_PERIODS, (pd: PeriodSpec) => {
-                    Text(pd.label)
-                      .fontSize(12)
-                      .fontWeight(this.topPeriod === pd.key ? FontWeight.Bold : FontWeight.Normal)
-                      .fontColor(this.topPeriod === pd.key ? this.palette.activeChipText : this.palette.inkTertiary)
-                      .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                      .borderRadius(6)
-                      .onClick(() => {
-                        this.onSelectPeriod(pd.key);
-                      })
-                  }, (pd: PeriodSpec) => pd.key)
-                }
+                .padding({ top: 6 })
+                .alignItems(VerticalAlign.Center)
               }
-              .padding({ top: 6 })
-              .alignItems(VerticalAlign.Center)
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
-            .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
-            .width('100%')
-            .transition(this.panelTransition())
+              .scrollable(ScrollDirection.Horizontal)
+              .align(Alignment.Start)
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+              .width('100%')
+              .transition(this.panelTransition())
 
-            if (this.sortKey === 'top' && this.topPeriod === 'custom') {
-              CustomTopRangeBar({
-                palette: this.palette,
-                committedConfig: this.customTopRangeConfig,
-                isLoggedIn: this.isLoggedIn,
-                isLoading: this.loading,
-                onApply: (cfg: CustomTopRangeConfig) => {
-                  this.onApplyCustomTopRange(cfg);
-                },
-                onRequireLogin: () => {
-                  this.onRequireLogin();
-                }
-              })
+              if (this.sortKey === 'top' && this.topPeriod === 'custom') {
+                CustomTopRangeBar({
+                  palette: this.palette,
+                  committedConfig: this.customTopRangeConfig,
+                  isLoggedIn: this.isLoggedIn,
+                  isLoading: this.loading,
+                  onApply: (cfg: CustomTopRangeConfig) => {
+                    this.onApplyCustomTopRange(cfg);
+                  },
+                  onRequireLogin: () => {
+                    this.onRequireLogin();
+                  }
+                })
+              }
             }
           }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: this.topAvoidVp + 12, bottom: 9 })
+          .onAreaChange((_oldA: Area, newA: Area) => {
+            this.updateHeaderHeight(newA);
+          })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topAvoidVp + 12, bottom: 9 })
-        .attributeModifier(new TitleGlass(this.palette, this.headerFrostedBg(),
-          { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }))
-        .onAreaChange((_oldA: Area, newA: Area) => {
-          this.updateHeaderHeight(newA);
-        })
+        .hitTestBehavior(HitTestMode.Transparent)
         this.renderFloatingFeedCapsule()
       }
+      .width('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')

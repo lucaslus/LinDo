@@ -21,12 +21,8 @@ export const APP_STORAGE_RIGHT_AVOID_VP: string = 'lindoRightAvoidVp';
 export const APP_STORAGE_FOLD_STATUS: string = 'lindoFoldStatus';
 export const APP_STORAGE_MEDIA_RECOVERY_EPOCH: string = 'lindoMediaRecoveryEpoch';
 
-/**
- * 1:1 对齐 Android `LinDoApp.kt` 宽屏与折叠屏自适应布局常量与几何算法：
- * - 直板机竖屏（~360-440vp）与双折叠闭合外屏（~344-430vp）：单栏移动布局；
- * - 双折叠展开内屏（>=640x480vp）与平板/宽屏横屏（>=840vp）：主从双栏可调宽布局；
- * - 移动端宽屏默认 0.5 对半（分隔线精准落于折叠屏中轴铰链），支持 0.28~0.62 拖拽调宽与双击复位。
- */
+// Match the Android window thresholds. Narrow or tall windows stay single
+// pane, and near-square unfolded windows can use two panes.
 export const DEFAULT_MOBILE_SPLIT_FRACTION: number = 0.5;
 export const MIN_SPLIT_PANE_FRACTION: number = 0.28;
 export const MAX_SPLIT_PANE_FRACTION: number = 0.62;
@@ -37,8 +33,32 @@ export const FOLDABLE_COMPACT_MIN_RIGHT_PANE_WIDTH_VP: number = 284;
 export const DUAL_FOLD_INNER_MIN_WIDTH_VP: number = 640;
 export const DUAL_FOLD_INNER_MIN_HEIGHT_VP: number = 480;
 export const WIDE_LANDSCAPE_MIN_WIDTH_VP: number = 840;
+export const DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO: number = 1.42;
 
 export const COLLAPSED_FEED_MAX_WIDTH_VP: number = 820;
+export const CENTERED_READER_MAX_WIDTH_VP: number = 860;
+export const FLOATING_DOCK_HEIGHT_VP: number = 57;
+export const FLAT_DOCK_HEIGHT_VP: number = 59;
+export const FLOATING_DOCK_TOP_GAP_VP: number = 6;
+export const DOCK_BOTTOM_GAP_VP: number = 10;
+
+export function floatingDockClearanceVp(bottomAvoidVp: number, flat: boolean): number {
+  return Math.max(0, bottomAvoidVp) + (flat ? FLAT_DOCK_HEIGHT_VP :
+    FLOATING_DOCK_HEIGHT_VP + FLOATING_DOCK_TOP_GAP_VP + DOCK_BOTTOM_GAP_VP);
+}
+
+export function readerControlsBottomVp(bottomAvoidVp: number, stackedDockVp: number): number {
+  const systemBottom: number = Math.max(0, bottomAvoidVp) + DOCK_BOTTOM_GAP_VP;
+  return stackedDockVp > 0 ? Math.max(systemBottom, stackedDockVp + 8) : systemBottom;
+}
+
+export function readerViewportBottomVp(controlsBottomVp: number, measuredControlsHeightVp: number,
+  dockClearanceVp: number, keyboardVisible: boolean): number {
+  if (keyboardVisible) {
+    return 0;
+  }
+  return Math.max(dockClearanceVp, controlsBottomVp + Math.max(48, measuredControlsHeightVp)) + 6;
+}
 
 export function pinnedDrawerWidthVp(available: number, left: number, collapsed: boolean): number {
   return Math.max(0, Math.min(available, collapsed ? COLLAPSED_FEED_MAX_WIDTH_VP : left));
@@ -59,19 +79,14 @@ export function chatBottomInsetVp(keyboardVp: number, bottomVp: number, spacingV
   return keyboardVp > 0 ? 8 : Math.max(0, bottomVp) + spacingVp;
 }
 
-export function shouldUseWideSplitLayout(widthVp: number, heightVp: number, foldable: boolean = false): boolean {
-  // A portrait foldable can exceed 640 vp while leaving each pane narrower than a phone.
-  if (foldable && heightVp > widthVp) {
+export function shouldUseWideSplitLayout(widthVp: number, heightVp: number): boolean {
+  if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp) || widthVp <= 0 || heightVp <= 0) {
     return false;
   }
-  if (!Number.isFinite(widthVp) || widthVp <= 0) {
-    return false;
-  }
-  if (widthVp >= WIDE_LANDSCAPE_MIN_WIDTH_VP) {
-    return true;
-  }
-  const safeHeight: number = (Number.isFinite(heightVp) && heightVp > 0) ? heightVp : 800;
-  return widthVp >= DUAL_FOLD_INNER_MIN_WIDTH_VP && safeHeight >= DUAL_FOLD_INNER_MIN_HEIGHT_VP;
+  return widthVp >= WIDE_LANDSCAPE_MIN_WIDTH_VP ||
+    (widthVp >= DUAL_FOLD_INNER_MIN_WIDTH_VP &&
+      heightVp >= DUAL_FOLD_INNER_MIN_HEIGHT_VP &&
+      heightVp / widthVp < DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO);
 }
 
 export function clampSplitPaneFraction(raw: number): number {

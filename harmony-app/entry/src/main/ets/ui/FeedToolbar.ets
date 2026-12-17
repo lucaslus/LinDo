@@ -23,6 +23,7 @@ class SortTabSpec {
 }
 const LOGGED_IN_SORTS: SortTabSpec[] = [
   new SortTabSpec('latest', LinDoCopy.SORT_LATEST),
+  new SortTabSpec('hot', LinDoCopy.SORT_HOT),
   new SortTabSpec('top', LinDoCopy.SORT_TOP),
   new SortTabSpec('new', LinDoCopy.SORT_NEW),
   new SortTabSpec('unread', LinDoCopy.SORT_UNREAD),
@@ -31,6 +32,7 @@ const LOGGED_IN_SORTS: SortTabSpec[] = [
 
 const GUEST_SORTS: SortTabSpec[] = [
   new SortTabSpec('latest', LinDoCopy.SORT_LATEST),
+  new SortTabSpec('hot', LinDoCopy.SORT_HOT),
   new SortTabSpec('top', LinDoCopy.SORT_TOP)
 ];
 
@@ -62,9 +64,12 @@ export struct FeedToolbar {
 
   @Builder
   private control(icon: string, size: number, label: string, active: boolean, action: () => void, id: string) {
-    Stack({ alignContent: Alignment.Center }) {
+    Button() {
       LinDoIcon({ name: icon, sizeVp: size, color: active ? this.palette.activeChipText : this.palette.inkSecondary })
     }
+    .type(ButtonType.Normal)
+    .padding(0)
+    .backgroundColor(Color.Transparent)
     .width(feedActionWidth(this.available, this.wide))
     .height(this.targetHeight())
     .borderRadius(6)
@@ -95,6 +100,7 @@ export struct FeedToolbar {
                 .backgroundColor(this.sortKey === spec.key ? this.palette.tabIndicatorColor : Color.Transparent)
             }
             .height(this.targetHeight())
+            .id('feed_sort_' + spec.key)
             .accessibilityDescription(this.sortKey === spec.key ? '已选中' : '')
             .onClick(() => this.onSort(spec.key))
           }, (spec: SortTabSpec) => spec.key)

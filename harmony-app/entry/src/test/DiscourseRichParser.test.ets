@@ -55,6 +55,23 @@ export default function discourseRichParserTest(): void {
       expect(images[0].fullUrl).assertContain('cdn.ldstatic.com');
     });
 
+    it('preservesLightboxOriginalAndAltWithoutRenderingUploadMetadata', 0, () => {
+      const link: string = '<a class="lightbox" href="https://cdn.ldstatic.com/original/1.png">' +
+        '<img src="https://cdn.ldstatic.com/optimized/1.png" alt="展开后的布局">' +
+        '<div class="meta"><span class="filename">screenshot.png</span>' +
+        '<span class="informations">1920×1926 520 KB</span></div></a>';
+      for (const html of [link + '<p>图片后正文</p>', '<p>图片前文字' + link + '图片后正文</p>']) {
+        const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+        const images: RichImageItem[] = extractAllGalleryImages(blocks);
+        expect(images.length).assertEqual(1);
+        expect(images[0].fullUrl).assertEqual('https://cdn.ldstatic.com/original/1.png');
+        expect(images[0].alt).assertEqual('展开后的布局');
+        const visibleText: string = blocks.map((block) => block.spans.map((span) => span.text).join('')).join('');
+        expect(visibleText.includes('图片后正文')).assertTrue();
+        expect(visibleText.includes('screenshot.png') || visibleText.includes('520 KB')).assertFalse();
+      }
+    });
+
     it('sanitizesSafeCssColorAndRejectsInjection', 0, () => {
       expect(sanitizeSafeCssColor('#3b82f6')).assertEqual('#3B82F6');
       expect(sanitizeSafeCssColor('rgb(10, 20, 30)')).assertEqual('#0A141E');

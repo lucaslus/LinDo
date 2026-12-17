@@ -17,6 +17,8 @@ export struct WelcomeView {
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop showHeader: boolean = true;
+  @Prop sessionRestoreDeferred: boolean = false;
+  onRetrySessionRestore: () => void = () => {};
   @Prop savedAccountCount: number = 0;
   @Prop enableAnimations: boolean = true;
   @Prop echRoutingMode: string = 'smart_auto';
@@ -223,72 +225,87 @@ export struct WelcomeView {
 
           // 底部操作栈
           Column({ space: 10 }) {
-            Button() {
-              Row({ space: 10 }) {
-                Text(LinDoCopy.IN_APP_WEB_LOGIN)
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.publishBtnContent)
-                LinDoIcon({
-                  name: 'ArrowRight',
-                  sizeVp: 18,
-                  color: this.palette.publishBtnContent
-                })
-              }
-              .alignItems(VerticalAlign.Center)
-            }
-            .type(ButtonType.Normal)
-            .width('100%')
-            .constraintSize({ minHeight: 52 })
-            .padding({ left: 20, right: 20, top: 14, bottom: 14 })
-            .borderRadius(this.palette.isLightweight ? 0 : 16)
-            .backgroundColor(this.palette.publishBtnBg)
-            .onClick(() => {
-              this.onWebLogin();
-            })
-
-            Row({ space: 10 }) {
-              this.secondaryLogin('Globe', LinDoCopy.BROWSER_AUTH_LOGIN, () => this.onBrowserAuthLogin())
-              this.secondaryLogin('QrCode', LinDoCopy.QR_SHORT_LOGIN, () => this.onQrTokenLogin())
-            }
-            .width('100%')
-
-            if (this.savedAccountCount > 0) {
-              Button(LinDoCopy.SWITCH_ACCOUNT)
-                .type(ButtonType.Normal)
-                .width('100%')
-                .backgroundColor(Color.Transparent)
+            if (this.sessionRestoreDeferred) {
+              Text('暂时无法读取已保存的登录状态。请解锁设备后重试。')
+                .fontSize(13)
+                .lineHeight(19)
                 .fontColor(this.palette.inkSecondary)
-                .fontSize(14)
+                .width('100%')
+                .textAlign(TextAlign.Center)
+              Button('重试恢复登录')
+                .width('100%')
                 .height(48)
-                .onClick(() => {
-                  this.onOpenSwitchAccount();
-                })
-            }
-
-            if (this.showHeader) {
-              this.guestChoice()
-            }
-
-            if (this.showHeader && EchGatewayBridge.isProxyOverrideSupported()) {
-              ExpandableSettingRow({
-                iconName: 'Globe',
-                title: '网络设置',
-                valueText: this.echRoutingMode === 'system_default' ? '跟随系统网络' : '智能推荐',
-                palette: this.palette,
-                enableAnimations: this.enableAnimations,
-                contentBuilder: () => {
-                  WelcomeNetworkControls({
-                    palette: this.palette,
-                    enableAnimations: this.enableAnimations,
-                    mode: this.echRoutingMode,
-                    testing: this.networkTestRunning,
-                    onSelect: this.onEchRoutingModeChange,
-                    onTest: this.onTestConnection,
-                    onClear: this.onClearNetworkMemory
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .onClick(() => this.onRetrySessionRestore())
+            } else {
+              Button() {
+                Row({ space: 10 }) {
+                  Text(LinDoCopy.IN_APP_WEB_LOGIN)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.publishBtnContent)
+                  LinDoIcon({
+                    name: 'ArrowRight',
+                    sizeVp: 18,
+                    color: this.palette.publishBtnContent
                   })
                 }
+                .alignItems(VerticalAlign.Center)
+              }
+              .type(ButtonType.Normal)
+              .width('100%')
+              .constraintSize({ minHeight: 52 })
+              .padding({ left: 20, right: 20, top: 14, bottom: 14 })
+              .borderRadius(this.palette.isLightweight ? 0 : 16)
+              .backgroundColor(this.palette.publishBtnBg)
+              .onClick(() => {
+                this.onWebLogin();
               })
+
+              Row({ space: 10 }) {
+                this.secondaryLogin('Globe', LinDoCopy.BROWSER_AUTH_LOGIN, () => this.onBrowserAuthLogin())
+                this.secondaryLogin('QrCode', LinDoCopy.QR_SHORT_LOGIN, () => this.onQrTokenLogin())
+              }
+              .width('100%')
+
+              if (this.savedAccountCount > 0) {
+                Button(LinDoCopy.SWITCH_ACCOUNT)
+                  .type(ButtonType.Normal)
+                  .width('100%')
+                  .backgroundColor(Color.Transparent)
+                  .fontColor(this.palette.inkSecondary)
+                  .fontSize(14)
+                  .height(48)
+                  .onClick(() => {
+                    this.onOpenSwitchAccount();
+                  })
+              }
+
+              if (this.showHeader) {
+                this.guestChoice()
+              }
+
+              if (this.showHeader && EchGatewayBridge.isProxyOverrideSupported()) {
+                ExpandableSettingRow({
+                  iconName: 'Globe',
+                  title: '网络设置',
+                  valueText: this.echRoutingMode === 'system_default' ? '跟随系统网络' : '智能推荐',
+                  palette: this.palette,
+                  enableAnimations: this.enableAnimations,
+                  contentBuilder: () => {
+                    WelcomeNetworkControls({
+                      palette: this.palette,
+                      enableAnimations: this.enableAnimations,
+                      mode: this.echRoutingMode,
+                      testing: this.networkTestRunning,
+                      onSelect: this.onEchRoutingModeChange,
+                      onTest: this.onTestConnection,
+                      onClear: this.onClearNetworkMemory
+                    })
+                  }
+                })
+              }
             }
 
             Text(LinDoCopy.THIRD_PARTY_CLIENT)

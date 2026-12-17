@@ -1,4 +1,3 @@
-import { TitleGlass } from '../core/theme/ImmersiveGlass';
 import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { TopicRow } from '../components/TopicRow';
@@ -676,6 +675,7 @@ export struct MessagesTabView {
       }
     }
     .height(48).padding({ left: 3, right: 3 })
+    .id('messages_header_tab_' + tab)
     .accessibilityDescription(this.subTab === tab ? '已选中' : '')
     .onClick(() => this.switchToSubTab(tab))
   }
@@ -1286,7 +1286,12 @@ export struct MessagesTabView {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         Column() {
-        GlassTitleBar({ palette: this.palette, initialHeight: this.topAvoidVp + (this.isLoggedIn ? 96 : 48) }) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          GlassTitleBar({
+            palette: this.palette,
+            heightVp: this.topAvoidVp + (this.isLoggedIn ? 96 : 48),
+            surfaceColor: this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C2101217' : '#C7F4F6F8')
+          })
           // 2 行式「消息」顶栏：Row 1 标题与操作按钮，Row 2 通知 / 私信 / 聊天 标签
           Column() {
             Row() {
@@ -1304,6 +1309,7 @@ export struct MessagesTabView {
                   .fontWeight(600)
                   .fontColor(this.palette.activeChipText)
                   .padding({ left: 10, right: 6, top: 6, bottom: 6 })
+                  .id('messages_header_login')
                   .onClick(() => {
                     this.onRequireLogin();
                   })
@@ -1335,6 +1341,7 @@ export struct MessagesTabView {
                     LinDoIcon({ name: 'Edit', sizeVp: 20, color: this.palette.activeChipText })
                   }
                   .width(48).height(48)
+                  .id('messages_header_compose_pm')
                   .accessibilityText('写私信')
                   .onClick(() => this.onComposePm())
                 }
@@ -1359,9 +1366,8 @@ export struct MessagesTabView {
             }
           }
           .width('100%')
-          .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C2101217' : '#C7F4F6F8'),
-            {}))
         }
+        .width('100%')
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 

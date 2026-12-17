@@ -145,7 +145,8 @@ export struct PinnedTopicsSheet {
     if (entry.authorAvatarTemplate.trim().length > 0) {
       return entry.authorAvatarTemplate.trim();
     }
-    if (live !== null && live.originalPoster.avatarTemplate.trim().length > 0) {
+    const author: string = this.resolvedAuthorUsername(entry, live).toLowerCase();
+    if (live !== null && author.length > 0 && live.originalPoster.username.trim().toLowerCase() === author) {
       return live.originalPoster.avatarTemplate.trim();
     }
     return '';

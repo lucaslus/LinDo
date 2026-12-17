@@ -195,7 +195,8 @@ export struct ImageLightboxOverlay {
     if (cur === null) {
       return '';
     }
-    return cur.alt.trim();
+    const caption: string = cur.alt.trim();
+    return caption.toLowerCase() === 'image' ? '' : caption;
   }
 
   private showInlineSaveToast(msg: string): void {

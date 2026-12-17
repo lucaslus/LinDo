@@ -4,7 +4,7 @@
 import { LinuxDoEmojiCatalog } from '../site/LinuxDoEmojiCatalog';
 
 export type MainTabKey = 'home' | 'discover' | 'messages' | 'profile';
-export type FeedSortKey = 'latest' | 'top' | 'new' | 'unread' | 'follow';
+export type FeedSortKey = 'latest' | 'hot' | 'top' | 'new' | 'unread' | 'follow';
 export type TopPeriodKey = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly' | 'all' | 'custom';
 export type MessagesSubTab = 'notifications' | 'pm';
 export type NotificationFilterKey = 'all' | 'unread' | 'replies' | 'reactions' | 'mentions' | 'system';

@@ -124,11 +124,14 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(chatBottomInsetVp(0, 0, 12)).assertEqual(12);
     });
 
-    it('foldable_portraitSinglePanePreservesLandscapeAndTablet', 0, () => {
-      expect(shouldUseWideSplitLayout(680, 990, true)).assertFalse();
-      expect(shouldUseWideSplitLayout(990, 680, true)).assertTrue();
-      expect(shouldUseWideSplitLayout(680, 990, false)).assertTrue();
-      expect(shouldUseWideSplitLayout(390, 844, false)).assertFalse();
+    it('splitLayoutMatchesAndroidOnPhonesFoldablesAndTablets', 0, () => {
+      expect(shouldUseWideSplitLayout(390, 844)).assertFalse();
+      expect(shouldUseWideSplitLayout(459, 672)).assertFalse();
+      expect(shouldUseWideSplitLayout(680, 990)).assertFalse();
+      expect(shouldUseWideSplitLayout(664, 939)).assertTrue();
+      expect(shouldUseWideSplitLayout(939, 664)).assertTrue();
+      expect(shouldUseWideSplitLayout(711, 798)).assertTrue();
+      expect(shouldUseWideSplitLayout(990, 680)).assertTrue();
     });
 
     it('chatEmoji_handlesHeartsThumbSaluteAndSkinTone', 0, () => {
@@ -541,6 +544,22 @@ export default function siteRulesAndFloorStoreTest(): void {
       const capped: PinnedTopicEntry[] = PinnedTopicsStore.getEntries();
       expect(capped.length).assertEqual(PinnedTopicsStore.MAX_ITEMS);
       expect(capped[0].topicId).assertEqual(224);
+      PinnedTopicsStore.resetForTest();
+    });
+
+    it('pinnedTopicAuthorChangeNeverCarriesThePreviousAvatar', 0, () => {
+      PinnedTopicsStore.resetForTest();
+      PinnedTopicsStore.pin(701, '原保存标题', '', 1_000, '', false, [], 'alex', '/avatar/alex.png');
+      expect(PinnedTopicsStore.updateMetadataIfPinned(701, '', '', '', false, [], 'sam')).assertTrue();
+      let entry: PinnedTopicEntry = PinnedTopicsStore.getEntries()[0];
+      expect(entry.title).assertEqual('原保存标题');
+      expect(entry.authorUsername).assertEqual('sam');
+      expect(entry.authorAvatarTemplate).assertEqual('');
+      PinnedTopicsStore.updateMetadataIfPinned(701, '', '', '', false, [], 'sam', '/avatar/sam.png');
+      PinnedTopicsStore.pin(701, '', '', 2_000, '', false, [], 'SAM');
+      entry = PinnedTopicsStore.getEntries()[0];
+      expect(entry.authorAvatarTemplate).assertEqual('/avatar/sam.png');
+      expect(entry.pinnedAtMs).assertEqual(1_000);
       PinnedTopicsStore.resetForTest();
     });
 

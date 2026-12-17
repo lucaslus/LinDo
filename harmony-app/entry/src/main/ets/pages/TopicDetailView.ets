@@ -45,7 +45,9 @@ import {
   HARMONY_LIST_FRICTION,
   HARMONY_READER_CACHED_COUNT,
   HARMONY_REFRESH_OFFSET_VP,
-  HARMONY_REFRESH_PULL_DOWN_RATIO
+  HARMONY_REFRESH_PULL_DOWN_RATIO,
+  readerControlsBottomVp,
+  readerViewportBottomVp
 } from '../state/AppState';
 import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
@@ -464,6 +466,8 @@ export struct TopicDetailView {
   @Prop fontScale: number = 1.0;
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
+  @Prop dockClearanceVp: number = 0;
+  @Prop stackedDockVp: number = 0;
   @Prop showBackButton: boolean = true;
   @Prop isWideSplit: boolean = false;
   @Prop feedCollapsed: boolean = false;
@@ -536,6 +540,7 @@ export struct TopicDetailView {
   private listScroller: Scroller = new Scroller();
   @State private firstVisibleIdx: number = 0;
   @State private expandTopBarTitle: boolean = false;
+  @State private readerTitlePillHeightVp: number = 42;
   @State private showSecondaryStrip: boolean = false;
   @State private showSearchStrip: boolean = false;
   @State private searchKeyword: string = '';
@@ -554,6 +559,7 @@ export struct TopicDetailView {
   @State private resumedBannerFloor: number = 0;
   @State private loadingOpForEdit: boolean = false;
   @State private measuredTopBarHeightVp: number = 0;
+  @State private measuredReaderActionsHeightVp: number = 0;
 
   @State private filterMode: 'all' | 'summary' | 'only_op' = 'all';
   @State private filterSwitching: boolean = false;
@@ -1073,18 +1079,43 @@ export struct TopicDetailView {
     }
   }
 
-  private titleCapsule(secondary: boolean = false, interactive: boolean = false): TitleGlass {
+  private titleCapsule(): TitleGlass {
     const background = this.palette.isLightweight ? this.palette.elevatedCardSurface :
       (this.palette.isDark ? '#C7101217' : '#CCFAFBFD');
-    const shadow = secondary ? (this.palette.isDark ? '#33000000' : '#0F0F172A') :
-      (this.palette.isDark ? '#40000000' : '#120F172A');
     return new TitleGlass(this.palette, background, { width: 0.65, color: this.palette.hairline },
-      { radius: secondary ? 8 : 10, color: shadow, offsetX: 0, offsetY: 2 }, interactive && this.enableAnimations);
+      { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 });
+  }
+
+  @Builder
+  private titleCapsuleBackground(height: number, radius: number) {
+    GlassTitleBar({
+      palette: this.palette,
+      heightVp: height,
+      radius: radius,
+      surfaceColor: this.palette.isLightweight ? this.palette.elevatedCardSurface :
+        (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'),
+      surfaceBorder: { width: 0.65, color: this.palette.hairline },
+      surfaceShadow: { radius: 10, color: this.palette.isDark ? '#40000000' : '#120F172A', offsetX: 0, offsetY: 2 }
+    })
   }
 
   private topBarClearanceVp(): number {
-    const fallback: number = this.topAvoidVp + 54 + (this.keepOpenTopics && this.openTopics.length > 0 ? 56 : 0);
-    return this.measuredTopBarHeightVp > fallback ? this.measuredTopBarHeightVp : fallback;
+    const fallback: number = 42 + (this.keepOpenTopics && this.openTopics.length > 0 ? 56 : 0);
+    return this.topAvoidVp + 12 + Math.max(this.measuredTopBarHeightVp, fallback);
+  }
+
+  private controlsBottomVp(): number {
+    return readerControlsBottomVp(this.bottomAvoidVp, this.stackedDockVp);
+  }
+
+  private viewportBottomVp(): number {
+    return readerViewportBottomVp(this.controlsBottomVp(), this.measuredReaderActionsHeightVp,
+      this.dockClearanceVp, this.keyboardHeightVp > 0);
+  }
+
+  private usesTwoActionRows(): boolean {
+    const paneWidth: number = this.measuredPaneWidthVp > 0 ? this.measuredPaneWidthVp : this.paneWidthVp;
+    return paneWidth < 400;
   }
 
   private notifyModalOverlayState(): void {
@@ -1170,6 +1201,7 @@ export struct TopicDetailView {
   private onKeyboardHeightChanged(): void {
     if (this.keyboardHeightVp > 0) {
       this.onActionsWidthChange(0);
+      this.measuredReaderActionsHeightVp = 0;
     }
   }
 
@@ -1275,7 +1307,7 @@ export struct TopicDetailView {
 
   /**
    * 动态高度 ArkUI List 精准楼层落位（修复发评/回复/跳楼偏位与顶栏遮挡）：
-   * - 使用 `ScrollAlign.START` + `extraOffset: LengthMetrics.vp(-topBarClearanceVp())` 确保目标楼层头部严格落于悬浮顶栏下方；
+   * - 列表视口从顶部工具栏下方开始，使用 `ScrollAlign.START` 落位；
    * - 发评/回复 (`alignTail = true`) 与远距离跳楼 (`dist > 4`) 执行多阶段动态高度校准（等待编辑器/键盘收起与富文本/图片测量完成），
    *   并在用户手指触碰列表 (`TouchType.Down`) 时立即取消后续校准，绝不与用户手势抢滚动。
    */
@@ -1349,14 +1381,13 @@ export struct TopicDetailView {
             liveListIdx,
             smooth,
             ScrollAlign.END,
-            { extraOffset: LengthMetrics.vp(84) }
+            { extraOffset: LengthMetrics.vp(12) }
           );
         } else {
           this.listScroller.scrollToIndex(
             liveListIdx,
             smooth,
-            ScrollAlign.START,
-            { extraOffset: LengthMetrics.vp(-this.topBarClearanceVp()) }
+            ScrollAlign.START
           );
         }
       } catch (_err) {
@@ -2484,7 +2515,7 @@ export struct TopicDetailView {
   }
 
   private captureAnchorPostViewportY(anchorPostId: number): number {
-    const fallbackY: number = this.topBarClearanceVp();
+    const fallbackY: number = 0;
     if (anchorPostId <= 0) {
       return fallbackY;
     }
@@ -2499,7 +2530,7 @@ export struct TopicDetailView {
         return rect.y;
       }
     } catch (_err) {
-      // fallback to topBarClearanceVp
+      // Use the top of the clipped viewport while the item is unmeasured.
     }
     return fallbackY;
   }
@@ -2563,7 +2594,7 @@ export struct TopicDetailView {
     const postListIdx: number = postIdx >= 0 ? (postIdx + (this.earlierUnloadedIds().length > 0 ? 2 : 1)) : -1;
     const effectiveFromBelow: boolean = fromBelow || (postListIdx >= 0 && this.firstVisibleIdx > postListIdx);
     let anchorPostId: number = 0;
-    let anchorTopY: number = this.topBarClearanceVp();
+    let anchorTopY: number = 0;
     if (effectiveFromBelow && postIdx >= 0 && postIdx + 1 < this.detail.posts.length) {
       anchorPostId = this.detail.posts[postIdx + 1].id;
       anchorTopY = this.captureAnchorPostViewportY(anchorPostId);
@@ -3407,9 +3438,13 @@ export struct TopicDetailView {
     return '分类 #' + st.categoryId.toString();
   }
 
-  private isWideActionsActive(area: Area): void {
+  private measureReaderActions(area: Area): void {
     const w: number = Number(area.width);
     this.onActionsWidthChange(w > 0 ? w : 0);
+    const h: number = Number(area.height);
+    if (h > 0 && Math.abs(h - this.measuredReaderActionsHeightVp) > 0.5) {
+      this.measuredReaderActionsHeightVp = h;
+    }
   }
 
   private async confirmDeletePost(): Promise<void> {
@@ -3910,13 +3945,65 @@ export struct TopicDetailView {
       }
     }
     .width('100%')
-    .padding({ bottom: Math.max(96, this.bottomAvoidVp + 82) })
+    .padding({ bottom: 14 })
+  }
+
+  @Builder
+  private optionalReaderActions() {
+    if (this.canShowQuickEditOp()) {
+      Button() {
+        Row({ space: 5 }) {
+          LinDoIcon({ name: 'Edit', sizeVp: 15, color: this.palette.brandGold })
+          Text(this.loadingOpForEdit ? '加载…' : '主贴')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkPrimary)
+            .maxLines(1)
+        }
+      }
+      .type(ButtonType.Capsule)
+      .accessibilityText('编辑主贴')
+      .enabled(!this.loadingOpForEdit)
+      .height(48)
+      .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+      .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+      .border({ width: 0.65, color: this.palette.hairline })
+      .shadow({ radius: 12, color: this.palette.isDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 4 })
+      .padding({ left: 12, right: 12 })
+      .onClick(() => {
+        this.triggerQuickEditOp();
+      })
+    }
+
+    if (this.shouldShowJumpToFirstComment()) {
+      JumpToFirstCommentPill({
+        palette: this.readerPalette(),
+        pillEnabled: !this.filterSwitching && !this.fetchingJumpWindow,
+        onTap: () => {
+          this.dismissResumedBanner();
+          this.jumpToFloor(this.firstReplyFloorNumber(), 1);
+        }
+      })
+    }
+
+    if (this.shouldShowMiniTimeline()) {
+      LindoReaderMiniTimelinePill({
+        palette: this.readerPalette(),
+        createdAtText: this.timelineCreatedAtText(),
+        currentFloor: this.currentReadingFloor(),
+        totalFloorCount: this.totalFloorCount(),
+        lastPostedAtText: this.timelineLastPostedAtText(),
+        onTap: () => {
+          this.showFloorNavigator = true;
+        }
+      })
+    }
   }
 
   @Builder
   private renderDetailMain() {
     Stack({ alignContent: Alignment.Top }) {
-      // Layer 0: 主阅读区（在顶部三胶囊下贯穿滚动）
+      // Keep posts inside the actual viewport between the two toolbars.
       Column() {
         if (this.loading && this.detail === null) {
           Column() {
@@ -4303,6 +4390,8 @@ export struct TopicDetailView {
           }
           .layoutWeight(1)
           .width('100%')
+          .clip(true)
+          .id('reader_post_viewport')
           .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
           .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
           .pullToRefresh(true)
@@ -4327,6 +4416,8 @@ export struct TopicDetailView {
       }
       .width('100%')
       .height('100%')
+      .padding({ top: this.detail !== null ? this.topBarClearanceVp() : 0,
+        bottom: this.detail !== null ? this.viewportBottomVp() : 0 })
       .backgroundColor(this.readerPalette().canvas)
       .onAreaChange((_oldA: Area, newA: Area) => {
         const w: number = Number(newA.width);
@@ -4337,20 +4428,27 @@ export struct TopicDetailView {
 
       // Layer 1: 悬浮毛玻璃 42vp 顶栏 + OpenTopicBar + 二级工具条 + 帖内搜索条 + 顶部新回复/刷新反馈胶囊
       if (this.detail !== null || this.loading || this.errorMessage.length > 0 || (this.keepOpenTopics && this.openTopics.length > 0)) {
-        GlassTitleBar({ palette: this.palette, initialHeight: 42, topInset: this.topAvoidVp + 6 }) {
+        Column() {
           Column() {
           Row({ space: 8 }) {
             if (this.showBackButton) {
-              Button() {
-                LinDoIcon({ name: 'ArrowLeft', sizeVp: 19, color: this.palette.inkPrimary })
+              Stack() {
+                this.titleCapsuleBackground(42, 21)
+                Button() {
+                  LinDoIcon({ name: 'ArrowLeft', sizeVp: 19, color: this.palette.inkPrimary })
+                }
+                .type(ButtonType.Circle)
+                .width(42)
+                .height(42)
+                .backgroundColor(Color.Transparent)
+                .id('reader_back')
+                .accessibilityText('返回')
+                .onClick(() => {
+                  this.onBack();
+                })
               }
-              .type(ButtonType.Circle)
               .width(42)
               .height(42)
-              .attributeModifier(this.titleCapsule(false, true))
-              .onClick(() => {
-                this.onBack();
-              })
             } else if (this.isWideSplit) {
               Stack({ alignContent: Alignment.Center }) {
                 LinDoIcon({
@@ -4369,149 +4467,164 @@ export struct TopicDetailView {
               })
             }
 
-            Row({ space: 8 }) {
-              Text(this.isShowTitleInBar() && this.detail !== null ? this.displayTopicTitle() : this.modeTitleLabel())
-                .fontSize(this.isShowTitleInBar() ? 14.2 : 14)
-                .lineHeight(19.5)
-                .fontWeight(this.isShowTitleInBar() ? FontWeight.Bold : 600)
-                .fontColor(this.palette.inkPrimary)
-                .maxLines(this.isShowTitleInBar() && this.expandTopBarTitle ? 6 : 1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .textAlign(TextAlign.Start)
-                .layoutWeight(1)
+            Stack() {
+              this.titleCapsuleBackground(this.readerTitlePillHeightVp,
+                this.isShowTitleInBar() && this.expandTopBarTitle ? 20 : 21)
+              Row({ space: 8 }) {
+                Text(this.isShowTitleInBar() && this.detail !== null ? this.displayTopicTitle() : this.modeTitleLabel())
+                  .fontSize(this.isShowTitleInBar() ? 14.2 : 14)
+                  .lineHeight(19.5)
+                  .fontWeight(this.isShowTitleInBar() ? FontWeight.Bold : 600)
+                  .fontColor(this.palette.inkPrimary)
+                  .maxLines(this.isShowTitleInBar() && this.expandTopBarTitle ? 6 : 1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textAlign(TextAlign.Start)
+                  .layoutWeight(1)
 
-              if (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) {
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
+                if (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(16)
+                  .onClick(() => {
+                    this.onBack();
+                  })
                 }
-                .width(32)
-                .height(32)
-                .borderRadius(16)
-                .onClick(() => {
-                  this.onBack();
-                })
               }
+              .width('100%')
+              .constraintSize({ minHeight: 42 })
+              .padding({
+                left: 14,
+                right: (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) ? 6 : 14,
+                top: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0,
+                bottom: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0
+              })
+              .borderRadius(this.isShowTitleInBar() && this.expandTopBarTitle ? 20 : 21)
+              .justifyContent(FlexAlign.Start)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                if (this.isShowTitleInBar()) {
+                  this.expandTopBarTitle = !this.expandTopBarTitle;
+                } else {
+                  try {
+                    this.listScroller.scrollToIndex(0, true);
+                  } catch (_err) {
+                    // ignore if List scroller is not yet bound
+                  }
+                }
+              })
+              .onAreaChange((_oldArea: Area, area: Area) => {
+                const height: number = Number(area.height);
+                if (height > 0 && Math.abs(height - this.readerTitlePillHeightVp) > 0.5) {
+                  this.readerTitlePillHeightVp = height;
+                }
+              })
             }
             .layoutWeight(1)
-            .constraintSize({ minHeight: 42 })
-            .padding({
-              left: 14,
-              right: (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) ? 6 : 14,
-              top: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0,
-              bottom: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0
-            })
-            .borderRadius(this.isShowTitleInBar() && this.expandTopBarTitle ? 20 : 21)
-            .attributeModifier(this.titleCapsule(false, true))
-            .justifyContent(FlexAlign.Start)
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              if (this.isShowTitleInBar()) {
-                this.expandTopBarTitle = !this.expandTopBarTitle;
-              } else {
-                try {
-                  this.listScroller.scrollToIndex(0, true);
-                } catch (_err) {
-                  // ignore if List scroller is not yet bound
-                }
-              }
-            })
 
-            Row({ space: 1 }) {
-              Button() {
-                RefreshActionIcon({ palette: this.palette, sizeVp: 18.5, loading: this.inPlaceRefreshing || this.loading,
-                  failed: this.lastRefreshFailed || this.errorMessage.length > 0 || this.challengeRequired,
-                  animate: this.enableAnimations, resetKey: this.detail?.id ?? 0 })
-              }
-              .enabled(!this.inPlaceRefreshing && !this.loading)
-              .accessibilityText('刷新话题')
-              .type(ButtonType.Circle)
-              .width(36)
-              .height(36)
-              .backgroundColor(Color.Transparent)
-              .onClick(() => {
-                this.refreshTopicInPlace(false);
-              })
-
-              if (this.detail !== null) {
+            Stack() {
+              this.titleCapsuleBackground(42, 21)
+              Row({ space: 1 }) {
                 Button() {
-                  LinDoIcon({
-                    name: this.isTopicPinned ? 'PinFilled' : 'Pin',
-                    sizeVp: 19,
-                    color: this.isTopicPinned ? this.palette.brandGold : this.palette.inkSecondary
-                  })
+                  RefreshActionIcon({ palette: this.palette, sizeVp: 18.5, loading: this.inPlaceRefreshing || this.loading,
+                    failed: this.lastRefreshFailed || this.errorMessage.length > 0 || this.challengeRequired,
+                    animate: this.enableAnimations, resetKey: this.detail?.id ?? 0 })
                 }
-                .accessibilityText(this.isTopicPinned ? '取消固定帖子' : '固定帖子')
+                .enabled(!this.inPlaceRefreshing && !this.loading)
+                .accessibilityText('刷新话题')
                 .type(ButtonType.Circle)
                 .width(36)
                 .height(36)
                 .backgroundColor(Color.Transparent)
                 .onClick(() => {
-                  this.onTogglePinTopic();
+                  this.refreshTopicInPlace(false);
                 })
 
-                Button() {
-                  LinDoIcon({
-                    name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
-                    sizeVp: 19,
-                    color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkSecondary
+                if (this.detail !== null) {
+                  Button() {
+                    LinDoIcon({
+                      name: this.isTopicPinned ? 'PinFilled' : 'Pin',
+                      sizeVp: 19,
+                      color: this.isTopicPinned ? this.palette.brandGold : this.palette.inkSecondary
+                    })
+                  }
+                  .accessibilityText(this.isTopicPinned ? '取消固定帖子' : '固定帖子')
+                  .type(ButtonType.Circle)
+                  .width(36)
+                  .height(36)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    this.onTogglePinTopic();
                   })
-                }
-                .accessibilityText(this.detail.bookmarked ? '编辑收藏' : '收藏')
-                .type(ButtonType.Circle)
-                .width(36)
-                .height(36)
-                .backgroundColor(Color.Transparent)
-                .onClick(() => {
-                  if (!this.isLoggedIn) {
-                    this.onRequireLogin();
-                    return;
-                  }
-                  if (this.detail === null) {
-                    return;
-                  }
-                  if (!this.quickSilentBookmark) {
-                    const existingBmId: number = this.detail.bookmarkId > 0
-                      ? this.detail.bookmarkId
-                      : DiscourseClient.getCachedTopicBookmarkId(this.detail.id);
-                    this.bookmarkEditorTarget = BookmarkEditorTarget.fromTopicHeader(
-                      this.detail.id,
-                      this.detail,
-                      this.detail.bookmarked,
-                      existingBmId,
-                      this.detail.bookmarkName,
-                      this.detail.bookmarkReminderAtIso
-                    );
-                    return;
-                  }
-                  if (this.detail.bookmarked) {
-                    this.confirmUnbookmarkTopic = true;
-                  } else {
-                    this.toggleTopicBookmark();
-                  }
-                })
 
-                Button() {
-                  LinDoIcon({
-                    name: 'MoreHoriz',
-                    sizeVp: 19,
-                    color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkSecondary
+                  Button() {
+                    LinDoIcon({
+                      name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
+                      sizeVp: 19,
+                      color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkSecondary
+                    })
+                  }
+                  .accessibilityText(this.detail.bookmarked ? '编辑收藏' : '收藏')
+                  .type(ButtonType.Circle)
+                  .width(36)
+                  .height(36)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    if (!this.isLoggedIn) {
+                      this.onRequireLogin();
+                      return;
+                    }
+                    if (this.detail === null) {
+                      return;
+                    }
+                    if (!this.quickSilentBookmark) {
+                      const existingBmId: number = this.detail.bookmarkId > 0
+                        ? this.detail.bookmarkId
+                        : DiscourseClient.getCachedTopicBookmarkId(this.detail.id);
+                      this.bookmarkEditorTarget = BookmarkEditorTarget.fromTopicHeader(
+                        this.detail.id,
+                        this.detail,
+                        this.detail.bookmarked,
+                        existingBmId,
+                        this.detail.bookmarkName,
+                        this.detail.bookmarkReminderAtIso
+                      );
+                      return;
+                    }
+                    if (this.detail.bookmarked) {
+                      this.confirmUnbookmarkTopic = true;
+                    } else {
+                      this.toggleTopicBookmark();
+                    }
+                  })
+
+                  Button() {
+                    LinDoIcon({
+                      name: 'MoreHoriz',
+                      sizeVp: 19,
+                      color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkSecondary
+                    })
+                  }
+                  .id('reader_more_actions')
+                  .accessibilityText('更多操作')
+                  .type(ButtonType.Circle)
+                  .width(36)
+                  .height(36)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    this.showSecondaryStrip = !this.showSecondaryStrip;
                   })
                 }
-                .accessibilityText('更多操作')
-                .type(ButtonType.Circle)
-                .width(36)
-                .height(36)
-                .backgroundColor(Color.Transparent)
-                .onClick(() => {
-                  this.showSecondaryStrip = !this.showSecondaryStrip;
-                })
               }
+              .height(42)
+              .padding({ left: 4, right: 4 })
+              .borderRadius(21)
+              .alignItems(VerticalAlign.Center)
             }
+            .width(this.detail === null ? 44 : 155)
             .height(42)
-            .padding({ left: 4, right: 4 })
-            .borderRadius(21)
-            .attributeModifier(this.titleCapsule())
-            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding({ left: 12, right: 12 })
@@ -4683,7 +4796,8 @@ export struct TopicDetailView {
             .justifyContent(FlexAlign.Center)
             .margin({ left: 12, right: 12, top: 6 })
             .borderRadius(18)
-            .attributeModifier(this.titleCapsule(true))
+            .attributeModifier(this.titleCapsule())
+            .id('reader_secondary_actions')
             .transition(this.stripTransition())
           }
 
@@ -4739,7 +4853,7 @@ export struct TopicDetailView {
               .height(38)
               .padding({ left: 12, right: 8 })
               .borderRadius(18)
-              .attributeModifier(this.titleCapsule(true))
+              .attributeModifier(this.titleCapsule())
               .alignItems(VerticalAlign.Center)
             }
             .width('100%')
@@ -4748,13 +4862,11 @@ export struct TopicDetailView {
           }
           }
           .width('100%')
+          .id('reader_top_toolbar')
           .onAreaChange((_oldA: Area, newA: Area) => {
             const h: number = Number(newA.height);
-            if (h > 0) {
-              const totalH: number = this.topAvoidVp + 6 + h + 6;
-              if (Math.abs(totalH - this.measuredTopBarHeightVp) > 1.5) {
-                this.measuredTopBarHeightVp = totalH;
-              }
+            if (h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1.5) {
+              this.measuredTopBarHeightVp = h;
             }
           })
 
@@ -4790,7 +4902,7 @@ export struct TopicDetailView {
             .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.elevatedCardSurface :
               (this.palette.isDark ? '#D9161922' : '#E6FAFBFD'),
               { width: 0.65, color: this.palette.hairline },
-              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }))
+              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }, false, false))
             .alignItems(VerticalAlign.Center)
             .transition(this.pillDropTransition())
           } else if (this.loadingEarlier) {
@@ -4846,11 +4958,14 @@ export struct TopicDetailView {
             .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.elevatedCardSurface :
               (this.palette.isDark ? '#D9161922' : '#E6FAFBFD'),
               { width: 0.65, color: this.palette.hairline },
-              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }))
+              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }, false, false))
             .alignItems(VerticalAlign.Center)
             .transition(this.pillDropTransition())
           }
         }
+        .width('100%')
+        .padding({ top: this.topAvoidVp + 6 })
+        .hitTestBehavior(HitTestMode.Transparent)
       }
 
       // Layer 2: 右下角悬浮玻璃楼层胶囊 + 48vp 圆形编辑 FAB（软键盘弹出时自动隐藏，对齐 Android showReaderActions）
@@ -4882,54 +4997,16 @@ export struct TopicDetailView {
               })
             }
 
+            if (this.usesTwoActionRows() && (this.canShowQuickEditOp() || this.shouldShowJumpToFirstComment())) {
+              Row({ space: 8 }) {
+                this.optionalReaderActions()
+              }
+              .alignItems(VerticalAlign.Center)
+            }
+
             Row({ space: 8 }) {
-              if (this.canShowQuickEditOp()) {
-                Button() {
-                  Row({ space: 5 }) {
-                    LinDoIcon({ name: 'Edit', sizeVp: 15, color: this.palette.brandGold })
-                    Text(this.loadingOpForEdit ? '加载…' : '主贴')
-                      .fontSize(12.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.inkPrimary)
-                      .maxLines(1)
-                  }
-                }
-                .type(ButtonType.Capsule)
-                .accessibilityText('编辑主贴')
-                .enabled(!this.loadingOpForEdit)
-                .height(48)
-                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
-                .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-                .border({ width: 0.65, color: this.palette.hairline })
-                .shadow({ radius: 12, color: this.palette.isDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 4 })
-                .padding({ left: 12, right: 12 })
-                .onClick(() => {
-                  this.triggerQuickEditOp();
-                })
-              }
-
-              if (this.shouldShowJumpToFirstComment()) {
-                JumpToFirstCommentPill({
-                  palette: this.readerPalette(),
-                  pillEnabled: !this.filterSwitching && !this.fetchingJumpWindow,
-                  onTap: () => {
-                    this.dismissResumedBanner();
-                    this.jumpToFloor(this.firstReplyFloorNumber(), 1);
-                  }
-                })
-              }
-
-              if (this.shouldShowMiniTimeline()) {
-                LindoReaderMiniTimelinePill({
-                  palette: this.readerPalette(),
-                  createdAtText: this.timelineCreatedAtText(),
-                  currentFloor: this.currentReadingFloor(),
-                  totalFloorCount: this.totalFloorCount(),
-                  lastPostedAtText: this.timelineLastPostedAtText(),
-                  onTap: () => {
-                    this.showFloorNavigator = true;
-                  }
-                })
+              if (!this.usesTwoActionRows()) {
+                this.optionalReaderActions()
               }
 
               TopicFloorCounterCapsule({
@@ -4981,6 +5058,8 @@ export struct TopicDetailView {
                   })
                 }
                 .type(ButtonType.Circle)
+                .id('reader_reply_button')
+                .accessibilityText('回帖')
                 .width(48)
                 .height(48)
                 .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
@@ -5001,12 +5080,13 @@ export struct TopicDetailView {
               }
             }
             .alignItems(VerticalAlign.Center)
-            .onAreaChange((_oldA: Area, newA: Area) => {
-              this.isWideActionsActive(newA);
-            })
           }
           .alignItems(HorizontalAlign.End)
-          .padding({ right: 12, bottom: this.bottomAvoidVp + 10 })
+          .margin({ right: 12, bottom: this.controlsBottomVp() })
+          .id('reader_action_group')
+          .onAreaChange((_oldA: Area, newA: Area) => {
+            this.measureReaderActions(newA);
+          })
           .hitTestBehavior(HitTestMode.Transparent)
         }
         .width('100%')
@@ -5508,7 +5588,7 @@ export struct TopicDetailView {
         }
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.topBarClearanceVp(), bottom: 14 })
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
       .backgroundColor(this.readerPalette().cardSurface)
       .alignItems(HorizontalAlign.Start)
       .border({ width: { bottom: 0.5 }, color: this.readerPalette().hairline })

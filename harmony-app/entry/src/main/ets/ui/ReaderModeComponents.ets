@@ -281,7 +281,7 @@ export struct LindoImmersiveReaderActiveBar {
     .borderRadius(16)
     .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#D4161922' : '#DEFAFBFD'),
       { width: 0.65, color: this.palette.hairline },
-      { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }))
+      { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }, false, false))
     .alignItems(VerticalAlign.Center)
   }
 }

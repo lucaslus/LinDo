@@ -239,6 +239,8 @@ export class DiscourseClient {
   private static readonly tagSearchCache = new SearchCache<TagChoices>();
   private static readonly searchPostCache = new SearchCache<PostItem>();
   private static readonly fullSearchCache = new SearchCache<GlobalSearchBundle>();
+  private static readonly readHistoryPageZero = new SearchCache<FeedPageResult>();
+  private static readonly pendingReadHistory = new Map<string, Promise<ApiResult<FeedPageResult>>>();
   private static readonly BASE_URL: string = 'https://linux.do';
   private static readonly MAX_LOCAL_READ_NOTIF_IDS: number = 1000;
   private static readonly MAX_USER_AVATAR_CACHE: number = 500;
@@ -318,6 +320,8 @@ export class DiscourseClient {
     DiscourseClient.tagPermissions.clear();
     DiscourseClient.tagSearchCache.clear();
     DiscourseClient.fullSearchCache.clear();
+    DiscourseClient.readHistoryPageZero.clear();
+    DiscourseClient.pendingReadHistory.clear();
     DiscourseClient.searchPostCache.clear();
     DiscourseClient.categoryCache.clear();
     DiscourseClient.followFeedCursors.clear();
@@ -1032,6 +1036,9 @@ export class DiscourseClient {
       return new ApiResult<CurrentUserProfile>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
     }
     const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
+    if (root === null || root['current_user'] === undefined) {
+      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '暂时无法确认登录状态');
+    }
     const userRec: Record<string, Object> | null = asRecord(root !== null ? root['current_user'] : null);
     if (userRec === null) {
       return new ApiResult<CurrentUserProfile>(false, null, resp.status, '未登录会话', false, true);
@@ -1238,7 +1245,7 @@ export class DiscourseClient {
       return parsedTopicList;
     }
 
-    const sortSuffix: string = (sort === 'top' || sort === 'new' || sort === 'unread')
+    const sortSuffix: string = (sort === 'hot' || sort === 'top' || sort === 'new' || sort === 'unread')
       ? ('/l/' + sort + '.json')
       : '.json';
 
@@ -1264,6 +1271,8 @@ export class DiscourseClient {
         : (catPrefix + sortSuffix);
     } else if (cleanTag.length > 0) {
       basePath = 'tag/' + encodeURIComponent(cleanTag) + sortSuffix;
+    } else if (sort === 'hot') {
+      basePath = 'hot.json';
     } else if (sort === 'top') {
       basePath = 'top.json';
     } else if (sort === 'new') {
@@ -4253,17 +4262,48 @@ export class DiscourseClient {
     return DiscourseClient.writeFailureResult<boolean>(resp);
   }
 
-  static async fetchReadTopics(page: number = 0): Promise<ApiResult<TopicSummary[]>> {
+  static async fetchReadTopics(page: number = 0, forceRefresh: boolean = false): Promise<ApiResult<FeedPageResult>> {
+    const bridge = ArkWebApiBridge.shared();
+    const generation: number = bridge.getSessionGen();
+    const owner: string = generation.toString();
+    const currentPage: number = Math.max(0, page);
+    if (currentPage === 0 && !forceRefresh) {
+      const cached = DiscourseClient.readHistoryPageZero.get(owner);
+      if (cached !== undefined) {
+        return new ApiResult<FeedPageResult>(true, cached, 200);
+      }
+    }
+    const key: string = owner + ':' + currentPage.toString();
+    const pending = DiscourseClient.pendingReadHistory.get(key);
+    if (pending !== undefined) {
+      return pending;
+    }
+    const request: Promise<ApiResult<FeedPageResult>> = DiscourseClient.fetchReadTopicsPage(currentPage, generation, owner);
+    DiscourseClient.pendingReadHistory.set(key, request);
+    try {
+      return await request;
+    } finally {
+      if (DiscourseClient.pendingReadHistory.get(key) === request) {
+        DiscourseClient.pendingReadHistory.delete(key);
+      }
+    }
+  }
+
+  private static async fetchReadTopicsPage(page: number, generation: number,
+    owner: string): Promise<ApiResult<FeedPageResult>> {
     let url: string = DiscourseClient.BASE_URL + '/read.json';
     if (page > 0) {
       url += '?page=' + page.toString();
     }
     const resp: BridgeHttpResponse = await DiscourseClient.executeReadHttp(url, undefined, false);
-    const parsed: ApiResult<FeedPageResult> = DiscourseClient.parseTopicListResponse(resp, page);
-    if (!parsed.ok || parsed.data === null) {
-      return new ApiResult<TopicSummary[]>(false, null, parsed.status, parsed.errorMessage, parsed.challengeRequired, parsed.authRequired);
+    if (ArkWebApiBridge.shared().getSessionGen() !== generation) {
+      return new ApiResult<FeedPageResult>(false, null, 0, '登录状态已变化');
     }
-    return new ApiResult<TopicSummary[]>(true, parsed.data.topics, parsed.status);
+    const result = DiscourseClient.parseTopicListResponse(resp, page);
+    if (page === 0 && result.ok && result.data !== null) {
+      DiscourseClient.readHistoryPageZero.put(owner, result.data, 60000);
+    }
+    return result;
   }
 
   static async fetchUserPendingPosts(username: string): Promise<ApiResult<UserActivityRow[]>> {

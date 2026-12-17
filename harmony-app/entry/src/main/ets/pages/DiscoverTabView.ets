@@ -1150,7 +1150,14 @@ export struct DiscoverTabView {
       .width('100%')
       .height('100%')
 
-      GlassTitleBar({ palette: this.palette, initialHeight: this.headerHeightVp }) {
+      GlassTitleBar({
+        palette: this.palette,
+        heightVp: this.headerHeightVp,
+        surfaceColor: this.headerFrostedBg(),
+        surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }
+      })
+
+      Column() {
         Column() {
           Row() {
             Text(LinDoCopy.TAB_DISCOVER)
@@ -1166,6 +1173,7 @@ export struct DiscoverTabView {
             }
             .height(40).padding({ left: 4, right: 4 })
             .borderRadius(6)
+            .id('discover_mini_apps')
             .onClick(() => this.onOpenMiniApps())
 
             Stack({ alignContent: Alignment.Center }) {
@@ -1175,6 +1183,7 @@ export struct DiscoverTabView {
             .width(34)
             .height(34)
             .borderRadius(17)
+            .id('discover_search')
             .accessibilityText('搜索')
             .stateStyles({
               normal: {
@@ -1197,13 +1206,14 @@ export struct DiscoverTabView {
         .width('100%')
         .alignItems(HorizontalAlign.Center)
         .padding({ top: this.topAvoidVp })
-        .attributeModifier(new TitleGlass(this.palette, this.headerFrostedBg(),
-          { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }))
+        .hitTestBehavior(HitTestMode.Transparent)
         .onAreaChange((_oldA: Area, newA: Area) => {
           this.updateHeaderHeight(newA);
         })
         this.renderFloatingPullCapsule()
       }
+      .width('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')

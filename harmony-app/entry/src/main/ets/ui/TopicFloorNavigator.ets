@@ -154,6 +154,8 @@ export struct TopicFloorCounterCapsule {
         }
       }
       .height('100%')
+      .id('reader_floor_jump_button')
+      .accessibilityText(this.centerLabel())
       .padding({
         left: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14),
         right: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14)
@@ -470,6 +472,7 @@ export struct TopicFloorNavigator {
       }
       .width('100%')
       .constraintSize({ maxWidth: 560, maxHeight: '88%' })
+      .id('reader_floor_navigator')
       .padding({ left: 16, right: 16, top: 14, bottom: this.keyboardHeightVp > 0 ? 14 : (16 + this.bottomAvoidVp) })
       .borderRadius({ topLeft: 24, topRight: 24 })
       .backgroundColor(this.palette.cardSurface)

@@ -14,7 +14,7 @@ import {
   TopicUser,
   UserActivityRow
 } from '../core/model/LinuxDoModels';
-import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
+import { ApiResult, DiscourseClient, FeedPageResult } from '../core/network/DiscourseClient';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
 import { BookmarkTagHistoryStore } from '../core/site/BookmarkTagStore';
@@ -28,6 +28,9 @@ import {
   AppearanceMode,
   BRAND_THEMES,
   BrandThemeKey,
+  ColorSchemePreset,
+  colorSchemePresetLabel,
+  normalizeColorSchemePreset,
   BrandThemeSpec,
   DEFAULT_LIGHT_PALETTE,
   FONT_SCALE_LABELS,
@@ -255,6 +258,8 @@ export struct ProfileTabView {
   @Prop fontScaleIndex: number = 2;
   @Prop appearanceMode: AppearanceMode = 'system';
   @Prop themeKey: BrandThemeKey = 'WARM_ORANGE';
+  @Prop colorSchemePreset: ColorSchemePreset = 'lindo_default';
+  @Prop browseOnGuestStartup: boolean = false;
   @Prop isCompactFeed: boolean = true;
   @Prop wideSplitEnabled: boolean = true;
   @Prop enableAnimations: boolean = true;
@@ -312,6 +317,8 @@ export struct ProfileTabView {
   onDraftsOrHistoryChanged: () => void = () => {};
   onSelectAppearance: (mode: AppearanceMode) => void = () => {};
   onSelectTheme: (key: BrandThemeKey) => void = () => {};
+  onSelectColorSchemePreset: (preset: ColorSchemePreset) => void = () => {};
+  onSetBrowseOnGuestStartup: (browse: boolean) => void = () => {};
   onSelectFontScaleIndex: (idx: number) => void = () => {};
   onToggleCompactFeed: (val: boolean) => void = () => {};
   onToggleWideSplit: (val: boolean) => void = () => {};
@@ -368,6 +375,8 @@ export struct ProfileTabView {
   @State private historyPage: number = 0;
   @State private historyHasMore: boolean = false;
   @State private historyLoadingMore: boolean = false;
+  @State private historyLoadError: string = '';
+  @State private historyNeedsVerification: boolean = false;
   @State private drafts: LocalDraftEntry[] = [];
 
   @State private myTopicsOnly: boolean = false;
@@ -528,7 +537,7 @@ export struct ProfileTabView {
     if (this.activeSheet === 'drafts') {
       this.drafts = SessionStore.loadDrafts(nextKey);
     } else if (this.activeSheet === 'history') {
-      this.readHistory = SessionStore.loadReadHistory();
+      this.openHistorySheet();
     } else if (
       nextKey.length === 0 &&
       (this.activeSheet === 'bookmarks' || this.activeSheet === 'activity' || this.activeSheet === 'follow')
@@ -661,9 +670,13 @@ export struct ProfileTabView {
   }
 
   private openHistorySheet(): void {
-    this.readHistory = SessionStore.loadReadHistory();
+    this.historyReqSeq += 1;
+    this.readHistory = SessionStore.loadReadHistory(this.currentUser?.username ?? '');
     this.historyQuery = '';
     this.historyPage = 0;
+    this.historyLoadingMore = false;
+    this.historyLoadError = '';
+    this.historyNeedsVerification = false;
     this.historyHasMore = this.currentUser !== null;
     this.activeSheet = 'history';
     if (this.currentUser !== null) {
@@ -672,24 +685,33 @@ export struct ProfileTabView {
   }
 
   private async loadMoreRemoteHistory(reset: boolean = false): Promise<void> {
-    if (this.currentUser === null || (!reset && this.historyLoadingMore)) {
+    if (this.currentUser === null || this.historyLoadingMore || (!reset && !this.historyHasMore)) {
+      return;
+    }
+    if (DiscourseClient.getServerRateLimitUntilMs() > Date.now()) {
+      this.historyLoadError = '访问太频繁，请稍后再试';
+      this.historyNeedsVerification = false;
       return;
     }
     const seq: number = ++this.historyReqSeq;
     const owner: string = this.currentUser.username;
-    const targetPage: number = reset ? 0 : (this.historyPage + 1);
+    const targetPage: number = reset ? 0 : this.historyPage;
+    const retrying: boolean = this.historyLoadError.length > 0;
     this.historyLoadingMore = true;
-    const res: ApiResult<TopicSummary[]> = await DiscourseClient.fetchReadTopics(targetPage);
+    this.historyLoadError = '';
+    this.historyNeedsVerification = false;
+    const res: ApiResult<FeedPageResult> = await DiscourseClient.fetchReadTopics(targetPage, retrying);
     if (this.disposed || seq !== this.historyReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
       return;
     }
     this.historyLoadingMore = false;
     if (res.ok && res.data !== null) {
-      this.historyPage = targetPage;
-      this.readHistory = this.mergeReadTopics(this.readHistory, res.data);
-      this.historyHasMore = res.data.length >= 20;
+      this.historyPage = res.data.nextPage;
+      this.readHistory = this.mergeReadTopics(this.readHistory, res.data.topics);
+      this.historyHasMore = res.data.hasMore;
     } else {
-      this.historyHasMore = false;
+      this.historyLoadError = res.errorMessage.length > 0 ? res.errorMessage : '浏览历史加载失败';
+      this.historyNeedsVerification = res.challengeRequired;
     }
   }
 
@@ -1594,10 +1616,19 @@ export struct ProfileTabView {
       if (this.filteredHistory().length === 0) {
         Column() {
           LinDoEmptyState({
-            message: this.readHistory.length === 0 ? '暂无本地阅读历史' : '没有匹配该关键词的历史记录',
-            actionLabel: '',
+            message: this.historyLoadingMore ? '正在加载浏览历史…' :
+              (this.historyLoadError.length > 0 ? this.historyLoadError :
+                (this.readHistory.length === 0 ? '暂无浏览历史' : '没有匹配该关键词的历史记录')),
+            actionLabel: this.historyNeedsVerification ? '去验证' : (this.historyLoadError.length > 0 ? '重试' : ''),
             palette: this.palette,
-            enableAnimations: this.enableAnimations
+            enableAnimations: this.enableAnimations,
+            onAction: () => {
+              if (this.historyNeedsVerification) {
+                this.onTriggerVerify();
+              } else {
+                this.loadMoreRemoteHistory(this.historyPage === 0);
+              }
+            }
           })
         }
         .layoutWeight(1)
@@ -1650,12 +1681,18 @@ export struct ProfileTabView {
             LinearPulseLoadingFooter({
               loading: this.historyLoadingMore,
               hasMore: this.historyHasMore,
-              atEnd: !this.historyHasMore && !this.historyLoadingMore,
+              atEnd: !this.historyHasMore && !this.historyLoadingMore && this.historyLoadError.length === 0,
+              isError: this.historyLoadError.length > 0,
+              errorText: this.historyLoadError,
+              challengeRequired: this.historyNeedsVerification,
               moreText: '加载更多云端历史',
               palette: this.palette,
               enableAnimations: this.enableAnimations,
               onLoadMore: () => {
-                this.loadMoreRemoteHistory(false);
+                this.loadMoreRemoteHistory(this.historyPage === 0);
+              },
+              onVerify: () => {
+                this.onTriggerVerify();
               }
             })
           }
@@ -2667,6 +2704,27 @@ export struct ProfileTabView {
 
             ExpandableSettingRow({
               iconName: 'Palette',
+              title: '配色方案',
+              valueText: colorSchemePresetLabel(this.colorSchemePreset),
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              contentBuilder: () => {
+                SettingsChoices({
+                  options: [
+                    new SettingsChoiceItem('lindo_default', colorSchemePresetLabel('lindo_default')),
+                    new SettingsChoiceItem('linuxdo_web', colorSchemePresetLabel('linuxdo_web')),
+                    new SettingsChoiceItem('soft_charcoal', colorSchemePresetLabel('soft_charcoal'))
+                  ],
+                  selectedKey: this.colorSchemePreset,
+                  palette: this.palette,
+                  enableAnimations: this.enableAnimations,
+                  onSelect: (key: string) => this.onSelectColorSchemePreset(normalizeColorSchemePreset(key))
+                })
+              }
+            })
+
+            ExpandableSettingRow({
+              iconName: 'Palette',
               title: '主题色',
               valueText: this.currentThemeLabel(),
               swatchHex: this.currentThemeSwatchHex(),
@@ -2837,6 +2895,17 @@ export struct ProfileTabView {
 
             // 分组 5：通用
             SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_GENERAL, palette: this.palette })
+
+            if (this.currentUser === null) {
+              SettingsToggleRow({
+                iconName: 'User',
+                title: '下次打开直接看帖',
+                hint: '未登录时直接进入首页，跳过欢迎页',
+                checked: this.browseOnGuestStartup,
+                palette: this.palette,
+                onChange: (browse: boolean) => this.onSetBrowseOnGuestStartup(browse)
+              })
+            }
 
             ExpandableSettingRow({
               iconName: 'ShieldCheck',

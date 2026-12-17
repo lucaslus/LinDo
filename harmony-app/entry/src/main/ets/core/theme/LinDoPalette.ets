@@ -4,6 +4,19 @@
  */
 
 export type AppearanceMode = 'system' | 'light' | 'dark';
+export type ColorSchemePreset = 'lindo_default' | 'linuxdo_web' | 'soft_charcoal';
+
+export function normalizeColorSchemePreset(raw: string): ColorSchemePreset {
+  const key: string = raw.trim().toLowerCase();
+  return key === 'linuxdo_web' || key === 'soft_charcoal' ? key : 'lindo_default';
+}
+
+export function colorSchemePresetLabel(preset: ColorSchemePreset): string {
+  if (preset === 'linuxdo_web') {
+    return '官方网页版';
+  }
+  return preset === 'soft_charcoal' ? '柔和深灰' : 'Lindo 默认';
+}
 
 export type BrandThemeKey =
   'WARM_ORANGE' |
@@ -173,7 +186,7 @@ export function blendSurface(surface: string, accent: string, fraction: number):
 
 export const LIGHTWEIGHT_STYLE_KEY: string = 'lindo.lightweightStyle';
 
-export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean = false): LinDoPalette {
+function buildBaseLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean): LinDoPalette {
   const opt: BrandThemeSpec = findBrandTheme(themeKey);
   if (lightweight) {
     const accent: string = isDark ? opt.darkChipText : opt.lightChipText;
@@ -256,6 +269,43 @@ export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, ligh
     '#FCA5A5',
     '#3B1A1F'
   );
+}
+
+export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean = false,
+  preset: ColorSchemePreset = 'lindo_default'): LinDoPalette {
+  const palette: LinDoPalette = buildBaseLinDoPalette(isDark, themeKey, lightweight);
+  if (preset === 'linuxdo_web') {
+    palette.canvas = isDark ? '#222222' : '#FFFFFF';
+    palette.groupedCanvas = isDark ? '#1E1E1E' : '#F5F6F7';
+    palette.cardSurface = isDark && !lightweight ? '#2A2A2A' : palette.canvas;
+    palette.feedSurface = isDark ? '#222222' : '#F5F6F7';
+    palette.elevatedCardSurface = isDark ? '#303030' : '#FFFFFF';
+    palette.subtleSurface = isDark ? '#1C1C1C' : '#F5F6F7';
+    palette.navBarSurface = isDark ? '#1C1C1C' : '#FFFFFF';
+    palette.tonalPill = isDark ? '#363636' : '#EAECEF';
+    palette.onTonalPill = isDark ? '#DDDDDD' : '#222222';
+    palette.inkPrimary = palette.onTonalPill;
+    palette.inkBody = isDark ? '#D2D2D2' : '#222222';
+    palette.inkSecondary = isDark ? '#9A9A9A' : '#646464';
+    palette.inkTertiary = isDark ? '#7E7E7E' : '#7A7A7A';
+    palette.hairline = isDark ? '#383838' : '#E5E7EB';
+  } else if (preset === 'soft_charcoal') {
+    palette.canvas = isDark ? '#1C2128' : '#F2F4F7';
+    palette.groupedCanvas = isDark ? '#191E24' : '#EAECEF';
+    palette.cardSurface = isDark ? (lightweight ? '#1C2128' : '#22272E') : '#F7F8FA';
+    palette.feedSurface = isDark ? '#1C2128' : '#EAECEF';
+    palette.elevatedCardSurface = isDark ? '#272D36' : '#FFFFFF';
+    palette.subtleSurface = isDark ? '#272D36' : '#E4E7EC';
+    palette.navBarSurface = isDark ? '#171B21' : '#E9ECF1';
+    palette.tonalPill = isDark ? '#2D333B' : '#DCE0E6';
+    palette.onTonalPill = isDark ? '#DCE3EA' : '#1D242E';
+    palette.inkPrimary = palette.onTonalPill;
+    palette.inkBody = isDark ? '#CDD5DF' : '#2A323F';
+    palette.inkSecondary = isDark ? '#909DAB' : '#545E6D';
+    palette.inkTertiary = isDark ? '#768390' : '#6B7585';
+    palette.hairline = isDark ? '#373E47' : '#D5DAE2';
+  }
+  return palette;
 }
 
 export const DEFAULT_LIGHT_PALETTE: LinDoPalette = buildLinDoPalette(false, 'WARM_ORANGE');

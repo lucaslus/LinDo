@@ -365,7 +365,10 @@ export class PinnedTopicsStore {
     const sAuthor: string = PinnedTopicsStore.sanitizeField(authorUsername, PinnedTopicsStore.MAX_USERNAME_LENGTH);
     const resolvedAuthor: string = sAuthor.length > 0 ? sAuthor : (existing !== null ? existing.authorUsername : '');
     const sAvatar: string = PinnedTopicsStore.sanitizeField(authorAvatarTemplate, PinnedTopicsStore.MAX_AVATAR_TEMPLATE_LENGTH);
-    const resolvedAvatar: string = sAvatar.length > 0 ? sAvatar : (existing !== null ? existing.authorAvatarTemplate : '');
+    const sameAuthor: boolean = existing !== null &&
+      existing.authorUsername.toLowerCase() === resolvedAuthor.toLowerCase();
+    const resolvedAvatar: string = sAuthor.length > 0 && sAvatar.length > 0 ? sAvatar :
+      (existing !== null && sameAuthor ? existing.authorAvatarTemplate : '');
     const resolvedPinnedAt: number = existing !== null && existing.pinnedAtMs > 0
       ? existing.pinnedAtMs
       : Math.max(0, Math.floor(nowMs));
@@ -431,6 +434,10 @@ export class PinnedTopicsStore {
       return false;
     }
     const existing: PinnedTopicEntry = PinnedTopicsStore.entriesList[idx];
+    const nextAuthor: string = cleanAuthor.length > 0 ? cleanAuthor : existing.authorUsername;
+    const sameAuthor: boolean = nextAuthor.toLowerCase() === existing.authorUsername.toLowerCase();
+    const nextAvatar: string = cleanAuthor.length > 0 && cleanAvatar.length > 0 ? cleanAvatar :
+      (sameAuthor ? existing.authorAvatarTemplate : '');
     const nextEntry: PinnedTopicEntry = new PinnedTopicEntry(
       tid,
       cleanTitle.length > 0 ? cleanTitle : existing.title,
@@ -439,8 +446,8 @@ export class PinnedTopicsStore {
       cleanColor.length > 0 ? cleanColor : existing.categoryColorHex,
       categoryRestricted || existing.categoryRestricted,
       cleanTags.length > 0 ? cleanTags : existing.tags,
-      cleanAuthor.length > 0 ? cleanAuthor : existing.authorUsername,
-      cleanAvatar.length > 0 ? cleanAvatar : existing.authorAvatarTemplate
+      nextAuthor,
+      nextAvatar
     );
     if (nextEntry.equals(existing)) {
       return false;

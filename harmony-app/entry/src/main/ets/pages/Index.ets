@@ -69,6 +69,7 @@ import {
   AppearanceMode,
   LIGHTWEIGHT_STYLE_KEY,
   BrandThemeKey,
+  ColorSchemePreset,
   buildLinDoPalette,
   FONT_SCALE_PRESETS,
   LinDoPalette,
@@ -92,10 +93,13 @@ import EntryAbility, {
 import {
   APP_STORAGE_MEDIA_RECOVERY_EPOCH,
   BackNavigationBridge,
+  CENTERED_READER_MAX_WIDTH_VP,
   computeSplitPaneLeftWidthVp,
   computeUpdatedSplitFractionAfterDrag,
   DEFAULT_MOBILE_SPLIT_FRACTION,
+  floatingDockClearanceVp,
   shouldUseWideSplitLayout,
+  WIDE_LANDSCAPE_MIN_WIDTH_VP,
   WebModalMode,
   COLLAPSED_FEED_MAX_WIDTH_VP
 } from '../state/AppState';
@@ -182,6 +186,7 @@ struct Index {
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
   @State private themeKey: BrandThemeKey = 'WARM_ORANGE';
+  @State private colorSchemePreset: ColorSchemePreset = 'lindo_default';
   @State private fontScaleIndex: number = 2;
   @State private isCompactFeed: boolean = true;
   @State private wideSplitEnabled: boolean = true;
@@ -232,6 +237,8 @@ struct Index {
 
   // 入口与导航态
   @State private showWelcome: boolean = true;
+  @State private sessionRestoreDeferred: boolean = false;
+  @State private browseOnGuestStartup: boolean = false;
   @State @Watch('onActiveTabChanged') private activeTab: MainTabKey = 'home';
   @State private visitedDiscoverTab: boolean = false;
   @State private visitedMessagesTab: boolean = false;
@@ -503,7 +510,14 @@ struct Index {
     if (this.prevWideSplitState && this.activeTopicId <= 0 && !this.autoOpenFirstTopic) {
       this.readerCollapsed = true;
     }
+    this.startBootstrap();
+  }
+
+  private startBootstrap(): void {
     const startupSeq: number = this.accountSessionSeq;
+    if (this.bootstrappingSeq === startupSeq) {
+      return;
+    }
     this.bootstrappingSeq = startupSeq;
     this.bootstrapApp(startupSeq).catch(() => {
       if (startupSeq !== this.accountSessionSeq) {
@@ -853,12 +867,10 @@ struct Index {
       return;
     }
     // 对齐 Android v1.1.61 凭证恢复安全：若冷启时 Asset Store 因锁屏/瞬时故障未能读取凭证，切回前台自动重试恢复
-    if (SessionStore.isSessionRestoreIncomplete() && this.currentUser === null && this.webModalMode === 'none') {
-      ArkWebApiBridge.shared().restoreAuthCookiesFromStore().then((restored: boolean) => {
-        if (restored && this.currentUser === null) {
-          this.refreshSessionAndInitialData();
-        }
-      });
+    if ((this.sessionRestoreDeferred || SessionStore.isSessionRestoreIncomplete()) &&
+      this.currentUser === null && this.webModalMode === 'none') {
+      this.startBootstrap();
+      return;
     }
     if (pausedMs >= 15000) {
       // reapStaleRequests 内部已统一处理 >= 300s 休眠的去重重建，避免与 EntryAbility.onForeground 重复回收隐藏桥
@@ -1117,7 +1129,7 @@ struct Index {
   }
 
   private windowSupportsWideLayout(): boolean {
-    return shouldUseWideSplitLayout(this.windowWidthVp, this.windowHeightVp, this.foldStatus > 0);
+    return shouldUseWideSplitLayout(this.windowWidthVp, this.windowHeightVp);
   }
 
   private isWideSplitLayout(): boolean {
@@ -1220,10 +1232,28 @@ struct Index {
   }
 
   private effectiveDockTrailingWidthVp(): number {
-    if (this.isWideSplitLayout() && this.activeTab === 'home' && !this.readerCollapsed && this.activeTopicDetail !== null) {
-      return this.readerActionsWidthVp;
+    if (this.isWideSplitLayout() && this.isReaderPaneVisible() && this.activeTopicDetail !== null &&
+      !this.stacksReaderAboveDock()) {
+      const readerRightInset: number = this.feedCollapsed
+        ? Math.max(0, (this.usableContentWidthVp() - CENTERED_READER_MAX_WIDTH_VP) / 2) : 0;
+      return Math.max(240, this.readerActionsWidthVp) + readerRightInset;
     }
     return 0;
+  }
+
+  private stacksReaderAboveDock(): boolean {
+    return this.isWideSplitLayout() && this.isReaderPaneVisible() && this.activeTopicDetail !== null &&
+      this.usableContentWidthVp() < WIDE_LANDSCAPE_MIN_WIDTH_VP;
+  }
+
+  private rootDockClearanceVp(): number {
+    return floatingDockClearanceVp(this.bottomAvoidVp,
+      this.palette.isLightweight && this.effectiveDockTrailingWidthVp() === 0);
+  }
+
+  private splitFeedDockClearanceVp(): number {
+    return this.isWideHomeDualPaneVisible() && this.activeTopicDetail !== null && this.shouldShowFloatingBottomNav()
+      ? this.rootDockClearanceVp() : 0;
   }
 
   private onWindowGeometryChanged(): void {
@@ -1296,7 +1326,7 @@ struct Index {
     const isDark: boolean = this.appearanceMode === 'dark' ||
       (this.appearanceMode === 'system' && this.systemDark);
     this.enableAnimations = this.animationPreference && !this.lightweight;
-    this.palette = buildLinDoPalette(isDark, this.themeKey, this.lightweight);
+    this.palette = buildLinDoPalette(isDark, this.themeKey, this.lightweight, this.colorSchemePreset);
     AppStorage.setOrCreate<boolean>(LIGHTWEIGHT_STYLE_KEY, this.lightweight);
     EntryAbility.syncSystemBarForDarkMode(isDark);
   }
@@ -1347,16 +1377,25 @@ struct Index {
     return false;
   }
 
-  private resolveOpAvatarFromDetailOrKnown(detail: TopicDetail | null, topicId: number): string {
+  private resolveOpAvatarFromDetailOrKnown(detail: TopicDetail | null, topicId: number,
+    authorUsername: string): string {
+    const authorKey: string = authorUsername.trim().toLowerCase();
+    if (authorKey.length === 0) {
+      return '';
+    }
     if (detail !== null) {
       for (let i = 0; i < detail.posts.length; i++) {
-        if (detail.posts[i].postNumber === 1 && detail.posts[i].avatarTemplate.trim().length > 0) {
-          return detail.posts[i].avatarTemplate.trim();
+        const post = detail.posts[i];
+        if (post.postNumber === 1 && post.username.trim().toLowerCase() === authorKey &&
+          post.avatarTemplate.trim().length > 0) {
+          return post.avatarTemplate.trim();
         }
       }
     }
     const known: TopicSummary | null = this.findKnownTopicSummary(topicId);
-    return known !== null ? known.originalPoster.avatarTemplate.trim() : '';
+    return known !== null && known.originalPoster.username.trim().toLowerCase() === authorKey
+      ? known.originalPoster.avatarTemplate.trim()
+      : '';
   }
 
   private syncPinnedTopicMetadataFromDetail(detail: TopicDetail | null): void {
@@ -1377,7 +1416,7 @@ struct Index {
       cat !== undefined && cat.readRestricted,
       detail.tags,
       opAuthor,
-      this.resolveOpAvatarFromDetailOrKnown(detail, detail.id)
+      this.resolveOpAvatarFromDetailOrKnown(detail, detail.id, opAuthor)
     );
   }
 
@@ -1407,7 +1446,7 @@ struct Index {
     const authorUsername: string = detail !== null && detail.opUsername.trim().length > 0
       ? detail.opUsername.trim()
       : (known !== null ? known.originalPoster.username.trim() : '');
-    const avatarTemplate: string = this.resolveOpAvatarFromDetailOrKnown(detail, tid);
+    const avatarTemplate: string = this.resolveOpAvatarFromDetailOrKnown(detail, tid, authorUsername);
     const nowPinned: boolean = PinnedTopicsStore.toggle(
       tid,
       title,
@@ -1440,6 +1479,8 @@ struct Index {
     const snap: StoredPreferencesSnapshot = SessionStore.loadPreferences();
     this.appearanceMode = snap.appearance;
     this.themeKey = snap.themeKey;
+    this.colorSchemePreset = snap.colorSchemePreset;
+    this.browseOnGuestStartup = snap.guestChoice === 'browse';
     this.fontScaleIndex = snap.fontScaleIndex;
     this.isCompactFeed = snap.isCompactFeed;
     this.wideSplitEnabled = snap.wideSplitEnabled;
@@ -1540,19 +1581,24 @@ struct Index {
       return;
     }
     const hasCookie: boolean = restoredCookies || ArkWebApiBridge.shared().hasAuthCookie();
-
-    if (hasCookie || snap.guestEntered) {
-      this.showWelcome = false;
-      if (this.topics.length === 0) {
-        this.feedLoading = true;
-      }
+    this.sessionRestoreDeferred = !hasCookie && SessionStore.isSessionRestoreIncomplete();
+    // A remembered username does not prove authorization. Keep protected
+    // credentials intact and postpone guest/sign-in actions while storage is unavailable.
+    this.showWelcome = this.sessionRestoreDeferred || (!hasCookie && !snap.guestEntered);
+    if (this.topics.length === 0) {
+      this.feedLoading = !this.showWelcome;
     }
-
+    if (this.sessionRestoreDeferred) {
+      return;
+    }
     if (this.pendingDeepLink.length > 0) {
       this.onIncomingDeepLinkChanged();
     }
-
-    await this.refreshSessionAndInitialData();
+    if (hasCookie) {
+      await this.refreshSessionAndInitialData();
+    } else if (!this.showWelcome) {
+      await this.loadFeed(true, false);
+    }
   }
 
   private restoreOrClearFloorsForUsername(username: string): void {
@@ -1704,7 +1750,12 @@ struct Index {
     if (sessSeq !== this.accountSessionSeq) {
       return;
     }
-    if (this.homeReadyForSession) {
+    // A successful feed read can be followed by a transient session failure.
+    // Keep the next successful feed refresh eligible to confirm the same account.
+    if (!userRes.ok && !userRes.authRequired && ArkWebApiBridge.shared().hasAuthCookie()) {
+      this.pendingHomeSessionSeq = sessSeq;
+    }
+    if (this.homeReadyForSession && this.pendingHomeSessionSeq !== sessSeq) {
       this.schedulePostHomeWarmup(sessSeq);
     }
     if (this.currentUser !== null && this.pendingDirectChatRecipientAfterLogin.length > 0) {
@@ -2547,7 +2598,7 @@ struct Index {
       (this.isWideSplitLayout() || this.activeTopicId <= 0);
   }
 
-  private async fetchTopicFeedWithTimeout(
+  private fetchTopicFeedWithTimeout(
     sort: FeedSortKey,
     period: TopPeriodKey,
     catId: number,
@@ -2557,6 +2608,12 @@ struct Index {
     username: string,
     singleAttempt: boolean = false
   ): Promise<ApiResult<FeedPageResult>> {
+    return this.waitForFeedRequest(
+      DiscourseClient.fetchTopicFeed(sort, period, catId, catSlug, page, tag, username, false, singleAttempt)
+    );
+  }
+
+  private async waitForFeedRequest(request: Promise<ApiResult<FeedPageResult>>): Promise<ApiResult<FeedPageResult>> {
     let timeoutId: number = -1;
     try {
       const timeoutPromise: Promise<ApiResult<FeedPageResult>> = new Promise<ApiResult<FeedPageResult>>(
@@ -2567,10 +2624,9 @@ struct Index {
           }, FEED_REQUEST_TIMEOUT_MS);
         }
       );
-      return await Promise.race([
-        DiscourseClient.fetchTopicFeed(sort, period, catId, catSlug, page, tag, username, false, singleAttempt),
-        timeoutPromise
-      ]);
+      return await Promise.race([request, timeoutPromise]);
+    } catch (_err) {
+      return new ApiResult<FeedPageResult>(false, null, 0, '加载失败，请重试');
     } finally {
       if (timeoutId >= 0) {
         clearTimeout(timeoutId);
@@ -2647,7 +2703,7 @@ struct Index {
       this.pendingHomeSessionSeq === sessSeq && activeCustomRange === null && this.topics.length === 0;
     const initialGeneration = ArkWebApiBridge.shared().getSessionGen();
     let res: ApiResult<FeedPageResult> = activeCustomRange !== null
-      ? await DiscourseClient.fetchCustomRangeTopTopics(
+      ? await this.waitForFeedRequest(DiscourseClient.fetchCustomRangeTopTopics(
           activeCustomRange.afterDate,
           activeCustomRange.beforeDate,
           activeCustomRange.orderBy,
@@ -2656,7 +2712,7 @@ struct Index {
           this.selectedTag,
           reset ? 1 : Math.max(2, this.feedPage),
           isManualRefresh
-        )
+        ))
       : await this.fetchTopicFeedWithTimeout(
           this.feedSort,
           this.topPeriod,
@@ -4815,7 +4871,7 @@ struct Index {
         palette: this.palette,
         fontScale: this.currentFontScale(),
         topAvoidVp: this.topAvoidVp,
-        bottomClearanceVp: 96 + this.bottomAvoidVp,
+        bottomClearanceVp: this.splitFeedDockClearanceVp() > 0 ? 12 : 96 + this.bottomAvoidVp,
         isLoggedIn: this.currentUser !== null,
         currentUser: this.currentUser,
         sortKey: this.feedSort,
@@ -5206,6 +5262,8 @@ struct Index {
           fontScaleIndex: this.fontScaleIndex,
           appearanceMode: this.appearanceMode,
           themeKey: this.themeKey,
+          colorSchemePreset: this.colorSchemePreset,
+          browseOnGuestStartup: this.browseOnGuestStartup,
           isCompactFeed: this.isCompactFeed,
           wideSplitEnabled: this.wideSplitEnabled,
           enableAnimations: this.enableAnimations,
@@ -5324,6 +5382,15 @@ struct Index {
           onSelectTheme: (key: BrandThemeKey) => {
             this.themeKey = key;
             SessionStore.saveTheme(key);
+            this.rebuildPalette();
+          },
+          onSetBrowseOnGuestStartup: (browse: boolean) => {
+            this.browseOnGuestStartup = browse;
+            SessionStore.saveGuestChoice(browse ? 'browse' : 'welcome');
+          },
+          onSelectColorSchemePreset: (preset: ColorSchemePreset) => {
+            this.colorSchemePreset = preset;
+            SessionStore.saveColorSchemePreset(preset);
             this.rebuildPalette();
           },
           onSelectFontScaleIndex: (idx: number) => {
@@ -5623,6 +5690,8 @@ struct Index {
       fontScale: this.currentFontScale(),
       topAvoidVp: this.topAvoidVp,
       bottomAvoidVp: this.bottomAvoidVp,
+      dockClearanceVp: this.shouldShowFloatingBottomNav() ? this.rootDockClearanceVp() : 0,
+      stackedDockVp: this.stacksReaderAboveDock() ? this.rootDockClearanceVp() : 0,
       showBackButton: showBack,
       isWideSplit: this.isWideSplitLayout(),
       feedCollapsed: this.feedCollapsed,
@@ -5865,6 +5934,10 @@ struct Index {
       if (this.showWelcome) {
         WelcomeView({
           palette: this.palette,
+          sessionRestoreDeferred: this.sessionRestoreDeferred,
+          onRetrySessionRestore: () => {
+            this.startBootstrap();
+          },
           topAvoidVp: this.topAvoidVp,
           bottomAvoidVp: this.bottomAvoidVp,
           savedAccountCount: this.savedAccounts.length,
@@ -5900,6 +5973,7 @@ struct Index {
             this.showAccountSwitcher = true;
           },
           onBrowseGuest: (remember: boolean) => {
+            this.browseOnGuestStartup = remember;
             SessionStore.saveGuestChoice(remember ? 'browse' : 'welcome');
             this.feedLoading = true;
             this.feedInitialized = false;
@@ -5923,9 +5997,11 @@ struct Index {
                   maxWidth: this.isWideSplitLayout() && this.activeTab === 'home' && this.readerCollapsed ? COLLAPSED_FEED_MAX_WIDTH_VP : 10000
                 })
                 .height('100%')
+                .clip(true)
               }
               .width(this.primaryPaneWidthValue())
               .height('100%')
+              .padding({ bottom: this.splitFeedDockClearanceVp() })
               .clip(true)
               .alignItems(HorizontalAlign.Center)
               .backgroundColor(
@@ -5964,7 +6040,7 @@ struct Index {
                 .width('100%')
                 .constraintSize({
                   maxWidth: (this.isWideSplitLayout() && this.feedCollapsed) || (!this.isWideSplitLayout() && this.windowSupportsWideLayout())
-                    ? 860
+                    ? CENTERED_READER_MAX_WIDTH_VP
                     : 10000
                 })
                 .height('100%')

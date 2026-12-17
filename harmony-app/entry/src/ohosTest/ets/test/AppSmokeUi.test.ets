@@ -1,5 +1,5 @@
 import { describe, beforeAll, it, expect } from '@ohos/hypium';
-import { abilityDelegatorRegistry, Driver, ON, Component, Rect } from '@kit.TestKit';
+import { abilityDelegatorRegistry, Driver, ON, Component, Rect, MatchPattern } from '@kit.TestKit';
 import { window } from '@kit.ArkUI';
 import { Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -28,6 +28,16 @@ async function enterMainShellIfOnWelcome(driver: Driver): Promise<void> {
     await continueGuest.click();
     await driver.delayMs(1200);
   }
+}
+
+async function tapAtCenter(driver: Driver, id: string): Promise<void> {
+  const target: Component | null = await driver.findComponent(ON.id(id));
+  expect(target !== null).assertTrue();
+  if (target !== null) {
+    const bounds: Readonly<Rect> = await target.getBounds();
+    await driver.click(Math.floor((bounds.left + bounds.right) / 2), Math.floor((bounds.top + bounds.bottom) / 2));
+  }
+  await driver.waitForIdle(500, 3000);
 }
 
 export default function appSmokeUiTest(): void {
@@ -92,6 +102,11 @@ export default function appSmokeUiTest(): void {
     it('home_toolbarHasFourAlignedIconsAndExclusiveInlineFilters', 0, async () => {
       await enterMainShellIfOnWelcome(driver);
       await driver.waitForIdle(500, 3000);
+      const hot = await driver.findComponent(ON.id('feed_sort_hot'));
+      const top = await driver.findComponent(ON.id('feed_sort_top'));
+      expect(hot !== null && top !== null).assertTrue();
+      expect(await driver.findComponent(ON.text('热门')) !== null).assertTrue();
+      expect(await driver.findComponent(ON.text('排行榜')) !== null).assertTrue();
       const buttons: Component[] = [];
       for (const id of ['home_feed_category_filter_btn', 'home_feed_tag_filter_btn',
         'home_feed_refresh_btn', 'home_feed_layout_btn']) {
@@ -112,26 +127,31 @@ export default function appSmokeUiTest(): void {
         expect(Math.abs(bounds.right - bounds.left - (first.right - first.left)) <= 1).assertTrue();
         end = bounds.right;
       }
-      expect(await driver.findComponent(ON.text('分类')) === null).assertTrue();
-      await buttons[0].click();
-      await driver.waitForIdle(400, 2500);
-      expect(await driver.findComponent(ON.id('home_category_filter_panel')) !== null).assertTrue();
-      await buttons[1].click();
-      await driver.waitForIdle(400, 2500);
-      expect(await driver.findComponent(ON.id('home_category_filter_panel')) === null).assertTrue();
-      expect(await driver.findComponent(ON.id('home_tag_filter_panel')) !== null).assertTrue();
-      await buttons[1].click();
-      await driver.waitForIdle(400, 2500);
-      expect(await driver.findComponent(ON.id('home_tag_filter_panel')) === null).assertTrue();
+      const category = 'home_category_filter_panel';
+      const tags = 'home_tag_filter_panel';
+      const expectFilterState = async (categoryOpen: boolean, tagsOpen: boolean): Promise<void> => {
+        expect((await driver.findComponent(ON.id(category)) !== null) === categoryOpen).assertTrue();
+        expect((await driver.findComponent(ON.id(tags)) !== null) === tagsOpen).assertTrue();
+      };
+      await expectFilterState(false, false);
+      await tapAtCenter(driver, 'home_feed_category_filter_btn');
+      await expectFilterState(true, false);
+      await tapAtCenter(driver, 'home_feed_tag_filter_btn');
+      await expectFilterState(false, true);
+      await tapAtCenter(driver, 'home_feed_category_filter_btn');
+      await expectFilterState(true, false);
+      await tapAtCenter(driver, 'home_feed_category_filter_btn');
+      await expectFilterState(false, false);
+      await tapAtCenter(driver, 'home_feed_tag_filter_btn');
+      await expectFilterState(false, true);
+      await tapAtCenter(driver, 'home_feed_tag_filter_btn');
+      await expectFilterState(false, false);
     });
 
     it('search_userScopeHidesPostFiltersAndRestoresThemOnReturn', 0, async () => {
       await enterMainShellIfOnWelcome(driver);
       await driver.waitForIdle(400, 2500);
-      const search = await driver.findComponent(ON.id('home_global_search'));
-      expect(search !== null).assertTrue();
-      await search?.click();
-      await driver.waitForIdle(400, 2500);
+      await tapAtCenter(driver, 'home_global_search');
       const users = await driver.findComponent(ON.id('search_scope_users'));
       expect(users !== null).assertTrue();
       expect(await driver.findComponent(ON.text('更多筛选')) !== null).assertTrue();
@@ -144,22 +164,47 @@ export default function appSmokeUiTest(): void {
       await all?.click();
       await driver.waitForIdle(400, 2500);
       expect(await driver.findComponent(ON.text('更多筛选')) !== null).assertTrue();
-      const back = await driver.findComponent(ON.id('search_back'));
-      expect(back !== null).assertTrue();
-      await back?.click();
-      await driver.waitForIdle(400, 2500);
+      await tapAtCenter(driver, 'search_back');
+      expect(await driver.findComponent(ON.id('global_search_input')) === null).assertTrue();
+      expect(await driver.findComponent(ON.id('home_global_search')) !== null).assertTrue();
+    });
+
+    it('discoverAndMessages_headerControlsReachTheirTargets', 0, async () => {
+      await enterMainShellIfOnWelcome(driver);
+      await tapAtCenter(driver, 'bottom_nav_DISCOVER');
+      await tapAtCenter(driver, 'discover_mini_apps');
+      expect(await driver.findComponent(ON.text('应用广场')) !== null).assertTrue();
+      await driver.pressBack();
+      await driver.waitForIdle(500, 3000);
+      expect(await driver.findComponent(ON.text('应用广场')) === null).assertTrue();
+      await tapAtCenter(driver, 'discover_search');
+      expect(await driver.findComponent(ON.id('global_search_input')) !== null).assertTrue();
+      await tapAtCenter(driver, 'search_back');
+      expect(await driver.findComponent(ON.id('global_search_input')) === null).assertTrue();
+      expect(await driver.findComponent(ON.id('discover_search')) !== null).assertTrue();
+
+      await tapAtCenter(driver, 'bottom_nav_MESSAGES');
+      if (await driver.findComponent(ON.id('messages_header_login')) !== null) {
+        await tapAtCenter(driver, 'messages_header_login');
+        expect(await driver.findComponent(ON.text('继续游客浏览')) !== null).assertTrue();
+        await driver.pressBack();
+        await driver.waitForIdle(500, 3000);
+        expect(await driver.findComponent(ON.text('继续游客浏览')) === null).assertTrue();
+      } else {
+        await tapAtCenter(driver, 'messages_header_tab_pm');
+        expect(await driver.findComponent(ON.id('messages_header_compose_pm')) !== null).assertTrue();
+        await tapAtCenter(driver, 'messages_header_tab_notifications');
+        expect(await driver.findComponent(ON.id('messages_header_compose_pm')) === null).assertTrue();
+      }
+      await tapAtCenter(driver, 'bottom_nav_HOME');
+      expect(await driver.findComponent(ON.id('home_global_search')) !== null).assertTrue();
     });
 
     it('dock_tapsReachAllFourPagesAndOpenPublishWithoutChangingTabs', 0, async () => {
       await enterMainShellIfOnWelcome(driver);
       // Tap the visible row, including the non-page Publish action. Checking
       // that a label exists alone misses broken hit testing on a glass bar.
-      const tap = async (item: string): Promise<void> => {
-        const slot = await driver.findComponent(ON.id('bottom_nav_' + item));
-        expect(slot !== null).assertTrue();
-        await slot?.click();
-        await driver.waitForIdle(400, 3000);
-      };
+      const tap = (item: string): Promise<void> => tapAtCenter(driver, 'bottom_nav_' + item);
       await tap('DISCOVER');
       expect(await driver.findComponent(ON.text('微应用')) !== null).assertTrue();
       await tap('MESSAGES');
@@ -231,6 +276,63 @@ export default function appSmokeUiTest(): void {
         await homeTab.click();
         await driver.delayMs(600);
       }
+    });
+
+    it('reader_moreButtonShowsActionsAndBackClosesOnlyTheToolbar', 0, async () => {
+      await enterMainShellIfOnWelcome(driver);
+      const topic = await driver.waitForComponent(ON.id('home_topic_', MatchPattern.STARTS_WITH), 15000);
+      expect(topic !== null).assertTrue();
+      await topic?.click();
+      const more = await driver.waitForComponent(ON.id('reader_more_actions'), 15000);
+      expect(more !== null).assertTrue();
+      expect(await driver.findComponent(ON.id('reader_secondary_actions')) === null).assertTrue();
+      await tapAtCenter(driver, 'reader_more_actions');
+      const actions = await driver.waitForComponent(ON.id('reader_secondary_actions'), 2500);
+      expect(actions !== null).assertTrue();
+      expect(await driver.findComponent(ON.text('沉浸阅读')) !== null).assertTrue();
+      await driver.pressBack();
+      await driver.waitForIdle(350, 2500);
+      expect(await driver.findComponent(ON.id('reader_secondary_actions')) === null).assertTrue();
+      expect(await driver.findComponent(ON.id('reader_more_actions')) !== null).assertTrue();
+      await tapAtCenter(driver, 'reader_more_actions');
+      expect(await driver.findComponent(ON.id('reader_secondary_actions')) !== null).assertTrue();
+      await tapAtCenter(driver, 'reader_more_actions');
+      expect(await driver.findComponent(ON.id('reader_secondary_actions')) === null).assertTrue();
+      const viewport = await driver.findComponent(ON.id('reader_post_viewport'));
+      const toolbar = await driver.findComponent(ON.id('reader_top_toolbar'));
+      const controls = await driver.findComponent(ON.id('reader_action_group'));
+      expect(viewport !== null && toolbar !== null && controls !== null).assertTrue();
+      if (viewport !== null && toolbar !== null && controls !== null) {
+        const page = await viewport.getBounds();
+        const header = await toolbar.getBounds();
+        const actions = await controls.getBounds();
+        expect(page.top >= header.bottom && page.bottom <= actions.top).assertTrue();
+        const navigation = await driver.findComponent(ON.id('main_navigation_dock'));
+        if (navigation !== null) {
+          const dock = await navigation.getBounds();
+          expect(page.bottom <= dock.top && (actions.bottom <= dock.top || actions.left >= dock.right)).assertTrue();
+        }
+      }
+
+      await tapAtCenter(driver, 'reader_floor_jump_button');
+      expect(await driver.findComponent(ON.id('reader_floor_navigator')) !== null).assertTrue();
+      await driver.pressBack();
+      await driver.waitForIdle(350, 2500);
+      expect(await driver.findComponent(ON.id('reader_floor_navigator')) === null).assertTrue();
+      await tapAtCenter(driver, 'reader_reply_button');
+      const editor = await driver.findComponent(ON.text('回复话题'));
+      const guestGate = await driver.findComponent(ON.text('登录后参与回复讨论'));
+      expect(editor !== null || guestGate !== null).assertTrue();
+      await driver.pressBack();
+      await driver.waitForIdle(350, 2500);
+      if (await driver.findComponent(ON.text('回复话题')) !== null) {
+        await driver.pressBack();
+        await driver.waitForIdle(350, 2500);
+      }
+      expect(await driver.findComponent(ON.id('reader_more_actions')) !== null).assertTrue();
+      await driver.pressBack();
+      await driver.waitForIdle(350, 2500);
+      expect(await driver.findComponent(ON.id('home_global_search')) !== null).assertTrue();
     });
 
     it('feed_scrollGestureRemainsStableWithoutCrash', 0, async () => {

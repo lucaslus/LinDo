@@ -1,4 +1,3 @@
-import { TitleGlass } from '../core/theme/ImmersiveGlass';
 import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { inputMethod } from '@kit.IMEKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
@@ -1055,7 +1054,13 @@ export struct GlobalSearchOverlay {
   build() {
     Column() {
       Column() {
-      GlassTitleBar({ palette: this.palette, initialHeight: this.topAvoidVp + 52 }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        GlassTitleBar({
+          palette: this.palette,
+          heightVp: this.topAvoidVp + 52,
+          surfaceColor: this.frostedHeaderBg(),
+          surfaceBorder: { width: { bottom: 0.5 }, color: this.palette.hairline }
+        })
         Column() {
           Row() {
             Stack({ alignContent: Alignment.Center }) {
@@ -1091,9 +1096,8 @@ export struct GlobalSearchOverlay {
         }
         .width('100%')
         .padding({ top: this.topAvoidVp })
-        .attributeModifier(new TitleGlass(this.palette, this.frostedHeaderBg(),
-          { width: { bottom: 0.5 }, color: this.palette.hairline }))
       }
+      .width('100%')
 
       // 42vp 搜索输入栏
       Row({ space: 8 }) {

@@ -109,9 +109,17 @@ resolve_hdc_target() {
     echo "$explicit"
     return 0
   fi
-  local first_target=""
-  first_target="$("$HDC_BIN" list targets 2>/dev/null | tr -d '\r' | grep -v '^\[Empty\]$' | grep -v '^$' | head -n 1 || true)"
-  echo "$first_target"
+  local target=""
+  while IFS= read -r target; do
+    if [[ -z "$target" || "$target" == '[Empty]' ]]; then
+      continue
+    fi
+    if [ "$("$HDC_BIN" -t "$target" shell 'param get bootevent.boot.completed' 2>/dev/null | tr -d '\r')" = "true" ]; then
+      printf '%s\n' "$target"
+      return 0
+    fi
+  done < <("$HDC_BIN" list targets 2>/dev/null | tr -d '\r')
+  return 0
 }
 
 run_on_target() {
@@ -160,39 +168,71 @@ run_on_target() {
 
 boot_emulator_if_needed() {
   local hvd_name="$1"
-  local existing_target=""
-  existing_target="$(resolve_hdc_target "")"
-  if [ -n "$existing_target" ]; then
-    echo "$existing_target"
-    return 0
+  local emulator_info=""
+  if ! emulator_info="$("$EMULATOR_BIN" -list -details 2>/dev/null | python3 -c '
+import json, sys
+try:
+    emulators = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+name = sys.argv[1]
+for emu in emulators:
+    if emu.get("name") and (not name or emu["name"] == name):
+        print(emu["name"], emu.get("isRunning", "false"), emu.get("hw.hdc.port", "notset"), sep="\t")
+        break
+else:
+    sys.exit(1)
+' "$hvd_name")"; then
+    echo "ERROR: No matching local HarmonyOS emulator. Create one in DevEco Studio Device Manager." >&2
+    return 1
   fi
 
-  if [ -z "$hvd_name" ]; then
-    hvd_name="$("$EMULATOR_BIN" -list 2>/dev/null | tr -d '\r' | grep -v '^\[Empty\]$' | grep -v '^$' | head -n 1 || true)"
+  local running="" port="" launch_log="" target_id=""
+  IFS=$'\t' read -r hvd_name running port <<< "$emulator_info"
+  if [ "$running" != "true" ]; then
+    port="$(python3 - <<'PYTHON'
+import socket
+for port in range(15555, 16556):
+    with socket.socket() as listener:
+        try:
+            listener.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        print(port)
+        break
+else:
+    raise SystemExit("No local emulator HDC port is available")
+PYTHON
+)" || return 1
+    launch_log="$(mktemp /tmp/lindo-harmony-emulator.XXXXXX)"
+    echo "=== Starting HarmonyOS Emulator '$hvd_name' (log: $launch_log) ===" >&2
+    nohup "$EMULATOR_BIN" -start "$hvd_name" -hdcport "$port" </dev/null >"$launch_log" 2>&1 &
   fi
-  if [ -z "$hvd_name" ]; then
-    echo "ERROR: No local HarmonyOS emulator image found ('$EMULATOR_BIN -list' is empty)." >&2
-    echo "Open DevEco Studio -> Tools -> Device Manager -> New Emulator to download a Phone/Foldable image first." >&2
-    exit 1
+  if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Running emulator '$hvd_name' has no HDC port in Device Manager." >&2
+    return 1
   fi
 
-  echo "=== Starting HarmonyOS Emulator '$hvd_name' ===" >&2
-  nohup "$EMULATOR_BIN" -start "$hvd_name" >/tmp/lindo-harmony-emulator.log 2>&1 &
+  # Never fall back to the first HDC target. It may be the owner's USB phone.
+  target_id="127.0.0.1:$port"
   for _ in $(seq 1 90); do
-    sleep 2
-    existing_target="$(resolve_hdc_target "")"
-    if [ -n "$existing_target" ]; then
-      # Wait for boot completion
-      local boot_ok=""
-      boot_ok="$("$HDC_BIN" -t "$existing_target" shell "param get bootevent.boot.completed" 2>/dev/null | tr -d '\r' || true)"
-      if [ "$boot_ok" = "true" ]; then
-        echo "$existing_target"
-        return 0
-      fi
+    local boot_ok=""
+    if [ -n "$launch_log" ] && grep -qE 'Unable to start the emulator|Please agree to the agreement first' "$launch_log"; then
+      echo "ERROR: DevEco could not start '$hvd_name'. Inspect $launch_log." >&2
+      return 1
     fi
+    if ! "$HDC_BIN" list targets 2>/dev/null | tr -d '\r' | grep -Fxq "$target_id"; then
+      "$HDC_BIN" tconn "$target_id" >/dev/null 2>&1 || true
+    fi
+    boot_ok="$("$HDC_BIN" -t "$target_id" shell 'param get bootevent.boot.completed' 2>/dev/null | tr -d '\r' || true)"
+    if [ "$boot_ok" = "true" ]; then
+      printf '%s\n' "$target_id"
+      return 0
+    fi
+    sleep 2
   done
-  echo "ERROR: Timed out waiting for emulator '$hvd_name' to boot (see /tmp/lindo-harmony-emulator.log)." >&2
-  exit 1
+  echo "ERROR: Timed out waiting for '$hvd_name' on $target_id. ${launch_log:+Log: $launch_log}" >&2
+  return 1
 }
 
 case "$MODE" in

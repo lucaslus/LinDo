@@ -36,7 +36,8 @@ export class LinDoCopy {
 
   // 首页排序与周期
   static readonly SORT_LATEST: string = '动态';
-  static readonly SORT_TOP: string = '热门';
+  static readonly SORT_HOT: string = '热门';
+  static readonly SORT_TOP: string = '排行榜';
   static readonly SORT_NEW: string = '新帖';
   static readonly SORT_UNREAD: string = '未读';
   static readonly SORT_FOLLOW: string = '关注';

@@ -7,6 +7,7 @@ import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme
 import { DEFAULT_NAV_ORDER, NavigationItemKey } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import { AppIconArtworkKey, LinDoIconArtworkView } from '../ui/LinDoAppIcon';
+import { DOCK_BOTTOM_GAP_VP, FLAT_DOCK_HEIGHT_VP, FLOATING_DOCK_HEIGHT_VP, FLOATING_DOCK_TOP_GAP_VP } from '../state/AppState';
 
 @Component
 struct BottomNavSlot {
@@ -342,7 +343,7 @@ export struct FloatingBottomNav {
       .vertical(false)
       .scrollable(false)
       .barOverlap(true)
-      .barHeight(57)
+      .barHeight(FLOATING_DOCK_HEIGHT_VP)
       .divider(null)
       .barFloatingStyle({
         barSideMargin: 0,
@@ -352,7 +353,7 @@ export struct FloatingBottomNav {
         systemMaterial: immersiveMaterial(this.palette, 'navigation')
       })
       .width('100%')
-      .height(57)
+      .height(FLOATING_DOCK_HEIGHT_VP)
       .hitTestBehavior(HitTestMode.None)
       .accessibilityLevel('no-hide-descendants')
     }
@@ -431,7 +432,7 @@ export struct FloatingBottomNav {
       })
     }
     .width('100%')
-    .height(this.dockedFlat() ? 59 : 57)
+    .height(this.dockedFlat() ? FLAT_DOCK_HEIGHT_VP : FLOATING_DOCK_HEIGHT_VP)
     .padding({ left: this.dockedFlat() ? 4 : 5, right: this.dockedFlat() ? 4 : 5,
       top: this.dockedFlat() ? 5 : 4, bottom: this.dockedFlat() ? 5 : 4 })
   }
@@ -450,8 +451,9 @@ export struct FloatingBottomNav {
       }
       .width('100%')
       .constraintSize({ maxWidth: this.computedDockMaxWidth() })
-      .height(this.dockedFlat() ? 59 : 57)
-      .translate({ x: this.wideCollisionOffsetVp(), y: 0 })
+      .height(this.dockedFlat() ? FLAT_DOCK_HEIGHT_VP : FLOATING_DOCK_HEIGHT_VP)
+      .margin({ right: -2 * this.wideCollisionOffsetVp() })
+      .id('main_navigation_dock')
       .animation({
         duration: this.enableAnimations ? 220 : 0,
         curve: Curve.FastOutSlowIn
@@ -464,8 +466,8 @@ export struct FloatingBottomNav {
     .padding({
       left: this.dockHorizontalPaddingVp(),
       right: this.dockHorizontalPaddingVp(),
-      top: this.dockedFlat() ? 0 : 6,
-      bottom: this.bottomAvoidVp + (this.dockedFlat() ? 0 : 10)
+      top: this.dockedFlat() ? 0 : FLOATING_DOCK_TOP_GAP_VP,
+      bottom: this.bottomAvoidVp + (this.dockedFlat() ? 0 : DOCK_BOTTOM_GAP_VP)
     })
     .onAreaChange((_oldA: Area, newA: Area) => {
       const w: number = Number(newA.width);

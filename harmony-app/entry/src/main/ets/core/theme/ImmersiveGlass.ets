@@ -71,18 +71,20 @@ export class TitleGlass implements AttributeModifier<CommonAttribute> {
   private border: BorderOptions;
   private shadow?: ShadowOptions;
   private interactive: boolean;
+  private allowNative: boolean;
 
   constructor(palette: LinDoPalette, background: ResourceColor, border: BorderOptions,
-    shadow?: ShadowOptions, interactive: boolean = false) {
+    shadow?: ShadowOptions, interactive: boolean = false, allowNative: boolean = false) {
     this.palette = palette;
     this.background = background;
     this.border = border;
     this.shadow = shadow;
     this.interactive = interactive;
+    this.allowNative = allowNative;
   }
 
   applyNormalAttribute(component: CommonAttribute): void {
-    if (useImmersiveGlass(this.palette.isLightweight)) {
+    if (this.allowNative && useImmersiveGlass(this.palette.isLightweight)) {
       if (deviceInfo.apiAvailable('26.0.0')) {
         component.systemMaterial(new uiMaterial.ImmersiveMaterial({
           style: this.shadow ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,

@@ -319,18 +319,32 @@ function verifyMobileUi() {
   assert.doesNotMatch(feed+toolbar,/Text\(LinDoCopy.CATEGORY_FILTER_TOGGLE\)|# 浏览标签/)
   assert.match(toolbar,/control\('AppsGrid', 22,[\s\S]+control\('FaTag', 17,[\s\S]+sizeVp: 20,[\s\S]+'LayoutCards', 19/)
   assert.match(feed,/this\.categoryOption\(null,[\s\S]*FeedTagFilterPanel\(/)
-  const {Filters}=load('filters', 'export class Filters {'+
-    part(feed,'  private dismissFilters()', '  private handleScrollIndex(')+'}')
+  const scrollSources={DRAG:0,FLING:1,OTHER_USER_INPUT:3,SCROLL_BAR:4,SCROLLER:6,SCROLLER_ANIMATION:7}
+  lib.ScrollSource=scrollSources
+  const {Filters}=load('filters', 'import {ScrollSource} from "mocks"; export class Filters {'+
+    part(feed,'  private dismissFilters()', '  private updateHeaderHeight(')+'}')
   const filters=Object.assign(new Filters(),{categoryBarExpanded:false,tagBarExpanded:false,
+    topics:[],loadMoreError:false,hasMore:false,getBodyTopics:()=>[],
+    getUIContext:()=>({vp2px:value=>value*2}),
     runSafeAnimateTo:(_,fn)=>fn(),onSetTagBar:v=>{filters.tagBarExpanded=v}})
   for(const [tag, catOpen, tagOpen] of [[false,true,false],[true,false,true],[false,true,false],[false,false,false],
     [true,false,true],[true,false,false]]) {
     filters.toggleFilter(tag)
     assert.deepEqual([filters.categoryBarExpanded,filters.tagBarExpanded],[catOpen,tagOpen])
   }
-  filters.toggleFilter(true)
-  filters.dismissFilters()
-  assert.equal(filters.tagBarExpanded,false)
+  for(const tag of [false,true]) {
+    filters.toggleFilter(tag)
+    // Inserting the panel changes the visible index and can move the header spacer.
+    filters.handleScrollIndex(2,4)
+    filters.handleFilterScroll(100,scrollSources.SCROLLER_ANIMATION)
+    filters.handleFilterScroll(100,scrollSources.FLING)
+    assert.deepEqual([filters.categoryBarExpanded,filters.tagBarExpanded],[!tag,tag])
+    filters.handleFilterScroll(10,scrollSources.DRAG)
+    assert.deepEqual([filters.categoryBarExpanded,filters.tagBarExpanded],[!tag,tag])
+    filters.handleFilterScroll(3,scrollSources.DRAG)
+    assert.deepEqual([filters.categoryBarExpanded,filters.tagBarExpanded],[false,false])
+  }
+  Report('home_filter_input',{toggles:6,layoutAndProgrammaticScrollKeptOpen:2,dragDismissed:2})
   const {localTagPool,feedTagSuggestions,cleanFeedTag}=load('tag filtering',
     'import {SearchTagItem} from "models";'+part(read('ui/FeedTagFilterPanel'),'const CURATED:', '@Component'))
   const pool=localTagPool([{tags:['Alpine','Linux','Docker']},{tags:['#linux','LINUX','Docker']}])
@@ -454,6 +468,10 @@ function verifyImmersiveGlass() {
       assert.equal(api.immersiveMaterial(palette,'navigation')?.options.style,native?'thin':undefined)
       calls.length=0
       new api.TitleGlass(palette,'tint',{width:1},{radius:4}).applyNormalAttribute(component)
+      assert.deepEqual(calls.slice(0,3),[['backgroundColor','tint'],
+        ['backgroundBlurStyle',lite?'none':'blur',{colorMode:'dark'}],['border',{width:1}]])
+      calls.length=0
+      new api.TitleGlass(palette,'tint',{width:1},{radius:4},false,true).applyNormalAttribute(component)
       if(native) {
         assert.deepEqual(calls.map(c=>c[0]),['systemMaterial'])
         const darkTint=api.immersiveMaterial(palette,'navigation').options.materialColor
@@ -462,12 +480,10 @@ function verifyImmersiveGlass() {
         assert.equal(calls[0][1].options.materialColor,darkTint)
         assert.equal(calls[0][1].options.style,'regular')
         assert.equal(calls[0][1].options.lightEffect,null)
-        new api.TitleGlass(palette,'tint',{},undefined).applyNormalAttribute(component)
+        new api.TitleGlass(palette,'tint',{},undefined,false,true).applyNormalAttribute(component)
         assert.equal(calls[1][1].options.style,'thin')
         assert.equal(calls[1][1].options.applyShadow,false)
-        new api.TitleGlass(palette,'tint',{},{radius:4},true).applyNormalAttribute(component)
-        assert.equal(calls[2][1].options.interactive,true)
-        assert.ok(calls[2][1].options.lightEffect)
+        assert.equal(calls[0][1].options.interactive,false)
       } else {
         assert.deepEqual(calls.slice(0,3),[['backgroundColor','tint'],
           ['backgroundBlurStyle',lite?'none':'blur',{colorMode:'dark'}],['border',{width:1}]])
@@ -507,6 +523,91 @@ function verifyImmersiveGlass() {
   assert.doesNotMatch(background,/BottomNavSlot|onTabBarClick/)
   assert.match(nav,/BottomNavSlot\(\{[\s\S]*onTap:[\s\S]*this.handleSlotTap\(item\)/)
   Report('immersive_glass',{checks,readerPalettes:6,dockEvents:events})
+}
+
+function verifyGlassInputLayers() {
+  const titleBar=read('ui/GlassTitleBar')
+  assert.doesNotMatch(titleBar,/@BuilderParam|\.on(?:Click|Touch|KeyEvent)\(|\.gesture\(/)
+  assert.match(titleBar,/\.position\(\{ x: 0, y: 0 \}\)\s*\.hitTestBehavior\(HitTestMode\.None\)\s*\.accessibilityLevel\('no-hide-descendants'\)/)
+
+  const titleClients=new Set()
+  const nativeTitleOwners=[]
+  for(const file of fs.readdirSync(root,{recursive:true}).filter(file=>file.endsWith('.ets'))) {
+    const name=file.slice(0,-4)
+    const src=read(name)
+    for(const call of src.matchAll(/\bGlassTitleBar\(\{[\s\S]*?\}\)\s*(\{)?/g)) {
+      assert.equal(call[1],undefined,name+' puts controls inside the native title')
+      titleClients.add(name)
+    }
+    if(/\bNavigation\(\)[\s\S]*\.title\(\{\s*builder:/.test(src)) nativeTitleOwners.push(name)
+  }
+  assert.deepEqual(nativeTitleOwners,['ui/GlassTitleBar'])
+  for(const name of ['components/GlobalSearchOverlay','pages/DiscoverTabView','pages/FeedTabView',
+    'pages/MessagesTabView','pages/TopicDetailView']) assert.ok(titleClients.has(name),name)
+  const dock=read('components/FloatingBottomNav')
+  const classicBackground=part(dock,'  private classicBackground()', '  private dockControls()')
+  assert.match(classicBackground,/\.hitTestBehavior\(HitTestMode\.None\)/)
+  assert.match(dock,/this.nativeBackground\(\)[\s\S]*this.classicBackground\(\)[\s\S]*this.dockControls\(\)/)
+  Report('glass_input_layers',{titleClients:titleClients.size,dockBackgrounds:2})
+}
+
+function verifyFoldedReaderActions() {
+  const index=read('pages/Index')
+  const {ReaderDock}=load('reader dock layout',
+    'import { shouldUseWideSplitLayout, WIDE_LANDSCAPE_MIN_WIDTH_VP, CENTERED_READER_MAX_WIDTH_VP, floatingDockClearanceVp } from "AppState"; export class ReaderDock {'+
+    part(index,'  private windowSupportsWideLayout()', '  private computedLeftPaneWidthVp()')+
+    part(index,'  private isWideHomeDualPaneVisible()', '  private onWindowGeometryChanged()')+'}')
+  const cases=[
+    {width:390,height:844,narrow:true},
+    {width:738,height:807,stacked:true},
+    {width:850,height:927,shared:true},
+    {width:1280,height:804,shared:true,foldedList:true},
+    {width:738,height:807,stacked:true,lite:true},
+    {width:738,height:807,stacked:true,ime:true}
+  ]
+  for(const scene of cases) {
+    const shell=Object.assign(new ReaderDock(),{windowWidthVp:scene.width,windowHeightVp:scene.height,
+      leftAvoidVp:0,rightAvoidVp:0,bottomAvoidVp:16,wideSplitEnabled:true,activeTab:'home',
+      readerCollapsed:false,feedCollapsed:!!scene.foldedList,activeTopicDetail:{id:1},activeTopicId:1,
+      mobileShowingDetail:true,keyboardHeightVp:scene.ime?260:0,communityDirectoryMode:'none',
+      palette:{isLightweight:!!scene.lite},readerActionsWidthVp:266})
+    assert.equal(shell.stacksReaderAboveDock(),!!scene.stacked)
+    assert.equal(shell.shouldShowFloatingBottomNav(),!scene.ime&&!scene.narrow)
+    const trailing=shell.effectiveDockTrailingWidthVp()
+    assert.equal(trailing,scene.shared?266+(scene.foldedList?210:0):0)
+    const dock=shell.shouldShowFloatingBottomNav()?shell.rootDockClearanceVp():0
+    assert.equal(dock,scene.ime||scene.narrow?0:scene.lite?75:89)
+    assert.equal(shell.splitFeedDockClearanceVp(),scene.foldedList?0:dock)
+    const controls=state.readerControlsBottomVp(shell.bottomAvoidVp,scene.stacked?shell.rootDockClearanceVp():0)
+    assert.equal(controls,scene.stacked?(scene.lite?83:97):26)
+    assert.equal(state.readerViewportBottomVp(controls,102,dock,!!scene.ime),scene.ime?0:Math.max(controls+102,dock)+6)
+  }
+  const reader=read('pages/TopicDetailView')
+  assert.match(reader,/\.clip\(true\)\s*\.id\('reader_post_viewport'\)/)
+  assert.match(reader,/\.padding\(\{ top: this.detail !== null \? this.topBarClearanceVp\(\) : 0,\s*bottom: this.detail !== null \? this.viewportBottomVp\(\) : 0 \}\)/)
+  const dock=read('components/FloatingBottomNav')
+  assert.match(dock,/\.margin\(\{ right: -2 \* this.wideCollisionOffsetVp\(\) \}\)\s*\.id\('main_navigation_dock'\)/)
+
+  const {ReaderJump}=load('reader jumps with clipped viewport',
+    'import { ScrollAlign, LengthMetrics } from "scroll"; export class ReaderJump {'+
+    part(reader,'  private scrollToLoadedFloor(', '  aboutToDisappear()')+'}')
+  const queued=[]
+  const scrolled=[]
+  const jump=Object.assign(new ReaderJump(),{detail:{id:1,posts:[{postNumber:1},{postNumber:2},{postNumber:3}]},
+    disposed:false,scrollSettleSeq:0,firstVisibleIdx:0,earlierUnloadedIds:()=>[],armSuppressAutoLoadEarlier:noop,
+    listScroller:{scrollToIndex:(...args)=>scrolled.push(args)},scheduleSafeTimeout:fn=>queued.push(fn)})
+  const {ScrollAlign,LengthMetrics}=lib
+  try {
+    lib.ScrollAlign={START:'start',END:'end'}
+    lib.LengthMetrics={vp:value=>value}
+    assert.equal(jump.scrollToLoadedFloor(2,false,false),true)
+    queued.splice(0).forEach(fn=>fn())
+    assert.deepEqual(scrolled.splice(0),[[2,false,'start'],[2,false,'start']])
+    assert.equal(jump.scrollToLoadedFloor(3,true,false,true),true)
+    queued.splice(0).forEach(fn=>fn())
+    assert.deepEqual(scrolled,Array(4).fill([3,false,'end',{extraOffset:12}]))
+  } finally {Object.assign(lib,{ScrollAlign,LengthMetrics})}
+  Report('folded_reader_actions',{layouts:cases.length,ordinaryJump:true,replyFooterJump:true})
 }
 
 function verifyLoginRoutes() {
@@ -603,11 +704,157 @@ async function verifyDesktopIconChanges() {
   Report('desktop_icons',{alternates:names.length,selection:true,restore:true,inFlight:true,failure:true,legacy:true})
 }
 
+async function verifyAndroidParity() {
+  const index=read('pages/Index')
+  const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, DiagnosticLogger} from "api"; export class Bootstrap {'+
+    part(index,'  private async bootstrapApp(', '  private restoreOrClearFloorsForUsername(')+'}')
+  const saved={...lib}
+  try {
+    for(const [available,deferred,guest,expected] of [
+      [false,false,false,'welcome'],[false,false,true,'feed'],[false,true,true,'deferred'],[true,false,false,'session']
+    ]) {
+      const events=[]
+      const boot=Object.assign(new Bootstrap(),{accountSessionSeq:1, showWelcome:false,pendingDeepLink:'',topics:[],
+        hydrateCachedStateSync:()=>({lastUsername:'previous-account',guestEntered:guest}),
+        getUIContext:()=>({getHostContext:()=>({})}),syncPinnedTopicsOwner:noop,refreshEchStatusState:noop,
+        loadFeed:async()=>events.push('feed'),refreshSessionAndInitialData:async()=>events.push('session')})
+      lib.SessionStore={init:async()=>{},whenReady:async()=>{},loadLastViewedFloors:()=>'',loadTrustedExternalHosts:()=>[],
+        loadSavedAccounts:async()=>[],loadPendingAddAccountBackupCookies:async()=>'',isSessionRestoreIncomplete:()=>deferred}
+      lib.TopicLastViewedFloorStore={restore:noop}
+      lib.EchGatewayBridge={initializeAndApply:async()=>{}}
+      lib.ArkWebApiBridge={shared:()=>({prepareStartupBrowser:async()=>{},hasAuthCookie:()=>available,
+        restoreAuthCookiesFromStore:async()=>available})}
+      await boot.bootstrapApp(1)
+      assert.equal(boot.sessionRestoreDeferred,expected==='deferred')
+      assert.equal(boot.showWelcome,expected==='welcome'||expected==='deferred')
+      assert.deepEqual(events,expected==='feed'||expected==='session'?[expected]:[])
+    }
+  } finally {Object.assign(lib,saved)}
+
+  const execute=C.executeReadHttp
+  const calls=[]
+  try {
+    C.executeReadHttp=async(url,headers,background)=>{
+      calls.push([new URL(url),headers,background])
+      return {status:200,body:'{"topic_list":{"topics":[]}}',isCloudflareChallenge:()=>false,loggedOutHeader:''}
+    }
+    for(const [sort,category,slug,tag,path] of [
+      ['hot',0,'','','/hot.json'],['hot',0,'','test-tag','/tag/test-tag/l/hot.json'],
+      ['hot',987654,'scope','','/c/scope/987654/l/hot.json'],['top',0,'','','/top.json']
+    ]) {
+      const res=await C.fetchTopicFeed(sort,'weekly',category,slug,0,tag,'',true)
+      const [url,headers,background]=calls.at(-1)
+      assert.equal(res.ok,true)
+      assert.equal(url.pathname,path)
+      assert.equal(url.searchParams.get('period'),sort==='top'?'weekly':null)
+      assert.equal(headers.get('Discourse-Background'),'true')
+      assert.equal(background,true)
+    }
+  } finally {C.executeReadHttp=execute}
+
+  const bridge=B.shared()
+  const generationGetter=bridge.getSessionGen
+  let generation=987654
+  try {
+    bridge.getSessionGen=()=>generation
+    let historyReqs=0
+    C.executeReadHttp=async()=>{
+      historyReqs++
+      await tick()
+      return {status:200,body:'{"topic_list":{"topics":[]}}',isCloudflareChallenge:()=>false,loggedOutHeader:''}
+    }
+    const first=await Promise.all([C.fetchReadTopics(),C.fetchReadTopics()])
+    assert.ok(first.every(result=>result.ok))
+    assert.equal(historyReqs,1)
+    await C.fetchReadTopics()
+    assert.equal(historyReqs,1)
+    const stale=C.fetchReadTopics(0,true)
+    generation++
+    assert.equal((await stale).ok,false)
+    assert.equal((await C.fetchReadTopics()).ok,true)
+    assert.equal(historyReqs,3)
+  } finally {
+    bridge.getSessionGen=generationGetter
+    C.executeReadHttp=execute
+  }
+
+  const profile=read('pages/ProfileTabView')
+  const {History}=load('history retry','import {DiscourseClient,SessionStore} from "api"; export class History {'+
+    part(profile,'  private onCurrentUserChanged()', '  private dismissKeyboard(')+
+    part(profile,'  private openHistorySheet(', '  private filteredHistory(')+'}')
+  const history=Object.assign(new History(),{currentUser:{username:'test-account'},historyReqSeq:0,
+    historyLoadingMore:false,historyHasMore:true,historyPage:1,historyLoadError:'',readHistory:[1],
+    mergeReadTopics:(base,remote)=>base.concat(remote)})
+  const fetchHistory=C.fetchReadTopics
+  const cooldown=C.getServerRateLimitUntilMs
+  const sessionStore=lib.SessionStore
+  const pages=[]
+  try {
+    C.getServerRateLimitUntilMs=()=>0
+    C.fetchReadTopics=async page=>{
+      pages.push(page)
+      return pages.length===1?{ok:false,status:503,errorMessage:'稍后重试'}:
+        {ok:true,data:{topics:[2],nextPage:2,hasMore:false}}
+    }
+    await history.loadMoreRemoteHistory()
+    assert.equal(history.historyHasMore,true)
+    assert.equal(history.historyPage,1)
+    assert.equal(history.historyLoadError,'稍后重试')
+    await history.loadMoreRemoteHistory()
+    assert.deepEqual(pages,[1,1])
+    assert.deepEqual(history.readHistory,[1,2])
+    assert.equal(history.historyHasMore,false)
+    assert.equal(history.historyLoadError,'')
+    C.getServerRateLimitUntilMs=()=>Date.now()+10000
+    await history.loadMoreRemoteHistory(true)
+    assert.equal(pages.length,2)
+    assert.match(history.historyLoadError,/频繁/)
+
+    lib.SessionStore={...sessionStore,loadReadHistory:owner=>{
+      assert.equal(owner,'second-account')
+      return [20]
+    }}
+    C.getServerRateLimitUntilMs=()=>0
+    const accountRequests=[]
+    let resolveOld
+    C.fetchReadTopics=page=>{
+      accountRequests.push([history.currentUser.username,page])
+      if(page===0) return Promise.resolve({ok:true,data:{topics:[21],nextPage:1,hasMore:true}})
+      return new Promise(resolve=>{resolveOld=resolve})
+    }
+    Object.assign(history,{activeSheet:'history',lastUserKey:'test-account',historyPage:4,
+      historyHasMore:true,historyQuery:'old account filter',historyNeedsVerification:true})
+    const oldRequest=history.loadMoreRemoteHistory()
+    history.currentUser={username:'second-account'}
+    history.onCurrentUserChanged()
+    await tick()
+    resolveOld({ok:true,data:{topics:[99],nextPage:5,hasMore:false}})
+    await oldRequest
+    assert.deepEqual(accountRequests,[['test-account',4],['second-account',0]])
+    assert.deepEqual(history.readHistory,[20,21])
+    assert.equal(history.historyPage,1)
+    assert.equal(history.historyQuery,'')
+    assert.equal(history.historyNeedsVerification,false)
+  } finally {C.fetchReadTopics=fetchHistory;C.getServerRateLimitUntilMs=cooldown;lib.SessionStore=sessionStore}
+
+  const {buildLinDoPalette,normalizeColorSchemePreset}=load('core/theme/LinDoPalette')
+  assert.equal(normalizeColorSchemePreset('unknown'),'lindo_default')
+  assert.equal(buildLinDoPalette(false,'WARM_ORANGE',false,'linuxdo_web').canvas.toUpperCase(),'#FFFFFF')
+  assert.equal(buildLinDoPalette(true,'WARM_ORANGE',true,'linuxdo_web').cardSurface.toUpperCase(),'#222222')
+  assert.equal(buildLinDoPalette(true,'WARM_ORANGE',false,'soft_charcoal').canvas.toUpperCase(),'#1C2128')
+  assert.equal(buildLinDoPalette(true,'WARM_ORANGE',true,'soft_charcoal').isLightweight,true)
+  Report('android_parity',{startupCases:4,feedRoutes:calls.length,historyCaching:true,historyRetryPages:pages,
+    historyAccountSwitch:true,palettes:4})
+}
+
 async function repro(){
+  await verifyAndroidParity()
   await verifyDesktopIconChanges()
   verifyLoginRoutes()
   verifyMobileUi()
   verifyImmersiveGlass()
+  verifyGlassInputLayers()
+  verifyFoldedReaderActions()
   const b=B.shared()
   let order=[], finish
   const wait=new Promise(resolve=>finish=resolve)
@@ -1069,22 +1316,40 @@ async function repro(){
   Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0})
   const index=read('pages/Index')
   const {Startup}=load('startup excerpt',
-    'import {ApiResult, DiscourseClient, PendingFeedSnapshot, ArkWebApiBridge, DiagnosticLogger, SessionStore} from "api"; const FEED_REQUEST_TIMEOUT_MS=34000; export class Startup { '+
+    'import {ApiResult, DiscourseClient, PendingFeedSnapshot, ArkWebApiBridge, DiagnosticLogger, SessionStore} from "api"; const FEED_REQUEST_TIMEOUT_MS=12; export class Startup { '+
     part(index,'  private pendingHomeSessionSeq:', '  private cloneCurrentUser(')+
-    part(index,'  private async fetchTopicFeedWithTimeout(', '  private upsertOpenTabFromDetail(')+'}')
+    part(index,'  private fetchTopicFeedWithTimeout(', '  private upsertOpenTabFromDetail(')+'}')
   {
     const saved={fetchCurrentUser:C.fetchCurrentUser,prepareForManualRecovery:C.prepareForManualRecovery,
-      getServerRateLimitUntilMs:C.getServerRateLimitUntilMs, executeReadHttp:C.executeReadHttp}
+      getServerRateLimitUntilMs:C.getServerRateLimitUntilMs, executeReadHttp:C.executeReadHttp,
+      fetchTopicFeed:C.fetchTopicFeed,fetchCustomRangeTopTopics:C.fetchCustomRangeTopTopics}
     const events=[]
-    C.fetchCurrentUser=async()=>{ events.push('user');return {ok:false,challengeRequired:false} }
+    C.fetchCurrentUser=async()=>{ events.push('user');return {ok:false,authRequired:true,challengeRequired:false} }
     C.prepareForManualRecovery=noop
     C.getServerRateLimitUntilMs=()=>0
     const ok={ok:true,data:{topics:[],hasMore:false,nextPage:1}}
     const init=()=>Object.assign(new Startup(),{accountSessionSeq:1,feedRequestSeq:0,showWelcome:false,
       topics:[],feedError:'',selectedCategory:null,feedSort:'latest',currentUser:null,refreshUpToDateTimerId:-1,
+      pendingDirectChatRecipientAfterLogin:'',
       clearWarmupTimers:noop,applyLocalReadFloorsToList:t=>t,buildBaselinePendingSnapshot:()=>({}),
       schedulePostHomeWarmup:noop,tryAutoOpenFirstTopicIfEligible:noop,warmupTimerIds:[],
       fetchTopicFeedWithTimeout:async()=>{events.push('feed');return ok}})
+    const rejected=init()
+    rejected.fetchTopicFeedWithTimeout=Startup.prototype.fetchTopicFeedWithTimeout
+    rejected.topics=[{id:24}]
+    C.fetchTopicFeed=async()=>{throw Error('request failed')}
+    await rejected.loadFeed(true)
+    assert.deepEqual([rejected.feedLoading,rejected.feedRefreshing,rejected.topics.length],[false,false,1])
+    assert.match(rejected.feedError,/加载失败/)
+    C.fetchTopicFeed=async()=>ok
+    await rejected.loadFeed(true)
+    assert.deepEqual([rejected.feedLoading,rejected.feedRefreshing,rejected.feedError],[false,false,''])
+    const expired=Object.assign(init(),{feedSort:'top',topPeriod:'custom',customTopRangeConfig:{}})
+    C.fetchCustomRangeTopTopics=()=>new Promise(()=>{})
+    await expired.loadFeed(true)
+    assert.equal(expired.feedLoading,false)
+    assert.match(expired.feedError,/加载超时/)
+    Report('feed_refresh_completion',{rejected:true,retry:true,customRangeTimeout:true})
     const home=init()
     home.fetchTopicFeedWithTimeout=async()=>{events.push('429');return {ok:false,errorMessage:'verify',challengeRequired:true}}
     await home.refreshSessionAndInitialData()
@@ -1126,7 +1391,36 @@ async function repro(){
       await blocked.refreshSessionAndInitialData()
       assert.equal(calls,1)
     }
-    Report('cold_start',{withChallenge:1,sessionOnRetry:1,oldAccountFollowup:0,recoveryAttempts:tries})
+    const hasAuthCookie=b.hasAuthCookie
+    const awaitingIdentity=init()
+    let sessionReads=0
+    b.hasAuthCookie=()=>true
+    try {
+      C.fetchCurrentUser=async()=>{
+        ++sessionReads
+        if(sessionReads===1) return {ok:false,status:503,authRequired:false,challengeRequired:false}
+        return {ok:true,data:{username:'test-account'}}
+      }
+      awaitingIdentity.pendingWebLoginFloorSync=false
+      awaitingIdentity.syncLocalMetrics=noop
+      awaitingIdentity.persistCurrentUserAccount=async()=>{}
+      lib.SessionStore.saveLastUsername=noop
+      lib.SessionStore.setActiveReadHistoryOwner=noop
+      await awaitingIdentity.refreshSessionAndInitialData()
+      assert.equal(awaitingIdentity.pendingHomeSessionSeq,1)
+      assert.equal(awaitingIdentity.currentUser,null)
+      await awaitingIdentity.loadFeed(true,true)
+      assert.equal(sessionReads,2)
+      assert.equal(awaitingIdentity.pendingHomeSessionSeq,-1)
+      assert.equal(awaitingIdentity.currentUser.username,'test-account')
+    } finally {
+      b.hasAuthCookie=hasAuthCookie
+    }
+    Report('cold_start',{withChallenge:1,sessionOnRetry:1,oldAccountFollowup:0,recoveryAttempts:tries,
+      identityReadsAfterTransientFailure:sessionReads})
+    const invalidSession={status:200,body:'<html>sign in</html>',loggedOutHeader:'',isCloudflareChallenge:()=>false}
+    assert.equal(C.parseCurrentUser(invalidSession).authRequired,false)
+    assert.equal(C.parseCurrentUser({...invalidSession,body:'{"current_user":null}'}).authRequired,true)
     let queries=0
     C.executeReadHttp=async(url,headers,background)=>{
       queries++
@@ -1523,7 +1817,7 @@ async function repro(){
   for (const w of [320,360,390,430,599,600,639,640,641,670,699,700,720,768,820,839,840,841,960,1024,1280,1440]){
     for(const h of [400,479,480,481,600,800,1024]){
       checks++
-      if(state.shouldUseWideSplitLayout(w,h)!==(w>=840||w>=640&&h>=480))mismatches++
+      if(state.shouldUseWideSplitLayout(w,h)!==(w>=840||w>=640&&h>=480&&h/w<1.42))mismatches++
       for(const f of [0,.28,.35,.5,.62,1]){
         const left=Math.min(w<700?248:280,(w-1)*.45)
         const right=Math.max(left,w-1-(w<700?284:320))
