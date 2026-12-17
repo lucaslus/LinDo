@@ -29,6 +29,7 @@ class V1166Beta3PolicyAndHistoryTest {
 
     @AfterTest
     fun reset() {
+        EchRoutingPolicy.resetForTest()
         repo.clearReadHistoryPage0Cache()
         fixture.reset()
         CfClearanceAuthority.reset()
@@ -234,5 +235,153 @@ class V1166Beta3PolicyAndHistoryTest {
         assertEquals(androidx.compose.ui.graphics.Color(0xFF1C2128), charcoalDark.canvas)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF22272E), charcoalDark.cardSurface)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF373E47), charcoalDark.hairline)
+    }
+
+    @Test
+    fun beta4_postVerifyQuietExemptsActiveAuthDenialConfirmAndNormalizesHistoryReloginCopy() = runBlocking {
+        val now = System.currentTimeMillis()
+        repo.armPostVerifyBackgroundQuietWindow(now)
+
+        // Passive session/home polls stay muted during the 20s post-verify quiet window
+        assertNotNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = null))
+        assertNotNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "home"))
+        assertNotNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "profile-bg"))
+
+        // Active auth-invalidation probes (auth-denial / confirm / fallback) MUST NOT be starved by post_verify_quiet
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "auth-denial"))
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "confirm"))
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "fallback"))
+
+        // Active background challenge cooldown still takes precedence over everything
+        repo.noteBackgroundChallengeCooldown(isWrite = false, nowMs = now)
+        assertNotNull(repo.backgroundDispatchPause("GET", "https://linux.do/session/current.json", sessionCheck = "confirm"))
+        repo.clearBackgroundChallengeCooldown(force = true)
+
+        // Zombie-authorized /read.json 403 not_logged_in surfaces explicit relogin copy & GUEST_LOGIN_REQUIRED classification
+        auth.webViewHttpExecutor = { url, _, _, _ ->
+            when {
+                url.contains("/read.json") ->
+                    403 to """{"errors":["糟糕，看起来您需要登录才能执行此操作。"],"error_type":"not_logged_in"}"""
+                url.contains("/t/777.json") ->
+                    403 to """{"errors":["您无权查看请求的话题。"],"error_type":"invalid_access"}"""
+                else -> 200 to "{}"
+            }
+        }
+        val authErr = assertFailsWith<ApiReadException> {
+            repo.fetchReadHistoryTopics(page = 0, forceRefresh = true)
+        }
+        assertEquals(ApiFailureKind.Authentication, authErr.kind)
+        assertEquals(do_.linux.lindo.core.copy.LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text, authErr.message)
+        assertEquals(
+            do_.linux.lindo.core.copy.UiErrorKind.GUEST_LOGIN_REQUIRED,
+            do_.linux.lindo.core.copy.UiErrorKind.classify(authErr.message, isAuthorized = true)
+        )
+
+        // TL-restricted topic 403 invalid_access while authorized preserves server message & AUTH_OR_PERMISSION
+        val restrictedDetail = repo.fetchTopicDetail(777, trackVisit = false)
+        assertEquals("您无权查看请求的话题。", restrictedDetail.loadError)
+        assertEquals(
+            do_.linux.lindo.core.copy.UiErrorKind.AUTH_OR_PERMISSION,
+            do_.linux.lindo.core.copy.UiErrorKind.classify(restrictedDetail.loadError, isAuthorized = true)
+        )
+    }
+
+    @Test
+    fun beta4_echStickyIpRotatesWithinFiveMinPostVerifyOnRepeated429AndAfterThreeTelemetryChallenges() {
+        val det = ChallengeLoopDetector()
+        val t0 = 1_000_000L
+
+        // 1. Single cold challenge-429 without prior pass does NOT rotate
+        det.noteChallenge429(t0)
+        assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0))
+        // 2nd challenge-429 65s later within 10m window rotates sticky IP once
+        det.noteChallenge429(t0 + 65_000L)
+        assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 65_000L))
+
+        // 2. Samsung SM-S9180 timeline: 1st verify pass followed 173s (< 5m) later by challenge-429 rotates sticky IP
+        det.reset()
+        det.noteVerifyPassed(t0)
+        det.noteChallenge429(t0 + 173_000L)
+        assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 173_000L))
+        assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 180_000L))
+
+        // 3. 3 consecutive telemetry challenges (POST /topics/timings -> 403 challenge) with healthy cf_clearance
+        //    never poison cf_clearance or request prewarm, and request sticky-IP rotation on hit #3
+        val bg = BackgroundChallengeTracker()
+        val d1 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0, isTelemetryPoll = true)
+        val d2 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 90_000L, isTelemetryPoll = true)
+        // Intervening healthy GET does NOT wipe telemetry write challenge streak
+        bg.noteHealthyResponse(isWrite = false)
+        val d3 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 180_000L, isTelemetryPoll = true)
+        assertFalse(d1.rotateEchStickyIp)
+        assertFalse(d2.rotateEchStickyIp)
+        assertTrue(d3.rotateEchStickyIp)
+        assertFalse(d3.invalidateClearance)
+        assertFalse(d3.requestPrewarm)
+    }
+
+    @Test
+    fun beta4_firstSoftChallenge429KeepsSameOpPaused30sWhileLimitingCrossOpLockoutTo6s() = runBlocking {
+        assertEquals(
+            6_000L,
+            NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                classifierRemainingMs = 30_000L,
+                sessionHits = 1,
+                missingClearanceColdChallenge = false
+            )
+        )
+        assertEquals(
+            30_000L,
+            NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                classifierRemainingMs = 30_000L,
+                sessionHits = 2,
+                missingClearanceColdChallenge = false
+            )
+        )
+        assertEquals(
+            30_000L,
+            NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                classifierRemainingMs = 30_000L,
+                sessionHits = 1,
+                missingClearanceColdChallenge = true
+            )
+        )
+
+        repo.clearTransientRateLimit()
+        val now = System.currentTimeMillis()
+        val sameFeedUrl = "https://linux.do/latest.json?no_definitions=true&page=1"
+        val sameFeedKey = challengeReadKey(auth.sessionGeneration, "GET", sameFeedUrl)
+        NetworkPolicyEngine.cf429Classifier.challengeBackoff(now, sameFeedKey, manual = false)
+        // Simulate state at t = +7s (6s cross-op burst guard elapsed, 30s same-op classifier backoff still active)
+        repo.noteForegroundChallenge429Cooldown(0L)
+
+        var dispatchedOtherTopic = 0
+        var dispatchedSameFeed = 0
+        auth.webViewHttpExecutor = { url, _, _, _ ->
+            when {
+                url.contains("/latest.json") -> {
+                    dispatchedSameFeed++
+                    200 to """{"users":[],"topic_list":{"topics":[]}}"""
+                }
+                url.contains("/t/3378948.json") -> {
+                    dispatchedOtherTopic++
+                    200 to """{"id":3378948,"title":"正常打开其他帖子","post_stream":{"stream":[1],"posts":[{"id":1,"post_number":1,"username":"alice","cooked":"<p>ok</p>"}]}}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+
+        // Same challenged op (/latest.json?page=1) stays locally paused for the full 30s with challenge-429 recovery
+        val sameOpErr = assertFailsWith<ApiReadException> {
+            repo.fetchTopics(path = "latest.json", page = 1)
+        }
+        assertEquals(0, dispatchedSameFeed)
+        assertTrue(sameOpErr.isChallenge429)
+
+        // Different topic read (/t/3378948.json) is NOT locked out for 30s after the 6s cross-op damping window
+        val otherDetail = repo.fetchTopicDetail(3378948, trackVisit = false)
+        assertNull(otherDetail.loadError)
+        assertEquals(1, dispatchedOtherTopic)
+        assertTrue(NetworkPolicyEngine.cf429Classifier.hasPendingRead())
     }
 }

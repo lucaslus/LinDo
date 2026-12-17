@@ -4415,7 +4415,12 @@ class MainActivity : ComponentActivity() {
                             if (page != null && (topic != null || read?.topic != null || verificationPage?.account != requestAccount)) {
                                 verificationPage = AndroidVerificationPage(requestAccount, page)
                             }
-                            LinuxDoRepository.noteForegroundChallenge429Cooldown(action.remainingMs)
+                            val globalCooldownMs = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                                classifierRemainingMs = action.remainingMs,
+                                sessionHits = sessionHits,
+                                missingClearanceColdChallenge = missingClearanceColdChallenge
+                            )
+                            LinuxDoRepository.noteForegroundChallenge429Cooldown(globalCooldownMs)
                             val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
                             val rotatedStickyOnChl429 = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
                                 .shouldRotateEchStickyIpOnChallenge429(
@@ -4437,7 +4442,7 @@ class MainActivity : ComponentActivity() {
                                 NetworkPolicyEngine.updateVerifyAttentionNeeded(true)
                             }
                             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
-                                "Foreground API challenge-429 (request=${reqId.take(8)}, method=$method, backoffMs=${action.remainingMs}, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2}, missingCf=$missingClearanceColdChallenge, stickyRotated=$rotatedStickyOnChl429, autoPopup=false)")
+                                "Foreground API challenge-429 (request=${reqId.take(8)}, method=$method, backoffMs=${action.remainingMs}, globalCoolMs=$globalCooldownMs, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2}, missingCf=$missingClearanceColdChallenge, stickyRotated=$rotatedStickyOnChl429, autoPopup=false)")
                         }
                     }
                 }
@@ -4452,6 +4457,22 @@ class MainActivity : ComponentActivity() {
                     dispatchedClearances.forEach { CfClearanceAuthority.noteChallenged(it) }
                     if (!isRead) {
                         NetworkPolicyEngine.noteForegroundWriteChallenge()
+                    }
+                    val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+                    val rotatedStickyOnFgChl = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
+                        .shouldRotateEchStickyIpOnChallenge429(
+                            echActive = echSnap.active,
+                            verifying = NetworkRecoveryPolicy.androidVerifying
+                        )
+                    if (rotatedStickyOnFgChl) {
+                        val passAge = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector.lastPassAgeSecs()
+                        val chlCount = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector.recentChallenge429Count()
+                        LinDoDiagnosticLogger.info(
+                            DiagnosticCategory.NETWORK,
+                            "EchGateway",
+                            "Rotating sticky IP (30m penalty) after short-interval foreground challenge (stickyIp=${echSnap.stickyIp.ifBlank { "auto" }}, status=${bridgeResult?.first}, lastPassAge=${passAge ?: -1}s, chl429=$chlCount)"
+                        )
+                        do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpForChallengeAsync()
                     }
                     ScreenTrackEngine.pauseAndDropForSiteVerification()
                     val read = AndroidForumRead.fromRequest(url, method, headers)
@@ -5216,9 +5237,27 @@ class MainActivity : ComponentActivity() {
                             if (verificationPage?.account != requestAccount) {
                                 verificationPage = AndroidVerificationPage(requestAccount, "https://linux.do/")
                             }
-                            LinuxDoRepository.noteForegroundChallenge429Cooldown(action.remainingMs)
+                            val missingClearanceColdChallenge =
+                                dispatchedClearances.isEmpty() &&
+                                    !CfClearanceAuthority.hasHealthyIncumbent() &&
+                                    rawRetryAfter.isNullOrBlank()
+                            val globalCooldownMs = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                                classifierRemainingMs = action.remainingMs,
+                                sessionHits = sessionHits,
+                                missingClearanceColdChallenge = missingClearanceColdChallenge
+                            )
+                            LinuxDoRepository.noteForegroundChallenge429Cooldown(globalCooldownMs)
+                            val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+                            if (do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
+                                    .shouldRotateEchStickyIpOnChallenge429(
+                                        echActive = echSnap.active,
+                                        verifying = NetworkRecoveryPolicy.androidVerifying
+                                    )
+                            ) {
+                                do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpForChallengeAsync()
+                            }
                             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
-                                "Foreground upload challenge-429 (request=${reqId.take(8)}, backoffMs=${action.remainingMs}, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2})")
+                                "Foreground upload challenge-429 (request=${reqId.take(8)}, backoffMs=${action.remainingMs}, globalCoolMs=$globalCooldownMs, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2})")
                         }
                     }
                 }

@@ -28,12 +28,16 @@ enum class UiErrorKind {
                 return SITE_VERIFICATION
             }
             val explicitLoginRequired = clean.contains(LinDoNetworkCopy.AUTH_EXPIRED_SHORT.text) ||
+                clean.contains(LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text) ||
                 clean.contains(LinDoNetworkCopy.GUEST_TOPIC_LOGIN_REQUIRED.text) ||
                 clean.contains("需要登录") ||
                 clean.contains("请先登录") ||
                 clean.contains("重新登录") ||
                 clean.contains("登录已过期") ||
                 clean.contains("登录状态已过期") ||
+                clean.contains("登录状态已失效") ||
+                clean.contains("you need to be logged in", ignoreCase = true) ||
+                clean.contains("not logged in", ignoreCase = true) ||
                 clean.contains("not_logged_in", ignoreCase = true)
             if (explicitLoginRequired) {
                 return GUEST_LOGIN_REQUIRED

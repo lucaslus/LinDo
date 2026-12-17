@@ -4427,15 +4427,24 @@ object LinuxDoRepository {
         backgroundChallengeUntilMs.updateAndGet { maxOf(it, nowMs + coolMs) }
     }
 
+    internal fun isActiveSessionInvalidationProbe(sessionCheck: String?): Boolean =
+        sessionCheck == "auth-denial" || sessionCheck == "confirm" || sessionCheck == "fallback"
+
     // Also checked at the Android bridge after waiting for navigation and WebView permits.
-    internal fun backgroundDispatchPause(method: String, url: String): Pair<Int, String>? {
+    internal fun backgroundDispatchPause(
+        method: String,
+        url: String,
+        sessionCheck: String? = null
+    ): Pair<Int, String>? {
         if (!NetworkRecoveryPolicy.enabled || !url.startsWith("https://linux.do/") ||
             NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)) return null
         val now = System.currentTimeMillis()
         val reason = when {
             isBackgroundReadWaiting(now) -> "server_wait"
             isBackgroundChallengeCooldownActive(now) -> "challenge"
-            isPostVerifyBackgroundQuietActive(now) && isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
+            isPostVerifyBackgroundQuietActive(now) &&
+                !isActiveSessionInvalidationProbe(sessionCheck) &&
+                isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
             !url.startsWith("https://linux.do/session/") && url.substringBefore('?') != "https://linux.do/" &&
                 (isAuthFailureCooldownActive() || uncertainSession.get()?.active() == true) &&
                 (method !in setOf("GET", "HEAD") || isAuthOnlyReadUrl(url)) -> "session_check"
@@ -4601,6 +4610,22 @@ object LinuxDoRepository {
         )
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
+        }
+        if (decision.rotateEchStickyIp) {
+            val echSnap = EchRoutingPolicy.snapshot
+            if (NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+                    echActive = echSnap.active,
+                    verifying = NetworkRecoveryPolicy.verifying,
+                    nowMs = now
+                )
+            ) {
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Rotating sticky IP (30m penalty) after repeated background challenges (stickyIp=${echSnap.stickyIp.ifBlank { "auto" }}, op=${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)})"
+                )
+                runCatching { EchRoutingPolicy.onRotateStickyIpForChallenge?.invoke() }
+            }
         }
         if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
             CfClearanceAuthority.noteChallenged(carriedCf)
@@ -4872,7 +4897,7 @@ object LinuxDoRepository {
             return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure, sessionCheck = sessionCheck)
         }
         if (!explicitAuthExchange && extraHeaders["Discourse-Background"] == "true") {
-            backgroundDispatchPause(method, url)?.let { return@read if (preserveFailure) it else null }
+            backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return@read if (preserveFailure) it else null }
         }
         val key = "${UserApiKeyAuthManager.sessionGeneration}|$method|$url|${extraHeaders.toSortedMap()}|${System.identityHashCode(clientOverride)}"
         val generation = UserApiKeyAuthManager.sessionGeneration
@@ -4927,32 +4952,41 @@ object LinuxDoRepository {
         // cannot borrow the permission. Recheck the server deadline after the pacer as well.
         val classifier = NetworkPolicyEngine.cf429Classifier
         val retryEpoch = currentRateLimitEpoch()
-        val manualKey = if (foregroundRead && NetworkRecoveryPolicy.enabled && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
-            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url).takeIf { classifier.consumeRetry(it) }
+        val targetReadKey = if (foregroundRead && NetworkRecoveryPolicy.enabled) {
+            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url)
+        } else null
+        val manualKey = if (targetReadKey != null && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
+            targetReadKey.takeIf { classifier.consumeRetry(it) }
         } else null
         fun readBlocked(): Boolean {
-            if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) return false
+            if (!NetworkRecoveryPolicy.enabled) return false
             val now = System.currentTimeMillis()
+            val sameOpPaused = targetReadKey != null && classifier.isPausedRead(targetReadKey, now)
+            if (!isRateLimitedNow() && !sameOpPaused) return false
             return manualKey == null || hasActiveServerRateLimitWait(now) ||
                 !classifier.isPausedRead(manualKey, now) || retryEpoch != currentRateLimitEpoch()
         }
         if (!explicitAuthExchange && readBlocked()) {
             if (extraHeaders["Discourse-Background"] != "true") {
                 val now = System.currentTimeMillis()
-                val sameOp = if (foregroundRead && !hasActiveServerRateLimitWait(now)) {
-                    classifier.isPausedRead(challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url), now)
-                } else false
+                val sameOp = targetReadKey != null && !hasActiveServerRateLimitWait(now) &&
+                    classifier.isPausedRead(targetReadKey, now)
                 val blockReason = when {
                     hasActiveServerRateLimitWait(now) -> "server_rate_limit"
                     sameOp -> "challenge429_same_op"
                     classifier.isBackingOff(now) -> "challenge429_other_op"
                     else -> "local_rate_limit"
                 }
+                val remainMs = if (sameOp) {
+                    maxOf(getTransientRateLimitRemainingMs(now), classifier.backoffRemainingMs(now))
+                } else {
+                    getTransientRateLimitRemainingMs(now)
+                }
                 logForegroundLocalGuardBlock(
                     method = method,
                     url = url,
                     reason = blockReason,
-                    remainMs = getTransientRateLimitRemainingMs(now),
+                    remainMs = remainMs,
                     sameChallengedOp = sameOp
                 )
             }
@@ -4997,7 +5031,7 @@ object LinuxDoRepository {
             if (explicitAuthExchange || isLogoutExempt || !NetworkRecoveryPolicy.enabled ||
                 !url.startsWith("https://linux.do/")) return null
             if (!isForegroundRequest) {
-                backgroundDispatchPause(method, url)?.let { return it }
+                backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return it }
             }
             if (!isReadMethod) requireConfirmedWriteSession()
             return null
@@ -7850,7 +7884,7 @@ object LinuxDoRepository {
                 }
                 topics
             } catch (error: ApiReadException) {
-                if (error.kind == ApiFailureKind.RateLimited) {
+                if (error.kind == ApiFailureKind.RateLimited && !error.isChallenge429) {
                     val now = System.currentTimeMillis()
                     val parsedWait = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = error.message, nowMs = now)
                     val activeWait = maxOf(

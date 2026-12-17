@@ -26928,6 +26928,7 @@ private fun UserReadHistorySheet(
     var isLoadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var loadErrorIsChallenge429 by remember { mutableStateOf(false) }
     var reloadToken by remember { mutableIntStateOf(0) }
     var manualRecoveryRequested by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(!browse.topics.loaded) }
@@ -27012,7 +27013,7 @@ private fun UserReadHistorySheet(
     }
 
     fun loadMoreHistory() {
-        if (isLoading || isLoadingMore || !hasMore || rateLimitRemainSecs > 0) return
+        if (isLoading || isLoadingMore || loadError != null || items.isEmpty() || !hasMore || rateLimitRemainSecs > 0) return
         val retryingAfterError = loadMoreError
         isLoadingMore = true
         loadMoreError = false
@@ -27045,6 +27046,7 @@ private fun UserReadHistorySheet(
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
+        loadErrorIsChallenge429 = false
         try {
             if (shouldPrepareRecovery && LinuxDoRepository.getReadHistoryRateLimitRemainingMs() <= 0L) {
                 LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
@@ -27060,6 +27062,7 @@ private fun UserReadHistorySheet(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            loadErrorIsChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
             loadError = error.message ?: LinDoCommonCopy.LOAD_FAILED.text
         } finally {
             isLoading = false
@@ -27246,11 +27249,15 @@ private fun UserReadHistorySheet(
                                     }
                                 }
                             } else {
-                                LinDoLoadFailure(loadError!!, onRetry = {
-                                    if (LinuxDoRepository.getReadHistoryRateLimitRemainingMs() > 0L) return@LinDoLoadFailure
-                                    manualRecoveryRequested = true
-                                    reloadToken++
-                                })
+                                LinDoLoadFailure(
+                                    message = loadError!!,
+                                    isChallenge429 = loadErrorIsChallenge429,
+                                    onRetry = {
+                                        if (LinuxDoRepository.getReadHistoryRateLimitRemainingMs() > 0L) return@LinDoLoadFailure
+                                        manualRecoveryRequested = true
+                                        reloadToken++
+                                    }
+                                )
                             }
                         }
                     }

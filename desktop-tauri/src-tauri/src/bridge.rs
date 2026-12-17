@@ -5120,6 +5120,36 @@ impl BridgeEngine {
                 } else if !in_verification
                     && self.verify_coord.lock().unwrap().pending_connection().is_none()
                 {
+                    let now_ms = now_epoch_ms();
+                    let ech_snap = crate::ech_desktop::current_snapshot();
+                    let (rotated_sticky, pass_age, chl_count) = {
+                        let mut det = self.challenge_loop_detector.lock().unwrap();
+                        let rot = det.should_rotate_ech_sticky_ip_on_challenge_429(
+                            ech_snap.active,
+                            in_verification,
+                            now_ms,
+                        );
+                        (
+                            rot,
+                            det.last_pass_age_secs(now_ms),
+                            det.recent_challenge_429_count(now_ms),
+                        )
+                    };
+                    if rotated_sticky {
+                        let _ = lindo_ech::rotate_sticky_ip_for_challenge();
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "NETWORK",
+                            "EchGateway",
+                            "过盾后短间隔再次触发前台挑战，已轮换 ECH stickyIp 边缘节点 (30m 冷宫)",
+                            Some(&format!(
+                                "stickyIp={} lastPassAge={}s chl429={chl_count}",
+                                if ech_snap.sticky_ip.is_empty() { "auto" } else { &ech_snap.sticky_ip },
+                                pass_age.map(|v| v as i64).unwrap_or(-1)
+                            )),
+                        );
+                    }
                     self.inner.lock().unwrap().cf_attention_notified = true;
                     true
                 } else {
