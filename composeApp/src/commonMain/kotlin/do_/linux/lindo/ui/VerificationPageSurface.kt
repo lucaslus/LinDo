@@ -612,7 +612,6 @@ internal fun VerificationRecoveryFooter(
     val canSwitchSystem = echDirectActive && vpnActive && onSwitchToSystemNetwork != null
     val hintText = when {
         canSwitchSystem -> "加载较慢？可切换系统网络或重试"
-        vpnActive -> "验证无响应？请确认 linux.do 与 challenges.cloudflare.com 走同一节点"
         else -> "加载较慢？可重试验证"
     }
     Column(modifier = modifier.fillMaxWidth()) {

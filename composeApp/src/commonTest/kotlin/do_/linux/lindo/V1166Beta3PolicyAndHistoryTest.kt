@@ -384,4 +384,131 @@ class V1166Beta3PolicyAndHistoryTest {
         assertEquals(1, dispatchedOtherTopic)
         assertTrue(NetworkPolicyEngine.cf429Classifier.hasPendingRead())
     }
+
+    @Test
+    fun notificationAndChatUnreadLedgersPersistAcrossRestartsAndNeverResurrectOrLosePendingSync() = runBlocking {
+        val repo = LinuxDoRepository
+        val auth = UserApiKeyAuthManager
+        var persistedNotifLedger = ""
+        var persistedChatLedger = ""
+        NotificationReadCoordinator.clear()
+        ChatReadCoordinator.clear()
+        NotificationReadCoordinator.onPersist = { persistedNotifLedger = it }
+        ChatReadCoordinator.onPersist = { persistedChatLedger = it }
+        try {
+            auth.onSessionAuthenticated(
+                profile = AuthenticatedUserProfile(
+                    userId = 77,
+                    username = "jedilus",
+                    displayName = "Jedilus",
+                    avatarTemplate = ""
+                ),
+                rawCookies = "_t=tok_77; _forum_session=fs_77"
+            )
+            var csrfChallenged = true
+            val flushedNotifIds = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val flushedChatReads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            auth.webViewHttpExecutor = { url, method, form, _ ->
+                when {
+                    url.contains("/notifications.json") && method == "GET" ->
+                        200 to """
+                        {
+                          "notifications": [
+                            {"id": 901, "notification_type": 2, "read": false, "created_at": "2026-12-17T13:50:00Z", "topic_id": 10, "post_number": 3, "fancy_title": "帖子A", "data": {"display_username": "hallay"}},
+                            {"id": 902, "notification_type": 2, "read": false, "created_at": "2026-12-17T13:51:00Z", "topic_id": 11, "post_number": 4, "fancy_title": "帖子B", "data": {"display_username": "feifan"}}
+                          ]
+                        }
+                        """.trimIndent()
+                    url.contains("/notifications/mark-read.json") && method == "PUT" -> {
+                        if (csrfChallenged) {
+                            403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html>Just a moment...</html>"
+                        } else {
+                            flushedNotifIds += form?.get("id").orEmpty()
+                            200 to """{"success":"OK"}"""
+                        }
+                    }
+                    url.contains("/chat/api/channels/") && url.endsWith("/read") && method == "PUT" -> {
+                        val chId = url.substringAfter("/channels/").substringBefore("/read")
+                        if (csrfChallenged) {
+                            403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html>Just a moment...</html>"
+                        } else {
+                            flushedChatReads += "$chId:${form?.get("message_id").orEmpty()}"
+                            200 to """{"success":"OK"}"""
+                        }
+                    }
+                    else -> 200 to "{}"
+                }
+            }
+
+            // 1. Fetch page-0 notifications (2 unread: 901, 902)
+            val initialPage = repo.fetchUserNotificationsPage()
+            assertEquals(2, initialPage.items.count { !it.read })
+            assertEquals(2, auth.cachedUnreadNotificationCount)
+
+            // 2. User taps 901 & 902 while PUT mark-read is blocked by 403 challenge
+            assertFalse(repo.markSingleNotificationRead(901))
+            assertFalse(repo.markSingleNotificationRead(902))
+            assertEquals(0, auth.cachedUnreadNotificationCount)
+            assertEquals(listOf(901, 902), NotificationReadCoordinator.snapshotPendingIds())
+
+            // CRITICAL regression guard: reading cached notifications MUST NOT wipe pendingMarkReadIds!
+            val cachedAgain = repo.getCachedRecentNotifications()
+            assertTrue(cachedAgain.all { it.read })
+            assertEquals(listOf(901, 902), NotificationReadCoordinator.snapshotPendingIds())
+
+            // External server unread count (from /session/current.json or MessageBus) still reports 2,
+            // which MUST clamp to 0 while a brand-new 3rd notification still surfaces as 1!
+            assertEquals(0, NotificationReadCoordinator.adjustExternalServerUnreadCount(2))
+            assertEquals(1, NotificationReadCoordinator.adjustExternalServerUnreadCount(3))
+
+            // 3. User opens 2 unread chat channels (hallay=31, feifan=32); visible read clears badges immediately
+            val chatState = do_.linux.lindo.ui.CommunityPanelState("jedilus").also { it.bindPersistentCoordinator() }
+            val ch31 = ChatChannel(id = 31, title = "hallay", direct = true, unread = 1, lastId = 5001L, memberRead = 5000L)
+            val ch32 = ChatChannel(id = 32, title = "feifan", direct = true, unread = 1, lastId = 6001L, memberRead = 6000L)
+            chatState.channels = listOf(ch31, ch32)
+            assertEquals(2, chatState.directUnreadCount)
+            chatState.acknowledgeVisibleRead(ch31, 31, 5001L)
+            chatState.acknowledgeVisibleRead(ch32, 32, 6001L)
+            assertEquals(0, chatState.directUnreadCount)
+            assertTrue(chatState.needsServerReadReceipt(ch31))
+            assertTrue(persistedNotifLedger.isNotBlank())
+            assertTrue(persistedChatLedger.isNotBlank())
+
+            // 4. Simulate cold app restart before verification completes: persisted ledgers keep all red badges at 0!
+            NotificationReadCoordinator.clear()
+            ChatReadCoordinator.clear()
+            NotificationReadCoordinator.restore(persistedNotifLedger)
+            ChatReadCoordinator.restore(persistedChatLedger)
+            val restartedChat = do_.linux.lindo.ui.CommunityPanelState("jedilus").also { it.bindPersistentCoordinator() }
+            restartedChat.channels = listOf(ch31, ch32)
+            assertEquals(0, restartedChat.directUnreadCount)
+            assertEquals(listOf(901, 902), NotificationReadCoordinator.snapshotPendingIds())
+            assertEquals(listOf(31 to 5001L, 32 to 6001L), ChatReadCoordinator.snapshotPendingReads("jedilus"))
+
+            // 5. Verification passes -> background drain flushes BOTH pending notification reads & pending chat reads!
+            csrfChallenged = false
+            NetworkPolicyEngine.backgroundChallengeTracker.reset()
+            repo.clearChallengeCooldown()
+            repo.clearLocalChallengeRateLimitCooldown()
+            repo.drainPendingNotificationReadsAsync()
+            repo.drainPendingChatReadsAsync("jedilus")
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadline &&
+                (NotificationReadCoordinator.snapshotPendingIds().isNotEmpty() ||
+                    ChatReadCoordinator.snapshotPendingReads("jedilus").isNotEmpty())
+            ) {
+                kotlinx.coroutines.delay(20L)
+            }
+            assertEquals(listOf("901", "902"), flushedNotifIds.toList())
+            assertEquals(listOf("31:5001", "32:6001"), flushedChatReads.toList())
+            assertTrue(NotificationReadCoordinator.snapshotPendingIds().isEmpty())
+            assertTrue(ChatReadCoordinator.snapshotPendingReads("jedilus").isEmpty())
+        } finally {
+            NotificationReadCoordinator.onPersist = null
+            ChatReadCoordinator.onPersist = null
+            NotificationReadCoordinator.clear()
+            ChatReadCoordinator.clear()
+        }
+    }
 }

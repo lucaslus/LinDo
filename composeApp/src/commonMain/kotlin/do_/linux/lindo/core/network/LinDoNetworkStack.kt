@@ -684,6 +684,29 @@ internal object AndroidVerificationEnginePolicy {
         return raw
     }
 
+    /**
+     * When visible verification targets the generic forum root (`https://linux.do/`) because an API
+     * write, upload, or CSRF fetch received a hard `403/503` Cloudflare challenge (NOT a soft 429 and
+     * NOT a VPN-switched read recheck), loading `https://linux.do/` first with the already-rejected
+     * `cf_clearance` wastes 3–5 seconds rendering the Discourse homepage before deterministically
+     * purging `cf_clearance` and redirecting to `https://linux.do/challenge`.
+     *
+     * Purging the hard-challenged `cf_clearance` upfront and starting directly at `/challenge`
+     * eliminates the double-page flash while keeping specific topic URLs (`/t/123`) and soft-429 /
+     * VPN-change read probes on their non-destructive origin path.
+     */
+    fun shouldStartDirectlyAtChallengeRoute(
+        forumUrl: String,
+        currentClearances: Set<String>,
+        isHardChallenged: (String) -> Boolean,
+        hasUnresolvedWriteChallenge: Boolean,
+        shouldRecheckReadAfterVpnChange: Boolean
+    ): Boolean {
+        if (forumUrl != DEFAULT_FORUM_URL || shouldRecheckReadAfterVpnChange) return false
+        if (currentClearances.isNotEmpty() && currentClearances.all(isHardChallenged)) return true
+        return currentClearances.isEmpty() && hasUnresolvedWriteChallenge
+    }
+
     private val canonicalTopicVerifyPath = Regex("""^/t/topic/(\d+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
 
     /**
@@ -1327,23 +1350,47 @@ internal object AndroidVerificationEnginePolicy {
 
     fun describeCircuitBreakerRecovery(echActive: Boolean, vpnActive: Boolean): String = when {
         echActive ->
-            "站点连续拒收验证结果，当前内置直连通道可能与验证节点出口不一致。建议切换为跟随系统网络后重试，或稍后再试。"
+            "验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。"
         vpnActive ->
-            "站点连续拒收验证结果。检测到当前开启了 VPN 或代理，请确认代理规则中 linux.do 与 challenges.cloudflare.com 走同一固定节点（避免直连分流或自动负载均衡），调整后点击重新加载。"
+            "验证结果连续未生效，当前网络出口可能不稳定，建议切换网络节点后点击重新加载。"
         else ->
-            "站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。"
+            "验证结果连续未生效，请切换网络环境后点击重新加载，或稍后再试。"
     }
 
-    fun isCriticalChallengeWidgetSubresourceFailure(host: String?, description: String? = null): Boolean {
+    fun isCriticalChallengeWidgetSubresourceFailure(
+        host: String?,
+        description: String? = null,
+        path: String? = null,
+        errorCode: Int? = null
+    ): Boolean {
         val cleanHost = host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
         if (cleanHost.isEmpty()) return false
-        if (description?.contains("ERR_ABORTED", ignoreCase = true) == true) return false
-        return cleanHost == "challenges.cloudflare.com" ||
+        val isChallengeWidgetHost = cleanHost == "challenges.cloudflare.com" ||
             cleanHost.endsWith(".challenges.cloudflare.com") ||
             cleanHost == "hcaptcha.com" ||
             cleanHost.endsWith(".hcaptcha.com") ||
             cleanHost == "recaptcha.net" ||
             cleanHost.endsWith(".recaptcha.net")
+        if (!isChallengeWidgetHost) return false
+        val desc = description?.trim().orEmpty()
+        if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
+            desc.contains("ERR_BLOCKED_BY_ORB", ignoreCase = true)
+        ) {
+            return false
+        }
+        val cleanPath = path?.trim()?.lowercase().orEmpty()
+        // Cloudflare Turnstile's internal flow-orchestrator (/fo/) and PAT (/pat/) sub-probes routinely
+        // cancel/supersede in-flight XHRs with Chromium ERROR_UNKNOWN (-1) / net::ERR_FAILED during
+        // normal multi-step challenges while Turnstile continues and succeeds.
+        if (cleanPath.contains("/cdn-cgi/challenge-platform/") &&
+            (cleanPath.contains("/fo/") || cleanPath.contains("/pat/"))
+        ) {
+            return false
+        }
+        if ((errorCode == null || errorCode == -1) && desc.equals("net::ERR_FAILED", ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     fun isChallengeFramePageLoopingConsoleMessage(message: String?): Boolean {
@@ -1435,12 +1482,12 @@ internal object AndroidVerificationEnginePolicy {
         vpnOrProxyActive: Boolean,
         canEnableSmartEch: Boolean
     ): String = when {
-        vpnOrProxyActive ->
-            "安全验证组件（challenges.cloudflare.com）连接被中断。请确认代理规则中该域名与 linux.do 走同一节点（勿分流直连），或关闭 VPN 后开启「智能推荐」直连。"
         canEnableSmartEch ->
-            "安全验证组件（challenges.cloudflare.com）连接被中断。当前内置智能直连已关闭，可一键开启「智能推荐」后重试。"
+            "验证组件加载受阻，当前内置智能直连已关闭，可开启「智能推荐」后重试。"
+        vpnOrProxyActive ->
+            "验证组件连接异常，请点击重新加载，或切换网络节点后重试。"
         else ->
-            "安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。"
+            "验证组件连接中断，请检查网络或点击重新加载。"
     }
 
     fun describeDirectFailedWithEchDisabled(): String =
@@ -1981,7 +2028,9 @@ object UserApiKeyAuthManager {
         reads: String?,
         drafts: String?,
         lastViewedFloors: String? = null,
-        pinnedTopics: String? = null
+        pinnedTopics: String? = null,
+        notificationReads: String? = null,
+        chatReads: String? = null
     ) {
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
@@ -2006,6 +2055,10 @@ object UserApiKeyAuthManager {
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist?.invoke(lastViewedFloors.orEmpty())
         do_.linux.lindo.core.site.PinnedTopicsStore.restore(pinnedTopics)
         runCatching { do_.linux.lindo.core.site.PinnedTopicsStore.onPersist?.invoke(pinnedTopics.orEmpty()) }
+        NotificationReadCoordinator.restore(notificationReads)
+        runCatching { NotificationReadCoordinator.onPersist?.invoke(notificationReads.orEmpty()) }
+        ChatReadCoordinator.restore(chatReads)
+        runCatching { ChatReadCoordinator.onPersist?.invoke(chatReads.orEmpty()) }
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
         onPersistSession?.invoke(profile, activeUserApiKey)
@@ -2044,6 +2097,8 @@ object UserApiKeyAuthManager {
         else do_.linux.lindo.core.compose.LocalComposerDrafts.flushPendingPersist()
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.clear(persist = true)
         do_.linux.lindo.core.site.PinnedTopicsStore.clear(persist = true)
+        NotificationReadCoordinator.clear(persist = true)
+        ChatReadCoordinator.clear(persist = true)
         LinuxDoRepository.clearUserSessionCaches()
         LinuxDoRepository.updateCsrfToken(null)
         onPersistPendingKey?.invoke(null, null)
@@ -2616,6 +2671,7 @@ object LinuxDoRepository {
     }
 
     private val pendingNotificationReadDrainActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingChatReadDrainActive = java.util.concurrent.atomic.AtomicBoolean(false)
 
     var notificationsStateVersion by mutableIntStateOf(0)
         private set
@@ -2628,12 +2684,18 @@ object LinuxDoRepository {
 
     private fun resolveOverlayedNotifications(
         username: String?,
-        items: List<UserNotificationItem>
+        items: List<UserNotificationItem>,
+        fromAuthoritativeServerPayload: Boolean = true,
+        isAuthoritativePageZero: Boolean = false
     ): List<UserNotificationItem> {
         val cleanOwner = username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
         NotificationReadCoordinator.ensureOwner(cleanOwner)
-        return NotificationReadCoordinator.overlayNotifications(items) { topicId ->
+        return NotificationReadCoordinator.overlayNotifications(
+            items = items,
+            fromAuthoritativeServerPayload = fromAuthoritativeServerPayload,
+            isAuthoritativePageZero = isAuthoritativePageZero
+        ) { topicId ->
             getServerConfirmedReadFloor(topicId) ?: 0
         }
     }
@@ -2681,14 +2743,13 @@ object LinuxDoRepository {
         val activeOwner = UserApiKeyAuthManager.currentUser?.username?.trim()
             ?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
         NotificationReadCoordinator.ensureOwner(activeOwner)
-        val addedToLedger = NotificationReadCoordinator.acknowledgeSingleRead(notificationId)
+        val alreadyLocallyRead = NotificationReadCoordinator.isLocallyRead(notificationId)
         var cacheChanged = false
-        var shouldDecrement = addedToLedger
+        var matched = false
+        var transitioned = false
         synchronized(recentNotificationsLock) {
             val matchesOwner = activeOwner == null || recentNotificationsOwner.equals(activeOwner, ignoreCase = true)
             if (matchesOwner && recentNotificationsItems.isNotEmpty()) {
-                var matched = false
-                var transitioned = false
                 recentNotificationsItems = recentNotificationsItems.map { item ->
                     if (item.id == notificationId) {
                         matched = true
@@ -2703,11 +2764,14 @@ object LinuxDoRepository {
                         item
                     }
                 }
-                if (matched) {
-                    shouldDecrement = transitioned
-                }
             }
         }
+        val wasUnreadOnServer = if (matched) transitioned else !alreadyLocallyRead
+        val addedToLedger = NotificationReadCoordinator.acknowledgeSingleRead(
+            id = notificationId,
+            wasUnreadOnServer = wasUnreadOnServer
+        )
+        val shouldDecrement = if (matched) transitioned else addedToLedger
         if (cacheChanged) {
             bumpNotificationsStateVersion()
         }
@@ -2728,7 +2792,12 @@ object LinuxDoRepository {
         val resolvedOwner = username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: return items
-        val overlayed = resolveOverlayedNotifications(resolvedOwner, items)
+        val overlayed = resolveOverlayedNotifications(
+            username = resolvedOwner,
+            items = items,
+            fromAuthoritativeServerPayload = true,
+            isAuthoritativePageZero = true
+        )
         val pageProof = AuthCheck(authCheckKey())
         var changed = false
         synchronized(recentNotificationsLock) {
@@ -2760,7 +2829,12 @@ object LinuxDoRepository {
                 emptyList<UserNotificationItem>() to null
             }
         }
-        val overlayed = if (cached.isEmpty()) cached else resolveOverlayedNotifications(clean, cached)
+        val overlayed = if (cached.isEmpty()) cached else resolveOverlayedNotifications(
+            username = clean,
+            items = cached,
+            fromAuthoritativeServerPayload = false,
+            isAuthoritativePageZero = false
+        )
         return NotificationFeedPage(items = overlayed, nextPageUrl = cachedNextUrl)
     }
 
@@ -2954,6 +3028,7 @@ object LinuxDoRepository {
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
+        ChatReadCoordinator.clear()
         bumpNotificationsStateVersion()
         updateCsrfToken(null)
         clearReadTopics()
@@ -3008,6 +3083,7 @@ object LinuxDoRepository {
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
+        ChatReadCoordinator.clear()
         bumpNotificationsStateVersion()
         synchronized(badgeCacheLock) {
             cachedUserBadgesByUsername = emptyMap()
@@ -8477,7 +8553,13 @@ object LinuxDoRepository {
             extraHeaders = extraHeaders, preserveFailure = true) ?: return@withContext null
         if (res.first !in 200..299 || !sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
         val data = runCatching { json.parseToJsonElement(res.second) as? JsonObject }.getOrNull() ?: return@withContext null
-        parseDirectChatSnapshot(data, userId)?.also { notePrivateRead(read) }
+        parseDirectChatSnapshot(data, userId)?.also { snap ->
+            notePrivateRead(read)
+            ChatReadCoordinator.reconcileChannelSnapshot(username, snap.channels)
+            if (ChatReadCoordinator.snapshotPendingReads(username).isNotEmpty()) {
+                drainPendingChatReadsAsync(username)
+            }
+        }
     }
 
     suspend fun refreshUnreadNotifications(background: Boolean = true): Int? = withContext(Dispatchers.IO) {
@@ -9446,6 +9528,77 @@ object LinuxDoRepository {
                 }
             } finally {
                 pendingNotificationReadDrainActive.set(false)
+            }
+        }
+    }
+
+    fun drainPendingChatReadsAsync(owner: String? = UserApiKeyAuthManager.currentUser?.username) {
+        val resolvedOwner = owner?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            ?: return
+        if (!UserApiKeyAuthManager.isAuthorized() ||
+            !UserApiKeyAuthManager.currentUser?.username.equals(resolvedOwner, ignoreCase = true) ||
+            ChatReadCoordinator.snapshotPendingReads(resolvedOwner).isEmpty() ||
+            shouldDeferBackgroundNotificationDrain() ||
+            isBackgroundReadWaiting(System.currentTimeMillis()) ||
+            isBackgroundChallengeCooldownActive() ||
+            hasActiveServerRateLimitWait() ||
+            getTransientRateLimitRemainingMs() > 0
+        ) {
+            return
+        }
+        if (!pendingChatReadDrainActive.compareAndSet(false, true)) {
+            return
+        }
+        val startGen = UserApiKeyAuthManager.sessionGeneration
+        detachedDraftScope.launch(DetachedSessionGenerationContext(startGen)) {
+            try {
+                val pending = ChatReadCoordinator.snapshotPendingReads(resolvedOwner)
+                for ((channelId, messageId) in pending) {
+                    if (!UserApiKeyAuthManager.isAuthorized() ||
+                        UserApiKeyAuthManager.sessionGeneration != startGen ||
+                        !UserApiKeyAuthManager.currentUser?.username.equals(resolvedOwner, ignoreCase = true)
+                    ) {
+                        break
+                    }
+                    if (shouldDeferBackgroundNotificationDrain() ||
+                        isBackgroundReadWaiting(System.currentTimeMillis()) ||
+                        isBackgroundChallengeCooldownActive() ||
+                        hasActiveServerRateLimitWait() ||
+                        getTransientRateLimitRemainingMs() > 0
+                    ) {
+                        break
+                    }
+                    val res = try {
+                        executeHttp(
+                            url = "https://linux.do/chat/api/channels/$channelId/read",
+                            method = "PUT",
+                            formParams = mapOf("message_id" to messageId.toString()),
+                            extraHeaders = mapOf(
+                                "Discourse-Background" to "true",
+                                "Referer" to "https://linux.do/chat/c/-/$channelId"
+                            ),
+                            preserveFailure = true
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (UserApiKeyAuthManager.sessionGeneration != startGen) {
+                        break
+                    }
+                    if (checkBooleanMutationResponse(res)) {
+                        ChatReadCoordinator.onServerMarkReadConfirmed(resolvedOwner, channelId, messageId)
+                    } else if (isPermanentPerItemNotificationReadError(res)) {
+                        ChatReadCoordinator.discardPendingChannel(resolvedOwner, channelId)
+                        continue
+                    } else {
+                        break
+                    }
+                }
+            } finally {
+                pendingChatReadDrainActive.set(false)
             }
         }
     }

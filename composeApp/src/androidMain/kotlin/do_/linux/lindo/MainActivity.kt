@@ -2158,6 +2158,16 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("pinned_topics", encoded).apply()
             }
         }
+        do_.linux.lindo.core.network.NotificationReadCoordinator.onPersist = { encoded ->
+            runCatching {
+                prefs.edit().putString("notification_read_ledger", encoded).apply()
+            }
+        }
+        do_.linux.lindo.core.network.ChatReadCoordinator.onPersist = { encoded ->
+            runCatching {
+                prefs.edit().putString("chat_read_ledger", encoded).apply()
+            }
+        }
         UserApiKeyAuthManager.onSyncCookieToPlatform = { rawSetCookie ->
             postOnCookieIo {
                 runCatching {
@@ -2226,6 +2236,8 @@ class MainActivity : ComponentActivity() {
                     remove("unread_notifications")
                     remove("read_topic_posts")
                     remove("topic_last_viewed_floors")
+                    remove("notification_read_ledger")
+                    remove("chat_read_ledger")
                     if (UserApiKeyAuthManager.expiredSessionUsername == null) remove("composer_drafts")
                     remove("raw_cookies")
                 }.apply()
@@ -2272,7 +2284,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val cm = MainActivity.currentWebViewCookieManager()
                 val verifySessionGen = UserApiKeyAuthManager.sessionGeneration
-                lastVerifyCookieSyncJob = activityScope.launch(cookieIoDispatcher) {
+                val syncJob = activityScope.launch(cookieIoDispatcher) {
                     if (verifySessionGen != UserApiKeyAuthManager.sessionGeneration || SavedAccounts.busy) return@launch
                     cm.flush()
                     val cookies = cm.getCookie("https://linux.do/").orEmpty()
@@ -2285,6 +2297,18 @@ class MainActivity : ComponentActivity() {
                     }
                     if (verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
                         persistSessionToDisk()
+                    }
+                }
+                lastVerifyCookieSyncJob = syncJob
+                if (verifying) {
+                    activityScope.launch {
+                        withTimeoutOrNull(2_500L) { syncJob.join() }
+                        if (verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
+                            do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                            refreshApiWebViewOriginAfterVerify(forceReload = false)
+                            LinuxDoRepository.drainPendingNotificationReadsAsync()
+                            LinuxDoRepository.drainPendingChatReadsAsync()
+                        }
                     }
                 }
                 passedWebSession = window
@@ -3820,6 +3844,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (passed) {
                         LinuxDoRepository.drainPendingNotificationReadsAsync()
+                        LinuxDoRepository.drainPendingChatReadsAsync()
                     }
                     passed
                 }
@@ -5529,6 +5554,12 @@ class MainActivity : ComponentActivity() {
             do_.linux.lindo.core.site.PinnedTopicsStore.restore(
                 prefs.getString("pinned_topics", null)
             )
+            do_.linux.lindo.core.network.NotificationReadCoordinator.restore(
+                prefs.getString("notification_read_ledger", null)
+            )
+            do_.linux.lindo.core.network.ChatReadCoordinator.restore(
+                prefs.getString("chat_read_ledger", null)
+            )
             prefs.edit().remove("discourse_fp_plugin_url").apply()
         }
         restorePart("notification count") {
@@ -6131,6 +6162,8 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.onPersistReadTopics = null
             do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = null
             do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = null
+            do_.linux.lindo.core.network.NotificationReadCoordinator.onPersist = null
+            do_.linux.lindo.core.network.ChatReadCoordinator.onPersist = null
             UserApiKeyAuthManager.onPersistUiPrefs = null
             UserApiKeyAuthManager.onPersistThemeAndDensity = null
             RecentSearches.onPersist = null
@@ -6498,7 +6531,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERIFICATION_HELP_DELAY_MS = 12_000L
+private const val VERIFICATION_HELP_DELAY_MS = 15_000L
 private const val SHOW_HELP_AFTER_CHALLENGES = 3
 
 private fun applyModalWebViewTheme(view: WebView, backgroundArgb: Int, isDark: Boolean) {
@@ -6717,6 +6750,8 @@ internal fun AndroidWebLoginModal(
     var canRetryLookup by remember(initialUrl) { mutableStateOf(false) }
     var loginHint by remember(initialUrl) { mutableStateOf<String?>(null) }
     var challengeWidgetBlocked by remember(initialUrl) { mutableStateOf(false) }
+    var turnstileWidgetObserved by remember(initialUrl) { mutableStateOf(false) }
+    val criticalWidgetSubresFailCount = remember(initialUrl) { java.util.concurrent.atomic.AtomicInteger(0) }
     var downloadListener by remember(initialUrl) { mutableStateOf<android.webkit.DownloadListener?>(null) }
 
     val epochGate = remember(initialUrl) { AndroidVerificationEnginePolicy.VerificationEpochGate() }
@@ -6986,11 +7021,43 @@ internal fun AndroidWebLoginModal(
         // Chromium may report the HTTP error before onPageStarted. Only its navigation owns it.
         activeSettleToken++
         settlingToComplete = false
+        val trigger = loadTrigger
         if (!sawChallenge && !reloadedAfterChallenge) {
-            showNoChallengePrompt(view, AndroidVerificationEnginePolicy.CHALLENGE_FALLBACK_URL)
+            modalScope.launch {
+                if (trigger != loadTrigger || completed || dismissed || circuitBroken || noChallengePrompted || webViewRef !== view) {
+                    return@launch
+                }
+                // Wait briefly for the 404 main frame on https://linux.do/challenge to commit so same-origin
+                // /session/csrf.json probing can confirm whether Cloudflare already cleared API/write access.
+                withTimeoutOrNull(1_500L) {
+                    while (!completed && !dismissed && webViewRef === view &&
+                        trigger == loadTrigger && epochGate.currentEpoch() == epoch &&
+                        !epochGate.isEpochFinished(epoch)
+                    ) {
+                        delay(60L)
+                    }
+                }
+                if (trigger != loadTrigger || completed || dismissed || circuitBroken || noChallengePrompted || webViewRef !== view) {
+                    return@launch
+                }
+                val apiProbe = probeOriginApiHealthInVerifyWebView(view, afterVpnChange = false)
+                if (trigger != loadTrigger || completed || dismissed || circuitBroken || noChallengePrompted || webViewRef !== view) {
+                    return@launch
+                }
+                if (!apiProbe.challenged && apiProbe.status in 200..299 && apiProbe.csrf.isNotBlank()) {
+                    LinuxDoRepository.updateCsrfToken(apiProbe.csrf)
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "SiteVerify",
+                        "Direct /challenge returned unchallenged 404 and /session/csrf.json is healthy (status=${apiProbe.status}); completing verification"
+                    )
+                    finishVerification()
+                } else {
+                    showNoChallengePrompt(view, AndroidVerificationEnginePolicy.CHALLENGE_FALLBACK_URL)
+                }
+            }
             return
         }
-        val trigger = loadTrigger
         modalScope.launch {
             if (trigger == loadTrigger && epochGate.isChallengeRoute404(epoch)) {
                 settleAndFinishVerification(view, expectedEpoch = epoch, challengeRoute404 = true)
@@ -7079,6 +7146,8 @@ internal fun AndroidWebLoginModal(
         sawChallenge = false
         challengeFallbackAttempted = false
         challengeWidgetBlocked = false
+        turnstileWidgetObserved = false
+        criticalWidgetSubresFailCount.set(0)
         rejectionTracker.onManualReload()
         pendingGatewayFailure.set(null)
         pageError = null
@@ -7196,9 +7265,38 @@ internal fun AndroidWebLoginModal(
             val loadKey = System.identityHashCode(view) to loadTrigger
             if (lastLoadedKeyRef.get() == loadKey) return@LaunchedEffect
             if (verifying) {
-                MainActivity.sanitizeStaleClearanceCookiesBeforeVerify()
+                val initialClearances = MainActivity.readCurrentClearanceValues().toSet()
                 if (!reloadedAfterChallenge) {
-                    preVerifyClearanceValues = MainActivity.readCurrentClearanceValues().toSet()
+                    preVerifyClearanceValues = initialClearances
+                }
+                val writePendingAtStart = NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge() ||
+                    NetworkPolicyEngine.backgroundChallengeTracker.hasUnresolvedWriteChallenges()
+                val recheckReadAtStart = pendingPage?.shouldRecheckRead(
+                    UserApiKeyAuthManager.sessionGeneration,
+                    forumUrl,
+                    NetworkPolicyEngine.currentEffectiveNetworkSignature(),
+                    writePending = writePendingAtStart,
+                    rateLimited = LinuxDoRepository.isRateLimitedNow() ||
+                        LinuxDoRepository.hasActiveServerRateLimitWait() ||
+                        NetworkPolicyEngine.cf429Classifier.isBackingOff() ||
+                        NetworkPolicyEngine.cf429Classifier.hasPendingRead()
+                ) == true
+                val startDirectAtChallenge = !reloadedAfterChallenge &&
+                    AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
+                        forumUrl = forumUrl,
+                        currentClearances = initialClearances,
+                        isHardChallenged = CfClearanceAuthority::isHardChallenged,
+                        hasUnresolvedWriteChallenge = writePendingAtStart,
+                        shouldRecheckReadAfterVpnChange = recheckReadAtStart
+                    )
+                MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(
+                    purgeIfOnlyChallenged = startDirectAtChallenge
+                )
+                val targetVerifyUrl = if (startDirectAtChallenge) {
+                    challengeFallbackAttempted = true
+                    AndroidVerificationEnginePolicy.CHALLENGE_FALLBACK_URL
+                } else {
+                    forumUrl
                 }
                 val preSnap = BrowserEnvironmentReset.readCloudflareCookieSnapshot()
                 rejectionTracker.seedInitialClearance(preSnap.clearanceTag)
@@ -7207,7 +7305,7 @@ internal fun AndroidWebLoginModal(
                 runCatching {
                     withContext(Dispatchers.Main.immediate) {
                         if (webViewRef === view && !completed && !dismissed && !NativeWebViewReleaseGuard.isReleased(view)) {
-                            view.loadUrl(forumUrl)
+                            view.loadUrl(targetVerifyUrl)
                         }
                     }
                 }.onFailure { err ->
@@ -7256,6 +7354,8 @@ internal fun AndroidWebLoginModal(
             sawChallenge = false
             reloadedAfterChallenge = false
             challengeWidgetBlocked = false
+            turnstileWidgetObserved = false
+            criticalWidgetSubresFailCount.set(0)
             triggerReload()
         }
     }
@@ -7268,6 +7368,8 @@ internal fun AndroidWebLoginModal(
             sawChallenge = false
             reloadedAfterChallenge = false
             challengeWidgetBlocked = false
+            turnstileWidgetObserved = false
+            criticalWidgetSubresFailCount.set(0)
             triggerReload()
         }
     }
@@ -7909,10 +8011,14 @@ internal fun AndroidWebLoginModal(
                                         if (errCode != ERROR_UNSUPPORTED_SCHEME &&
                                             AndroidVerificationEnginePolicy.isCriticalChallengeWidgetSubresourceFailure(
                                                 host = request.url?.host,
-                                                description = errDesc
+                                                description = errDesc,
+                                                path = request.url?.encodedPath,
+                                                errorCode = errCode
                                             )
                                         ) {
-                                            challengeWidgetBlocked = true
+                                            if (!turnstileWidgetObserved && criticalWidgetSubresFailCount.incrementAndGet() >= 2) {
+                                                challengeWidgetBlocked = true
+                                            }
                                         }
                                     }
                                     return
@@ -8076,7 +8182,11 @@ internal fun AndroidWebLoginModal(
                         } else if (isForum && challengeWidgetBlocked) {
                             challengeWidgetBlocked = false
                         }
-                        if (obj?.optBoolean("widgetVisible") == true) presentCard = true
+                        if (obj?.optBoolean("widgetVisible") == true) {
+                            presentCard = true
+                            turnstileWidgetObserved = true
+                            if (challengeWidgetBlocked) challengeWidgetBlocked = false
+                        }
                         reportPageState(pageState, view)
                         if (epochGate.canCompleteVerification(observedEpoch, isForumDocument = isForum, isChallengeDocument = isChallenge)) {
                             val nowMs = android.os.SystemClock.elapsedRealtime()
