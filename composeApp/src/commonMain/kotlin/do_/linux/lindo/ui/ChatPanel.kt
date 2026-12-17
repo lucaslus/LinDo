@@ -421,6 +421,7 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
         val now = System.currentTimeMillis()
         if (now < liveRetryAtMs || LinuxDoRepository.getTransientRateLimitRemainingMs() > 0L) return
         val genBefore = mutationGen
+        val versionBefore = state.updates[id]
         bgSyncInFlight = true
         try {
             val page = LinuxDoRepository.fetchChatHistory(state.owner, id, before = null, background = true)
@@ -438,11 +439,15 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
                     val overlap = current.indexOfFirst { it.id == first }
                     messages = if (current.isNotEmpty() && overlap >= 0) current.take(overlap) + page else page
                     unseenRemoteId = 0L
+                    seen = versionBefore
                     scrollToEnd++
                 } else {
                     unseenRemoteId = maxOf(unseenRemoteId, pageLatest)
                 }
             } else {
+                if (atLatest() && seen != versionBefore && state.updates[id] == versionBefore) {
+                    seen = versionBefore
+                }
                 liveIdlePolls = (liveIdlePolls + 1).coerceAtMost(4)
             }
         } catch (cancelled: CancellationException) {
@@ -482,17 +487,18 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
                     if (state.pendingReads[id] != null) return
                     val row = state.channels?.find { it.id == id }
                     LinuxDoRepository.markChatRead(state.owner, id, latest)
-                    state.confirmRead(row, id, latest)
+                    state.confirmRead(row, id, maxOf(latest, row?.lastId ?: 0L))
                     notice = "已标记为已读"
                 }
                 ChatTask.SEND -> {
                     val reply = state.replies[id]
                     val sent = LinuxDoRepository.sendChatMessage(state.owner, id, text, reply?.id, file?.id)
-                    state.attachments.remove(id)
-                    state.replies.remove(id)
-                    state.drafts.remove(id)
                     val localEcho = ChatMessage(sent, state.owner, text, Instant.now().toString(), quote = reply, attachments = listOfNotNull(file))
                     state.noteRoomLatest(id, localEcho)
+                    val row = state.channels?.find { it.id == id }
+                    if (row != null && state.remaining(row) > row.threadUnread) {
+                        state.confirmRead(row, id, maxOf(sent, row.lastId ?: 0L))
+                    }
                     liveIdlePolls = 0
                     liveActiveUntilMs = System.currentTimeMillis() + 90_000L
                     unseenRemoteId = 0L
@@ -501,6 +507,9 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
                         messages = (current + localEcho).sortedBy { it.id }
                     }
                     scrollToEnd++
+                    state.attachments.remove(id)
+                    state.replies.remove(id)
+                    state.drafts.remove(id)
                 }
                 else -> {
                     val before = previous.firstOrNull()?.id.takeIf { action == ChatTask.EARLIER }
@@ -575,6 +584,7 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
     LaunchedEffect(verifyRestoreVersion) {
         if (verifyRestoreVersion != lastVerifyRestoreVersion) {
             lastVerifyRestoreVersion = verifyRestoreVersion
+            state.attempted.remove(id)
             if (timeline.verifyRequired) {
                 timeline.verifyRequired = false
                 if (timeline.ready) {
@@ -637,7 +647,10 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.elevatedCardSurface) {
                 DropdownMenuItem(text = { Text("标为已读") },
-                    enabled = enabled && !state.paused && state.pendingReads[id] == null && (timeline.messages.lastOrNull()?.id ?: 0) > (state.readThrough[id] ?: 0),
+                    enabled = enabled && !state.paused && state.pendingReads[id] == null && latestLoadedId > 0L && (
+                        latestLoadedId > maxOf(channel?.memberRead ?: 0L, state.readThrough[id] ?: 0L) ||
+                            (channel != null && state.remaining(channel) > channel.threadUnread)
+                        ),
                     leadingIcon = { Icon(LinDoIcons.Check, null, Modifier.size(18.dp)) },
                     onClick = { menu = false; perform(ChatTask.READ) })
                 DropdownMenuItem(text = { Text("网页版聊天") },
@@ -779,10 +792,15 @@ private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: 
     val id = timeline.id
     val scope = state.readScope ?: rememberCoroutineScope()
     val latest = timeline.messages.lastOrNull()?.id ?: return
+    var retryTick by remember(id) { mutableIntStateOf(0) }
+    var transientFailures by remember(id, latest) { mutableIntStateOf(0) }
+    var backingOff by remember(id, latest) { mutableStateOf(false) }
+    val hasMainUnread = row != null && state.remaining(row) > row.threadUnread
+    val needsReadReceipt = maxOf(row?.memberRead ?: 0L, state.readThrough[id] ?: 0L) < latest || hasMainUnread
     if (row == null || obscured || state.channel != id || state.page != CommunityPage.CHAT || state.paused ||
-        state.listFailed || !timeline.ready || timeline.task != null || timeline.lastFailure != null ||
-        state.remaining(row) <= row.threadUnread || (row.lastId ?: 0) > latest ||
-        maxOf(row.memberRead ?: 0, state.readThrough[id] ?: 0) >= latest || state.pendingReads[id] != null) return
+        !timeline.ready || timeline.task != null || timeline.lastFailure != null ||
+        !hasMainUnread || (row.lastId ?: 0L) > latest || transientFailures >= 3 || backingOff ||
+        !needsReadReceipt || (state.attempted[id] ?: 0L) >= latest || state.pendingReads[id] != null) return
     val atEnd by remember(list, latest) {
         derivedStateOf {
             !list.isScrollInProgress && list.atLatestMessage && list.layoutInfo.viewportSize.height > 0 &&
@@ -790,23 +808,48 @@ private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: 
         }
     }
     if (!atEnd) return
-    LaunchedEffect(id, latest, row) {
-        // Coalesce rapid arrivals. A failed write is never retried for the same position.
+    LaunchedEffect(id, latest, row, retryTick) {
+        // Coalesce rapid arrivals. Challenged writes never auto-replay; transient local rate-limit deferrals retry calmly.
         delay(450)
         if (!atEnd || state.paused || state.channel != id || timeline.seen != state.updates[id] ||
             (state.attempted[id] ?: 0L) >= latest || state.pendingReads[id] != null) return@LaunchedEffect
+        val prevAttempted = state.attempted[id]
         state.attempted[id] = latest
         state.pendingReads[id] = latest
         scope.launch {
+            var retryWaitMs = 0L
             try {
                 LinuxDoRepository.markChatRead(state.owner, id, latest)
-                state.confirmRead(row, id, latest)
+                state.confirmRead(row, id, maxOf(latest, row.lastId ?: 0L))
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Keep the badge and manual action. Do not open a verification flow or replay.
+            } catch (error: Exception) {
+                if (!isChatVerificationError(error)) {
+                    if (prevAttempted != null) state.attempted[id] = prevAttempted else state.attempted.remove(id)
+                    val nextCount = transientFailures + 1
+                    transientFailures = nextCount
+                    if (nextCount < 3) {
+                        val rateLimitWait = LinuxDoRepository.getTransientRateLimitRemainingMs()
+                        retryWaitMs = if (rateLimitWait > 0L) {
+                            (rateLimitWait + 350L).coerceIn(800L, 60_000L)
+                        } else {
+                            (2_500L * (1L shl (nextCount - 1))).coerceAtMost(30_000L)
+                        }
+                        backingOff = true
+                    }
+                }
             } finally {
                 state.pendingReads.remove(id)
+            }
+            if (retryWaitMs > 0L) {
+                try {
+                    delay(retryWaitMs)
+                } finally {
+                    backingOff = false
+                }
+                if (state.channel == id && state.page == CommunityPage.CHAT) {
+                    retryTick++
+                }
             }
         }
     }

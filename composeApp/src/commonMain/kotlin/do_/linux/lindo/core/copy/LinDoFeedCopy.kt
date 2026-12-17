@@ -24,7 +24,8 @@ enum class LinDoFeedCopy(override val text: String) : LinDoCopyEntry {
 
     // 话题排序与热门周期
     SORT_LATEST("动态"),
-    SORT_TOP("热门"),
+    SORT_HOT("热门"),
+    SORT_TOP("排行榜"),
     SORT_NEW("新帖"),
     SORT_UNREAD("未读"),
     SORT_FOLLOW("关注"),

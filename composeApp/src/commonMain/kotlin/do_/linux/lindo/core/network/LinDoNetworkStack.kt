@@ -1353,6 +1353,73 @@ internal object AndroidVerificationEnginePolicy {
             msg.contains("page-looping", ignoreCase = true)
     }
 
+    /**
+     * Decides whether an origin response received on Android `apiWebView` warrants a single-flight
+     * passive `/session/current.json` check (`scheduleAuthVerificationIfNeeded(passive = true)`):
+     * - Never triggers when `_t` rotated to a brand-new non-empty token (`postTVal != dispatchedT`);
+     * - Triggers when Discourse sent `Discourse-Logged-Out: true`, INCLUDING when the same response's
+     *   `Set-Cookie: _t=; Max-Age=0` already cleared `_t` (`postTVal == null`);
+     * - Triggers when a non-challenge `2xx` response cleared a previously-dispatched `_t` while
+     *   other origin cookies remain readable (`latestCookiesNonBlank`), without pre-poisoning
+     *   `SessionReseedGuard` so `/session/current.json` still tests `savedT` once before deciding.
+     */
+    fun shouldSchedulePassiveAuthCheckAfterResponse(
+        loggedOutHint: Boolean,
+        isAuthorized: Boolean,
+        dispatchedT: String?,
+        postTVal: String?,
+        statusCode: Int,
+        isChallengeMitigated: Boolean,
+        latestCookiesNonBlank: Boolean
+    ): Boolean {
+        val sentT = dispatchedT?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" } ?: return false
+        if (!isAuthorized) return false
+        val cleanPostT = postTVal?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" }
+        if (cleanPostT != null && cleanPostT != sentT) {
+            return false
+        }
+        if (loggedOutHint) {
+            return true
+        }
+        return cleanPostT == null &&
+            statusCode in 200..299 &&
+            !isChallengeMitigated &&
+            latestCookiesNonBlank
+    }
+
+    private val cookieExpiresFormatters: List<java.time.format.DateTimeFormatter> by lazy {
+        listOf(
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yy HH:mm:ss zzz", java.util.Locale.US)
+        )
+    }
+
+    /**
+     * Converts an HTTP Cookie `Expires` attribute into a secret-free relative TTL tag (e.g. `"5183998s"` or `"expired"`).
+     */
+    fun formatCookieExpiresTtlTag(
+        rawExpires: String?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val clean = rawExpires?.trim()?.trim('"').orEmpty()
+        if (clean.isEmpty()) return "none"
+        for (fmt in cookieExpiresFormatters) {
+            val epochMs = runCatching {
+                java.time.ZonedDateTime.parse(clean, fmt).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (epochMs != null) {
+                val deltaSec = (epochMs - nowEpochMs) / 1_000L
+                return if (deltaSec <= 0L) "expired" else "${deltaSec}s"
+            }
+        }
+        return "unparsed"
+    }
+
     fun canOfferSmartAutoRecovery(
         snapshot: EchRuntimeSnapshot,
         currentMode: EchRoutingMode = snapshot.mode
@@ -2874,6 +2941,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2927,6 +2995,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -3713,7 +3782,7 @@ object LinuxDoRepository {
         }
         return upperMethod == "GET" && (
             cleanPath in setOf(
-                "latest.json", "new.json", "unread.json", "top.json",
+                "latest.json", "hot.json", "new.json", "unread.json", "top.json", "read.json",
                 "session/current.json", "notifications.json", "chat/api/me/channels"
             ) || (cleanPath.startsWith("t/") && cleanPath.endsWith("/posts.json"))
         )
@@ -4299,6 +4368,8 @@ object LinuxDoRepository {
 
     private val serverWaitDeadline = MutableStateFlow(0L)
     internal val serverRateLimitUntilMs: StateFlow<Long> = serverWaitDeadline
+    private val readHistoryWaitDeadline = MutableStateFlow(0L)
+    internal val readHistoryRateLimitUntilMs: StateFlow<Long> = readHistoryWaitDeadline
     private val rateLimitedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val rateLimitEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val challengeBlockedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -4356,15 +4427,24 @@ object LinuxDoRepository {
         backgroundChallengeUntilMs.updateAndGet { maxOf(it, nowMs + coolMs) }
     }
 
+    internal fun isActiveSessionInvalidationProbe(sessionCheck: String?): Boolean =
+        sessionCheck == "auth-denial" || sessionCheck == "confirm" || sessionCheck == "fallback"
+
     // Also checked at the Android bridge after waiting for navigation and WebView permits.
-    internal fun backgroundDispatchPause(method: String, url: String): Pair<Int, String>? {
+    internal fun backgroundDispatchPause(
+        method: String,
+        url: String,
+        sessionCheck: String? = null
+    ): Pair<Int, String>? {
         if (!NetworkRecoveryPolicy.enabled || !url.startsWith("https://linux.do/") ||
             NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)) return null
         val now = System.currentTimeMillis()
         val reason = when {
             isBackgroundReadWaiting(now) -> "server_wait"
             isBackgroundChallengeCooldownActive(now) -> "challenge"
-            isPostVerifyBackgroundQuietActive(now) && isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
+            isPostVerifyBackgroundQuietActive(now) &&
+                !isActiveSessionInvalidationProbe(sessionCheck) &&
+                isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
             !url.startsWith("https://linux.do/session/") && url.substringBefore('?') != "https://linux.do/" &&
                 (isAuthFailureCooldownActive() || uncertainSession.get()?.active() == true) &&
                 (method !in setOf("GET", "HEAD") || isAuthOnlyReadUrl(url)) -> "session_check"
@@ -4530,6 +4610,22 @@ object LinuxDoRepository {
         )
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
+        }
+        if (decision.rotateEchStickyIp) {
+            val echSnap = EchRoutingPolicy.snapshot
+            if (NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+                    echActive = echSnap.active,
+                    verifying = NetworkRecoveryPolicy.verifying,
+                    nowMs = now
+                )
+            ) {
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Rotating sticky IP (30m penalty) after repeated background challenges (stickyIp=${echSnap.stickyIp.ifBlank { "auto" }}, op=${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)})"
+                )
+                runCatching { EchRoutingPolicy.onRotateStickyIpForChallenge?.invoke() }
+            }
         }
         if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
             CfClearanceAuthority.noteChallenged(carriedCf)
@@ -4734,6 +4830,7 @@ object LinuxDoRepository {
         rateLimitEpoch.incrementAndGet()
         rateLimitedUntilMs.set(0L)
         serverWaitDeadline.value = 0L
+        readHistoryWaitDeadline.value = 0L
         challenge429Streak.set(0)
         readRateLimitRecovery.reset()
         NetworkPolicyEngine.slidingWindowPacer.reset()
@@ -4800,7 +4897,7 @@ object LinuxDoRepository {
             return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure, sessionCheck = sessionCheck)
         }
         if (!explicitAuthExchange && extraHeaders["Discourse-Background"] == "true") {
-            backgroundDispatchPause(method, url)?.let { return@read if (preserveFailure) it else null }
+            backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return@read if (preserveFailure) it else null }
         }
         val key = "${UserApiKeyAuthManager.sessionGeneration}|$method|$url|${extraHeaders.toSortedMap()}|${System.identityHashCode(clientOverride)}"
         val generation = UserApiKeyAuthManager.sessionGeneration
@@ -4855,32 +4952,41 @@ object LinuxDoRepository {
         // cannot borrow the permission. Recheck the server deadline after the pacer as well.
         val classifier = NetworkPolicyEngine.cf429Classifier
         val retryEpoch = currentRateLimitEpoch()
-        val manualKey = if (foregroundRead && NetworkRecoveryPolicy.enabled && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
-            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url).takeIf { classifier.consumeRetry(it) }
+        val targetReadKey = if (foregroundRead && NetworkRecoveryPolicy.enabled) {
+            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url)
+        } else null
+        val manualKey = if (targetReadKey != null && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
+            targetReadKey.takeIf { classifier.consumeRetry(it) }
         } else null
         fun readBlocked(): Boolean {
-            if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) return false
+            if (!NetworkRecoveryPolicy.enabled) return false
             val now = System.currentTimeMillis()
+            val sameOpPaused = targetReadKey != null && classifier.isPausedRead(targetReadKey, now)
+            if (!isRateLimitedNow() && !sameOpPaused) return false
             return manualKey == null || hasActiveServerRateLimitWait(now) ||
                 !classifier.isPausedRead(manualKey, now) || retryEpoch != currentRateLimitEpoch()
         }
         if (!explicitAuthExchange && readBlocked()) {
             if (extraHeaders["Discourse-Background"] != "true") {
                 val now = System.currentTimeMillis()
-                val sameOp = if (foregroundRead && !hasActiveServerRateLimitWait(now)) {
-                    classifier.isPausedRead(challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url), now)
-                } else false
+                val sameOp = targetReadKey != null && !hasActiveServerRateLimitWait(now) &&
+                    classifier.isPausedRead(targetReadKey, now)
                 val blockReason = when {
                     hasActiveServerRateLimitWait(now) -> "server_rate_limit"
                     sameOp -> "challenge429_same_op"
                     classifier.isBackingOff(now) -> "challenge429_other_op"
                     else -> "local_rate_limit"
                 }
+                val remainMs = if (sameOp) {
+                    maxOf(getTransientRateLimitRemainingMs(now), classifier.backoffRemainingMs(now))
+                } else {
+                    getTransientRateLimitRemainingMs(now)
+                }
                 logForegroundLocalGuardBlock(
                     method = method,
                     url = url,
                     reason = blockReason,
-                    remainMs = getTransientRateLimitRemainingMs(now),
+                    remainMs = remainMs,
                     sameChallengedOp = sameOp
                 )
             }
@@ -4925,7 +5031,7 @@ object LinuxDoRepository {
             if (explicitAuthExchange || isLogoutExempt || !NetworkRecoveryPolicy.enabled ||
                 !url.startsWith("https://linux.do/")) return null
             if (!isForegroundRequest) {
-                backgroundDispatchPause(method, url)?.let { return it }
+                backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return it }
             }
             if (!isReadMethod) requireConfirmedWriteSession()
             return null
@@ -5328,7 +5434,18 @@ object LinuxDoRepository {
                     if (!UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                         if (candidate?.first == 429) {
                             NetworkPolicyEngine.apiTokenBucket.onTrue429()
-                            if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) noteRateLimitHit()
+                            if (!candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                                val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                                if (explicitWaitMs != null &&
+                                    shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                                ) {
+                                    recordServerRateLimit(null, candidate.second)
+                                } else if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) {
+                                    noteRateLimitHit()
+                                }
+                            } else if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) {
+                                noteRateLimitHit()
+                            }
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
                             if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
@@ -5337,17 +5454,27 @@ object LinuxDoRepository {
                                 noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
                             }
                         }
-                    } else if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
-                        if (!isForegroundRequest) {
-                            noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
-                        } else if (candidate.first != 429 &&
-                            NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
-                        ) {
-                            val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                            if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
-                                CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                    } else {
+                        if (candidate?.first == 429 && !candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                            val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                            if (explicitWaitMs != null &&
+                                shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                            ) {
+                                recordServerRateLimit(null, candidate.second)
                             }
-                            ScreenTrackEngine.pauseAndDropForSiteVerification()
+                        }
+                        if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
+                            if (!isForegroundRequest) {
+                                noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
+                            } else if (candidate.first != 429 &&
+                                NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
+                            ) {
+                                val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                                if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
+                                    CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                                }
+                                ScreenTrackEngine.pauseAndDropForSiteVerification()
+                            }
                         }
                     }
                     if (candidate != null && isExpectedResponse(candidate.first, candidate.second)) {
@@ -7696,11 +7823,97 @@ object LinuxDoRepository {
         }
     }
 
+    internal const val READ_HISTORY_PAGE0_CACHE_TTL_MS = 60_000L
+    private val readHistoryCacheLock = Any()
+    private val readHistoryPage0Mutex = Mutex()
+    private data class ReadHistoryPage0Snapshot(
+        val sessionGeneration: Long,
+        val fetchedAtMs: Long,
+        val topics: List<TopicSummary>
+    )
+    private var readHistoryPage0Snapshot: ReadHistoryPage0Snapshot? = null
+
+    internal fun clearReadHistoryPage0Cache() {
+        synchronized(readHistoryCacheLock) {
+            readHistoryPage0Snapshot = null
+        }
+        readHistoryWaitDeadline.value = 0L
+    }
+
+    internal fun getReadHistoryRateLimitRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val until = maxOf(
+            readHistoryWaitDeadline.value,
+            serverWaitDeadline.value,
+            rateLimitedUntilMs.get()
+        )
+        return (until - nowMs).coerceAtLeast(0L)
+    }
+
     /**
-     * 拉取用户最近已读话题历史 (`/read.json`)
+     * 拉取用户最近已读话题历史 (`/read.json`)：
+     * - 首屏 (`page == 0`) 具备 60s 短时内存缓存与单飞去重 (`readHistoryPage0Mutex`)，避免反复进出历史页重复打 `/read.json`；
+     * - 手动刷新传 `forceRefresh = true` 穿透缓存；
+     * - 遭遇 HTTP 429 时记录退避截止时间，供历史页错误卡片展示倒计时并拦截连点重试。
      */
-    suspend fun fetchReadHistoryTopics(page: Int = 0): List<TopicSummary> = withContext(Dispatchers.IO) {
-        fetchTopics(path = "read.json", page = page)
+    suspend fun fetchReadHistoryTopics(
+        page: Int = 0,
+        forceRefresh: Boolean = false
+    ): List<TopicSummary> = withContext(Dispatchers.IO) {
+        val cleanPage = page.coerceAtLeast(0)
+        val gen = UserApiKeyAuthManager.sessionGeneration
+        if (cleanPage == 0 && !forceRefresh) {
+            val now = System.currentTimeMillis()
+            synchronized(readHistoryCacheLock) {
+                val snap = readHistoryPage0Snapshot
+                if (snap != null && snap.sessionGeneration == gen && now - snap.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS) {
+                    return@withContext snap.topics
+                }
+            }
+        }
+        suspend fun loadRaw(): List<TopicSummary> {
+            return try {
+                val topics = fetchTopics(path = "read.json", page = cleanPage)
+                readHistoryWaitDeadline.value = 0L
+                if (cleanPage == 0) {
+                    val now = System.currentTimeMillis()
+                    synchronized(readHistoryCacheLock) {
+                        if (gen == UserApiKeyAuthManager.sessionGeneration) {
+                            readHistoryPage0Snapshot = ReadHistoryPage0Snapshot(gen, now, topics)
+                        }
+                    }
+                }
+                topics
+            } catch (error: ApiReadException) {
+                if (error.kind == ApiFailureKind.RateLimited && !error.isChallenge429) {
+                    val now = System.currentTimeMillis()
+                    val parsedWait = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = error.message, nowMs = now)
+                    val activeWait = maxOf(
+                        (serverWaitDeadline.value - now).coerceAtLeast(0L),
+                        getTransientRateLimitRemainingMs(),
+                        parsedWait ?: 0L,
+                        6_000L
+                    )
+                    readHistoryWaitDeadline.update { maxOf(it, now + activeWait) }
+                }
+                throw error
+            }
+        }
+        if (cleanPage == 0) {
+            readHistoryPage0Mutex.withLock {
+                if (!forceRefresh) {
+                    val now = System.currentTimeMillis()
+                    val cached = synchronized(readHistoryCacheLock) {
+                        readHistoryPage0Snapshot?.takeIf {
+                            it.sessionGeneration == gen && now - it.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS
+                        }?.topics
+                    }
+                    if (cached != null) return@withLock cached
+                }
+                loadRaw()
+            }
+        } else {
+            loadRaw()
+        }
     }
 
     /**

@@ -211,7 +211,7 @@ internal fun PinnedTopicsSheet(
                             imageVector = LinDoIcons.PinFilled,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
-                            tint = palette.brandGold
+                            tint = androidx.compose.ui.graphics.lerp(palette.inkSecondary, palette.brandGold, 0.62f)
                         )
                         Text(
                             text = "固定帖子",
@@ -314,10 +314,27 @@ internal fun PinnedTopicsSheet(
                                 .ifBlank { matchedCat?.colorHex.orEmpty() }
                                 .ifBlank { "64748B" }
                             val resolvedTags = entry.tags.ifEmpty { live?.tags?.take(5).orEmpty() }
-                            val resolvedAuthorUsername = entry.authorUsername
-                                .ifBlank { live?.originalPoster?.username.orEmpty() }
-                            val resolvedAvatarTemplate = entry.authorAvatarTemplate
-                                .ifBlank { live?.originalPoster?.avatarTemplate.orEmpty() }
+                            val liveOpUser = live?.originalPoster?.username
+                                ?.takeIf { it.isNotBlank() && it != "linuxdo" }
+                                .orEmpty()
+                            val liveOpAvatar = if (liveOpUser.isNotEmpty()) {
+                                live?.originalPoster?.avatarTemplate.orEmpty()
+                            } else ""
+                            val preferLiveOp = !entry.opVerified && liveOpUser.isNotEmpty()
+                            val resolvedAuthorUsername = if (preferLiveOp) {
+                                liveOpUser
+                            } else {
+                                entry.authorUsername.ifBlank { liveOpUser }
+                            }
+                            val resolvedAvatarTemplate = if (preferLiveOp) {
+                                liveOpAvatar
+                            } else {
+                                entry.authorAvatarTemplate.ifBlank {
+                                    if (entry.authorUsername.isBlank() || entry.authorUsername.equals(liveOpUser, ignoreCase = true)) {
+                                        liveOpAvatar
+                                    } else ""
+                                }
+                            }
 
                             PinnedTopicDrawerRow(
                                 entry = entry,

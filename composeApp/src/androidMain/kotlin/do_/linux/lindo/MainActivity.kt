@@ -290,6 +290,7 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_open_external_links_in_app_tab", custom.openExternalLinksInAppTab)
         .putBoolean("ui_lock_phone_portrait", custom.lockPhonePortrait)
         .putBoolean("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly)
+        .putString("ui_color_scheme_preset", custom.colorSchemePreset.key)
         .apply()
 }
 
@@ -299,7 +300,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         keepTopics = prefs.getBoolean("ui_keep_open_topics", false),
         order = prefs.getString("ui_nav_order", null),
         autoOpenFirstTopic = prefs.getBoolean("ui_auto_open_first_topic", false),
-        rememberReadingFloor = prefs.getBoolean("ui_remember_reading_floor", true),
+        rememberReadingFloor = true,
         discoverSectionOrder = prefs.getString("ui_discover_section_order", null),
         hideMascot = prefs.getBoolean("ui_hide_mascot", false),
         floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),
@@ -307,7 +308,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO),
         expandFloorRepliesByDefault = prefs.getBoolean("ui_expand_floor_replies_by_default", false),
         showExactPostTime = prefs.getBoolean("ui_show_exact_post_time", false),
-        compactAdjacentReplyQuote = prefs.getBoolean("ui_compact_adjacent_reply_quote", true),
+        compactAdjacentReplyQuote = true,
         flatPostStreamLayout = prefs.getBoolean("ui_flat_post_stream_layout", false),
         quickSilentBookmark = prefs.getBoolean("ui_quick_silent_bookmark", false),
         showPostSignatures = prefs.getBoolean("ui_show_post_signatures", true),
@@ -318,7 +319,8 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         readerPaperMode = prefs.getString("ui_reader_paper_mode", "theme") ?: "theme",
         openExternalLinksInAppTab = prefs.getBoolean("ui_open_external_links_in_app_tab", true),
         lockPhonePortrait = prefs.getBoolean("ui_lock_phone_portrait", false),
-        pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false)
+        pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false),
+        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null)
     )
 }
 
@@ -3443,29 +3445,51 @@ class MainActivity : ComponentActivity() {
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
         )
 
-    private fun resolveExternalBrowserPackageExcludingSelf(preferCustomTabs: Boolean = false): String? = runCatching {
+    private fun resolveCustomTabsBrowserPackage(): String? = runCatching {
         val selfPkg = packageName
         val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
             .addCategory(Intent.CATEGORY_BROWSABLE)
         val candidates = packageManager.queryIntentActivities(probeIntent, android.content.pm.PackageManager.MATCH_ALL)
             .mapNotNull { it.activityInfo?.packageName }
-            .filter { it.isNotBlank() && it != selfPkg }
-            .distinct()
-        if (candidates.isEmpty()) return@runCatching null
-
         val defaultResolved = packageManager.resolveActivity(
             probeIntent,
             android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
         )?.activityInfo?.packageName
-        if (!defaultResolved.isNullOrBlank() && defaultResolved != selfPkg && defaultResolved in candidates) {
-            if (!preferCustomTabs || supportsCustomTabsService(defaultResolved)) {
-                return@runCatching defaultResolved
-            }
+        do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
+            selfPkg = selfPkg,
+            defaultResolved = defaultResolved,
+            candidates = candidates,
+            supportsCustomTabs = ::supportsCustomTabsService
+        )
+    }.getOrNull()
+
+    private fun resolveExternalBrowserPackageForUri(targetUri: Uri): String? = runCatching {
+        val selfPkg = packageName
+        val isLinuxDo = do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.isLinuxDoHost(targetUri.host)
+        val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val defaultResolved = packageManager.resolveActivity(
+            probeIntent,
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+        val browserSelector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+        val browserCategoryCandidates = packageManager.queryIntentActivities(
+            browserSelector,
+            android.content.pm.PackageManager.MATCH_ALL
+        ).mapNotNull { it.activityInfo?.packageName }
+        val allBrowsableCandidates = if (isLinuxDo) {
+            packageManager.queryIntentActivities(probeIntent, android.content.pm.PackageManager.MATCH_ALL)
+                .mapNotNull { it.activityInfo?.packageName }
+        } else {
+            emptyList()
         }
-        if (preferCustomTabs) {
-            candidates.firstOrNull { supportsCustomTabsService(it) }?.let { return@runCatching it }
-        }
-        candidates.first()
+        do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
+            selfPkg = selfPkg,
+            defaultResolved = defaultResolved,
+            browserCategoryCandidates = browserCategoryCandidates,
+            allBrowsableCandidates = allBrowsableCandidates,
+            isLinuxDoTarget = isLinuxDo
+        )
     }.getOrNull()
 
     private fun supportsCustomTabsService(pkg: String): Boolean = runCatching {
@@ -3477,7 +3501,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val scheme = targetUri.scheme?.lowercase()
             val externalPkg = if (scheme == "http" || scheme == "https") {
-                resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = false)
+                resolveExternalBrowserPackageForUri(targetUri)
             } else null
             val browserIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3497,31 +3521,31 @@ class MainActivity : ComponentActivity() {
         val targetUri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         val scheme = targetUri.scheme?.lowercase()
         val isHttp = scheme == "http" || scheme == "https"
-        val host = targetUri.host?.lowercase().orEmpty()
-        val isExternalHost = host != "linux.do" && host != "www.linux.do"
+        val isExternalHost = !do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.isLinuxDoHost(targetUri.host)
         if (isHttp && isExternalHost && CommunityCustomization.preferences.openExternalLinksInAppTab) {
-            val launchedTab = runCatching {
-                val isDark = isCurrentThemeDark()
-                val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
-                val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
-                val colorParams = CustomTabColorSchemeParams.Builder()
-                    .setToolbarColor(barColor)
-                    .setNavigationBarColor(barColor)
-                    .build()
-                val customTabsIntent = CustomTabsIntent.Builder()
-                    .setColorScheme(colorScheme)
-                    .setDefaultColorSchemeParams(colorParams)
-                    .setShowTitle(true)
-                    .setUrlBarHidingEnabled(true)
-                    .setShareState(CustomTabsIntent.SHARE_STATE_DEFAULT)
-                    .build()
-                resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = true)?.let { pkg ->
-                    customTabsIntent.intent.setPackage(pkg)
-                }
-                customTabsIntent.launchUrl(this, targetUri)
-                true
-            }.getOrDefault(false)
-            if (launchedTab) return
+            val customTabsPkg = resolveCustomTabsBrowserPackage()
+            if (customTabsPkg != null) {
+                val launchedTab = runCatching {
+                    val isDark = isCurrentThemeDark()
+                    val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
+                    val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
+                    val colorParams = CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(barColor)
+                        .setNavigationBarColor(barColor)
+                        .build()
+                    val customTabsIntent = CustomTabsIntent.Builder()
+                        .setColorScheme(colorScheme)
+                        .setDefaultColorSchemeParams(colorParams)
+                        .setShowTitle(true)
+                        .setUrlBarHidingEnabled(true)
+                        .setShareState(CustomTabsIntent.SHARE_STATE_DEFAULT)
+                        .build()
+                    customTabsIntent.intent.setPackage(customTabsPkg)
+                    customTabsIntent.launchUrl(this, targetUri)
+                    true
+                }.getOrDefault(false)
+                if (launchedTab) return
+            }
         }
         launchExternalBrowserViewIntentExcludingSelf(targetUri)
     }
@@ -3680,26 +3704,29 @@ class MainActivity : ComponentActivity() {
 
     private fun launchBrowserAuthCustomTab(url: String) {
         val targetUri = Uri.parse(url)
-        val launched = runCatching {
-            val isDark = isCurrentThemeDark()
-            val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
-            val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
-            val colorParams = CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(barColor)
-                .setNavigationBarColor(barColor)
-                .build()
-            val customTabsIntent = CustomTabsIntent.Builder()
-                .setColorScheme(colorScheme)
-                .setDefaultColorSchemeParams(colorParams)
-                .setShowTitle(true)
-                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
-                .build()
-            resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = true)?.let { pkg ->
-                customTabsIntent.intent.setPackage(pkg)
-            }
-            customTabsIntent.launchUrl(this, targetUri)
-            true
-        }.getOrDefault(false)
+        val customTabsPkg = resolveCustomTabsBrowserPackage()
+        val launched = if (customTabsPkg != null) {
+            runCatching {
+                val isDark = isCurrentThemeDark()
+                val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
+                val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
+                val colorParams = CustomTabColorSchemeParams.Builder()
+                    .setToolbarColor(barColor)
+                    .setNavigationBarColor(barColor)
+                    .build()
+                val customTabsIntent = CustomTabsIntent.Builder()
+                    .setColorScheme(colorScheme)
+                    .setDefaultColorSchemeParams(colorParams)
+                    .setShowTitle(true)
+                    .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                    .build()
+                customTabsIntent.intent.setPackage(customTabsPkg)
+                customTabsIntent.launchUrl(this, targetUri)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         if (!launched) launchExternalBrowserViewIntentExcludingSelf(targetUri)
     }
 
@@ -4138,6 +4165,9 @@ class MainActivity : ComponentActivity() {
             if (loggedOutHint) {
                 callerDiagSink?.loggedOutHeader = true
             }
+            val respStatusAtFinish = response?.first ?: 0
+            val respChallengeAtFinish = pendingHttpEdgeMeta[reqId]?.challengeHeader == true ||
+                (response != null && do_.linux.lindo.core.network.looksLikeCloudflareChallenge(response.second))
             val mustAwaitCookieSync = !isRead || url.contains("/session/", ignoreCase = true)
             val syncResponseCookies = {
                 // 若在途请求返回后发生了登出或切号，严禁把旧会话的 CookieManager 快照回灌进 CookieSentinel 或 SavedAccounts。
@@ -4146,33 +4176,53 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val cm = runCatching { MainActivity.currentWebViewCookieManager() }.getOrNull()
                     val latestCookies = runCatching { cm?.getCookie("https://linux.do") }
-                        .onSuccess { if (cm != null) observeRuntimeCookie(cm, it, "after $traceRequest status=${response?.first ?: 0}") }
+                        .onSuccess { if (cm != null) observeRuntimeCookie(cm, it, "after $traceRequest status=$respStatusAtFinish") }
                         .getOrNull().orEmpty()
                     if (requestAccount == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
                         val isAuthNow = UserApiKeyAuthManager.isAuthorized()
                         if (latestCookies.isNotBlank() && !NetworkRecoveryPolicy.androidSigningIn) {
+                            var effectiveCookies = latestCookies
+                            var postTVal = getCookieValue(effectiveCookies, "_t")?.takeUnless { it == "demo_session_token" }
+                            if (!loggedOutHint && isAuthNow && !dispatchedT.isNullOrBlank() &&
+                                postTVal == null && respStatusAtFinish in 200..299 && !respChallengeAtFinish
+                            ) {
+                                // Guard against a transient 1-frame Chromium SQLite empty _t read before scheduling a passive probe.
+                                runCatching { Thread.sleep(80L) }
+                                val reread = runCatching { cm?.getCookie("https://linux.do") }.getOrNull().orEmpty()
+                                if (reread.isNotBlank()) {
+                                    effectiveCookies = reread
+                                    postTVal = getCookieValue(effectiveCookies, "_t")?.takeUnless { it == "demo_session_token" }
+                                }
+                            }
                             CookieSentinel.syncFromAuthoritativeBrowserCookieString(
-                                latestCookies,
+                                effectiveCookies,
                                 allowAuthCookies = isAuthNow
                             )
-                            val postTVal = getCookieValue(latestCookies, "_t")?.takeUnless { it == "demo_session_token" }
-                            if (loggedOutHint && isAuthNow && !dispatchedT.isNullOrBlank() &&
-                                dispatchedT == postTVal &&
-                                requestAccount == UserApiKeyAuthManager.sessionGeneration) {
+                            if (requestAccount == UserApiKeyAuthManager.sessionGeneration &&
+                                AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                                    loggedOutHint = loggedOutHint,
+                                    isAuthorized = isAuthNow,
+                                    dispatchedT = dispatchedT,
+                                    postTVal = postTVal,
+                                    statusCode = respStatusAtFinish,
+                                    isChallengeMitigated = respChallengeAtFinish,
+                                    latestCookiesNonBlank = effectiveCookies.isNotBlank()
+                                )
+                            ) {
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.AUTH,
                                     "LoggedOutHeader",
-                                    "Observed Discourse-Logged-Out header on ${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)} " +
-                                        "(status=${response?.first ?: 0}, t=${LinDoDiagnosticLogger.secretTag("t", dispatchedT)}, " +
-                                        "rt=${hasCookieNamed(latestCookies, "_rt")}, bg=$isBackground)"
+                                    "Observed ${if (loggedOutHint) "Discourse-Logged-Out header" else "server _t clear"} on ${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)} " +
+                                        "(status=$respStatusAtFinish, t=${LinDoDiagnosticLogger.secretTag("t", dispatchedT)}, " +
+                                        "tCleared=${postTVal == null}, rt=${hasCookieNamed(effectiveCookies, "_rt")}, bg=$isBackground)"
                                 )
                                 LinuxDoRepository.scheduleAuthVerificationIfNeeded(passive = true)
                             }
                             val now = System.currentTimeMillis()
-                            val sessionRotated = isAuthNow && hasCookieNamed(latestCookies, "_t") &&
-                                getCookieValue(latestCookies, "_t") != getCookieValue(lastObservedCookieSnapshot, "_t")
-                            if (sessionRotated || !isRead || (latestCookies != lastObservedCookieSnapshot && now - lastCookieFlushEpochMs > 5_000L)) {
-                                lastObservedCookieSnapshot = latestCookies
+                            val sessionRotated = isAuthNow && hasCookieNamed(effectiveCookies, "_t") &&
+                                getCookieValue(effectiveCookies, "_t") != getCookieValue(lastObservedCookieSnapshot, "_t")
+                            if (sessionRotated || !isRead || (effectiveCookies != lastObservedCookieSnapshot && now - lastCookieFlushEpochMs > 5_000L)) {
+                                lastObservedCookieSnapshot = effectiveCookies
                                 lastCookieFlushEpochMs = now
                                 runCatching { cm?.flush() }
                             }
@@ -4365,7 +4415,12 @@ class MainActivity : ComponentActivity() {
                             if (page != null && (topic != null || read?.topic != null || verificationPage?.account != requestAccount)) {
                                 verificationPage = AndroidVerificationPage(requestAccount, page)
                             }
-                            LinuxDoRepository.noteForegroundChallenge429Cooldown(action.remainingMs)
+                            val globalCooldownMs = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                                classifierRemainingMs = action.remainingMs,
+                                sessionHits = sessionHits,
+                                missingClearanceColdChallenge = missingClearanceColdChallenge
+                            )
+                            LinuxDoRepository.noteForegroundChallenge429Cooldown(globalCooldownMs)
                             val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
                             val rotatedStickyOnChl429 = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
                                 .shouldRotateEchStickyIpOnChallenge429(
@@ -4387,7 +4442,7 @@ class MainActivity : ComponentActivity() {
                                 NetworkPolicyEngine.updateVerifyAttentionNeeded(true)
                             }
                             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
-                                "Foreground API challenge-429 (request=${reqId.take(8)}, method=$method, backoffMs=${action.remainingMs}, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2}, missingCf=$missingClearanceColdChallenge, stickyRotated=$rotatedStickyOnChl429, autoPopup=false)")
+                                "Foreground API challenge-429 (request=${reqId.take(8)}, method=$method, backoffMs=${action.remainingMs}, globalCoolMs=$globalCooldownMs, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2}, missingCf=$missingClearanceColdChallenge, stickyRotated=$rotatedStickyOnChl429, autoPopup=false)")
                         }
                     }
                 }
@@ -4402,6 +4457,22 @@ class MainActivity : ComponentActivity() {
                     dispatchedClearances.forEach { CfClearanceAuthority.noteChallenged(it) }
                     if (!isRead) {
                         NetworkPolicyEngine.noteForegroundWriteChallenge()
+                    }
+                    val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+                    val rotatedStickyOnFgChl = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
+                        .shouldRotateEchStickyIpOnChallenge429(
+                            echActive = echSnap.active,
+                            verifying = NetworkRecoveryPolicy.androidVerifying
+                        )
+                    if (rotatedStickyOnFgChl) {
+                        val passAge = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector.lastPassAgeSecs()
+                        val chlCount = do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector.recentChallenge429Count()
+                        LinDoDiagnosticLogger.info(
+                            DiagnosticCategory.NETWORK,
+                            "EchGateway",
+                            "Rotating sticky IP (30m penalty) after short-interval foreground challenge (stickyIp=${echSnap.stickyIp.ifBlank { "auto" }}, status=${bridgeResult?.first}, lastPassAge=${passAge ?: -1}s, chl429=$chlCount)"
+                        )
+                        do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpForChallengeAsync()
                     }
                     ScreenTrackEngine.pauseAndDropForSiteVerification()
                     val read = AndroidForumRead.fromRequest(url, method, headers)
@@ -5166,9 +5237,27 @@ class MainActivity : ComponentActivity() {
                             if (verificationPage?.account != requestAccount) {
                                 verificationPage = AndroidVerificationPage(requestAccount, "https://linux.do/")
                             }
-                            LinuxDoRepository.noteForegroundChallenge429Cooldown(action.remainingMs)
+                            val missingClearanceColdChallenge =
+                                dispatchedClearances.isEmpty() &&
+                                    !CfClearanceAuthority.hasHealthyIncumbent() &&
+                                    rawRetryAfter.isNullOrBlank()
+                            val globalCooldownMs = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                                classifierRemainingMs = action.remainingMs,
+                                sessionHits = sessionHits,
+                                missingClearanceColdChallenge = missingClearanceColdChallenge
+                            )
+                            LinuxDoRepository.noteForegroundChallenge429Cooldown(globalCooldownMs)
+                            val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+                            if (do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopDetector
+                                    .shouldRotateEchStickyIpOnChallenge429(
+                                        echActive = echSnap.active,
+                                        verifying = NetworkRecoveryPolicy.androidVerifying
+                                    )
+                            ) {
+                                do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpForChallengeAsync()
+                            }
                             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
-                                "Foreground upload challenge-429 (request=${reqId.take(8)}, backoffMs=${action.remainingMs}, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2})")
+                                "Foreground upload challenge-429 (request=${reqId.take(8)}, backoffMs=${action.remainingMs}, globalCoolMs=$globalCooldownMs, hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/$sessionHits, markedChallenged=${sessionHits >= 2})")
                         }
                     }
                 }
@@ -6759,8 +6848,10 @@ internal fun AndroidWebLoginModal(
                         val domainAttr = fields["domain"]?.takeIf { it.isNotBlank() } ?: "hostOnly"
                         val sameSiteAttr = fields["samesite"]?.takeIf { it.isNotBlank() } ?: "default"
                         val maxAgeAttr = fields["max-age"]?.toLongOrNull()?.toString() ?: "none"
-                        val hasExpires = fields["expires"]?.isNotBlank() == true
-                        "d=$domainAttr,ss=$sameSiteAttr,maxAge=$maxAgeAttr,hasExp=$hasExpires"
+                        val rawExp = fields["expires"]
+                        val hasExpires = rawExp?.isNotBlank() == true
+                        val expTtl = AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag(rawExp)
+                        "d=$domainAttr,ss=$sameSiteAttr,maxAge=$maxAgeAttr,hasExp=$hasExpires,exp=$expTtl"
                     }
                     .ifEmpty { "none" }
             }

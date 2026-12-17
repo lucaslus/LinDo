@@ -878,9 +878,8 @@ fun LinDoLoadFailure(
         )
     val isGuestLogin = !isSiteVerify &&
         !offerDualVerifyAndRetry &&
-        !isAuthorized &&
         requestGuestLogin != null &&
-        (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || message.isAuthOrPermissionError())
+        (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || (!isAuthorized && message.isAuthOrPermissionError()))
     val highlightAction = isSiteVerify || isGuestLogin
     val actionColor = if (highlightAction) palette.activeChipText else secondaryText
     Row(

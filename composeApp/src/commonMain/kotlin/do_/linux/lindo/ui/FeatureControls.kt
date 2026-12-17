@@ -32,10 +32,12 @@ internal fun CopyFeatureLink(item: NativeFeature) {
     Box {
         val copied = result == "已复制"
         LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); result = "" } }
-        IconButton(onClick = { menu = true; result = "" },
-            modifier = Modifier.semantics { if (copied) stateDescription = "已复制" }) {
+        IconButton(
+            onClick = { menu = true; result = "" },
+            modifier = Modifier.size(34.dp).semantics { if (copied) stateDescription = "已复制" }
+        ) {
             Icon(if (copied) LinDoIcons.Check else LinDoIcons.Link,
-                "分享功能链接 · " + item.path, Modifier.size(18.dp),
+                "分享功能链接 · " + item.path, Modifier.size(16.dp),
                 tint = if (copied) palette.activeChipText else palette.inkSecondary)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false },
@@ -49,10 +51,10 @@ internal fun CopyFeatureLink(item: NativeFeature) {
                     if (result == "已复制") menu = false
                 }
                 DropdownMenuItem(text = { Text("复制页面链接", color = palette.inkPrimary, fontSize = LinDoTokens.Sub) },
-                    leadingIcon = { Icon(LinDoIcons.Link, null, Modifier.size(18.dp), palette.inkSecondary) },
+                    leadingIcon = { Icon(LinDoIcons.Link, null, Modifier.size(17.dp), palette.inkSecondary) },
                     onClick = { copy(item.url) })
                 DropdownMenuItem(text = { Text("复制为 Markdown", color = palette.inkPrimary, fontSize = LinDoTokens.Sub) },
-                    leadingIcon = { Icon(LinDoIcons.Code, null, Modifier.size(18.dp), palette.inkSecondary) },
+                    leadingIcon = { Icon(LinDoIcons.Code, null, Modifier.size(17.dp), palette.inkSecondary) },
                     onClick = { copy(item.markdown()) })
             }
         }
@@ -97,10 +99,12 @@ internal fun FeaturePicker(selected: String, insert: (String) -> Unit) {
 internal fun BetaCheckPrompt(close: () -> Unit, feedback: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
-    LinDoConfirmDialog(
+    SettingsConfirmation(
         title = "体验 Beta 测试版",
-        detail = "我的 → Beta 版本 · 当前 ${do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_NAME}\n\nBeta 版本包含尚未正式发布的改进，可能不稳定。仅手动获取，不会触发全局更新弹窗提醒。正式版发布后可直接覆盖升级回正式版。检查后由你选择是否下载。",
-        confirmLabel = "检查 Beta 版本", busy = checking,
+        subtitle = "v${do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_NAME}",
+        confirmLabel = "检查 Beta 版本",
+        busy = checking,
+        showCloseIcon = true,
         titleAction = { CopyFeatureLink(NativeFeature.BETA) },
         onDismiss = close,
         onConfirm = {
@@ -121,7 +125,14 @@ internal fun BetaCheckPrompt(close: () -> Unit, feedback: (String?) -> Unit) {
                 }
             }
         }
-    )
+    ) {
+        Text(
+            text = "抢先体验尚未正式发布的新功能与问题修复。测试版仅在此手动检查获取，不会触发全局更新打扰；正式版发布后可随时平滑覆盖升级，不影响本地数据。",
+            color = LocalPalette.current.inkSecondary,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp
+        )
+    }
 }
 
 @Composable
@@ -131,11 +142,12 @@ internal fun FeatureOverlay(
 ) {
     var feedback by remember { mutableStateOf<String?>(null) }
     feedback?.let { text ->
-        SettingsPanel("Beta 版本", onDismiss = { feedback = null }) {
-            Spacer(Modifier.height(12.dp))
+        SettingsPanel("Beta 版本", onDismiss = { feedback = null }, showCloseIcon = true) {
             Text(text, color = LocalPalette.current.inkSecondary, fontSize = LinDoTokens.Sub)
-            Spacer(Modifier.height(18.dp))
-            SettingsAction("知道了", { feedback = null }, Modifier.fillMaxWidth(), primary = true)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                SettingsAction("知道了", { feedback = null }, primary = true)
+            }
         }
     }
     when (item) {
@@ -143,17 +155,12 @@ internal fun FeatureOverlay(
         NativeFeature.BETA -> BetaCheckPrompt(close) { feedback = it }
         NativeFeature.DIAGNOSTICS -> DebugDiagnosticsSheet(onChat = onDiagnosticChat, onDismiss = close)
         else -> SettingsPanel(
-            title = item.path.substringAfter(" → "), onDismiss = close,
-            titleAction = {
-                CopyFeatureLink(item)
-                IconButton(onClick = close) {
-                    Icon(LinDoIcons.Close, "关闭", Modifier.size(18.dp), LocalPalette.current.inkSecondary)
-                }
-            }
+            title = item.path.substringAfter(" → "),
+            onDismiss = close,
+            showCloseIcon = true,
+            titleAction = { CopyFeatureLink(item) }
         ) {
-            Spacer(Modifier.height(8.dp))
             val palette = LocalPalette.current
-            // In dark mode the default subtle and elevated surfaces have the same colour.
             val controls = if (palette.subtleSurface == palette.elevatedCardSurface) palette.copy(
                 subtleSurface = palette.inkPrimary.copy(alpha = 0.07f).compositeOver(palette.elevatedCardSurface)
             ) else palette
@@ -204,8 +211,12 @@ internal fun GuestWelcomeChoice(browse: () -> Unit) {
 
 @Composable
 internal fun GuestPreferenceRow() {
-    SettingsToggleRow(LinDoIcons.User, "下次打开直接看帖", GuestStartup.choice == GuestChoice.BROWSE,
-        hint = "仅在未登录时生效") {
+    SettingsToggleRow(
+        icon = LinDoIcons.User,
+        title = "下次打开直接看帖",
+        checked = GuestStartup.choice == GuestChoice.BROWSE,
+        info = "未登录时打开应用直接进入首页看帖，跳过欢迎登录引导页。"
+    ) {
         GuestStartup.select(if (it) GuestChoice.BROWSE else GuestChoice.WELCOME)
     }
 }

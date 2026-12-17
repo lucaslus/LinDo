@@ -46,8 +46,10 @@ export function useChatReads(owner: string) {
   }), [owner]);
   const [, redraw] = useState(0);
   const confirm = useCallback((id: number, through: number, row?: Channel) => {
-    if ((records.confirmed.get(id)?.through ?? 0) >= through) return;
-    records.confirmed.set(id, {through, row});
+    const prev = records.confirmed.get(id);
+    if (prev && prev.through > through) return;
+    if (prev && prev.through === through && (!row || prev.row === row)) return;
+    records.confirmed.set(id, { through, row: row ?? prev?.row });
     redraw(n => n + 1);
   }, [records]);
   return { ...records, confirm };
@@ -335,9 +337,9 @@ export function useDirectChatUnread(
     const opening = viewingChat && !wasViewingChat.current;
     wasViewingChat.current = viewingChat;
     if (paused || !owner) return;
-    if (opening && !ready) refresh.current?.();
+    if (opening && (!ready || failed)) refresh.current?.();
     else if (viewingMessages || viewingChat) refreshStale.current?.();
-  }, [viewingChat, viewingMessages, paused, owner, ready]);
+  }, [viewingChat, viewingMessages, paused, owner, ready, failed]);
   const lastNudgeRef = useRef(nudgeNonce);
   useEffect(() => {
     if (nudgeNonce === lastNudgeRef.current) return;
