@@ -6,6 +6,8 @@ import { SessionStore } from '../storage/SessionStore';
 import { EchGatewayBridge } from './EchGatewayBridge';
 import {
   AttemptBudget,
+  BackgroundChallengeDecision,
+  BackgroundChallengeTracker,
   ForegroundChallenge429Result,
   NetworkPolicyEngine,
   PriorityPermit,
@@ -40,6 +42,7 @@ export {
 interface DispatchOptions {
   singleAttempt?: boolean;
   allowDispatch?: () => boolean;
+  sessionCheck?: string;
 }
 
 export class BinaryFetchResult {
@@ -430,6 +433,7 @@ export class ArkWebApiBridge {
   private accountGatePendingWriters: number = 0;
   private accountGateReaderWaiters: Array<() => void> = [];
   private accountGateWriterWaiters: Array<() => void> = [];
+  private readonly bgChallengeTracker: BackgroundChallengeTracker = new BackgroundChallengeTracker();
 
   private constructor() {
     this.proxyObject = new LinDoJsBridgeProxy(this);
@@ -672,6 +676,21 @@ export class ArkWebApiBridge {
   }
 
   clearManualRecoveryCooldowns(explicitRetry: boolean = true): void {
+    NetworkPolicyEngine.prepareForManualRecovery(Date.now(), explicitRetry);
+    this.ensureOriginLoaded();
+    if (this.csrfOwnerTag !== 'guest' && !this.isSigningIn()) {
+      this.restoreAuthCookiesFromStore(true).catch(() => {
+        // best-effort cookie restore
+      });
+    }
+    DiagnosticLogger.info(
+      'NETWORK',
+      'ApiBridge',
+      'Armed recovery window without wiping challenge state (explicitRetry=' + (explicitRetry ? 'true' : 'false') + ')'
+    );
+  }
+
+  resetNetworkMemoryState(): void {
     this.backgroundChallengeUntilMs = 0;
     this.unresolvedWriteChallenge = false;
     this.writeChallengeStreak = 0;
@@ -679,13 +698,9 @@ export class ArkWebApiBridge {
     this.challengedClearances.clear();
     this.hardChallengedClearances.clear();
     this.clearChallengeRejectionTracker();
-    NetworkPolicyEngine.prepareForManualRecovery(Date.now(), explicitRetry);
+    this.bgChallengeTracker.reset();
+    NetworkPolicyEngine.resetOnNetworkChange();
     this.ensureOriginLoaded();
-    DiagnosticLogger.info(
-      'NETWORK',
-      'ApiBridge',
-      'Cleared manual recovery cooldowns (explicitRetry=' + (explicitRetry ? 'true' : 'false') + ')'
-    );
   }
 
   private acquireAccountReadGate(): Promise<void> {
@@ -1042,14 +1057,37 @@ export class ArkWebApiBridge {
     return Date.now() < this.backgroundChallengeUntilMs;
   }
 
-  private noteBackgroundChallenge(isWrite: boolean): void {
+  private noteBackgroundChallenge(isWrite: boolean, isTelemetryPoll: boolean = false): void {
     const now: number = Date.now();
-    if (isWrite) {
+    if (isWrite && !isTelemetryPoll) {
       this.unresolvedWriteChallenge = true;
       this.writeChallengeStreak += 1;
     }
-    const coolMs: number = (isWrite && this.writeChallengeStreak === 1) ? 10_000 : 30_000;
-    this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + coolMs);
+    const decision: BackgroundChallengeDecision = this.bgChallengeTracker.onBackgroundChallenge(
+      isWrite,
+      this.hasHealthyUnchallengedClearance(),
+      now,
+      isTelemetryPoll
+    );
+    const coolMs: number = (isWrite && !isTelemetryPoll && decision.writeStreak === 1) ? 10_000 : 30_000;
+    if (!isTelemetryPoll || isWrite) {
+      this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + coolMs);
+    }
+    if (decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+      EchGatewayBridge.isEchDirectActive(),
+      this.isVerifying(),
+      now
+    )) {
+      const stickyLabel: string = EchGatewayBridge.getStickyIp().trim();
+      DiagnosticLogger.info(
+        'NETWORK',
+        'EchGateway',
+        'Rotating sticky IP after repeated background challenges (stickyIp=' +
+          (stickyLabel.length > 0 ? stickyLabel : 'auto') +
+          ', telemetry=' + (isTelemetryPoll ? 'true' : 'false') + ')'
+      );
+      EchGatewayBridge.rotateStickyIpForChallenge('bg_repeated_challenge');
+    }
   }
 
   private async currentNetworkSignature(): Promise<string> {
@@ -1093,6 +1131,7 @@ export class ArkWebApiBridge {
     this.challengedClearances.clear();
     this.hardChallengedClearances.clear();
     this.clearChallengeRejectionTracker();
+    this.bgChallengeTracker.reset();
     NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
     const now: number = Date.now();
     this.armPostVerifyBackgroundQuietWindow(now);
@@ -1111,6 +1150,7 @@ export class ArkWebApiBridge {
     this.challengedClearances.clear();
     this.hardChallengedClearances.clear();
     this.clearChallengeRejectionTracker();
+    this.bgChallengeTracker.reset();
     this.passiveMissKey = '';
     this.latestPrivateReadKey = '';
     this.latestPrivateReadAtMs = 0;
@@ -1377,6 +1417,7 @@ export class ArkWebApiBridge {
       this.challengedClearances.clear();
       this.hardChallengedClearances.clear();
       this.clearChallengeRejectionTracker();
+      this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.resetReadRecoveryCanary();
@@ -1815,6 +1856,7 @@ export class ArkWebApiBridge {
       this.challengedClearances.clear();
       this.hardChallengedClearances.clear();
       this.clearChallengeRejectionTracker();
+      this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.resetReadRecoveryCanary();
@@ -1969,6 +2011,10 @@ export class ArkWebApiBridge {
     return new BridgeHttpResponse(0, '[BRIDGE_DIAG:account_changed] 账号已切换，请在原账号中确认操作');
   }
 
+  static isActiveSessionInvalidationProbe(sessionCheck?: string): boolean {
+    return sessionCheck === 'auth-denial' || sessionCheck === 'confirm' || sessionCheck === 'fallback';
+  }
+
   async executeHttp(
     url: string,
     method: string = 'GET',
@@ -2008,29 +2054,34 @@ export class ArkWebApiBridge {
       return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
     }
 
-    // 过盾后 20s 后台静默期：压制被动后台轮询与阅读曝光，100% 让路前台看帖（对齐 v1.1.64-beta.3 post_verify_quiet）
+    // 过盾后 20s 后台静默期：压制被动后台轮询与阅读曝光，但放行主动退登确认探针（对齐 v1.1.66-beta.4）
     if (
       isEffectiveBg &&
       !isApiKeyRevoke &&
       this.isPostVerifyBackgroundQuietActive() &&
+      !ArkWebApiBridge.isActiveSessionInvalidationProbe(options?.sessionCheck) &&
       isPassiveBackgroundPollUrl(upperMethod, url)
     ) {
       return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
     }
 
-    // 前台读操作若处于按操作维度的 CF 429 退避期内且未声明手动重试，直接返回 pausedChallengeRead 避免轰炸风控
+    // 前台读操作若处于按操作维度的 CF 429 退避期内（30s/60s）或跨操作缓冲期（6s 首次软 429 / 30s 升级）且未声明手动重试，返回 pausedChallengeRead
     const readKey: string = isRead ? challengeReadKey(this.sessionGen, upperMethod, url) : '';
     const manualChallengeRetry: boolean = !isEffectiveBg && isRead && !isOtpExchange && !isTestConnection
       ? NetworkPolicyEngine.consumeManualChallengeRetry(readKey)
       : false;
-    if (!isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && !manualChallengeRetry &&
-      NetworkPolicyEngine.isPausedChallengeRead(readKey)) {
+    const sameOpPaused: boolean = !isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && !manualChallengeRetry &&
+      NetworkPolicyEngine.isPausedChallengeRead(readKey);
+    const crossOpRemainMs: number = (!isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && !manualChallengeRetry && !sameOpPaused)
+      ? NetworkPolicyEngine.getForegroundChallenge429CrossOpRemainingMs()
+      : 0;
+    if (sameOpPaused || crossOpRemainMs > 0) {
       this.logForegroundLocalGuardBlock(
         upperMethod,
         url,
-        'challenge429_same_op',
-        NetworkPolicyEngine.getCf429BackoffRemainingMs(),
-        true
+        sameOpPaused ? 'challenge429_same_op' : 'challenge429_cross_op',
+        sameOpPaused ? NetworkPolicyEngine.getCf429BackoffRemainingMs() : crossOpRemainMs,
+        sameOpPaused
       );
       const pausedResp: BridgeHttpResponse = new BridgeHttpResponse(429, '站点正在限流检查，请稍后重试或去验证', 'challenge');
       pausedResp.isPausedChallengeRead = true;
@@ -2127,7 +2178,9 @@ export class ArkWebApiBridge {
       if (NetworkPolicyEngine.shouldBlockBackgroundForRateLimit()) {
         return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
       }
-      if (this.isPostVerifyBackgroundQuietActive() && isPassiveBackgroundPollUrl(upperMethod, url)) {
+      if (this.isPostVerifyBackgroundQuietActive() &&
+        !ArkWebApiBridge.isActiveSessionInvalidationProbe(options?.sessionCheck) &&
+        isPassiveBackgroundPollUrl(upperMethod, url)) {
         return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
       }
     }
@@ -2438,8 +2491,14 @@ export class ArkWebApiBridge {
             this.noteChallengedClearance('', true);
           }
           if (!isRead || action.kind === 'escalate_passive_attention') {
-            this.noteBackgroundChallenge(!isRead);
+            this.noteBackgroundChallenge(!isRead, isSilentTiming || url.includes('/message-bus/'));
           }
+          const globalCooldownMs: number = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+            action.cooldownMs,
+            action.sessionHits,
+            missingClearanceColdChallenge
+          );
+          NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowChlMs);
           await this.noteChallenge429(nowChlMs);
           const echDirectActive: boolean = EchGatewayBridge.isEchDirectActive();
           const rotatedStickyOnChl429: boolean = NetworkPolicyEngine.challengeLoopDetector
@@ -2473,6 +2532,7 @@ export class ArkWebApiBridge {
             'Foreground API challenge-429 (request=' + reqId.slice(0, 8) +
               ', method=' + upperMethod +
               ', backoffMs=' + action.cooldownMs.toString() +
+              ', globalGuardMs=' + globalCooldownMs.toString() +
               ', hits=' + action.consecutiveHits.toString() + '/' + action.sessionHits.toString() +
               ', markedChallenged=' + (markedSoft ? 'true' : 'false') +
               ', missingCf=' + (missingClearanceColdChallenge ? 'true' : 'false') +
@@ -2484,11 +2544,21 @@ export class ArkWebApiBridge {
           NetworkPolicyEngine.recordServerRateLimit(waitMs);
         }
       } else {
+        const nowChlOtherMs: number = Date.now();
         this.noteChallengedClearance('', false);
-        NetworkPolicyEngine.noteCfChallenge();
-        this.noteBackgroundChallenge(!isRead);
-        if (!isEffectiveBg && response.status === 429) {
-          this.noteChallenge429(Date.now());
+        NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
+        this.noteBackgroundChallenge(!isRead, isSilentTiming || url.includes('/message-bus/'));
+        if (!isEffectiveBg) {
+          if (response.status === 429) {
+            await this.noteChallenge429(nowChlOtherMs);
+          }
+          if (NetworkPolicyEngine.challengeLoopDetector.shouldRotateEchStickyIpOnChallenge429(
+            EchGatewayBridge.isEchDirectActive(),
+            this.isVerifying(),
+            nowChlOtherMs
+          )) {
+            EchGatewayBridge.rotateStickyIpForChallenge('fg_short_interval_challenge_' + response.status.toString());
+          }
         }
       }
     } else if (response.status === 429) {
@@ -2508,6 +2578,7 @@ export class ArkWebApiBridge {
       const trimmedOk: string = response.body.trim();
       const isJsonOk: boolean = trimmedOk.startsWith('{') || trimmedOk.startsWith('[');
       if (isJsonOk && !isEffectiveBg) {
+        this.bgChallengeTracker.noteHealthyResponse(!isRead);
         EchGatewayBridge.noteSuccessfulRead(dispatchedRouteTicket);
         const hadPending429Read: boolean = isRead && NetworkPolicyEngine.hasPendingChallenge429Read();
         const confirmed429: boolean = NetworkPolicyEngine.onHealthy2xx(
@@ -2792,7 +2863,9 @@ export class ArkWebApiBridge {
           'GET',
           undefined,
           '',
-          true
+          true,
+          WebBridgeContract.LINUX_DO_ORIGIN + '/',
+          { sessionCheck: passive ? 'auth-denial' : 'confirm' }
         );
         if (!denialStillCurrent()) {
           return 'unknown';
@@ -2817,7 +2890,9 @@ export class ArkWebApiBridge {
           'GET',
           undefined,
           '',
-          true
+          true,
+          WebBridgeContract.LINUX_DO_ORIGIN + '/',
+          { sessionCheck: 'confirm' }
         );
         if (!denialStillCurrent()) {
           return 'unknown';
@@ -2851,7 +2926,9 @@ export class ArkWebApiBridge {
             'GET',
             docHdrs,
             '',
-            true
+            true,
+            WebBridgeContract.LINUX_DO_ORIGIN + '/',
+            { sessionCheck: 'fallback' }
           );
           if (!denialStillCurrent()) {
             return 'unknown';

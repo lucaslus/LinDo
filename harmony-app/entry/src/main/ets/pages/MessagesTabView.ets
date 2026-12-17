@@ -1290,7 +1290,8 @@ export struct MessagesTabView {
           GlassTitleBar({
             palette: this.palette,
             heightVp: this.topAvoidVp + (this.isLoggedIn ? 96 : 48),
-            surfaceColor: this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C2101217' : '#C7F4F6F8')
+            surfaceColor: this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C2101217' : '#C7F4F6F8'),
+            surfaceShadow: { radius: 8, color: this.palette.isDark ? '#26000000' : '#0D0F172A', offsetX: 0, offsetY: 2 }
           })
           // 2 行式「消息」顶栏：Row 1 标题与操作按钮，Row 2 通知 / 私信 / 聊天 标签
           Column() {

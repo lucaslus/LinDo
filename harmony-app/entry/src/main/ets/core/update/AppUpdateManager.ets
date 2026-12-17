@@ -1,3 +1,5 @@
+import { bundleManager } from '@kit.AbilityKit';
+import { HarmonyPreview } from './HarmonyPreview';
 import { http } from '@kit.NetworkKit';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { asArray, asRecord, readBool, readStr } from '../model/LinuxDoModels';
@@ -93,6 +95,7 @@ class SemverParts {
 }
 
 export class UpdateCheckInfo {
+  preview: HarmonyPreview | null = null;
   hasUpdate: boolean = false;
   hasHapAsset: boolean = false;
   shouldAutoPrompt: boolean = false;
@@ -124,6 +127,8 @@ export class AppUpdateManager {
   private static readonly releaseBackoff: ReleaseCheckBackoff = new ReleaseCheckBackoff();
   private static readonly etagBodyCache: Map<string, string[]> = new Map<string, string[]>();
 
+  private static installed: bundleManager.BundleInfo | null = null;
+  private static previewRequest: Promise<UpdateCheckInfo> | null = null;
   private static latestInfoCache: UpdateCheckInfo | null = null;
   private static betaInfoCache: UpdateCheckInfo | null = null;
   private static checkingNow: boolean = false;
@@ -141,7 +146,8 @@ export class AppUpdateManager {
   static hasAvailableUpdate(): boolean {
     return AppUpdateManager.latestInfoCache !== null &&
       AppUpdateManager.latestInfoCache.hasUpdate &&
-      AppUpdateManager.latestInfoCache.hasHapAsset &&
+      (AppUpdateManager.latestInfoCache.hasHapAsset ||
+        AppUpdateManager.latestInfoCache.preview?.available(AppUpdateManager.installed?.versionCode ?? 0, Date.now()) === true) &&
       AppUpdateManager.latestInfoCache.errorMessage.length === 0;
   }
 
@@ -594,7 +600,122 @@ export class AppUpdateManager {
     return '';
   }
 
+  private static localBundle(): bundleManager.BundleInfo | null {
+    if (AppUpdateManager.installed === null) {
+      try {
+        const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+        if (info.name.length > 0 && Number.isSafeInteger(info.versionCode) && info.versionCode > 0) {
+          AppUpdateManager.installed = info;
+        }
+      } catch (_err) {
+        // An unreadable identity must never send a preview user to a GitHub HAP.
+      }
+    }
+    return AppUpdateManager.installed;
+  }
+
+  static usesPreviewChannel(): boolean {
+    const local = AppUpdateManager.localBundle();
+    return local === null || local.name === HarmonyPreview.BUNDLE;
+  }
+
+  static previewCheckDue(now: number = Date.now()): boolean {
+    const elapsed: number = now - AppUpdateManager.lastCheckAtMs;
+    return AppUpdateManager.lastCheckAtMs === 0 || elapsed < 0 || elapsed >= AppUpdateManager.CHECK_THROTTLE_MS;
+  }
+
+  static confirmedPreviewLink(displayed: UpdateCheckInfo, checked: UpdateCheckInfo): string {
+    const local = AppUpdateManager.localBundle();
+    if (local === null || local.name !== HarmonyPreview.BUNDLE || !displayed.hasUpdate || !checked.hasUpdate ||
+      displayed.preview === null || checked.preview === null || checked.errorMessage.length > 0) {
+      return '';
+    }
+    return checked.preview.linkFor(displayed.preview, local.versionCode, Date.now());
+  }
+
+  private static async loadPreview(): Promise<UpdateCheckInfo> {
+    const info = new UpdateCheckInfo();
+    info.preview = new HarmonyPreview();
+    info.releaseUrl = '';
+    info.tagName = '';
+    const local = AppUpdateManager.localBundle();
+    if (local === null || local.name !== HarmonyPreview.BUNDLE) {
+      info.errorMessage = '无法读取当前应用版本，请稍后重试';
+      return info;
+    }
+    info.currentVersion = local.versionCode === AppUpdateManager.CURRENT_HARMONY_VERSION_CODE
+      ? AppUpdateManager.CURRENT_VERSION : local.versionName;
+    info.latestVersion = info.currentVersion;
+    const url: string = HarmonyPreview.URL;
+    let req: http.HttpRequest | null = null;
+    try {
+      AppUpdateManager.releaseBackoff.check(url);
+      req = http.createHttp();
+      const res: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.GET,
+        header: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' },
+        usingCache: false,
+        expectDataType: http.HttpDataType.STRING,
+        maxLimit: HarmonyPreview.MAX_BYTES,
+        connectTimeout: 4000,
+        readTimeout: 5000
+      });
+      if (res.responseCode === 403 || res.responseCode === 429 || res.responseCode === 503) {
+        throw AppUpdateManager.releaseBackoff.reject(url, res.responseCode,
+          AppUpdateManager.readResponseHeader(res.header, 'retry-after'), '', '');
+      }
+      if (res.responseCode !== 200 || typeof res.result !== 'string' || res.performanceTiming?.redirectTiming > 0) {
+        throw new Error('Preview manifest unavailable');
+      }
+      const release = HarmonyPreview.parse(res.result);
+      info.preview = release;
+      if (release.available(local.versionCode, Date.now())) {
+        info.hasUpdate = true;
+        info.latestVersion = release.versionName;
+        info.tagName = HarmonyPreview.CHANNEL + ':' + release.versionCode.toString();
+        info.notes = release.notes;
+        info.shouldAutoPrompt = SessionStore.loadLastPromptedRelease() !== info.tagName;
+      }
+    } catch (err) {
+      info.errorMessage = err instanceof ReleaseCheckRejectedError
+        ? '检查过于频繁，请稍后再试'
+        : '暂时无法获取测试版本，请稍后重试。也可打开华为应用市场，在「应用尝鲜」中查找 Lindo。';
+    } finally {
+      try {
+        req?.destroy();
+      } catch (_ignored) {
+        // Request cleanup must not mask a result or leave the UI waiting.
+      }
+    }
+    return info;
+  }
+
+  private static async checkPreview(force: boolean): Promise<UpdateCheckInfo> {
+    if (AppUpdateManager.previewRequest !== null) {
+      return AppUpdateManager.previewRequest;
+    }
+    const cached = AppUpdateManager.latestInfoCache;
+    if (!force && cached !== null && cached.preview !== null && !AppUpdateManager.previewCheckDue() &&
+      (!cached.hasUpdate || AppUpdateManager.hasAvailableUpdate())) {
+      return cached;
+    }
+    AppUpdateManager.checkingNow = true;
+    try {
+      AppUpdateManager.previewRequest = AppUpdateManager.loadPreview();
+      const info = await AppUpdateManager.previewRequest;
+      AppUpdateManager.latestInfoCache = info;
+      AppUpdateManager.lastCheckAtMs = Date.now();
+      return info;
+    } finally {
+      AppUpdateManager.previewRequest = null;
+      AppUpdateManager.checkingNow = false;
+    }
+  }
+
   static async checkForUpdates(force: boolean = false): Promise<UpdateCheckInfo> {
+    if (AppUpdateManager.usesPreviewChannel()) {
+      return AppUpdateManager.checkPreview(force);
+    }
     if (
       !force &&
       AppUpdateManager.latestInfoCache !== null &&
@@ -695,6 +816,9 @@ export class AppUpdateManager {
    * - 绝不写入 `latestInfoCache` / `lastPromptedRelease` / 全局红点状态。
    */
   static async checkBetaUpdate(): Promise<UpdateCheckInfo> {
+    if (AppUpdateManager.usesPreviewChannel()) {
+      return AppUpdateManager.checkPreview(true);
+    }
     AppUpdateManager.betaCheckingNow = true;
     const req: http.HttpRequest = http.createHttp();
     try {

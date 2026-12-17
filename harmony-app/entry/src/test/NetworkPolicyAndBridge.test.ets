@@ -1,6 +1,9 @@
+import { HarmonyPreview } from '../main/ets/core/update/HarmonyPreview';
 import { describe, beforeEach, it, expect } from '@ohos/hypium';
 import {
   AdaptiveTokenBucket,
+  BackgroundChallengeDecision,
+  BackgroundChallengeTracker,
   ChallengeLoopDetector,
   challengeReadKey,
   EchDirectMicroPacer,
@@ -31,7 +34,12 @@ import {
   ClearanceSettleTracker,
   POST_CHALLENGE_SETTLE_404_BUDGET_MS,
   WebBridgeContract,
+  canOfferSmartAutoRecovery,
+  describeChallengeWidgetSubresourceBlocked,
   describeCircuitBreakerRecovery,
+  describeDirectFailedWithEchDisabled,
+  isChallengeFramePageLoopingConsoleMessage,
+  isCriticalChallengeWidgetSubresourceFailure,
 } from '../main/ets/core/network/WebBridgeContract';
 
 export default function networkPolicyAndBridgeTest(): void {
@@ -475,6 +483,63 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(NetworkPolicyEngine.getCf429SessionHits()).assertEqual(0);
     });
 
+    const previewJson = '{"schemaVersion":1,"channel":"appgallery-preview","bundleName":"do.linux.lindo.preview",' +
+      '"enabled":true,"versionCode":1001207,"versionName":"1.1.66-beta.4","taskId":"0123456789abcdef0123456789abcdef",' +
+      '"startsAt":"2026-12-18T01:00:00Z","endsAt":"2026-12-19T01:00:00Z","releaseNotes":["优化滚动"]}';
+    const previewStart = Date.parse('2026-12-18T01:00:00Z');
+
+    it('galleryPreview_onlyHigherBuildDuringActiveWindow', 0, () => {
+      const release = HarmonyPreview.parse(previewJson);
+      expect(release.available(1001206, previewStart)).assertTrue();
+      expect(release.available(1001207, previewStart)).assertFalse();
+      expect(release.available(1001208, previewStart)).assertFalse();
+      expect(release.available(0, previewStart)).assertFalse();
+      expect(release.available(1001206, previewStart - 1)).assertFalse();
+      expect(release.available(1001206, previewStart + 86400000)).assertFalse();
+      expect(release.notes[0]).assertEqual('优化滚动');
+    });
+
+    it('galleryPreview_disabledNeverOffersUpdate', 0, () => {
+      const disabled = HarmonyPreview.parse('{"schemaVersion":1,"channel":"appgallery-preview",' +
+        '"bundleName":"do.linux.lindo.preview","enabled":false}');
+      expect(disabled.available(1001206, previewStart)).assertFalse();
+      expect(disabled.linkFor(HarmonyPreview.parse(previewJson), 1001206, previewStart)).assertEqual('');
+    });
+
+    it('galleryPreview_exactLinkRechecksOriginalTaskAndVersion', 0, () => {
+      const shown = HarmonyPreview.parse(previewJson);
+      const latest = HarmonyPreview.parse(previewJson);
+      expect(latest.linkFor(shown, 1001206, previewStart)).assertEqual(
+        'https://appgallery.huawei.com/app/test?taskId=0123456789abcdef0123456789abcdef');
+      latest.versionCode++;
+      expect(latest.linkFor(shown, 1001206, previewStart)).assertEqual('');
+      latest.versionCode--;
+      latest.taskId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      expect(latest.linkFor(shown, 1001206, previewStart)).assertEqual('');
+      expect(shown.linkFor(shown, 1001206, previewStart + 86400000)).assertEqual('');
+    });
+
+    it('galleryPreview_failsClosedOnBadInputs', 0, () => {
+      const invalid: string[] = [
+        '<html>404</html>', 'null', '[]', previewJson.replace('1001207', '"1001207"'),
+        previewJson.replace('true', '"true"'), previewJson.replace('1001207', '10.5'),
+        previewJson.replace('do.linux.lindo.preview', 'do.linux.lindo'),
+        previewJson.replace('appgallery-preview', 'stable'), previewJson.replace('2026-12-19', '2026-12-17'),
+        previewJson.replace('2026-12-19', '2026-11-31'), previewJson.replace('01234567', 'bad&code='),
+        previewJson.replace('["优化滚动"]', '[1]'), previewJson.replace('优化滚动', 'a'.repeat(121)),
+        ' '.repeat(16385) + previewJson
+      ];
+      for (let i = 0; i < invalid.length; i++) {
+        let rejected = false;
+        try {
+          HarmonyPreview.parse(invalid[i]);
+        } catch (_err) {
+          rejected = true;
+        }
+        expect(rejected).assertTrue();
+      }
+    });
+
     it('v1164_appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
       expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.1.65-beta.3');
       expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(201);
@@ -557,7 +622,7 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(isPassiveBackgroundPollUrl('PUT', 'https://linux.do/notifications/mark-read.json')).assertFalse();
       expect(isPassiveBackgroundPollUrl('POST', 'https://linux.do/posts.json')).assertFalse();
 
-      // 3. ECH sticky IP rotation triggers once per 60s when challenge-429 repeats < 90s after verify pass
+      // 3. ECH sticky IP rotation triggers within 5m post-pass (60s debounced) or on >=2 recent challenge-429 hits
       const det: ChallengeLoopDetector = new ChallengeLoopDetector();
       const t0: number = 500_000;
       det.noteVerifyPassed(t0);
@@ -567,10 +632,39 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 13_000)).assertTrue();
       // Debounced within 60s cooldown so a retry 2s later does not double-rotate
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 15_000)).assertFalse();
-      // Allowed again once 60s cooldown passes while still inside 90s post-pass window
-      expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 75_000)).assertTrue();
+      // Still allowed inside 5m post-pass window once 60s cooldown elapses (240s <= 300s)
+      det.noteChallenge429(t0 + 240_000);
+      expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 240_000)).assertTrue();
 
-      // 4. ECH direct micro-pacer lets first 3 requests in 6s pass at 0ms, then pads 280ms only when echActive=true
+      // Fresh detector without prior verify pass rotates on >=2 recent challenge-429 hits
+      const det2: ChallengeLoopDetector = new ChallengeLoopDetector();
+      det2.noteChallenge429(t0);
+      expect(det2.shouldRotateEchStickyIpOnChallenge429(true, false, t0)).assertFalse();
+      det2.noteChallenge429(t0 + 30_000);
+      expect(det2.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 30_000)).assertTrue();
+
+      // Background sticky rotate also enforces 60s cooldown
+      expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 31_000)).assertFalse();
+      expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 91_000)).assertTrue();
+
+      // BackgroundChallengeTracker: 3 consecutive telemetry challenges trigger sticky rotate without poisoning clearance
+      const bg: BackgroundChallengeTracker = new BackgroundChallengeTracker();
+      const bd1: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0, true);
+      const bd2: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 90_000, true);
+      bg.noteHealthyResponse(false);
+      const bd3: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 180_000, true);
+      expect(bd1.rotateEchStickyIp).assertFalse();
+      expect(bd2.rotateEchStickyIp).assertFalse();
+      expect(bd3.rotateEchStickyIp).assertTrue();
+      expect(bd3.invalidateClearance).assertFalse();
+      expect(bd3.requestPrewarm).assertFalse();
+
+      // 4. First soft challenge-429 cross-op guard caps at 6s when holding clearance; escalates on >=2 or cold miss
+      expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, false)).assertEqual(6_000);
+      expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 2, false)).assertEqual(30_000);
+      expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, true)).assertEqual(30_000);
+
+      // 5. ECH direct micro-pacer lets first 3 requests in 6s pass at 0ms, then pads 280ms only when echActive=true
       const micro: EchDirectMicroPacer = new EchDirectMicroPacer();
       const m0: number = 900_000;
       for (let i = 0; i < 6; i++) {
@@ -582,6 +676,24 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(micro.reserveDelayMs(true, m0)).assertEqual(280);
       expect(micro.reserveDelayMs(true, m0)).assertEqual(560);
       expect(micro.reserveDelayMs(true, m0 + 6_600)).assertEqual(0);
+    });
+
+    it('v1165_widgetSubresourceBlockAndSmartAutoRecoveryHelpers', 0, () => {
+      expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'ERR_CONNECTION_RESET', -101)).assertTrue();
+      expect(isCriticalChallengeWidgetSubresourceFailure('static.challenges.cloudflare.com', 'ERR_BLOCKED', -20)).assertTrue();
+      expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'net::ERR_ABORTED', -3)).assertFalse();
+      expect(isCriticalChallengeWidgetSubresourceFailure('cdn.ldstatic.com', 'ERR_TIMED_OUT', -7)).assertFalse();
+
+      expect(isChallengeFramePageLoopingConsoleMessage('https://linux.do/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1 page-looping')).assertTrue();
+      expect(isChallengeFramePageLoopingConsoleMessage('regular console error')).assertFalse();
+
+      expect(canOfferSmartAutoRecovery('system_default', true, false, false, true, '')).assertTrue();
+      expect(canOfferSmartAutoRecovery('system_default', true, false, true, true, '')).assertFalse();
+      expect(canOfferSmartAutoRecovery('smart_auto', true, true, false, true, '')).assertFalse();
+
+      expect(describeChallengeWidgetSubresourceBlocked(true, false)).assertContain('challenges.cloudflare.com');
+      expect(describeChallengeWidgetSubresourceBlocked(false, true)).assertContain('智能推荐');
+      expect(describeDirectFailedWithEchDisabled()).assertContain('智能推荐');
     });
   });
 }

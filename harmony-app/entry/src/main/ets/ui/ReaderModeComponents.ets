@@ -750,6 +750,7 @@ export struct LinearParentPostExpanderSection {
   onChallengeRequired: () => void = () => {};
   onRequireLogin: () => void = () => {};
   onToast: (msg: string) => void = () => {};
+  resolveStreamIds: () => number[] = () => this.streamIds;
 
   @State private expanded: boolean = false;
   @State private fetchedParent: PostItem | null = null;
@@ -823,10 +824,11 @@ export struct LinearParentPostExpanderSection {
     }
     const reqKey: string = this.boundKey;
     this.loadingRemote = true;
+    const effectiveStream: number[] = this.streamIds.length > 0 ? this.streamIds : this.resolveStreamIds();
     const remote: PostItem | null = await DiscourseClient.fetchSinglePostByNumber(
       this.topicId,
       this.targetReplyFloorNum,
-      this.streamIds
+      effectiveStream
     );
     if (this.disposed || this.boundKey !== reqKey) {
       return;

@@ -69,7 +69,16 @@ export struct UniversalBadgeChip {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop compact: boolean = true;
   onTap: () => void = () => {};
-  @State private pressed: boolean = false;
+
+  @Styles
+  private normalChipStyle() {
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Styles
+  private pressedChipStyle() {
+    .backgroundColor(this.palette.subtleSurface)
+  }
 
   private tierColor(): string {
     return UniversalBadgeEngine.badgeTierColor(this.badge.badgeTypeId);
@@ -105,14 +114,10 @@ export struct UniversalBadgeChip {
     }
     .padding({ left: this.hPad(), right: this.hPad(), top: this.vPad(), bottom: this.vPad() })
     .borderRadius(6)
-    .backgroundColor(this.pressed ? this.palette.subtleSurface : this.palette.cardSurface)
     .border({ width: 0.6, color: this.palette.hairline })
-    .onTouch((ev: TouchEvent) => {
-      if (ev.type === TouchType.Down) {
-        this.pressed = true;
-      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-        this.pressed = false;
-      }
+    .stateStyles({
+      normal: this.normalChipStyle,
+      pressed: this.pressedChipStyle
     })
     .onClick(() => {
       this.onTap();

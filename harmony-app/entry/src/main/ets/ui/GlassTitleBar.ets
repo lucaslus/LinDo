@@ -1,3 +1,4 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { LinDoPalette } from '../core/theme/LinDoPalette';
 import { TitleGlass, useImmersiveGlass } from '../core/theme/ImmersiveGlass';
 
@@ -25,17 +26,27 @@ export struct GlassTitleBar {
   build() {
     Column() {
       if (useImmersiveGlass(this.palette.isLightweight)) {
-        WithTheme({ colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
-          Navigation() {}
-            .mode(NavigationMode.Stack)
-            .hideBackButton(true)
-            .hideToolBar(true)
-            .title({ builder: this.surface, height: this.heightVp },
-              { barStyle: BarStyle.STACK, backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE })
-            .width('100%')
-            .height(this.heightVp)
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.None)
+        if (deviceInfo.apiAvailable('26.0.0')) {
+          Stack() {
+            WithTheme({ colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+              Navigation() {}
+                .mode(NavigationMode.Stack)
+                .hideBackButton(true)
+                .hideToolBar(true)
+                .title({ builder: this.surface, height: this.heightVp },
+                  { barStyle: BarStyle.STACK, backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE })
+                .width('100%')
+                .height(this.heightVp)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
+            }
+          }
+          .width('100%')
+          .height(this.heightVp)
+          .focusable(false)
+          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+        } else {
+          this.surface()
         }
       } else {
         this.surface()

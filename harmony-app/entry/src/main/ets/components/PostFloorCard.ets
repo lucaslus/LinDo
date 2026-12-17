@@ -312,12 +312,11 @@ export struct PostFloorCard {
   @Prop @Watch('onExpandDefaultChanged') expandFloorRepliesByDefault: boolean = false;
   @Prop showPostSignatures: boolean = true;
   @Prop playAnimatedSignatures: boolean = true;
-  @Prop streamIds: number[] = [];
   @Prop immersiveReaderActive: boolean = false;
   @Prop bodyFontFamily: string = '';
   @Prop bodyFontDeltaFp: number = 0;
-  @Prop isListScrolling: boolean = false;
 
+  resolveStreamIds: () => number[] = () => [];
   onToggleLike: (post: PostItem, reactionId: string) => void = () => {};
   onToggleBookmark: (post: PostItem) => void = () => {};
   onOpenBookmarkReminder: (post: PostItem) => void = () => {};
@@ -1029,7 +1028,8 @@ export struct PostFloorCard {
             SmartAvatar({
               avatarTemplate: this.post.avatarTemplate,
               animatedAvatar: this.post.animatedAvatar,
-              motionEnabled: this.enableAnimations && !this.isListScrolling,
+              motionEnabled: this.enableAnimations,
+              scrollScope: 'reader',
               username: this.post.username,
               sizeVp: 20,
               palette: this.palette,
@@ -1089,7 +1089,8 @@ export struct PostFloorCard {
           SmartAvatar({
             avatarTemplate: this.post.avatarTemplate,
             animatedAvatar: this.post.animatedAvatar,
-            motionEnabled: this.enableAnimations && !this.isListScrolling,
+            motionEnabled: this.enableAnimations,
+            scrollScope: 'reader',
             username: this.post.username,
             sizeVp: 18,
             palette: this.palette,
@@ -1131,7 +1132,8 @@ export struct PostFloorCard {
             SmartAvatar({
               avatarTemplate: this.post.avatarTemplate,
               animatedAvatar: this.post.animatedAvatar,
-              motionEnabled: this.enableAnimations && !this.isListScrolling,
+              motionEnabled: this.enableAnimations,
+              scrollScope: 'reader',
               username: this.post.username,
               primaryGroupName: this.post.primaryGroupName,
               flairUrl: this.post.flairUrl,
@@ -1266,7 +1268,7 @@ export struct PostFloorCard {
                 targetReplyUsername: this.post.replyToUsername,
                 targetReplyAvatarTemplate: this.post.replyToAvatarTemplate,
                 loadedParentPost: this.repliedPost,
-                streamIds: this.streamIds,
+                resolveStreamIds: this.resolveStreamIds,
                 palette: this.palette,
                 fontScale: this.fontScale,
                 bodyFontFamily: this.bodyFontFamily,
@@ -1427,7 +1429,6 @@ export struct PostFloorCard {
             playAnimatedSignatures: this.playAnimatedSignatures,
             enableAnimations: this.enableAnimations,
             immersiveReaderActive: this.immersiveReaderActive,
-            isListScrolling: this.isListScrolling,
             palette: this.palette,
             onOpenLink: (url: string) => {
               this.onOpenExternalUrl(url);
@@ -2011,7 +2012,8 @@ export struct PostFloorCard {
                       SmartAvatar({
                         avatarTemplate: cr.avatarTemplate,
                         animatedAvatar: cr.animatedAvatar,
-                        motionEnabled: this.enableAnimations && !this.isListScrolling,
+                        motionEnabled: this.enableAnimations,
+                        scrollScope: 'reader',
                         username: cr.username,
                         primaryGroupName: cr.primaryGroupName,
                         flairUrl: cr.flairUrl,

@@ -233,6 +233,67 @@ export function describeCircuitBreakerRecovery(echActive: boolean, vpnOrProxyAct
   return '站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。';
 }
 
+export function isCriticalChallengeWidgetSubresourceFailure(
+  host: string,
+  description: string = '',
+  errorCode: number = 0
+): boolean {
+  const cleanHost: string = host.trim().toLowerCase().replace(/\.+$/, '');
+  if (cleanHost.length === 0) {
+    return false;
+  }
+  if (errorCode === -3 || description.toUpperCase().includes('ERR_ABORTED')) {
+    return false;
+  }
+  return cleanHost === 'challenges.cloudflare.com' ||
+    cleanHost.endsWith('.challenges.cloudflare.com') ||
+    cleanHost === 'hcaptcha.com' ||
+    cleanHost.endsWith('.hcaptcha.com') ||
+    cleanHost === 'recaptcha.net' ||
+    cleanHost.endsWith('.recaptcha.net');
+}
+
+export function isChallengeFramePageLoopingConsoleMessage(message: string): boolean {
+  const lower: string = message.trim().toLowerCase();
+  if (lower.length === 0) {
+    return false;
+  }
+  return lower.includes('/cdn-cgi/challenge-platform/') && lower.includes('page-looping');
+}
+
+export function canOfferSmartAutoRecovery(
+  currentMode: string,
+  echSupported: boolean,
+  echActive: boolean,
+  vpnOrProxyActive: boolean,
+  hasIpv4Route: boolean = true,
+  lastError: string = ''
+): boolean {
+  return currentMode === 'system_default' &&
+    echSupported &&
+    !echActive &&
+    !vpnOrProxyActive &&
+    hasIpv4Route &&
+    !lastError.toLowerCase().includes('native library');
+}
+
+export function describeChallengeWidgetSubresourceBlocked(
+  vpnOrProxyActive: boolean,
+  canEnableSmartEch: boolean
+): string {
+  if (vpnOrProxyActive) {
+    return '安全验证组件（challenges.cloudflare.com）连接被中断。请确认代理规则中该域名与 linux.do 走同一节点（勿分流直连），或关闭 VPN 后开启「智能推荐」直连。';
+  }
+  if (canEnableSmartEch) {
+    return '安全验证组件（challenges.cloudflare.com）连接被中断。当前内置智能直连已关闭，可一键开启「智能推荐」后重试。';
+  }
+  return '安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。';
+}
+
+export function describeDirectFailedWithEchDisabled(): string {
+  return '无法连接到站点。当前未检测到 VPN/代理，且内置智能直连已关闭（跟随系统网络），可开启「智能推荐」直连后重试。';
+}
+
 const FORBIDDEN_JS_HEADERS: string[] = [
   'accept-charset', 'accept-encoding', 'access-control-request-headers',
   'access-control-request-method', 'connection', 'content-length',

@@ -18,8 +18,15 @@ import {
   VERIFY_LOOP_GUIDE_URL
 } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
-import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
+import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
+import {
+  canOfferSmartAutoRecovery,
+  describeChallengeWidgetSubresourceBlocked,
+  describeDirectFailedWithEchDisabled,
+  isChallengeFramePageLoopingConsoleMessage,
+  isCriticalChallengeWidgetSubresourceFailure
+} from '../core/network/WebBridgeContract';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../state/AppState';
@@ -75,6 +82,7 @@ export struct WebModalOverlay {
   @State private circuitBreakerDetail: string = '';
   @State private renderExited: boolean = false;
   @State private verifyNetworkErrorMsg: string = '';
+  @State private challengeWidgetBlocked: boolean = false;
   @State private switchingToSystemNetwork: boolean = false;
   @State private jsPromptVisible: boolean = false;
   @State private jsPromptMessage: string = '';
@@ -160,6 +168,7 @@ export struct WebModalOverlay {
     this.circuitBreakerDetail = '';
     this.renderExited = false;
     this.verifyNetworkErrorMsg = '';
+    this.challengeWidgetBlocked = false;
     this.switchingToSystemNetwork = false;
     this.jsPromptVisible = false;
     this.jsPromptMessage = '';
@@ -503,6 +512,29 @@ export struct WebModalOverlay {
     return EchGatewayBridge.isEchDirectActive() && this.hasSystemTunnel();
   }
 
+  private canOfferSmartEchSwitch(): boolean {
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    return canOfferSmartAutoRecovery(
+      EchGatewayBridge.getRoutingMode(),
+      snap.supported,
+      snap.active,
+      this.hasSystemTunnel(),
+      snap.hasIpv4Route,
+      snap.lastError
+    );
+  }
+
+  private activeWidgetBlockedHint(): string {
+    if ((this.mode !== 'verify' && this.mode !== 'login') || !this.challengeWidgetBlocked ||
+      this.verifyNetworkErrorMsg.length > 0 || this.circuitBroken || this.noChallengePrompted) {
+      return '';
+    }
+    return describeChallengeWidgetSubresourceBlocked(
+      this.hasSystemTunnel(),
+      this.canOfferSmartEchSwitch()
+    );
+  }
+
   private isLinuxDoMainHostUrl(rawUrl: string): boolean {
     const clean: string = rawUrl.trim().toLowerCase();
     return clean === 'https://linux.do' || clean.startsWith('https://linux.do/');
@@ -598,8 +630,47 @@ export struct WebModalOverlay {
     if (!this.disposed) {
       this.sawChallenge = false;
       this.reloadedAfterChallenge = false;
+      this.challengeWidgetBlocked = false;
       this.notifyToast('已切换为跟随系统网络');
-      this.restartVerificationLoad();
+      if (this.mode === 'verify') {
+        this.restartVerificationLoad();
+      } else {
+        try {
+          this.controller.loadUrl(this.resolvedInitialUrl());
+        } catch (_err) {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private async switchToSmartAutoAndReload(): Promise<void> {
+    if (this.switchingToSystemNetwork) {
+      return;
+    }
+    this.switchingToSystemNetwork = true;
+    this.statusHint = '正在开启智能推荐直连…';
+    try {
+      await EchGatewayBridge.setRoutingMode('smart_auto');
+    } catch (_err) {
+      // ignore
+    } finally {
+      this.switchingToSystemNetwork = false;
+    }
+    if (!this.disposed) {
+      this.sawChallenge = false;
+      this.reloadedAfterChallenge = false;
+      this.challengeWidgetBlocked = false;
+      this.notifyToast('已开启智能推荐直连');
+      if (this.mode === 'verify') {
+        this.restartVerificationLoad();
+      } else {
+        try {
+          this.controller.loadUrl(this.resolvedInitialUrl());
+        } catch (_err) {
+          // ignore
+        }
+      }
     }
   }
 
@@ -618,6 +689,7 @@ export struct WebModalOverlay {
     this.slowLoadDetected = false;
     this.renderExited = false;
     this.verifyNetworkErrorMsg = '';
+    this.challengeWidgetBlocked = false;
     this.pendingGatewayFailureUrl = '';
     this.pageFinished = false;
     this.fallbackToRootAttempted = false;
@@ -1529,6 +1601,9 @@ export struct WebModalOverlay {
       return;
     }
     if (text.includes('"forum":true')) {
+      if (this.challengeWidgetBlocked) {
+        this.challengeWidgetBlocked = false;
+      }
       if (this.forumDomObservedEpoch !== this.navEpoch) {
         this.forumDomObservedEpoch = this.navEpoch;
         this.forumDomObservedAtMs = Date.now();
@@ -1733,23 +1808,32 @@ export struct WebModalOverlay {
         );
       })
       .onConsole((event) => {
-        if (event !== undefined && event.message.getMessageLevel() === MessageLevel.Error && this.consoleErrCount < 12) {
+        if (event !== undefined) {
           const msg: string = event.message.getMessage();
           const srcHost: string = EchGatewayBridge.extractHostFromUrl(event.message.getSourceId());
-          if (DiagnosticLogger.isNoisyWebViewConsoleError(srcHost, msg)) {
-            return false;
+          if ((this.mode === 'verify' || this.mode === 'login') && !this.completed &&
+            isChallengeFramePageLoopingConsoleMessage(msg)) {
+            this.challengeWidgetBlocked = true;
+            if (this.mode === 'verify') {
+              this.revealVerifyCardNow();
+            }
           }
-          const dedupeKey: string = srcHost + '|' + msg.slice(0, 120);
-          if (this.seenConsoleErrors.has(dedupeKey)) {
-            return false;
+          if (event.message.getMessageLevel() === MessageLevel.Error && this.consoleErrCount < 12) {
+            if (DiagnosticLogger.isNoisyWebViewConsoleError(srcHost, msg)) {
+              return false;
+            }
+            const dedupeKey: string = srcHost + '|' + msg.slice(0, 120);
+            if (this.seenConsoleErrors.has(dedupeKey)) {
+              return false;
+            }
+            this.seenConsoleErrors.add(dedupeKey);
+            this.consoleErrCount += 1;
+            DiagnosticLogger.warn(
+              'NETWORK',
+              'WebConsole',
+              '[' + this.mode + '] ' + msg.slice(0, 180)
+            );
           }
-          this.seenConsoleErrors.add(dedupeKey);
-          this.consoleErrCount += 1;
-          DiagnosticLogger.warn(
-            'NETWORK',
-            'WebConsole',
-            '[' + this.mode + '] ' + msg.slice(0, 180)
-          );
         }
         return false;
       })
@@ -1940,28 +2024,29 @@ export struct WebModalOverlay {
           if ((this.mode === 'verify' || this.mode === 'login') && !this.completed) {
             const reqUrl: string = event.request.getRequestUrl();
             const reqHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl).toLowerCase();
+            const errCode: number = event.error.getErrorCode();
+            const desc: string = event.error.getErrorInfo().trim().slice(0, 80);
             const relevant: boolean = reqHost.includes('cloudflare.com') ||
               reqHost.includes('hcaptcha.com') ||
               reqHost.includes('recaptcha.net') ||
               reqHost.endsWith('linux.do');
-            if (this.mode === 'verify' &&
-              (reqHost === 'challenges.cloudflare.com' || reqHost.endsWith('.challenges.cloudflare.com')) &&
-              event.error.getErrorCode() === -111) {
-              this.verifyNetworkErrorMsg = '验证组件连接失败，请重试或切换系统网络';
-              this.revealVerifyCardNow();
+            if (isCriticalChallengeWidgetSubresourceFailure(reqHost, desc, errCode)) {
+              this.challengeWidgetBlocked = true;
+              if (this.mode === 'verify') {
+                this.revealVerifyCardNow();
+              }
             }
             if (relevant) {
               this.subresNetErrCount += 1;
               if (this.subresNetErrCount <= 12) {
                 const normPath: string = DiagnosticLogger.normalizePathForTelemetry(reqUrl);
-                const desc: string = event.error.getErrorInfo().trim().slice(0, 80);
                 const sinceOpenMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
                 DiagnosticLogger.warn(
                   this.mode === 'verify' ? 'NETWORK' : 'AUTH',
                   this.mode === 'verify' ? 'SiteVerify' : 'WebLogin',
                   'Subresource network error (host=' + reqHost +
                     ', path=' + normPath +
-                    ', code=' + event.error.getErrorCode().toString() +
+                    ', code=' + errCode.toString() +
                     ', desc=' + (desc.length > 0 ? desc : 'none') +
                     ', sinceOpenMs=' + sinceOpenMs.toString() +
                     ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ')'
@@ -1975,7 +2060,9 @@ export struct WebModalOverlay {
         this.slowLoadDetected = true;
         if (this.mode === 'verify') {
           this.pendingGatewayFailureUrl = event.request.getRequestUrl();
-          this.verifyNetworkErrorMsg = '网络连接失败，请检查网络或代理设置';
+          this.verifyNetworkErrorMsg = this.canOfferSmartEchSwitch()
+            ? describeDirectFailedWithEchDisabled()
+            : '网络连接失败，请检查网络或代理设置';
           this.statusHint = '网络连接失败，请检查网络或代理设置';
           this.revealVerifyCardNow();
         }
@@ -2225,6 +2312,37 @@ export struct WebModalOverlay {
             })
           }
 
+          if (this.activeWidgetBlockedHint().length > 0) {
+            Row({ space: 8 }) {
+              Text(this.activeWidgetBlockedHint())
+                .fontSize(11.5)
+                .fontColor(this.palette.inkSecondary)
+                .lineHeight(16)
+                .layoutWeight(1)
+              Text(this.canOfferSmartEchSwitch()
+                ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
+                : '重新加载')
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(this.palette.onAccent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(12)
+                .backgroundColor(this.palette.brandGold)
+                .onClick(() => {
+                  if (this.canOfferSmartEchSwitch()) {
+                    this.switchToSmartAutoAndReload();
+                  } else {
+                    this.restartVerificationLoad();
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
+            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+            .alignItems(VerticalAlign.Center)
+          }
+
           if (this.verifyCookieReady) {
             Stack({ alignContent: Alignment.Center }) {
               this.buildWebContent()
@@ -2329,12 +2447,15 @@ export struct WebModalOverlay {
                     .fontWeight(600)
                     .fontColor(this.palette.inkPrimary)
                     .textAlign(TextAlign.Center)
-                  Text('如正在使用代理或 VPN，请确认节点可用后重试。')
-                    .fontSize(12)
-                    .fontColor(this.palette.inkSecondary)
-                    .lineHeight(18)
-                    .textAlign(TextAlign.Center)
-                    .padding({ left: 18, right: 18 })
+                    .lineHeight(20)
+                  if (!this.canOfferSmartEchSwitch()) {
+                    Text('如正在使用代理或 VPN，请确认节点可用后重试。')
+                      .fontSize(12)
+                      .fontColor(this.palette.inkSecondary)
+                      .lineHeight(18)
+                      .textAlign(TextAlign.Center)
+                      .padding({ left: 18, right: 18 })
+                  }
                   Row({ space: 10 }) {
                     if (this.canOfferSystemSwitch()) {
                       Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
@@ -2348,16 +2469,39 @@ export struct WebModalOverlay {
                           this.switchVerifyToSystemNetwork();
                         })
                     }
-                    Text('重试')
-                      .fontSize(12.5)
-                      .fontWeight(600)
-                      .fontColor(this.palette.onAccent)
-                      .padding({ left: 16, right: 16, top: 7, bottom: 7 })
-                      .borderRadius(14)
-                      .backgroundColor(this.palette.brandGold)
-                      .onClick(() => {
-                        this.restartVerificationLoad();
-                      })
+                    if (this.canOfferSmartEchSwitch()) {
+                      Text('重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.inkSecondary)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.subtleSurface)
+                        .onClick(() => {
+                          this.restartVerificationLoad();
+                        })
+                      Text(this.switchingToSystemNetwork ? '开启中…' : '开启智能推荐并重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.onAccent)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.brandGold)
+                        .onClick(() => {
+                          this.switchToSmartAutoAndReload();
+                        })
+                    } else {
+                      Text('重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.onAccent)
+                        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.brandGold)
+                        .onClick(() => {
+                          this.restartVerificationLoad();
+                        })
+                    }
                   }
                   .padding({ top: 4 })
                 }
@@ -2795,6 +2939,42 @@ export struct WebModalOverlay {
           }
           .width('100%')
           .height(2)
+
+          if (this.activeWidgetBlockedHint().length > 0) {
+            Row({ space: 8 }) {
+              Text(this.activeWidgetBlockedHint())
+                .fontSize(11.5)
+                .fontColor(this.palette.inkSecondary)
+                .lineHeight(16)
+                .layoutWeight(1)
+              Text(this.canOfferSmartEchSwitch()
+                ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
+                : '重新加载')
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(this.palette.onAccent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(12)
+                .backgroundColor(this.palette.brandGold)
+                .onClick(() => {
+                  if (this.canOfferSmartEchSwitch()) {
+                    this.switchToSmartAutoAndReload();
+                  } else {
+                    try {
+                      this.challengeWidgetBlocked = false;
+                      this.controller.refresh();
+                    } catch (_err) {
+                      // ignore
+                    }
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
+            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+            .alignItems(VerticalAlign.Center)
+          }
 
           if (this.mode === 'login' && (this.loginSlowHintVisible || this.loginRetryConfirmVisible)) {
             Row({ space: 8 }) {

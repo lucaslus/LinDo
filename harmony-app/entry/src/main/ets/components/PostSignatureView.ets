@@ -19,6 +19,7 @@ import {
   SIGNATURE_SAFE_HTTPS_BASE_URL
 } from '../core/render/PostSignatureClassifier';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
+import { APP_STORAGE_READER_SCROLLING } from '../state/AppState';
 
 /**
  * 楼层个人签名（`user_signature`）展示组件（1:1 对齐 Android `PostSignatureView.kt` v1.1.64）：
@@ -36,6 +37,7 @@ export struct PostSignatureView {
   @Prop @Watch('onSignaturePropsChanged') isListScrolling: boolean = false;
   @Prop @Watch('onThemeChanged') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @StorageProp('lindoAppInForeground') @Watch('onSignaturePropsChanged') private appInForeground: boolean = true;
+  @StorageProp(APP_STORAGE_READER_SCROLLING) @Watch('onSignaturePropsChanged') private readerListScrolling: boolean = false;
   onOpenLink: (url: string) => void = () => {};
 
   @State private isInViewport: boolean = false;
@@ -164,7 +166,12 @@ export struct PostSignatureView {
   }
 
   private reconcileSlot(): void {
-    if (!this.shouldWantAnimatedSlot() || this.isListScrolling) {
+    const scrollingNow: boolean = this.isListScrolling || this.readerListScrolling;
+    const wantSlot: boolean = this.shouldWantAnimatedSlot();
+    if (!wantSlot || scrollingNow) {
+      if (this.slotAcquireTimerId < 0 && this.acquiredSlotToken === 0) {
+        return;
+      }
       this.clearSlotAcquireTimer();
       this.releaseSlotIfHeld();
       return;
@@ -175,7 +182,8 @@ export struct PostSignatureView {
     // 停滚稳定 240ms 后再按需挂载 GPU 合成 WebView，快速滑帖过程 0 WebView 创建开销
     this.slotAcquireTimerId = setTimeout(() => {
       this.slotAcquireTimerId = -1;
-      if (this.disposed || this.isListScrolling || !this.shouldWantAnimatedSlot() || this.acquiredSlotToken > 0) {
+      if (this.disposed || this.isListScrolling || this.readerListScrolling ||
+        !this.shouldWantAnimatedSlot() || this.acquiredSlotToken > 0) {
         return;
       }
       this.acquiredSlotToken = AnimatedSignatureSlotPool.tryAcquire();

@@ -18,6 +18,7 @@ export struct LindoAppUpdateDialog {
   @Prop enableAnimations: boolean = true;
 
   onRecheck: () => void = () => {};
+  onOpenPreview: () => void = () => {};
   onDownload: (url: string) => void = () => {};
   onSkipRelease: (tagName: string) => void = () => {};
   onClose: () => void = () => {};
@@ -68,11 +69,21 @@ export struct LindoAppUpdateDialog {
     return this.info !== null && this.info.errorMessage.trim().length > 0;
   }
 
+  private isPreview(): boolean {
+    return this.info !== null && this.info.preview !== null;
+  }
+
   private isBetaChannel(): boolean {
     return this.info !== null && this.info.isPrerelease;
   }
 
   private dialogTitle(): string {
+    if (this.isPreview()) {
+      if (this.hasError()) {
+        return '测试版本检查失败';
+      }
+      return this.hasUpdate() ? '发现新测试版 ' + this.latestVersionLabel() : '鸿蒙邀请测试';
+    }
     if (this.hasError()) {
       return this.isBetaChannel() ? 'Beta 版本检查失败' : '版本检查失败';
     }
@@ -104,6 +115,9 @@ export struct LindoAppUpdateDialog {
   }
 
   private subtitleText(): string {
+    if (this.isPreview() && this.info !== null) {
+      return '当前 v' + this.info.currentVersion + ' · 华为应用尝鲜';
+    }
     let base: string = '当前 ' + LinDoCopy.VERSION_LABEL;
     if (this.hasUpdate()) {
       base = base + ' · 最新 ' + this.latestVersionLabel();
@@ -224,11 +238,12 @@ export struct LindoAppUpdateDialog {
                 .alignItems(HorizontalAlign.Start)
               }
               .constraintSize({ maxHeight: 156 })
+              .flexShrink(1)
               .width('100%')
               .friction(HARMONY_LIST_FRICTION)
               .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
               .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-            } else {
+            } else if (!this.isPreview()) {
               Text('已检测到新版本发布，建议前往 GitHub Releases 获取最新安装包。')
                 .fontSize(13)
                 .lineHeight(19)
@@ -236,7 +251,9 @@ export struct LindoAppUpdateDialog {
                 .width('100%')
             }
             Text(
-              this.hasHapDownload()
+              this.isPreview()
+                ? '请使用加入测试的华为账号。若无法跳转，请在华为应用市场「应用尝鲜」中查找 Lindo。'
+                : this.hasHapDownload()
                 ? '前往 GitHub Release 下载新版未签名 .hap，保留原包名自签覆盖安装即可保留全部本地数据。'
                 : '当前 Release 尚未附带鸿蒙 .hap 安装包，可先前往 GitHub 查看更新说明。'
             )
@@ -246,6 +263,7 @@ export struct LindoAppUpdateDialog {
               .width('100%')
           }
           .width('100%')
+          .flexShrink(1)
         } else if (this.hasError()) {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
@@ -259,25 +277,27 @@ export struct LindoAppUpdateDialog {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
-            Row({ space: 14 }) {
-              Text('使用浏览器下载安装包')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.brandGold)
-                .onClick(() => {
-                  this.onDownload(this.targetDownloadUrl());
-                })
+            if (!this.isPreview()) {
+              Row({ space: 14 }) {
+                Text('使用浏览器下载安装包')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.brandGold)
+                  .onClick(() => {
+                    this.onDownload(this.targetDownloadUrl());
+                  })
 
-              Text(this.linkCopied ? '已复制下载链接' : '复制下载链接')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkSecondary)
-                .onClick(() => {
-                  this.copyFallbackDownloadLink();
-                })
+                Text(this.linkCopied ? '已复制下载链接' : '复制下载链接')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
+                  .onClick(() => {
+                    this.copyFallbackDownloadLink();
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding(12)
@@ -288,7 +308,9 @@ export struct LindoAppUpdateDialog {
           Row({ space: 8 }) {
             LinDoIcon({ name: 'CheckCircleFilled', sizeVp: 16, color: '#10B981' })
             Text(
-              this.isBetaChannel()
+              this.isPreview()
+                ? '暂时没有可用的测试版更新'
+                : this.isBetaChannel()
                 ? '暂无比当前更新的 Beta 测试版（' + LinDoCopy.VERSION_LABEL + '）'
                 : '当前已经是最新版本（' + LinDoCopy.VERSION_LABEL + '）'
             )
@@ -305,11 +327,12 @@ export struct LindoAppUpdateDialog {
         }
 
         Row({ space: 10 }) {
-          if (this.hasUpdate()) {
-            Button(this.isBetaChannel() ? '暂不体验' : '暂不')
+          if (this.hasUpdate() && !this.checking) {
+            Button(this.isPreview() ? '跳过此版本' : this.isBetaChannel() ? '暂不体验' : '暂不')
               .type(ButtonType.Normal)
               .layoutWeight(1)
               .height(40)
+              .padding({ left: 4, right: 4 })
               .borderRadius(10)
               .backgroundColor(this.palette.subtleSurface)
               .fontColor(this.palette.inkSecondary)
@@ -323,23 +346,29 @@ export struct LindoAppUpdateDialog {
                 }
               })
 
-            Button(this.hasHapDownload() ? '下载更新' : '前往查看')
+            Button(this.isPreview() ? '前往应用尝鲜' : this.hasHapDownload() ? '下载更新' : '前往查看')
               .type(ButtonType.Normal)
               .layoutWeight(1)
               .height(40)
+              .padding({ left: 4, right: 4 })
               .borderRadius(10)
               .backgroundColor(this.palette.publishBtnBg)
               .fontColor(this.palette.publishBtnContent)
               .fontSize(13.5)
               .fontWeight(600)
               .onClick(() => {
-                this.onDownload(this.targetDownloadUrl());
+                if (this.isPreview()) {
+                  this.onOpenPreview();
+                } else {
+                  this.onDownload(this.targetDownloadUrl());
+                }
               })
           } else {
             Button('重新检查')
               .type(ButtonType.Normal)
               .layoutWeight(1)
               .height(40)
+              .padding({ left: 4, right: 4 })
               .borderRadius(10)
               .backgroundColor(this.palette.subtleSurface)
               .fontColor(this.palette.inkSecondary)
@@ -355,6 +384,7 @@ export struct LindoAppUpdateDialog {
               .type(ButtonType.Normal)
               .layoutWeight(1)
               .height(40)
+              .padding({ left: 4, right: 4 })
               .borderRadius(10)
               .backgroundColor(this.palette.publishBtnBg)
               .fontColor(this.palette.publishBtnContent)

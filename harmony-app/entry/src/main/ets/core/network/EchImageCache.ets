@@ -110,6 +110,12 @@ export class EchImageCache {
   private static readonly MAX_DISK_FILES: number = 1000;
   private static readonly MAX_DISK_BYTES: number = 180 * 1024 * 1024;
   private static readonly MAX_IMAGE_DOWNLOAD_BYTES: number = 25 * 1024 * 1024;
+  private static readonly MAX_ANIMATED_POSTERS: number = 32;
+  private static readonly MAX_SINGLE_FRAME_MEMO: number = 600;
+  private static uriToPathMap: Map<string, string> = new Map<string, string>();
+  private static animatedPosterMap: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
+  private static singleFramePathSet: Set<string> = new Set<string>();
+  private static inFlightPosterMap: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
   private static readonly CHROME_MAJOR_REGEX: RegExp = /(?:Chrome|CriOS)\/(\d+)\./;
   private static readonly GREASE_CHARS: string[] = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
   private static readonly GREASE_VERSIONS: string[] = ['8', '99', '24'];
@@ -175,12 +181,21 @@ export class EchImageCache {
     }
     EchImageCache.versions.delete(cacheKey);
     AvatarMemoryCache.remove(cacheKey);
+    const oldUri: string | undefined = EchImageCache.memoryUriMap.get(cacheKey);
     EchImageCache.memoryUriMap.delete(cacheKey);
     const cachedPath: string | undefined = EchImageCache.pathMap.get(cacheKey);
     EchImageCache.pathMap.delete(cacheKey);
     const targetPath: string = cachedPath !== undefined && cachedPath.length > 0
       ? cachedPath
       : (EchImageCache.cacheDir.length > 0 ? EchImageCache.buildDiskPath(cacheKey) : '');
+    if (oldUri !== undefined) {
+      EchImageCache.uriToPathMap.delete(oldUri);
+    }
+    if (targetPath.length > 0) {
+      EchImageCache.animatedPosterMap.delete(targetPath);
+      EchImageCache.singleFramePathSet.delete(targetPath);
+      EchImageCache.uriToPathMap.delete(fileUri.getUriFromPath(targetPath));
+    }
     if (targetPath.length > 0) {
       try {
         if (fileIo.accessSync(targetPath)) {
@@ -243,7 +258,11 @@ export class EchImageCache {
       return undefined;
     }
     EchImageCache.touchMemoryLru(key);
-    const uri = EchImageCache.memoryUriMap.get(key) ?? fileUri.getUriFromPath(EchImageCache.buildDiskPath(key));
+    const diskPath: string = EchImageCache.pathMap.get(key) ?? EchImageCache.buildDiskPath(key);
+    const uri = EchImageCache.memoryUriMap.get(key) ?? fileUri.getUriFromPath(diskPath);
+    if (diskPath.length > 0) {
+      EchImageCache.uriToPathMap.set(uri, diskPath);
+    }
     const result = new ImageLoadOutcome(uri, false, 200);
     result.pixels = pixels;
     result.fromCache = true;
@@ -313,6 +332,10 @@ export class EchImageCache {
     AvatarMemoryCache.clear();
     EchImageCache.memoryUriMap.clear();
     EchImageCache.pathMap.clear();
+    EchImageCache.uriToPathMap.clear();
+    EchImageCache.animatedPosterMap.clear();
+    EchImageCache.singleFramePathSet.clear();
+    EchImageCache.inFlightPosterMap.clear();
     if (EchImageCache.cacheDir.length === 0) {
       return 0;
     }
@@ -376,7 +399,15 @@ export class EchImageCache {
       });
       for (let i = 0; i < toRemove.length; i++) {
         EchImageCache.versions.delete(toRemove[i]);
+        const evUri: string | undefined = EchImageCache.memoryUriMap.get(toRemove[i]);
+        if (evUri !== undefined) {
+          EchImageCache.uriToPathMap.delete(evUri);
+        }
         EchImageCache.memoryUriMap.delete(toRemove[i]);
+        const evPath: string | undefined = EchImageCache.pathMap.get(toRemove[i]);
+        if (evPath !== undefined) {
+          EchImageCache.animatedPosterMap.delete(evPath);
+        }
         EchImageCache.pathMap.delete(toRemove[i]);
       }
     }
@@ -390,6 +421,14 @@ export class EchImageCache {
         }
       });
       for (let i = 0; i < toRemovePath.length; i++) {
+        const evPath: string | undefined = EchImageCache.pathMap.get(toRemovePath[i]);
+        if (evPath !== undefined) {
+          EchImageCache.animatedPosterMap.delete(evPath);
+        }
+        const evUri: string | undefined = EchImageCache.memoryUriMap.get(toRemovePath[i]);
+        if (evUri !== undefined) {
+          EchImageCache.uriToPathMap.delete(evUri);
+        }
         EchImageCache.pathMap.delete(toRemovePath[i]);
         EchImageCache.versions.delete(toRemovePath[i]);
         EchImageCache.memoryUriMap.delete(toRemovePath[i]);
@@ -410,10 +449,130 @@ export class EchImageCache {
     EchImageCache.memoryUriMap.delete(url);
     EchImageCache.memoryUriMap.set(url, uri);
     if (path.length > 0) {
+      EchImageCache.uriToPathMap.delete(uri);
+      EchImageCache.uriToPathMap.set(uri, path);
       EchImageCache.pathMap.delete(url);
       EchImageCache.pathMap.set(url, path);
     }
     EchImageCache.evictMemoryLruIfNeeded();
+  }
+
+  private static resolveDiskPathFromUri(localUriOrPath: string): string {
+    const clean: string = localUriOrPath.trim();
+    if (clean.length === 0 || clean.startsWith('data:')) {
+      return '';
+    }
+    if (clean.startsWith('/')) {
+      return clean;
+    }
+    const mapped: string | undefined = EchImageCache.uriToPathMap.get(clean);
+    if (mapped !== undefined && mapped.length > 0) {
+      return mapped;
+    }
+    if (clean.startsWith('file://')) {
+      try {
+        const directPath: string = decodeURIComponent(clean.slice(7));
+        if (directPath.startsWith('/') && fileIo.accessSync(directPath)) {
+          return directPath;
+        }
+      } catch (_err) {
+        // ignore invalid URI path fallback
+      }
+    }
+    return '';
+  }
+
+  private static putAnimatedPosterLru(path: string, pixels: image.PixelMap): void {
+    EchImageCache.animatedPosterMap.delete(path);
+    EchImageCache.animatedPosterMap.set(path, pixels);
+    while (EchImageCache.animatedPosterMap.size > EchImageCache.MAX_ANIMATED_POSTERS) {
+      const oldest = EchImageCache.animatedPosterMap.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      // Do not manually release evicted PixelMaps: a mounted Image may still hold the reference.
+      EchImageCache.animatedPosterMap.delete(oldest.value);
+    }
+  }
+
+  private static markSingleFramePath(path: string): void {
+    EchImageCache.singleFramePathSet.delete(path);
+    EchImageCache.singleFramePathSet.add(path);
+    while (EchImageCache.singleFramePathSet.size > EchImageCache.MAX_SINGLE_FRAME_MEMO) {
+      const oldest = EchImageCache.singleFramePathSet.values().next();
+      if (oldest.done) {
+        break;
+      }
+      EchImageCache.singleFramePathSet.delete(oldest.value);
+    }
+  }
+
+  /**
+   * 仅为多帧动图（GIF / Animated WebP 等）按视口上限预解码第 0 帧静态海报，
+   * 供列表滚动时冻结帧显示，避免静态 1MB PNG 重复创建双份 PixelMap。
+   */
+  static resolveAnimatedPosterIfMultiFrame(localUriOrPath: string, maxSidePx: number = 720): Promise<image.PixelMap | null> {
+    const path: string = EchImageCache.resolveDiskPathFromUri(localUriOrPath);
+    if (path.length === 0) {
+      return Promise.resolve(null);
+    }
+    const hit: image.PixelMap | undefined = EchImageCache.animatedPosterMap.get(path);
+    if (hit !== undefined) {
+      EchImageCache.animatedPosterMap.delete(path);
+      EchImageCache.animatedPosterMap.set(path, hit);
+      return Promise.resolve(hit);
+    }
+    if (EchImageCache.singleFramePathSet.has(path)) {
+      return Promise.resolve(null);
+    }
+    const existingFlight: Promise<image.PixelMap | null> | undefined = EchImageCache.inFlightPosterMap.get(path);
+    if (existingFlight !== undefined) {
+      return existingFlight;
+    }
+    const flight: Promise<image.PixelMap | null> = (async (): Promise<image.PixelMap | null> => {
+      let src: image.ImageSource | undefined = undefined;
+      try {
+        src = image.createImageSource(path);
+        const frameCount: number = await src.getFrameCount();
+        if (frameCount <= 1) {
+          EchImageCache.markSingleFramePath(path);
+          return null;
+        }
+        const info: image.ImageInfo = await src.getImageInfo(0);
+        const srcW: number = info.size.width;
+        const srcH: number = info.size.height;
+        if (srcW <= 0 || srcH <= 0) {
+          return null;
+        }
+        const limit: number = Math.max(128, maxSidePx);
+        const longest: number = Math.max(srcW, srcH);
+        const scale: number = longest > limit ? (limit / longest) : 1.0;
+        const targetW: number = Math.max(1, Math.round(srcW * scale));
+        const targetH: number = Math.max(1, Math.round(srcH * scale));
+        const poster: image.PixelMap = await src.createPixelMap({
+          index: 0,
+          desiredSize: { width: targetW, height: targetH }
+        });
+        EchImageCache.putAnimatedPosterLru(path, poster);
+        return poster;
+      } catch (_err) {
+        return null;
+      } finally {
+        if (src !== undefined) {
+          try {
+            await src.release();
+          } catch (_relErr) {
+            // ignore release failure
+          }
+        }
+      }
+    })().finally(() => {
+      if (EchImageCache.inFlightPosterMap.get(path) === flight) {
+        EchImageCache.inFlightPosterMap.delete(path);
+      }
+    });
+    EchImageCache.inFlightPosterMap.set(path, flight);
+    return flight;
   }
 
   private static buildDiskPath(url: string): string {
@@ -923,11 +1082,17 @@ export class EchImageCache {
     }
 
     let lastAttempt: NetStackImageAttempt = firstAttempt;
-    // 本地 ECH 代理返回 502（如边缘节点连接重置）时，轮换 Sticky IP 并仅重试一次
-    if (useEch && firstAttempt.status === 502 && !firstAttempt.cfChallenge && !abandoned() &&
+    // 本地 ECH 502 轮换 Sticky IP 重试，以及 NetStack status=0 瞬态链路中断（如 2300999/2300028）单次重连
+    const shouldRetryLocal502: boolean = useEch && firstAttempt.status === 502;
+    const shouldRetryTransientZero: boolean = firstAttempt.status === 0 && firstAttempt.transientFailure;
+    if ((shouldRetryLocal502 || shouldRetryTransientZero) && !firstAttempt.cfChallenge && !abandoned() &&
       !ArkWebApiBridge.shared().shouldPauseBinaryFetch()) {
-      DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Local ECH 502 (image_local_502) host=' + host + ', rotating sticky IP and retrying once');
-      EchGatewayBridge.rotateStickyIp('image_local_502');
+      if (shouldRetryLocal502) {
+        DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Local ECH 502 (image_local_502) host=' + host + ', rotating sticky IP and retrying once');
+        EchGatewayBridge.rotateStickyIp('image_local_502');
+      } else {
+        DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'NetStack transient status=0 host=' + host + ', retrying once');
+      }
       const retryUseEch: boolean = EchGatewayBridge.isGatewayActive() && EchGatewayBridge.shouldMitmHost(host);
       const retryAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, retryUseEch, timing, abandoned);
       if (retryAttempt.bytes !== null) {

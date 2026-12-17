@@ -192,6 +192,7 @@ export struct FloatingBottomNav {
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop isWideSplit: boolean = false;
   @Prop trailingActionsWidthVp: number = 0;
+  @Prop availableWidthVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
   onSelectTab: (tab: MainTabKey) => void = () => {};
@@ -294,25 +295,27 @@ export struct FloatingBottomNav {
   }
 
   private computedDockMaxWidth(): number {
-    if (this.dockedFlat() && this.containerWidthVp > 0) {
-      return this.containerWidthVp;
+    const hostWidth: number = this.containerWidthVp > 0 ? this.containerWidthVp : (this.availableWidthVp > 0 ? this.availableWidthVp : 0);
+    if (this.dockedFlat() && hostWidth > 0) {
+      return hostWidth;
     }
     const hPad: number = this.dockHorizontalPaddingVp();
-    if (this.containerWidthVp <= 0) {
+    if (hostWidth <= 0) {
       return 432;
     }
-    const innerMax: number = Math.max(0, this.containerWidthVp - hPad * 2);
+    const innerMax: number = Math.max(0, hostWidth - hPad * 2);
     const trailing: number = this.isWideSplit ? Math.max(0, this.trailingActionsWidthVp) : 0;
     const available: number = Math.max(0, innerMax - trailing);
     return Math.min(432, available);
   }
 
   private wideCollisionOffsetVp(): number {
-    if (!this.isWideSplit || this.trailingActionsWidthVp <= 0 || this.containerWidthVp <= 0) {
+    const hostWidth: number = this.containerWidthVp > 0 ? this.containerWidthVp : (this.availableWidthVp > 0 ? this.availableWidthVp : 0);
+    if (!this.isWideSplit || this.trailingActionsWidthVp <= 0 || hostWidth <= 0) {
       return 0;
     }
     const hPad: number = this.dockHorizontalPaddingVp();
-    const innerMax: number = Math.max(0, this.containerWidthVp - hPad * 2);
+    const innerMax: number = Math.max(0, hostWidth - hPad * 2);
     const available: number = Math.max(0, innerMax - this.trailingActionsWidthVp);
     const dockWidth: number = Math.min(432, available);
     const centeredStart: number = (innerMax - dockWidth) / 2;
@@ -337,24 +340,31 @@ export struct FloatingBottomNav {
   @Builder
   private nativeBackground() {
     if (deviceInfo.apiAvailable('26.0.0')) {
-      Tabs({ barPosition: BarPosition.End }) {
-        TabContent() {}.tabBar('')
+      Stack() {
+        Tabs({ barPosition: BarPosition.End }) {
+          TabContent() {}.tabBar('')
+        }
+        .vertical(false)
+        .scrollable(false)
+        .barOverlap(true)
+        .barHeight(FLOATING_DOCK_HEIGHT_VP)
+        .divider(null)
+        .barFloatingStyle({
+          barSideMargin: 0,
+          barBottomMargin: 0,
+          barWidth: { smallBarWidth: '100%', mediumBarWidth: '100%', largeBarWidth: '100%' },
+          maskColor: Color.Transparent,
+          systemMaterial: immersiveMaterial(this.palette, 'navigation')
+        })
+        .width('100%')
+        .height(FLOATING_DOCK_HEIGHT_VP)
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no-hide-descendants')
       }
-      .vertical(false)
-      .scrollable(false)
-      .barOverlap(true)
-      .barHeight(FLOATING_DOCK_HEIGHT_VP)
-      .divider(null)
-      .barFloatingStyle({
-        barSideMargin: 0,
-        barBottomMargin: 0,
-        barWidth: { smallBarWidth: '100%', mediumBarWidth: '100%', largeBarWidth: '100%' },
-        maskColor: Color.Transparent,
-        systemMaterial: immersiveMaterial(this.palette, 'navigation')
-      })
       .width('100%')
       .height(FLOATING_DOCK_HEIGHT_VP)
-      .hitTestBehavior(HitTestMode.None)
+      .focusable(false)
+      .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
       .accessibilityLevel('no-hide-descendants')
     }
   }

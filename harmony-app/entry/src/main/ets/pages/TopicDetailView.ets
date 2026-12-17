@@ -1,4 +1,5 @@
 import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { BasicListDataSource, KeyedListEntry } from '../core/model/BasicListDataSource';
 import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -40,6 +41,7 @@ import {
 } from '../core/theme/LinDoPalette';
 import {
   APP_STORAGE_KEYBOARD_HEIGHT_VP,
+  APP_STORAGE_READER_SCROLLING,
   BackNavigationBridge,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION,
@@ -460,12 +462,22 @@ struct ReaderHeaderTagChip {
  * - 流式分页：顶部安静型 `EarlierRepliesControl` + 中间未加载楼层缝隙展开 (`middleGapStreamIdsBetween`) + 尾部自动加载 + 末尾增量尾刷新 (`TopicTailRefresh`) + 精确跳楼与 1.6s 高亮自动消退；
  * - 实时新回复顶部胶囊、删除回复二次确认、反应数组完整同步、`BackNavigationBridge` 返回栈、零回复响应态与 OP 头像推荐话题。
  */
+class ReaderPostRowEntry implements KeyedListEntry {
+  readonly renderKey: string;
+  readonly post: PostItem;
+
+  constructor(renderKey: string, post: PostItem) {
+    this.renderKey = renderKey;
+    this.post = post;
+  }
+}
+
 @Component
 export struct TopicDetailView {
-  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop fontScale: number = 1.0;
+  @Prop @Watch('syncPostDataSource') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop @Watch('syncPostDataSource') fontScale: number = 1.0;
   @Prop topAvoidVp: number = 0;
-  @Prop bottomAvoidVp: number = 0;
+  @Prop @Watch('syncPostDataSource') bottomAvoidVp: number = 0;
   @Prop dockClearanceVp: number = 0;
   @Prop stackedDockVp: number = 0;
   @Prop showBackButton: boolean = true;
@@ -473,10 +485,10 @@ export struct TopicDetailView {
   @Prop feedCollapsed: boolean = false;
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
-  @Prop enableAnimations: boolean = true;
+  @Prop @Watch('syncPostDataSource') enableAnimations: boolean = true;
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
-  @Prop isStaffUser: boolean = false;
-  @Prop currentUserId: number = 0;
+  @Prop @Watch('syncPostDataSource') isStaffUser: boolean = false;
+  @Prop @Watch('syncPostDataSource') currentUserId: number = 0;
   @Prop @Watch('onAuthOwnerChanged') currentUsername: string = '';
   @Prop @Watch('onAppForegroundChanged') paneActive: boolean = true;
   @Prop @Watch('onDetailPropChanged') detail: TopicDetail | null = null;
@@ -495,17 +507,17 @@ export struct TopicDetailView {
   @Prop initialScrollIndex: number = 0;
   @Prop initialScrollOffset: number = 0;
   @Prop initialFilterMode: string = '';
-  @Prop flatPostStreamLayout: boolean = false;
-  @Prop expandFloorRepliesByDefault: boolean = false;
+  @Prop @Watch('syncPostDataSource') flatPostStreamLayout: boolean = false;
+  @Prop @Watch('syncPostDataSource') expandFloorRepliesByDefault: boolean = false;
   @Prop quickSilentBookmark: boolean = false;
-  @Prop showPostSignatures: boolean = true;
-  @Prop playAnimatedSignatures: boolean = true;
+  @Prop @Watch('syncPostDataSource') showPostSignatures: boolean = true;
+  @Prop @Watch('syncPostDataSource') playAnimatedSignatures: boolean = true;
   @Prop isTopicPinned: boolean = false;
   @Prop paneWidthVp: number = 0;
-  @Prop readerFontFamily: string = 'sans';
-  @Prop readerFontStep: number = 0;
-  @Prop readerWidthMode: string = 'standard';
-  @Prop readerPaperMode: string = 'theme';
+  @Prop @Watch('syncPostDataSource') readerFontFamily: string = 'sans';
+  @Prop @Watch('syncPostDataSource') readerFontStep: number = 0;
+  @Prop @Watch('syncPostDataSource') readerWidthMode: string = 'standard';
+  @Prop @Watch('syncPostDataSource') readerPaperMode: string = 'theme';
 
   onChangeReaderFontFamily: (family: string) => void = () => {};
   onChangeReaderFontStep: (step: number) => void = () => {};
@@ -542,10 +554,10 @@ export struct TopicDetailView {
   @State private expandTopBarTitle: boolean = false;
   @State private readerTitlePillHeightVp: number = 42;
   @State private showSecondaryStrip: boolean = false;
-  @State private showSearchStrip: boolean = false;
-  @State private searchKeyword: string = '';
+  @State @Watch('syncPostDataSource') private showSearchStrip: boolean = false;
+  @State @Watch('syncPostDataSource') private searchKeyword: string = '';
   @State private searchMatchCursor: number = 0;
-  @State private localHighlightFloor: number = 0;
+  @State @Watch('syncPostDataSource') private localHighlightFloor: number = 0;
   @State @Watch('notifyModalOverlayState') private showPmMembers: boolean = false;
   @State private pmMemberBusy: boolean = false;
   @State private pmInviteName: string = '';
@@ -561,13 +573,13 @@ export struct TopicDetailView {
   @State private measuredTopBarHeightVp: number = 0;
   @State private measuredReaderActionsHeightVp: number = 0;
 
-  @State private filterMode: 'all' | 'summary' | 'only_op' = 'all';
-  @State private filterSwitching: boolean = false;
+  @State @Watch('syncPostDataSource') private filterMode: 'all' | 'summary' | 'only_op' = 'all';
+  @State @Watch('syncPostDataSource') private filterSwitching: boolean = false;
   @State private inPlaceRefreshing: boolean = false;
   @State private lastRefreshFailed: boolean = false;
   @State private pullRefreshing: boolean = false;
   @State private pullRefreshStatus: RefreshStatus = RefreshStatus.Inactive;
-  @State private pullOffsetVp: number = 0;
+  @State private pullDragPastThreshold: boolean = false;
   @State private refreshNotice: string = '';
   @State private loadingEarlier: boolean = false;
   @State private earlierError: string = '';
@@ -575,8 +587,8 @@ export struct TopicDetailView {
   @State private loadingLater: boolean = false;
   @State private laterError: string = '';
   @State private laterNeedsVerify: boolean = false;
-  @State private loadingGapKeys: string[] = [];
-  @State private failedGapKeys: string[] = [];
+  @State @Watch('syncPostDataSource') private loadingGapKeys: string[] = [];
+  @State @Watch('syncPostDataSource') private failedGapKeys: string[] = [];
   @State private fetchingJumpWindow: boolean = false;
   @State private tailRefreshing: boolean = false;
   @State private tailRefreshFeedback: string = '';
@@ -597,14 +609,16 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private bookmarkEditorTarget: BookmarkEditorTarget | null = null;
   @State @Watch('notifyModalOverlayState') private flagPost: PostItem | null = null;
   @State @Watch('notifyModalOverlayState') private inspectedBadge: GrantedBadgeItem | null = null;
-  @State private immersiveReaderActive: boolean = false;
+  @State @Watch('syncPostDataSource') private immersiveReaderActive: boolean = false;
   @State @Watch('notifyModalOverlayState') private showImmersiveTypographySheet: boolean = false;
   @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
-  @State private isListScrolling: boolean = false;
+  private listScrolling: boolean = false;
   @State private measuredPaneWidthVp: number = 0;
   @State private scrubPreviewFloor: number = 0;
   private scrubStartFloor: number = 1;
-  @State private dwellReadFloors: number[] = [];
+  @State @Watch('syncPostDataSource') private dwellReadFloors: number[] = [];
+  private readonly postDataSource: BasicListDataSource<ReaderPostRowEntry> = new BasicListDataSource<ReaderPostRowEntry>();
+  private resolveDetailStreamIds: () => number[] = (): number[] => (this.detail !== null ? this.detail.streamIds : []);
   @State private pendingNewReplyCount: number = 0;
   @State private pendingNewReplyFirstFloor: number = 0;
   @State private visibleBottomFloor: number = 1;
@@ -690,6 +704,112 @@ export struct TopicDetailView {
     if (this.isLoggedIn && this.currentUsername.length > 0 && this.detail !== null && this.timingTopicId === 0) {
       this.resetReadingClock(this.detail.id, Date.now());
     }
+    this.syncPostDataSource();
+  }
+
+  private setReaderScrolling(scrolling: boolean): void {
+    if (this.listScrolling === scrolling) {
+      return;
+    }
+    this.listScrolling = scrolling;
+    AppStorage.setOrCreate(APP_STORAGE_READER_SCROLLING, scrolling);
+  }
+
+  private updatePullOffset(offset: number): void {
+    const past: boolean = offset >= 24;
+    if (past !== this.pullDragPastThreshold) {
+      this.pullDragPastThreshold = past;
+    }
+  }
+
+  private buildPostFingerprint(post: PostItem): string {
+    let rSum: string = post.reactions.length.toString();
+    for (let i = 0; i < post.reactions.length; i++) {
+      const r: PostReactionChip = post.reactions[i];
+      rSum += '_' + r.id + ':' + r.count.toString();
+    }
+    let pSum: string = post.polls.length.toString();
+    for (let i = 0; i < post.polls.length; i++) {
+      pSum += '_' + post.polls[i].name + ':' + post.polls[i].voters.toString() + ':' + post.polls[i].options.length.toString();
+    }
+    return post.id.toString() + '_' +
+      post.version.toString() + '_' +
+      post.cookedHtml.length.toString() + '_' +
+      post.likeCount.toString() + '_' +
+      (post.likedByMe ? '1' : '0') + '_' +
+      post.myReactionId + '_' +
+      (post.bookmarked ? 'b1' : 'b0') + '_' +
+      post.bookmarkId.toString() + '_' +
+      post.bookmarkName + '_' +
+      post.bookmarkReminderAtIso + '_' +
+      (post.isAcceptedAnswer ? 'a1' : 'a0') + '_' +
+      (post.canAcceptAnswer ? 'ca1' : 'ca0') + '_' +
+      (post.canEdit ? 'e1' : 'e0') + '_' +
+      (post.canDelete ? 'd1' : 'd0') + '_' +
+      (post.yours ? 'y1' : 'y0') + '_' +
+      post.deletedAtIso + '_' +
+      post.replyCount.toString() + '_' +
+      post.boosts.length.toString() + '_' +
+      post.authorBadges.length.toString() + '_' +
+      post.userSignature.length.toString() + '_' +
+      rSum + '_' +
+      pSum;
+  }
+
+  private postRenderKey(post: PostItem, activePalette: LinDoPalette): string {
+    const live: PostItem = this.resolveLivePostById(post.id, post);
+    const replied: PostItem | null = this.findLoadedPostByNumber(live.replyToPostNumber);
+    const childLen: number = this.findLocalChildReplies(post.postNumber).length;
+    const gapIdsLen: number = this.middleGapIdsAfterPost(post.id).length;
+    const gapKey: string = this.middleGapKeyForPost(post.id);
+    const gapLoading: boolean = this.loadingGapKeys.includes(gapKey);
+    const gapFailed: boolean = this.failedGapKeys.includes(gapKey);
+    const dwellRead: boolean = this.dwellReadFloors.includes(post.postNumber);
+    const highlighted: boolean = (this.highlightedPostNumber > 0 && post.postNumber === this.highlightedPostNumber) ||
+      (this.localHighlightFloor > 0 && post.postNumber === this.localHighlightFloor);
+    const activeKw: string = this.showSearchStrip ? this.searchKeyword : '';
+    const lastRead: number = this.detail !== null ? (dwellRead ? Math.max(this.detail.lastReadPostNumber, post.postNumber) : this.detail.lastReadPostNumber) : 0;
+    const opSuffix: string = post.postNumber === 1
+      ? ('_op_' + this.totalFloorCount().toString() + '_' + (this.detail !== null && this.detail.hasSummary ? '1' : '0') + '_' + (this.detail !== null ? this.detail.streamIds.length : 0).toString())
+      : '';
+    return this.buildPostFingerprint(live) + '_' +
+      (replied !== null ? replied.id.toString() + '_' + replied.version.toString() : '0') + '_' +
+      childLen.toString() + '_' +
+      gapIdsLen.toString() + (gapLoading ? 'l' : (gapFailed ? 'f' : 'n')) + '_' +
+      lastRead.toString() + '_' +
+      (highlighted ? 'h1' : 'h0') + '_' +
+      activeKw + '_' +
+      this.filterMode + '_' +
+      (this.filterSwitching ? 'fs1' : 'fs0') + '_' +
+      (this.isLoggedIn ? 'li1' : 'li0') + '_' +
+      (this.isStaffUser ? 'st1' : 'st0') + '_' +
+      this.currentUserId.toString() + '_' +
+      this.currentUsername + '_' +
+      (this.enableAnimations ? 'ea1' : 'ea0') + '_' +
+      (this.flatPostStreamLayout ? 'fl1' : 'fl0') + '_' +
+      (this.expandFloorRepliesByDefault ? 'ex1' : 'ex0') + '_' +
+      (this.showPostSignatures ? 'sg1' : 'sg0') + '_' +
+      (this.playAnimatedSignatures ? 'sa1' : 'sa0') + '_' +
+      (this.immersiveReaderActive ? 'im1' : 'im0') + '_' +
+      this.readerFontFamily + '_' +
+      this.readerFontStep.toString() + '_' +
+      this.readerWidthMode + '_' +
+      this.readerPaperMode + '_' +
+      activePalette.cardSurface + '_' +
+      Math.round(this.fontScale * 100).toString() + '_' +
+      Math.round(this.bottomAvoidVp).toString() +
+      opSuffix;
+  }
+
+  private syncPostDataSource(): void {
+    const posts: PostItem[] = this.filteredDisplayPosts();
+    const activePalette: LinDoPalette = this.readerPalette();
+    const entries: ReaderPostRowEntry[] = [];
+    for (let i = 0; i < posts.length; i++) {
+      const p: PostItem = posts[i];
+      entries.push(new ReaderPostRowEntry(this.postRenderKey(p, activePalette), p));
+    }
+    this.postDataSource.sync(entries);
   }
 
   private onAppForegroundChanged(): void {
@@ -1047,6 +1167,7 @@ export struct TopicDetailView {
       this.pmArchivedLocal = this.detail.archived;
       this.seedAlreadyReadPosts(this.detail);
     }
+    this.syncPostDataSource();
     this.syncResumedBannerFromProps();
     this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleReaderBackPress(), 20);
     if (this.appInForeground) {
@@ -1286,6 +1407,7 @@ export struct TopicDetailView {
   }
 
   private onHighlightedFloorChanged(): void {
+    this.syncPostDataSource();
     this.scrollToHighlightedFloorIfNeeded(true);
   }
 
@@ -1449,6 +1571,7 @@ export struct TopicDetailView {
   }
 
   aboutToDisappear(): void {
+    this.setReaderScrolling(false);
     this.emitOpenTopicStateNow();
     this.disposed = true;
     this.refreshReqSeq += 1;
@@ -1586,7 +1709,7 @@ export struct TopicDetailView {
       this.inPlaceRefreshing = false;
       this.pullRefreshing = false;
       this.pullRefreshStatus = RefreshStatus.Inactive;
-      this.pullOffsetVp = 0;
+      this.pullDragPastThreshold = false;
       this.refreshNotice = '';
       this.refreshNoticeSeq += 1;
       this.refreshReqSeq += 1;
@@ -1608,7 +1731,7 @@ export struct TopicDetailView {
       this.immersiveReaderActive = false;
       this.showImmersiveTypographySheet = false;
       this.showTopicExportSheet = false;
-      this.isListScrolling = false;
+      this.setReaderScrolling(false);
       this.aiSummaryText = '';
       this.aiSummaryRemote = false;
       this.expandTopBarTitle = false;
@@ -1689,6 +1812,7 @@ export struct TopicDetailView {
       if (this.appInForeground && this.detail !== null) {
         this.scheduleNextLivePoll();
       }
+      this.syncPostDataSource();
       return;
     }
     if (this.detail === null) {
@@ -1739,6 +1863,7 @@ export struct TopicDetailView {
       this.armSuppressAutoLoadEarlier(1000);
       this.scheduleExecuteScrollRequest();
     }
+    this.syncPostDataSource();
   }
 
   private resetReadingClock(topicId: number, nowMs: number): void {
@@ -1927,7 +2052,7 @@ export struct TopicDetailView {
       if (seq === this.pullRefreshSafetySeq && this.pullRefreshing) {
         this.pullRefreshing = false;
         this.pullRefreshStatus = RefreshStatus.Inactive;
-        this.pullOffsetVp = 0;
+        this.pullDragPastThreshold = false;
       }
     }, 12000);
   }
@@ -1936,7 +2061,7 @@ export struct TopicDetailView {
     this.pullRefreshSafetySeq += 1;
     this.pullRefreshing = false;
     this.pullRefreshStatus = RefreshStatus.Inactive;
-    this.pullOffsetVp = 0;
+    this.pullDragPastThreshold = false;
   }
 
   private isPullRefreshingNow(): boolean {
@@ -1948,7 +2073,7 @@ export struct TopicDetailView {
   private isPullOverlayActive(): boolean {
     return this.isPullRefreshingNow() ||
       this.pullRefreshStatus === RefreshStatus.OverDrag ||
-      (this.pullRefreshStatus === RefreshStatus.Drag && this.pullOffsetVp >= 24);
+      (this.pullRefreshStatus === RefreshStatus.Drag && this.pullDragPastThreshold);
   }
 
   private pullOverlayLabel(): string {
@@ -3722,7 +3847,8 @@ export struct TopicDetailView {
           SmartAvatar({
             avatarTemplate: st.originalPoster.avatarTemplate,
             animatedAvatar: st.originalPoster.animatedAvatar,
-            motionEnabled: this.enableAnimations && !this.isListScrolling,
+            motionEnabled: this.enableAnimations,
+            scrollScope: 'reader',
             username: st.originalPoster.username,
             sizeVp: 28,
             palette: this.palette
@@ -4016,7 +4142,7 @@ export struct TopicDetailView {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ top: this.topAvoidVp + 48 })
+          .padding({ top: this.topBarClearanceVp(), bottom: this.viewportBottomVp() })
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
         } else if ((this.errorMessage.length > 0 || this.challengeRequired) && this.detail === null) {
@@ -4052,29 +4178,36 @@ export struct TopicDetailView {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ top: this.topAvoidVp + 48 })
+          .padding({ top: this.topBarClearanceVp(), bottom: this.viewportBottomVp() })
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
         } else if (this.detail === null) {
           Stack({ alignContent: Alignment.TopStart }) {
             ReaderEmptyState({ palette: this.palette })
             if (this.isWideSplit && !(this.keepOpenTopics && this.openTopics.length > 0)) {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: this.feedCollapsed ? 'PanelLeftOpen' : 'PanelLeftClose',
-                  sizeVp: 21,
-                  color: this.feedCollapsed ? this.palette.brandGold : this.palette.inkSecondary
+              Stack() {
+                this.titleCapsuleBackground(42, 21)
+                Button() {
+                  LinDoIcon({
+                    name: this.feedCollapsed ? 'PanelLeftOpen' : 'PanelLeftClose',
+                    sizeVp: 21,
+                    color: this.feedCollapsed ? this.palette.brandGold : this.palette.inkSecondary
+                  })
+                }
+                .type(ButtonType.Circle)
+                .width(42)
+                .height(42)
+                .backgroundColor(Color.Transparent)
+                .accessibilityGroup(true)
+                .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
+                .focusable(true)
+                .onClick(() => {
+                  this.onToggleFeedPaneCollapse();
                 })
               }
               .width(42)
               .height(42)
               .margin({ left: 12, top: this.topAvoidVp + 6 })
-              .accessibilityGroup(true)
-              .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
-              .focusable(true)
-              .onClick(() => {
-                this.onToggleFeedPaneCollapse();
-              })
             }
           }
           .layoutWeight(1)
@@ -4108,42 +4241,41 @@ export struct TopicDetailView {
                 }
               }
 
-              ForEach(this.filteredDisplayPosts(), (post: PostItem) => {
+              LazyForEach(this.postDataSource, (entry: ReaderPostRowEntry) => {
                 ListItem() {
                   Column() {
                     Column() {
                       PostFloorCard({
-                        post: this.resolveLivePostById(post.id, post),
+                        post: this.resolveLivePostById(entry.post.id, entry.post),
                         topicId: this.detail !== null ? this.detail.id : 0,
                         opUsername: this.detail !== null ? this.detail.opUsername : '',
                         lastReadPostNumber: this.detail !== null
-                          ? (this.dwellReadFloors.includes(post.postNumber)
-                            ? Math.max(this.detail.lastReadPostNumber, post.postNumber)
+                          ? (this.dwellReadFloors.includes(entry.post.postNumber)
+                            ? Math.max(this.detail.lastReadPostNumber, entry.post.postNumber)
                             : this.detail.lastReadPostNumber)
                           : 0,
                         topicArchived: this.detail !== null ? this.detail.archived : false,
                         topicClosedForReply: this.detail !== null ? (this.detail.closed && !this.isStaffUser) : false,
                         palette: this.readerPalette(),
                         fontScale: this.fontScale,
-                        highlighted: (this.highlightedPostNumber > 0 && post.postNumber === this.highlightedPostNumber) ||
-                          (this.localHighlightFloor > 0 && post.postNumber === this.localHighlightFloor),
+                        highlighted: (this.highlightedPostNumber > 0 && entry.post.postNumber === this.highlightedPostNumber) ||
+                          (this.localHighlightFloor > 0 && entry.post.postNumber === this.localHighlightFloor),
                         isLoggedIn: this.isLoggedIn,
                         currentUserId: this.currentUserId,
                         currentUsername: this.currentUsername,
                         searchKeyword: this.showSearchStrip ? this.searchKeyword : '',
-                        repliedPost: this.findLoadedPostByNumber(this.resolveLivePostById(post.id, post).replyToPostNumber),
-                        localChildReplies: this.findLocalChildReplies(post.postNumber),
+                        repliedPost: this.findLoadedPostByNumber(this.resolveLivePostById(entry.post.id, entry.post).replyToPostNumber),
+                        localChildReplies: this.findLocalChildReplies(entry.post.postNumber),
                         bottomAvoidVp: this.bottomAvoidVp,
                         enableAnimations: this.enableAnimations,
                         flatPostStreamLayout: this.flatPostStreamLayout,
                         expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
                         showPostSignatures: this.showPostSignatures,
                         playAnimatedSignatures: this.playAnimatedSignatures,
-                        streamIds: this.detail !== null ? this.detail.streamIds : [],
+                        resolveStreamIds: this.resolveDetailStreamIds,
                         immersiveReaderActive: this.immersiveReaderActive,
                         bodyFontFamily: resolveImmersiveFontFamilyName(this.immersiveReaderActive, this.readerFontFamily),
                         bodyFontDeltaFp: resolveImmersiveFontDeltaFp(this.immersiveReaderActive, this.readerFontStep),
-                        isListScrolling: this.isListScrolling,
                         onToggleLike: (p: PostItem, reactionId: string) => {
                           this.handleTogglePostLike(p, reactionId);
                         },
@@ -4206,7 +4338,7 @@ export struct TopicDetailView {
                         },
                         onOpenTopicFloor: (tid: number, pnum: number) => {
                           if (this.detail !== null && (tid === 0 || tid === this.detail.id)) {
-                            this.jumpToFloor(pnum, this.resolveLivePostById(post.id, post).postNumber);
+                            this.jumpToFloor(pnum, this.resolveLivePostById(entry.post.id, entry.post).postNumber);
                           } else {
                             this.onOpenTopicFloor(tid, pnum);
                           }
@@ -4232,10 +4364,10 @@ export struct TopicDetailView {
                       })
                     }
                     .width('100%')
-                    .opacity(this.filterSwitching && post.postNumber > 1 ? 0.48 : 1.0)
+                    .opacity(this.filterSwitching && entry.post.postNumber > 1 ? 0.48 : 1.0)
 
                     // 1 楼下方话题概览卡 (`LindoTopicMapCard`) + 脚部筛选栏
-                    if (post.postNumber === 1) {
+                    if (entry.post.postNumber === 1) {
                       if (!this.immersiveReaderActive && this.detail !== null && this.detail.archetype !== 'private_message') {
                         LindoTopicMapCard({
                           detail: this.detail,
@@ -4265,9 +4397,9 @@ export struct TopicDetailView {
                     }
 
                     // 跳楼造成的中间未加载楼层缝隙展开条
-                    if (this.middleGapIdsAfterPost(post.id).length > 0) {
+                    if (this.middleGapIdsAfterPost(entry.post.id).length > 0) {
                       Row({ space: 6 }) {
-                        if (this.loadingGapKeys.includes(this.middleGapKeyForPost(post.id))) {
+                        if (this.loadingGapKeys.includes(this.middleGapKeyForPost(entry.post.id))) {
                           LinDoWaveDots({
                             colorHex: this.palette.inkSecondary,
                             dotSizeVp: 3.5,
@@ -4276,14 +4408,14 @@ export struct TopicDetailView {
                           Text('正在加载中间楼层…')
                             .fontSize(12.5)
                             .fontColor(this.palette.inkSecondary)
-                        } else if (this.failedGapKeys.includes(this.middleGapKeyForPost(post.id))) {
+                        } else if (this.failedGapKeys.includes(this.middleGapKeyForPost(entry.post.id))) {
                           LinDoIcon({ name: 'ChevronDown', sizeVp: 14, color: this.palette.activeChipText })
-                          Text('加载失败，点击重试 (剩余 ' + this.middleGapIdsAfterPost(post.id).length.toString() + ' 层)')
+                          Text('加载失败，点击重试 (剩余 ' + this.middleGapIdsAfterPost(entry.post.id).length.toString() + ' 层)')
                             .fontSize(12.5)
                             .fontColor(this.palette.activeChipText)
                         } else {
                           LinDoIcon({ name: 'ChevronDown', sizeVp: 14, color: this.palette.inkSecondary })
-                          Text('展开中间 ' + this.middleGapIdsAfterPost(post.id).length.toString() + ' 层未加载回复')
+                          Text('展开中间 ' + this.middleGapIdsAfterPost(entry.post.id).length.toString() + ' 层未加载回复')
                             .fontSize(12.5)
                             .fontColor(this.palette.inkSecondary)
                         }
@@ -4295,12 +4427,12 @@ export struct TopicDetailView {
                       .backgroundColor(withHexAlpha(this.palette.subtleSurface, '80'))
                       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
                       .onClick(() => {
-                        this.loadMiddleGapAfterPost(post.id);
+                        this.loadMiddleGapAfterPost(entry.post.id);
                       })
                     }
                   }
                 }
-              }, (post: PostItem) => post.id.toString())
+              }, (entry: ReaderPostRowEntry) => entry.renderKey)
 
               ListItem() {
                 this.endOfListFooterSection()
@@ -4321,15 +4453,14 @@ export struct TopicDetailView {
                 this.suppressAutoLoadEarlierUntilMs = 0;
                 this.floorPersistReady = true;
                 this.dismissResumedBanner();
-              } else if (ev.type === TouchType.Move) {
-                if (!this.isListScrolling) {
-                  this.isListScrolling = true;
-                }
               }
             })
+            .onScrollStart(() => {
+              this.setReaderScrolling(true);
+            })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
-              if (Math.abs(offset) > 0.5 && !this.isListScrolling) {
-                this.isListScrolling = true;
+              if (Math.abs(offset) > 0.5) {
+                this.setReaderScrolling(true);
               }
               return { offsetRemain: offset };
             })
@@ -4378,7 +4509,7 @@ export struct TopicDetailView {
               }
             })
             .onScrollStop(() => {
-              this.isListScrolling = false;
+              this.setReaderScrolling(false);
               this.markUserScrolled();
               this.emitOpenTopicStateNow();
             })
@@ -4396,12 +4527,12 @@ export struct TopicDetailView {
           .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
           .pullToRefresh(true)
           .onOffsetChange((offset: number) => {
-            this.pullOffsetVp = offset;
+            this.updatePullOffset(offset);
           })
           .onStateChange((st: RefreshStatus) => {
             this.pullRefreshStatus = st;
             if (st === RefreshStatus.Inactive || st === RefreshStatus.Done) {
-              this.pullOffsetVp = 0;
+              this.pullDragPastThreshold = false;
             }
           })
           .onRefreshing(() => {
@@ -4450,21 +4581,28 @@ export struct TopicDetailView {
               .width(42)
               .height(42)
             } else if (this.isWideSplit) {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: this.feedCollapsed ? 'PanelLeftOpen' : 'PanelLeftClose',
-                  sizeVp: 21,
-                  color: this.feedCollapsed ? this.palette.brandGold : this.palette.inkSecondary
+              Stack() {
+                this.titleCapsuleBackground(42, 21)
+                Button() {
+                  LinDoIcon({
+                    name: this.feedCollapsed ? 'PanelLeftOpen' : 'PanelLeftClose',
+                    sizeVp: 21,
+                    color: this.feedCollapsed ? this.palette.brandGold : this.palette.inkSecondary
+                  })
+                }
+                .type(ButtonType.Circle)
+                .width(42)
+                .height(42)
+                .backgroundColor(Color.Transparent)
+                .accessibilityGroup(true)
+                .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
+                .focusable(true)
+                .onClick(() => {
+                  this.onToggleFeedPaneCollapse();
                 })
               }
               .width(42)
               .height(42)
-              .accessibilityGroup(true)
-              .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
-              .focusable(true)
-              .onClick(() => {
-                this.onToggleFeedPaneCollapse();
-              })
             }
 
             Stack() {

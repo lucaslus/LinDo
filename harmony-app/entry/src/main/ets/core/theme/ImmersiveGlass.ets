@@ -28,7 +28,7 @@ type GlassRole = 'navigation' | 'popup';
 // Lindo can use dark colors while the system is light (and vice versa).
 // The labels use our palette, so the native backplate needs a matching tint.
 function glassTint(dark: boolean): string {
-  return dark ? '#73101217' : '#80FAFBFD';
+  return dark ? '#B8101217' : '#CCFAFBFD';
 }
 
 export function immersiveMaterial(palette: LinDoPalette, role: GlassRole): uiMaterial.ImmersiveMaterial | undefined {

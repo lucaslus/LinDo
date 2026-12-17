@@ -1059,7 +1059,8 @@ export struct GlobalSearchOverlay {
           palette: this.palette,
           heightVp: this.topAvoidVp + 52,
           surfaceColor: this.frostedHeaderBg(),
-          surfaceBorder: { width: { bottom: 0.5 }, color: this.palette.hairline }
+          surfaceBorder: { width: { bottom: 0.5 }, color: this.palette.hairline },
+          surfaceShadow: { radius: 8, color: this.palette.isDark ? '#26000000' : '#0D0F172A', offsetX: 0, offsetY: 2 }
         })
         Column() {
           Row() {

@@ -1,9 +1,12 @@
 import { describe, it, expect } from '@ohos/hypium';
+import { stripHtmlToPlainText } from '../main/ets/core/model/LinuxDoModels';
 import {
   RichBlockNode,
   RichImageItem,
+  RichInlineSpan,
   extractAllGalleryImages,
   parseDiscourseCooked,
+  parseMarkdownToRichBlocks,
   sanitizeSafeCssColor,
 } from '../main/ets/core/render/DiscourseRichParser';
 
@@ -76,6 +79,64 @@ export default function discourseRichParserTest(): void {
       expect(sanitizeSafeCssColor('#3b82f6')).assertEqual('#3B82F6');
       expect(sanitizeSafeCssColor('rgb(10, 20, 30)')).assertEqual('#0A141E');
       expect(sanitizeSafeCssColor('url(javascript:alert(1))')).assertEqual('');
+    });
+
+    it('rendersImagesInsideHtmlTablesAndListsWhileStrippingLightboxMetadata', 0, () => {
+      const html: string =
+        '<table><thead><tr><th>示例图</th><th>说明</th></tr></thead>' +
+        '<tbody><tr>' +
+        '<td><a class="lightbox" href="https://cdn.ldstatic.com/original/table1.png">' +
+        '<img src="https://cdn.ldstatic.com/optimized/table1_2_320x200.png" width="320" height="200" alt="表内截图">' +
+        '<div class="meta"><span class="filename">snap.png</span><span class="informations">1920×1080 1.05 MB</span></div>' +
+        '</a></td>' +
+        '<td>状态正常</td>' +
+        '</tr></tbody></table>' +
+        '<ul><li>列表截图：<img src="https://cdn.ldstatic.com/original/list1.png" width="240" height="180" alt="列表图"></li></ul>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      const tableNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'table');
+      const listNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'list');
+      expect(tableNode !== undefined).assertTrue();
+      expect(listNode !== undefined).assertTrue();
+
+      const cellSpans: RichInlineSpan[] = (tableNode as RichBlockNode).tableRowsRich[0][0];
+      expect(cellSpans.some((sp) => sp.kind === 'image' && sp.imageFullUrl === 'https://cdn.ldstatic.com/original/table1.png')).assertTrue();
+      const leakedMeta: string = cellSpans.map((sp) => sp.text).join('');
+      expect(leakedMeta.includes('snap.png') || leakedMeta.includes('1.05 MB')).assertFalse();
+
+      const listSpans: RichInlineSpan[] = (listNode as RichBlockNode).listItems[0];
+      expect(listSpans.some((sp) => sp.kind === 'image' && sp.url === 'https://cdn.ldstatic.com/original/list1.png')).assertTrue();
+
+      const gallery: RichImageItem[] = extractAllGalleryImages(blocks);
+      expect(gallery.length).assertEqual(2);
+      expect(gallery[0].resolvedFullUrl()).assertEqual('https://cdn.ldstatic.com/original/table1.png');
+      expect(gallery[1].resolvedFullUrl()).assertEqual('https://cdn.ldstatic.com/original/list1.png');
+    });
+
+    it('parsesMarkdownTableImagesWithDimensionPipeAndStripsMetaInPlainText', 0, () => {
+      const md: string =
+        '| 截图 | 说明 |\n' +
+        '| --- | --- |\n' +
+        '| ![预览|640x360](https://cdn.ldstatic.com/a.png) | 正常 |';
+      const blocks: RichBlockNode[] = parseMarkdownToRichBlocks(md);
+      const tableNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'table');
+      expect(tableNode !== undefined).assertTrue();
+      expect((tableNode as RichBlockNode).tableHeaderRich.length).assertEqual(2);
+      expect((tableNode as RichBlockNode).tableRowsRich[0].length).assertEqual(2);
+      const imgSpan: RichInlineSpan | undefined = (tableNode as RichBlockNode).tableRowsRich[0][0].find((s) => s.kind === 'image');
+      expect(imgSpan !== undefined).assertTrue();
+      expect((imgSpan as RichInlineSpan).imageWidth).assertEqual(640);
+      expect((imgSpan as RichInlineSpan).imageHeight).assertEqual(360);
+      expect((imgSpan as RichInlineSpan).url).assertEqual('https://cdn.ldstatic.com/a.png');
+      const gallery: RichImageItem[] = extractAllGalleryImages(blocks);
+      expect(gallery.length).assertEqual(1);
+      expect(gallery[0].url).assertEqual('https://cdn.ldstatic.com/a.png');
+
+      const plain: string = stripHtmlToPlainText(
+        '<p>正文<a class="lightbox" href="https://linux.do/uploads/x.png"><img src="x.png" alt="配图"><div class="meta"><span class="filename">hero.png</span><span class="informations">1280×720 840 KB</span></div></a></p>',
+        false
+      );
+      expect(plain.includes('正文')).assertTrue();
+      expect(plain.includes('hero.png') || plain.includes('840 KB') || plain.includes('1280×720')).assertFalse();
     });
   });
 }

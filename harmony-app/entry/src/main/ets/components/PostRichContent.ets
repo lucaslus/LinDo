@@ -93,6 +93,32 @@ class DisplayRichSpan {
   }
 }
 
+class InlineRenderSegment {
+  readonly isImage: boolean;
+  readonly imageSpan: RichInlineSpan | null;
+  readonly textSpans: RichInlineSpan[];
+
+  constructor(isImage: boolean, imageSpan: RichInlineSpan | null, textSpans: RichInlineSpan[]) {
+    this.isImage = isImage;
+    this.imageSpan = imageSpan;
+    this.textSpans = textSpans;
+  }
+
+  toImageItem(): RichImageItem {
+    if (this.imageSpan === null) {
+      return new RichImageItem('');
+    }
+    return new RichImageItem(
+      this.imageSpan.url,
+      this.imageSpan.imageAlt.length > 0 ? this.imageSpan.imageAlt : this.imageSpan.text,
+      this.imageSpan.imageWidth,
+      this.imageSpan.imageHeight,
+      this.imageSpan.imageFullUrl.length > 0 ? this.imageSpan.imageFullUrl : this.imageSpan.url,
+      this.imageSpan.linkUrl
+    );
+  }
+}
+
 class ResolvedImageBoxSize {
   widthVp: number;
   heightVp: number;
@@ -781,6 +807,7 @@ struct PostSingleImageCard {
             isDarkSurface: this.palette.isDark,
             reloadNonce: this.reloadNonce,
             allowRecoveryAutoResume: false,
+            freezeAnimationWhileScrolling: true,
             onLoadSuccess: () => {
               this.clearStallTimer();
               this.stalledLoading = false;
@@ -1422,6 +1449,110 @@ export struct PostRichContent {
     return Math.max(17, Math.min(48, baseVp + this.bodyFontDeltaFp * 1.55));
   }
 
+  private hasInlineImageSpans(spans: RichInlineSpan[]): boolean {
+    for (let i = 0; i < spans.length; i++) {
+      if (spans[i].kind === 'image' && spans[i].url.length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private groupInlineRenderSegments(spans: RichInlineSpan[]): InlineRenderSegment[] {
+    const out: InlineRenderSegment[] = [];
+    let pendingText: RichInlineSpan[] = [];
+    for (let i = 0; i < spans.length; i++) {
+      const sp: RichInlineSpan = spans[i];
+      if (sp.kind === 'image' && sp.url.length > 0) {
+        if (pendingText.length > 0) {
+          out.push(new InlineRenderSegment(false, null, pendingText));
+          pendingText = [];
+        }
+        out.push(new InlineRenderSegment(true, sp, []));
+      } else {
+        pendingText.push(sp);
+      }
+    }
+    if (pendingText.length > 0) {
+      out.push(new InlineRenderSegment(false, null, pendingText));
+    }
+    return out;
+  }
+
+  @Builder
+  private renderInlineImageThumbnail(img: RichImageItem, allImgs: RichImageItem[], maxH: number) {
+    Column() {
+      EchImage({
+        url: img.url,
+        fallbackUrl: img.resolvedFullUrl(),
+        imgWidth: '100%',
+        imgHeight: 'auto',
+        aspectRatioValue: img.aspectRatio,
+        maxImgHeight: maxH,
+        radiusVp: 8,
+        fit: ImageFit.Contain,
+        placeholderBg: withHexAlpha(this.palette.subtleSurface, 'C7'),
+        showLoadingIcon: true,
+        loadingIconColor: this.palette.inkTertiary,
+        enableAnimations: this.enableAnimations,
+        isDarkSurface: this.palette.isDark,
+        freezeAnimationWhileScrolling: true
+      })
+    }
+    .width('100%')
+    .borderRadius(8)
+    .clip(true)
+    .onClick(() => {
+      const extLink: string = img.linkUrl.trim();
+      if (extLink.length > 0 && !/\/uploads\//i.test(extLink)) {
+        this.handleLinkTap(extLink);
+        return;
+      }
+      const targetList: RichImageItem[] = allImgs.length > 0 ? allImgs : [img];
+      const startIdx: number = this.findGalleryStartIndex(targetList, img, 0);
+      this.onOpenImages(targetList, startIdx);
+    })
+  }
+
+  @Builder
+  private renderRichInlineContent(
+    spans: RichInlineSpan[],
+    fontSizeVp: number,
+    lineHeightVp: number,
+    baseColor: string,
+    allImgs: RichImageItem[],
+    blockKey: string,
+    defaultBold: boolean = false,
+    inQuote: boolean = false,
+    compactCell: boolean = false
+  ) {
+    if (!this.hasInlineImageSpans(spans)) {
+      this.renderSpanText(spans, fontSizeVp, lineHeightVp, baseColor, allImgs, blockKey, defaultBold, inQuote)
+    } else {
+      Column({ space: 6 }) {
+        ForEach(this.groupInlineRenderSegments(spans), (seg: InlineRenderSegment, sIdx: number) => {
+          if (seg.isImage) {
+            this.renderInlineImageThumbnail(seg.toImageItem(), allImgs, compactCell ? 120 : 260)
+          } else {
+            this.renderSpanText(
+              seg.textSpans,
+              fontSizeVp,
+              lineHeightVp,
+              baseColor,
+              allImgs,
+              blockKey + '_seg_' + sIdx.toString(),
+              defaultBold,
+              inQuote
+            )
+          }
+        }, (seg: InlineRenderSegment, sIdx: number) =>
+          blockKey + '_iseg_' + sIdx.toString() + '_' + (seg.isImage && seg.imageSpan !== null ? seg.imageSpan.url : 'txt'))
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
   @Builder
   private renderSpanText(
     spans: RichInlineSpan[],
@@ -1559,7 +1690,8 @@ export struct PostRichContent {
               showLoadingIcon: true,
               loadingIconColor: this.palette.inkTertiary,
               enableAnimations: this.enableAnimations,
-              isDarkSurface: this.palette.isDark
+              isDarkSurface: this.palette.isDark,
+              freezeAnimationWhileScrolling: true
             })
           }
           .width(images.length === 2 ? '48.5%' : '32%')
@@ -1816,7 +1948,7 @@ export struct PostRichContent {
           Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
             ForEach(block.tableHeaderRich, (thSpans: RichInlineSpan[], ti: number) => {
               Column() {
-                this.renderSpanText(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true)
+                this.renderRichInlineContent(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true, false, true)
               }
               .width(160)
               .padding(8)
@@ -1850,7 +1982,7 @@ export struct PostRichContent {
             Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
               ForEach(tr, (tdSpans: RichInlineSpan[], ci: number) => {
                 Column() {
-                  this.renderSpanText(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString())
+                  this.renderRichInlineContent(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString(), false, false, true)
                 }
                 .width(160)
                 .padding(8)
@@ -1985,7 +2117,7 @@ export struct PostRichContent {
           }
         })
       } else {
-        this.renderSpanText(
+        this.renderRichInlineContent(
           block.spans,
           (inQuote ? 14.5 : 16) * this.fontScale,
           (inQuote ? 22 : 25) * this.fontScale,
@@ -1993,7 +2125,8 @@ export struct PostRichContent {
           allImgs,
           key + '_p',
           false,
-          inQuote
+          inQuote,
+          false
         )
       }
     } else if (block.kind === 'list') {
@@ -2005,7 +2138,7 @@ export struct PostRichContent {
               .fontColor(this.palette.inkSecondary)
               .lineHeight(24 * this.fontScale)
             Column() {
-              this.renderSpanText(itemSpans, 15.5 * this.fontScale, 24 * this.fontScale, bodyColor, allImgs, key + '_li_' + idx.toString(), false, inQuote)
+              this.renderRichInlineContent(itemSpans, 15.5 * this.fontScale, 24 * this.fontScale, bodyColor, allImgs, key + '_li_' + idx.toString(), false, inQuote, false)
             }
             .layoutWeight(1)
           }

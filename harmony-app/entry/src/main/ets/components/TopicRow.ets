@@ -71,11 +71,19 @@ export struct TopicRow {
   @Prop showExcerpt: boolean = false;
   @Prop isVisitedRead: boolean = false;
   @Prop enableAnimations: boolean = true;
-  @Prop isListScrolling: boolean = false;
+  @Prop scrollScope: 'none' | 'feed' | 'reader' = 'feed';
   onOpenTopic: (topic: TopicSummary) => void = () => {};
   onInspectUser: (username: string) => void = () => {};
 
-  @State private rowPressed: boolean = false;
+  @Styles
+  private normalRowStyle() {
+    .backgroundColor(this.rowBackgroundColor())
+  }
+
+  @Styles
+  private pressedRowStyle() {
+    .backgroundColor(this.pressedBackgroundColor())
+  }
 
   private computeHasVisited(): boolean {
     return this.isVisitedRead || this.topic.lastReadPostNumber >= 1;
@@ -313,7 +321,8 @@ export struct TopicRow {
           SmartAvatar({
             avatarTemplate: this.topic.originalPoster.avatarTemplate,
             animatedAvatar: this.topic.originalPoster.animatedAvatar,
-            motionEnabled: this.enableAnimations && !this.isListScrolling,
+            motionEnabled: this.enableAnimations,
+            scrollScope: this.scrollScope,
             username: this.topic.originalPoster.username,
             primaryGroupName: this.topic.originalPoster.primaryGroupName,
             flairUrl: '',
@@ -416,7 +425,8 @@ export struct TopicRow {
             SmartAvatar({
               avatarTemplate: this.topic.originalPoster.avatarTemplate,
               animatedAvatar: this.topic.originalPoster.animatedAvatar,
-              motionEnabled: this.enableAnimations && !this.isListScrolling,
+              motionEnabled: this.enableAnimations,
+              scrollScope: this.scrollScope,
               username: this.topic.originalPoster.username,
               primaryGroupName: this.topic.originalPoster.primaryGroupName,
               flairUrl: '',
@@ -571,13 +581,9 @@ export struct TopicRow {
       }
     }
     .width('100%')
-    .backgroundColor(this.rowPressed ? this.pressedBackgroundColor() : this.rowBackgroundColor())
-    .onTouch((ev: TouchEvent) => {
-      if (ev.type === TouchType.Down) {
-        this.rowPressed = true;
-      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-        this.rowPressed = false;
-      }
+    .stateStyles({
+      normal: this.normalRowStyle,
+      pressed: this.pressedRowStyle
     })
     .onClick(() => {
       this.onOpenTopic(this.topic);

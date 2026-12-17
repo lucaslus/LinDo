@@ -389,6 +389,8 @@ struct Index {
   @State private showUpdateDialog: boolean = false;
   @State private showUpdateNotice: boolean = false;
   private updateNoticeTimerId: number = -1;
+  private updateOpenSeq: number = 0;
+  private deferredPreviewNotice: boolean = false;
   @State private showAppIconPage: boolean = false;
   @State private loopHintVisible: boolean = false;
 
@@ -645,6 +647,7 @@ struct Index {
 
   private async handleClearNetworkMemory(): Promise<void> {
     this.networkTestResult = '';
+    ArkWebApiBridge.shared().resetNetworkMemoryState();
     await EchGatewayBridge.clearNetworkMemory();
     this.refreshEchStatusState();
     this.showToast('已清除网络记忆并重新评估链路');
@@ -845,6 +848,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.updateOpenSeq++;
     this.lastHiddenAtMs = Date.now();
     this.stopForegroundPollTimers();
     TopicLastViewedFloorStore.flushPendingPersist();
@@ -860,6 +864,10 @@ struct Index {
     }
     this.lastHiddenAtMs = 0;
     this.startForegroundPollTimers();
+    if (pausedMs > 0 && this.homeReadyForSession && !this.showWelcome && !this.showUpdateDialog &&
+      AppUpdateManager.usesPreviewChannel()) {
+      this.triggerUpdateCheck(false);
+    }
     this.refreshEchStatusState();
 
     // An initial onPageShow can race cookie restoration and dispatch a second feed under the guest owner.
@@ -921,6 +929,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.updateOpenSeq++;
     this.accountSessionSeq += 1;
     this.pendingHomeSessionSeq = -1;
     TopicLastViewedFloorStore.flushPendingPersist();
@@ -975,7 +984,7 @@ struct Index {
       return true;
     }
     if (this.showUpdateDialog) {
-      this.showUpdateDialog = false;
+      this.closeUpdateDialog();
       return true;
     }
     if (this.webModalMode !== 'none') {
@@ -1142,6 +1151,16 @@ struct Index {
 
   private computedLeftPaneWidthVp(): number {
     return computeSplitPaneLeftWidthVp(this.usableContentWidthVp(), this.splitFraction);
+  }
+
+  private computedRightPaneWidthVp(): number {
+    if (!this.isWideSplitLayout()) {
+      return this.usableContentWidthVp();
+    }
+    if (this.feedCollapsed) {
+      return Math.min(CENTERED_READER_MAX_WIDTH_VP, this.usableContentWidthVp());
+    }
+    return Math.max(280, this.usableContentWidthVp() - this.computedLeftPaneWidthVp() - 1);
   }
 
   private handlePaneShortcut(event: KeyEvent): boolean {
@@ -2016,7 +2035,66 @@ struct Index {
     }, 15000);
   }
 
+  private closeUpdateDialog(): void {
+    this.updateOpenSeq++;
+    this.showUpdateDialog = false;
+  }
+
+  private async openPreviewTask(): Promise<void> {
+    const displayed = this.updateInfo;
+    if (this.updateChecking || !this.showUpdateDialog || displayed === null || displayed.preview === null) {
+      return;
+    }
+    const seq = ++this.updateOpenSeq;
+    this.updateChecking = true;
+    try {
+      // A task can be withdrawn, replaced or expire while a notice is on screen.
+      const checked = await AppUpdateManager.checkForUpdates(true);
+      this.updateInfo = checked;
+      this.hasAppUpdate = AppUpdateManager.hasAvailableUpdate();
+      if (seq !== this.updateOpenSeq || !this.showUpdateDialog || !this.appInForeground || this.lastHiddenAtMs > 0) {
+        return;
+      }
+      const link = AppUpdateManager.confirmedPreviewLink(displayed, checked);
+      if (!link) {
+        if (checked.hasUpdate) {
+          this.showToast('测试版本已变更，请确认最新说明');
+        }
+        return;
+      }
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await ctx.openLink(link, { appLinkingOnly: true });
+      if (seq === this.updateOpenSeq) {
+        this.closeUpdateDialog();
+      }
+    } catch (_err) {
+      if (seq === this.updateOpenSeq && this.showUpdateDialog) {
+        this.showToast('请打开华为应用市场，在「应用尝鲜」中查找 Lindo');
+      }
+    } finally {
+      this.updateChecking = false;
+    }
+  }
+
   private async triggerUpdateCheck(openDialog: boolean): Promise<void> {
+    const preview = AppUpdateManager.usesPreviewChannel();
+    if (preview && !openDialog) {
+      this.hasAppUpdate = AppUpdateManager.hasAvailableUpdate();
+      if (!this.hasAppUpdate) {
+        this.showUpdateNotice = false;
+      }
+      if (!this.appInForeground || this.lastHiddenAtMs > 0 || this.showUpdateDialog || this.updateChecking) {
+        return;
+      }
+      if (!AppUpdateManager.previewCheckDue()) {
+        if (this.deferredPreviewNotice && this.hasAppUpdate) {
+          this.deferredPreviewNotice = false;
+          this.triggerUpdateNoticeAutoHide();
+        }
+        return;
+      }
+    }
+    this.deferredPreviewNotice = false;
     if (openDialog) {
       this.updateDialogIsBeta = false;
       this.showUpdateDialog = true;
@@ -2025,6 +2103,7 @@ struct Index {
     if (this.updateChecking) {
       return;
     }
+    const seq = this.updateOpenSeq;
     this.updateChecking = true;
     const info: UpdateCheckInfo = await AppUpdateManager.checkForUpdates(openDialog);
     this.updateChecking = false;
@@ -2032,12 +2111,24 @@ struct Index {
       this.updateInfo = info;
     }
     this.hasAppUpdate = AppUpdateManager.hasAvailableUpdate();
-    if (!openDialog && info.shouldAutoPrompt) {
-      this.triggerUpdateNoticeAutoHide();
+    if (preview && !this.hasAppUpdate) {
+      this.showUpdateNotice = false;
+    }
+    if (!openDialog && !this.showUpdateDialog && info.shouldAutoPrompt) {
+      if (preview && (!this.appInForeground || this.lastHiddenAtMs > 0)) {
+        this.deferredPreviewNotice = true;
+        return;
+      }
+      if (!preview || seq === this.updateOpenSeq) {
+        this.triggerUpdateNoticeAutoHide();
+      }
     }
   }
 
   private async triggerBetaUpdateCheck(): Promise<void> {
+    if (AppUpdateManager.usesPreviewChannel()) {
+      return this.triggerUpdateCheck(true);
+    }
     this.updateDialogIsBeta = true;
     this.showUpdateDialog = true;
     this.showUpdateNotice = false;
@@ -4871,7 +4962,7 @@ struct Index {
         palette: this.palette,
         fontScale: this.currentFontScale(),
         topAvoidVp: this.topAvoidVp,
-        bottomClearanceVp: this.splitFeedDockClearanceVp() > 0 ? 12 : 96 + this.bottomAvoidVp,
+        bottomClearanceVp: this.splitFeedDockClearanceVp() > 0 ? 12 : Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20),
         isLoggedIn: this.currentUser !== null,
         currentUser: this.currentUser,
         sortKey: this.feedSort,
@@ -5063,7 +5154,7 @@ struct Index {
           palette: this.palette,
           fontScale: this.currentFontScale(),
           topAvoidVp: this.topAvoidVp,
-          bottomClearanceVp: 96 + this.bottomAvoidVp,
+          bottomClearanceVp: this.shouldShowFloatingBottomNav() ? Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20) : (this.bottomAvoidVp + 16),
           isLoggedIn: this.currentUser !== null,
           categories: this.categories,
           categoriesLoading: this.categoriesLoading,
@@ -5153,7 +5244,7 @@ struct Index {
           palette: this.palette,
           fontScale: this.currentFontScale(),
           topAvoidVp: this.topAvoidVp,
-          bottomClearanceVp: 96 + this.bottomAvoidVp,
+          bottomClearanceVp: this.shouldShowFloatingBottomNav() ? Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20) : (this.bottomAvoidVp + 16),
           isLoggedIn: this.currentUser !== null,
           currentUsername: this.currentUser !== null ? this.currentUser.username : '',
           isWideSplit: this.isWideSplitLayout(),
@@ -5292,6 +5383,7 @@ struct Index {
           windowWidthVp: this.windowWidthVp,
           hasUpdate: this.hasAppUpdate,
           latestVersion: this.updateInfo !== null && !this.updateDialogIsBeta ? this.updateInfo.latestVersion : '',
+          previewChannel: AppUpdateManager.usesPreviewChannel(),
           betaChecking: this.betaUpdateChecking,
           topAvoidVp: this.topAvoidVp,
           bottomClearanceVp: 96 + this.bottomAvoidVp,
@@ -5602,6 +5694,7 @@ struct Index {
       appIconArtwork: this.appIconArtwork,
       isWideSplit: this.isWideSplitLayout(),
       trailingActionsWidthVp: this.effectiveDockTrailingWidthVp(),
+      availableWidthVp: this.usableContentWidthVp(),
       bottomAvoidVp: this.bottomAvoidVp,
       enableAnimations: this.enableAnimations,
       onSelectTab: (tab: MainTabKey) => {
@@ -5724,7 +5817,7 @@ struct Index {
       showPostSignatures: this.showPostSignatures,
       playAnimatedSignatures: this.playAnimatedSignatures,
       isTopicPinned: this.isTopicIdPinned(this.activeTopicId),
-      paneWidthVp: this.windowWidthVp,
+      paneWidthVp: this.computedRightPaneWidthVp(),
       readerFontFamily: this.readerFontFamily,
       readerFontStep: this.readerFontStep,
       readerWidthMode: this.readerWidthMode,
@@ -6083,7 +6176,8 @@ struct Index {
                   this.showUpdateDialog = true;
                 },
                 onDismiss: () => {
-                  if (this.updateInfo !== null && this.updateInfo.tagName.trim().length > 0) {
+                  if (this.updateInfo !== null && this.updateInfo.preview === null &&
+                    this.updateInfo.tagName.trim().length > 0) {
                     SessionStore.saveLastPromptedRelease(this.updateInfo.tagName.trim());
                   }
                   this.showUpdateNotice = false;
@@ -6696,6 +6790,7 @@ struct Index {
               this.webModalMode = 'none';
               this.webModalCompactSheet = false;
               this.webModalIsChat = false;
+              this.refreshEchStatusState();
               const hadFeedChallenge: boolean = this.feedChallenge;
               const hadTopicChallenge: boolean = this.topicChallenge;
               const hadHotChallenge: boolean = this.hotChallenge;
@@ -6776,8 +6871,14 @@ struct Index {
                 this.triggerUpdateCheck(true);
               }
             },
+            onOpenPreview: () => {
+              this.openPreviewTask();
+            },
             onDownload: (url: string) => {
-              this.showUpdateDialog = false;
+              if (AppUpdateManager.usesPreviewChannel()) {
+                return;
+              }
+              this.closeUpdateDialog();
               this.openSystemBrowserDirect(url);
             },
             onSkipRelease: (tagName: string) => {
@@ -6785,11 +6886,11 @@ struct Index {
                 SessionStore.saveLastPromptedRelease(tagName.trim());
               }
               this.showUpdateNotice = false;
-              this.showUpdateDialog = false;
+              this.closeUpdateDialog();
               this.showToast('已跳过此版本更新提醒');
             },
             onClose: () => {
-              this.showUpdateDialog = false;
+              this.closeUpdateDialog();
             }
           })
         }

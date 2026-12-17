@@ -372,6 +372,7 @@ export struct ImageLightboxOverlay {
             showLoadingIcon: !this.fullLoaded && !this.fullFailed && this.currentPreviewUrl() === this.currentFullUrl(),
             loadingIconColor: '#99FFFFFF',
             reloadNonce: this.reloadNonce,
+            allowDownsample: false,
             onLoadSuccess: () => {
               this.fullLoaded = true;
               this.fullFailed = false;

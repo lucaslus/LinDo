@@ -378,7 +378,9 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow = win;
       EntryAbility.activeMainWindow = win;
       if (deviceInfo.deviceType !== '2in1') {
-        win.setWindowLayoutFullScreen(true).catch((err: BusinessError) => {
+        win.setWindowLayoutFullScreen(true).then(() => {
+          this.refreshWindowMetrics();
+        }).catch((err: BusinessError) => {
           DiagnosticLogger.warn('SYSTEM', 'EntryAbility', 'setWindowLayoutFullScreen failed: ' + JSON.stringify(err));
         });
       }

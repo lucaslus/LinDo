@@ -297,7 +297,7 @@ export struct DiscoverTabView {
   @State private headerHeightVp: number = 48;
   @State private pullRefreshing: boolean = false;
   @State private pullRefreshStatus: RefreshStatus = RefreshStatus.Inactive;
-  @State private pullOffsetVp: number = 0;
+  @State private pullDragPastThreshold: boolean = false;
   private scrollController: Scroller = new Scroller();
   private pullFallbackTimerId: number = -1;
   private pullHardFallbackTimerId: number = -1;
@@ -325,7 +325,7 @@ export struct DiscoverTabView {
     if (!this.hotLoading) {
       this.pullRefreshing = false;
       this.pullRefreshStatus = RefreshStatus.Inactive;
-      this.pullOffsetVp = 0;
+      this.pullDragPastThreshold = false;
       this.clearPullTimers();
     }
   }
@@ -536,7 +536,7 @@ export struct DiscoverTabView {
       return true;
     }
     if (this.pullRefreshStatus === RefreshStatus.Drag) {
-      return this.pullOffsetVp >= 24;
+      return this.pullDragPastThreshold;
     }
     return this.pullRefreshing;
   }
@@ -1120,12 +1120,15 @@ export struct DiscoverTabView {
       .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
       .pullToRefresh(true)
       .onOffsetChange((offset: number) => {
-        this.pullOffsetVp = offset;
+        const crossed: boolean = offset >= 24;
+        if (this.pullDragPastThreshold !== crossed) {
+          this.pullDragPastThreshold = crossed;
+        }
       })
       .onStateChange((status: RefreshStatus) => {
         this.pullRefreshStatus = status;
         if (status === RefreshStatus.Inactive || status === RefreshStatus.Done) {
-          this.pullOffsetVp = 0;
+          this.pullDragPastThreshold = false;
         }
       })
       .onRefreshing(() => {
@@ -1137,14 +1140,14 @@ export struct DiscoverTabView {
           if (!this.hotLoading) {
             this.pullRefreshing = false;
             this.pullRefreshStatus = RefreshStatus.Inactive;
-            this.pullOffsetVp = 0;
+            this.pullDragPastThreshold = false;
           }
         }, 3500);
         this.pullHardFallbackTimerId = setTimeout(() => {
           this.pullHardFallbackTimerId = -1;
           this.pullRefreshing = false;
           this.pullRefreshStatus = RefreshStatus.Inactive;
-          this.pullOffsetVp = 0;
+          this.pullDragPastThreshold = false;
         }, 15000);
       })
       .width('100%')
@@ -1154,7 +1157,8 @@ export struct DiscoverTabView {
         palette: this.palette,
         heightVp: this.headerHeightVp,
         surfaceColor: this.headerFrostedBg(),
-        surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }
+        surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') },
+        surfaceShadow: { radius: 8, color: this.palette.isDark ? '#26000000' : '#0D0F172A', offsetX: 0, offsetY: 2 }
       })
 
       Column() {

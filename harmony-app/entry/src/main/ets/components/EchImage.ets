@@ -3,7 +3,7 @@ import { AvatarTiming, DiagnosticLogger } from '../core/diagnostics/DiagnosticLo
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
-import { APP_STORAGE_MEDIA_RECOVERY_EPOCH } from '../state/AppState';
+import { APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
 import { LinDoIcon } from './LinDoIcon';
 
 /**
@@ -30,12 +30,15 @@ export struct EchImage {
   @Prop isDarkSurface: boolean = false;
   @Prop @Watch('onReloadNonceChange') reloadNonce: number = 0;
   @Prop allowRecoveryAutoResume: boolean = false;
+  @Prop allowDownsample: boolean = true;
+  @Prop freezeAnimationWhileScrolling: boolean = false;
   onLoadedDimensions: (widthVp: number, heightVp: number) => void = () => {};
   onLoadSuccess: () => void = () => {};
   onLoadFailed: () => void = () => {};
   onLoadFailureDetailed: (transientFailure: boolean) => void = () => {};
 
   @State private avatarPixels: image.PixelMap | undefined = undefined;
+  @State private animatedPoster: image.PixelMap | null = null;
   private request: ImageRequest | undefined = undefined;
   private reloadWhenVisible: boolean = false;
   private startedAt: number = 0;
@@ -55,6 +58,7 @@ export struct EchImage {
   @State private shimmerOffsetPct: number = -100;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('onForegroundChanged') private appInForeground: boolean = true;
   @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onMediaRecoveryEpochChanged') private mediaRecoveryEpoch: number = 0;
+  @StorageProp(APP_STORAGE_READER_SCROLLING) @Watch('onReaderScrollChanged') private readerScrolling: boolean = false;
   private loadSeq: number = 0;
   private boundSeq: number = 0;
   private triedFallback: boolean = false;
@@ -76,7 +80,7 @@ export struct EchImage {
     this.shimmerMounted = false;
     this.loadSeq += 1;
     this.cancelRequest();
-    this.clearShimmerTimer();
+    this.stopShimmerMotion();
     this.clearFadeTimer();
   }
 
@@ -94,11 +98,51 @@ export struct EchImage {
     }
   }
 
+  private stopShimmerMotion(): void {
+    this.clearShimmerTimer();
+    try {
+      this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+        this.shimmerOffsetPct = -100;
+      });
+    } catch (_err) {
+      this.shimmerOffsetPct = -100;
+    }
+  }
+
+  private onReaderScrollChanged(): void {
+    if (this.freezeAnimationWhileScrolling && this.readerScrolling && this.animatedPoster === null &&
+      this.localUri.length > 0 && !this.staticAvatar) {
+      this.warmAnimatedPosterIfNeeded(this.localUri, this.loadSeq);
+    }
+  }
+
+  private warmAnimatedPosterIfNeeded(uri: string, seq: number): void {
+    if (!this.freezeAnimationWhileScrolling || this.staticAvatar || this.avatarPixels !== undefined || uri.length === 0) {
+      return;
+    }
+    EchImageCache.resolveAnimatedPosterIfMultiFrame(uri, 720).then((poster: image.PixelMap | null) => {
+      if (poster !== null && seq === this.loadSeq && this.localUri === uri) {
+        this.animatedPoster = poster;
+      }
+    }).catch(() => {
+      // ignore poster warm error
+    });
+  }
+
+  private resolveImageSource(): image.PixelMap | string {
+    if (this.avatarPixels !== undefined) {
+      return this.avatarPixels;
+    }
+    if (this.freezeAnimationWhileScrolling && (this.readerScrolling || !this.enableAnimations) && this.animatedPoster !== null) {
+      return this.animatedPoster;
+    }
+    return this.localUri;
+  }
+
   private onForegroundChanged(): void {
     if (!this.appInForeground) {
       this.clearRecoveryTimer();
-      this.clearShimmerTimer();
-      this.shimmerOffsetPct = -100;
+      this.stopShimmerMotion();
     } else if (this.failed && this.allowRecoveryAutoResume) {
       this.onMediaRecoveryEpochChanged();
     } else if (this.shimmerMounted && !this.decoded && !this.failed) {
@@ -232,6 +276,7 @@ export struct EchImage {
     this.startedAt = this.staticAvatar ? Date.now() : 0;
     this.boundAt = 0;
     this.avatarPixels = undefined;
+    this.animatedPoster = null;
     this.activeTargetUrl = target;
     this.activeFallbackUrl = fb;
     const seq: number = ++this.loadSeq;
@@ -242,6 +287,7 @@ export struct EchImage {
       this.decoded = false;
       this.failed = true;
       this.lastFailureTransient = false;
+      this.stopShimmerMotion();
       this.onLoadFailed();
       this.onLoadFailureDetailed(false);
       return;
@@ -258,6 +304,8 @@ export struct EchImage {
         this.timing.source = hot ? 'memory' : 'local';
         this.boundAt = Date.now();
         this.avatarPixels = hot?.pixels;
+      } else {
+        this.warmAnimatedPosterIfNeeded(fastUri, seq);
       }
       this.imageOpacity = 1.0;
       this.boundSeq = seq;
@@ -294,6 +342,8 @@ export struct EchImage {
         if (this.staticAvatar) {
           this.boundAt = Date.now();
           this.avatarPixels = outcome.pixels;
+        } else {
+          this.warmAnimatedPosterIfNeeded(outcome.uri, seq);
         }
         this.boundSeq = seq;
         this.localUri = outcome.uri;
@@ -317,6 +367,7 @@ export struct EchImage {
     const failedUrl: string = this.triedFallback ? this.activeFallbackUrl : this.activeTargetUrl;
     const failed = this.boundImage;
     this.avatarPixels = undefined;
+    this.animatedPoster = null;
     if (this.staticAvatar && !this.retriedBadCache && failed?.fromCache && this.visible !== false &&
       this.loadGeneration === ArkWebApiBridge.shared().getSessionGen()) {
       this.retriedBadCache = true;
@@ -350,6 +401,7 @@ export struct EchImage {
     this.loaded = false;
     this.decoded = false;
     this.failed = true;
+    this.stopShimmerMotion();
     this.reportAvatar(false);
     this.lastFailureTransient = transientFailure;
     this.scheduleRecovery();
@@ -361,7 +413,7 @@ export struct EchImage {
     this.reportAvatar(true);
     this.decoded = true;
     this.failed = false;
-    this.clearShimmerTimer();
+    this.stopShimmerMotion();
     this.clearFadeTimer();
     if (this.imageOpacity < 1.0) {
       if (this.enableAnimations) {
@@ -438,7 +490,7 @@ export struct EchImage {
           })
           .onDisAppear(() => {
             this.shimmerMounted = false;
-            this.clearShimmerTimer();
+            this.stopShimmerMotion();
           })
         } else {
           Stack({ alignContent: Alignment.Start }) {
@@ -469,7 +521,7 @@ export struct EchImage {
           })
           .onDisAppear(() => {
             this.shimmerMounted = false;
-            this.clearShimmerTimer();
+            this.stopShimmerMotion();
           })
         }
       }
@@ -484,12 +536,14 @@ export struct EchImage {
       if (this.localUri.length > 0) {
         ForEach([this.boundSeq.toString() + '|' + this.localUri], (_keyStr: string) => {
           if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
-            Image(this.avatarPixels ?? this.localUri)
+            Image(this.resolveImageSource())
               .width(this.imgWidth)
               .aspectRatio(this.aspectRatioValue)
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
               .borderRadius(this.radiusVp)
               .objectFit(this.fit)
+              .autoResize(this.allowDownsample)
+              .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
               .opacity(this.imageOpacity)
               .onComplete((ev) => {
                 if (_keyStr !== this.loadSeq.toString() + '|' + this.localUri || this.decoded ||
@@ -510,12 +564,14 @@ export struct EchImage {
                 this.handleDecodeError(capUri, capSeq);
               })
           } else {
-            Image(this.avatarPixels ?? this.localUri)
+            Image(this.resolveImageSource())
               .width(this.imgWidth)
               .height(this.imgHeight)
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
               .borderRadius(this.radiusVp)
               .objectFit(this.fit)
+              .autoResize(this.allowDownsample)
+              .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
               .opacity(this.imageOpacity)
               .onComplete((ev) => {
                 if (_keyStr !== this.loadSeq.toString() + '|' + this.localUri || this.decoded ||

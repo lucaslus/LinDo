@@ -1,6 +1,10 @@
 # LinDo HarmonyOS NEXT 原生客户端 (`harmony-app/`)
 
-与 `composeApp/`（Android）和 `desktop-tauri/`（macOS / Windows / Linux）并列的纯血鸿蒙原生端（ArkTS + ArkUI Stage 模型），面向 GitHub 侧载与开发者自签运行（不上华为应用市场）。
+与 `composeApp/`（Android）和 `desktop-tauri/`（macOS / Windows / Linux）并列的纯血鸿蒙原生端（ArkTS + ArkUI Stage 模型），支持 AppGallery 邀请测试和开发者自签运行。
+
+## AppGallery 邀请测试更新
+
+`do.linux.lindo.preview` 使用独立的 [harmony-version.json](../website/public/harmony-version.json)。配置初始关闭。发布条件、配置示例、真机验收及撤回操作详见[鸿蒙测试版更新手册](../docs/harmony-preview-updates.md)。
 
 ## 架构概览
 
@@ -24,6 +28,13 @@
 3. 使用 DevEco Studio 打开本目录 `harmony-app/`。
 4. 手机开启「开发者选项 → USB 调试」并连接电脑，确认 `hdc list targets` 能看到设备。
 5. 在 DevEco Studio 打开 `File → Project Structure → Signing Configs`，勾选 **Automatically generate signature**（使用华为开发者账号自动签发本地调试证书），点击右上角 **Run** 即可安装到真机调试。
+
+## 本地回归
+
+- `bash scripts/run_harmony_tests.sh --local` 运行 ArkTS 单测和离线回归。
+- `bash scripts/run_harmony_tests.sh --build-ohostest` 构建安装包和测试包。
+- `bash scripts/run_harmony_tests.sh --emulator LindoSmoke26` 在同名模拟器上运行 UI 测试。先通过 DevEco 安装镜像、创建实例并完成首次启动许可确认。
+- `bash scripts/run_harmony_tests.sh --device <HDC 目标>` 在明确指定的设备上运行 UI 测试。
 
 ## 后续分阶段规划
 

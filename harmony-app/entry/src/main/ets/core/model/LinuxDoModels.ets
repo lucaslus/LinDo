@@ -1042,7 +1042,10 @@ export function stripHtmlToPlainText(rawHtml: string, preserveBreaks: boolean = 
   if (!rawHtml || rawHtml.length === 0) {
     return '';
   }
-  let text: string = rawHtml
+  let cleanedHtml: string = rawHtml
+    .replace(/<div\b[^>]*class="[^"]*\bmeta\b[^"]*"[^>]*>(?:(?!<\/div>)[\s\S])*<\/div>/gi, '')
+    .replace(/<span\b[^>]*class="[^"]*\b(?:informations|filename)\b[^"]*"[^>]*>[\s\S]*?<\/span>/gi, '');
+  let text: string = cleanedHtml
     .replace(/<img[^>]*alt="([^"]*)"[^>]*>/gi, (_m: string, alt: string): string => {
       const trimmedAlt: string = alt.trim();
       if (trimmedAlt.length === 0) {

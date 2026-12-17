@@ -124,13 +124,134 @@ export class EchDirectMicroPacer {
   }
 }
 
+export class BackgroundChallengeDecision {
+  readonly invalidateClearance: boolean;
+  readonly requestPrewarm: boolean;
+  readonly streak: number;
+  readonly writeStreak: number;
+  readonly rotateEchStickyIp: boolean;
+
+  constructor(
+    invalidateClearance: boolean,
+    requestPrewarm: boolean,
+    streak: number,
+    writeStreak: number,
+    rotateEchStickyIp: boolean = false
+  ) {
+    this.invalidateClearance = invalidateClearance;
+    this.requestPrewarm = requestPrewarm;
+    this.streak = streak;
+    this.writeStreak = writeStreak;
+    this.rotateEchStickyIp = rotateEchStickyIp;
+  }
+}
+
+/**
+ * 后台挑战追踪器（1:1 对齐 Android `v1.1.66-beta.4` `BackgroundChallengeTracker`）：
+ * - 遥测/心跳（MessageBus / timings）挑战不污染健康 `cf_clearance`，连续 3 次撞盾则请求静默切换 ECH 出口；
+ * - 后台读/写连续撞盾 >= 2 波直接触发 ECH Sticky IP 轮换。
+ */
+export class BackgroundChallengeTracker {
+  private static readonly WINDOW_MS: number = 180_000;
+  private static readonly READ_WAVE_COOLDOWN_MS: number = 25_000;
+
+  private readWaves: number = 0;
+  private lastReadWaveAtMs: number = 0;
+  private consecutiveWriteHits: number = 0;
+  private telemetryHitsWithoutCf: number = 0;
+  private consecutiveTelemetryHits: number = 0;
+  private lastHitAtMs: number = 0;
+
+  onBackgroundChallenge(
+    isWrite: boolean,
+    hasHealthyClearance: boolean,
+    nowMs: number = Date.now(),
+    isTelemetryPoll: boolean = false
+  ): BackgroundChallengeDecision {
+    if (this.lastHitAtMs > 0 && (nowMs - this.lastHitAtMs) > BackgroundChallengeTracker.WINDOW_MS) {
+      this.readWaves = 0;
+      this.lastReadWaveAtMs = 0;
+      this.consecutiveWriteHits = 0;
+      this.telemetryHitsWithoutCf = 0;
+      this.consecutiveTelemetryHits = 0;
+    }
+    this.lastHitAtMs = nowMs;
+    if (isTelemetryPoll) {
+      this.consecutiveTelemetryHits += 1;
+      const rotateSticky: boolean = this.consecutiveTelemetryHits >= 3;
+      if (rotateSticky) {
+        this.consecutiveTelemetryHits = 0;
+      }
+      if (!hasHealthyClearance) {
+        this.telemetryHitsWithoutCf += 1;
+      } else {
+        this.telemetryHitsWithoutCf = 0;
+      }
+      return new BackgroundChallengeDecision(
+        false,
+        !hasHealthyClearance && this.telemetryHitsWithoutCf === 1,
+        this.readWaves + this.consecutiveWriteHits + this.telemetryHitsWithoutCf,
+        this.consecutiveWriteHits,
+        rotateSticky
+      );
+    }
+    if (isWrite) {
+      this.consecutiveWriteHits += 1;
+      return new BackgroundChallengeDecision(
+        false,
+        true,
+        this.readWaves + this.consecutiveWriteHits,
+        this.consecutiveWriteHits,
+        (this.readWaves + this.consecutiveWriteHits) >= 2
+      );
+    }
+    if (this.lastReadWaveAtMs === 0 || (nowMs - this.lastReadWaveAtMs) >= BackgroundChallengeTracker.READ_WAVE_COOLDOWN_MS) {
+      this.readWaves += 1;
+      this.lastReadWaveAtMs = nowMs;
+    }
+    const shouldEscalate: boolean = this.consecutiveWriteHits >= 2 || this.readWaves >= 3;
+    return new BackgroundChallengeDecision(
+      shouldEscalate,
+      shouldEscalate,
+      this.readWaves + this.consecutiveWriteHits,
+      this.consecutiveWriteHits,
+      shouldEscalate
+    );
+  }
+
+  noteHealthyResponse(isWrite: boolean): void {
+    if (isWrite) {
+      this.readWaves = 0;
+      this.lastReadWaveAtMs = 0;
+      this.consecutiveWriteHits = 0;
+      this.consecutiveTelemetryHits = 0;
+      this.lastHitAtMs = 0;
+    } else {
+      this.readWaves = 0;
+      this.lastReadWaveAtMs = 0;
+      if (this.consecutiveWriteHits === 0 && this.consecutiveTelemetryHits === 0) {
+        this.lastHitAtMs = 0;
+      }
+    }
+  }
+
+  reset(): void {
+    this.readWaves = 0;
+    this.lastReadWaveAtMs = 0;
+    this.consecutiveWriteHits = 0;
+    this.telemetryHitsWithoutCf = 0;
+    this.consecutiveTelemetryHits = 0;
+    this.lastHitAtMs = 0;
+  }
+}
+
 /**
  * 验证循环检测器与短间隔 `challenge-429` ECH Sticky IP 轮换决策器（1:1 对齐 Android `ChallengeLoopDetector`）。
  */
 export class ChallengeLoopDetector {
   static readonly PASS_WINDOW_MS: number = 15 * 60_000;
   static readonly POST_PASS_429_WINDOW_MS: number = 10 * 60_000;
-  static readonly SHORT_POST_PASS_ROTATE_WINDOW_MS: number = 90_000;
+  static readonly SHORT_POST_PASS_ROTATE_WINDOW_MS: number = 5 * 60_000;
   static readonly STICKY_ROTATE_COOLDOWN_MS: number = 60_000;
 
   private passTimesMs: number[] = [];
@@ -209,7 +330,27 @@ export class ChallengeLoopDetector {
       this.lastPassAtMs > 0 &&
       nowMs >= this.lastPassAtMs &&
       (nowMs - this.lastPassAtMs) <= ChallengeLoopDetector.SHORT_POST_PASS_ROTATE_WINDOW_MS;
-    if (!shortPostPassRepeat && !this.isLoopDetected(nowMs)) {
+    const repeatedRecentChallenge429: boolean = this.challenge429TimesMs.length >= 2;
+    if (!shortPostPassRepeat && !repeatedRecentChallenge429 && !this.isLoopDetected(nowMs)) {
+      return false;
+    }
+    this.lastStickyRotateAtMs = nowMs;
+    return true;
+  }
+
+  tryAcquireBackgroundStickyRotate(
+    echActive: boolean,
+    verifying: boolean,
+    nowMs: number = Date.now()
+  ): boolean {
+    if (!echActive || verifying) {
+      return false;
+    }
+    if (
+      this.lastStickyRotateAtMs > 0 &&
+      nowMs >= this.lastStickyRotateAtMs &&
+      (nowMs - this.lastStickyRotateAtMs) < ChallengeLoopDetector.STICKY_ROTATE_COOLDOWN_MS
+    ) {
       return false;
     }
     this.lastStickyRotateAtMs = nowMs;
@@ -650,6 +791,7 @@ export class NetworkPolicyEngine {
   private static readonly MAX_RETRY_AFTER_MS: number = 604_800_000;
   private static readonly MAX_AUTO_RATE_LIMIT_WAIT_MS: number = 10_000;
   private static readonly DEFAULT_CF_BLOCK_MS: number = 90_000;
+  static readonly FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS: number = 6_000;
   private static readonly CANARY_DELAYS_MS: number[] = [4000, 8000, 16000];
   private static readonly CN_WAIT_RE: RegExp =
     /(?:等待|请稍候|再试|间隔)\s*(\d+)\s*(秒|分钟|分|小时|天)|(\d+)\s*(秒|分钟|分|小时|天)\s*(?:后|之后)?(?:再试|重试)/;
@@ -700,7 +842,7 @@ export class NetworkPolicyEngine {
     const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
     const echMicroWait: number = NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now);
     const short429Wait: number = NetworkPolicyEngine.fgChallenge429CooldownUntilMs > now
-      ? Math.min(3500, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
+      ? Math.min(NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
       : 0;
     const delayMs: number = Math.max(pacerWait, bucketWait, echMicroWait, short429Wait);
     if (delayMs > 0) {
@@ -1002,6 +1144,45 @@ export class NetworkPolicyEngine {
     }
   }
 
+  /**
+   * 首次软 `challenge-429`（`sessionHits <= 1`）且持有未受挑战的 `cf_clearance`（`!missingClearanceColdChallenge`）时：
+   * - 同一操作（`same_op`）继续由 `cf429Classifier` 维持 30s 退避；
+   * - 全局跨操作本地冷却仅施加 6s 突发缓冲，避免单个列表接口偶发 1 次软 429 就把点开其他话题一刀切本地锁死 30s；
+   * - 若跨操作或重试触发第 2 次 `challenge-429`（`sessionHits >= 2`）或本就缺失健康 `cf_clearance`，则升级为完整全局退避。
+   */
+  static effectiveGlobalChallenge429CooldownMs(
+    classifierRemainingMs: number,
+    sessionHits: number,
+    missingClearanceColdChallenge: boolean
+  ): number {
+    const safeRemain: number = Math.max(0, classifierRemainingMs);
+    if (sessionHits <= 1 && !missingClearanceColdChallenge) {
+      return Math.min(safeRemain, NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS);
+    }
+    return safeRemain;
+  }
+
+  static noteForegroundChallenge429CrossOpCooldown(cooldownMs: number, nowMs: number = Date.now()): void {
+    const clamped: number = Math.max(0, Math.floor(cooldownMs));
+    if (clamped <= 0) {
+      NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
+      return;
+    }
+    const nextUntil: number = nowMs + clamped;
+    if (nextUntil > NetworkPolicyEngine.fgChallenge429CooldownUntilMs) {
+      NetworkPolicyEngine.fgChallenge429CooldownUntilMs = nextUntil;
+    }
+  }
+
+  static getForegroundChallenge429CrossOpRemainingMs(nowMs: number = Date.now()): number {
+    if (NetworkPolicyEngine.fgChallenge429CooldownUntilMs > 0 && nowMs >= NetworkPolicyEngine.fgChallenge429CooldownUntilMs) {
+      NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
+    }
+    return NetworkPolicyEngine.fgChallenge429CooldownUntilMs > nowMs
+      ? (NetworkPolicyEngine.fgChallenge429CooldownUntilMs - nowMs)
+      : 0;
+  }
+
   static handleForegroundChallenge429(
     status: number,
     rawBody: string,
@@ -1032,7 +1213,7 @@ export class NetworkPolicyEngine {
     if (hits <= 1) {
       NetworkPolicyEngine.fgChallenge429CooldownUntilMs = Math.max(
         NetworkPolicyEngine.fgChallenge429CooldownUntilMs,
-        nowMs + Math.min(waitMs, 3500)
+        nowMs + Math.min(waitMs, NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS)
       );
       return new ForegroundChallenge429Result('short_cooldown', waitMs, hits, sessionHits);
     }
@@ -1059,24 +1240,21 @@ export class NetworkPolicyEngine {
   }
 
   /**
-   * 1:1 对齐 Android `v1.1.61` `prepareForManualRecovery`：
-   * - 仅开启 5 秒手动重试窗口（`cf429Classifier.markManualRetry`）并重置本地 pacer；
-   * - 严禁绕过服务端下发的活跃 `serverRateLimitUntilMs`（`Retry-After` 必须被尊重）。
+   * 1:1 对齐 Android `v1.1.66` `prepareForManualRecovery`：
+   * - 仅开启 5 秒手动重试窗口（`cf429Classifier.markManualRetry`）并重置自愈探测标志；
+   * - 严禁清零滑动窗口 pacer、ECH micro-pacer 或绕过活跃 `serverRateLimitUntilMs` / 跨操作冷却。
    */
   static prepareForManualRecovery(nowMs: number = Date.now(), explicitRetry: boolean = true): void {
     if (explicitRetry) {
       NetworkPolicyEngine.cf429Classifier.markManualRetry(nowMs);
     }
-    NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
     NetworkPolicyEngine.fgProbeExhausted = false;
-    NetworkPolicyEngine.pacer.reset();
-    NetworkPolicyEngine.echDirectMicroPacer.reset();
     NetworkPolicyEngine.clearMediaCooldown();
     NetworkPolicyEngine.resetReadRecoveryCanary();
     DiagnosticLogger.info(
       'NETWORK',
       'PolicyEngine',
-      'Armed recovery window (explicitRetry=' + (explicitRetry ? 'true' : 'false') + ', active server Retry-After preserved)'
+      'Armed recovery window (explicitRetry=' + (explicitRetry ? 'true' : 'false') + ', active server Retry-After and pacers preserved)'
     );
   }
 

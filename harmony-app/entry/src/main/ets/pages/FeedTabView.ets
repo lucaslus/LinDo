@@ -1,4 +1,5 @@
 import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { BasicListDataSource, KeyedListEntry } from '../core/model/BasicListDataSource';
 import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { LengthMetrics } from '@kit.ArkUI';
 import { FeedToolbar } from '../ui/FeedToolbar';
@@ -15,6 +16,7 @@ import {
   withHexAlpha
 } from '../core/theme/LinDoPalette';
 import {
+  APP_STORAGE_FEED_SCROLLING,
   HARMONY_LIST_CACHED_COUNT,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION,
@@ -60,6 +62,20 @@ const TOP_PERIODS: PeriodSpec[] = [
   new PeriodSpec('custom', LinDoCopy.PERIOD_CUSTOM)
 ];
 
+class FeedBodyRowEntry implements KeyedListEntry {
+  readonly renderKey: string;
+  readonly topic: TopicSummary;
+  readonly idx: number;
+  readonly showDivider: boolean;
+
+  constructor(renderKey: string, topic: TopicSummary, idx: number, showDivider: boolean) {
+    this.renderKey = renderKey;
+    this.topic = topic;
+    this.idx = idx;
+    this.showDivider = showDivider;
+  }
+}
+
 /**
  * 1:1 复刻 Android v1.1.57 `CommunityHomeFeedPane`：
  * - 毛玻璃悬浮顶栏：游客无框登录按钮、隐藏右上角铃铛、激活搜索按钮呈 `tonalPill` 高亮、排序标签与右侧工具同行基线对齐；
@@ -70,8 +86,8 @@ const TOP_PERIODS: PeriodSpec[] = [
  */
 @Component
 export struct FeedTabView {
-  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop fontScale: number = 1.0;
+  @Prop @Watch('onFeedDataInputsChanged') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop @Watch('onFeedDataInputsChanged') fontScale: number = 1.0;
   @Prop topAvoidVp: number = 0;
   @Prop bottomClearanceVp: number = 96;
   @Prop isLoggedIn: boolean = false;
@@ -87,14 +103,14 @@ export struct FeedTabView {
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop activeTopicId: number = 0;
-  @Prop isCompact: boolean = true;
-  @Prop isWideSplit: boolean = false;
+  @Prop @Watch('onFeedDataInputsChanged') isCompact: boolean = true;
+  @Prop @Watch('onFeedDataInputsChanged') isWideSplit: boolean = false;
   @Prop readerCollapsed: boolean = false;
-  @Prop enableAnimations: boolean = true;
-  @State private isListScrolling: boolean = false;
-  @Prop visitedTopicIds: number[] = [];
-  @Prop topics: TopicSummary[] = [];
-  @Prop selectedTopicId: number = 0;
+  @Prop @Watch('onFeedDataInputsChanged') enableAnimations: boolean = true;
+  private listScrolling: boolean = false;
+  @Prop @Watch('onFeedDataInputsChanged') visitedTopicIds: number[] = [];
+  @Prop @Watch('onFeedDataInputsChanged') topics: TopicSummary[] = [];
+  @Prop @Watch('onFeedDataInputsChanged') selectedTopicId: number = 0;
   @Prop @Watch('onPropLoadingStateChanged') loading: boolean = false;
   @Prop initialized: boolean = false;
   @Prop @Watch('onPropRefreshStateChanged') refreshing: boolean = false;
@@ -150,7 +166,7 @@ export struct FeedTabView {
   @State private pinnedTopicsExpanded: boolean = false;
   @State private headerHeightVp: number = 148;
   @State private pullRefreshStatus: RefreshStatus = RefreshStatus.Inactive;
-  @State private pullOffsetVp: number = 0;
+  @State private pullDragPastThreshold: boolean = false;
   @State private localRefreshing: boolean = false;
   @State private rateLimitRemainSecs: number = 0;
 
@@ -160,16 +176,37 @@ export struct FeedTabView {
   @State private paneHeight: number = 800;
   private rateLimitTimerId: number = -1;
   private localRefreshFallbackTimerId: number = -1;
+  private pinnedTopicsCache: TopicSummary[] = [];
+  private bodyTopicsCache: TopicSummary[] = [];
+  private visitedSetCache: Set<number> = new Set<number>();
+  private readonly bodyDataSource: BasicListDataSource<FeedBodyRowEntry> = new BasicListDataSource<FeedBodyRowEntry>();
 
   aboutToAppear(): void {
     this.headerHeightVp = this.topAvoidVp + 105;
     this.localRefreshing = this.refreshing;
+    this.rebuildFeedCaches();
     this.syncRateLimitTimer();
   }
 
   aboutToDisappear(): void {
+    this.setFeedScrolling(false);
     this.clearRateLimitTimer();
     this.clearLocalRefreshFallback();
+  }
+
+  private setFeedScrolling(scrolling: boolean): void {
+    if (this.listScrolling === scrolling) {
+      return;
+    }
+    this.listScrolling = scrolling;
+    AppStorage.setOrCreate(APP_STORAGE_FEED_SCROLLING, scrolling);
+  }
+
+  private updatePullOffset(offset: number): void {
+    const past: boolean = offset >= 24;
+    if (past !== this.pullDragPastThreshold) {
+      this.pullDragPastThreshold = past;
+    }
   }
 
   private clearLocalRefreshFallback(): void {
@@ -183,7 +220,7 @@ export struct FeedTabView {
     this.localRefreshing = this.refreshing;
     if (!this.refreshing) {
       this.pullRefreshStatus = RefreshStatus.Inactive;
-      this.pullOffsetVp = 0;
+      this.pullDragPastThreshold = false;
       this.clearLocalRefreshFallback();
     }
   }
@@ -192,7 +229,7 @@ export struct FeedTabView {
     if (!this.loading && !this.refreshing) {
       this.localRefreshing = false;
       this.pullRefreshStatus = RefreshStatus.Inactive;
-      this.pullOffsetVp = 0;
+      this.pullDragPastThreshold = false;
       this.clearLocalRefreshFallback();
     }
   }
@@ -205,7 +242,7 @@ export struct FeedTabView {
       if (!this.refreshing && !this.loading) {
         this.localRefreshing = false;
         this.pullRefreshStatus = RefreshStatus.Inactive;
-        this.pullOffsetVp = 0;
+        this.pullDragPastThreshold = false;
       }
       this.localRefreshFallbackTimerId = -1;
     }, 1800);
@@ -241,10 +278,73 @@ export struct FeedTabView {
   private onFeedFilterChanged(): void {
     this.pinnedTopicsExpanded = false;
     this.pullRefreshStatus = RefreshStatus.Inactive;
-    this.pullOffsetVp = 0;
+    this.pullDragPastThreshold = false;
     this.localRefreshing = this.refreshing;
     this.clearLocalRefreshFallback();
+    this.setFeedScrolling(false);
+    this.rebuildFeedCaches();
     this.scrollFeedToTop(false);
+  }
+
+  private onFeedDataInputsChanged(): void {
+    this.rebuildFeedCaches();
+  }
+
+  private rebuildFeedCaches(): void {
+    const nextVisited: Set<number> = new Set<number>();
+    for (let i = 0; i < this.visitedTopicIds.length; i++) {
+      nextVisited.add(this.visitedTopicIds[i]);
+    }
+    this.visitedSetCache = nextVisited;
+
+    const pureLatest: boolean = this.isPureLatest();
+    const pinned: TopicSummary[] = [];
+    const pinnedIds: Set<number> = new Set<number>();
+    if (pureLatest) {
+      for (let i = 0; i < this.topics.length; i++) {
+        if (this.topics[i].pinned) {
+          pinned.push(this.topics[i]);
+          pinnedIds.add(this.topics[i].id);
+        }
+      }
+    }
+    this.pinnedTopicsCache = pinned;
+
+    const body: TopicSummary[] = [];
+    if (!pureLatest || pinned.length === 0) {
+      for (let i = 0; i < this.topics.length; i++) {
+        body.push(this.topics[i]);
+      }
+    } else {
+      for (let i = 0; i < this.topics.length; i++) {
+        if (!pinnedIds.has(this.topics[i].id)) {
+          body.push(this.topics[i]);
+        }
+      }
+    }
+    this.bodyTopicsCache = body;
+
+    const showExcerpt: boolean = this.sortKey === 'follow';
+    const fontScaleKey: string = Math.round(this.fontScale * 100).toString();
+    const styleKey: string =
+      (this.isCompact ? 'c' : 'w') +
+      (this.isWideSplit ? 's' : 'p') +
+      (showExcerpt ? 'e' : 'n') +
+      (this.enableAnimations ? 'a' : 'm') +
+      (this.palette.isDark ? 'd' : 'l') +
+      this.palette.canvas + '_' + fontScaleKey;
+    const rows: FeedBodyRowEntry[] = [];
+    const bodyLen: number = body.length;
+    for (let idx = 0; idx < bodyLen; idx++) {
+      const topic: TopicSummary = body[idx];
+      const isLast: boolean = idx >= bodyLen - 1;
+      const selected: boolean = topic.id === this.selectedTopicId;
+      const visited: boolean = nextVisited.has(topic.id);
+      const baseKey: string = this.topicItemKeyForLength(topic, isLast);
+      const renderKey: string = baseKey + '_' + (selected ? '1' : '0') + (visited ? '1' : '0') + '_' + styleKey;
+      rows.push(new FeedBodyRowEntry(renderKey, topic, idx, !isLast));
+    }
+    this.bodyDataSource.sync(rows);
   }
 
   private onScrollToTopSignalChanged(): void {
@@ -275,37 +375,11 @@ export struct FeedTabView {
   }
 
   private getAllPinnedTopics(): TopicSummary[] {
-    if (!this.isPureLatest()) {
-      return [];
-    }
-    const out: TopicSummary[] = [];
-    for (let i = 0; i < this.topics.length; i++) {
-      if (this.topics[i].pinned) {
-        out.push(this.topics[i]);
-      }
-    }
-    return out;
+    return this.pinnedTopicsCache;
   }
 
   private getBodyTopics(): TopicSummary[] {
-    if (!this.isPureLatest()) {
-      return this.topics;
-    }
-    const pinnedList: TopicSummary[] = this.getAllPinnedTopics();
-    if (pinnedList.length === 0) {
-      return this.topics;
-    }
-    const pinnedIds: Set<number> = new Set<number>();
-    for (let i = 0; i < pinnedList.length; i++) {
-      pinnedIds.add(pinnedList[i].id);
-    }
-    const out: TopicSummary[] = [];
-    for (let i = 0; i < this.topics.length; i++) {
-      if (!pinnedIds.has(this.topics[i].id)) {
-        out.push(this.topics[i]);
-      }
-    }
-    return out;
+    return this.bodyTopicsCache;
   }
 
   private isTopicUnread(topic: TopicSummary): boolean {
@@ -327,11 +401,11 @@ export struct FeedTabView {
   }
 
   private isLastBodyTopic(idx: number): boolean {
-    return idx >= this.getBodyTopics().length - 1;
+    return idx >= this.bodyTopicsCache.length - 1;
   }
 
   private isVisited(topicId: number): boolean {
-    return this.visitedTopicIds.indexOf(topicId) >= 0;
+    return this.visitedSetCache.has(topicId);
   }
 
   private cleanTagName(tag: string): string {
@@ -416,7 +490,7 @@ export struct FeedTabView {
       return true;
     }
     if (this.pullRefreshStatus === RefreshStatus.Drag) {
-      return this.pullOffsetVp >= 24;
+      return this.pullDragPastThreshold;
     }
     return (this.refreshing || this.localRefreshing) && this.topics.length > 0;
   }
@@ -632,6 +706,10 @@ export struct FeedTabView {
   }
 
   private topicItemKey(topic: TopicSummary, idx: number): string {
+    return this.topicItemKeyForLength(topic, this.isLastBodyTopic(idx));
+  }
+
+  private topicItemKeyForLength(topic: TopicSummary, isLast: boolean): string {
     return topic.id.toString() + '_' +
       topic.title + '_' +
       topic.lastReadPostNumber.toString() + '_' +
@@ -643,7 +721,7 @@ export struct FeedTabView {
       topic.replyCount.toString() + '_' +
       (topic.hasAcceptedAnswer ? 's' : 'n') + '_' +
       topic.categoryName + '_' +
-      (this.isLastBodyTopic(idx) ? 'L' : 'M');
+      (isLast ? 'L' : 'M');
   }
 
   @Builder
@@ -1120,12 +1198,12 @@ export struct FeedTabView {
         .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
         .pullToRefresh(true)
         .onOffsetChange((offset: number) => {
-          this.pullOffsetVp = offset;
+          this.updatePullOffset(offset);
         })
         .onStateChange((status: RefreshStatus) => {
           this.pullRefreshStatus = status;
           if (status === RefreshStatus.Inactive || status === RefreshStatus.Done) {
-            this.pullOffsetVp = 0;
+            this.pullDragPastThreshold = false;
           }
         })
         .onRefreshing(() => {
@@ -1174,12 +1252,12 @@ export struct FeedTabView {
         .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
         .pullToRefresh(true)
         .onOffsetChange((offset: number) => {
-          this.pullOffsetVp = offset;
+          this.updatePullOffset(offset);
         })
         .onStateChange((status: RefreshStatus) => {
           this.pullRefreshStatus = status;
           if (status === RefreshStatus.Inactive || status === RefreshStatus.Done) {
-            this.pullOffsetVp = 0;
+            this.pullDragPastThreshold = false;
           }
         })
         .onRefreshing(() => {
@@ -1255,20 +1333,20 @@ export struct FeedTabView {
               }
             }
 
-            ForEach(this.getBodyTopics(), (topic: TopicSummary, idx: number) => {
+            LazyForEach(this.bodyDataSource, (entry: FeedBodyRowEntry) => {
               ListItem() {
                 TopicRow({
-                  topic: topic,
-                  isListScrolling: this.isListScrolling,
+                  topic: entry.topic,
                   palette: this.palette,
                   fontScale: this.fontScale,
-                  selected: topic.id === this.selectedTopicId,
+                  selected: entry.topic.id === this.selectedTopicId,
                   isCompact: this.isCompact,
                   isWideSplit: this.isWideSplit,
-                  showDivider: !this.isLastBodyTopic(idx),
+                  showDivider: entry.showDivider,
                   showExcerpt: this.sortKey === 'follow',
-                  isVisitedRead: this.isVisited(topic.id),
+                  isVisitedRead: this.isVisited(entry.topic.id),
                   enableAnimations: this.enableAnimations,
+                  scrollScope: 'feed',
                   onOpenTopic: (t: TopicSummary) => {
                     this.onOpenTopic(t);
                   },
@@ -1276,9 +1354,9 @@ export struct FeedTabView {
                     this.onInspectUser(uname);
                   }
                 })
-                .id('home_topic_' + topic.id.toString())
+                .id('home_topic_' + entry.topic.id.toString())
               }
-            }, (topic: TopicSummary, idx: number) => this.topicItemKey(topic, idx))
+            }, (entry: FeedBodyRowEntry) => entry.renderKey)
 
             ListItem() {
               LinearPulseLoadingFooter({
@@ -1314,8 +1392,8 @@ export struct FeedTabView {
           .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
             this.handleFilterScroll(offset, source);
           })
-          .onScrollStart(() => { this.isListScrolling = true; })
-          .onScrollStop(() => { this.isListScrolling = false; })
+          .onScrollStart(() => { this.setFeedScrolling(true); })
+          .onScrollStop(() => { this.setFeedScrolling(false); })
           .onScrollIndex((start: number, end: number) => {
             this.handleScrollIndex(start, end);
           })
@@ -1324,12 +1402,12 @@ export struct FeedTabView {
         .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
         .pullToRefresh(true)
         .onOffsetChange((offset: number) => {
-          this.pullOffsetVp = offset;
+          this.updatePullOffset(offset);
         })
         .onStateChange((status: RefreshStatus) => {
           this.pullRefreshStatus = status;
           if (status === RefreshStatus.Inactive || status === RefreshStatus.Done) {
-            this.pullOffsetVp = 0;
+            this.pullDragPastThreshold = false;
           }
         })
         .onRefreshing(() => {
@@ -1345,7 +1423,8 @@ export struct FeedTabView {
             palette: this.palette,
             heightVp: this.headerHeightVp,
             surfaceColor: this.headerFrostedBg(),
-            surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }
+            surfaceBorder: { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') },
+            surfaceShadow: { radius: 8, color: this.palette.isDark ? '#26000000' : '#0D0F172A', offsetX: 0, offsetY: 2 }
           })
           Column({ space: 0 }) {
             // Row 1: 品牌字标 + 搜索圆按钮 + 铃铛（仅登录可见）+ 头像/无框登录
@@ -1532,7 +1611,7 @@ export struct FeedTabView {
               tagOpen: this.tagBarExpanded,
               tagSelected: this.selectedTag.length > 0,
               compact: this.isCompact,
-              loading: this.loading || this.refreshing,
+              loading: this.refreshing || (this.loading && this.topics.length === 0),
               failed: this.errorMessage.length > 0 || this.challengeRequired,
               animate: this.enableAnimations,
               onSort: (key: FeedSortKey) => this.onSelectSort(key),

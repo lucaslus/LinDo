@@ -704,6 +704,134 @@ async function verifyDesktopIconChanges() {
   Report('desktop_icons',{alternates:names.length,selection:true,restore:true,inFlight:true,failure:true,legacy:true})
 }
 
+async function verifyPreviewUpdates() {
+  const {HarmonyPreview:P}=load('core/update/HarmonyPreview')
+  const published=fs.readFileSync(path.join(__dirname,'../website/public/harmony-version.json'),'utf8')
+  const metadata=JSON.parse(published)
+  assert.deepEqual(Object.keys(metadata).filter(k=>!['schemaVersion','channel','bundleName','enabled',
+    'taskId','versionName','versionCode','releaseNotes','startsAt','endsAt'].includes(k)),[])
+  P.parse(published)
+  const iso=ms=>new Date(ms).toISOString().slice(0,19)+'Z'
+  const now=Date.now()
+  const release={schemaVersion:1,channel:'appgallery-preview',bundleName:P.BUNDLE,enabled:true,
+    versionCode:1001207,versionName:'1.1.66-beta.4',taskId:'1234567890abcdef'.repeat(2),
+    startsAt:iso(now-60000),endsAt:iso(now+86400000),releaseNotes:['改善折叠屏布局']}
+  const installed={name:P.BUNDLE,versionCode:1001206,versionName:'1.1.66'}
+  lib.bundleManager={BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>installed}
+  let calls=[],closed=0,status=200,body=JSON.stringify(release),fail=false,redirectTiming=0
+  lib.http={RequestMethod:{GET:'GET'},HttpDataType:{STRING:0},createHttp:()=>({
+    async request(url,options){
+      calls.push([url,options])
+      if(fail)throw Error('offline')
+      return {responseCode:status,result:body,performanceTiming:{redirectTiming},header:{'Retry-After':'60'}}
+    },destroy(){closed++}
+  })}
+  const {AppUpdateManager:U}=load('core/update/AppUpdateManager')
+  const [first,joined]=await Promise.all([U.checkForUpdates(false),U.checkBetaUpdate()])
+  assert.equal(calls.length,1)
+  assert.equal(first,joined)
+  assert.equal(first.hasHapAsset,false)
+  assert.equal(first.releaseUrl,'')
+  assert.equal(first.currentVersion,installed.versionName)
+  assert.ok(first.hasUpdate && first.shouldAutoPrompt && U.hasAvailableUpdate())
+  assert.equal(U.previewCheckDue(U.lastCheckAtMs+1799999),false)
+  assert.equal(U.previewCheckDue(U.lastCheckAtMs+1800000),true)
+  await U.checkForUpdates()
+  assert.equal(calls.length,1)
+  assert.equal(U.confirmedPreviewLink(first,joined),'https://appgallery.huawei.com/app/test?taskId='+release.taskId)
+  lib.SessionStore.loadLastPromptedRelease=()=>first.tagName
+  const skipped=await U.checkForUpdates(true)
+  assert.ok(!skipped.shouldAutoPrompt && skipped.hasUpdate)
+  assert.equal(calls.length,2)
+  body=JSON.stringify({...release,versionCode:1001208})
+  const next=await U.checkForUpdates(true)
+  assert.ok(next.shouldAutoPrompt && next.hasUpdate)
+  assert.equal(U.confirmedPreviewLink(first,next),'')
+  body=JSON.stringify({...release,enabled:false})
+  const disabled=await U.checkForUpdates(true)
+  assert.ok(!disabled.hasUpdate && !disabled.errorMessage && !U.hasAvailableUpdate())
+  assert.equal(U.confirmedPreviewLink(first,disabled),'')
+  body=JSON.stringify({...release,versionCode:installed.versionCode})
+  assert.equal((await U.checkForUpdates(true)).hasUpdate,false)
+  body=JSON.stringify(release)
+  let opened=[],toasts=[]
+  const {PreviewView}=load('preview view excerpt',
+    'import { AppUpdateManager } from "updates"; export class PreviewView {'+
+    part(read('pages/Index'),'  private closeUpdateDialog()', '  private async triggerBetaUpdateCheck(')+'}')
+  const ui=Object.assign(new PreviewView(),{updateInfo:first,updateChecking:false,updateOpenSeq:0,showUpdateDialog:true,
+    appInForeground:true,lastHiddenAtMs:0,showToast:m=>toasts.push(m),
+    getUIContext:()=>({getHostContext:()=>({openLink:(url,options)=>opened.push([url,options])})})})
+  const pending=ui.openPreviewTask()
+  ui.closeUpdateDialog()
+  await pending
+  assert.equal(opened.length,0)
+  ui.showUpdateDialog=true
+  body=JSON.stringify({...release,taskId:'b'.repeat(32)})
+  await ui.openPreviewTask()
+  assert.equal(opened.length,0)
+  assert.ok(ui.showUpdateDialog && toasts.length===1)
+  const open=ui.openPreviewTask()
+  await ui.openPreviewTask()
+  await open
+  assert.deepEqual(opened,[['https://appgallery.huawei.com/app/test?taskId='+'b'.repeat(32),{appLinkingOnly:true}]])
+  assert.equal(ui.showUpdateDialog,false)
+  ui.showUpdateDialog=true
+  ui.getUIContext=()=>({getHostContext:()=>({openLink:async()=>{throw Error('not installed')}})})
+  await ui.openPreviewTask()
+  assert.ok(ui.showUpdateDialog && !ui.updateChecking && toasts.at(-1).includes('应用尝鲜'))
+  ui.closeUpdateDialog()
+  let notices=0
+  ui.triggerUpdateNoticeAutoHide=()=>notices++
+  const beforeResume=calls.length
+  await ui.triggerUpdateCheck(false)
+  assert.equal(calls.length,beforeResume)
+  U.lastCheckAtMs=0
+  lib.SessionStore.loadLastPromptedRelease=()=>''
+  const check=ui.triggerUpdateCheck(false)
+  ui.appInForeground=false
+  await check
+  assert.equal(notices,0)
+  ui.appInForeground=true
+  await ui.triggerUpdateCheck(false)
+  await ui.triggerUpdateCheck(false)
+  assert.equal(notices,1)
+  assert.equal(calls.length,beforeResume+1)
+  U.lastCheckAtMs=0
+  const automatic=ui.triggerUpdateCheck(false)
+  await ui.triggerUpdateCheck(true)
+  await automatic
+  assert.equal(calls.length,beforeResume+2)
+  assert.ok(ui.showUpdateDialog && ui.hasAppUpdate && !ui.updateChecking)
+  assert.equal(notices,1)
+  ui.closeUpdateDialog()
+  for(const bad of ['offline','404','invalid','redirect','429']){
+    fail=bad==='offline'
+    status=Number(bad)||200
+    body=bad==='invalid'?'<html/>':JSON.stringify(release)
+    redirectTiming=bad==='redirect'?1:0
+    const error=await U.checkForUpdates(true)
+    assert.ok(error.errorMessage && !error.hasUpdate && !U.hasAvailableUpdate() && !error.releaseUrl,bad)
+  }
+  const count=calls.length
+  assert.ok((await U.checkForUpdates(true)).errorMessage)
+  assert.equal(calls.length,count,'manual retry must honor Retry-After')
+  assert.equal(closed,count)
+  for(const [url,options] of calls){
+    assert.equal(url,'https://lucaslus.github.io/LinDo/harmony-version.json')
+    assert.equal(options.usingCache,false)
+    assert.deepEqual(Object.keys(options.header).sort(),['Accept','Cache-Control'])
+    assert.equal(options.maxLimit,P.MAX_BYTES)
+  }
+  lib.bundleManager.getBundleInfoForSelfSync=()=>{throw Error('identity unavailable')}
+  const {AppUpdateManager:Unknown}=load('core/update/AppUpdateManager')
+  assert.ok((await Unknown.checkForUpdates(true)).errorMessage)
+  assert.equal(calls.length,count)
+  lib.bundleManager.getBundleInfoForSelfSync=()=>({...installed,name:'do.linux.lindo'})
+  const {AppUpdateManager:SelfSigned}=load('core/update/AppUpdateManager')
+  assert.equal(SelfSigned.usesPreviewChannel(),false)
+  console.log('PASS AppGallery preview channel, single flight, cooldown, cancel, task recheck, routing')
+}
+
 async function verifyAndroidParity() {
   const index=read('pages/Index')
   const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, DiagnosticLogger} from "api"; export class Bootstrap {'+
@@ -2022,7 +2150,21 @@ async function repro(){
   assert.ok(Object.values(outcomes.diagnostic_redaction).every(flag=>!flag))
   assert.equal(update.releaseUrl,assets[1].browser_download_url)
   assert.ok(update.shouldAutoPrompt)
+  await verifyPreviewUpdates()
   await verifyProtectedStorage()
+  assert.equal(B.isActiveSessionInvalidationProbe('auth-denial'), true)
+  assert.equal(B.isActiveSessionInvalidationProbe('confirm'), true)
+  assert.equal(B.isActiveSessionInvalidationProbe('fallback'), true)
+  assert.equal(B.isActiveSessionInvalidationProbe(undefined), false)
+  b.noteChallengedClearance('bad_tok', false)
+  b.recordChallengeRejection('tok_1')
+  b.recordChallengeRejection('tok_2')
+  b.clearManualRecoveryCooldowns(true)
+  assert.equal(b.isClearanceChallenged('bad_tok'), true)
+  assert.equal(b.recordChallengeRejection('tok_3'), 'circuit_break')
+  b.resetNetworkMemoryState()
+  assert.equal(b.isClearanceChallenged('bad_tok'), false)
+  assert.equal(b.recordChallengeRejection('tok_4'), 'none')
   console.log('PASS Harmony offline regression checks')
 }
 let completed=false

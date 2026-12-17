@@ -13,7 +13,8 @@ export type RichInlineSpanKind =
   | 'mention'
   | 'footnote'
   | 'emoji'
-  | 'spoiler';
+  | 'spoiler'
+  | 'image';
 
 export class RichInlineSpan {
   kind: RichInlineSpanKind = 'text';
@@ -27,6 +28,11 @@ export class RichInlineSpan {
   largeEmoji: boolean = false;
   colorHex: string = '';
   bgColorHex: string = '';
+  imageAlt: string = '';
+  imageFullUrl: string = '';
+  imageWidth: number = 0;
+  imageHeight: number = 0;
+  linkUrl: string = '';
 
   constructor(
     kind: RichInlineSpanKind,
@@ -149,6 +155,7 @@ class InlineStyleState {
   isMention: boolean = false;
   isFootnote: boolean = false;
   isHashtag: boolean = false;
+  isLightbox: boolean = false;
   colorHex: string = '';
   bgColorHex: string = '';
 
@@ -163,6 +170,7 @@ class InlineStyleState {
     c.isMention = this.isMention;
     c.isFootnote = this.isFootnote;
     c.isHashtag = this.isHashtag;
+    c.isLightbox = this.isLightbox;
     c.colorHex = this.colorHex;
     c.bgColorHex = this.bgColorHex;
     return c;
@@ -454,13 +462,13 @@ function trimEdgeSpacesFromSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
   const filtered: RichInlineSpan[] = [];
   for (let i = 0; i < spans.length; i++) {
     const sp: RichInlineSpan = spans[i];
-    if (sp.kind === 'emoji' || sp.kind === 'spoiler' || sp.text.length > 0) {
+    if (sp.kind === 'emoji' || sp.kind === 'spoiler' || sp.kind === 'image' || sp.text.length > 0) {
       filtered.push(sp);
     }
   }
   while (filtered.length > 0) {
     const first: RichInlineSpan = filtered[0];
-    if (first.kind === 'emoji' || first.kind === 'spoiler' || first.code) {
+    if (first.kind === 'emoji' || first.kind === 'spoiler' || first.kind === 'image' || first.code) {
       break;
     }
     const trimmedStart: string = first.text.replace(/^[ \t]+/, '');
@@ -473,7 +481,7 @@ function trimEdgeSpacesFromSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
   }
   while (filtered.length > 0) {
     const last: RichInlineSpan = filtered[filtered.length - 1];
-    if (last.kind === 'emoji' || last.kind === 'spoiler' || last.code) {
+    if (last.kind === 'emoji' || last.kind === 'spoiler' || last.kind === 'image' || last.code) {
       break;
     }
     const trimmedEnd: string = last.text.replace(/[ \t]+$/, '');
@@ -559,10 +567,43 @@ export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
           const emoSpan: RichInlineSpan = new RichInlineSpan('emoji', label, src);
           emoSpan.largeEmoji = hasClassToken(fullTag, 'only-emoji');
           spans.push(emoSpan);
-        } else if (!hasClassToken(fullTag, 'avatar') && !hasClassToken(fullTag, 'site-icon') && alt.length > 0) {
-          pushStyledSpan(spans, '[' + alt + ']', curStyle);
+        } else if (!hasClassToken(fullTag, 'avatar') && !hasClassToken(fullTag, 'site-icon')) {
+          const wrapperHint: string = curStyle.isLightbox && curStyle.href.length > 0
+            ? ('<a class="lightbox" href="' + curStyle.href.replace(/"/g, '&quot;') + '"></a>')
+            : '';
+          const extracted: RichImageItem | null = extractImageFromTag(fullTag, wrapperHint, curStyle.href, curStyle.isLightbox);
+          if (extracted !== null) {
+            const imgSpan: RichInlineSpan = new RichInlineSpan('image', extracted.alt, extracted.url);
+            imgSpan.imageAlt = extracted.alt;
+            imgSpan.imageFullUrl = extracted.resolvedFullUrl();
+            imgSpan.imageWidth = extracted.width;
+            imgSpan.imageHeight = extracted.height;
+            imgSpan.linkUrl = extracted.linkUrl;
+            spans.push(imgSpan);
+          } else if (alt.length > 0) {
+            pushStyledSpan(spans, '[' + alt + ']', curStyle);
+          }
         }
         cursor = tagEnd;
+      } else if ((tagName === 'div' || tagName === 'span') &&
+        (hasClassToken(fullTag, 'informations') || hasClassToken(fullTag, 'filename') ||
+          hasClassToken(fullTag, 'meta'))) {
+        const balanced: BalancedBlockMatch = findMatchingCloseTag(rawHtml, tagName, m.index, tagEnd);
+        const isUploadMetaBlock: boolean = curStyle.isLightbox ||
+          hasClassToken(fullTag, 'informations') ||
+          hasClassToken(fullTag, 'filename') ||
+          /\b(?:informations|filename|d-icon-far-image|d-icon-discourse-expand)\b/i.test(balanced.innerHtml);
+        if (isUploadMetaBlock) {
+          cursor = balanced.endIndex;
+          tagRe.lastIndex = cursor;
+        } else {
+          const nextStyle: InlineStyleState = curStyle.clone();
+          if (styleStack.length < 24) {
+            styleStack.push(nextStyle);
+            tagNameStack.push(tagName);
+          }
+          cursor = tagEnd;
+        }
       } else if ((tagName === 'span' || tagName === 'div') &&
         (hasClassToken(fullTag, 'spoiler') || hasClassToken(fullTag, 'spoiled') || hasClassToken(fullTag, 'spoilered'))) {
         const balanced: BalancedBlockMatch = findMatchingCloseTag(rawHtml, tagName, m.index, tagEnd);
@@ -598,7 +639,9 @@ export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
         } else if (tagName === 'a') {
           const href: string = resolveLinkUrlPreservingSpecial(readAttr(fullTag, 'href'));
           nextStyle.href = href;
-          if (hasClassToken(fullTag, 'mention')) {
+          if (hasClassToken(fullTag, 'lightbox')) {
+            nextStyle.isLightbox = true;
+          } else if (hasClassToken(fullTag, 'mention')) {
             nextStyle.isMention = true;
           } else if (hasClassToken(fullTag, 'hashtag-cooked')) {
             nextStyle.isHashtag = true;
@@ -690,7 +733,12 @@ function extractBestSrcsetUrls(srcset: string): string[] {
   return [urls[midIdx], urls[urls.length - 1]];
 }
 
-function extractImageFromTag(imgHtml: string, wrapperHtml: string = '', parentLinkHref: string = ''): RichImageItem | null {
+function extractImageFromTag(
+  imgHtml: string,
+  wrapperHtml: string = '',
+  parentLinkHref: string = '',
+  isLightboxLink: boolean = false
+): RichImageItem | null {
   if (hasClassToken(imgHtml, 'emoji') || hasClassToken(imgHtml, 'avatar') || hasClassToken(imgHtml, 'site-icon')) {
     return null;
   }
@@ -724,7 +772,11 @@ function extractImageFromTag(imgHtml: string, wrapperHtml: string = '', parentLi
   }
 
   let externalLinkUrl: string = '';
-  if (parentLinkHref.length > 0 && !isImageAssetUrl(parentLinkHref)) {
+  if (isLightboxLink && parentLinkHref.length > 0) {
+    if (lightboxHref.length === 0) {
+      lightboxHref = parentLinkHref;
+    }
+  } else if (parentLinkHref.length > 0 && !isImageAssetUrl(parentLinkHref)) {
     externalLinkUrl = normalizeAbsoluteLinuxDoUrl(parentLinkHref);
   } else if (parentLinkHref.length > 0 && lightboxHref.length === 0 && isImageAssetUrl(parentLinkHref)) {
     lightboxHref = parentLinkHref;
@@ -1523,6 +1575,32 @@ export function parseDiscourseCooked(cookedHtml: string): RichBlockNode[] {
   return parseDiscourseCookedDepth(cookedHtml, 0);
 }
 
+function collectInlineImageItems(
+  spans: RichInlineSpan[],
+  seen: Set<string>,
+  imgs: RichImageItem[]
+): void {
+  for (let i = 0; i < spans.length; i++) {
+    const sp: RichInlineSpan = spans[i];
+    if (sp.kind !== 'image' || sp.url.length === 0) {
+      continue;
+    }
+    const item: RichImageItem = new RichImageItem(
+      sp.url,
+      sp.imageAlt.length > 0 ? sp.imageAlt : sp.text,
+      sp.imageWidth,
+      sp.imageHeight,
+      sp.imageFullUrl.length > 0 ? sp.imageFullUrl : sp.url,
+      sp.linkUrl
+    );
+    const key: string = item.resolvedFullUrl();
+    if (key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      imgs.push(item);
+    }
+  }
+}
+
 export function extractAllGalleryImages(blocks: RichBlockNode[]): RichImageItem[] {
   const imgs: RichImageItem[] = [];
   const seen: Set<string> = new Set<string>();
@@ -1542,6 +1620,21 @@ export function extractAllGalleryImages(blocks: RichBlockNode[]): RichImageItem[
           }
         }
       }
+      if (b.spans.length > 0) {
+        collectInlineImageItems(b.spans, seen, imgs);
+      }
+      for (let li = 0; li < b.listItems.length; li++) {
+        collectInlineImageItems(b.listItems[li], seen, imgs);
+      }
+      for (let hi = 0; hi < b.tableHeaderRich.length; hi++) {
+        collectInlineImageItems(b.tableHeaderRich[hi], seen, imgs);
+      }
+      for (let ri = 0; ri < b.tableRowsRich.length; ri++) {
+        const row: Array<RichInlineSpan[]> = b.tableRowsRich[ri];
+        for (let ci = 0; ci < row.length; ci++) {
+          collectInlineImageItems(row[ci], seen, imgs);
+        }
+      }
       if (b.innerBlocks.length > 0) {
         walk(b.innerBlocks, depth + 1);
       }
@@ -1551,13 +1644,35 @@ export function extractAllGalleryImages(blocks: RichBlockNode[]): RichImageItem[
   return imgs;
 }
 
+function buildMarkdownImageItem(rawAlt: string, rawDest: string): RichImageItem | null {
+  const target: string = rawDest.trim().replace(/^<|>$/g, '');
+  if (target.length === 0) {
+    return null;
+  }
+  const pipeIdx: number = rawAlt.indexOf('|');
+  const cleanAlt: string = pipeIdx >= 0 ? rawAlt.slice(0, pipeIdx).trim() : rawAlt.trim();
+  const metaPart: string = pipeIdx >= 0 ? rawAlt.slice(pipeIdx + 1) : '';
+  let w: number = 0;
+  let h: number = 0;
+  const dimM: RegExpExecArray | null = /(\d+)\s*[x×]\s*(\d+)/i.exec(metaPart);
+  if (dimM !== null) {
+    w = Number(dimM[1] ?? '0') || 0;
+    h = Number(dimM[2] ?? '0') || 0;
+  }
+  const resolved: string = normalizeAbsoluteLinuxDoUrl(target);
+  if (resolved.length === 0) {
+    return null;
+  }
+  return new RichImageItem(resolved, cleanAlt, w, h, resolved);
+}
+
 function parseInlineMarkdown(input: string): RichInlineSpan[] {
   const spans: RichInlineSpan[] = [];
   if (input.length === 0) {
     return spans;
   }
   const inlineMdPattern: RegExp =
-    /`([^`\n]+)`|\[spoiler\]([\s\S]*?)\[\/spoiler\]|\[([^\]]+)\]\((<[^>\s]+>|[^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|\$([^$\n]+)\$|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>()]+)|:([a-zA-Z0-9_+-]+(?::t[2-6])?):|(@[a-zA-Z0-9_.-]{1,32})/g;
+    /`([^`\n]+)`|\[spoiler\]([\s\S]*?)\[\/spoiler\]|!\[([^\]]*)\]\((<[^>\s]+>|[^)\s]+)\)|\[([^\]]+)\]\((<[^>\s]+>|[^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|\$([^$\n]+)\$|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>()]+)|:([a-zA-Z0-9_+-]+(?::t[2-6])?):|(@[a-zA-Z0-9_.-]{1,32})/g;
 
   let cursor: number = 0;
   let m: RegExpExecArray | null = inlineMdPattern.exec(input);
@@ -1573,29 +1688,39 @@ function parseInlineMarkdown(input: string): RichInlineSpan[] {
         spans.push(new RichInlineSpan('spoiler', spText));
       }
     } else if (m[3] !== undefined && m[4] !== undefined) {
-      const label: string = m[3] ?? '';
-      const rawDest: string = (m[4] ?? '').trim().replace(/^<|>$/g, '');
+      const mdImg: RichImageItem | null = buildMarkdownImageItem(m[3] ?? '', m[4] ?? '');
+      if (mdImg !== null) {
+        const imgSpan: RichInlineSpan = new RichInlineSpan('image', mdImg.alt, mdImg.url);
+        imgSpan.imageAlt = mdImg.alt;
+        imgSpan.imageFullUrl = mdImg.resolvedFullUrl();
+        imgSpan.imageWidth = mdImg.width;
+        imgSpan.imageHeight = mdImg.height;
+        spans.push(imgSpan);
+      }
+    } else if (m[5] !== undefined && m[6] !== undefined) {
+      const label: string = m[5] ?? '';
+      const rawDest: string = (m[6] ?? '').trim().replace(/^<|>$/g, '');
       const url: string = resolveLinkUrlPreservingSpecial(rawDest);
       const isMention: boolean = label.startsWith('@') && url.includes('/u/');
       spans.push(new RichInlineSpan(isMention ? 'mention' : 'link', label, url));
-    } else if (m[5] !== undefined) {
-      const bi: RichInlineSpan = new RichInlineSpan('bold', m[5] ?? '');
+    } else if (m[7] !== undefined) {
+      const bi: RichInlineSpan = new RichInlineSpan('bold', m[7] ?? '');
       bi.italic = true;
       spans.push(bi);
-    } else if (m[6] !== undefined || m[7] !== undefined) {
-      spans.push(new RichInlineSpan('bold', (m[6] ?? m[7]) ?? ''));
-    } else if (m[8] !== undefined) {
-      spans.push(new RichInlineSpan('strike', m[8] ?? ''));
-    } else if (m[9] !== undefined) {
-      spans.push(new RichInlineSpan('italic', m[9] ?? ''));
+    } else if (m[8] !== undefined || m[9] !== undefined) {
+      spans.push(new RichInlineSpan('bold', (m[8] ?? m[9]) ?? ''));
     } else if (m[10] !== undefined) {
-      spans.push(new RichInlineSpan('code', '$' + (m[10] ?? '') + '$'));
-    } else if (m[11] !== undefined || m[12] !== undefined) {
-      const rawUrl: string = (m[11] ?? m[12]) ?? '';
+      spans.push(new RichInlineSpan('strike', m[10] ?? ''));
+    } else if (m[11] !== undefined) {
+      spans.push(new RichInlineSpan('italic', m[11] ?? ''));
+    } else if (m[12] !== undefined) {
+      spans.push(new RichInlineSpan('code', '$' + (m[12] ?? '') + '$'));
+    } else if (m[13] !== undefined || m[14] !== undefined) {
+      const rawUrl: string = (m[13] ?? m[14]) ?? '';
       const bareUrl: string = normalizeAbsoluteLinuxDoUrl(rawUrl);
       spans.push(new RichInlineSpan('link', rawUrl, bareUrl));
-    } else if (m[13] !== undefined) {
-      const code: string = m[13] ?? '';
+    } else if (m[15] !== undefined) {
+      const code: string = m[15] ?? '';
       const hasUni: boolean = LinuxDoEmojiCatalog.shortcodeToUnicode(code).length > 0;
       const isCustom: boolean = LinuxDoEmojiCatalog.isCustomImageEmoji(code);
       if (hasUni || isCustom) {
@@ -1609,8 +1734,8 @@ function parseInlineMarkdown(input: string): RichInlineSpan[] {
       } else {
         spans.push(new RichInlineSpan('text', m[0]));
       }
-    } else if (m[14] !== undefined) {
-      const mentionTok: string = m[14] ?? '';
+    } else if (m[16] !== undefined) {
+      const mentionTok: string = m[16] ?? '';
       const prevChar: string = m.index > 0 ? input.charAt(m.index - 1) : '';
       const validBoundary: boolean = m.index === 0 || /[\s(（\[>:：]/.test(prevChar);
       const uname: string = mentionTok.slice(1);
@@ -1637,20 +1762,7 @@ function parseMarkdownImageLine(trimmed: string): RichImageItem | null {
   if (imgM === null) {
     return null;
   }
-  const rawAlt: string = imgM[1] ?? '';
-  const rawTarget: string = (imgM[2] ?? '').trim();
-  const pipeIdx: number = rawAlt.indexOf('|');
-  const cleanAlt: string = pipeIdx >= 0 ? rawAlt.slice(0, pipeIdx).trim() : rawAlt.trim();
-  const metaPart: string = pipeIdx >= 0 ? rawAlt.slice(pipeIdx + 1) : '';
-  let w: number = 0;
-  let h: number = 0;
-  const dimM: RegExpExecArray | null = /(\d+)\s*[x×]\s*(\d+)/i.exec(metaPart);
-  if (dimM !== null) {
-    w = Number(dimM[1] ?? '0') || 0;
-    h = Number(dimM[2] ?? '0') || 0;
-  }
-  const resolved: string = normalizeAbsoluteLinuxDoUrl(rawTarget);
-  return new RichImageItem(resolved, cleanAlt, w, h, resolved);
+  return buildMarkdownImageItem(imgM[1] ?? '', imgM[2] ?? '');
 }
 
 function splitMarkdownTableRow(line: string): string[] {
@@ -1658,14 +1770,44 @@ function splitMarkdownTableRow(line: string): string[] {
   if (clean.startsWith('|')) {
     clean = clean.slice(1);
   }
-  if (clean.endsWith('|')) {
+  if (clean.endsWith('|') && !clean.endsWith('\\|')) {
     clean = clean.slice(0, clean.length - 1);
   }
-  const rawCells: string[] = clean.split('|');
   const out: string[] = [];
-  for (let i = 0; i < rawCells.length; i++) {
-    out.push(rawCells[i].trim());
+  let buf: string = '';
+  let bracketDepth: number = 0;
+  let inCode: boolean = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch: string = clean.charAt(i);
+    if (ch === '\\' && i + 1 < clean.length) {
+      const nextCh: string = clean.charAt(i + 1);
+      if (nextCh === '|') {
+        buf += '|';
+        i += 1;
+        continue;
+      }
+      buf += ch;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (!inCode) {
+      if (ch === '[') {
+        bracketDepth += 1;
+      } else if (ch === ']' && bracketDepth > 0) {
+        bracketDepth -= 1;
+      } else if (ch === '|' && bracketDepth === 0) {
+        out.push(buf.trim());
+        buf = '';
+        continue;
+      }
+    }
+    buf += ch;
   }
+  out.push(buf.trim());
   return out;
 }
 

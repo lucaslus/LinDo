@@ -283,6 +283,7 @@ export struct ProfileTabView {
   @Prop windowSupportsWide: boolean = false;
   @Prop windowWidthVp: number = 390;
   @Prop hasUpdate: boolean = false;
+  @Prop previewChannel: boolean = false;
   @Prop latestVersion: string = '';
   @Prop betaChecking: boolean = false;
   @Prop echRoutingMode: string = 'smart_auto';
@@ -592,6 +593,10 @@ export struct ProfileTabView {
     }
     if (target === 'beta') {
       this.activeSheet = 'none';
+      if (this.previewChannel) {
+        this.onCheckUpdate();
+        return;
+      }
       if (!this.betaChecking) {
         this.showBetaConfirm = true;
       }
@@ -685,7 +690,8 @@ export struct ProfileTabView {
   }
 
   private async loadMoreRemoteHistory(reset: boolean = false): Promise<void> {
-    if (this.currentUser === null || this.historyLoadingMore || (!reset && !this.historyHasMore)) {
+    if (this.currentUser === null || this.historyLoadingMore ||
+      (!reset && (!this.historyHasMore || this.readHistory.length === 0))) {
       return;
     }
     if (DiscourseClient.getServerRateLimitUntilMs() > Date.now()) {
@@ -2975,18 +2981,20 @@ export struct ProfileTabView {
             })
             this.rowInsetDivider()
 
-            SettingsActionRow({
-              iconName: 'Sparkles',
-              title: 'Beta 版本',
-              valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
-              palette: this.palette,
-              onTap: () => {
-                if (!this.betaChecking) {
-                  this.showBetaConfirm = true;
+            if (!this.previewChannel) {
+              SettingsActionRow({
+                iconName: 'Sparkles',
+                title: 'Beta 版本',
+                valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
+                palette: this.palette,
+                onTap: () => {
+                  if (!this.betaChecking) {
+                    this.showBetaConfirm = true;
+                  }
                 }
-              }
-            })
-            this.rowInsetDivider()
+              })
+              this.rowInsetDivider()
+            }
 
             SettingsActionRow({
               iconName: 'InfoCircle',

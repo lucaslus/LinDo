@@ -20,6 +20,8 @@ export const APP_STORAGE_LEFT_AVOID_VP: string = 'lindoLeftAvoidVp';
 export const APP_STORAGE_RIGHT_AVOID_VP: string = 'lindoRightAvoidVp';
 export const APP_STORAGE_FOLD_STATUS: string = 'lindoFoldStatus';
 export const APP_STORAGE_MEDIA_RECOVERY_EPOCH: string = 'lindoMediaRecoveryEpoch';
+export const APP_STORAGE_FEED_SCROLLING: string = 'lindoFeedListScrolling';
+export const APP_STORAGE_READER_SCROLLING: string = 'lindoReaderListScrolling';
 
 // Match the Android window thresholds. Narrow or tall windows stay single
 // pane, and near-square unfolded windows can use two panes.

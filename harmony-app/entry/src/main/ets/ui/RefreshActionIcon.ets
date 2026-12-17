@@ -11,9 +11,15 @@ export struct RefreshActionIcon {
   @Prop @Watch('resetDone') resetKey: number = 0;
   @State private done: boolean = false;
   @State private angle: number = 0;
+  private wasLoading: boolean = false;
   private doneTimer: number = -1;
 
+  aboutToAppear(): void {
+    this.wasLoading = this.loading;
+  }
+
   aboutToDisappear(): void {
+    this.stopSpinMotion();
     this.resetDone();
   }
 
@@ -31,20 +37,40 @@ export struct RefreshActionIcon {
     }
   }
 
+  private stopSpinMotion(): void {
+    if (this.angle === 0) {
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration: 0, iterations: 1, curve: Curve.Linear }, () => {
+        this.angle = 0;
+      });
+    } catch (_err) {
+      this.angle = 0;
+    }
+    this.angle = 0;
+  }
+
   private syncMotion(): void {
     if (!this.loading || !this.animate) {
-      this.angle = 0;
+      this.stopSpinMotion();
     } else if (this.angle === 0) {
-      this.getUIContext().animateTo({ duration: 850, iterations: -1, curve: Curve.Linear }, () => {
-        this.angle = 360;
-      });
+      try {
+        this.getUIContext().animateTo({ duration: 850, iterations: -1, curve: Curve.Linear }, () => {
+          this.angle = 360;
+        });
+      } catch (_err) {
+        this.angle = 0;
+      }
     }
   }
 
   private syncRefresh(): void {
     this.resetDone();
+    const finished: boolean = this.wasLoading && !this.loading;
+    this.wasLoading = this.loading;
     this.syncMotion();
-    if (!this.loading && !this.failed) {
+    if (finished && !this.failed) {
       this.done = true;
       this.doneTimer = setTimeout(() => {
         this.done = false;
@@ -54,15 +80,29 @@ export struct RefreshActionIcon {
   }
 
   build() {
-    Stack() {
-      LinDoIcon({
-        name: this.done ? 'Check' : 'Refresh', sizeVp: this.sizeVp,
-        color: this.loading ? this.palette.brandGold :
-          (this.done ? this.palette.onSuccessContainer : this.palette.inkSecondary)
-      })
+    if (this.loading) {
+      Stack() {
+        LinDoIcon({
+          name: 'Refresh',
+          sizeVp: this.sizeVp,
+          color: this.palette.brandGold
+        })
+      }
+      .key('refresh_spinning')
+      .rotate({ angle: this.angle })
+      .onAppear(() => this.syncMotion())
+      .onDisAppear(() => this.stopSpinMotion())
+      .accessibilityText('刷新中')
+    } else {
+      Stack() {
+        LinDoIcon({
+          name: this.done ? 'Check' : 'Refresh',
+          sizeVp: this.sizeVp,
+          color: this.done ? this.palette.onSuccessContainer : this.palette.inkSecondary
+        })
+      }
+      .key('refresh_idle')
+      .accessibilityText(this.done ? '刷新完成' : '刷新')
     }
-    .rotate({ angle: this.angle })
-    .onAppear(() => this.syncMotion())
-    .accessibilityText(this.loading ? '刷新中' : (this.done ? '刷新完成' : '刷新'))
   }
 }

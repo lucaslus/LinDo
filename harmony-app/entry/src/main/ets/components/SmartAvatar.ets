@@ -1,5 +1,6 @@
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
 import { EchImage } from './EchImage';
 import {
   DEFAULT_LIGHT_PALETTE,
@@ -10,9 +11,74 @@ import {
   resolveAvatarUrl
 } from '../core/theme/LinDoPalette';
 
+@Component
+struct SmartAnimatedAvatarLayer {
+  @Prop @Watch('resetMotion') animatedUrl: string = '';
+  @Prop sizeVp: number = 38;
+  @Prop radiusVp: number = 19;
+  @Prop @Watch('syncMotionVisibility') visible: boolean = false;
+  @Prop @Watch('syncMotionVisibility') scrollScope: 'none' | 'feed' | 'reader' = 'none';
+  onMotionDecoded: (url: string) => void = () => {};
+  onMotionCleared: () => void = () => {};
+
+  @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('syncMotionVisibility') private foreground: boolean = true;
+  @StorageProp(APP_STORAGE_FEED_SCROLLING) @Watch('syncMotionVisibility') private feedScrolling: boolean = false;
+  @StorageProp(APP_STORAGE_READER_SCROLLING) @Watch('syncMotionVisibility') private readerScrolling: boolean = false;
+  @State private decodedUrl: string = '';
+
+  private isScrollPaused(): boolean {
+    return (this.scrollScope === 'feed' && this.feedScrolling) ||
+      (this.scrollScope === 'reader' && this.readerScrolling);
+  }
+
+  private activeUrl(): string {
+    if (this.animatedUrl.length === 0 || !this.foreground || !this.visible || this.isScrollPaused()) {
+      return '';
+    }
+    return this.animatedUrl;
+  }
+
+  private resetMotion(): void {
+    this.decodedUrl = '';
+    this.onMotionCleared();
+  }
+
+  private syncMotionVisibility(): void {
+    if (this.activeUrl().length === 0 && this.decodedUrl.length > 0) {
+      this.decodedUrl = '';
+      this.onMotionCleared();
+    }
+  }
+
+  build() {
+    if (this.activeUrl().length > 0) {
+      EchImage({
+        url: this.activeUrl(),
+        imgWidth: this.sizeVp,
+        imgHeight: this.sizeVp,
+        radiusVp: this.radiusVp,
+        placeholderBg: '#00000000',
+        allowRecoveryAutoResume: true,
+        onLoadSuccess: () => {
+          const cur: string = this.activeUrl();
+          if (cur.length > 0) {
+            this.decodedUrl = cur;
+            this.onMotionDecoded(cur);
+          }
+        },
+        onLoadFailed: () => {
+          this.resetMotion();
+        }
+      })
+        .opacity(this.decodedUrl.length > 0 && this.decodedUrl === this.activeUrl() ? 1 : 0)
+    }
+  }
+}
+
 /**
  * 1:1 对齐 Android `SmartAvatarAndBadges.kt`：
  * - 通过 `EchImageCache` 走本地 ECH 代理异步加载头像，避免无 VPN 时超时空白；
+ * - 仅开启动态头像且处于展示状态时挂载 `SmartAnimatedAvatarLayer` 监听滚动暂停，静态头像 0 滚动订阅开销；
  * - 精准复刻 LINUX DO 站点视觉规则：`neo` 10% 圆角方头像、官方蓝光晕（#00AEFF）、商家金光晕（#F5BF03）、Flair 角标与首字母兜底。
  */
 @Component
@@ -20,7 +86,8 @@ export struct SmartAvatar {
   @Prop @Watch('resetThumbnail') avatarTemplate: string = '';
   @Prop @Watch('resetMotion') animatedAvatar: string = '';
   @Prop @Watch('resetMotion') motionEnabled: boolean = true;
-  @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('resetMotion') private foreground: boolean = true;
+  @Prop scrollScope: 'none' | 'feed' | 'reader' = 'none';
+  @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) private foreground: boolean = true;
   @State private visible: boolean = false;
   @State private decodedStatic: string = '';
   @State private failedStatic: string = '';
@@ -149,17 +216,19 @@ export struct SmartAvatar {
         }
         // The static layer stays mounted while motion is paused or decoding.
         if (this.motionUrl().length > 0) {
-          EchImage({
-            url: this.motionUrl(),
-            imgWidth: this.sizeVp,
-            imgHeight: this.sizeVp,
+          SmartAnimatedAvatarLayer({
+            animatedUrl: this.motionUrl(),
+            sizeVp: this.sizeVp,
             radiusVp: this.resolveAvatarRadius(),
-            placeholderBg: '#00000000',
-            allowRecoveryAutoResume: true,
-            onLoadSuccess: () => { this.decodedMotion = this.motionUrl(); },
-            onLoadFailed: () => { this.resetMotion(); }
+            visible: this.visible,
+            scrollScope: this.scrollScope,
+            onMotionDecoded: (url: string) => {
+              this.decodedMotion = url;
+            },
+            onMotionCleared: () => {
+              this.resetMotion();
+            }
           })
-            .opacity(this.showingMotion() ? 1 : 0)
         }
       }
       .onVisibleAreaChange([0], (visible: boolean) => {
