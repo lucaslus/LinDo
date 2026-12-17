@@ -265,7 +265,10 @@ desktop_ts = all_stacks or any(
     f.startswith("desktop-tauri/") and not f.startswith("desktop-tauri/src-tauri/")
     for f in substantive
 )
-desktop_rust = all_stacks or any(f.startswith("desktop-tauri/src-tauri/") for f in substantive)
+desktop_rust = all_stacks or any(
+    f.startswith(("desktop-tauri/src-tauri/", "crates/lindo-core/"))
+    for f in substantive
+)
 native_ech = all_stacks or any(f.startswith("native-ech/") for f in substantive)
 compose = all_stacks or any(
     f.startswith(("composeApp/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
@@ -416,6 +419,47 @@ print(m.group(1) if m else '')
     echo "ERROR: Android versionCode ($gradle_code) != DEFAULT_APP_BUILD ($kt_code)" >&2
     return 1
   fi
+  if [[ -f "harmony-app/AppScope/app.json5" ]]; then
+    python3 - \
+      harmony-app/AppScope/app.json5 \
+      harmony-app/oh-package.json5 \
+      harmony-app/entry/oh-package.json5 \
+      harmony-app/entry/src/main/ets/core/copy/LinDoCopy.ets \
+      harmony-app/entry/src/main/ets/core/update/AppUpdateManager.ets \
+      harmony-app/entry/src/main/ets/core/diagnostics/DiagnosticLogger.ets <<'PYHARM'
+import json, re, sys
+
+app_cfg = json.load(open(sys.argv[1], encoding="utf-8"))["app"]
+root_pkg = json.load(open(sys.argv[2], encoding="utf-8"))
+entry_pkg = json.load(open(sys.argv[3], encoding="utf-8"))
+copy_src = open(sys.argv[4], encoding="utf-8").read()
+upd_src = open(sys.argv[5], encoding="utf-8").read()
+diag_src = open(sys.argv[6], encoding="utf-8").read()
+
+ver_core = str(app_cfg["versionName"]).strip()
+vcode = int(app_cfg["versionCode"])
+assert str(root_pkg["version"]).strip() == ver_core, f"harmony oh-package mismatch: {root_pkg['version']} != {ver_core}"
+assert str(entry_pkg["version"]).strip() == ver_core, f"harmony entry oh-package mismatch: {entry_pkg['version']} != {ver_core}"
+
+copy_ver = re.search(r"VERSION_LABEL\s*:\s*string\s*=\s*'([^']+)'", copy_src).group(1).lstrip("v")
+copy_bld = int(re.search(r"BUILD_NUMBER\s*:\s*number\s*=\s*(\d+)", copy_src).group(1))
+upd_ver = re.search(r"static readonly CURRENT_VERSION\s*:\s*string\s*=\s*'([^']+)'", upd_src).group(1)
+upd_bld = int(re.search(r"static readonly CURRENT_BUILD_NUMBER\s*:\s*number\s*=\s*(\d+)", upd_src).group(1))
+upd_vcode = int(re.search(r"static readonly CURRENT_HARMONY_VERSION_CODE\s*:\s*number\s*=\s*(\d+)", upd_src).group(1))
+diag_ver = re.search(r"DEFAULT_APP_VERSION_NAME\s*:\s*string\s*=\s*'([^']+)'", diag_src).group(1)
+diag_bld = int(re.search(r"DEFAULT_APP_BUILD\s*:\s*number\s*=\s*(\d+)", diag_src).group(1))
+
+assert copy_ver == upd_ver == diag_ver, f"Harmony display versions differ: {copy_ver}, {upd_ver}, {diag_ver}"
+assert copy_ver.split("-", 1)[0].split("+", 1)[0] == ver_core, f"Harmony core mismatch: {copy_ver} vs {ver_core}"
+assert copy_bld == upd_bld == diag_bld, f"Harmony build numbers differ: {copy_bld}, {upd_bld}, {diag_bld}"
+parts = [int(x) for x in ver_core.split(".")[:2]]
+expected_vcode = parts[0] * 1_000_000 + parts[1] * 1_000 + copy_bld
+assert vcode == upd_vcode == expected_vcode, f"Harmony versionCode mismatch: app={vcode} upd={upd_vcode} expected={expected_vcode}"
+print(f"Harmony manifests: ver={upd_ver} core={ver_core} build={copy_bld} versionCode={vcode}")
+PYHARM
+    python3 scripts/validate_harmony_version_json.py --self-test || return 1
+    python3 scripts/validate_harmony_version_json.py website/public/harmony-version.json || return 1
+  fi
 }
 
 check_desktop_ts_typecheck() {
@@ -465,6 +509,9 @@ check_desktop_frontend() {
 }
 
 check_desktop_rust() {
+  cd "$ROOT_DIR/crates/lindo-core" || return 1
+  cargo test --locked --lib || return 1
+  cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1
 }
@@ -495,6 +542,8 @@ PYJUNIT
 
 check_android_unit() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
   local unit_classes=()

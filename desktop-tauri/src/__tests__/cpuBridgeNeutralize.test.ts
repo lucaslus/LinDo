@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 const ROOT = path.resolve(__dirname, "../..");
-const BRIDGE_RS = fs.readFileSync(path.join(ROOT, "src-tauri/src/bridge.rs"), "utf8");
+const BRIDGE_RS = fs.readFileSync(path.join(ROOT, "../crates/lindo-core/src/bridge.rs"), "utf8");
 const MACOS_BRIDGE_M = fs.readFileSync(
   path.join(ROOT, "src-tauri/native/macos_webkit_bridge.m"),
   "utf8"

@@ -1,0 +1,142 @@
+import { describe, it, expect } from '@ohos/hypium';
+import { stripHtmlToPlainText } from '../main/ets/core/model/LinuxDoModels';
+import {
+  RichBlockNode,
+  RichImageItem,
+  RichInlineSpan,
+  extractAllGalleryImages,
+  parseDiscourseCooked,
+  parseMarkdownToRichBlocks,
+  sanitizeSafeCssColor,
+} from '../main/ets/core/render/DiscourseRichParser';
+
+export default function discourseRichParserTest(): void {
+  describe('DiscourseRichParserSuite', () => {
+    it('regression_nonSelfClosingHrDoesNotSwallowFollowingParagraph', 0, () => {
+      const html: string = '<p>段落一</p><hr><p>段落二必须完整保留</p>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      let hasDivider: boolean = false;
+      let hasSecondPara: boolean = false;
+      for (let i: number = 0; i < blocks.length; i++) {
+        const b: RichBlockNode = blocks[i];
+        if (b.kind === 'divider') {
+          hasDivider = true;
+        }
+        if (b.kind === 'paragraph') {
+          const text: string = b.spans.map((s) => s.text).join('');
+          if (text.includes('段落二必须完整保留')) {
+            hasSecondPara = true;
+          }
+        }
+      }
+      expect(hasDivider).assertTrue();
+      expect(hasSecondPara).assertTrue();
+    });
+
+    it('parsesHeadingsCodeBlocksDetailsAndQuotes', 0, () => {
+      const html: string =
+        '<h2>章节标题</h2>' +
+        '<pre><code class="lang-ts">const x = 1;</code></pre>' +
+        '<details><summary>展开详情</summary><p>隐藏正文</p></details>' +
+        '<aside class="quote" data-username="alice" data-post="2" data-topic="99"><blockquote><p>引用内容</p></blockquote></aside>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      const kinds: string[] = blocks.map((b) => b.kind);
+      expect(kinds.includes('heading')).assertTrue();
+      expect(kinds.includes('code')).assertTrue();
+      expect(kinds.includes('details')).assertTrue();
+      expect(kinds.includes('quote')).assertTrue();
+    });
+
+    it('extractsGalleryImagesFromCookedHtml', 0, () => {
+      const html: string =
+        '<p><a class="lightbox" href="https://cdn.ldstatic.com/original/1.png">' +
+        '<img src="https://cdn.ldstatic.com/optimized/1.png" width="800" height="600" alt="demo">' +
+        '</a></p>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      const images: RichImageItem[] = extractAllGalleryImages(blocks);
+      expect(images.length).assertEqual(1);
+      expect(images[0].fullUrl).assertContain('cdn.ldstatic.com');
+    });
+
+    it('preservesLightboxOriginalAndAltWithoutRenderingUploadMetadata', 0, () => {
+      const link: string = '<a class="lightbox" href="https://cdn.ldstatic.com/original/1.png">' +
+        '<img src="https://cdn.ldstatic.com/optimized/1.png" alt="展开后的布局">' +
+        '<div class="meta"><span class="filename">screenshot.png</span>' +
+        '<span class="informations">1920×1926 520 KB</span></div></a>';
+      for (const html of [link + '<p>图片后正文</p>', '<p>图片前文字' + link + '图片后正文</p>']) {
+        const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+        const images: RichImageItem[] = extractAllGalleryImages(blocks);
+        expect(images.length).assertEqual(1);
+        expect(images[0].fullUrl).assertEqual('https://cdn.ldstatic.com/original/1.png');
+        expect(images[0].alt).assertEqual('展开后的布局');
+        const visibleText: string = blocks.map((block) => block.spans.map((span) => span.text).join('')).join('');
+        expect(visibleText.includes('图片后正文')).assertTrue();
+        expect(visibleText.includes('screenshot.png') || visibleText.includes('520 KB')).assertFalse();
+      }
+    });
+
+    it('sanitizesSafeCssColorAndRejectsInjection', 0, () => {
+      expect(sanitizeSafeCssColor('#3b82f6')).assertEqual('#3B82F6');
+      expect(sanitizeSafeCssColor('rgb(10, 20, 30)')).assertEqual('#0A141E');
+      expect(sanitizeSafeCssColor('url(javascript:alert(1))')).assertEqual('');
+    });
+
+    it('rendersImagesInsideHtmlTablesAndListsWhileStrippingLightboxMetadata', 0, () => {
+      const html: string =
+        '<table><thead><tr><th>示例图</th><th>说明</th></tr></thead>' +
+        '<tbody><tr>' +
+        '<td><a class="lightbox" href="https://cdn.ldstatic.com/original/table1.png">' +
+        '<img src="https://cdn.ldstatic.com/optimized/table1_2_320x200.png" width="320" height="200" alt="表内截图">' +
+        '<div class="meta"><span class="filename">snap.png</span><span class="informations">1920×1080 1.05 MB</span></div>' +
+        '</a></td>' +
+        '<td>状态正常</td>' +
+        '</tr></tbody></table>' +
+        '<ul><li>列表截图：<img src="https://cdn.ldstatic.com/original/list1.png" width="240" height="180" alt="列表图"></li></ul>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      const tableNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'table');
+      const listNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'list');
+      expect(tableNode !== undefined).assertTrue();
+      expect(listNode !== undefined).assertTrue();
+
+      const cellSpans: RichInlineSpan[] = (tableNode as RichBlockNode).tableRowsRich[0][0];
+      expect(cellSpans.some((sp) => sp.kind === 'image' && sp.imageFullUrl === 'https://cdn.ldstatic.com/original/table1.png')).assertTrue();
+      const leakedMeta: string = cellSpans.map((sp) => sp.text).join('');
+      expect(leakedMeta.includes('snap.png') || leakedMeta.includes('1.05 MB')).assertFalse();
+
+      const listSpans: RichInlineSpan[] = (listNode as RichBlockNode).listItems[0];
+      expect(listSpans.some((sp) => sp.kind === 'image' && sp.url === 'https://cdn.ldstatic.com/original/list1.png')).assertTrue();
+
+      const gallery: RichImageItem[] = extractAllGalleryImages(blocks);
+      expect(gallery.length).assertEqual(2);
+      expect(gallery[0].resolvedFullUrl()).assertEqual('https://cdn.ldstatic.com/original/table1.png');
+      expect(gallery[1].resolvedFullUrl()).assertEqual('https://cdn.ldstatic.com/original/list1.png');
+    });
+
+    it('parsesMarkdownTableImagesWithDimensionPipeAndStripsMetaInPlainText', 0, () => {
+      const md: string =
+        '| 截图 | 说明 |\n' +
+        '| --- | --- |\n' +
+        '| ![预览|640x360](https://cdn.ldstatic.com/a.png) | 正常 |';
+      const blocks: RichBlockNode[] = parseMarkdownToRichBlocks(md);
+      const tableNode: RichBlockNode | undefined = blocks.find((b) => b.kind === 'table');
+      expect(tableNode !== undefined).assertTrue();
+      expect((tableNode as RichBlockNode).tableHeaderRich.length).assertEqual(2);
+      expect((tableNode as RichBlockNode).tableRowsRich[0].length).assertEqual(2);
+      const imgSpan: RichInlineSpan | undefined = (tableNode as RichBlockNode).tableRowsRich[0][0].find((s) => s.kind === 'image');
+      expect(imgSpan !== undefined).assertTrue();
+      expect((imgSpan as RichInlineSpan).imageWidth).assertEqual(640);
+      expect((imgSpan as RichInlineSpan).imageHeight).assertEqual(360);
+      expect((imgSpan as RichInlineSpan).url).assertEqual('https://cdn.ldstatic.com/a.png');
+      const gallery: RichImageItem[] = extractAllGalleryImages(blocks);
+      expect(gallery.length).assertEqual(1);
+      expect(gallery[0].url).assertEqual('https://cdn.ldstatic.com/a.png');
+
+      const plain: string = stripHtmlToPlainText(
+        '<p>正文<a class="lightbox" href="https://linux.do/uploads/x.png"><img src="x.png" alt="配图"><div class="meta"><span class="filename">hero.png</span><span class="informations">1280×720 840 KB</span></div></a></p>',
+        false
+      );
+      expect(plain.includes('正文')).assertTrue();
+      expect(plain.includes('hero.png') || plain.includes('840 KB') || plain.includes('1280×720')).assertFalse();
+    });
+  });
+}

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LINUX DO 原生鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Lindo 主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Lindo"
+    }
+  ]
+}

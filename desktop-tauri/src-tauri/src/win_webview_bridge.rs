@@ -337,7 +337,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             let raw = url.to_string();
             tauri::async_runtime::spawn(async move {
                 if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
-                    let _ = engine.handle_window_redirect(&app, &raw, left_site_window).await;
+                    let host = crate::tauri_host(&app);
+                    let _ = engine.handle_window_redirect(&host, &raw, left_site_window).await;
                 }
             });
             false
@@ -488,8 +489,9 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 if reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     NAVIGATION_ERROR.store(reason.0, Ordering::Release);
                     let recent = lindo_ech::proxy::recent_forum_proxy_stage().unwrap_or("none");
+                    let host = crate::tauri_host(&app);
                     crate::bridge::emit_diag(
-                        &app, "WARN", "NET", "WebView2Navigation", "主文档未收到 HTTP 响应",
+                        &host, "WARN", "NET", "WebView2Navigation", "主文档未收到 HTTP 响应",
                         Some(&format!("code={} recentForumProxy={recent}", reason.0)),
                     );
                 }

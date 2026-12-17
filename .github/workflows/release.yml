@@ -48,7 +48,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop-tauri/src-tauri -> target"
+          workspaces: |
+            crates/lindo-core -> target
+            desktop-tauri/src-tauri -> target
           key: macos-dual
 
       - uses: astral-sh/setup-uv@v5
@@ -62,8 +64,9 @@ jobs:
           pnpm tsc --noEmit
 
       - name: Run Rust unit tests (arm64 host)
-        working-directory: desktop-tauri/src-tauri
-        run: cargo test --locked --lib
+        run: |
+          cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib
+          cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib
 
       - name: Build & package macOS arm64 + x64 (.zip & .dmg)
         working-directory: desktop-tauri
@@ -292,12 +295,17 @@ jobs:
           "CMAKE_TOOLCHAIN_FILE=$toolchainNorm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-Content $toolchainPath
 
-      - name: Run Windows Rust unit tests (RSA + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
+      - name: Run Windows lindo-core Rust unit tests
         shell: pwsh
         run: |
           rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib --target ${{ matrix.target }}
+
+      - name: Run Windows Desktop Rust unit tests (RSA + Release Asset Parser)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }}
 
       - name: Build Windows NSIS (-setup.exe) & MSI installers
         working-directory: desktop-tauri
@@ -426,7 +434,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop-tauri/src-tauri -> target"
+          workspaces: |
+            crates/lindo-core -> target
+            desktop-tauri/src-tauri -> target
           key: linux-${{ matrix.arch }}
 
       - name: Install frontend dependencies & verify TypeScript
@@ -435,11 +445,11 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm tsc --noEmit
 
-      - name: Run Linux Rust unit tests (Bridge + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
+      - name: Run Linux Rust unit tests (lindo-core + Bridge + Release Asset Parser)
         run: |
           rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
+          cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib --target ${{ matrix.target }}
+          cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }}
 
       - name: Build Linux DEB, RPM & AppImage bundles
         working-directory: desktop-tauri

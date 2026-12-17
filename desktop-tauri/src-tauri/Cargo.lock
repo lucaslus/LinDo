@@ -2313,6 +2313,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "lindo-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "cc",
+ "chrono",
+ "cookie",
+ "dirs 6.0.0",
+ "jni",
+ "lindo_ech",
+ "log",
+ "rand 0.8.8",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winreg",
+]
+
+[[package]]
 name = "lindo-desktop"
 version = "1.1.67"
 dependencies = [
@@ -2327,6 +2351,7 @@ dependencies = [
  "gtk",
  "javascriptcore-rs",
  "libc",
+ "lindo-core",
  "lindo_ech",
  "log",
  "rand 0.8.8",

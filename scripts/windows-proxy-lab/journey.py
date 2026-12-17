@@ -24,11 +24,15 @@ def stage(path, version):
     # Stage only test sources in a fresh directory. Never edit the checkout or release binaries.
     ref = BASE if version == 'old' else 'HEAD'
     archive = path / 'source.tar'
-    subprocess.run(['git', 'archive', '-o', archive, ref, 'native-ech', 'desktop-tauri/src-tauri',
-                    'composeApp/src/androidMain/assets'], cwd=ROOT, check=True)
+    archive_paths = ['native-ech', 'desktop-tauri/src-tauri', 'composeApp/src/androidMain/assets']
+    if version != 'old':
+        archive_paths.append('crates/lindo-core')
+    subprocess.run(['git', 'archive', '-o', archive, ref, *archive_paths], cwd=ROOT, check=True)
     subprocess.run(['tar', '-xf', archive], cwd=path, check=True)
     native = path / 'native-ech'
     desktop = path / 'desktop-tauri/src-tauri'
+    core = path / 'crates/lindo-core'
+    core_src = (core / 'src') if core.is_dir() else (desktop / 'src')
     # Reuse native-ech's existing BoringSSL test server / ECH key pair and enable
     # its two dev dependencies in this copy. Real gateway and certificate validation.
     replace(native / 'Cargo.toml', '[dev-dependencies]', '')
@@ -53,14 +57,27 @@ def stage(path, version):
     doh = native / 'src/doh.rs'
     signature = 'pub async fn get_ech_and_sticky_ip(&self) -> Result<(Vec<u8>, Ipv4Addr), String> {'
     replace(doh, signature, signature + '\n        if cfg!(windows) { return Err("offline lab".into()); }')
-    replace(desktop / 'src/legacy.rs', 'let base = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));\n    let dir = base.join(".lindo");',
+    replace(core_src / 'legacy.rs', 'let base = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));\n    let dir = base.join(".lindo");',
             'let dir = std::path::PathBuf::from(std::env::var_os("LINDO_LAB_HOME").unwrap());')
     # A transport-level retry of a GET is distinct from a second app navigation.
     replace(desktop / 'src/win_webview_bridge.rs', 'wv.navigate(parsed)',
             'if parsed.path().starts_with("/session/otp/") { lindo_ech::lab::OTP_NAVIGATIONS.fetch_add(1, Ordering::SeqCst); }\n            wv.navigate(parsed)')
-    with (desktop / 'src/bridge.rs').open('a', encoding='utf-8') as f:
-        f.write('\n#[cfg(all(test, windows))]\n#[path = "lab.rs"] mod lab;\n')
-    (desktop / 'src/lab.rs').write_bytes((LAB / 'journey.rs').read_bytes())
+    if core.is_dir():
+        with (desktop / 'src/lib.rs').open('a', encoding='utf-8') as f:
+            f.write('\n#[cfg(all(test, windows))]\n#[path = "lab.rs"] mod lab;\n')
+        lab_src = (LAB / 'journey.rs').read_text(encoding='utf-8')
+        lab_src = (
+            'use crate::bridge::*;\nuse serde_json::{json, Value};\n'
+            + lab_src
+                .replace('engine.request(app,', 'engine.request(&crate::tauri_host(app),')
+                .replace('engine.handle_auth_redirect(&app,', 'engine.handle_auth_redirect(&crate::tauri_host(&app),')
+                .replace('BridgeEngine::bind_app_handle(&handle);', 'crate::bind_tauri_app(&handle);')
+        )
+        (desktop / 'src/lab.rs').write_text(lab_src, encoding='utf-8')
+    else:
+        with (desktop / 'src/bridge.rs').open('a', encoding='utf-8') as f:
+            f.write('\n#[cfg(all(test, windows))]\n#[path = "lab.rs"] mod lab;\n')
+        (desktop / 'src/lab.rs').write_bytes((LAB / 'journey.rs').read_bytes())
     return desktop
 
 

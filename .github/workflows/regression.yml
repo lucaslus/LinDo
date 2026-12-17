@@ -72,13 +72,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            crates/lindo-core -> target
             desktop-tauri/src-tauri -> target
             native-ech -> target
           key: regression-${{ matrix.os }}
 
+      - name: Run lindo-core Rust unit tests & platform compile gate
+        run: cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib
+
       - name: Run Desktop Rust unit tests & platform compile gate
-        working-directory: desktop-tauri/src-tauri
-        run: cargo test --locked --lib
+        run: cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib
 
       - name: Run native-ech Rust gateway tests (ECH rotation, DoH & proxy)
         if: runner.os == 'Linux'

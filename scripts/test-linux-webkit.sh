@@ -21,7 +21,7 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --env WEBKIT_DISABLE_DMABUF_RENDERER=1 --env LIBGL_ALWAYS_SOFTWARE=1 \
   --volume "$dist:/site:ro" --volume "$fixtures:/fixtures:ro" \
   --volume "$artifacts:/artifacts:rw" \
-  --volume "$root/desktop-tauri/src-tauri/src/platform_bridge.rs:/src/platform_bridge.rs:ro" \
+  --volume "$root/crates/lindo-core/src/platform_bridge.rs:/src/platform_bridge.rs:ro" \
   "$image" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' \
   /usr/bin/python3 /fixtures/run.py
 echo "Linux WebKitGTK verification screenshots written to: $artifacts"

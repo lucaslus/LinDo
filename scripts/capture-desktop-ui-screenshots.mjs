@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(REPO_ROOT, "desktop-tauri", "dist");
-const PLATFORM_BRIDGE_RS = path.join(REPO_ROOT, "desktop-tauri", "src-tauri", "src", "platform_bridge.rs");
+const PLATFORM_BRIDGE_RS = path.join(REPO_ROOT, "crates", "lindo-core", "src", "platform_bridge.rs");
 const OUT_DIR = process.env.LINDO_UI_SCREENSHOT_DIR
   ? path.resolve(process.env.LINDO_UI_SCREENSHOT_DIR)
   : path.join(REPO_ROOT, "build", "ui-verify", "desktop");

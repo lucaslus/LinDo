@@ -3,7 +3,13 @@ package do_.linux.lindo.core.links
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.net.URLDecoder
 
@@ -32,6 +38,17 @@ object AndroidDeepLinkPolicy {
     private val safeSlugRegex = Regex("^[a-zA-Z0-9_-]{1,48}$")
 
     fun extractInAppRouteUrl(rawUri: String?): String? {
+        if (NativeLindoCoreBridge.loaded) {
+            val value = NativeLindoCoreBridge.callSync(
+                "extract_in_app_route_url",
+                buildJsonObject {
+                    put("uri", rawUri?.let(::JsonPrimitive) ?: JsonNull)
+                }
+            )
+            if (value != null) {
+                return if (value is JsonNull) null else value.jsonPrimitive.contentOrNull
+            }
+        }
         val trimmed = rawUri?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > 2048) return null
         if (trimmed.any { it.code < 32 || it.isWhitespace() }) return null

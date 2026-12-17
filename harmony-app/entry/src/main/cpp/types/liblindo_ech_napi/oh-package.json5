@@ -1,0 +1,6 @@
+{
+  "name": "liblindo_ech_napi.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "LinDo BoringSSL ECH Gateway NAPI bindings for HarmonyOS"
+}

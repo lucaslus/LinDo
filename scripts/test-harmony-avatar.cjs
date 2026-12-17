@@ -1,0 +1,554 @@
+// Run with DevEco installed. Optional first argument is an older entry/src/main/ets directory.
+// Use the actual ArkTS loader & bridge with deterministic transport, OS and ImageKit doubles.
+// Times end at binding the image source. This does not simulate the display or frame rate.
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const devEco = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
+const ts = require(path.join(devEco, 'tools/hvigor/hvigor/node_modules/typescript'))
+const fs = require('fs'), crypto = require('crypto')
+const root = path.resolve(process.argv[2] || path.join(__dirname,'../harmony-app/entry/src/main/ets')) + '/'
+const legacy = !fs.existsSync(root+'core/network/ImageDownloadQueue.ets')
+const read = name => fs.readFileSync(root + name + '.ets','utf8')
+const noop = () => {}
+const defaultMocks = new Proxy({}, {get:()=>noop})
+const lib = {
+  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}},
+  util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
+  NotificationItem:class {}, sha256Hex:s=>crypto.createHash('sha256').update(s).digest('hex'),
+  asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
+}
+function load(name, src=read(name)) {
+  const code=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
+  let exports={}
+  new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true})
+  Object.assign(lib,exports)
+  return exports
+}
+load('core/site/LinuxDoEmojiCatalog')
+load('core/model/LinuxDoModels')
+load('core/network/WebBridgeContract')
+const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
+const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
+const {DiscourseClient:C}=load('core/network/DiscourseClient')
+const state=load('state/AppState')
+const part = (src,start,end) => {
+  const a=src.indexOf(start), b=src.indexOf(end,a+start.length)
+  assert.ok(a>=0 && b>a, start)
+  return src.slice(a,b)
+}
+const tick=()=>new Promise(res=>setImmediate(res))
+const {resolveAvatarUrl}=load('core/theme/LinDoPalette')
+let store=new Map(), log=[], hook=[], counts={}, start=1700000000000, now=start, seq=0, tasks=new Map(), shortWrite=false,failDecode=false,delay=100,peak=0,active=0,peakHost=0,hosts=new Map()
+const data=Buffer.alloc(1200,1)
+const op=k=>counts[k]=(counts[k]||0)+1
+lib.fileIo={accessSync:p=>{op('access');return store.has(p)}, statSync:p=>{op('stat');return {size:store.get(p)||0}},
+  openSync:p=>{op('open');return {fd:p}}, writeSync:(p,a)=>{op('write');store.set(p,a.byteLength);return a.byteLength},
+  closeSync:()=>op('close'),renameSync:(p,q)=>{op('rename');store.set(q,store.get(p));store.delete(p)}, OpenMode:{CREATE:1,TRUNC:2,WRITE_ONLY:4}}
+Object.assign(lib.fileIo,{
+  stat:async p=>{op('asyncStat'); if(!store.has(p))throw Error('ENOENT');return {size:store.get(p)}},
+  open:async p=>{op('asyncOpen');return {fd:p}},
+  write:async (p,a)=>{op('asyncWrite');store.set(p,a.byteLength);return a.byteLength-Number(shortWrite)},
+  close:async()=>op('asyncClose'),rename:async(p,q)=>{op('asyncRename');store.set(q,store.get(p));store.delete(p)},
+  unlink:async p=>store.delete(p),listFileSync:()=>[...store.keys()].map(p=>path.basename(p)),unlinkSync:p=>store.delete(p)
+})
+lib.image={createImageSource:()=>({
+  getImageInfo:async()=>({size:{width:144,height:144}}),
+  createPixelMap:async()=>{op('decode');if(failDecode)throw Error('decode');return {getPixelBytesNumber:()=>144*144*4}},
+  release:async()=>op('release')
+})}
+lib.fileUri={getUriFromPath:p=>{op('uri');return 'file://'+p}}
+lib.util.Base64Helper=class{decodeSync(s){return Buffer.from(s,'base64')}}
+lib.EchGatewayBridge={__proto__:defaultMocks,setBusyChecker:noop,extractHostFromUrl:s=>new URL(s).hostname,isGatewayActive:()=>false}
+const {DiagnosticLogger:logger}=load('core/diagnostics/DiagnosticLogger')
+logger.recordMediaObservation=(status,ms,via)=>hook.push({status,ms,via})
+logger.warn=logger.debug=logger.info=noop
+const mockReq=async url=>{
+  let m={url,dispatched:now-start}
+  log.push(m)
+  const host=new URL(url).hostname
+  hosts.set(host,(hosts.get(host)||0)+1)
+  peakHost=Math.max(peakHost,hosts.get(host))
+  peak=Math.max(peak,++active)
+  await new Promise(r=>setTimeout(r,delay))
+  hosts.set(host,hosts.get(host)-1)
+  active--
+  m.returned=now-start
+}
+lib.http={createHttp:()=>({request:async(url,opts)=>{await mockReq(url);return {responseCode:200,result:data.buffer,header:{'content-type':'image/png'}}},destroy:noop}),RequestMethod:{GET:'GET'},HttpDataType:{ARRAY_BUFFER:1}}
+if(!legacy){
+  load('core/network/AvatarMemoryCache')
+  load('core/network/ImageDownloadQueue')
+}
+const {EchImageCache:K}=load('core/network/EchImageCache')
+const ui=read('components/EchImage')
+const {Cell}=load('ui','import {ArkWebApiBridge,EchImageCache,fileUri,AvatarTiming,DiagnosticLogger} from "native"; export class Cell {'+
+  part(ui,'  aboutToDisappear()', '  private onForegroundChanged(')+
+  (legacy?'':part(ui,'  private onMediaRecoveryEpochChanged()', '  private cancelRequest('))+
+  part(ui,legacy?'  private trySyncCachedUri(':'  private cancelRequest(', '  private revealDecodedImage(')+'}')
+const {Avatar}=load('avatar','import {resolveAvatarUrl,normalizeAbsoluteLinuxDoUrl,DiscourseClient} from "mock"; export class Avatar {'+
+  part(read('components/SmartAvatar'),'  private avatarUrl()', '  private showingMotion(')+'}')
+const b=B.shared()
+b.originReady=true
+b.controller={runJavaScript:async script=>{
+ const location={origin:'https://linux.do'},window={location,LinDoJsBridge:{onBinaryResult:(id,ok,msg)=>b.completeBinaryRequest(id,ok,msg)}}
+ const fetch=async(url,opts)=>{await mockReq(url);return {ok:true,status:200,headers:{get:()=>null},blob:async()=>({size:data.length})}}
+ class FileReader{readAsDataURL(){this.result='data:image/png;base64,'+data.toString('base64');this.onloadend()}}
+ new Function('window','location','fetch','FileReader',script)(window,location,fetch,FileReader)
+}}
+global.setTimeout=(fn,ms)=>{let id=++seq;tasks.set(id,{id,t:now+ms,fn});return id}
+global.clearTimeout=id=>tasks.delete(id)
+Date.now=()=>now
+K.cacheDir='/mock'
+const urls=(type,n)=>Array.from({length:n},(_,i)=> type==='avatar'?resolveAvatarUrl('/user_avatar/linux.do/test'+i+'/{size}/1.png',144):
+ type==='emoji'?'https://linux.do/images/emoji/twemoji/test'+i+'.png?v=12':
+ type==='cdnemoji'?'https://cdn.ldstatic.com/images/emoji/twemoji/test'+i+'.png?v=12':
+ type==='motion'?'https://linux.do/user_avatar/linux.do/test'+i+'/original/1.gif':
+ type==='post'?'https://linux.do/uploads/default/test'+i+'.png': 'https://cdn.ldstatic.com/photos/img'+i+'.png')
+const get=(url,cb,autoComplete=true)=>{
+ let cell=Object.assign(new Cell(),{url,fallbackUrl:'',localUri:'',loadSeq:0,showLoadingIcon:false,
+   staticAvatar:url.startsWith('https://cdn.ldstatic.com/user_avatar/'),fadeTimerId:-1,shimmerTimerId:-1,
+   onLoadFailed:noop,onLoadFailureDetailed:noop})
+ Object.defineProperty(cell,'loaded',{set(f){if(f){cb(now-start);if(!legacy && autoComplete)cell.reportAvatar(true)}}})
+ cell.startLoad(true)
+ return cell
+}
+async function drain(){
+ for(let i=0;i<2000;i++){
+   await tick()
+   if(!tasks.size)return
+   let task=[...tasks.values()].sort((a,b)=>a.t-b.t||a.id-b.id)[0]
+   tasks.delete(task.id)
+   now=task.t
+   task.fn()
+ }
+ throw Error('timer overflow')
+}
+function reset(warm='cold',fg=true) {
+  assert.equal(tasks.size,0)
+  start=now+=30000
+  counts={};log=[];hook=[];peak=0;peakHost=0
+  if(warm!=='warm'){K.memoryUriMap.clear();K.pathMap.clear();lib.AvatarMemoryCache?.clear()}
+  if(warm==='cold')store.clear()
+  K.writesSincePrune=0
+  N.resetForTest()
+  logger.clear()
+  b.lastForegroundFinishedAtMs=fg?now:0
+}
+function settled() {
+  assert.equal(K.inFlight.size,0)
+  assert.equal(active,0)
+  if(!legacy){
+    assert.equal(K.queue.waiting.length,0)
+    assert.equal(K.queue.active.length,0)
+    assert.ok(peak<=8 && peakHost<=6)
+  } else assert.equal(K.activeCount,0)
+}
+async function scenario(name,type,n,fg=true,warm='cold',abandon=false) {
+  reset(warm,fg)
+  const pre=urls(type,n),target=urls('avatar',6)
+  const others=pre.map(url=>get(url,noop))
+  // Let requests start, then leave the old list before the first response.
+  await tick()
+  if(abandon)others.forEach(c=>c.aboutToDisappear())
+  const waits=[]
+  const cells=target.map(url=>get(url,t=>waits.push(t)))
+  await drain()
+  settled()
+  assert.equal(waits.length,6)
+  assert.ok(hook.every(item=>item.ms===delay))
+  if(!legacy){
+    assert.ok(cells.every(c=>c.avatarPixels))
+    for (const key of ['access','stat','open','write','close','rename']) assert.equal(counts[key]||0,0)
+    if(warm==='warm'){
+      assert.equal(counts.asyncStat||0,0)
+      assert.equal(counts.decode||0,0)
+    }
+    if(warm!=='cold')assert.equal(log.length,0)
+    if(type==='emoji')assert.ok(log.every(r=>r.url.startsWith('https://cdn.ldstatic.com/')))
+    if(abandon)assert.ok(log.length<=12)
+    if(warm==='cold')assert.ok(waits.at(-1)<=(name==='stale'?delay+80:delay*3))
+    assert.equal(counts.decode,counts.release)
+  }
+  console.log(name,JSON.stringify({first:waits[0],last:waits.at(-1),requests:log.length,peak,peakHost,counts}))
+  if(!legacy && name==='body')console.log('diagnostic',logger.summarizeAvatars(now))
+}
+async function mixed(){
+  reset()
+  const ready=[],thumbs=urls('avatar',6),animated=urls('motion',6)
+  for(let i=0;i<6;i++){
+    const row=Object.assign(new Avatar(),{visible:true,motionEnabled:true,foreground:true,animatedAvatar:animated[i],
+      avatarTemplate:thumbs[i],sizeVp:38,palette:{isLightweight:false},decodedStatic:'',failedStatic:''})
+    let started=false
+    const animate=()=>{if(!started&&row.motionUrl()){started=true;get(row.motionUrl(),noop)}}
+    get(row.avatarUrl(),t=>{ready.push(t);row.decodedStatic=thumbs[i];animate()})
+    animate()
+  }
+  await drain()
+  settled()
+  assert.equal(log.length,12)
+  assert.equal(ready.length,6)
+  if(!legacy)assert.equal(ready.at(-1),delay)
+  console.log('mixed motion',JSON.stringify({ready,requests:log.length}))
+}
+async function checkInline() {
+  const chat=read('components/ChatPanelOverlay'), post=read('components/PostRichContent')
+  const visible=source=>'changeVisibility(visible:boolean){'+part(source,'.onVisibleAreaChange([0], (visible: boolean) => {','\n    })').split('=> {')[1]+'}'
+  const {Chat,Post}=load('inline',`
+    import {EchImageCache} from "native"
+    export class Chat {
+      ${part(chat,'  private cancelEmojiRequests(): void {','  private generation:')}
+      ${part(chat,'  private loadEmojis(): void {','  build() {')}
+      ${visible(chat)}
+    }
+    export class Post {
+      ${part(post,'  private cancelEmojiRequests(): void {','  aboutToDisappear(): void {')}
+      ${part(post,'  private prefetchEmojisFromCurrentBlocks(): void {','  private toggleKeyInList')}
+      ${visible(post)}
+    }`)
+  const [a,b,c]=urls('emoji',3)
+  const chatRow=Object.assign(new Chat(),{emojiRequests:new Set(),spans:[a,a,b].map(emojiUrl=>({emojiUrl})),images:new Map()})
+  const block=url=>({spans:[{kind:'emoji',url}],listItems:[],tableHeaderRich:[],tableRowsRich:[],innerBlocks:[]})
+  const postRow=Object.assign(new Post(),{cachedEmojiUris:new Map(),loadingEmojiUrls:new Map(),emojiRefreshTick:0,
+    computeRichBlocks:()=>[block(a),block(b)],expandedQuoteBlocks:new Map([['quote',[block(c)]]])})
+  reset()
+  chatRow.loadEmojis()
+  postRow.prefetchEmojisFromCurrentBlocks()
+  postRow.scanBlockListForEmojis([block(c)])
+  assert.equal(K.inFlight.size,3)
+  assert.equal(chatRow.emojiRequests.size,2)
+  chatRow.changeVisibility(false)
+  postRow.changeVisibility(false)
+  assert.equal(K.inFlight.size,0)
+  await drain()
+  settled()
+  assert.equal(log.length,0)
+  chatRow.changeVisibility(true)
+  postRow.changeVisibility(true)
+  assert.equal(K.inFlight.size,3)
+  await drain()
+  settled()
+  assert.equal(log.length,3)
+  assert.equal(chatRow.images.size,2)
+  assert.equal(postRow.cachedEmojiUris.size,3)
+  assert.equal(postRow.emojiRefreshTick,3)
+  assert.equal(chatRow.emojiRequests.size,0)
+  assert.equal(postRow.loadingEmojiUrls.size,0)
+  console.log('PASS inline chat, post and expanded quote cancellation + resume')
+}
+
+async function checks(){
+  reset()
+  const url=urls('avatar',1)[0]
+  let bound=0
+  const cells=Array.from({length:10},()=>get(url,()=>bound++))
+  cells[0].aboutToDisappear()
+  await drain()
+  assert.equal(bound,9)
+  assert.equal(log.length,1)
+  console.log('10 subscribers',JSON.stringify({bound,requests:log.length,counts}))
+  if(legacy)return
+  assert.equal(counts.asyncStat,1)
+  assert.equal(counts.decode,1)
+  assert.equal(counts.asyncWrite,1)
+  settled()
+  // Losing the last subscriber before storage lookup finishes must skip network.
+  reset()
+  const gone=get(url,()=>assert.fail('detached image bound'))
+  gone.aboutToDisappear()
+  await drain()
+  assert.equal(log.length,0)
+  settled()
+  reset()
+  let displayed=0
+  const paused=get(url,()=>displayed++)
+  paused.changeVisibility(false)
+  await drain()
+  assert.equal(displayed,0)
+  paused.changeVisibility(true)
+  await drain()
+  assert.equal(displayed,1)
+  settled()
+
+  // A corrupt on-disk hit gets one network replacement, never a retry loop.
+  reset()
+  store.set(K.buildDiskPath(url),1200)
+  failDecode=true
+  const corrupt=get(url,noop,false)
+  await drain()
+  assert.equal(log.length,0)
+  assert.equal(corrupt.localUri,'file://'+K.buildDiskPath(url))
+  corrupt.handleDecodeError(corrupt.localUri,corrupt.loadSeq)
+  await drain()
+  assert.equal(log.length,1)
+  corrupt.handleDecodeError(corrupt.localUri,corrupt.loadSeq)
+  await drain()
+  assert.equal(log.length,1)
+  assert.equal(corrupt.failed,true)
+  assert.equal(store.size,0)
+  failDecode=false
+  settled()
+
+  // New arrivals cannot starve ordinary images or exceed the global limit.
+  reset()
+  const streaming=urls('avatar',60),regular=urls('cdnemoji',20),external=urls('image',5)
+    .map(s=>s.replace('cdn.ldstatic.com','example.test'))
+  let complete=0
+  for(const item of [...streaming,...regular,...external]) get(item,()=>complete++)
+  await drain()
+  settled()
+  assert.equal(complete,85)
+  assert.equal(peak,8)
+  assert.equal(peakHost,6)
+  // The initial eight slots include two other-host requests. After four more
+  // avatars on this busy host the next eligible ordinary request must run.
+  const firstRegular=log.findIndex(r=>r.url===regular[0])
+  assert.ok(firstRegular>=0 && firstRegular<=8+4)
+  assert.ok(log.findIndex(r=>r.url===regular[5])<log.findIndex(r=>r.url===streaming.at(-1)))
+  console.log('mixed load',JSON.stringify({complete,peak,peakHost}))
+
+  // A reused cell ignores old URLs, including a late callback from a slow request.
+  reset()
+  const pair=urls('avatar',2), results=[]
+  const reused=get(pair[0],()=>results.push(reused.localUri))
+  await tick()
+  reused.url=pair[1]
+  reused.startLoad(false)
+  await drain()
+  assert.deepEqual(results,['file://'+K.buildDiskPath(pair[1])])
+  settled()
+  const memory=lib.AvatarMemoryCache
+  assert.ok(memory.byteCount>0)
+  K.clearDiskCache()
+  assert.equal(memory.byteCount,0)
+  assert.equal(K.peekAvatar(pair[1]),undefined)
+  reset()
+  const inflight=K.request(url,true)
+  await tick()
+  K.clearDiskCache()
+  await drain()
+  assert.equal((await inflight.result).uri,'')
+  assert.equal(memory.byteCount,0)
+  assert.equal(store.size,0)
+  settled()
+  // Private uploaded images must not seed the public PixelMap pool or survive an owner change.
+  reset()
+  const privateUrl='https://linux.do/uploads/default/1.png'
+  const old=K.request(privateUrl,true)
+  await tick()
+  b.sessionGen++
+  await drain()
+  assert.equal((await old.result).uri,'')
+  assert.equal(store.size,0)
+  const other=K.request(privateUrl,true)
+  await drain()
+  assert.ok((await other.result).uri)
+  assert.equal(memory.byteCount,0)
+  settled()
+  // Short writes never promote a corrupt file. A decoder mismatch uses the file URI.
+  reset()
+  shortWrite=true
+  const broken=K.request(url,true)
+  await drain()
+  shortWrite=false
+  assert.equal((await broken.result).uri,'')
+  assert.equal(store.size,0)
+  failDecode=true
+  const retry=K.request(url,true)
+  await drain()
+  failDecode=false
+  assert.ok((await retry.result).uri)
+  assert.equal((await retry.result).pixels,undefined)
+  assert.equal(counts.release,1)
+  settled()
+  // Test LRU pressure and explicit invalidation without keeping a real bitmap alive.
+  reset()
+  const px={getPixelBytesNumber:()=>288*288*4}
+  for(let i=0;i<25;i++)memory.put('k'+i,px)
+  memory.get('k0')
+  memory.put('k25',px)
+  assert.equal(memory.get('k0'),px)
+  assert.equal(memory.get('k1'),undefined)
+  assert.ok(memory.byteCount<=8*1024*1024)
+  assert.equal(memory.entries.size,25)
+  memory.clear()
+  assert.equal(memory.byteCount,0)
+  assert.equal(K.normalizeImageUrl('/images/emoji/twemoji/smile.png?v=12'),
+    'https://cdn.ldstatic.com/images/emoji/twemoji/smile.png?v=12')
+  for (const path of ['/uploads/site/emoji.png','/secure-uploads/x.png','/images/emoji/../private/file.png',
+    '/images/emoji/twemoji/smile.png?signature=x','/images/emoji/twemoji/smile.png?X-Amz-Signature=x']){
+    assert.equal(K.normalizeImageUrl(path),'https://linux.do'+path)
+  }
+  reset()
+  // CDN routing must obey the same cooldowns as origin media, even after switching transport.
+  for (const block of [()=>N.noteMediaRateLimit(false,'5'),()=>N.recordServerRateLimit(5000),()=>{b.verifyingActive=true}]) {
+    reset()
+    block()
+    const blocked=[K.request('/images/emoji/twemoji/smile.png?v=12'),K.request(url,true)]
+    await drain()
+    assert.equal(log.length,0)
+    for (const ticket of blocked) assert.equal((await ticket.result).uri,'')
+    settled()
+    b.verifyingActive=false
+  }
+  reset()
+  const before=K.request('/images/emoji/twemoji/smile.png?v=12')
+  const again=K.request('https://cdn.ldstatic.com/images/emoji/twemoji/smile.png?v=12')
+  await drain()
+  assert.equal(log.length,1)
+  assert.equal((await before.result).uri,(await again.result).uri)
+  const testRow=Object.assign(new Avatar(),{visible:true,motionEnabled:true,foreground:true,animatedAvatar:'https://linux.do/uploads/test.gif',
+    avatarTemplate:url,sizeVp:38,palette:{isLightweight:false},decodedStatic:'',failedStatic:''})
+  assert.equal(testRow.motionUrl(),'')
+  testRow.failedStatic=url
+  assert.equal(testRow.motionUrl(),testRow.animatedAvatar)
+  testRow.foreground=false
+  assert.equal(testRow.motionUrl(),'')
+  testRow.foreground=true
+  testRow.palette.isLightweight=true
+  assert.equal(testRow.motionUrl(),'')
+  const metric=new lib.AvatarTiming()
+  Object.assign(metric,{queueMs:20,networkMs:71,diskMs:6,decodeMs:9,networkAttempts:1,decoded:true})
+  logger.recordAvatarWork(metric)
+  logger.recordAvatar(metric,110,4,true)
+  const summary=logger.getAvatarSummary60s()
+  assert.match(summary,/totalP95Ms=110 avgMs\[queue=20 fetch=71 io=6 decode=9 render=4\]/)
+  assert.ok(!summary.includes('https:')&&!summary.includes('test0'))
+  assert.equal(logger.summarizeAvatars(now+60001),'')
+  logger.clear()
+  assert.equal(logger.summarizeAvatars(now),'')
+  console.log('PASS subscriptions, reuse, account isolation, clear, short writes, fallback, LRU, CDN scope, cooldowns and metrics')
+}
+async function verifyAvatarRaces(){
+  const [url,other,third]=urls('avatar',3)
+  for(const cancel of [false,true]){
+    reset()
+    urls('cdnemoji',4).forEach(url=>K.request(url))
+    const ordinary=K.request(url)
+    await tick()
+    assert.equal(K.queue.waiting.length,1)
+    const promoted=K.request(url,true)
+    if(cancel)promoted.cancel()
+    await tick()
+    assert.equal(K.queue.waiting.length,0)
+    assert.equal(log[4].dispatched,0)
+    await drain()
+    assert.equal(log.length,5)
+    assert.ok((await ordinary.result).uri)
+    assert.equal(!!K.peekAvatar(url),!cancel)
+    assert.equal(counts.decode||0,cancel?0:1)
+    if(!cancel){
+      const stats=counts.asyncStat
+      get(url,noop)
+      assert.equal(counts.asyncStat,stats)
+    }
+    settled()
+  }
+  for(const cancel of [false,true]){
+    reset()
+    store.set(K.buildDiskPath(url),1200)
+    failDecode=true
+    const cells=Array.from({length:10},()=>get(url,noop,false))
+    if(cancel) cells.shift().aboutToDisappear()
+    await drain()
+    failDecode=false
+    const fail=c=>c.handleDecodeError(c.localUri,c.loadSeq)
+    fail(cells[4])
+    fail(cells[2])
+    await drain()
+    // Delivery of a decode error can lag behind installation of the replacement.
+    cells.filter((_,i)=>i!==4&&i!==2).reverse().forEach(fail)
+    await drain()
+    assert.equal(log.length,1)
+    assert.ok(cells.every(c=>c.avatarPixels&&!c.failed))
+    assert.ok(store.has(K.buildDiskPath(url)))
+    assert.ok(K.peekAvatar(url))
+    settled()
+  }
+  reset()
+  const cells=Array.from({length:10},()=>get(url,noop))
+  cells[0].aboutToDisappear()
+  await drain()
+  assert.match(logger.summarizeAvatars(now),/ok=9\/9 .*net=1 decoded=1 shared=9 .*fetch=\d+ io=\d+ decode=\d+/)
+  const original=lib.http.createHttp, gateway=lib.EchGatewayBridge
+  try{
+    lib.EchGatewayBridge={...gateway,isGatewayActive:()=>true,shouldMitmHost:()=>true,
+      getCaCertPath:()=>'',getListenPort:()=>1,isEchDirectActive:()=>true,rotateStickyIp:noop}
+    for (const mode of ['429','verify','retry-after']){
+      reset()
+      const traffic=[]
+      lib.http.createHttp=()=>({destroy:noop,request:async(url)=>{
+        const i=traffic.length
+        traffic.push(now-start)
+        await new Promise(resolve=>setTimeout(resolve,i===0?50:100))
+        if(!i&&mode==='verify')b.verifyingActive=true
+        return {responseCode:i===0?(mode==='429'?429:200):502,result:data.buffer,
+          header:(i===0&&mode==='429')||(i===1&&mode==='retry-after')?{'retry-after':'30'}:{'content-type':'image/png'}}
+      }})
+      get(url,noop)
+      get(other,noop)
+      await drain()
+      assert.equal(traffic.length,2)
+      if(mode==='429'){
+        const fresh=get(third,noop)
+        await drain()
+        assert.equal(fresh.lastFailureTransient,true)
+        assert.match(logger.summarizeAvatars(now),/net=2 /)
+        assert.equal(traffic.length,2)
+      }
+      b.verifyingActive=false
+      settled()
+    }
+  } finally {
+    lib.http.createHttp=original
+    lib.EchGatewayBridge=gateway
+    b.verifyingActive=false
+  }
+  for(const mode of ['visible','hidden','session','source']){
+    reset()
+    N.noteMediaRateLimit(false,'30')
+    const subscribers=Array.from({length:3},()=>Object.assign(get(url,noop),{appInForeground:true,
+      visible:true,allowRecoveryAutoResume:true,autoResumeCountForUrl:0}))
+    await tick()
+    assert.ok(subscribers.every(c=>c.failed&&c.lastFailureTransient))
+    assert.equal(log.length,0)
+    if(mode==='hidden')subscribers.forEach(c=>c.changeVisibility(false))
+    if(mode==='session')b.sessionGen++
+    if(mode==='source')subscribers.forEach(c=>{c.url='file://local.png';c.startLoad(true)})
+    await drain()
+    assert.equal(log.length,mode==='visible'?1:0)
+    if(mode==='visible'){
+      assert.ok(log[0].dispatched>=30000)
+      assert.ok(subscribers.every(c=>!c.failed&&c.avatarPixels))
+      subscribers.forEach(c=>c.onMediaRecoveryEpochChanged())
+      await drain()
+      assert.equal(log.length,1)
+    }
+    settled()
+  }
+  console.log('PASS late decode, promotion, shared work, cooldown and visible-only resume')
+}
+let completed=false
+process.once('beforeExit',()=>{
+  if (!completed && !process.exitCode) {
+    console.error('Replay exited with an unresolved promise')
+    process.exitCode=1
+  }
+})
+;(async()=>{
+  delay=Number(process.env.LINDO_AVATAR_MOCK_MS||100)
+  assert.ok(delay>=25 && delay<=1000)
+  console.log('mode',legacy?'baseline':'optimized','delayMs',delay)
+  await scenario('only','',0)
+  await scenario('warm','',0,true,'warm')
+  await scenario('disk','',0,true,'disk')
+  await scenario('emoji','emoji',6)
+  await scenario('body','post',6)
+  await scenario('gif','motion',6)
+  await scenario('stale','post',12,true,'cold',true)
+  await scenario('scroll','image',24,false,'cold',true)
+  await mixed()
+  await checks()
+  if(!legacy){await checkInline();await verifyAvatarRaces()}
+  completed=true
+  console.log('PASS avatar replay')
+})().catch(e=>{console.error(e.stack);process.exitCode=1})
