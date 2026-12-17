@@ -1,5 +1,6 @@
-import { fileUri } from '@kit.CoreFileKit';
-import { EchImageCache } from '../core/network/EchImageCache';
+import { DiscourseClient } from '../core/network/DiscourseClient';
+import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
+import { EchImage } from './EchImage';
 import {
   DEFAULT_LIGHT_PALETTE,
   isSquareAvatarUser,
@@ -16,39 +17,53 @@ import {
  */
 @Component
 export struct SmartAvatar {
-  @Prop @Watch('reloadAssets') avatarTemplate: string = '';
-  @Prop username: string = '';
+  @Prop @Watch('resetThumbnail') avatarTemplate: string = '';
+  @Prop @Watch('resetMotion') animatedAvatar: string = '';
+  @Prop @Watch('resetMotion') motionEnabled: boolean = true;
+  @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('resetMotion') private foreground: boolean = true;
+  @State private visible: boolean = false;
+  @State private decodedStatic: string = '';
+  @State private failedStatic: string = '';
+  @State private decodedMotion: string = '';
+  @Prop @Watch('resetThumbnail') username: string = '';
   @Prop primaryGroupName: string = '';
-  @Prop @Watch('reloadAssets') flairUrl: string = '';
-  @Prop sizeVp: number = 38;
+  @Prop flairUrl: string = '';
+  @Prop @Watch('resetThumbnail') sizeVp: number = 38;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onTap: () => void = () => {};
 
-  @State private avatarLocalUri: string = '';
-  @State private flairLocalUri: string = '';
-  private avatarSeq: number = 0;
-  private disposed: boolean = false;
-
-  aboutToAppear(): void {
-    this.disposed = false;
-    this.reloadAssets();
+  private avatarUrl(): string {
+    const template: string = this.avatarTemplate.trim() || DiscourseClient.getCachedUserAvatar(this.username);
+    return resolveAvatarUrl(template, this.sizeVp <= 60 ? 144 : 288);
   }
 
-  aboutToDisappear(): void {
-    this.disposed = true;
-    this.avatarSeq += 1;
+  private resetThumbnail(): void {
+    this.failedStatic = '';
+    this.resetMotion();
+    if (this.decodedStatic !== this.avatarUrl()) {
+      this.decodedStatic = '';
+    }
   }
 
-  private trySyncCachedUri(url: string): string {
-    const cachedPath: string = EchImageCache.getCachedFilePath(url);
-    if (cachedPath.length === 0) {
+  private resetMotion(): void {
+    this.decodedMotion = '';
+  }
+
+  private motionUrl(): string {
+    if (this.animatedAvatar.length === 0 || !this.motionEnabled || !this.foreground || !this.visible || this.palette.isLightweight) {
       return '';
     }
-    try {
-      return fileUri.getUriFromPath(cachedPath);
-    } catch (_err) {
+    const thumbnail = this.avatarUrl();
+    // A static failure must not strand users whose only usable image is animated.
+    if (thumbnail && thumbnail !== this.decodedStatic && thumbnail !== this.failedStatic) {
       return '';
     }
+    const url: string = normalizeAbsoluteLinuxDoUrl(this.animatedAvatar);
+    return url !== thumbnail ? url : '';
+  }
+
+  private showingMotion(): boolean {
+    return this.decodedMotion.length > 0 && this.decodedMotion === this.motionUrl();
   }
 
   private isSystemBotAccount(): boolean {
@@ -62,39 +77,6 @@ export struct SmartAvatar {
       return 'L';
     }
     return clean.charAt(0).toUpperCase();
-  }
-
-  private reloadAssets(): void {
-    const seq: number = ++this.avatarSeq;
-    const pixelTier: number = this.sizeVp <= 60 ? 144 : 288;
-    const remoteAvatar: string = resolveAvatarUrl(this.avatarTemplate, pixelTier);
-    const syncAvatar: string = remoteAvatar.length > 0 ? this.trySyncCachedUri(remoteAvatar) : '';
-    this.avatarLocalUri = syncAvatar;
-    if (remoteAvatar.length > 0 && syncAvatar.length === 0) {
-      EchImageCache.resolveLocalUri(remoteAvatar).then((uri: string) => {
-        if (!this.disposed && seq === this.avatarSeq && uri.length > 0) {
-          this.avatarLocalUri = uri;
-        }
-      });
-    }
-
-    const rawFlair: string = this.flairUrl.trim();
-    if (rawFlair.length > 0) {
-      const absFlair: string = normalizeAbsoluteLinuxDoUrl(rawFlair);
-      const syncFlair: string = (absFlair.startsWith('https://') || absFlair.startsWith('http://'))
-        ? this.trySyncCachedUri(absFlair)
-        : '';
-      this.flairLocalUri = syncFlair;
-      if (syncFlair.length === 0 && (absFlair.startsWith('https://') || absFlair.startsWith('http://'))) {
-        EchImageCache.resolveLocalUri(absFlair).then((uri: string) => {
-          if (!this.disposed && seq === this.avatarSeq && uri.length > 0) {
-            this.flairLocalUri = uri;
-          }
-        });
-      }
-    } else {
-      this.flairLocalUri = '';
-    }
   }
 
   private isSquareAvatar(): boolean {
@@ -122,35 +104,70 @@ export struct SmartAvatar {
     return 15;
   }
 
+  @Builder
+  private fallbackAvatar() {
+    if (this.isSystemBotAccount()) {
+      Image($r('app.media.linuxdo_mark'))
+        .width(this.sizeVp)
+        .height(this.sizeVp)
+        .borderRadius(this.resolveAvatarRadius())
+        .objectFit(ImageFit.Cover)
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.fallbackInitial())
+          .fontSize(Math.max(11, Math.round(this.sizeVp * 0.42)))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.inkSecondary)
+          .maxLines(1)
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .borderRadius(this.resolveAvatarRadius())
+      .backgroundColor(this.palette.isDark ? '#242A36' : '#E7ECF2')
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack() {
-        if (this.avatarLocalUri.length > 0) {
-          Image(this.avatarLocalUri)
-            .width(this.sizeVp)
-            .height(this.sizeVp)
-            .borderRadius(this.resolveAvatarRadius())
-            .objectFit(ImageFit.Cover)
-        } else if (this.isSystemBotAccount()) {
-          Image($r('app.media.linuxdo_mark'))
-            .width(this.sizeVp)
-            .height(this.sizeVp)
-            .borderRadius(this.resolveAvatarRadius())
-            .objectFit(ImageFit.Cover)
-        } else {
-          Stack({ alignContent: Alignment.Center }) {
-            Text(this.fallbackInitial())
-              .fontSize(Math.max(11, Math.round(this.sizeVp * 0.42)))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.inkSecondary)
-              .maxLines(1)
-          }
-          .width(this.sizeVp)
-          .height(this.sizeVp)
-          .borderRadius(this.resolveAvatarRadius())
-          .backgroundColor(this.palette.isDark ? '#242A36' : '#E7ECF2')
+        if (!this.showingMotion() && (this.decodedStatic.length === 0 || this.decodedStatic !== this.avatarUrl())) {
+          this.fallbackAvatar()
+        }
+        if (this.avatarUrl().length > 0) {
+          EchImage({
+            url: this.avatarUrl(),
+            staticAvatar: true,
+            imgWidth: this.sizeVp,
+            imgHeight: this.sizeVp,
+            radiusVp: this.resolveAvatarRadius(),
+            placeholderBg: '#00000000',
+            allowRecoveryAutoResume: true,
+            onLoadSuccess: () => { this.decodedStatic = this.avatarUrl(); this.failedStatic = ''; },
+            onLoadFailed: () => { this.decodedStatic = ''; this.failedStatic = this.avatarUrl(); }
+          })
+            .opacity(this.showingMotion() ? 0 : 1)
+        }
+        // The static layer stays mounted while motion is paused or decoding.
+        if (this.motionUrl().length > 0) {
+          EchImage({
+            url: this.motionUrl(),
+            imgWidth: this.sizeVp,
+            imgHeight: this.sizeVp,
+            radiusVp: this.resolveAvatarRadius(),
+            placeholderBg: '#00000000',
+            allowRecoveryAutoResume: true,
+            onLoadSuccess: () => { this.decodedMotion = this.motionUrl(); },
+            onLoadFailed: () => { this.resetMotion(); }
+          })
+            .opacity(this.showingMotion() ? 1 : 0)
         }
       }
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        this.visible = visible;
+        if (!visible) {
+          this.resetMotion();
+        }
+      })
       .width(this.sizeVp)
       .height(this.sizeVp)
       .borderRadius(this.resolveAvatarRadius())
@@ -165,11 +182,15 @@ export struct SmartAvatar {
         offsetY: 0
       } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
 
-      if (this.flairLocalUri.length > 0 && this.sizeVp >= 28) {
-        Image(this.flairLocalUri)
-          .width(this.resolveFlairSize())
-          .height(this.resolveFlairSize())
-          .objectFit(ImageFit.Contain)
+      if (this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
+        EchImage({
+          url: normalizeAbsoluteLinuxDoUrl(this.flairUrl),
+          imgWidth: this.resolveFlairSize(),
+          imgHeight: this.resolveFlairSize(),
+          placeholderBg: '#00000000',
+          allowRecoveryAutoResume: true,
+          fit: ImageFit.Contain
+        })
           .translate({ x: this.sizeVp >= 50 ? 3 : 4, y: 2 })
       }
     }

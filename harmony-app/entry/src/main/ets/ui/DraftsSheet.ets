@@ -38,6 +38,7 @@ export struct DraftsSheet {
   @State private cloudDeletingKey: string = '';
   private backInterceptorId: number = 0;
   private disposed: boolean = false;
+  private listScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -105,6 +106,9 @@ export struct DraftsSheet {
       }
       this.cloudDrafts = next;
     } else {
+      if (res.status === 409) {
+        this.loadCloudDrafts();
+      }
       const errMsg: string = res.errorMessage.length > 0 ? res.errorMessage : '删除云端草稿失败';
       if (this.cloudDrafts.length === 0) {
         this.cloudError = errMsg;
@@ -305,7 +309,7 @@ export struct DraftsSheet {
           .width('100%')
           .justifyContent(FlexAlign.Center)
         } else {
-          List() {
+          List({ scroller: this.listScroller }) {
             if (this.drafts.length > 0) {
               if (this.isLoggedIn) {
                 ListItem() {

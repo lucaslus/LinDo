@@ -1,8 +1,18 @@
+import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { connection } from '@kit.NetworkKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { DiagnosticEntry, DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import {
+  DIAGNOSTIC_TIME_RANGES,
+  DiagnosticEntry,
+  DiagnosticLogger,
+  DiagnosticTimeRangeKey,
+  DiagnosticTimeRangeSpec
+} from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
+import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import {
@@ -55,10 +65,12 @@ export struct DebugDiagnosticsSheet {
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop isLoggedIn: boolean = false;
+  @Prop currentUsername: string = '';
   @Prop enableAnimations: boolean = true;
 
   onClose: () => void = () => {};
   onToast: (msg: string) => void = () => {};
+  onOpenChatChannel: ((channelId: number) => void) | null = null;
 
   @State private activeCategory: string = 'ALL';
   @State private logs: DiagnosticEntry[] = [];
@@ -70,9 +82,18 @@ export struct DebugDiagnosticsSheet {
   @State private hasCfClearance: boolean = false;
   @State private expandedKey: string = '';
   @State private statusBanner: string = '';
+  @State private statusBannerSuccess: boolean = true;
+  @State private exportModalVisible: boolean = true;
+  @State private viewingLogDetails: boolean = false;
+  @State private selectedExportRange: DiagnosticTimeRangeKey = 'ALL';
+  @State private sendToAuthorChecked: boolean = true;
+  @State private exportingLogs: boolean = false;
+  @State private sendingToAuthor: boolean = false;
   @State private confirmClearVisible: boolean = false;
   @State private trafficSummary: string = '';
+  @State private avatarSummary: string = '';
   @State private recentBreadcrumbs: string[] = [];
+  private disposed: boolean = false;
   private bannerTimerId: number = -1;
   private backInterceptorId: number = 0;
   private memoLogsRef: DiagnosticEntry[] | null = null;
@@ -80,17 +101,39 @@ export struct DebugDiagnosticsSheet {
   private memoRows: CollapsedDiagnosticRow[] = [];
 
   aboutToAppear(): void {
+    this.disposed = false;
+    this.clearInlineBanner();
     this.backInterceptorId = BackNavigationBridge.register((): boolean => {
+      if (this.exportingLogs || this.sendingToAuthor) {
+        return true;
+      }
       if (this.confirmClearVisible) {
         this.confirmClearVisible = false;
         return true;
       }
+      if (this.exportModalVisible) {
+        this.dismissExport();
+        return true;
+      }
       return false;
     }, 10);
-    this.refreshSnapshot();
+    this.logs = DiagnosticLogger.getRecentEntries(1);
+    this.sendToAuthorChecked = this.canSendToAuthor();
+  }
+
+  private dismissExport(): void {
+    if (this.exportingLogs || this.sendingToAuthor) {
+      return;
+    }
+    if (this.viewingLogDetails) {
+      this.exportModalVisible = false;
+    } else {
+      this.onClose();
+    }
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     if (this.backInterceptorId > 0) {
       BackNavigationBridge.unregister(this.backInterceptorId);
       this.backInterceptorId = 0;
@@ -101,7 +144,16 @@ export struct DebugDiagnosticsSheet {
     }
   }
 
-  private showInlineBanner(msg: string): void {
+  private clearInlineBanner(): void {
+    this.statusBanner = '';
+    if (this.bannerTimerId >= 0) {
+      clearTimeout(this.bannerTimerId);
+      this.bannerTimerId = -1;
+    }
+  }
+
+  private showInlineBanner(msg: string, isSuccess: boolean = true): void {
+    this.statusBannerSuccess = isSuccess;
     this.statusBanner = msg;
     if (this.bannerTimerId >= 0) {
       clearTimeout(this.bannerTimerId);
@@ -131,6 +183,7 @@ export struct DebugDiagnosticsSheet {
     }
     this.memoLogsRef = null;
     this.trafficSummary = DiagnosticLogger.getTrafficSummary60s();
+    this.avatarSummary = DiagnosticLogger.getAvatarSummary60s();
     this.recentBreadcrumbs = DiagnosticLogger.getRecentBreadcrumbs(12);
     this.logs = DiagnosticLogger.getRecentEntries(1500).slice().reverse();
   }
@@ -264,6 +317,7 @@ export struct DebugDiagnosticsSheet {
       'CF Clearance: ' + (this.hasCfClearance ? 'healthy' : 'none'),
       'Gateway: ' + this.echSummary,
       'Traffic(60s): ' + (this.trafficSummary.length > 0 ? this.trafficSummary : 'idle'),
+      'Avatar(60s): ' + (this.avatarSummary.length > 0 ? this.avatarSummary : 'idle'),
       'Logs: ' + this.countForFilter(this.activeCategory).toString() + ' / ' + this.logs.length.toString()
     ];
     if (this.recentBreadcrumbs.length > 0) {
@@ -281,15 +335,151 @@ export struct DebugDiagnosticsSheet {
     return lines.join('\n');
   }
 
+  private canSendToAuthor(): boolean {
+    const uname: string = this.currentUsername.trim();
+    return this.isLoggedIn &&
+      uname.length > 0 &&
+      uname !== 'linuxdo_user' &&
+      this.onOpenChatChannel !== null &&
+      ArkWebApiBridge.shared().hasAuthCookie();
+  }
+
+  private buildExportFileName(): string {
+    const d: Date = new Date();
+    const pad2 = (n: number): string => (n < 10 ? ('0' + n.toString()) : n.toString());
+    const stamp: string = d.getFullYear().toString() +
+      pad2(d.getMonth() + 1) +
+      pad2(d.getDate()) + '-' +
+      pad2(d.getHours()) +
+      pad2(d.getMinutes()) +
+      pad2(d.getSeconds());
+    return 'lindo-harmony-diag-' + stamp + '.txt';
+  }
+
+  private async saveReportToFileOrClipboard(fileName: string, report: string): Promise<string> {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = [fileName];
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const uris: Array<string> = await docPicker.save(saveOpts);
+      if (uris.length === 0) {
+        return 'cancelled';
+      }
+      const destFile: fileIo.File = await fileIo.open(
+        uris[0],
+        fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+      );
+      try {
+        const encoder: util.TextEncoder = new util.TextEncoder();
+        const bytes: Uint8Array = encoder.encodeInto(report);
+        const written: number = await fileIo.write(destFile.fd, bytes.buffer);
+        if (written !== bytes.byteLength) {
+          return 'failed';
+        }
+      } finally {
+        await fileIo.close(destFile);
+      }
+      return 'saved_file';
+    } catch (_pickerErr) {
+      try {
+        const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, report);
+        await pasteboard.getSystemPasteboard().setData(data);
+        return 'saved_clipboard';
+      } catch (_clipErr) {
+        return 'failed';
+      }
+    }
+  }
+
+  private async executeConfirmExport(): Promise<void> {
+    if (this.exportingLogs) {
+      return;
+    }
+    const shareWithAuthor: boolean = this.sendToAuthorChecked && this.canSendToAuthor();
+    const senderUsername: string = this.currentUsername.trim();
+    const senderSessionGen: number = ArkWebApiBridge.shared().getSessionGen();
+    const range: DiagnosticTimeRangeKey = this.selectedExportRange;
+    this.exportingLogs = true;
+    this.clearInlineBanner();
+    try {
+      const report: string = DiagnosticLogger.exportPlainText(range);
+      const fileName: string = this.buildExportFileName();
+      const saveOutcome: string = await this.saveReportToFileOrClipboard(fileName, report);
+      if (this.disposed) {
+        return;
+      }
+      if (saveOutcome === 'cancelled') {
+        this.showInlineBanner('操作已取消', false);
+        return;
+      }
+      if (saveOutcome === 'failed') {
+        this.showInlineBanner(shareWithAuthor ? '导出失败，未发送' : '导出失败', false);
+        return;
+      }
+      const savedHint: string = saveOutcome === 'saved_file'
+        ? ('已导出 ' + fileName)
+        : '已导出所选时间段脱敏诊断日志到剪贴板';
+      if (!shareWithAuthor) {
+        this.showInlineBanner(savedHint, true);
+        return;
+      }
+      if (senderSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
+        senderUsername.toLowerCase() !== this.currentUsername.trim().toLowerCase()) {
+        this.showInlineBanner('已导出，账号已切换，未发送', false);
+        return;
+      }
+      this.sendingToAuthor = true;
+      this.showInlineBanner('正在发送…', false);
+      const sendRes: ApiResult<number> = await DiscourseClient.sendDiagnosticReportToAuthor(
+        senderUsername,
+        senderSessionGen,
+        fileName,
+        report
+      );
+      if (this.disposed) {
+        return;
+      }
+      if (!sendRes.ok || sendRes.data === null || sendRes.data <= 0) {
+        this.showInlineBanner(sendRes.errorMessage.length > 0 ? sendRes.errorMessage : '已导出，未发送', false);
+        return;
+      }
+      if (
+        senderSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
+        senderUsername.toLowerCase() !== this.currentUsername.trim().toLowerCase()
+      ) {
+        this.showInlineBanner('已导出并发送，账号已切换', false);
+        return;
+      }
+      const targetChannelId: number = sendRes.data;
+      this.sendingToAuthor = false;
+      this.exportingLogs = false;
+      this.showInlineBanner('已发送', true);
+      this.onClose();
+      if (this.onOpenChatChannel !== null) {
+        this.onOpenChatChannel(targetChannelId);
+      }
+    } catch (_err) {
+      if (!this.disposed) {
+        this.showInlineBanner(this.sendingToAuthor ? '已导出，发送失败' : '导出失败', false);
+      }
+    } finally {
+      this.sendingToAuthor = false;
+      this.exportingLogs = false;
+    }
+  }
+
   private copyPlainText(text: string, okHint: string): void {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       pasteboard.getSystemPasteboard().setData(data).then(() => {
-        this.showInlineBanner(okHint);
+        this.showInlineBanner(okHint, true);
       }).catch(() => {
+        this.showInlineBanner('复制到剪贴板失败', false);
         this.onToast('复制到剪贴板失败');
       });
     } catch (_err) {
+      this.showInlineBanner('复制到剪贴板失败', false);
       this.onToast('复制到剪贴板失败');
     }
   }
@@ -329,8 +519,8 @@ export struct DebugDiagnosticsSheet {
     ).combine(TransitionEffect.IDENTITY);
   }
 
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
+  @Builder
+  private logDetails() {
       Column() {
         Column() {
         Row({ space: 6 }) {
@@ -340,7 +530,9 @@ export struct DebugDiagnosticsSheet {
           .width(42)
           .height(42)
           .onClick(() => {
-            this.onClose();
+            if (!this.sendingToAuthor) {
+              this.onClose();
+            }
           })
 
           Text('诊断与崩溃日志')
@@ -381,8 +573,14 @@ export struct DebugDiagnosticsSheet {
           .backgroundColor(this.palette.activeChipBg)
           .border({ width: 0.5, color: withHexAlpha(this.palette.brandGold, '6B') })
           .alignItems(VerticalAlign.Center)
+          .opacity(this.exportingLogs ? 0.55 : 1.0)
           .onClick(() => {
-            this.copyPlainText(DiagnosticLogger.exportPlainText(), '完整脱敏诊断日志已复制到剪贴板');
+            if (this.exportingLogs) {
+              return;
+            }
+            this.clearInlineBanner();
+            this.sendToAuthorChecked = this.canSendToAuthor();
+            this.exportModalVisible = true;
           })
 
           if (this.logs.length > 0) {
@@ -391,8 +589,11 @@ export struct DebugDiagnosticsSheet {
             }
             .width(32)
             .height(32)
+            .opacity(this.exportingLogs ? 0.45 : 1.0)
             .onClick(() => {
-              this.confirmClearVisible = true;
+              if (!this.exportingLogs) {
+                this.confirmClearVisible = true;
+              }
             })
           }
         }
@@ -511,9 +712,21 @@ export struct DebugDiagnosticsSheet {
               .width('100%')
           }
 
+          if (this.avatarSummary.length > 0) {
+            Text('Avatar(60s): ' + this.avatarSummary)
+              .fontSize(11)
+              .lineHeight(15.5)
+              .fontColor(this.palette.inkTertiary)
+              .width('100%')
+          }
+
           if (this.statusBanner.length > 0) {
             Row({ space: 6 }) {
-              LinDoIcon({ name: 'Check', sizeVp: 13, color: this.palette.activeChipText })
+              LinDoIcon({
+                name: this.statusBannerSuccess ? 'Check' : 'InfoCircle',
+                sizeVp: 13,
+                color: this.statusBannerSuccess ? this.palette.activeChipText : '#F59E0B'
+              })
               Text(this.statusBanner)
                 .fontSize(12)
                 .fontColor(this.palette.inkPrimary)
@@ -752,6 +965,171 @@ export struct DebugDiagnosticsSheet {
       .alignItems(HorizontalAlign.Center)
       .padding({ top: this.topAvoidVp })
       .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private rangeRow(start: number) {
+    Row({ space: 4 }) {
+      ForEach(DIAGNOSTIC_TIME_RANGES.slice(start, start + 3), (spec: DiagnosticTimeRangeSpec) => {
+        Text(spec.label)
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 34 })
+          .textAlign(TextAlign.Center)
+          .fontSize(12.5)
+          .fontWeight(this.selectedExportRange === spec.key ? 600 : FontWeight.Normal)
+          .fontColor(this.selectedExportRange === spec.key ? this.palette.inkPrimary : this.palette.inkSecondary)
+          .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+          .borderRadius(this.palette.isLightweight ? 0 : 7)
+          .border({ width: this.selectedExportRange === spec.key ? 0.5 : 0, color: this.palette.hairline })
+          .backgroundColor(this.selectedExportRange === spec.key ? this.palette.cardSurface : Color.Transparent)
+          .onClick(() => {
+            this.selectedExportRange = spec.key;
+          })
+      }, (spec: DiagnosticTimeRangeSpec) => 'exp_rng_' + spec.key)
+    }
+    .width('100%')
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.viewingLogDetails) {
+        this.logDetails()
+      }
+      if (this.exportModalVisible) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.dismissExport();
+            })
+          Scroll() {
+            Column({ space: 12 }) {
+              Row({ space: 6 }) {
+                Text('导出诊断日志')
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.palette.inkPrimary)
+                  .layoutWeight(1)
+                Text('查看日志')
+                  .fontSize(12)
+                  .fontColor(this.palette.inkSecondary)
+                  .padding(5)
+                  .onClick(() => {
+                    this.refreshSnapshot();
+                    this.viewingLogDetails = true;
+                    this.exportModalVisible = false;
+                  })
+                if (this.logs.length > 0) {
+                  Stack() {
+                    LinDoIcon({ name: 'Trash', sizeVp: 16, color: this.palette.inkSecondary })
+                  }
+                  .width(34)
+                  .height(34)
+                  .onClick(() => { this.confirmClearVisible = true; })
+                }
+              }
+              .width('100%')
+              Text('选择时间范围导出本地运行日志用于排查异常，导出时会自动剔除 Cookie、Token 等隐私信息。')
+                .fontSize(12.8)
+                .lineHeight(18.5)
+                .fontColor(this.palette.inkSecondary)
+                .width('100%')
+              Column({ space: 7 }) {
+                Text('时间范围')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkTertiary)
+                Column({ space: 4 }) {
+                  this.rangeRow(0)
+                  this.rangeRow(3)
+                }
+                .padding(3)
+                .borderRadius(this.palette.isLightweight ? 0 : 10)
+                .backgroundColor(this.palette.subtleSurface)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+
+              if (this.canSendToAuthor()) {
+                Row({ space: 9 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    if (this.sendToAuthorChecked) {
+                      LinDoIcon({
+                        name: 'Check',
+                        sizeVp: 12,
+                        color: this.palette.publishBtnContent
+                      })
+                    }
+                  }
+                  .width(18)
+                  .height(18)
+                  .borderRadius(4)
+                  .backgroundColor(this.sendToAuthorChecked ? this.palette.publishBtnBg : Color.Transparent)
+                  .border({
+                    width: this.sendToAuthorChecked ? 0 : 1.5,
+                    color: this.palette.inkSecondary
+                  })
+
+                  Text('同时发送给 @' + DiscourseClient.AUTHOR_FEEDBACK_USERNAME)
+                    .fontSize(13.5)
+                    .fontColor(this.palette.inkPrimary)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .constraintSize({ minHeight: 40 })
+                .padding({ left: 4, right: 4 })
+                .borderRadius(8)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.sendToAuthorChecked = !this.sendToAuthorChecked;
+                })
+              }
+
+              Row({ space: 10 }) {
+                Button('取消')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1)
+                  .height(38)
+                  .backgroundColor(this.palette.subtleSurface)
+                  .fontColor(this.palette.inkPrimary)
+                  .onClick(() => {
+                    this.dismissExport();
+                  })
+                Button((this.sendToAuthorChecked && this.canSendToAuthor()) ? '导出并发送' : '导出')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1.25)
+                  .height(38)
+                  .backgroundColor(this.palette.brandGold)
+                  .fontColor(this.palette.onAccent)
+                  .fontWeight(600)
+                  .onClick(() => {
+                    this.executeConfirmExport();
+                  })
+              }
+              .width('100%')
+              if (this.statusBanner.length > 0) {
+                Text(this.statusBanner)
+                  .fontSize(12)
+                  .fontColor(this.statusBannerSuccess ? this.palette.inkPrimary : this.palette.inkSecondary)
+              }
+            }
+            .enabled(!this.exportingLogs && !this.sendingToAuthor)
+            .width('100%')
+            .padding(18)
+          }
+          .width('88%')
+          .constraintSize({ maxWidth: 360, maxHeight: '88%' })
+          .borderRadius(18)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
+      }
 
       if (this.confirmClearVisible) {
         Stack({ alignContent: Alignment.Center }) {

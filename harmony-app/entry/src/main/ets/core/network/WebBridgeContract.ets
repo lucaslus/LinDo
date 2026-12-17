@@ -74,6 +74,7 @@ export class BridgeHttpRequestConfig {
 }
 
 export class BridgeHttpResponse {
+  supersededRead: boolean = false;
   status: number;
   body: string;
   cfMitigated: string;
@@ -84,6 +85,8 @@ export class BridgeHttpResponse {
   csrfSource: string;
   responseSource: string;
   targetDispatched: boolean;
+  rateLimitReset: string;
+  isPausedChallengeRead: boolean = false;
 
   constructor(
     status: number,
@@ -95,7 +98,8 @@ export class BridgeHttpResponse {
     serverHeader: string = '',
     csrfSource: string = '',
     responseSource: string = 'local',
-    targetDispatched: boolean = false
+    targetDispatched: boolean = false,
+    rateLimitReset: string = ''
   ) {
     this.status = status;
     this.body = body;
@@ -107,6 +111,7 @@ export class BridgeHttpResponse {
     this.csrfSource = csrfSource;
     this.responseSource = responseSource;
     this.targetDispatched = targetDispatched;
+    this.rateLimitReset = rateLimitReset;
   }
 
   isCloudflareChallenge(): boolean {
@@ -118,7 +123,8 @@ export class BridgeHttpResponse {
     const challengeEligibleStatus: boolean =
       this.status === 200 || this.status === 403 || this.status === 429 || (this.status >= 500 && this.status <= 599);
     if (this.cfMitigated.toLowerCase().includes('challenge')) {
-      return challengeEligibleStatus && !startsWithJson;
+      // Explicit mitigation takes precedence over a JSON body from a proxy.
+      return challengeEligibleStatus;
     }
     const sample: string = this.body.slice(0, 4096);
     const lowerSample: string = sample.toLowerCase();
@@ -147,6 +153,84 @@ export class BridgeHttpResponse {
     }
     return false;
   }
+}
+
+export const POST_CHALLENGE_SETTLE_WINDOW_MS: number = 1250;
+export const POST_CHALLENGE_SETTLE_MAX_BUDGET_MS: number = 2500;
+export const POST_CHALLENGE_SETTLE_404_BUDGET_MS: number = 8000;
+export const POST_CHALLENGE_SETTLE_POLL_MS: number = 250;
+export const FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS: number = 2500;
+
+/**
+ * 验证通过后的 `cf_clearance` 稳定收敛跟踪器（对齐 Android `ClearanceSettleTracker`）：
+ * 等待一个全新（不在验证前初始集合中）的 `cf_clearance` 稳定持续 1250ms（总预算上限 2500ms；/challenge 404 为 8000ms），
+ * 避免在 Cloudflare 最终跳转轮转 Cookie 尚未落盘时过早关闭验证弹窗。预算超时仅停止轮询，不代表已观测到新票据稳定。
+ */
+export class ClearanceSettleTracker {
+  private initialCleanSet: Set<string> = new Set<string>();
+  private startedAtMs: number;
+  private settleWindowMs: number;
+  private maxBudgetMs: number;
+  private lastObserved: string = '';
+  private stableSinceMs: number;
+  settledClearance: string = '';
+
+  constructor(
+    initialClearances: string[],
+    startedAtMs: number,
+    settleWindowMs: number = POST_CHALLENGE_SETTLE_WINDOW_MS,
+    maxBudgetMs: number = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+  ) {
+    for (let i = 0; i < initialClearances.length; i++) {
+      const cleaned: string = initialClearances[i].trim();
+      if (cleaned.length > 0) {
+        this.initialCleanSet.add(cleaned);
+      }
+    }
+    this.startedAtMs = startedAtMs;
+    this.settleWindowMs = settleWindowMs;
+    this.maxBudgetMs = maxBudgetMs;
+    this.stableSinceMs = startedAtMs;
+  }
+
+  evaluateAll(observedClearances: string[], nowMs: number): boolean {
+    this.settledClearance = '';
+    const expired: boolean = (nowMs - this.startedAtMs) >= this.maxBudgetMs;
+    const cleaned: string[] = [];
+    for (let i = 0; i < observedClearances.length; i++) {
+      const t: string = observedClearances[i].trim();
+      if (t.length > 0) {
+        cleaned.push(t);
+      }
+    }
+    let fresh: string = '';
+    for (let i = cleaned.length - 1; i >= 0; i--) {
+      if (!this.initialCleanSet.has(cleaned[i])) {
+        fresh = cleaned[i];
+        break;
+      }
+    }
+    if (fresh.length === 0 || fresh !== this.lastObserved) {
+      this.lastObserved = fresh;
+      this.stableSinceMs = nowMs;
+    } else if ((nowMs - this.stableSinceMs) >= this.settleWindowMs) {
+      this.settledClearance = fresh;
+    }
+    return expired || this.settledClearance.length > 0;
+  }
+}
+
+export function describeCircuitBreakerRecovery(echActive: boolean, vpnOrProxyActive: boolean): string {
+  if (echActive && vpnOrProxyActive) {
+    return '站点连续拒收验证结果，当前内置直连通道可能与系统代理/VPN 出口不一致。建议切换为跟随系统网络后重试，或稍后再试。';
+  }
+  if (echActive) {
+    return '站点连续拒收验证结果，请点击重新加载重试，或切换网络环境后再试。';
+  }
+  if (vpnOrProxyActive) {
+    return '站点连续拒收验证结果。检测到当前开启了 VPN 或代理，请确认代理规则中 linux.do 与 challenges.cloudflare.com 走同一固定节点（避免直连分流或自动负载均衡），调整后点击重新加载。';
+  }
+  return '站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。';
 }
 
 const FORBIDDEN_JS_HEADERS: string[] = [
@@ -252,12 +336,28 @@ export class WebBridgeContract {
       if (FORBIDDEN_JS_HEADERS.includes(lower) || lower.startsWith('sec-') || lower.startsWith('proxy-')) {
         return;
       }
-      if (lower === 'discourse-logged-in' && !hasSessionCookie) {
+      // Presence is derived from current app activity immediately before dispatch.
+      if (lower === 'discourse-present' || (lower === 'discourse-logged-in' && !hasSessionCookie)) {
         return;
       }
       clean[key] = value;
     });
     return clean;
+  }
+
+  // A foreground XHR only counts as a visit during the Android 60-second presence window.
+  static applyPresenceHeaders(headers: Record<string, string>, authenticated: boolean, background: boolean,
+    foreground: boolean, lastActivityMs: number, nowMs: number): void {
+    const silent: boolean = background || headers['Discourse-Background'] === 'true' ||
+      headers['discourse-background'] === 'true';
+    if (authenticated) {
+      headers['Discourse-Logged-In'] = 'true';
+    }
+    if (silent) {
+      headers['Discourse-Background'] = 'true';
+    } else if (authenticated && foreground && lastActivityMs > 0 && nowMs >= lastActivityMs && nowMs - lastActivityMs < 60000) {
+      headers['Discourse-Present'] = 'true';
+    }
   }
 
   static buildHttpBridgeScript(config: BridgeHttpRequestConfig): string {
@@ -307,14 +407,15 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
   let timedOutByJs = false;
   let hardCapFired = false;
 
-  function reportHttp(status, body, cfMitigated, retryAfter, loggedOutHeader, cfRay, serverHdr, csrfSrc, responseSource) {
+  function reportHttp(status, body, cfMitigated, retryAfter, loggedOutHeader, cfRay, serverHdr, csrfSrc, responseSource, headers) {
     if (cancelledByNative || reported) return;
     reported = true;
     if (window.LinDoJsBridge && window.LinDoJsBridge.onHttpResultDiag) {
+      const reset = (headers && (headers.get('x-ratelimit-reset') || headers.get('ratelimit-reset') || headers.get('x-rate-limit-reset'))) || '';
       window.LinDoJsBridge.onHttpResultDiag(
         reqKey, status, body || '', cfMitigated || '', retryAfter || '',
         loggedOutHeader || '', cfRay || '', serverHdr || '', csrfSrc || '',
-        responseSource || 'local', targetDispatched
+        responseSource || 'local', targetDispatched, reset
       );
     }
   }
@@ -389,11 +490,9 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
       if (!hdrs['Discourse-Background'] && !hdrs['discourse-background']) {
         hdrs['Discourse-Background'] = 'true';
       }
-    } else if (!hdrs['Discourse-Present'] && !hdrs['discourse-present']) {
-      hdrs['Discourse-Present'] = 'true';
     }
     const currentOwner = cfg.csrfOwner || '';
-    const hadPriorOwner = typeof window.__lindoCsrfCookieOwner === 'string' && window.__lindoCsrfCookieOwner.length > 0;
+    const hadPriorOwner = typeof window.__lindoCsrfCookieOwner === 'string';
     const ownerChanged = hadPriorOwner && window.__lindoCsrfCookieOwner !== currentOwner;
     if (window.__lindoCsrfCookieOwner !== currentOwner) {
       if (ownerChanged) {
@@ -414,10 +513,12 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
     let csrfLastBody = '';
     let csrfLastMitigated = '';
     let csrfLastRetryAfter = '';
+    let csrfLastHeaders = null;
     let csrfLastCfRay = '';
     let csrfLastServer = '';
     let csrfLastErr = '';
     let csrfTimedOut = false;
+    let sharedCsrfFailure = false;
     let csrfSource = (window.__lindoCsrf && String(window.__lindoCsrf).length > 0) ? 'cached' : 'none';
 
     async function refreshCsrfToken(force) {
@@ -426,23 +527,40 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
         return null;
       }
       if (window.__lindoCsrfPromise) {
-        try {
-          const shared = await window.__lindoCsrfPromise;
-          if (shared) return shared;
-        } catch (_) {}
+        // 共享失败的预检结果，避免单次验证挑战或 429 后并发排队请求再次连发 /session/csrf.json 风暴
+        bridgePhase = 'csrf_shared';
+        const shared = await window.__lindoCsrfPromise;
+        if (shared && shared.token) return shared.token;
+        sharedCsrfFailure = true;
+        if (shared) {
+          csrfLastStatus = shared.csrfLastStatus || 0;
+          csrfLastBody = shared.csrfLastBody || '';
+          csrfLastMitigated = shared.csrfLastMitigated || '';
+          csrfLastRetryAfter = shared.csrfLastRetryAfter || '';
+          csrfLastHeaders = shared.csrfLastHeaders || null;
+          csrfLastCfRay = shared.csrfLastCfRay || '';
+          csrfLastServer = shared.csrfLastServer || '';
+          csrfLastErr = shared.csrfLastErr || '';
+          csrfTimedOut = Boolean(shared.csrfTimedOut);
+        }
+        return null;
       }
       const maxAttempts = Math.max(1, cfg.csrfMaxAttempts || 1);
-      const myPromise = (async function() {
+      const pending = (async function() {
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          if (cancelledByNative || hardCapFired || remainingHardCapMs() < 600) break;
+          if (cancelledByNative || hardCapFired || remainingHardCapMs() < 600 ||
+              window.__lindoCsrfCookieOwner !== currentOwner) break;
           if (attempt > 0) {
             await new Promise(function(r) { setTimeout(r, 200); });
+            if (window.__lindoCsrfCookieOwner !== currentOwner) break;
           }
           try {
+            const csrfHeaders = { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' };
+            if (cfg.isBackground) csrfHeaders['Discourse-Background'] = 'true';
             const csrfOut = await fetchTextWithTimeout(
               'https://linux.do/session/csrf.json',
               {
-                headers: { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' },
+                headers: csrfHeaders,
                 credentials: 'include',
                 cache: 'no-store',
                 referrer: 'https://linux.do/',
@@ -452,7 +570,9 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
               cfg.csrfBodyTimeoutMs || 2500,
               'csrf_fetch'
             );
+            if (window.__lindoCsrfCookieOwner !== currentOwner || window.__lindoCsrfPromise !== pending) break;
             const csrfResp = csrfOut.resp;
+            csrfLastHeaders = csrfResp.headers || null;
             csrfLastStatus = csrfResp.status || 0;
             csrfLastMitigated = (csrfResp.headers && csrfResp.headers.get('cf-mitigated')) || '';
             csrfLastRetryAfter = (csrfResp.headers && csrfResp.headers.get('Retry-After')) || '';
@@ -479,12 +599,26 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
           }
         }
         return null;
-      })();
-      window.__lindoCsrfPromise = myPromise;
+      })().then(function(token) {
+        return {
+          token: token,
+          csrfLastStatus: csrfLastStatus,
+          csrfLastBody: csrfLastBody,
+          csrfLastMitigated: csrfLastMitigated,
+          csrfLastRetryAfter: csrfLastRetryAfter,
+          csrfLastHeaders: csrfLastHeaders,
+          csrfLastCfRay: csrfLastCfRay,
+          csrfLastServer: csrfLastServer,
+          csrfLastErr: csrfLastErr,
+          csrfTimedOut: csrfTimedOut
+        };
+      });
+      window.__lindoCsrfPromise = pending;
       try {
-        return await myPromise;
+        const resObj = await pending;
+        return resObj ? resObj.token : null;
       } finally {
-        if (window.__lindoCsrfPromise === myPromise) {
+        if (window.__lindoCsrfPromise === pending) {
           window.__lindoCsrfPromise = null;
         }
       }
@@ -493,18 +627,24 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
     if (!isRead && !isApiKeyRevoke) {
       const metaCsrf = document.querySelector && document.querySelector('meta[name="csrf-token"]');
       const cachedCsrf = isOtpExchange ? null : (window.__lindoCsrf || (!window.__lindoIgnoreDomCsrf && metaCsrf && metaCsrf.content));
-      const token = cachedCsrf || (await refreshCsrfToken(isOtpExchange));
-      csrfSource = cachedCsrf ? 'cached' : (token ? 'fetched' : 'none');
-      if (!token) {
+      const token = cachedCsrf || (isMessageBus ? null : (await refreshCsrfToken(isOtpExchange)));
+      if (window.__lindoCsrfCookieOwner !== currentOwner) {
+        reportHttp(0, '[BRIDGE_DIAG:csrf_failed] phase=csrf_owner_changed', '', '', '');
+        return;
+      }
+      csrfSource = sharedCsrfFailure ? 'shared' : (cachedCsrf ? 'cached' : (token ? 'fetched' : 'none'));
+      if (!token && !isMessageBus) {
         if (csrfLastStatus > 0) {
-          reportHttp(csrfLastStatus, csrfLastBody || '{"errors":["CSRF token unavailable"]}', csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource, 'csrf');
+          reportHttp(csrfLastStatus, csrfLastBody || '{"errors":["CSRF token unavailable"]}', csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource, 'csrf', csrfLastHeaders);
         } else {
           const csrfTag = csrfTimedOut ? 'csrf_timeout' : 'csrf_failed';
-          reportHttp(0, '[BRIDGE_DIAG:' + csrfTag + '] phase=csrf_fetch err=' + csrfLastErr, csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource);
+          reportHttp(0, '[BRIDGE_DIAG:' + csrfTag + '] phase=csrf_fetch err=' + csrfLastErr, csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource, 'csrf', csrfLastHeaders);
         }
         return;
       }
-      hdrs['X-CSRF-Token'] = token;
+      if (token) {
+        hdrs['X-CSRF-Token'] = token;
+      }
     }
 
     const bodyStr = cfg.formBody || '';
@@ -538,10 +678,10 @@ const HARMONY_HTTP_BRIDGE_TEMPLATE_JS: string = `
     }
     const loggedOutHeader = (resp && resp.headers && resp.headers.get('discourse-logged-out')) || '';
     if (isOtpExchange && resp && resp.type === 'opaqueredirect') {
-      reportHttp(302, '', '', '', '', cfRay, serverHdr, csrfSource, 'target');
+      reportHttp(302, '', '', '', '', cfRay, serverHdr, csrfSource, 'target', resp.headers);
       return;
     }
-    reportHttp(resp.status, text, cfMitigated, resp.headers ? resp.headers.get('Retry-After') : '', loggedOutHeader, cfRay, serverHdr, csrfSource, 'target');
+    reportHttp(resp.status, text, cfMitigated, resp.headers ? resp.headers.get('Retry-After') : '', loggedOutHeader, cfRay, serverHdr, csrfSource, 'target', resp.headers);
   } catch (err) {
     const diagTag = cancelledByNative ? 'native_cancelled' : ((timedOutByJs || hardCapFired) ? 'js_timeout' : 'js_fetch_err');
     reportHttp(0, '[BRIDGE_DIAG:' + diagTag + '] phase=' + bridgePhase + ' jsMs=' + (Date.now() - jsStartMs) + ' err=' + String(err || ''), '', '', '');

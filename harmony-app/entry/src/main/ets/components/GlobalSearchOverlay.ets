@@ -1,13 +1,17 @@
+import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { inputMethod } from '@kit.IMEKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
   CategoryMeta,
+  PostItem,
   formatRelativeTime,
   SearchHitItem,
   SearchTagItem,
   TopicUser
 } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient, GlobalSearchBundle } from '../core/network/DiscourseClient';
+import { LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
 import { SessionStore } from '../core/storage/SessionStore';
 import {
   CategoryVisualSpec,
@@ -174,10 +178,15 @@ export struct GlobalSearchOverlay {
   onRequireLogin: () => void = () => {};
   onSelectTag: ((tag: string) => void) | null = null;
 
-  @State private queryText: string = '';
+  @State @Watch('updateDirectLink') private queryText: string = '';
+  @State private directRoute: LinuxDoInternalRoute | null = null;
+  @State private resolvingPost: boolean = false;
+  private linkRequest: number = 0;
   @State private committedQuery: string = '';
   @State private committedComposedQuery: string = '';
   @State private recentSearches: string[] = [];
+  @State private inputComposing: boolean = false;
+  @State private userScope: boolean = false;
   @State private sortKey: string = 'relevance';
   @State private inTitleOnly: boolean = false;
   @State private solvedOnly: boolean = false;
@@ -217,6 +226,7 @@ export struct GlobalSearchOverlay {
   }
 
   aboutToDisappear(): void {
+    this.linkRequest += 1;
     this.searchReqSeq += 1;
     try {
       inputMethod.getController().stopInputSession().catch(() => {});
@@ -270,7 +280,9 @@ export struct GlobalSearchOverlay {
   private onSearchQuerySeqChanged(): void {
     const trimmed: string = this.initialQuery.trim();
     if (trimmed.length > 0) {
+      this.userScope = false;
       this.queryText = trimmed;
+      this.updateDirectLink();
       this.executeSearch(true);
     }
   }
@@ -295,6 +307,8 @@ export struct GlobalSearchOverlay {
   }
 
   private onOwnerChanged(): void {
+    this.updateDirectLink();
+    this.resetSearchResults();
     this.recentSearches = SessionStore.loadSearchHistory(this.currentUsername);
   }
 
@@ -346,7 +360,38 @@ export struct GlobalSearchOverlay {
     return parts.join(' ').trim();
   }
 
+  private switchScope(users: boolean): void {
+    if (users === this.userScope || this.inputComposing) {
+      return;
+    }
+    this.userScope = users;
+    this.showMoreFilters = false;
+    this.resetSearchResults();
+    this.updateDirectLink();
+    if (this.canSubmitSearch()) {
+      this.executeSearch(true);
+    }
+  }
+
+  private searchPostsByAuthor(username: string): void {
+    const clean: string = username.trim().replace(/^[@＠]+/, '').trim();
+    if (clean.length === 0) {
+      return;
+    }
+    this.dismissKeyboard();
+    this.resetSearchResults();
+    this.userScope = false;
+    this.queryText = '';
+    this.updateDirectLink();
+    this.authorFilterText = clean;
+    this.showMoreFilters = true;
+    this.executeSearch(true);
+  }
+
   private buildComposedQuery(): string {
+    if (this.userScope) {
+      return this.queryText.trim().replace(/^[@＠]+/, '').trim();
+    }
     const core: string = this.buildAdvancedCoreQuery(this.queryText);
     if (core.length === 0) {
       return '';
@@ -360,7 +405,7 @@ export struct GlobalSearchOverlay {
   }
 
   private canSubmitSearch(): boolean {
-    return this.buildAdvancedCoreQuery(this.queryText).length > 0;
+    return !this.inputComposing && !this.resolvingPost && this.buildComposedQuery().length > 0;
   }
 
   private hasPendingDraftEdit(): boolean {
@@ -385,13 +430,72 @@ export struct GlobalSearchOverlay {
     this.errorMessage = '';
     this.challengeRequired = false;
     this.authRequired = false;
+    this.permissionDenied = false;
     this.users = [];
     this.tagItems = [];
     this.hits = [];
     this.openedResultKeys = [];
   }
 
+  private updateDirectLink(): void {
+    this.linkRequest += 1;
+    this.resolvingPost = false;
+    this.directRoute = this.userScope || this.inputComposing ? null : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+  }
+
+  private directLabel(): string {
+    const route: LinuxDoInternalRoute | null = this.directRoute;
+    if (route === null) {
+      return '';
+    }
+    if (route.kind === 'post') {
+      return '直达楼层短链 #' + route.postId.toString();
+    }
+    return '直达帖子 #' + route.topicId.toString() + (route.postNumber === 999999 ? ' · 末楼' :
+      (route.postNumber > 1 ? ' · 第 ' + route.postNumber.toString() + ' 楼' : ''));
+  }
+
+  private async openDirectLink(route: LinuxDoInternalRoute): Promise<void> {
+    if (this.resolvingPost) {
+      return;
+    }
+    this.dismissKeyboard();
+    this.resetSearchResults();
+    if (route.kind === 'topic') {
+      this.onOpenTopicFloor(route.topicId, route.postNumber);
+      return;
+    }
+    const seq: number = ++this.linkRequest;
+    this.resolvingPost = true;
+    try {
+      const result: ApiResult<PostItem> = await DiscourseClient.fetchPostById(route.postId, true);
+      if (seq !== this.linkRequest) {
+        return;
+      }
+      if (result.ok && result.data !== null && result.data.topicId > 0) {
+        this.resolvingPost = false;
+        this.onOpenTopicFloor(result.data.topicId, Math.max(1, result.data.postNumber));
+        return;
+      }
+    } catch (_err) {
+      // A failed background lookup stays inside the search panel.
+    }
+    if (seq === this.linkRequest) {
+      this.resolvingPost = false;
+      this.hasSearched = true;
+      this.errorMessage = '暂时无法解析楼层，请稍后重试';
+    }
+  }
+
   private async executeSearch(reset: boolean = true): Promise<void> {
+    if (this.inputComposing) {
+      return;
+    }
+    const route: LinuxDoInternalRoute | null = this.userScope ? null : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+    if (reset && route !== null) {
+      await this.openDirectLink(route);
+      return;
+    }
     const composed: string = this.buildComposedQuery();
     if (composed.length === 0) {
       this.resetSearchResults();
@@ -427,7 +531,9 @@ export struct GlobalSearchOverlay {
     }
 
     const targetPage: number = reset ? 1 : (this.searchPage + 1);
-    const res: ApiResult<GlobalSearchBundle> = await DiscourseClient.searchFullSite(composed, targetPage);
+    const res: ApiResult<GlobalSearchBundle> = this.userScope
+      ? await DiscourseClient.searchDirectoryUsers(composed)
+      : await DiscourseClient.searchFullSite(composed, targetPage);
     if (reqSeq !== this.searchReqSeq) {
       return;
     }
@@ -451,7 +557,7 @@ export struct GlobalSearchOverlay {
     }
 
     if (reset) {
-      this.users = res.data.users.slice(0, 6);
+      this.users = res.data.users.slice(0, this.userScope ? 20 : 6);
       this.tagItems = res.data.tagItems.slice(0, 8);
       const deduped: SearchHitItem[] = [];
       const seenPage1: Set<string> = new Set<string>();
@@ -632,57 +738,370 @@ export struct GlobalSearchOverlay {
   }
 
   private frostedHeaderBg(): string {
-    return withHexAlpha(this.palette.cardSurface, this.palette.isDark ? 'CC' : 'D4');
+    return this.palette.isLightweight ? this.palette.cardSurface : withHexAlpha(this.palette.cardSurface, this.palette.isDark ? 'CC' : 'D4');
+  }
+
+  @Builder
+  private scopeOption(users: boolean) {
+    Text(users ? '用户' : '综合')
+      .id(users ? 'search_scope_users' : 'search_scope_all')
+      .fontSize(11.8).fontWeight(this.userScope === users ? 600 : 500)
+      .fontColor(this.userScope === users ? this.palette.activeChipText : this.palette.inkSecondary)
+      .padding({ left: 10, right: 10, top: 3, bottom: 3 }).borderRadius(12)
+      .backgroundColor(this.userScope === users ? this.palette.activeChipBg : Color.Transparent)
+      .onClick(() => { this.switchScope(users); })
+  }
+
+  @Builder
+  private directoryCard(u: TopicUser) {
+    Column() {
+      Row({ space: 12 }) {
+        SmartAvatar({
+          avatarTemplate: u.avatarTemplate, username: u.username, primaryGroupName: u.primaryGroupName,
+          flairUrl: '', sizeVp: 38, palette: this.palette
+        })
+        Column() {
+          Row({ space: 6 }) {
+            Text(u.name.trim().length > 0 && u.name !== u.username ? u.name : '@' + u.username)
+              .fontSize(14.2).fontWeight(600).fontColor(this.palette.inkPrimary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            if (u.trustLevel >= 0) {
+              Text('Lv' + u.trustLevel.toString())
+                .fontSize(10.5).fontColor(this.palette.inkTertiary)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4).backgroundColor(this.palette.subtleSurface)
+            }
+          }
+          Text('@' + u.username)
+            .fontSize(12.2).fontColor(this.palette.inkSecondary)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Row({ space: 6 }) {
+          Text('看主页')
+            .fontSize(11.8).fontColor(this.palette.inkPrimary)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(14)
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: 0.5, color: this.palette.hairline })
+            .onClick(() => { this.dismissKeyboard(); this.onInspectUser(u.username); })
+          Text('看他的帖子')
+            .fontSize(11.8).fontWeight(500).fontColor(this.palette.activeChipText)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(14)
+            .backgroundColor(this.palette.activeChipBg)
+            .onClick(() => { this.searchPostsByAuthor(u.username); })
+        }
+      }
+      .width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => { this.dismissKeyboard(); this.onInspectUser(u.username); })
+      Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 66 })
+    }
+    .backgroundColor(this.palette.cardSurface)
+  }
+
+  @Builder
+  private filtersAndSort() {
+    // 快捷筛选芯片栏（无边框胶囊，对齐 Android AdvChip）
+    Scroll() {
+      Row({ space: 8 }) {
+        SearchFilterChip({
+          label: '仅搜标题',
+          active: this.inTitleOnly,
+          palette: this.palette,
+          onTap: () => {
+            this.inTitleOnly = !this.inTitleOnly;
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+        SearchFilterChip({
+          label: '已解决',
+          active: this.solvedOnly,
+          palette: this.palette,
+          onTap: () => {
+            this.solvedOnly = !this.solvedOnly;
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+        SearchFilterChip({
+          label: '近 7 天',
+          active: this.timeWindow === '7d',
+          palette: this.palette,
+          onTap: () => {
+            this.timeWindow = this.timeWindow === '7d' ? '' : '7d';
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+        SearchFilterChip({
+          label: '近 30 天',
+          active: this.timeWindow === '30d',
+          palette: this.palette,
+          onTap: () => {
+            this.timeWindow = this.timeWindow === '30d' ? '' : '30d';
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+        SearchFilterChip({
+          label: '近一年',
+          active: this.timeWindow === '1y',
+          palette: this.palette,
+          onTap: () => {
+            this.timeWindow = this.timeWindow === '1y' ? '' : '1y';
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+      }
+      .padding({ left: 14, right: 14, top: 6, bottom: 4 })
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .width('100%')
+
+    // 可展开「更多筛选」面板
+    if (this.showMoreFilters) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text('版块')
+              .fontSize(11)
+              .fontColor(this.palette.inkSecondary)
+            TextInput({ placeholder: '如 develop', text: this.selectedCategorySlug })
+              .fontSize(12.5)
+              .fontColor(this.palette.inkPrimary)
+              .placeholderColor(this.palette.inkTertiary)
+              .backgroundColor(this.palette.cardSurface)
+              .border({ width: 0.6, color: this.palette.hairline })
+              .borderRadius(8)
+              .height(34)
+              .padding({ left: 10, right: 10 })
+              .enterKeyType(EnterKeyType.Search)
+              .onChange((v: string) => {
+                this.selectedCategorySlug = v;
+              })
+              .onSubmit(() => {
+                this.dismissKeyboard();
+                if (this.canSubmitSearch()) {
+                  this.executeSearch(true);
+                }
+              })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 3 }) {
+            Text('标签')
+              .fontSize(11)
+              .fontColor(this.palette.inkSecondary)
+            TextInput({ placeholder: '如 人工智能', text: this.tagFilterText })
+              .fontSize(12.5)
+              .fontColor(this.palette.inkPrimary)
+              .placeholderColor(this.palette.inkTertiary)
+              .backgroundColor(this.palette.cardSurface)
+              .border({ width: 0.6, color: this.palette.hairline })
+              .borderRadius(8)
+              .height(34)
+              .padding({ left: 10, right: 10 })
+              .enterKeyType(EnterKeyType.Search)
+              .onChange((v: string) => {
+                this.tagFilterText = v;
+              })
+              .onSubmit(() => {
+                this.dismissKeyboard();
+                if (this.canSubmitSearch()) {
+                  this.executeSearch(true);
+                }
+              })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+
+        Column({ space: 3 }) {
+          Text('@作者')
+            .fontSize(11)
+            .fontColor(this.palette.inkSecondary)
+          TextInput({ placeholder: '输入用户名（如 neo）', text: this.authorFilterText })
+            .fontSize(12.5)
+            .fontColor(this.palette.inkPrimary)
+            .placeholderColor(this.palette.inkTertiary)
+            .backgroundColor(this.palette.cardSurface)
+            .border({ width: 0.6, color: this.palette.hairline })
+            .borderRadius(8)
+            .height(34)
+            .padding({ left: 10, right: 10 })
+            .enterKeyType(EnterKeyType.Search)
+            .onChange((v: string) => {
+              this.authorFilterText = v;
+            })
+            .onSubmit(() => {
+              this.dismissKeyboard();
+              if (this.canSubmitSearch()) {
+                this.executeSearch(true);
+              }
+            })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.topCategoryQuickChips().length > 0 || this.hasAdvFields()) {
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.topCategoryQuickChips(), (cat: CategoryMeta) => {
+                Text(cat.name)
+                  .fontSize(11)
+                  .fontWeight(this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase() ? 600 : FontWeight.Normal)
+                  .fontColor(
+                    this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()
+                      ? this.palette.activeChipText
+                      : this.palette.inkSecondary
+                  )
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(10)
+                  .backgroundColor(
+                    this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()
+                      ? this.palette.activeChipBg
+                      : this.palette.cardSurface
+                  )
+                  .onClick(() => {
+                    if (this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()) {
+                      this.selectedCategorySlug = '';
+                    } else {
+                      this.selectedCategorySlug = cat.slug;
+                    }
+                    if (this.canSubmitSearch()) {
+                      this.executeSearch(true);
+                    }
+                  })
+              }, (cat: CategoryMeta) => cat.id.toString())
+
+              if (this.hasAdvFields()) {
+                Text('清空')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#EF4444')
+                  .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+                  .onClick(() => {
+                    this.clearAdvFields();
+                  })
+              }
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .width('100%')
+        }
+      }
+      .margin({ left: 14, right: 14, top: 6, bottom: 4 })
+      .padding(10)
+      .borderRadius(12)
+      .backgroundColor(this.palette.subtleSurface)
+      .border({ width: 0.6, color: this.palette.hairline })
+      .transition(this.panelTransition())
+    }
+
+    // 4 排序 Tabs（1:1 对齐 Android LinDoSectionTabs D2）
+    Row({ space: 18 }) {
+      ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Row() {
+            Text(st.label)
+              .fontSize(13.4)
+              .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
+              .maxLines(1)
+          }
+          .height(48)
+          .alignItems(VerticalAlign.Center)
+
+          Row()
+            .width(14)
+            .height(3)
+            .borderRadius(1.5)
+            .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
+            .animation({
+              duration: this.enableAnimations ? 160 : 0,
+              curve: Curve.FastOutSlowIn
+            })
+        }
+        .height(48)
+        .padding({ left: 3, right: 3 })
+        .onClick(() => {
+          if (this.sortKey !== st.key) {
+            this.sortKey = st.key;
+            if (this.hasSearched && this.canSubmitSearch()) {
+              this.executeSearch(true);
+            }
+          }
+        })
+      }, (st: SearchSortTab) => st.key)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14 })
+    .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
   }
 
   build() {
     Column() {
       Column() {
-      // 52vp 毛玻璃顶栏（含安全区顶距）
-      Column() {
-        Row() {
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
-          }
-          .width(42)
-          .height(42)
-          .borderRadius(21)
-          .stateStyles({
-            normal: {
-              .opacity(1.0)
-            },
-            pressed: {
-              .opacity(0.6)
+      GlassTitleBar({ palette: this.palette, initialHeight: this.topAvoidVp + 52 }) {
+        Column() {
+          Row() {
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
             }
-          })
-          .onClick(() => {
-            this.dismissKeyboard();
-            this.onClose();
-          })
+            .width(48).height(48).borderRadius(24)
+            .id('search_back')
+            .accessibilityText('返回')
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.6)
+              }
+            })
+            .onClick(() => {
+              this.dismissKeyboard();
+              this.onClose();
+            })
 
-          Text('全站搜索')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.inkPrimary)
-            .layoutWeight(1)
-            .margin({ left: 2 })
+            Text('全站搜索')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+              .margin({ left: 2 })
+          }
+          .width('100%')
+          .height(52)
+          .padding({ left: 4, right: 12 })
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .height(52)
-        .padding({ left: 4, right: 12 })
-        .alignItems(VerticalAlign.Center)
+        .padding({ top: this.topAvoidVp })
+        .attributeModifier(new TitleGlass(this.palette, this.frostedHeaderBg(),
+          { width: { bottom: 0.5 }, color: this.palette.hairline }))
       }
-      .width('100%')
-      .padding({ top: this.topAvoidVp })
-      .backgroundColor(this.frostedHeaderBg())
-      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
       // 42vp 搜索输入栏
       Row({ space: 8 }) {
         Row({ space: 8 }) {
           LinDoIcon({ name: 'Search', sizeVp: 16, color: this.palette.inkTertiary })
-          TextInput({ placeholder: LinDoCopy.SEARCH_PLACEHOLDER, text: this.queryText })
+          TextInput({ placeholder: this.userScope ? '输入用户名或昵称查找佬友...' : LinDoCopy.SEARCH_PLACEHOLDER,
+            text: this.queryText })
+            .padding({ top: 9, bottom: 9 })
             .placeholderColor(this.palette.inkSecondary)
             .fontColor(this.palette.inkPrimary)
             .fontSize(14)
@@ -690,9 +1109,16 @@ export struct GlobalSearchOverlay {
             .enterKeyType(EnterKeyType.Search)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .onChange((val: string) => {
+            .id('global_search_input')
+            .onChange((val: string, preview?: PreviewText) => {
+              this.inputComposing = (preview?.value.length ?? 0) > 0;
+              if (this.inputComposing) {
+                this.updateDirectLink();
+                return;
+              }
               this.queryText = val;
-              if (val.trim().length === 0 && !this.canSubmitSearch()) {
+              this.updateDirectLink();
+              if (!this.canSubmitSearch()) {
                 this.resetSearchResults();
               }
             })
@@ -707,9 +1133,8 @@ export struct GlobalSearchOverlay {
             Stack({ alignContent: Alignment.Center }) {
               LinDoIcon({ name: 'Close', sizeVp: 17, color: this.palette.inkSecondary })
             }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
+            .width(48).height(48).borderRadius(24)
+            .accessibilityText('清空搜索')
             .stateStyles({
               normal: {
                 .opacity(1.0)
@@ -719,24 +1144,28 @@ export struct GlobalSearchOverlay {
               }
             })
             .onClick(() => {
+              this.inputComposing = false;
               this.queryText = '';
               this.resetSearchResults();
+              this.getUIContext().getFocusController().requestFocus('global_search_input');
             })
           }
         }
         .layoutWeight(1)
-        .height(42)
+        .constraintSize({ minHeight: 42 })
         .padding({ left: 15, right: this.queryText.length > 0 ? 4 : 15 })
         .borderRadius(21)
         .backgroundColor(this.palette.subtleSurface)
         .border({ width: 0.6, color: this.palette.hairline })
         .alignItems(VerticalAlign.Center)
 
-        Text(LinDoCopy.SEARCH)
+        Text(this.directRoute !== null ? (this.resolvingPost ? '解析中' : '直达') : LinDoCopy.SEARCH)
+          .constraintSize({ minWidth: 64, minHeight: 48 })
+          .textAlign(TextAlign.Center).enabled(this.canSubmitSearch())
           .fontSize(14)
           .fontWeight(600)
           .fontColor(this.canSubmitSearch() ? this.palette.activeChipText : this.palette.inkTertiary)
-          .padding({ left: 8, right: 4, top: 10, bottom: 10 })
+          .padding({ left: 8, right: 8, top: 10, bottom: 10 })
           .stateStyles({
             normal: {
               .opacity(1.0)
@@ -756,64 +1185,47 @@ export struct GlobalSearchOverlay {
       .padding({ left: 14, right: 14, top: 8, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
-      // 快捷筛选芯片栏（无边框胶囊，对齐 Android AdvChip）
-      Scroll() {
-        Row({ space: 8 }) {
-          SearchFilterChip({
-            label: '仅搜标题',
-            active: this.inTitleOnly,
-            palette: this.palette,
-            onTap: () => {
-              this.inTitleOnly = !this.inTitleOnly;
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
-          SearchFilterChip({
-            label: '已解决',
-            active: this.solvedOnly,
-            palette: this.palette,
-            onTap: () => {
-              this.solvedOnly = !this.solvedOnly;
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
-          SearchFilterChip({
-            label: '近 7 天',
-            active: this.timeWindow === '7d',
-            palette: this.palette,
-            onTap: () => {
-              this.timeWindow = this.timeWindow === '7d' ? '' : '7d';
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
-          SearchFilterChip({
-            label: '近 30 天',
-            active: this.timeWindow === '30d',
-            palette: this.palette,
-            onTap: () => {
-              this.timeWindow = this.timeWindow === '30d' ? '' : '30d';
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
-          SearchFilterChip({
-            label: '近一年',
-            active: this.timeWindow === '1y',
-            palette: this.palette,
-            onTap: () => {
-              this.timeWindow = this.timeWindow === '1y' ? '' : '1y';
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
+      if (this.directRoute !== null) {
+        Row({ space: 10 }) {
+          Stack() {
+            LinDoIcon({ name: 'Link', sizeVp: 15, color: this.palette.activeChipText })
+          }
+          .width(32).height(32).borderRadius(8).backgroundColor(this.palette.activeChipBg)
+          Column() {
+            Text(this.directLabel())
+              .fontSize(13.8).fontWeight(600).fontColor(this.palette.inkPrimary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.queryText.trim())
+              .fontSize(11.5).fontColor(this.palette.inkTertiary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Text(this.resolvingPost ? '解析中' : '打开')
+            .fontSize(12).fontColor(this.palette.activeChipText)
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .backgroundColor(this.palette.cardSurface).borderRadius(16)
+        }
+        .margin({ left: 14, right: 14, top: 6, bottom: 4 })
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .border({ width: 0.6, color: this.palette.hairline }).borderRadius(12)
+        .backgroundColor(this.palette.subtleSurface)
+        .enabled(!this.resolvingPost)
+        .onClick(() => { this.executeSearch(true); })
+      }
+
+      Row({ space: 8 }) {
+        Row({ space: 2 }) {
+          this.scopeOption(false)
+          this.scopeOption(true)
+        }
+        .padding(2).borderRadius(14).backgroundColor(this.palette.subtleSurface)
+        .border({ width: 0.5, color: this.palette.hairline })
+        if (this.userScope) {
+          Text('按用户名或昵称直达主页与帖子')
+            .layoutWeight(1).fontSize(11.8).fontColor(this.palette.inkTertiary)
+            .textAlign(TextAlign.End).maxLines(2)
+        } else {
+          Blank()
           SearchFilterChip({
             label: this.hasAdvFields() ? '更多筛选 · 已启用' : '更多筛选',
             active: this.showMoreFilters || this.hasAdvFields(),
@@ -825,197 +1237,12 @@ export struct GlobalSearchOverlay {
             }
           })
         }
-        .padding({ left: 14, right: 14, top: 6, bottom: 4 })
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .width('100%')
+      .width('100%').padding({ left: 14, right: 14, top: 2, bottom: 2 })
 
-      // 可展开「更多筛选」面板
-      if (this.showMoreFilters) {
-        Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            Column({ space: 3 }) {
-              Text('版块')
-                .fontSize(11)
-                .fontColor(this.palette.inkSecondary)
-              TextInput({ placeholder: '如 develop', text: this.selectedCategorySlug })
-                .fontSize(12.5)
-                .fontColor(this.palette.inkPrimary)
-                .placeholderColor(this.palette.inkTertiary)
-                .backgroundColor(this.palette.cardSurface)
-                .border({ width: 0.6, color: this.palette.hairline })
-                .borderRadius(8)
-                .height(34)
-                .padding({ left: 10, right: 10 })
-                .enterKeyType(EnterKeyType.Search)
-                .onChange((v: string) => {
-                  this.selectedCategorySlug = v;
-                })
-                .onSubmit(() => {
-                  this.dismissKeyboard();
-                  if (this.canSubmitSearch()) {
-                    this.executeSearch(true);
-                  }
-                })
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Column({ space: 3 }) {
-              Text('标签')
-                .fontSize(11)
-                .fontColor(this.palette.inkSecondary)
-              TextInput({ placeholder: '如 人工智能', text: this.tagFilterText })
-                .fontSize(12.5)
-                .fontColor(this.palette.inkPrimary)
-                .placeholderColor(this.palette.inkTertiary)
-                .backgroundColor(this.palette.cardSurface)
-                .border({ width: 0.6, color: this.palette.hairline })
-                .borderRadius(8)
-                .height(34)
-                .padding({ left: 10, right: 10 })
-                .enterKeyType(EnterKeyType.Search)
-                .onChange((v: string) => {
-                  this.tagFilterText = v;
-                })
-                .onSubmit(() => {
-                  this.dismissKeyboard();
-                  if (this.canSubmitSearch()) {
-                    this.executeSearch(true);
-                  }
-                })
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-          }
-          .width('100%')
-
-          Column({ space: 3 }) {
-            Text('@作者')
-              .fontSize(11)
-              .fontColor(this.palette.inkSecondary)
-            TextInput({ placeholder: '输入用户名（如 neo）', text: this.authorFilterText })
-              .fontSize(12.5)
-              .fontColor(this.palette.inkPrimary)
-              .placeholderColor(this.palette.inkTertiary)
-              .backgroundColor(this.palette.cardSurface)
-              .border({ width: 0.6, color: this.palette.hairline })
-              .borderRadius(8)
-              .height(34)
-              .padding({ left: 10, right: 10 })
-              .enterKeyType(EnterKeyType.Search)
-              .onChange((v: string) => {
-                this.authorFilterText = v;
-              })
-              .onSubmit(() => {
-                this.dismissKeyboard();
-                if (this.canSubmitSearch()) {
-                  this.executeSearch(true);
-                }
-              })
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
-          if (this.topCategoryQuickChips().length > 0 || this.hasAdvFields()) {
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(this.topCategoryQuickChips(), (cat: CategoryMeta) => {
-                  Text(cat.name)
-                    .fontSize(11)
-                    .fontWeight(this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase() ? 600 : FontWeight.Normal)
-                    .fontColor(
-                      this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()
-                        ? this.palette.activeChipText
-                        : this.palette.inkSecondary
-                    )
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .borderRadius(10)
-                    .backgroundColor(
-                      this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()
-                        ? this.palette.activeChipBg
-                        : this.palette.cardSurface
-                    )
-                    .onClick(() => {
-                      if (this.selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase()) {
-                        this.selectedCategorySlug = '';
-                      } else {
-                        this.selectedCategorySlug = cat.slug;
-                      }
-                      if (this.canSubmitSearch()) {
-                        this.executeSearch(true);
-                      }
-                    })
-                }, (cat: CategoryMeta) => cat.id.toString())
-
-                if (this.hasAdvFields()) {
-                  Text('清空')
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#EF4444')
-                    .padding({ left: 6, right: 6, top: 3, bottom: 3 })
-                    .onClick(() => {
-                      this.clearAdvFields();
-                    })
-                }
-              }
-              .alignItems(VerticalAlign.Center)
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
-            .width('100%')
-          }
-        }
-        .margin({ left: 14, right: 14, top: 6, bottom: 4 })
-        .padding(10)
-        .borderRadius(12)
-        .backgroundColor(this.palette.subtleSurface)
-        .border({ width: 0.6, color: this.palette.hairline })
-        .transition(this.panelTransition())
+      if (!this.userScope) {
+        this.filtersAndSort()
       }
-
-      // 4 排序 Tabs（1:1 对齐 Android LinDoSectionTabs D2）
-      Row({ space: 18 }) {
-        ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
-          Stack({ alignContent: Alignment.Bottom }) {
-            Row() {
-              Text(st.label)
-                .fontSize(13.4)
-                .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
-                .maxLines(1)
-            }
-            .height(42)
-            .alignItems(VerticalAlign.Center)
-
-            Row()
-              .width(14)
-              .height(3)
-              .borderRadius(1.5)
-              .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
-              .animation({
-                duration: this.enableAnimations ? 160 : 0,
-                curve: Curve.FastOutSlowIn
-              })
-          }
-          .height(42)
-          .padding({ left: 3, right: 3 })
-          .onClick(() => {
-            if (this.sortKey !== st.key) {
-              this.sortKey = st.key;
-              if (this.hasSearched && this.canSubmitSearch()) {
-                this.executeSearch(true);
-              }
-            }
-          })
-        }, (st: SearchSortTab) => st.key)
-      }
-      .width('100%')
-      .padding({ left: 14, right: 14 })
-      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
       // 主体区域：草稿变更提示 / 最近搜索 + 热门关键词 / 加载中 / 错误 / 空态 / 搜索结果流
       if (this.hasPendingDraftEdit()) {
@@ -1104,54 +1331,56 @@ export struct GlobalSearchOverlay {
               .width('100%')
             }
 
-            Text('热门搜索关键词')
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.inkPrimary)
+            if (!this.userScope) {
+              Text('热门搜索关键词')
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.inkPrimary)
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 18, bottom: 8 })
+
+              Column() {
+                ForEach(HOT_SEARCH_KEYWORD_ROWS, (row: KeywordPairRow, idx: number) => {
+                  Column() {
+                    Row() {
+                      SearchHotKeywordCell({
+                        keyword: row.left,
+                        palette: this.palette,
+                        onTap: () => {
+                          this.dismissKeyboard();
+                          this.queryText = row.left;
+                          this.executeSearch(true);
+                        }
+                      })
+                      .layoutWeight(1)
+
+                      Column().width(0.5).height(22).backgroundColor(this.palette.hairline)
+
+                      SearchHotKeywordCell({
+                        keyword: row.right,
+                        palette: this.palette,
+                        onTap: () => {
+                          this.dismissKeyboard();
+                          this.queryText = row.right;
+                          this.executeSearch(true);
+                        }
+                      })
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding({ left: 6, right: 6 })
+                    .alignItems(VerticalAlign.Center)
+
+                    if (idx < HOT_SEARCH_KEYWORD_ROWS.length - 1) {
+                      Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16 })
+                    }
+                  }
+                }, (row: KeywordPairRow) => row.left)
+              }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 18, bottom: 8 })
 
-            Column() {
-              ForEach(HOT_SEARCH_KEYWORD_ROWS, (row: KeywordPairRow, idx: number) => {
-                Column() {
-                  Row() {
-                    SearchHotKeywordCell({
-                      keyword: row.left,
-                      palette: this.palette,
-                      onTap: () => {
-                        this.dismissKeyboard();
-                        this.queryText = row.left;
-                        this.executeSearch(true);
-                      }
-                    })
-                    .layoutWeight(1)
-
-                    Column().width(0.5).height(22).backgroundColor(this.palette.hairline)
-
-                    SearchHotKeywordCell({
-                      keyword: row.right,
-                      palette: this.palette,
-                      onTap: () => {
-                        this.dismissKeyboard();
-                        this.queryText = row.right;
-                        this.executeSearch(true);
-                      }
-                    })
-                    .layoutWeight(1)
-                  }
-                  .width('100%')
-                  .padding({ left: 6, right: 6 })
-                  .alignItems(VerticalAlign.Center)
-
-                  if (idx < HOT_SEARCH_KEYWORD_ROWS.length - 1) {
-                    Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16 })
-                  }
-                }
-              }, (row: KeywordPairRow) => row.left)
+              Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16, top: 8 })
             }
-            .width('100%')
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16, top: 8 })
           }
           .padding({ bottom: this.effectiveBottomPad() })
         }
@@ -1218,7 +1447,7 @@ export struct GlobalSearchOverlay {
       } else if (this.hits.length === 0 && this.users.length === 0 && this.tagItems.length === 0) {
         Column() {
           LinDoEmptyState({
-            message: '未找到结果，试试其他关键词',
+            message: this.userScope ? '未找到匹配的佬友，试试检查用户名拼写' : '未找到结果，试试其他关键词',
             actionLabel: '',
             palette: this.palette,
             enableAnimations: this.enableAnimations
@@ -1228,6 +1457,18 @@ export struct GlobalSearchOverlay {
         .width('100%')
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
+      } else if (this.userScope) {
+        List() {
+          ForEach(this.users, (u: TopicUser) => {
+            ListItem() {
+              this.directoryCard(u)
+            }
+          }, (u: TopicUser) => 'dir_' + u.username)
+        }
+        .layoutWeight(1).width('100%')
+        .contentEndOffset(this.effectiveBottomPad())
+        .friction(HARMONY_LIST_FRICTION).flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+        .onScrollStart(() => { this.dismissKeyboard(); })
       } else {
         List({ space: 0 }) {
           if (this.users.length > 0 || this.tagItems.length > 0) {
@@ -1249,6 +1490,14 @@ export struct GlobalSearchOverlay {
                           Text('@' + u.username)
                             .fontSize(12)
                             .fontColor(this.palette.inkPrimary)
+                          if (u.trustLevel >= 0) {
+                            Text('Lv' + u.trustLevel.toString())
+                              .fontSize(10.5)
+                              .fontColor(this.palette.inkTertiary)
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .borderRadius(4)
+                              .backgroundColor(this.palette.cardSurface)
+                          }
                         }
                         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                         .borderRadius(16)

@@ -1,6 +1,9 @@
-import { fileUri } from '@kit.CoreFileKit';
-import { EchImageCache } from '../core/network/EchImageCache';
+import { image } from '@kit.ImageKit';
+import { AvatarTiming, DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
+import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
+import { APP_STORAGE_MEDIA_RECOVERY_EPOCH } from '../state/AppState';
 import { LinDoIcon } from './LinDoIcon';
 
 /**
@@ -13,6 +16,7 @@ import { LinDoIcon } from './LinDoIcon';
 export struct EchImage {
   @Prop @Watch('onUrlChange') url: string = '';
   @Prop @Watch('onUrlChange') fallbackUrl: string = '';
+  @Prop staticAvatar: boolean = false;
   @Prop imgWidth: Length = '100%';
   @Prop imgHeight: Length = 'auto';
   @Prop maxImgHeight: number = 0;
@@ -24,10 +28,24 @@ export struct EchImage {
   @Prop loadingIconColor: string = '#9CA3AF';
   @Prop enableAnimations: boolean = true;
   @Prop isDarkSurface: boolean = false;
+  @Prop @Watch('onReloadNonceChange') reloadNonce: number = 0;
+  @Prop allowRecoveryAutoResume: boolean = false;
   onLoadedDimensions: (widthVp: number, heightVp: number) => void = () => {};
   onLoadSuccess: () => void = () => {};
   onLoadFailed: () => void = () => {};
+  onLoadFailureDetailed: (transientFailure: boolean) => void = () => {};
 
+  @State private avatarPixels: image.PixelMap | undefined = undefined;
+  private request: ImageRequest | undefined = undefined;
+  private reloadWhenVisible: boolean = false;
+  private startedAt: number = 0;
+  private boundAt: number = 0;
+  private timing: AvatarTiming | undefined = undefined;
+  private retriedBadCache: boolean = false;
+  private boundImage?: ImageLoadOutcome;
+  private visible: boolean = true;
+  private loadGeneration: number = -1;
+  private recoveryTimerId: number = -1;
   @State private localUri: string = '';
   @State private loaded: boolean = false;
   @State private decoded: boolean = false;
@@ -36,22 +54,28 @@ export struct EchImage {
   @State private hidePlaceholder: boolean = false;
   @State private shimmerOffsetPct: number = -100;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('onForegroundChanged') private appInForeground: boolean = true;
+  @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onMediaRecoveryEpochChanged') private mediaRecoveryEpoch: number = 0;
   private loadSeq: number = 0;
   private boundSeq: number = 0;
   private triedFallback: boolean = false;
   private activeTargetUrl: string = '';
   private activeFallbackUrl: string = '';
+  private lastFailureTransient: boolean = false;
+  private autoResumeCountForUrl: number = 0;
   private shimmerMounted: boolean = false;
   private shimmerTimerId: number = -1;
   private fadeTimerId: number = -1;
 
   aboutToAppear(): void {
+    this.visible = true;
     this.startLoad(true);
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
     this.shimmerMounted = false;
     this.loadSeq += 1;
+    this.cancelRequest();
     this.clearShimmerTimer();
     this.clearFadeTimer();
   }
@@ -72,8 +96,11 @@ export struct EchImage {
 
   private onForegroundChanged(): void {
     if (!this.appInForeground) {
+      this.clearRecoveryTimer();
       this.clearShimmerTimer();
       this.shimmerOffsetPct = -100;
+    } else if (this.failed && this.allowRecoveryAutoResume) {
+      this.onMediaRecoveryEpochChanged();
     } else if (this.shimmerMounted && !this.decoded && !this.failed) {
       this.scheduleShimmerMotion();
     }
@@ -109,26 +136,86 @@ export struct EchImage {
   }
 
   private onUrlChange(): void {
+    this.autoResumeCountForUrl = 0;
+    this.lastFailureTransient = false;
     this.startLoad(false);
   }
 
-  private trySyncCachedUri(rawUrl: string): string {
-    const trimmed: string = rawUrl.trim();
-    if (trimmed.length === 0) {
-      return '';
+  private onReloadNonceChange(): void {
+    this.autoResumeCountForUrl = 0;
+    this.lastFailureTransient = false;
+    this.startLoad(true);
+  }
+
+  private onMediaRecoveryEpochChanged(): void {
+    if (this.visible === false || this.loadGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
+      !this.appInForeground || !this.allowRecoveryAutoResume || !this.failed || !this.lastFailureTransient ||
+      this.autoResumeCountForUrl >= 1) {
+      return;
     }
-    if (trimmed.startsWith('file://') || trimmed.startsWith('data:')) {
-      return trimmed;
+    if (!ArkWebApiBridge.shared().canResumePostImage()) {
+      this.scheduleRecovery();
+      return;
     }
-    const cachedPath: string = EchImageCache.getCachedFilePath(trimmed);
-    if (cachedPath.length > 0) {
-      try {
-        return fileUri.getUriFromPath(cachedPath);
-      } catch (_err) {
-        return '';
-      }
+    this.autoResumeCountForUrl += 1;
+    this.startLoad(true);
+  }
+
+  private clearRecoveryTimer(): void {
+    if (this.recoveryTimerId >= 0) {
+      clearTimeout(this.recoveryTimerId);
+      this.recoveryTimerId = -1;
     }
-    return '';
+  }
+
+  private scheduleRecovery(): void {
+    this.clearRecoveryTimer();
+    if (!this.staticAvatar || this.visible === false || !this.appInForeground || !this.allowRecoveryAutoResume ||
+      !this.lastFailureTransient || this.autoResumeCountForUrl >= 1) {
+      return;
+    }
+    const waitMs = ArkWebApiBridge.shared().mediaRecoveryDelayMs();
+    if (waitMs > 0) {
+      const seq = this.loadSeq;
+      this.recoveryTimerId = setTimeout(() => {
+        this.recoveryTimerId = -1;
+        if (seq === this.loadSeq) {
+          this.onMediaRecoveryEpochChanged();
+        }
+      }, waitMs + 50);
+    }
+  }
+
+  private cancelRequest(): void {
+    this.clearRecoveryTimer();
+    this.request?.cancel();
+    this.request = undefined;
+    this.timing = undefined;
+  }
+
+  private changeVisibility(visible: boolean): void {
+    this.visible = visible;
+    if (!visible) {
+      this.clearRecoveryTimer();
+    }
+    if (!visible && this.request) {
+      this.loadSeq++;
+      this.cancelRequest();
+      this.reloadWhenVisible = true;
+      this.clearShimmerTimer();
+    } else if (visible && this.reloadWhenVisible && this.loadGeneration === ArkWebApiBridge.shared().getSessionGen()) {
+      this.startLoad(true);
+    } else if (visible && this.failed) {
+      this.onMediaRecoveryEpochChanged();
+    }
+  }
+
+  private reportAvatar(success: boolean): void {
+    if (this.staticAvatar && this.timing) {
+      const now = Date.now();
+      DiagnosticLogger.recordAvatar(this.timing, now - this.startedAt, this.boundAt > 0 ? now - this.boundAt : 0, success);
+      this.timing = undefined;
+    }
   }
 
   private startLoad(force: boolean): void {
@@ -137,6 +224,14 @@ export struct EchImage {
     if (!force && target === this.activeTargetUrl && fb === this.activeFallbackUrl && (this.localUri.length > 0 || this.loaded)) {
       return;
     }
+    this.cancelRequest();
+    this.reloadWhenVisible = false;
+    this.retriedBadCache = false;
+    this.loadGeneration = ArkWebApiBridge.shared().getSessionGen();
+    this.boundImage = undefined;
+    this.startedAt = this.staticAvatar ? Date.now() : 0;
+    this.boundAt = 0;
+    this.avatarPixels = undefined;
     this.activeTargetUrl = target;
     this.activeFallbackUrl = fb;
     const seq: number = ++this.loadSeq;
@@ -146,15 +241,23 @@ export struct EchImage {
       this.loaded = false;
       this.decoded = false;
       this.failed = true;
+      this.lastFailureTransient = false;
       this.onLoadFailed();
+      this.onLoadFailureDetailed(false);
       return;
     }
-    const fastUri: string = this.trySyncCachedUri(target);
+    const hot = this.staticAvatar ? EchImageCache.peekAvatar(target) : undefined;
+    this.boundImage = hot;
+    const fastUri: string = hot ? hot.uri : (target.startsWith('file://') || target.startsWith('data:') ? target : '');
     if (fastUri.length > 0) {
       this.clearFadeTimer();
-      if (this.localUri !== fastUri) {
-        this.decoded = false;
-        this.hidePlaceholder = false;
+      this.decoded = false;
+      this.hidePlaceholder = false;
+      if (this.staticAvatar) {
+        this.timing = new AvatarTiming();
+        this.timing.source = hot ? 'memory' : 'local';
+        this.boundAt = Date.now();
+        this.avatarPixels = hot?.pixels;
       }
       this.imageOpacity = 1.0;
       this.boundSeq = seq;
@@ -177,21 +280,32 @@ export struct EchImage {
     this.resolveTarget(target, seq);
   }
 
-  private resolveTarget(target: string, seq: number): void {
-    EchImageCache.resolveLocalUri(target).then((uri: string) => {
-      if (seq !== this.loadSeq) {
+  private resolveTarget(target: string, seq: number, failed?: ImageLoadOutcome): void {
+    const ticket = EchImageCache.request(target, this.staticAvatar, failed);
+    this.request = ticket;
+    this.timing = this.staticAvatar ? ticket.timing : undefined;
+    ticket.result.then((outcome: ImageLoadOutcome) => {
+      if (seq !== this.loadSeq || this.request !== ticket) {
         return;
       }
-      if (uri.length > 0) {
+      this.request = undefined;
+      this.boundImage = outcome;
+      if (outcome.uri.length > 0) {
+        if (this.staticAvatar) {
+          this.boundAt = Date.now();
+          this.avatarPixels = outcome.pixels;
+        }
         this.boundSeq = seq;
-        this.localUri = uri;
+        this.localUri = outcome.uri;
         this.loaded = true;
+        this.lastFailureTransient = false;
       } else {
-        this.handleLoadFailure(seq);
+        this.handleLoadFailure(seq, outcome.transientFailure);
       }
     }).catch(() => {
-      if (seq === this.loadSeq) {
-        this.handleLoadFailure(seq);
+      if (seq === this.loadSeq && this.request === ticket) {
+        this.request = undefined;
+        this.handleLoadFailure(seq, true);
       }
     });
   }
@@ -201,13 +315,24 @@ export struct EchImage {
       return;
     }
     const failedUrl: string = this.triedFallback ? this.activeFallbackUrl : this.activeTargetUrl;
-    if (failedUrl.length > 0) {
-      EchImageCache.evictCachedUrl(failedUrl);
+    const failed = this.boundImage;
+    this.avatarPixels = undefined;
+    if (this.staticAvatar && !this.retriedBadCache && failed?.fromCache && this.visible !== false &&
+      this.loadGeneration === ArkWebApiBridge.shared().getSessionGen()) {
+      this.retriedBadCache = true;
+      this.localUri = '';
+      this.loaded = false;
+      this.boundAt = 0;
+      this.resolveTarget(failedUrl, ++this.loadSeq, failed);
+      return;
     }
-    this.handleLoadFailure(capturedSeq);
+    if (failed && failedUrl.length > 0) {
+      EchImageCache.evictCachedUrl(failedUrl, failed);
+    }
+    this.handleLoadFailure(capturedSeq, false);
   }
 
-  private handleLoadFailure(seq: number): void {
+  private handleLoadFailure(seq: number, transientFailure: boolean): void {
     if (seq !== this.loadSeq) {
       return;
     }
@@ -225,10 +350,15 @@ export struct EchImage {
     this.loaded = false;
     this.decoded = false;
     this.failed = true;
+    this.reportAvatar(false);
+    this.lastFailureTransient = transientFailure;
+    this.scheduleRecovery();
     this.onLoadFailed();
+    this.onLoadFailureDetailed(transientFailure);
   }
 
   private revealDecodedImage(): void {
+    this.reportAvatar(true);
     this.decoded = true;
     this.failed = false;
     this.clearShimmerTimer();
@@ -354,7 +484,7 @@ export struct EchImage {
       if (this.localUri.length > 0) {
         ForEach([this.boundSeq.toString() + '|' + this.localUri], (_keyStr: string) => {
           if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
-            Image(this.localUri)
+            Image(this.avatarPixels ?? this.localUri)
               .width(this.imgWidth)
               .aspectRatio(this.aspectRatioValue)
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
@@ -362,7 +492,8 @@ export struct EchImage {
               .objectFit(this.fit)
               .opacity(this.imageOpacity)
               .onComplete((ev) => {
-                if (ev !== undefined && ev.loadingStatus === 0) {
+                if (_keyStr !== this.loadSeq.toString() + '|' + this.localUri || this.decoded ||
+                  (ev !== undefined && ev.loadingStatus === 0)) {
                   return;
                 }
                 if (ev !== undefined && ev.width > 0 && ev.height > 0) {
@@ -379,7 +510,7 @@ export struct EchImage {
                 this.handleDecodeError(capUri, capSeq);
               })
           } else {
-            Image(this.localUri)
+            Image(this.avatarPixels ?? this.localUri)
               .width(this.imgWidth)
               .height(this.imgHeight)
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
@@ -387,7 +518,8 @@ export struct EchImage {
               .objectFit(this.fit)
               .opacity(this.imageOpacity)
               .onComplete((ev) => {
-                if (ev !== undefined && ev.loadingStatus === 0) {
+                if (_keyStr !== this.loadSeq.toString() + '|' + this.localUri || this.decoded ||
+                  (ev !== undefined && ev.loadingStatus === 0)) {
                   return;
                 }
                 if (ev !== undefined && ev.width > 0 && ev.height > 0) {
@@ -409,5 +541,6 @@ export struct EchImage {
     }
     .borderRadius(this.radiusVp)
     .clip(this.radiusVp > 0)
+    .onVisibleAreaChange([0], (visible: boolean) => this.changeVisibility(visible))
   }
 }

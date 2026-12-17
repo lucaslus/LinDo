@@ -1,3 +1,5 @@
+import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
+import { ExpandableSettingRow, SettingsChoiceItem, SettingsChoices } from '../ui/SettingsControls';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { SavedAccountEntry, SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
@@ -7,20 +9,21 @@ import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { AppIconArtworkKey, AppIconBgKey, LinDoIconArtworkView, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
 
-/**
- * 1:1 复刻 Android `LinDoWelcomeScreen`：
- * - 支持小屏/分屏高度紧凑自适应（`< 680vp` 自动缩小吉祥物并滚动防裁剪）；
- * - 顶栏：品牌字标 + 可选标语 + `AppsGrid` 应用图标选择 + 明暗切换；
- * - 中央：`160vp` `lindo_mascot_greeting`（或自定义图标 `140vp`）+ `24fp` `"登录 Lindo"`；
- * - 底部：`52vp` `"使用 Linuxdo 登录"` + `50vp` 双列描边按钮 + `"切换账号"` + `48vp` `"先逛逛"` + `"LINUX DO 第三方客户端"`。
- */
+// Keep the three sections of Android LinDoWelcomeScreen in a single scroll
+// container. Only surplus viewport height is shared around the greeting.
 @Component
 export struct WelcomeView {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
+  @Prop showHeader: boolean = true;
   @Prop savedAccountCount: number = 0;
-  @Prop showHomeMotto: boolean = false;
+  @Prop enableAnimations: boolean = true;
+  @Prop echRoutingMode: string = 'smart_auto';
+  @Prop networkTestRunning: boolean = false;
+  onEchRoutingModeChange: (mode: string) => void = () => {};
+  onTestConnection: () => void = () => {};
+  onClearNetworkMemory: () => void = () => {};
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop statusMessage: string = '';
   onToggleThemeMode: () => void = () => {};
@@ -29,15 +32,20 @@ export struct WelcomeView {
   onBrowserAuthLogin: () => void = () => {};
   onQrTokenLogin: () => void = () => {};
   onOpenSwitchAccount: () => void = () => {};
-  onBrowseGuest: () => void = () => {};
+  onBrowseGuest: (remember: boolean) => void = () => {};
+
+  @State private rememberGuest: boolean = false;
 
   @State private viewportHeightVp: number = 820;
 
   private isCompactHeight(): boolean {
-    return this.viewportHeightVp > 0 && this.viewportHeightVp < 680;
+    return this.viewportHeightVp - this.topAvoidVp - this.bottomAvoidVp < 680;
   }
 
   private mascotSize(): number {
+    if (this.palette.isLightweight) {
+      return this.isCompactHeight() ? 80 : 96;
+    }
     if (this.appIconArtwork !== 'happy') {
       return this.isCompactHeight() ? 112 : 140;
     }
@@ -48,70 +56,140 @@ export struct WelcomeView {
     return this.palette.isDark ? '#9CA3AF' : '#4F5665';
   }
 
+  @Builder
+  private guestChoice() {
+    Row() {
+      Row({ space: 8 }) {
+        Checkbox()
+          .shape(CheckBoxShape.ROUNDED_SQUARE)
+          .width(20)
+          .height(20)
+          .margin(0)
+          .select(this.rememberGuest)
+          .selectedColor(this.palette.activeChipText)
+          .unselectedColor(this.palette.inkSecondary)
+          .onChange((checked: boolean) => {
+            this.rememberGuest = checked;
+          })
+        Text('下次打开直接看帖')
+          .fontSize(13)
+          .fontColor(this.palette.inkSecondary)
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .onClick(() => {
+            this.rememberGuest = !this.rememberGuest;
+          })
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+
+      Button(LinDoCopy.BROWSE_AS_GUEST)
+        .backgroundColor(Color.Transparent)
+        .fontColor(this.palette.activeChipText)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .height(48)
+        .padding({ left: 12, right: 12 })
+        .onClick(() => this.onBrowseGuest(this.rememberGuest))
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private secondaryLogin(icon: string, label: string, action: () => void) {
+    Button() {
+      Row({ space: 6 }) {
+        LinDoIcon({ name: icon, sizeVp: 16, color: this.brandSecondaryHex() })
+        Text(label)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.isDark ? '#F3F4F6' : '#161A22')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .type(ButtonType.Normal)
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 50 })
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .backgroundColor(Color.Transparent)
+    .border({ width: 1, radius: this.palette.isLightweight ? 0 : 16, color: this.palette.isDark ? '#262A33' : '#D9DCE2' })
+    .onClick(action)
+  }
+
+  @Builder
+  private header() {
+    // 顶栏（48vp）
+    Row() {
+      Row() {
+        LinDoBrandWordmark({
+          palette: this.palette,
+          fontSizeVp: 24.5,
+          showIcon: true,
+          iconSizeVp: 36,
+          showMotto: true,
+          appIconArtwork: this.appIconArtwork
+        })
+      }
+      .layoutWeight(1)
+      .clip(true)
+
+      Button() {
+        LinDoIcon({
+          name: 'AppsGrid',
+          sizeVp: 20,
+          color: this.brandSecondaryHex()
+        })
+      }
+      .type(ButtonType.Circle)
+      .width(48)
+      .height(48)
+      .backgroundColor(Color.Transparent)
+      .id('welcome_open_icon_picker')
+      .accessibilityText('应用图标')
+      .onClick(() => {
+        this.onOpenIconPicker();
+      })
+
+      Button() {
+        LinDoIcon({
+          name: this.palette.isDark ? 'Sun' : 'Moon',
+          sizeVp: 21,
+          color: this.brandSecondaryHex()
+        })
+      }
+      .type(ButtonType.Circle)
+      .width(48)
+      .height(48)
+      .backgroundColor(Color.Transparent)
+      .id('welcome_toggle_appearance')
+      .accessibilityText(this.palette.isDark ? '切换到浅色模式' : '切换到深色模式')
+      .onClick(() => {
+        this.onToggleThemeMode();
+      })
+    }
+    .width('100%')
+    .height(48)
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Scroll() {
       Column() {
         Column() {
-          // 顶栏（48vp）
-          Row() {
-            Row() {
-              LinDoBrandWordmark({
-                palette: this.palette,
-                fontSizeVp: 24.5,
-                showIcon: true,
-                iconSizeVp: 36,
-                showMotto: this.showHomeMotto,
-                appIconArtwork: this.appIconArtwork
-              })
-            }
-            .layoutWeight(1)
-            .clip(true)
-
-            Button() {
-              LinDoIcon({
-                name: 'AppsGrid',
-                sizeVp: 20,
-                color: this.brandSecondaryHex()
-              })
-            }
-            .type(ButtonType.Circle)
-            .width(48)
-            .height(48)
-            .backgroundColor(Color.Transparent)
-            .onClick(() => {
-              this.onOpenIconPicker();
-            })
-
-            Button() {
-              LinDoIcon({
-                name: this.palette.isDark ? 'Sun' : 'Moon',
-                sizeVp: 21,
-                color: this.brandSecondaryHex()
-              })
-            }
-            .type(ButtonType.Circle)
-            .width(48)
-            .height(48)
-            .backgroundColor(Color.Transparent)
-            .onClick(() => {
-              this.onToggleThemeMode();
-            })
-          }
-          .width('100%')
-          .height(48)
-          .alignItems(VerticalAlign.Center)
-
-          if (!this.isCompactHeight()) {
-            Blank()
+          if (this.showHeader) {
+            this.header()
           } else {
-            Column().height(16)
+            // Keep the same space above and below the greeting.
+            Blank().height(0).flexGrow(0)
           }
 
-          // 中央英雄区
-          Column({ space: this.isCompactHeight() ? 10 : 18 }) {
-            if (this.appIconArtwork !== 'happy') {
+          Column() {
+            if (this.palette.isLightweight || this.appIconArtwork !== 'happy') {
               LinDoIconArtworkView({
-                artwork: this.appIconArtwork,
+                artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
                 sizeVp: this.mascotSize()
               })
             } else {
@@ -122,10 +200,11 @@ export struct WelcomeView {
             }
 
             Text(LinDoCopy.WELCOME_GREETING)
-              .fontSize(this.isCompactHeight() ? 22 : 24)
+              .fontSize(24)
               .fontWeight(600)
-              .lineHeight(this.isCompactHeight() ? 30 : 36)
+              .lineHeight(36)
               .fontColor(this.palette.isDark ? '#F3F4F6' : '#161A22')
+              .margin({ top: 18 })
               .letterSpacing(-0.3)
               .textAlign(TextAlign.Center)
 
@@ -135,16 +214,12 @@ export struct WelcomeView {
                 .lineHeight(20)
                 .fontColor(this.palette.inkSecondary)
                 .textAlign(TextAlign.Center)
-                .padding({ left: 12, right: 12 })
+                .margin({ top: 12 })
             }
           }
+          .width('100%')
+          .padding({ top: 16, bottom: 16 })
           .alignItems(HorizontalAlign.Center)
-
-          if (!this.isCompactHeight()) {
-            Blank()
-          } else {
-            Column().height(16)
-          }
 
           // 底部操作栈
           Column({ space: 10 }) {
@@ -164,55 +239,17 @@ export struct WelcomeView {
             }
             .type(ButtonType.Normal)
             .width('100%')
-            .height(52)
-            .borderRadius(16)
+            .constraintSize({ minHeight: 52 })
+            .padding({ left: 20, right: 20, top: 14, bottom: 14 })
+            .borderRadius(this.palette.isLightweight ? 0 : 16)
             .backgroundColor(this.palette.publishBtnBg)
             .onClick(() => {
               this.onWebLogin();
             })
 
             Row({ space: 10 }) {
-              Button() {
-                Row({ space: 6 }) {
-                  LinDoIcon({ name: 'Globe', sizeVp: 16, color: this.palette.isDark ? '#9CA3AF' : '#4F5665' })
-                  Text(LinDoCopy.BROWSER_AUTH_LOGIN)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkPrimary)
-                    .maxLines(1)
-                }
-                .alignItems(VerticalAlign.Center)
-              }
-              .type(ButtonType.Normal)
-              .layoutWeight(1)
-              .height(50)
-              .borderRadius(16)
-              .backgroundColor(Color.Transparent)
-              .border({ width: 1, color: this.palette.isDark ? '#262A33' : '#D9DCE2' })
-              .onClick(() => {
-                this.onBrowserAuthLogin();
-              })
-
-              Button() {
-                Row({ space: 6 }) {
-                  LinDoIcon({ name: 'QrCode', sizeVp: 16, color: this.palette.isDark ? '#9CA3AF' : '#4F5665' })
-                  Text(LinDoCopy.QR_SHORT_LOGIN)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkPrimary)
-                    .maxLines(1)
-                }
-                .alignItems(VerticalAlign.Center)
-              }
-              .type(ButtonType.Normal)
-              .layoutWeight(1)
-              .height(50)
-              .borderRadius(16)
-              .backgroundColor(Color.Transparent)
-              .border({ width: 1, color: this.palette.isDark ? '#262A33' : '#D9DCE2' })
-              .onClick(() => {
-                this.onQrTokenLogin();
-              })
+              this.secondaryLogin('Globe', LinDoCopy.BROWSER_AUTH_LOGIN, () => this.onBrowserAuthLogin())
+              this.secondaryLogin('QrCode', LinDoCopy.QR_SHORT_LOGIN, () => this.onQrTokenLogin())
             }
             .width('100%')
 
@@ -223,26 +260,39 @@ export struct WelcomeView {
                 .backgroundColor(Color.Transparent)
                 .fontColor(this.palette.inkSecondary)
                 .fontSize(14)
-                .height(42)
+                .height(48)
                 .onClick(() => {
                   this.onOpenSwitchAccount();
                 })
             }
 
-            Button(LinDoCopy.BROWSE_AS_GUEST)
-              .type(ButtonType.Normal)
-              .width('100%')
-              .backgroundColor(Color.Transparent)
-              .fontColor(this.palette.inkSecondary)
-              .fontSize(14)
-              .height(48)
-              .onClick(() => {
-                this.onBrowseGuest();
-              })
+            if (this.showHeader) {
+              this.guestChoice()
+            }
 
-            Column().height(2)
+            if (this.showHeader && EchGatewayBridge.isProxyOverrideSupported()) {
+              ExpandableSettingRow({
+                iconName: 'Globe',
+                title: '网络设置',
+                valueText: this.echRoutingMode === 'system_default' ? '跟随系统网络' : '智能推荐',
+                palette: this.palette,
+                enableAnimations: this.enableAnimations,
+                contentBuilder: () => {
+                  WelcomeNetworkControls({
+                    palette: this.palette,
+                    enableAnimations: this.enableAnimations,
+                    mode: this.echRoutingMode,
+                    testing: this.networkTestRunning,
+                    onSelect: this.onEchRoutingModeChange,
+                    onTest: this.onTestConnection,
+                    onClear: this.onClearNetworkMemory
+                  })
+                }
+              })
+            }
 
             Text(LinDoCopy.THIRD_PARTY_CLIENT)
+              .margin({ top: 2 })
               .fontSize(10)
               .letterSpacing(0.7)
               .fontColor(this.palette.isDark ? '#9CA3AF' : '#4F5665')
@@ -251,12 +301,13 @@ export struct WelcomeView {
           .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
-        .constraintSize({ maxWidth: 440, minHeight: Math.max(0, this.viewportHeightVp) })
+        .constraintSize({ maxWidth: 440, minHeight: this.viewportHeightVp })
+        .justifyContent(FlexAlign.SpaceBetween)
         .padding({
           left: 24,
           right: 24,
           top: this.topAvoidVp + 8,
-          bottom: Math.max(20, this.bottomAvoidVp + 16)
+          bottom: this.bottomAvoidVp + 16
         })
       }
       .width('100%')
@@ -268,13 +319,108 @@ export struct WelcomeView {
     .scrollBar(BarState.Off)
     .friction(HARMONY_LIST_FRICTION)
     .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
     .onAreaChange((_oldA: Area, newA: Area) => {
       const h: number = Number(newA.height);
       if (h > 0 && Math.abs(h - this.viewportHeightVp) > 1) {
         this.viewportHeightVp = h;
       }
     })
+  }
+}
+
+@Component
+struct WelcomeNetworkControls {
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  @Prop mode: string = 'smart_auto';
+  @Prop testing: boolean = false;
+  onSelect: (mode: string) => void = () => {};
+  onTest: () => void = () => {};
+  onClear: () => void = () => {};
+  @State private confirming: boolean = false;
+  private resetId: number = -1;
+
+  private cancelClear(): void {
+    if (this.resetId >= 0) {
+      clearTimeout(this.resetId);
+      this.resetId = -1;
+    }
+    this.confirming = false;
+  }
+
+  aboutToDisappear(): void {
+    this.cancelClear();
+  }
+
+  build() {
+    Column({ space: 4 }) {
+      SettingsChoices({
+        options: [new SettingsChoiceItem('smart_auto', '智能推荐'), new SettingsChoiceItem('system_default', '跟随系统网络')],
+        selectedKey: this.mode,
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        onSelect: (mode: string) => {
+          this.cancelClear();
+          if (mode !== this.mode) {
+            this.onSelect(mode);
+          }
+        }
+      })
+      .enabled(!this.testing)
+
+      Row({ space: 8 }) {
+        Button() {
+          Row({ space: 7 }) {
+            LinDoIcon({ name: 'WifiSpeed', sizeVp: 16, color: this.palette.accent })
+            Text(this.confirming ? '取消' : (this.testing ? '测试中' : '测试连接'))
+              .fontSize(13)
+              .fontColor(this.palette.accent)
+          }
+        }
+        .type(ButtonType.Normal)
+        .height(48)
+        .layoutWeight(1)
+        .borderRadius(this.palette.isLightweight ? 0 : 10)
+        .backgroundColor(this.palette.subtleSurface)
+        .onClick(() => {
+          if (this.confirming) {
+            this.cancelClear();
+          } else {
+            this.onTest();
+          }
+        })
+
+        Button() {
+          Row({ space: 6 }) {
+            LinDoIcon({ name: 'Trash', sizeVp: 16, color: this.confirming ? this.palette.dangerText : this.palette.inkSecondary })
+            if (this.confirming) {
+              Text('清除记忆').fontSize(13).fontColor(this.palette.dangerText)
+            }
+          }
+        }
+        .type(ButtonType.Normal)
+        .height(48)
+        .padding({ left: 16, right: 16 })
+        .backgroundColor(Color.Transparent)
+        .border({ width: 1, radius: this.palette.isLightweight ? 0 : 10,
+          color: this.confirming ? this.palette.dangerText : this.palette.hairline })
+        .accessibilityText(this.confirming ? '确认清除网络记忆' : '清除网络记忆')
+        .onClick(() => {
+          if (this.confirming) {
+            this.cancelClear();
+            this.onClear();
+          } else {
+            this.confirming = true;
+            this.resetId = setTimeout(() => this.cancelClear(), 6000);
+          }
+        })
+      }
+      .width('100%')
+      .enabled(!this.testing)
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 360 })
   }
 }
 

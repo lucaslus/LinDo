@@ -1,7 +1,11 @@
+import { immersiveMaterial } from '../core/theme/ImmersiveGlass';
+import { KeyCode } from '@kit.InputKit';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { detectBarcode, scanBarcode, scanCore } from '@kit.ScanKit';
+import { ChatPanelOverlay } from '../components/ChatPanelOverlay';
+import { CommunityDirectoryMode, CommunityDirectoryOverlay } from '../components/CommunityDirectoryOverlay';
 import { ComposerMode, ComposerOverlay } from '../components/ComposerOverlay';
 import { FloatingBottomNav } from '../components/FloatingBottomNav';
 import { GlobalSearchOverlay } from '../components/GlobalSearchOverlay';
@@ -12,6 +16,8 @@ import { WebModalOverlay } from '../components/WebModalOverlay';
 import { BrowserOAuthPayload, BrowserOAuthRequest, QrLoginCodec, QrParseResult } from '../core/auth/QrLoginCodec';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import { HarmonyDeepLinkPolicy, MiniAppLibrary } from '../core/links/DeepLinkPolicy';
+import { FeatureLinks, NativeFeature } from '../core/links/FeatureLinks';
 import {
   CategoryMeta,
   countEffectivePendingTopics,
@@ -35,6 +41,7 @@ import {
 } from '../core/model/LinuxDoModels';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, FeedPageResult, NotificationPageResult } from '../core/network/DiscourseClient';
+import { ChatRuntimeStore, messageBadgeTotal } from '../core/network/DirectChatUnread';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
@@ -57,8 +64,10 @@ import {
   TopicLastViewedFloorStore,
   TopicOpenFloorResolution
 } from '../core/site/TopicLastViewedFloorStore';
+import { PinnedTopicEntry, PinnedTopicsStore } from '../core/site/PinnedTopicsStore';
 import {
   AppearanceMode,
+  LIGHTWEIGHT_STYLE_KEY,
   BrandThemeKey,
   buildLinDoPalette,
   FONT_SCALE_PRESETS,
@@ -66,9 +75,11 @@ import {
   withHexAlpha
 } from '../core/theme/LinDoPalette';
 import { AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
+import { CustomTopRangeConfig } from '../ui/CustomTopRangeBar';
 import EntryAbility, {
   APP_STORAGE_APP_IN_FOREGROUND,
   APP_STORAGE_BOTTOM_AVOID_VP,
+  APP_STORAGE_FOLD_STATUS,
   APP_STORAGE_KEYBOARD_HEIGHT_VP,
   APP_STORAGE_LEFT_AVOID_VP,
   APP_STORAGE_PENDING_DEEP_LINK,
@@ -79,12 +90,14 @@ import EntryAbility, {
   APP_STORAGE_WINDOW_WIDTH_VP
 } from '../entryability/EntryAbility';
 import {
+  APP_STORAGE_MEDIA_RECOVERY_EPOCH,
   BackNavigationBridge,
   computeSplitPaneLeftWidthVp,
   computeUpdatedSplitFractionAfterDrag,
   DEFAULT_MOBILE_SPLIT_FRACTION,
   shouldUseWideSplitLayout,
-  WebModalMode
+  WebModalMode,
+  COLLAPSED_FEED_MAX_WIDTH_VP
 } from '../state/AppState';
 import { AccountSettingsContent } from '../ui/AccountSettingsContent';
 import {
@@ -99,6 +112,8 @@ import {
   parseNavOrder,
   removeOpenTopicTab,
   saveOpenTopicState,
+  TopicBackStackEntry,
+  TopicReaderBackStack,
   upsertOpenTopicTab
 } from '../ui/CommunityCustomization';
 import {
@@ -109,13 +124,18 @@ import {
   normalizeAppIconBg
 } from '../ui/LinDoAppIcon';
 import { LindoAppUpdateDialog, LindoAppUpdateNotice } from '../ui/LindoAppUpdateDialog';
+import { PinnedTopicsSheet } from '../ui/PinnedTopicsDrawer';
 import { QrLoginSheet, QrOverlayMode } from '../ui/QrLoginSheet';
 import { ExternalLinkSafetyDialog } from '../ui/Wave2RichMediaViews';
 import { DiscoverTabView } from './DiscoverTabView';
 import { FeedTabView } from './FeedTabView';
 import { MessagesTabView, MessagesViewTabKey } from './MessagesTabView';
 import { ProfileTabView } from './ProfileTabView';
-import { clearPendingTopicTimings, TopicDetailView } from './TopicDetailView';
+import {
+  clearPendingTopicTimings,
+  pauseAndDropPendingTopicTimingsForColdVerify,
+  TopicDetailView
+} from './TopicDetailView';
 import { GuestLoginGuideSheet, WelcomeView } from './WelcomeView';
 
 const TOPIC_DETAIL_CACHE_TTL_MS: number = 90_000;
@@ -150,6 +170,7 @@ struct Index {
   @StorageProp(APP_STORAGE_BOTTOM_AVOID_VP) bottomAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_LEFT_AVOID_VP) leftAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_RIGHT_AVOID_VP) rightAvoidVp: number = 0;
+  @StorageProp(APP_STORAGE_FOLD_STATUS) @Watch('onWindowGeometryChanged') foldStatus: number = 0;
   @StorageProp(APP_STORAGE_WINDOW_WIDTH_VP) @Watch('onWindowGeometryChanged') windowWidthVp: number = 390;
   @StorageProp(APP_STORAGE_WINDOW_HEIGHT_VP) @Watch('onWindowGeometryChanged') windowHeightVp: number = 844;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) keyboardHeightVp: number = 0;
@@ -174,11 +195,28 @@ struct Index {
   @State private readerModalOverlayActive: boolean = false;
   private dragStartLeftWidthVp: number = 0;
   private prevWideSplitState: boolean = false;
-  @State private enableAnimations: boolean = true;
+  private readerManuallyExpanded: boolean = false;
+  private notifPollFailureStreak: number = 0;
+  private notifPollNextAllowedMs: number = 0;
+  private mediaRecoveryEpochCounter: number = 0;
+  private animationPreference: boolean = false;
+  private lightweight: boolean = false;
+  @State private enableAnimations: boolean = false;
   @State private showHomeMotto: boolean = false;
   @State private autoOpenFirstTopic: boolean = false;
   @State private keepOpenTopics: boolean = false;
   @State private rememberReadingFloor: boolean = true;
+  @State private flatPostStreamLayout: boolean = false;
+  @State private expandFloorRepliesByDefault: boolean = false;
+  @State private quickSilentBookmark: boolean = false;
+  @State private showPostSignatures: boolean = true;
+  @State private playAnimatedSignatures: boolean = true;
+  @State private readerFontFamily: string = 'sans';
+  @State private readerFontStep: number = 0;
+  @State private readerWidthMode: string = 'standard';
+  @State private readerPaperMode: string = 'theme';
+  @State private lockPhonePortrait: boolean = false;
+  @State private pendingFeedNewTopicsOnly: boolean = false;
   @State private navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @State private parsedNavOrder: NavigationItemKey[] = parseNavOrder('HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
   @State private discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
@@ -187,11 +225,30 @@ struct Index {
   @State private appIconBg: AppIconBgKey = 'system';
   @State private echRoutingMode: string = 'smart_auto';
   @State private echActiveRouteLabel: string = '';
+  @State private networkTestRunning: boolean = false;
+  @State private networkTestResult: string = '';
+  @State private homeReadyForSession: boolean = false;
   @State private palette: LinDoPalette = buildLinDoPalette(false, 'WARM_ORANGE');
 
   // 入口与导航态
   @State private showWelcome: boolean = true;
-  @State private activeTab: MainTabKey = 'home';
+  @State @Watch('onActiveTabChanged') private activeTab: MainTabKey = 'home';
+  @State private visitedDiscoverTab: boolean = false;
+  @State private visitedMessagesTab: boolean = false;
+  @State private visitedProfileTab: boolean = false;
+  @State private messagesJumpSignal: number = 0;
+  @State private profileFeatureTarget: string = '';
+  @State private profileFeatureSeq: number = 0;
+  private metaHeld: boolean = false;
+  private lastHomeRetapMs: number = 0;
+  private lastHomeRefreshMs: number = 0;
+  private lastMessagesRetapMs: number = 0;
+  private postVerifyUnreadTimerId: number = -1;
+  private leftNotificationsAtMs: number = 0;
+  private leftPmAtMs: number = 0;
+  private previousTab: MainTabKey = 'home';
+  @State private notificationsTopSignal: number = 0;
+  @State private pmTopSignal: number = 0;
 
   // 会话与多账号态
   @State private currentUser: CurrentUserProfile | null = null;
@@ -202,6 +259,7 @@ struct Index {
   // 首页 Feed 态
   @State private feedSort: FeedSortKey = 'latest';
   @State private topPeriod: TopPeriodKey = 'daily';
+  @State private customTopRangeConfig: CustomTopRangeConfig | null = null;
   @State private selectedCategory: CategoryMeta | null = null;
   @State private selectedParentCategory: CategoryMeta | null = null;
   @State private selectedTag: string = '';
@@ -265,6 +323,15 @@ struct Index {
   @State private activeInitialFilterMode: string = '';
   @State private openTopics: OpenTopicTabEntry[] = [];
   private topicDetailUiCache: Map<number, CachedTopicDetailEntry> = new Map<number, CachedTopicDetailEntry>();
+  private topicBackStack: TopicReaderBackStack = new TopicReaderBackStack(10);
+  @State private topicBackStackDepth: number = 0;
+  private activeLiveScrollIndex: number = 0;
+  private activeLiveScrollOffset: number = 0;
+  private activeLiveFilterMode: string = 'all';
+  private activeLiveReadingFloor: number = 1;
+  @State private showCloseAllTopicsConfirm: boolean = false;
+  private pendingDirectChatRecipientAfterLogin: string = '';
+  private startingDirectChatBusy: boolean = false;
   @State private readerClosedByUser: boolean = false;
   @State private readerActionsWidthVp: number = 0;
 
@@ -281,6 +348,8 @@ struct Index {
 
   @State private notifications: NotificationItem[] = [];
   @State private notificationsLoading: boolean = false;
+  @State private pendingNotifications: boolean = false;
+  private notificationsAwayFromTop: boolean = false;
   @State private notificationsInitialized: boolean = false;
   @State private notificationsLoadingMore: boolean = false;
   @State private notificationsHasMore: boolean = false;
@@ -296,7 +365,11 @@ struct Index {
   @State private pmLoading: boolean = false;
   @State private pmInitialized: boolean = false;
   @State private pmError: string = '';
-  @State private chatUnread: boolean = false;
+  @State private chatUnreadCount: number = 0;
+  private chatPollFailureStreak: number = 0;
+  private chatPollNextAllowedMs: number = 0;
+  private chatPollInFlight: boolean = false;
+  private notifPollInFlight: boolean = false;
   private lastChatUnreadPollMs: number = 0;
   private warmupTimerIds: number[] = [];
 
@@ -316,6 +389,18 @@ struct Index {
   @State private searchSessionMounted: boolean = false;
   @State private searchPausedForTopic: boolean = false;
   @State private showGlobalSearch: boolean = false;
+  @State private pinnedTopics: PinnedTopicEntry[] = [];
+  @State private showBrowseTags: boolean = false;
+  @State private showPinnedTopicsSheet: boolean = false;
+  @State private pinnedSheetPausedForTopic: boolean = false;
+  private activePinnedOwnerKey: string = '';
+  @State private showNativeChatPanel: boolean = false;
+  @State private nativeChatChannelId: number = 0;
+  @State private nativeChatPeerHint: string = '';
+  @State private chatPausedForTopic: boolean = false;
+  @State private chatVerifyRestoreSignal: number = 0;
+  @State private chatNudgeSignal: number = 0;
+  @State private communityDirectoryMode: CommunityDirectoryMode = 'none';
   @State private globalSearchQuery: string = '';
   @State private searchQuerySeq: number = 0;
   @State private searchVerifyRetrySignal: number = 0;
@@ -324,6 +409,7 @@ struct Index {
   @State private guestGuideTitle: string = '登录后参与社区互动';
   @State private guestGuideSubtitle: string = '点赞、回复、发帖及查看私有版块需要先登录你的 LINUX DO 账号。';
   @State private inspectUsername: string = '';
+  @State private userCardPausedForTopic: boolean = false;
   @State private lightboxImages: RichImageItem[] = [];
   @State private lightboxIndex: number = 0;
   @State private openBadgesSignal: number = 0;
@@ -375,14 +461,35 @@ struct Index {
     ArkWebApiBridge.shared().setLoopHintHandler((visible: boolean) => {
       this.loopHintVisible = visible;
     });
-    ArkWebApiBridge.shared().setSessionExpiredHandler(() => {
-      this.handlePassiveSessionExpired();
+    ArkWebApiBridge.shared().setSessionExpiredHandler((expectedSessionGen: number) => {
+      this.handlePassiveSessionExpired(expectedSessionGen);
+    });
+    ArkWebApiBridge.shared().setColdChallengePauseTimingsHandler(() => {
+      pauseAndDropPendingTopicTimingsForColdVerify();
+    });
+    DiagnosticLogger.setUiStateSnapshotProvider(() => {
+      return 'tab=' + this.activeTab +
+        ' theme=' + this.themeKey +
+        ' dark=' + (this.palette.isDark ? '1' : '0') +
+        ' anim=' + (this.enableAnimations ? '1' : '0') +
+        ' compact=' + (this.isCompactFeed ? '1' : '0') +
+        ' wide=' + (this.isWideSplitLayout() ? '1' : '0') +
+        ' readerCollapsed=' + (this.readerCollapsed ? '1' : '0') +
+        ' openTopics=' + this.openTopics.length.toString() +
+        ' pinned=' + this.pinnedTopics.length.toString() +
+        ' route=' + EchGatewayBridge.getDiagnosticSummary();
     });
     DiscourseClient.setTopicReadFloorListener((tid: number, confirmedFloor: number) => {
       this.recordConfirmedReadFloor(tid, confirmedFloor);
     });
     TopicLastViewedFloorStore.onPersist = (encoded: string) => {
       SessionStore.saveLastViewedFloors(encoded);
+    };
+    PinnedTopicsStore.onPersist = (encoded: string) => {
+      SessionStore.savePinnedTopicsRaw(encoded, this.currentUser !== null ? this.currentUser.username : '');
+    };
+    PinnedTopicsStore.onChanged = (entries: PinnedTopicEntry[]) => {
+      this.pinnedTopics = entries;
     };
     EchGatewayBridge.setRouteChangedListener((reason: string) => {
       this.handleEchRouteChanged(reason);
@@ -393,7 +500,30 @@ struct Index {
     this.startForegroundPollTimers();
     this.hydrateCachedStateSync();
     this.prevWideSplitState = this.isWideSplitLayout();
-    this.bootstrapApp();
+    if (this.prevWideSplitState && this.activeTopicId <= 0 && !this.autoOpenFirstTopic) {
+      this.readerCollapsed = true;
+    }
+    const startupSeq: number = this.accountSessionSeq;
+    this.bootstrappingSeq = startupSeq;
+    this.bootstrapApp(startupSeq).catch(() => {
+      if (startupSeq !== this.accountSessionSeq) {
+        return;
+      }
+      this.pendingHomeSessionSeq = startupSeq;
+      DiagnosticLogger.warn('SYSTEM', 'Bootstrap', 'Startup interrupted, keeping stored session for retry');
+      this.feedLoading = false;
+      this.feedRefreshing = false;
+      this.feedError = '启动未完成，请稍后重试';
+    }).finally(() => {
+      if (this.bootstrappingSeq === startupSeq) {
+        this.bootstrappingSeq = -1;
+      }
+    });
+  }
+
+  private bumpMediaRecoveryEpoch(): void {
+    this.mediaRecoveryEpochCounter += 1;
+    AppStorage.setOrCreate<number>(APP_STORAGE_MEDIA_RECOVERY_EPOCH, this.mediaRecoveryEpochCounter);
   }
 
   private startForegroundPollTimers(): void {
@@ -403,7 +533,7 @@ struct Index {
     }, 180000);
     this.notifChatPollTimerId = setInterval(() => {
       this.pollForegroundNotifAndChatOnce();
-    }, 180000);
+    }, 5000); // Locally deferred polls recheck eligibility without dispatching HTTP before the deadline.
   }
 
   private stopForegroundPollTimers(): void {
@@ -449,6 +579,7 @@ struct Index {
   private pollForegroundNotifAndChatOnce(): void {
     const nowMs: number = Date.now();
     if (
+      !this.homeReadyForSession ||
       !this.appInForeground ||
       this.lastHiddenAtMs > 0 ||
       this.showWelcome ||
@@ -459,10 +590,10 @@ struct Index {
     ) {
       return;
     }
-    if ((nowMs - this.lastNotifPollMs) >= 60000) {
+    if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= 60000) {
       this.refreshUnreadNotificationsQuietly();
     }
-    if ((nowMs - this.lastChatUnreadPollMs) >= 60000) {
+    if (nowMs >= this.chatPollNextAllowedMs && (nowMs - this.lastChatUnreadPollMs) >= 60000) {
       this.refreshDirectChatUnread();
     }
   }
@@ -473,24 +604,215 @@ struct Index {
   }
 
   private async handleEchRoutingModeChange(mode: string): Promise<void> {
+    this.networkTestResult = '';
     await EchGatewayBridge.setRoutingMode(mode);
     this.refreshEchStatusState();
     this.showToast('已更新 ECH 链路策略');
   }
 
+  private async handleTestForumConnection(): Promise<void> {
+    if (this.networkTestRunning) {
+      return;
+    }
+    this.networkTestRunning = true;
+    this.networkTestResult = '';
+    try {
+      const res: ApiResult<string> = await DiscourseClient.testForumConnection();
+      const msg: string = (res.data !== null && res.data.length > 0)
+        ? res.data
+        : (res.errorMessage.length > 0 ? res.errorMessage : '站点连接未完成，请检查当前网络');
+      this.networkTestResult = msg;
+      this.showToast(msg);
+    } finally {
+      this.networkTestRunning = false;
+      this.refreshEchStatusState();
+    }
+  }
+
+  private async handleClearNetworkMemory(): Promise<void> {
+    this.networkTestResult = '';
+    await EchGatewayBridge.clearNetworkMemory();
+    this.refreshEchStatusState();
+    this.showToast('已清除网络记忆并重新评估链路');
+  }
+
+  private onActiveTabChanged(): void {
+    this.closeBrowseTags();
+    if (this.previousTab === 'messages' && this.activeTab !== 'messages') {
+      this.leftNotificationsAtMs = Date.now();
+      this.leftPmAtMs = this.leftNotificationsAtMs;
+    }
+    this.previousTab = this.activeTab;
+    if (this.activeTab === 'discover') {
+      this.visitedDiscoverTab = true;
+    } else if (this.activeTab === 'messages') {
+      this.visitedMessagesTab = true;
+    } else if (this.activeTab === 'profile') {
+      this.visitedProfileTab = true;
+    }
+  }
+
+  private resumeMessages(nowMs: number): void {
+    if (this.currentUser === null) {
+      return;
+    }
+    if (this.messagesSubTab === 'pm') {
+      const stale: boolean = this.leftPmAtMs > 0 && nowMs - this.leftPmAtMs >= 30000;
+      this.leftPmAtMs = 0;
+      if (stale) {
+        this.pmTopSignal += 1;
+      }
+      if (!this.pmLoading && (stale || !this.pmInitialized ||
+        (this.pmBox === 'inbox' && this.currentUser.unreadPrivateMessages > this.countUnreadPmTopicsInInbox()))) {
+        this.loadPrivateMessages(true);
+      }
+      return;
+    }
+    const stale: boolean = this.leftNotificationsAtMs > 0 && nowMs - this.leftNotificationsAtMs >= 30000;
+    this.leftNotificationsAtMs = 0;
+    if (stale) {
+      this.notificationsTopSignal += 1;
+      this.notificationsAwayFromTop = false;
+    }
+    const newUnread: boolean = this.currentUser.effectiveUnreadCount > this.countVisibleUnreadNotifications();
+    if (!this.notificationsLoading && (stale || !this.notificationsInitialized ||
+      (!this.notificationsAwayFromTop && newUnread))) {
+      this.loadNotifications(true);
+    }
+  }
+
+  private countVisibleUnreadNotifications(): number {
+    let unread: number = 0;
+    for (let i = 0; i < this.notifications.length; i++) {
+      if (!this.notifications[i].read) {
+        unread += 1;
+      }
+    }
+    return unread;
+  }
+
+  private schedulePostVerifyUnreadSync(): void {
+    if (this.postVerifyUnreadTimerId >= 0) {
+      clearTimeout(this.postVerifyUnreadTimerId);
+      this.postVerifyUnreadTimerId = -1;
+    }
+    if (this.currentUser === null) {
+      return;
+    }
+    const sessSeq: number = this.accountSessionSeq;
+    this.postVerifyUnreadTimerId = setTimeout(() => {
+      this.postVerifyUnreadTimerId = -1;
+      if (
+        sessSeq !== this.accountSessionSeq ||
+        this.currentUser === null ||
+        this.showWelcome ||
+        !this.appInForeground ||
+        this.lastHiddenAtMs > 0 ||
+        this.webModalMode !== 'none'
+      ) {
+        return;
+      }
+      this.refreshUnreadNotificationsQuietly();
+      this.refreshDirectChatUnread();
+    }, Math.max(1800, ArkWebApiBridge.shared().getPostVerifyBackgroundQuietRemainingMs() + 250));
+  }
+
+  /**
+   * 验证通过 / 路由切换 / 金丝雀恢复时仅重拉单个当前可见且报错的前台视图，杜绝并发请求风暴（对齐 Android v1.1.63）。
+   */
+  private recoverSingleVisibleSurface(includeChallengeSurfaces: boolean): void {
+    if (this.showNativeChatPanel && !this.chatPausedForTopic) {
+      this.chatVerifyRestoreSignal += 1;
+      return;
+    }
+    if (this.searchSessionMounted && this.showGlobalSearch) {
+      this.searchVerifyRetrySignal += 1;
+      return;
+    }
+    if (
+      this.isReaderPaneVisible() &&
+      this.activeTopicId > 0 &&
+      !this.topicLoading &&
+      ((includeChallengeSurfaces && this.topicChallenge) || this.topicError.length > 0 || this.activeTopicDetail === null)
+    ) {
+      this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
+      return;
+    }
+    if (includeChallengeSurfaces && this.currentUser === null && ArkWebApiBridge.shared().hasAuthCookie()) {
+      this.refreshSessionAndInitialData();
+      return;
+    }
+    if (this.activeTab === 'home') {
+      if (
+        !this.feedLoading &&
+        !this.feedRefreshing &&
+        ((includeChallengeSurfaces && this.feedChallenge) || this.feedError.length > 0 || this.topics.length === 0)
+      ) {
+        this.loadFeed(true, false);
+      } else if (this.loadMoreError && !this.feedLoading && this.feedHasMore) {
+        this.loadFeed(false, false);
+      }
+      return;
+    }
+    if (this.activeTab === 'discover') {
+      if (
+        !this.hotLoading &&
+        ((includeChallengeSurfaces && this.hotChallenge) || this.hotError.length > 0 || this.hotTopics.length === 0)
+      ) {
+        this.loadHotTopics(true);
+      } else if (this.categories.length === 0 && !this.categoriesLoading) {
+        this.loadCategories();
+      }
+      return;
+    }
+    if (this.activeTab === 'messages' && this.currentUser !== null) {
+      if (this.messagesSubTab === 'notifications') {
+        if (!this.notificationsLoading && (this.notificationsError.length > 0 || !this.notificationsInitialized)) {
+          this.loadNotifications(true);
+        }
+      } else if (this.messagesSubTab === 'pm') {
+        if (!this.pmLoading && (this.pmError.length > 0 || !this.pmInitialized)) {
+          this.loadPrivateMessages(true);
+        }
+      }
+    }
+  }
+
+  private handleNativeFeatureLink(feature: NativeFeature): void {
+    this.showWelcome = false;
+    if (feature.slug === 'apps') {
+      this.communityDirectoryMode = 'apps';
+      return;
+    }
+    if (feature.slug === 'shortcuts') {
+      this.showToast('操作快捷键仅限桌面端使用');
+      return;
+    }
+    if (!this.isWideSplitLayout()) {
+      this.mobileShowingDetail = false;
+    }
+    this.visitedProfileTab = true;
+    this.activeTab = 'profile';
+    this.profileFeatureTarget = feature.slug;
+    this.profileFeatureSeq += 1;
+  }
+
   private handleEchRouteChanged(reason: string): void {
     ArkWebApiBridge.shared().recycleHiddenBridge(reason);
     this.refreshEchStatusState();
+    this.bumpMediaRecoveryEpoch();
     if (this.showWelcome || !this.appInForeground || this.lastHiddenAtMs > 0 || this.webModalMode !== 'none') {
       return;
     }
-    if ((this.feedError.length > 0 || this.feedChallenge) && !this.feedLoading && !this.feedRefreshing) {
-      DiscourseClient.prepareForManualRecovery();
-      this.loadFeed(true, false);
-    }
-    if (this.activeTopicId > 0 && (this.topicError.length > 0 || this.topicChallenge) && !this.topicLoading) {
-      DiscourseClient.prepareForManualRecovery();
-      this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, true);
+    const needsRecovery: boolean =
+      this.feedError.length > 0 ||
+      this.feedChallenge ||
+      this.hotError.length > 0 ||
+      this.hotChallenge ||
+      (this.activeTopicId > 0 && (this.topicError.length > 0 || this.topicChallenge));
+    if (needsRecovery) {
+      DiscourseClient.prepareForManualRecovery(false);
+      this.recoverSingleVisibleSurface(true);
     }
   }
 
@@ -505,17 +827,7 @@ struct Index {
     ) {
       return;
     }
-    if (this.feedError.length > 0 && !this.feedLoading && !this.feedRefreshing) {
-      this.loadFeed(true, false);
-    } else if (this.loadMoreError && !this.feedLoading && this.feedHasMore) {
-      this.loadFeed(false, false);
-    }
-    if (this.activeTopicId > 0 && this.topicError.length > 0 && !this.topicLoading) {
-      this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
-    }
-    if (this.searchSessionMounted && this.showGlobalSearch) {
-      this.searchVerifyRetrySignal += 1;
-    }
+    this.recoverSingleVisibleSurface(false);
   }
 
   onPageHide(): void {
@@ -525,6 +837,7 @@ struct Index {
   }
 
   onPageShow(): void {
+    DiscourseClient.resumeNotificationReads();
     const nowMs: number = Date.now();
     const pausedMs: number = this.lastHiddenAtMs > 0 ? Math.max(0, nowMs - this.lastHiddenAtMs) : 0;
     if (pausedMs >= 60000 && this.webModalMode === 'verify') {
@@ -535,8 +848,17 @@ struct Index {
     this.startForegroundPollTimers();
     this.refreshEchStatusState();
 
-    if (!this.echReady) {
+    // An initial onPageShow can race cookie restoration and dispatch a second feed under the guest owner.
+    if (!this.echReady || this.bootstrappingSeq === this.accountSessionSeq) {
       return;
+    }
+    // 对齐 Android v1.1.61 凭证恢复安全：若冷启时 Asset Store 因锁屏/瞬时故障未能读取凭证，切回前台自动重试恢复
+    if (SessionStore.isSessionRestoreIncomplete() && this.currentUser === null && this.webModalMode === 'none') {
+      ArkWebApiBridge.shared().restoreAuthCookiesFromStore().then((restored: boolean) => {
+        if (restored && this.currentUser === null) {
+          this.refreshSessionAndInitialData();
+        }
+      });
     }
     if (pausedMs >= 15000) {
       // reapStaleRequests 内部已统一处理 >= 300s 休眠的去重重建，避免与 EntryAbility.onForeground 重复回收隐藏桥
@@ -566,19 +888,43 @@ struct Index {
       !ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() &&
       this.webModalMode === 'none'
     ) {
-      if ((nowMs - this.lastChatUnreadPollMs) >= 60000) {
-        this.refreshDirectChatUnread();
+      // 对齐 v1.1.65-beta.3 UNREAD_RESUME_SYNC (30s 阈值 + 2s/2.5s 错峰延后)，杜绝切回前台瞬间 3 路请求齐射撞限流
+      const sessSeq: number = this.accountSessionSeq;
+      if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= 30000) {
+        this.scheduleWarmupStep(2000, sessSeq, () => {
+          const checkNow: number = Date.now();
+          if (checkNow >= this.notifPollNextAllowedMs && (checkNow - this.lastNotifPollMs) >= 30000) {
+            this.refreshUnreadNotificationsQuietly();
+          }
+        });
       }
-      if ((nowMs - this.lastNotifPollMs) >= 60000) {
-        this.refreshUnreadNotificationsQuietly();
+      if ((nowMs - this.lastChatUnreadPollMs) >= 30000) {
+        this.scheduleWarmupStep(2500, sessSeq, () => {
+          if ((Date.now() - this.lastChatUnreadPollMs) >= 30000) {
+            this.refreshDirectChatUnread();
+          }
+        });
       }
     }
   }
 
   aboutToDisappear(): void {
+    this.accountSessionSeq += 1;
+    this.pendingHomeSessionSeq = -1;
+    TopicLastViewedFloorStore.flushPendingPersist();
+    TopicLastViewedFloorStore.onPersist = null;
+    PinnedTopicsStore.onPersist = null;
+    PinnedTopicsStore.onChanged = null;
+    if (this.postVerifyUnreadTimerId >= 0) {
+      clearTimeout(this.postVerifyUnreadTimerId);
+      this.postVerifyUnreadTimerId = -1;
+    }
+    this.closeBrowseTags();
     ArkWebApiBridge.shared().setChallengeHandler(null);
     ArkWebApiBridge.shared().setLoopHintHandler(null);
     ArkWebApiBridge.shared().setSessionExpiredHandler(null);
+    ArkWebApiBridge.shared().setColdChallengePauseTimingsHandler(null);
+    DiagnosticLogger.setUiStateSnapshotProvider(null);
     DiscourseClient.setTopicReadFloorListener(null);
     EchGatewayBridge.setRouteChangedListener(null);
     if (this.unsubscribeReadRecovery !== null) {
@@ -602,10 +948,18 @@ struct Index {
     }
   }
 
+  private closeBrowseTags(): void {
+    this.showBrowseTags = false;
+  }
+
   onBackPress(): boolean {
     // 严格按屏幕真实 Z-order 从顶到底依次消费返回键，绝不越层误关底层浮层
     if (this.pendingExternalAssessment !== null) {
       this.pendingExternalAssessment = null;
+      return true;
+    }
+    if (this.showCloseAllTopicsConfirm) {
+      this.showCloseAllTopicsConfirm = false;
       return true;
     }
     if (this.showUpdateDialog) {
@@ -656,11 +1010,31 @@ struct Index {
       this.syncLocalMetrics();
       return true;
     }
-    if (this.inspectUsername.length > 0) {
+    if (this.inspectUsername.length > 0 && !this.userCardPausedForTopic) {
       if (BackNavigationBridge.tryDispatchAtLayer(60)) {
         return true;
       }
       this.inspectUsername = '';
+      return true;
+    }
+    if (this.showNativeChatPanel && !this.chatPausedForTopic) {
+      if (BackNavigationBridge.tryDispatchAtLayer(52)) {
+        return true;
+      }
+      if (this.nativeChatChannelId > 0) {
+        this.nativeChatChannelId = 0;
+        this.nativeChatPeerHint = '';
+        return true;
+      }
+      this.showNativeChatPanel = false;
+      this.nativeChatPeerHint = '';
+      return true;
+    }
+    if (this.communityDirectoryMode !== 'none') {
+      if (BackNavigationBridge.tryDispatchAtLayer(51)) {
+        return true;
+      }
+      this.communityDirectoryMode = 'none';
       return true;
     }
     if (this.showGlobalSearch) {
@@ -669,22 +1043,52 @@ struct Index {
       this.searchSessionMounted = false;
       return true;
     }
+    if (this.showPinnedTopicsSheet && !this.pinnedSheetPausedForTopic) {
+      this.showPinnedTopicsSheet = false;
+      this.pinnedSheetPausedForTopic = false;
+      return true;
+    }
     // 优先处理阅读器内部打开的子抽屉与弹窗（layer 20），避免在窄屏从书签/历史打开帖子时误穿透关掉底层 Tab 子页
     if (this.isReaderPaneVisible() && BackNavigationBridge.tryDispatchAtLayer(20)) {
       return true;
     }
+    if (this.showBrowseTags) {
+      this.closeBrowseTags();
+      return true;
+    }
     if (!this.isWideSplitLayout() && this.mobileShowingDetail && this.activeTopicId > 0) {
+      if (this.popTopicBackStack()) {
+        return true;
+      }
       this.clearActiveTopicReader();
       this.readerClosedByUser = true;
       this.syncLocalMetrics();
+      if (this.userCardPausedForTopic && this.inspectUsername.length > 0) {
+        this.userCardPausedForTopic = false;
+      }
       if (this.searchPausedForTopic) {
         this.showGlobalSearch = true;
         this.searchPausedForTopic = false;
       }
+      if (this.pinnedSheetPausedForTopic) {
+        this.showPinnedTopicsSheet = true;
+        this.pinnedSheetPausedForTopic = false;
+      }
+      if (this.chatPausedForTopic) {
+        this.chatPausedForTopic = false;
+      }
       return true;
     }
-    // 处理 MessagesTabView / ProfileTabView 内部打开的子抽屉与弹窗（layer 10）
-    if (BackNavigationBridge.tryDispatchAtLayer(10)) {
+    if (this.isWideSplitLayout() && this.activeTab === 'home' && !this.readerCollapsed && this.activeTopicId > 0) {
+      if (this.popTopicBackStack()) {
+        return true;
+      }
+    }
+    // 仅派发当前活跃 Tab 内部打开的子抽屉与弹窗（messages -> layer 11, profile -> layer 10）
+    if (this.activeTab === 'messages' && BackNavigationBridge.tryDispatchAtLayer(11)) {
+      return true;
+    }
+    if (this.activeTab === 'profile' && BackNavigationBridge.tryDispatchAtLayer(10)) {
       return true;
     }
     if (this.isWideSplitLayout()) {
@@ -692,7 +1096,7 @@ struct Index {
         this.feedCollapsed = false;
         return true;
       }
-      if (this.readerCollapsed) {
+      if (this.readerCollapsed && this.activeTopicId > 0) {
         this.readerCollapsed = false;
         return true;
       }
@@ -713,7 +1117,7 @@ struct Index {
   }
 
   private windowSupportsWideLayout(): boolean {
-    return shouldUseWideSplitLayout(this.windowWidthVp, this.windowHeightVp);
+    return shouldUseWideSplitLayout(this.windowWidthVp, this.windowHeightVp, this.foldStatus > 0);
   }
 
   private isWideSplitLayout(): boolean {
@@ -726,6 +1130,39 @@ struct Index {
 
   private computedLeftPaneWidthVp(): number {
     return computeSplitPaneLeftWidthVp(this.usableContentWidthVp(), this.splitFraction);
+  }
+
+  private handlePaneShortcut(event: KeyEvent): boolean {
+    if (event.keyCode === KeyCode.KEYCODE_META_LEFT || event.keyCode === KeyCode.KEYCODE_META_RIGHT) {
+      this.metaHeld = event.type === KeyType.Down;
+      return false;
+    }
+    if (event.type !== KeyType.Down || this.keyboardHeightVp > 0 || !this.isWideSplitLayout() || this.activeTab !== 'home' ||
+      this.showComposer || this.showGlobalSearch || this.showNativeChatPanel || this.readerModalOverlayActive ||
+      this.showBrowseTags || this.showPinnedTopicsSheet || this.showQrSheet || this.showUpdateDialog || this.webModalMode !== 'none' ||
+      (!this.metaHeld && !event.getModifierKeyState?.(['Ctrl'])) || event.getModifierKeyState?.(['Alt']) ||
+      event.getModifierKeyState?.(['Shift'])) {
+      return false;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_LEFT) {
+      if (this.readerCollapsed) {
+        this.readerCollapsed = false;
+        this.readerManuallyExpanded = true;
+      } else if (this.activeTopicId > 0) {
+        this.feedCollapsed = true;
+      }
+    } else if (event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT) {
+      if (this.feedCollapsed) {
+        this.feedCollapsed = false;
+      } else {
+        this.readerCollapsed = true;
+        this.readerManuallyExpanded = false;
+        this.readerActionsWidthVp = 0;
+      }
+    } else {
+      return false;
+    }
+    return true;
   }
 
   private isWideHomeDualPaneVisible(): boolean {
@@ -776,6 +1213,9 @@ struct Index {
     if (this.isReaderPaneVisible() && this.readerModalOverlayActive) {
       return false;
     }
+    if (this.showPinnedTopicsSheet || this.communityDirectoryMode !== 'none') {
+      return false;
+    }
     return true;
   }
 
@@ -801,6 +1241,14 @@ struct Index {
         this.searchPausedForTopic = false;
         this.searchSessionMounted = false;
       }
+      if (this.pinnedSheetPausedForTopic && !this.showPinnedTopicsSheet) {
+        this.pinnedSheetPausedForTopic = false;
+      }
+      if (this.activeTopicId > 0) {
+        this.readerCollapsed = false;
+      } else if (!this.autoOpenFirstTopic && !this.readerManuallyExpanded) {
+        this.readerCollapsed = true;
+      }
       this.tryAutoOpenFirstTopicIfEligible();
     } else {
       // 宽屏 -> 窄屏（如折叠屏合盖或进入分屏）：复位折叠栏态，若当前为主动打开的帖子则保留在全屏阅读器中
@@ -819,9 +1267,23 @@ struct Index {
       !this.readerClosedByUser &&
       this.topics.length > 0
     ) {
-      const firstNonPinned: TopicSummary | null = this.findFirstNonPinnedTopic(this.topics);
-      if (firstNonPinned !== null) {
-        this.openTopic(firstNonPinned.id, 0, false, false, false, true);
+      let candidate: TopicSummary | null = null;
+      for (let i = 0; i < this.topics.length; i++) {
+        const t: TopicSummary = this.topics[i];
+        if (t.pinned) {
+          continue;
+        }
+        if (this.currentUser === null && t.categoryId > 0) {
+          const cat: CategoryMeta | undefined = DiscourseClient.getCategoryById(t.categoryId);
+          if (cat !== undefined && cat.readRestricted) {
+            continue;
+          }
+        }
+        candidate = t;
+        break;
+      }
+      if (candidate !== null) {
+        this.openTopic(candidate.id, 0, false, false, false, true);
       }
     }
   }
@@ -833,24 +1295,137 @@ struct Index {
   private rebuildPalette(): void {
     const isDark: boolean = this.appearanceMode === 'dark' ||
       (this.appearanceMode === 'system' && this.systemDark);
-    this.palette = buildLinDoPalette(isDark, this.themeKey);
+    this.enableAnimations = this.animationPreference && !this.lightweight;
+    this.palette = buildLinDoPalette(isDark, this.themeKey, this.lightweight);
+    AppStorage.setOrCreate<boolean>(LIGHTWEIGHT_STYLE_KEY, this.lightweight);
     EntryAbility.syncSystemBarForDarkMode(isDark);
   }
 
   private showToast(message: string): void {
-    this.toastBanner = message;
     if (this.toastTimerId >= 0) {
       clearTimeout(this.toastTimerId);
+      this.toastTimerId = -1;
+      this.toastBanner = '';
     }
+    const material = immersiveMaterial(this.palette, 'popup');
+    if (material !== undefined) {
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message, duration: 2600, alignment: Alignment.Top, offset: { dx: 0, dy: this.topAvoidVp + 12 },
+          systemMaterial: material
+        });
+        return;
+      } catch (_) {
+        // The window may not have a prompt context yet. Keep the in-page banner.
+      }
+    }
+    this.toastBanner = message;
     this.toastTimerId = setTimeout(() => {
       this.toastBanner = '';
       this.toastTimerId = -1;
     }, 2600);
   }
 
+  private syncPinnedTopicsOwner(forceReload: boolean = false): void {
+    const owner: string = this.currentUser !== null ? this.currentUser.username : '';
+    const scopeKey: string = SessionStore.getActiveAccountScopeKey(owner);
+    if (forceReload || scopeKey !== this.activePinnedOwnerKey) {
+      this.activePinnedOwnerKey = scopeKey;
+      PinnedTopicsStore.restore(SessionStore.loadPinnedTopicsRaw(owner));
+    }
+  }
+
+  private isTopicIdPinned(topicId: number): boolean {
+    if (topicId <= 0) {
+      return false;
+    }
+    for (let i = 0; i < this.pinnedTopics.length; i++) {
+      if (this.pinnedTopics[i].topicId === topicId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveOpAvatarFromDetailOrKnown(detail: TopicDetail | null, topicId: number): string {
+    if (detail !== null) {
+      for (let i = 0; i < detail.posts.length; i++) {
+        if (detail.posts[i].postNumber === 1 && detail.posts[i].avatarTemplate.trim().length > 0) {
+          return detail.posts[i].avatarTemplate.trim();
+        }
+      }
+    }
+    const known: TopicSummary | null = this.findKnownTopicSummary(topicId);
+    return known !== null ? known.originalPoster.avatarTemplate.trim() : '';
+  }
+
+  private syncPinnedTopicMetadataFromDetail(detail: TopicDetail | null): void {
+    if (detail === null || detail.id <= 0 || !PinnedTopicsStore.isPinned(detail.id)) {
+      return;
+    }
+    const cat: CategoryMeta | undefined = detail.categoryId > 0
+      ? DiscourseClient.getCategoryById(detail.categoryId)
+      : undefined;
+    const opAuthor: string = detail.opUsername.trim().length > 0
+      ? detail.opUsername.trim()
+      : (detail.posts.length > 0 && detail.posts[0].postNumber === 1 ? detail.posts[0].username.trim() : '');
+    PinnedTopicsStore.updateMetadataIfPinned(
+      detail.id,
+      detail.title,
+      detail.categoryName,
+      detail.categoryColorHex,
+      cat !== undefined && cat.readRestricted,
+      detail.tags,
+      opAuthor,
+      this.resolveOpAvatarFromDetailOrKnown(detail, detail.id)
+    );
+  }
+
+  private togglePinActiveTopic(): void {
+    const tid: number = this.activeTopicDetail !== null ? this.activeTopicDetail.id : this.activeTopicId;
+    if (tid <= 0) {
+      return;
+    }
+    const detail: TopicDetail | null = this.activeTopicDetail;
+    const known: TopicSummary | null = this.findKnownTopicSummary(tid);
+    const title: string = detail !== null && detail.title.trim().length > 0
+      ? detail.title
+      : (known !== null ? known.title : ('话题 #' + tid.toString()));
+    const catId: number = detail !== null && detail.categoryId > 0
+      ? detail.categoryId
+      : (known !== null ? known.categoryId : 0);
+    const cat: CategoryMeta | undefined = catId > 0 ? DiscourseClient.getCategoryById(catId) : undefined;
+    const catName: string = detail !== null && detail.categoryName.trim().length > 0
+      ? detail.categoryName
+      : (known !== null ? known.categoryName : '');
+    const catColor: string = detail !== null && detail.categoryColorHex.trim().length > 0
+      ? detail.categoryColorHex
+      : (known !== null ? known.categoryColorHex : '');
+    const tags: string[] = detail !== null && detail.tags.length > 0
+      ? detail.tags
+      : (known !== null ? known.tags : []);
+    const authorUsername: string = detail !== null && detail.opUsername.trim().length > 0
+      ? detail.opUsername.trim()
+      : (known !== null ? known.originalPoster.username.trim() : '');
+    const avatarTemplate: string = this.resolveOpAvatarFromDetailOrKnown(detail, tid);
+    const nowPinned: boolean = PinnedTopicsStore.toggle(
+      tid,
+      title,
+      catName,
+      Date.now(),
+      catColor,
+      cat !== undefined && cat.readRestricted,
+      tags,
+      authorUsername,
+      avatarTemplate
+    );
+    this.showToast(nowPinned ? '已固定帖子' : '已取消固定');
+  }
+
   private syncLocalMetrics(): void {
     const owner: string = this.currentUser !== null ? this.currentUser.username : '';
     SessionStore.setActiveReadHistoryOwner(owner);
+    this.syncPinnedTopicsOwner();
     const history: ReadHistoryEntry[] = SessionStore.loadReadHistory(owner);
     const ids: number[] = [];
     for (let i = 0; i < history.length; i++) {
@@ -869,11 +1444,24 @@ struct Index {
     this.isCompactFeed = snap.isCompactFeed;
     this.wideSplitEnabled = snap.wideSplitEnabled;
     this.splitFraction = snap.splitFraction;
-    this.enableAnimations = snap.enableAnimations;
+    this.animationPreference = snap.enableAnimations;
+    this.lightweight = snap.lightweight;
     this.showHomeMotto = snap.showHomeMotto;
     this.autoOpenFirstTopic = snap.autoOpenFirstTopic;
-    this.keepOpenTopics = snap.keepOpenTopics;
+    this.keepOpenTopics = false;
     this.rememberReadingFloor = snap.rememberReadingFloor;
+    this.flatPostStreamLayout = snap.flatPostStreamLayout;
+    this.expandFloorRepliesByDefault = snap.expandFloorRepliesByDefault;
+    this.quickSilentBookmark = snap.quickSilentBookmark;
+    this.showPostSignatures = snap.showPostSignatures;
+    this.playAnimatedSignatures = snap.playAnimatedSignatures;
+    this.readerFontFamily = snap.readerFontFamily;
+    this.readerFontStep = snap.readerFontStep;
+    this.readerWidthMode = snap.readerWidthMode;
+    this.readerPaperMode = snap.readerPaperMode;
+    this.lockPhonePortrait = snap.lockPhonePortrait;
+    this.pendingFeedNewTopicsOnly = snap.pendingFeedNewTopicsOnly;
+    EntryAbility.syncPreferredOrientation(snap.lockPhonePortrait);
     this.navOrderCsv = snap.navOrder;
     this.parsedNavOrder = parseNavOrder(snap.navOrder);
     this.discoverSectionOrderCsv = snap.discoverSectionOrder;
@@ -905,33 +1493,52 @@ struct Index {
     return snap;
   }
 
-  private async bootstrapApp(): Promise<void> {
+  private async bootstrapApp(startupSeq: number): Promise<void> {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await SessionStore.init(ctx);
     await SessionStore.whenReady();
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
     TopicLastViewedFloorStore.restore(SessionStore.loadLastViewedFloors());
     const trustedHosts: string[] = SessionStore.loadTrustedExternalHosts();
     for (let i = 0; i < trustedHosts.length; i++) {
       LinuxDoSiteRules.rememberTrustedExternalHost(trustedHosts[i]);
     }
     const snap: StoredPreferencesSnapshot = this.hydrateCachedStateSync();
+    this.syncPinnedTopicsOwner(true);
     await EchGatewayBridge.initializeAndApply(ctx);
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
     this.refreshEchStatusState();
-    this.savedAccounts = await SessionStore.loadSavedAccounts();
+    await ArkWebApiBridge.shared().prepareStartupBrowser();
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
+    const accounts: SavedAccountEntry[] = await SessionStore.loadSavedAccounts();
 
     // P1-B2: 若上次「添加账号」中途闪退/被杀进程，启动时自动恢复备份会话凭证
     const crashBackupCookies: string = await SessionStore.loadPendingAddAccountBackupCookies();
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
+    this.savedAccounts = accounts;
     if (crashBackupCookies.length > 0) {
       if (!ArkWebApiBridge.shared().hasAuthCookie()) {
         DiagnosticLogger.info('AUTH', 'Bootstrap', 'Restoring interrupted add-account backup cookies');
-        await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
-          await ArkWebApiBridge.shared().applyAccountCookies(crashBackupCookies);
-        });
+        await ArkWebApiBridge.shared().applyAccountCookies(crashBackupCookies);
       }
       await SessionStore.clearPendingAddAccountBackupCookies();
     }
 
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
     const restoredCookies: boolean = await ArkWebApiBridge.shared().restoreAuthCookiesFromStore();
+    if (startupSeq !== this.accountSessionSeq) {
+      return;
+    }
     const hasCookie: boolean = restoredCookies || ArkWebApiBridge.shared().hasAuthCookie();
 
     if (hasCookie || snap.guestEntered) {
@@ -968,7 +1575,11 @@ struct Index {
   }
 
   private async persistCurrentUserAccount(profile: CurrentUserProfile): Promise<void> {
-    const cookies: string = ArkWebApiBridge.shared().getAuthCookiePair();
+    const bridge = ArkWebApiBridge.shared();
+    if (!bridge.matchesAccount(profile.username, bridge.getSessionGen())) {
+      return;
+    }
+    const cookies: string = bridge.getAuthCookiePair();
     if (cookies.length === 0) {
       return;
     }
@@ -983,21 +1594,72 @@ struct Index {
     entry.lastViewedFloors = TopicLastViewedFloorStore.exportEncoded();
     entry.savedAtMs = Date.now();
     entry.needsLogin = false;
-    await SessionStore.upsertSavedAccount(entry);
+    try {
+      await SessionStore.upsertSavedAccount(entry);
+    } catch (_) {
+      this.showToast('未能安全保存账号，请稍后再试');
+      return;
+    }
     this.savedAccounts = await SessionStore.loadSavedAccounts();
   }
 
-  private async refreshSessionAndInitialData(): Promise<void> {
+  private schedulePostHomeWarmup(sessSeq: number): void {
     this.clearWarmupTimers();
-    const sessSeq: number = this.accountSessionSeq;
-    const wasShowingWelcome: boolean = this.showWelcome;
-    let feedPromise: Promise<void> | null = !wasShowingWelcome ? this.loadFeed(true, false) : null;
-    const catPromise: Promise<void> = this.loadCategories().then(() => {
-      if (sessSeq === this.accountSessionSeq && this.topics.length > 0) {
-        this.topics = DiscourseClient.backfillTopicCategories(this.topics);
+    // 对齐 Android v1.1.61 启动克制：仅在首页首屏成功加载 (`homeReadyForSession`) 后再错峰执行后台预热，避免冷启多请求抢跑触发 429
+    this.scheduleWarmupStep(700, sessSeq, () => {
+      this.loadCategories(true).then(() => {
+        if (sessSeq === this.accountSessionSeq && this.topics.length > 0) {
+          this.topics = DiscourseClient.backfillTopicCategories(this.topics);
+        }
+      });
+    });
+    this.scheduleWarmupStep(1600, sessSeq, () => {
+      this.triggerUpdateCheck(false);
+      if (this.currentUser !== null) {
+        this.loadUserBadges(this.currentUser.username, true);
       }
     });
+    this.scheduleWarmupStep(2800, sessSeq, () => {
+      if (this.currentUser !== null && !this.notificationsInitialized) {
+        this.refreshUnreadNotificationsQuietly();
+      }
+    });
+    this.scheduleWarmupStep(4400, sessSeq, () => {
+      if (!this.hotInitialized && !this.hotLoading) {
+        this.loadHotTopics(false);
+      }
+    });
+    this.scheduleWarmupStep(1500, sessSeq, () => {
+      if (this.currentUser !== null) {
+        this.refreshDirectChatUnread();
+      }
+    });
+    this.scheduleWarmupStep(6000, sessSeq, () => {
+      DiscourseClient.fetchSiteEmojis();
+    });
+  }
 
+  // Keep the initial session read behind a successful home read, including manual
+  // recovery after a challenged cold start. Never consume another account's request.
+  private bootstrappingSeq: number = -1;
+  private pendingHomeSessionSeq: number = -1;
+  private coldFeedRecoveryAvailable: boolean = true;
+
+  private async refreshSessionAndInitialData(sessionFirst: boolean = false): Promise<void> {
+    this.clearWarmupTimers();
+    this.homeReadyForSession = false;
+    const sessSeq: number = this.accountSessionSeq;
+    // 冷启动用首页作为首个请求，避免验证时并发请求 session。显式登录、切号和关注列表必须先确认账号。
+    this.pendingHomeSessionSeq = -1;
+    if (!sessionFirst && !this.showWelcome && !this.pendingWebLoginFloorSync && this.feedSort !== 'follow') {
+      this.pendingHomeSessionSeq = sessSeq;
+      await this.loadFeed(true, false);
+      return;
+    }
+    await this.finishInitialSession(sessSeq, true);
+  }
+
+  private async finishInitialSession(sessSeq: number, loadAfterSession: boolean): Promise<void> {
     const userRes: ApiResult<CurrentUserProfile> = await DiscourseClient.fetchCurrentUser();
     if (sessSeq !== this.accountSessionSeq) {
       return;
@@ -1019,53 +1681,39 @@ struct Index {
       if (sessSeq !== this.accountSessionSeq) {
         return;
       }
-      if (wasShowingWelcome || this.showWelcome) {
+      if (loadAfterSession || this.showWelcome) {
         this.feedLoading = true;
         this.feedInitialized = false;
         this.showWelcome = false;
-        feedPromise = this.loadFeed(true, false);
+        await this.loadFeed(true, false);
       }
     } else if (userRes.challengeRequired) {
       this.feedChallenge = true;
       if (this.topics.length === 0 && this.feedError.length === 0) {
         this.feedError = '需要完成站点安全验证';
       }
+      if (loadAfterSession && !this.showWelcome) {
+        this.feedLoading = false;
+        this.feedRefreshing = false;
+        this.pendingHomeSessionSeq = sessSeq;
+      }
+    } else if (loadAfterSession && !this.showWelcome) {
+      await this.loadFeed(true, false);
     }
 
-    if (feedPromise !== null) {
-      await feedPromise;
-    }
-    await catPromise;
     if (sessSeq !== this.accountSessionSeq) {
       return;
     }
-
-    // P0-N2: 错峰后台预热（替代单拍 7 请求突发，严防触发 Cloudflare 429）
-    this.scheduleWarmupStep(1200, sessSeq, () => {
-      this.triggerUpdateCheck(false);
-      if (this.currentUser !== null) {
-        this.loadUserBadges(this.currentUser.username);
+    if (this.homeReadyForSession) {
+      this.schedulePostHomeWarmup(sessSeq);
+    }
+    if (this.currentUser !== null && this.pendingDirectChatRecipientAfterLogin.length > 0) {
+      const chatTarget: string = this.pendingDirectChatRecipientAfterLogin;
+      this.pendingDirectChatRecipientAfterLogin = '';
+      if (chatTarget.toLowerCase() !== this.currentUser.username.toLowerCase()) {
+        this.startDirectChatWithUser(chatTarget);
       }
-    });
-    this.scheduleWarmupStep(2800, sessSeq, () => {
-      if (this.currentUser !== null) {
-        this.loadNotifications(true);
-      }
-    });
-    this.scheduleWarmupStep(4400, sessSeq, () => {
-      if (!this.hotInitialized && !this.hotLoading) {
-        this.loadHotTopics(false);
-      }
-      if (this.currentUser !== null && this.currentUser.unreadPrivateMessages > 0) {
-        this.loadPrivateMessages(true);
-      }
-    });
-    this.scheduleWarmupStep(6000, sessSeq, () => {
-      if (this.currentUser !== null) {
-        this.refreshDirectChatUnread();
-      }
-      DiscourseClient.fetchSiteEmojis();
-    });
+    }
   }
 
   private cloneCurrentUser(src: CurrentUserProfile): CurrentUserProfile {
@@ -1074,6 +1722,7 @@ struct Index {
     copy.username = src.username;
     copy.name = src.name;
     copy.avatarTemplate = src.avatarTemplate;
+    copy.animatedAvatar = src.animatedAvatar;
     copy.trustLevel = src.trustLevel;
     copy.title = src.title;
     copy.flairUrl = src.flairUrl;
@@ -1081,6 +1730,7 @@ struct Index {
     copy.admin = src.admin;
     copy.moderator = src.moderator;
     copy.canInviteToForum = src.canInviteToForum;
+    copy.canUseTemplates = src.canUseTemplates;
     copy.unreadNotifications = src.unreadNotifications;
     copy.unreadHighPriorityNotifications = src.unreadHighPriorityNotifications;
     copy.allUnreadNotificationsCount = src.allUnreadNotificationsCount;
@@ -1089,15 +1739,44 @@ struct Index {
   }
 
   private refreshDirectChatUnread(): void {
-    if (this.currentUser === null) {
+    const nowMs: number = Date.now();
+    if (this.currentUser === null || this.chatPollInFlight || !this.appInForeground ||
+      this.lastHiddenAtMs > 0 || this.showWelcome || this.webModalMode !== 'none') {
+      return;
+    }
+    const uname: string = this.currentUser.username;
+    if (ChatRuntimeStore.hasFreshSnapshot(uname, 8000, nowMs)) {
+      this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
+      this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
+      return;
+    }
+    if (nowMs < this.chatPollNextAllowedMs || DiscourseClient.isDirectChatSnapshotLocallyDeferred(nowMs)) {
       return;
     }
     const sessSeq: number = this.accountSessionSeq;
     const uid: number = this.currentUser.id;
-    this.lastChatUnreadPollMs = Date.now();
-    DiscourseClient.fetchDirectChatUnread(uid).then((unread: boolean) => {
-      if (sessSeq === this.accountSessionSeq && this.currentUser !== null && this.currentUser.id === uid) {
-        this.chatUnread = unread;
+    this.chatPollInFlight = true;
+    this.lastChatUnreadPollMs = nowMs;
+    DiscourseClient.fetchDirectChatUnread(uid, uname).catch((): null => null).then((unread: boolean | null) => {
+      if (sessSeq !== this.accountSessionSeq) {
+        return;
+      }
+      this.chatPollInFlight = false;
+      if (this.currentUser === null || this.currentUser.id !== uid) {
+        return;
+      }
+      if (unread === null) {
+        this.chatPollFailureStreak = Math.min(3, this.chatPollFailureStreak + 1);
+        this.chatPollNextAllowedMs = Date.now() + this.chatPollFailureStreak * 60000;
+        return;
+      }
+      if (ChatRuntimeStore.getOwner() === uname.trim().toLowerCase()) {
+        this.chatPollFailureStreak = 0;
+        this.chatPollNextAllowedMs = 0;
+        this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
+        if (this.showNativeChatPanel) {
+          this.chatNudgeSignal += 1;
+        }
       }
     });
   }
@@ -1151,6 +1830,13 @@ struct Index {
       nextUser.allUnreadNotificationsCount = totalEffective;
       nextUser.unreadPrivateMessages = resolvedPmUnread;
       this.currentUser = nextUser;
+      if (totalEffective > prevEffective && this.showNativeChatPanel) {
+        if (this.nativeChatChannelId > 0) {
+          this.chatNudgeSignal += 1;
+        } else {
+          this.refreshDirectChatUnread();
+        }
+      }
     }
   }
 
@@ -1180,7 +1866,7 @@ struct Index {
           confirmedFloor >= item.postNumber;
         if ((markAllPmForTopic && isPmNotif) || matchByFloor) {
           DiscourseClient.acknowledgeLocalNotificationRead(item.id);
-          DiscourseClient.markNotificationRead(item.id);
+          DiscourseClient.enqueueAutoMarkNotificationRead(item.id);
           nextList.push(this.cloneNotificationWithRead(item, true));
           changed = true;
           continue;
@@ -1195,6 +1881,14 @@ struct Index {
   }
 
   private mergeQuietNotificationsPageZero(pageZero: NotificationItem[], nextPageUrl: string): void {
+    // Let quiet polls update the badge without replacing page two or moving the list.
+    if (this.notificationsAwayFromTop && this.notifications.length > 0) {
+      if (pageZero.length > 0 && pageZero[0].id > this.notifications[0].id) {
+        this.pendingNotifications = true;
+      }
+      return;
+    }
+    this.pendingNotifications = false;
     if (this.notifications.length <= 60) {
       this.notifications = pageZero;
       this.notificationsNextUrl = nextPageUrl;
@@ -1222,18 +1916,40 @@ struct Index {
       return;
     }
     const sessSeq: number = this.accountSessionSeq;
+    const reqSeq: number = this.notifRequestSeq;
+    if (this.notifPollInFlight || this.notificationsLoading || this.notificationsLoadingMore ||
+      Date.now() < this.notifPollNextAllowedMs ||
+      DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
+      return;
+    }
+    this.notifPollInFlight = true;
     this.lastNotifPollMs = Date.now();
     DiscourseClient.fetchNotificationsPage('', true).then((res: ApiResult<NotificationPageResult>) => {
-      if (sessSeq !== this.accountSessionSeq || this.currentUser === null) {
+      if (sessSeq !== this.accountSessionSeq || reqSeq !== this.notifRequestSeq || this.currentUser === null) {
         return;
       }
       if (res.ok && res.data !== null) {
+        this.notifPollFailureStreak = 0;
+        this.notifPollNextAllowedMs = 0;
         const overlaid: NotificationItem[] = DiscourseClient.overlayNotificationReadStates(
           res.data.items,
           this.localReadFloors
         );
         this.mergeQuietNotificationsPageZero(overlaid, res.data.nextPageUrl);
         this.reconcileUnreadFromNotifications(overlaid);
+      } else {
+        this.notifPollFailureStreak = Math.min(3, this.notifPollFailureStreak + 1);
+        const backoffMs: number = Math.min(180_000, 60_000 * Math.pow(2, this.notifPollFailureStreak - 1));
+        this.notifPollNextAllowedMs = Date.now() + backoffMs;
+      }
+    }).catch(() => {
+      if (sessSeq === this.accountSessionSeq && reqSeq === this.notifRequestSeq) {
+        this.notifPollFailureStreak = Math.min(3, this.notifPollFailureStreak + 1);
+        this.notifPollNextAllowedMs = Date.now() + this.notifPollFailureStreak * 60000;
+      }
+    }).finally(() => {
+      if (sessSeq === this.accountSessionSeq) {
+        this.notifPollInFlight = false;
       }
     });
   }
@@ -1285,9 +2001,9 @@ struct Index {
     this.updateInfo = betaInfo;
   }
 
-  private async loadUserBadges(username: string): Promise<void> {
+  private async loadUserBadges(username: string, isBackground: boolean = false): Promise<void> {
     const sessSeq: number = this.accountSessionSeq;
-    const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchUserBadges(username);
+    const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchUserBadges(username, isBackground);
     if (
       sessSeq === this.accountSessionSeq &&
       this.currentUser !== null &&
@@ -1315,23 +2031,46 @@ struct Index {
       this.handleBrowserOAuthRedirectUri(uri, false);
       return;
     }
-    let candidateUrl: string = uri;
-    const lower: string = uri.toLowerCase();
-    if (lower.startsWith('lindo://linux.do/')) {
-      candidateUrl = 'https://linux.do/' + uri.slice('lindo://linux.do/'.length);
-    } else if (lower.startsWith('lindo://')) {
-      candidateUrl = 'https://linux.do/' + uri.slice('lindo://'.length).replace(/^\/+/, '');
+    const directFeature: NativeFeature | null = FeatureLinks.resolveFeature(uri);
+    if (directFeature !== null) {
+      this.handleNativeFeatureLink(directFeature);
+      return;
     }
-    const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(candidateUrl);
+    let validatedUrl: string | null = HarmonyDeepLinkPolicy.extractInAppRouteUrl(uri);
+    if (validatedUrl === null) {
+      const lower: string = uri.toLowerCase();
+      if (lower.startsWith('lindo://linux.do/')) {
+        validatedUrl = HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/' + uri.slice('lindo://linux.do/'.length));
+      } else if (lower.startsWith('lindo://') && !lower.startsWith('lindo://go/')) {
+        validatedUrl = HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/' + uri.slice('lindo://'.length).replace(/^\/+/, ''));
+      }
+    }
+    if (validatedUrl === null) {
+      return;
+    }
+    const mappedFeature: NativeFeature | null = FeatureLinks.resolveFeature(validatedUrl);
+    if (mappedFeature !== null) {
+      this.handleNativeFeatureLink(mappedFeature);
+      return;
+    }
+    const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(validatedUrl);
     if (route !== null) {
-      this.showWelcome = false;
+      if (this.showWelcome && this.currentUser === null) {
+        SessionStore.saveGuestEntered(true);
+        this.showWelcome = false;
+        if (this.topics.length === 0) {
+          this.loadFeed(true, false);
+        }
+      } else {
+        this.showWelcome = false;
+      }
       this.handleInternalRoute(route);
     }
   }
 
-  private async loadCategories(): Promise<void> {
+  private async loadCategories(isBackground: boolean = false): Promise<void> {
     this.categoriesLoading = true;
-    const res: ApiResult<CategoryMeta[]> = await DiscourseClient.fetchCategories();
+    const res: ApiResult<CategoryMeta[]> = await DiscourseClient.fetchCategories(isBackground);
     this.categoriesLoading = false;
     if (res.ok && res.data !== null) {
       this.categories = res.data;
@@ -1670,12 +2409,14 @@ struct Index {
     const freshMapped: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
     this.pendingFeedHasMore = res.data.hasMore;
     const allowEmptyNow: boolean = this.allowEmptyPendingPoll();
+    const onlyNewTopics: boolean = this.feedSort === 'latest' && this.pendingFeedNewTopicsOnly;
     this.pendingFeedSnapshot = evaluatePendingFeedPoll(
       this.pendingFeedSnapshot,
       this.topics,
       freshMapped,
       Date.now(),
-      allowEmptyNow
+      allowEmptyNow,
+      onlyNewTopics
     );
     this.pendingNewCount = countEffectivePendingTopics(this.pendingFeedSnapshot, this.topics, allowEmptyNow);
   }
@@ -1704,6 +2445,7 @@ struct Index {
       return;
     }
     this.topics = this.applyLocalReadFloorsToList(decision.nextTopics);
+    this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(this.topics);
     this.lastFeedSyncedAtMs = Date.now();
     if (decision.resetPageToZero) {
       this.feedPage = 1;
@@ -1711,6 +2453,20 @@ struct Index {
     }
     this.lastPendingInstantApplyAtMs = Date.now();
     this.homeScrollToTopSignal += 1;
+  }
+
+  private buildBaselinePendingSnapshot(topicList: TopicSummary[]): PendingFeedSnapshot {
+    let maxId: number = 0;
+    for (let i = 0; i < topicList.length; i++) {
+      if (topicList[i].id > maxId) {
+        maxId = topicList[i].id;
+      }
+    }
+    const onlyNew: boolean = this.feedSort === 'latest' && this.pendingFeedNewTopicsOnly;
+    const snap: PendingFeedSnapshot = new PendingFeedSnapshot();
+    snap.baselineMaxTopicId = maxId;
+    snap.newTopicsOnly = onlyNew;
+    return snap;
   }
 
   private detailPushTransition(): TransitionEffect {
@@ -1777,6 +2533,8 @@ struct Index {
       !this.showUpdateDialog &&
       this.keyboardHeightVp <= 0 &&
       !this.showGlobalSearch &&
+      !this.showPinnedTopicsSheet &&
+      this.communityDirectoryMode === 'none' &&
       !this.showComposer &&
       this.inspectUsername.length === 0 &&
       this.webModalMode === 'none' &&
@@ -1796,7 +2554,8 @@ struct Index {
     catSlug: string,
     page: number,
     tag: string,
-    username: string
+    username: string,
+    singleAttempt: boolean = false
   ): Promise<ApiResult<FeedPageResult>> {
     let timeoutId: number = -1;
     try {
@@ -1809,7 +2568,7 @@ struct Index {
         }
       );
       return await Promise.race([
-        DiscourseClient.fetchTopicFeed(sort, period, catId, catSlug, page, tag, username, false),
+        DiscourseClient.fetchTopicFeed(sort, period, catId, catSlug, page, tag, username, false, singleAttempt),
         timeoutPromise
       ]);
     } finally {
@@ -1839,12 +2598,10 @@ struct Index {
       : null;
 
     if (reset) {
-      if (!isManualRefresh) {
-        this.refreshUpToDateNotice = false;
-        if (this.refreshUpToDateTimerId >= 0) {
-          clearTimeout(this.refreshUpToDateTimerId);
-          this.refreshUpToDateTimerId = -1;
-        }
+      this.refreshUpToDateNotice = false;
+      if (this.refreshUpToDateTimerId >= 0) {
+        clearTimeout(this.refreshUpToDateTimerId);
+        this.refreshUpToDateTimerId = -1;
       }
       if (isFilterSwitch) {
         this.topics = [];
@@ -1864,23 +2621,82 @@ struct Index {
       this.loadMoreError = false;
       this.loadMoreErrorMessage = '';
     }
+    if (this.feedSort === 'top' && this.topPeriod === 'custom' && this.customTopRangeConfig === null) {
+      this.topics = [];
+      this.feedPage = 0;
+      this.feedHasMore = false;
+      this.feedLoading = false;
+      this.feedRefreshing = false;
+      this.feedInitialized = true;
+      this.feedError = '';
+      this.feedChallenge = false;
+      this.loadMoreError = false;
+      this.loadMoreErrorMessage = '';
+      this.pendingFeedSnapshot = new PendingFeedSnapshot();
+      this.pendingNewCount = 0;
+      return;
+    }
     this.feedLoading = true;
     const targetPage: number = reset ? 0 : this.feedPage;
     const catId: number = this.selectedCategory !== null ? this.selectedCategory.id : 0;
     const catSlug: string = this.selectedCategory !== null ? this.selectedCategory.slug : '';
 
-    const res: ApiResult<FeedPageResult> = await this.fetchTopicFeedWithTimeout(
-      this.feedSort,
-      this.topPeriod,
-      catId,
-      catSlug,
-      targetPage,
-      this.selectedTag,
-      this.currentUser !== null ? this.currentUser.username : ''
-    );
+    const activeCustomRange: CustomTopRangeConfig | null =
+      (this.feedSort === 'top' && this.topPeriod === 'custom') ? this.customTopRangeConfig : null;
+    const coldStart = this.coldFeedRecoveryAvailable && reset && !isManualRefresh && !isFilterSwitch &&
+      this.pendingHomeSessionSeq === sessSeq && activeCustomRange === null && this.topics.length === 0;
+    const initialGeneration = ArkWebApiBridge.shared().getSessionGen();
+    let res: ApiResult<FeedPageResult> = activeCustomRange !== null
+      ? await DiscourseClient.fetchCustomRangeTopTopics(
+          activeCustomRange.afterDate,
+          activeCustomRange.beforeDate,
+          activeCustomRange.orderBy,
+          catId,
+          catSlug,
+          this.selectedTag,
+          reset ? 1 : Math.max(2, this.feedPage),
+          isManualRefresh
+        )
+      : await this.fetchTopicFeedWithTimeout(
+          this.feedSort,
+          this.topPeriod,
+          catId,
+          catSlug,
+          targetPage,
+          this.selectedTag,
+          this.currentUser !== null ? this.currentUser.username : '',
+          coldStart
+        );
 
     if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
       return;
+    }
+
+    // Only the first idempotent home GET can recover once. Keep auth changes, CF and 429 gates intact.
+    if (coldStart) {
+      this.coldFeedRecoveryAvailable = false;
+      if (!res.ok && !res.challengeRequired &&
+        (res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504)) {
+        const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
+        DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Initial GET interrupted status=' + res.status.toString());
+        await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 400); });
+        if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+          return;
+        }
+        if (bridge.getSessionGen() === initialGeneration && bridge.isAppInForeground() && !bridge.isSigningIn() && !bridge.isVerifying() &&
+          !bridge.isBackgroundChallengeCooldownActive() && DiscourseClient.getCfBlockUntilMs() <= Date.now() &&
+          DiscourseClient.getServerRateLimitUntilMs() <= Date.now()) {
+          bridge.ensureOriginLoaded();
+          res = await this.fetchTopicFeedWithTimeout(
+            this.feedSort, this.topPeriod, catId, catSlug, targetPage, this.selectedTag,
+            this.currentUser !== null ? this.currentUser.username : '', true
+          );
+          if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+            return;
+          }
+          DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Single recovery result status=' + res.status.toString());
+        }
+      }
     }
 
     this.feedLoading = false;
@@ -1890,9 +2706,15 @@ struct Index {
 
     if (res.ok && res.data !== null) {
       this.lastFeedSyncedAtMs = Date.now();
+      const becameHomeReady: boolean = !this.homeReadyForSession;
+      this.homeReadyForSession = true;
+      if (becameHomeReady && this.pendingHomeSessionSeq !== sessSeq && this.warmupTimerIds.length === 0) {
+        this.schedulePostHomeWarmup(sessSeq);
+      }
       const incoming: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
       if (reset) {
         this.topics = incoming;
+        this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(incoming);
         if (isManualRefresh && prevTopRegular !== null) {
           const nextTopRegular: TopicSummary | null = this.findFirstNonPinnedTopic(incoming);
           if (
@@ -1922,6 +2744,13 @@ struct Index {
       this.feedChallenge = false;
       this.loadMoreError = false;
       this.loadMoreErrorMessage = '';
+      if (this.pendingHomeSessionSeq === sessSeq) {
+        this.pendingHomeSessionSeq = -1;
+        await this.finishInitialSession(sessSeq, false);
+        if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+          return;
+        }
+      }
       if (reset) {
         this.tryAutoOpenFirstTopicIfEligible();
       }
@@ -1981,15 +2810,134 @@ struct Index {
     this.openTopics = upsertOpenTopicTab(this.openTopics, summary);
   }
 
+  private clearTopicBackStack(): void {
+    this.topicBackStack.clear();
+    this.topicBackStackDepth = 0;
+  }
+
+  private buildCurrentActiveTopicSummary(): TopicSummary {
+    const existingTab: OpenTopicTabEntry | null = findOpenTopicTab(this.openTopics, this.activeTopicId);
+    if (existingTab !== null) {
+      return existingTab.topic;
+    }
+    const known: TopicSummary | null = this.findKnownTopicSummary(this.activeTopicId);
+    if (known !== null) {
+      return known;
+    }
+    const s: TopicSummary = new TopicSummary();
+    s.id = this.activeTopicId;
+    if (this.activeTopicDetail !== null && this.activeTopicDetail.id === this.activeTopicId) {
+      s.title = this.activeTopicDetail.title;
+      s.categoryId = this.activeTopicDetail.categoryId;
+      s.categoryName = this.activeTopicDetail.categoryName;
+      s.tags = this.activeTopicDetail.tags.slice();
+      s.postsCount = this.activeTopicDetail.postsCount;
+      s.highestPostNumber = this.activeTopicDetail.highestPostNumber;
+    }
+    return s;
+  }
+
+  private popTopicBackStack(): boolean {
+    if (!this.topicBackStack.isNotEmpty) {
+      return false;
+    }
+    const prev: TopicBackStackEntry | null = this.topicBackStack.pop();
+    this.topicBackStackDepth = this.topicBackStack.size;
+    if (prev === null || prev.summary.id <= 0) {
+      return false;
+    }
+    const resumeFloor: number = (prev.scrollIndex <= 0 && prev.scrollOffset <= 0 && prev.floor > 1) ? prev.floor : 0;
+    this.openTopic(prev.summary.id, resumeFloor, false, false, false, false, false, prev);
+    return true;
+  }
+
+  private performCloseAllOpenTopics(): void {
+    this.showCloseAllTopicsConfirm = false;
+    this.clearTopicBackStack();
+    this.openTopics = [];
+    this.readerManuallyExpanded = false;
+    this.clearActiveTopicReader();
+    this.readerClosedByUser = true;
+    this.syncLocalMetrics();
+  }
+
+  private requestCloseAllOpenTopics(): void {
+    if (this.openTopics.length === 0) {
+      return;
+    }
+    const openIds: Set<number> = new Set<number>();
+    for (let i = 0; i < this.openTopics.length; i++) {
+      openIds.add(this.openTopics[i].id);
+    }
+    let hasSavedDraft: boolean = false;
+    if (this.currentUser !== null && this.currentUser.username.trim().length > 0) {
+      const drafts: LocalDraftEntry[] = SessionStore.loadDrafts(this.currentUser.username);
+      for (let i = 0; i < drafts.length; i++) {
+        const d: LocalDraftEntry = drafts[i];
+        if (d.topicId > 0 && openIds.has(d.topicId) && (d.raw.trim().length > 0 || d.title.trim().length > 0)) {
+          hasSavedDraft = true;
+          break;
+        }
+      }
+    }
+    if (hasSavedDraft) {
+      this.showCloseAllTopicsConfirm = true;
+    } else {
+      this.performCloseAllOpenTopics();
+    }
+  }
+
+  private async startDirectChatWithUser(targetUsername: string): Promise<void> {
+    const target: string = targetUsername.trim();
+    if (target.length === 0) {
+      return;
+    }
+    if (this.currentUser === null) {
+      this.pendingDirectChatRecipientAfterLogin = target;
+      this.userCardPausedForTopic = false;
+      this.inspectUsername = '';
+      this.promptGuestLogin('登录后发起私聊');
+      return;
+    }
+    if (this.startingDirectChatBusy) {
+      return;
+    }
+    this.startingDirectChatBusy = true;
+    const res: ApiResult<number> = await DiscourseClient.openOrCreateDirectChatChannel(
+      target,
+      this.currentUser.username
+    );
+    this.startingDirectChatBusy = false;
+    if (res.ok && res.data !== null && res.data > 0) {
+      ChatRuntimeStore.upsertDirectChannel(
+        this.currentUser.username,
+        res.data,
+        target,
+        DiscourseClient.getCachedUserAvatar(target)
+      );
+      this.userCardPausedForTopic = false;
+      this.inspectUsername = '';
+      this.openChatChannel(res.data, 0, target);
+    } else if (res.challengeRequired) {
+      this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+    } else {
+      this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '无法向该用户发起聊天');
+    }
+  }
+
   private closeOpenTopicTab(tid: number): void {
     this.openTopics = removeOpenTopicTab(this.openTopics, tid);
-    if (this.activeTopicId === tid) {
-      if (this.openTopics.length > 0) {
-        this.openTopic(this.openTopics[this.openTopics.length - 1].id, 0);
-      } else {
-        this.clearActiveTopicReader();
-        this.readerClosedByUser = true;
-      }
+    if (this.activeTopicId !== tid) {
+      this.topicBackStack.removeTopic(tid);
+      this.topicBackStackDepth = this.topicBackStack.size;
+      return;
+    }
+    this.clearTopicBackStack();
+    if (this.openTopics.length > 0) {
+      this.openTopic(this.openTopics[this.openTopics.length - 1].id, 0);
+    } else {
+      this.clearActiveTopicReader();
+      this.readerClosedByUser = true;
     }
   }
 
@@ -2021,6 +2969,13 @@ struct Index {
     this.activeInitialScrollIndex = 0;
     this.activeInitialScrollOffset = 0;
     this.activeInitialFilterMode = '';
+    this.activeLiveScrollIndex = 0;
+    this.activeLiveScrollOffset = 0;
+    this.activeLiveFilterMode = 'all';
+    this.activeLiveReadingFloor = 1;
+    if (this.isWideSplitLayout() && this.openTopics.length === 0 && !this.readerManuallyExpanded) {
+      this.readerCollapsed = true;
+    }
   }
 
   private findKnownTopicSummary(topicId: number): TopicSummary | null {
@@ -2274,6 +3229,7 @@ struct Index {
         }
       }
       this.activeTopicDetail = hydrated;
+      this.syncPinnedTopicMetadataFromDetail(hydrated);
       this.putCachedTopicDetail(hydrated, true);
       if (this.keepOpenTopics) {
         this.upsertOpenTabFromDetail(hydrated);
@@ -2322,6 +3278,7 @@ struct Index {
         const needTailRefresh: boolean = !wasEdit && this.hasUnloadedTailBeforeNewReply(this.activeTopicDetail, targetFloor);
         const updated: TopicDetail = this.mergePostIntoDetail(this.activeTopicDetail, validPost, wasEdit);
         this.activeTopicDetail = updated;
+        this.syncPinnedTopicMetadataFromDetail(updated);
         this.putCachedTopicDetail(updated);
         if (this.keepOpenTopics) {
           this.upsertOpenTabFromDetail(updated);
@@ -2347,20 +3304,23 @@ struct Index {
     forceReload: boolean = false,
     focusPostFooter: boolean = false,
     isManualRetry: boolean = false,
-    fromAutoOpen: boolean = false
+    fromAutoOpen: boolean = false,
+    pushBackStack: boolean = false,
+    restoredBackEntry: TopicBackStackEntry | null = null
   ): Promise<void> {
     if (topicId <= 0) {
       return;
     }
     DiagnosticLogger.recordBreadcrumb('Reader', 'openTopic#' + topicId.toString() + ' floor=' + targetFloor.toString());
     if (!fromAutoOpen) {
+      this.closeBrowseTags();
       this.mobileShowingDetail = true;
       if (this.isWideSplitLayout() && this.activeTab !== 'home') {
         this.activeTab = 'home';
       }
     }
     // 站内跳楼快速路径（对齐 Android LinDoApp.kt:3606）：当前话题已加载且目标楼层已在列表中，直接定位无需清屏重拉
-    if (!forceReload && topicId === this.activeTopicId && this.activeTopicDetail !== null && !this.topicLoading && targetFloor > 0) {
+    if (!forceReload && restoredBackEntry === null && topicId === this.activeTopicId && this.activeTopicDetail !== null && !this.topicLoading && targetFloor > 0) {
       for (let i = 0; i < this.activeTopicDetail.posts.length; i++) {
         if (this.activeTopicDetail.posts[i].postNumber === targetFloor) {
           this.activeResumedFromHistory = false;
@@ -2369,6 +3329,39 @@ struct Index {
           return;
         }
       }
+    }
+
+    if (pushBackStack && this.activeTopicId > 0 && this.activeTopicId !== topicId) {
+      const prevTab: OpenTopicTabEntry | null = this.keepOpenTopics
+        ? findOpenTopicTab(this.openTopics, this.activeTopicId)
+        : null;
+      const prevScroll: OpenTopicScrollState | null = this.keepOpenTopics
+        ? getOpenTopicScrollState(this.openTopics, this.activeTopicId)
+        : null;
+      const savedIdx: number = prevScroll !== null ? prevScroll.scrollIndex : this.activeLiveScrollIndex;
+      const savedOff: number = prevScroll !== null ? prevScroll.scrollOffset : this.activeLiveScrollOffset;
+      const savedFilter: string = (prevScroll !== null && prevScroll.filterMode.length > 0)
+        ? prevScroll.filterMode
+        : this.activeLiveFilterMode;
+      const savedFloor: number = (prevTab !== null && prevTab.lastViewedFloor > 0)
+        ? prevTab.lastViewedFloor
+        : this.activeLiveReadingFloor;
+      const retSource: string = this.userCardPausedForTopic
+        ? 'userCard'
+        : (this.searchPausedForTopic ? 'search' : '');
+      this.topicBackStack.push(
+        new TopicBackStackEntry(
+          this.buildCurrentActiveTopicSummary(),
+          savedIdx,
+          savedOff,
+          savedFilter,
+          savedFloor,
+          retSource
+        )
+      );
+      this.topicBackStackDepth = this.topicBackStack.size;
+    } else if (restoredBackEntry === null && !pushBackStack && !isManualRetry && !forceReload && this.activeTopicId !== topicId) {
+      this.clearTopicBackStack();
     }
 
     const knownSummary: TopicSummary | null = this.findKnownTopicSummary(topicId);
@@ -2381,10 +3374,15 @@ struct Index {
     const cachedTab: OpenTopicTabEntry | null = this.keepOpenTopics
       ? findOpenTopicTab(this.openTopics, topicId)
       : null;
-    const savedTabScroll: OpenTopicScrollState | null = this.keepOpenTopics
-      ? getOpenTopicScrollState(this.openTopics, topicId)
+    const restoredScroll: OpenTopicScrollState | null = restoredBackEntry !== null
+      ? new OpenTopicScrollState(restoredBackEntry.scrollIndex, restoredBackEntry.scrollOffset, restoredBackEntry.filterMode)
       : null;
-    const openTabFloor: number = cachedTab !== null ? cachedTab.lastViewedFloor : 0;
+    const savedTabScroll: OpenTopicScrollState | null = restoredScroll !== null
+      ? restoredScroll
+      : (this.keepOpenTopics ? getOpenTopicScrollState(this.openTopics, topicId) : null);
+    const openTabFloor: number = restoredBackEntry !== null && restoredBackEntry.floor > 0
+      ? restoredBackEntry.floor
+      : (cachedTab !== null ? cachedTab.lastViewedFloor : 0);
     const resolution: TopicOpenFloorResolution = TopicLastViewedFloorStore.resolveTopicOpenFloor(
       targetFloor,
       isManualRetry,
@@ -2420,6 +3418,10 @@ struct Index {
     this.activeInitialFilterMode = (savedTabScroll !== null && savedTabScroll.filterMode.length > 0)
       ? savedTabScroll.filterMode
       : '';
+    this.activeLiveScrollIndex = this.activeInitialScrollIndex;
+    this.activeLiveScrollOffset = this.activeInitialScrollOffset;
+    this.activeLiveFilterMode = this.activeInitialFilterMode.length > 0 ? this.activeInitialFilterMode : 'all';
+    this.activeLiveReadingFloor = destFloor > 0 ? destFloor : 1;
     this.topicError = '';
     this.topicChallenge = false;
 
@@ -2467,7 +3469,8 @@ struct Index {
       this.topicLoading = true;
     }
 
-    const shouldTrackVisit: boolean = !fromAutoOpen;
+    const shouldTrackVisit: boolean = !fromAutoOpen &&
+      (this.currentUser !== null || ArkWebApiBridge.shared().hasAuthCookie());
     let res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(
       topicId,
       destFloor,
@@ -2503,6 +3506,7 @@ struct Index {
     this.rateLimitUntilMs = DiscourseClient.getServerRateLimitUntilMs();
     if (res.ok && res.data !== null) {
       this.activeTopicDetail = res.data;
+      this.syncPinnedTopicMetadataFromDetail(res.data);
       this.putCachedTopicDetail(res.data, forceReload);
       this.upsertOpenTabFromDetail(res.data);
       cacheOpenTopicView(this.openTopics, res.data);
@@ -2561,6 +3565,7 @@ struct Index {
     const sessSeq: number = this.accountSessionSeq;
     if (reset) {
       const reqSeq: number = ++this.notifRequestSeq;
+      this.notificationsLoadingMore = false;
       this.notificationsLoading = true;
       this.notificationsError = '';
       this.lastNotifPollMs = Date.now();
@@ -2576,6 +3581,7 @@ struct Index {
           this.localReadFloors
         );
         this.notifications = overlaid;
+        this.pendingNotifications = false;
         this.notificationsNextUrl = res.data.nextPageUrl;
         this.notificationsHasMore = res.data.nextPageUrl.length > 0;
         this.reconcileUnreadFromNotifications(overlaid);
@@ -2633,7 +3639,7 @@ struct Index {
     }
     this.notifications = nextList;
     this.reconcileUnreadFromNotifications(nextList);
-    await DiscourseClient.markNotificationRead(item.id);
+    DiscourseClient.enqueueAutoMarkNotificationRead(item.id);
   }
 
   private async handleMarkAllRead(): Promise<void> {
@@ -2730,6 +3736,7 @@ struct Index {
   }
 
   private openComposerForNewTopic(): void {
+    this.closeBrowseTags();
     if (this.currentUser === null) {
       this.promptGuestLogin('登录后发布新话题', '需要登录 LINUX DO 账号后才能发起讨论和编辑主题。');
       return;
@@ -2859,6 +3866,10 @@ struct Index {
   }
 
   private openWebModal(mode: WebModalMode, title: string, url: string, compactSheet: boolean = false): void {
+    if (mode === 'browse') {
+      const owner: string = this.currentUser !== null ? this.currentUser.username : '';
+      MiniAppLibrary.record(owner, url, title);
+    }
     this.webModalMode = mode;
     this.webModalTitle = title;
     this.webModalUrl = url;
@@ -2866,15 +3877,21 @@ struct Index {
   }
 
   private async startWebLoginFlow(title: string = LinDoCopy.WEB_MODAL_LOGIN_TITLE): Promise<void> {
+    this.pendingBrowserOAuthUriAfterVerify = '';
+    SessionStore.clearPendingBrowserOAuth();
     if (this.currentUser !== null) {
       await this.persistCurrentUserAccount(this.currentUser);
       const backup: string = ArkWebApiBridge.shared().getAuthCookiePair();
       this.pendingAddAccountBackupCookies = backup;
-      await SessionStore.savePendingAddAccountBackupCookies(backup);
-      await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
-        await ArkWebApiBridge.shared().clearAuthCookiesOnlyForAddAccount();
-        await ArkWebApiBridge.shared().clearSubdomainCookies();
-      });
+      if (!await SessionStore.savePendingAddAccountBackupCookies(backup)) {
+        this.pendingAddAccountBackupCookies = '';
+        this.showToast('无法安全备份当前账号，已取消添加');
+        return;
+      }
+      if (!await ArkWebApiBridge.shared().clearAuthCookiesOnlyForAddAccount()) {
+        this.showToast('账号切换未完成，请稍后重试');
+        return;
+      }
     } else {
       this.pendingAddAccountBackupCookies = '';
       await SessionStore.clearPendingAddAccountBackupCookies();
@@ -2941,7 +3958,6 @@ struct Index {
       if (this.currentUser !== null) {
         await this.persistCurrentUserAccount(this.currentUser);
       }
-      // 严禁把 DiscourseClient HTTP 请求包入 runUnderAccountSwitchGate，避免自死锁
       res = await DiscourseClient.exchangeUserApiKeyOtp(payload.otp, payload.apiKey, '');
     } finally {
       this.browserOAuthRedeeming = false;
@@ -2954,7 +3970,7 @@ struct Index {
       ArkWebApiBridge.shared().notifyLoginSucceeded();
       await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
         await ArkWebApiBridge.shared().clearSubdomainCookies();
-      });
+      }).catch(() => this.showToast('清理子域会话超时，请稍后重试'));
       this.resetAccountScopedState(false);
       this.savedAccounts = await SessionStore.loadSavedAccounts();
       this.restoreOrClearFloorsForUsername(res.data.username);
@@ -3002,9 +4018,7 @@ struct Index {
       const backup: string = this.pendingAddAccountBackupCookies;
       this.pendingAddAccountBackupCookies = '';
       SessionStore.clearPendingAddAccountBackupCookies();
-      ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
-        await ArkWebApiBridge.shared().applyAccountCookies(backup);
-      });
+      ArkWebApiBridge.shared().applyAccountCookies(backup);
     } else if (wasLogin) {
       this.pendingAddAccountBackupCookies = '';
       SessionStore.clearPendingAddAccountBackupCookies();
@@ -3067,10 +4081,10 @@ struct Index {
     return null;
   }
 
-  private async handleInternalRoute(route: LinuxDoInternalRoute): Promise<void> {
+  private async handleInternalRoute(route: LinuxDoInternalRoute, fromReader: boolean = false): Promise<void> {
     if (route.kind === 'topic') {
       if (route.topicId > 0) {
-        this.openTopic(route.topicId, route.postNumber);
+        this.openTopic(route.topicId, route.postNumber, false, false, false, false, fromReader);
       }
       return;
     }
@@ -3080,7 +4094,7 @@ struct Index {
       }
       const res: ApiResult<PostItem> = await DiscourseClient.fetchPostById(route.postId);
       if (res.ok && res.data !== null && res.data.topicId > 0) {
-        this.openTopic(res.data.topicId, res.data.postNumber > 0 ? res.data.postNumber : 1);
+        this.openTopic(res.data.topicId, res.data.postNumber > 0 ? res.data.postNumber : 1, false, false, false, false, fromReader);
       } else if (res.challengeRequired) {
         this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
       } else {
@@ -3145,12 +4159,46 @@ struct Index {
       this.searchPausedForTopic = false;
       this.searchSessionMounted = true;
       this.showGlobalSearch = true;
+      return;
     }
+    if (route.kind === 'chat') {
+      this.openChatChannel(route.chatChannelId, route.chatMessageId);
+      return;
+    }
+    if (route.kind === 'badges') {
+      if (!this.isWideSplitLayout()) {
+        this.mobileShowingDetail = false;
+      }
+      this.visitedProfileTab = true;
+      this.activeTab = 'profile';
+      this.openBadgesSignal += 1;
+    }
+  }
+
+  private openCommunityDirectoryIfRootUrl(rawUrl: string): boolean {
+    const clean: string = rawUrl.trim();
+    if (clean === 'https://linux.do/apps' || clean === 'https://linux.do/apps/') {
+      this.communityDirectoryMode = 'apps';
+      return true;
+    }
+    if (clean === 'https://wiki.linux.do/' || clean === 'https://wiki.linux.do') {
+      this.communityDirectoryMode = 'wiki';
+      return true;
+    }
+    return false;
   }
 
   private openExternalUrlSafely(rawUrl: string, anchorText: string = ''): void {
     const clean: string = rawUrl.trim();
     if (clean.length === 0) {
+      return;
+    }
+    if (this.openCommunityDirectoryIfRootUrl(clean)) {
+      return;
+    }
+    const featureTarget: NativeFeature | null = FeatureLinks.resolveFeature(clean);
+    if (featureTarget !== null) {
+      this.handleNativeFeatureLink(featureTarget);
       return;
     }
     const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(clean);
@@ -3185,16 +4233,21 @@ struct Index {
     this.pendingExternalAssessment = assessment;
   }
 
-  private openChatChannel(channelId: number, messageId: number): void {
-    let chatUrl: string = 'https://linux.do/chat';
-    if (channelId > 0) {
-      chatUrl = 'https://linux.do/chat/c/-/' + channelId.toString();
-      if (messageId > 0) {
-        chatUrl += '/' + messageId.toString();
-      }
+  private openChatChannel(channelId: number, _messageId: number, peerHint: string = ''): void {
+    if (this.currentUser === null) {
+      this.promptGuestLogin('登录后使用社区聊天');
+      return;
     }
+    this.chatPausedForTopic = false;
+    this.nativeChatPeerHint = peerHint.trim();
+    this.nativeChatChannelId = channelId > 0 ? channelId : 0;
+    this.showNativeChatPanel = true;
+  }
+
+  private openChatInWebModal(chatUrl: string): void {
+    const cleanUrl: string = chatUrl.trim().length > 0 ? chatUrl.trim() : 'https://linux.do/chat';
     this.webModalIsChat = true;
-    this.openWebModal('browse', 'LINUX DO 聊天', chatUrl);
+    this.openWebModal('browse', 'LINUX DO 聊天', cleanUrl);
   }
 
   private isStaffUserNow(): boolean {
@@ -3293,12 +4346,17 @@ struct Index {
     }
   }
 
-  private openQrLoginModal(): void {
+  private openQrLoginModal(mode?: QrOverlayMode): void {
+    // Adding another account always redeems a code, even with an active session.
+    this.qrOverlayMode = this.currentUser === null || mode === 'scan' ? 'scan' : 'generate';
+    if (this.qrOverlayMode === 'scan') {
+      this.pendingBrowserOAuthUriAfterVerify = '';
+      SessionStore.clearPendingBrowserOAuth();
+    }
     this.qrStatusMsg = '';
     this.qrNeedsVerify = false;
-    this.qrOverlayMode = this.currentUser !== null ? 'generate' : 'scan';
     this.showQrSheet = true;
-    if (this.currentUser !== null && this.qrGeneratedUri.length === 0) {
+    if (this.qrOverlayMode === 'generate' && this.qrGeneratedUri.length === 0) {
       this.generateCrossDeviceQr();
     }
   }
@@ -3358,6 +4416,7 @@ struct Index {
   }
 
   private resetAccountScopedState(isLogout: boolean): void {
+    this.pendingHomeSessionSeq = -1;
     this.accountSessionSeq += 1;
     this.feedRequestSeq += 1;
     this.topicRequestSeq += 1;
@@ -3369,6 +4428,16 @@ struct Index {
     this.searchSessionMounted = false;
     this.searchPausedForTopic = false;
     this.inspectUsername = '';
+    this.userCardPausedForTopic = false;
+    this.visitedDiscoverTab = false;
+    this.visitedMessagesTab = false;
+    this.visitedProfileTab = false;
+    this.leftNotificationsAtMs = 0;
+    this.leftPmAtMs = 0;
+    if (this.postVerifyUnreadTimerId >= 0) {
+      clearTimeout(this.postVerifyUnreadTimerId);
+      this.postVerifyUnreadTimerId = -1;
+    }
     this.showComposer = false;
     this.activeTopicId = 0;
     this.activeTopicDetail = null;
@@ -3385,6 +4454,8 @@ struct Index {
     this.activeInitialScrollOffset = 0;
     this.activeInitialFilterMode = '';
     this.openTopics = [];
+    this.clearTopicBackStack();
+    this.showCloseAllTopicsConfirm = false;
     this.topicDetailUiCache.clear();
     this.categories = [];
     this.topics = [];
@@ -3397,6 +4468,9 @@ struct Index {
     this.loadMoreError = false;
     this.loadMoreErrorMessage = '';
     this.clearWarmupTimers();
+    this.homeReadyForSession = false;
+    this.notifPollFailureStreak = 0;
+    this.notifPollNextAllowedMs = 0;
     if (this.refreshUpToDateTimerId >= 0) {
       clearTimeout(this.refreshUpToDateTimerId);
       this.refreshUpToDateTimerId = -1;
@@ -3409,6 +4483,8 @@ struct Index {
     this.notifications = [];
     this.notificationsNextUrl = '';
     this.notificationsHasMore = false;
+    this.pendingNotifications = false;
+    this.notificationsAwayFromTop = false;
     this.notificationsLoading = false;
     this.notificationsLoadingMore = false;
     this.notificationsInitialized = false;
@@ -3428,7 +4504,11 @@ struct Index {
     this.hotChallenge = false;
     this.hotInitialized = false;
     this.userBadges = [];
-    this.chatUnread = false;
+    this.chatUnreadCount = 0;
+    this.chatPollFailureStreak = 0;
+    this.chatPollNextAllowedMs = 0;
+    this.chatPollInFlight = false;
+    this.notifPollInFlight = false;
     this.lastNotifPollMs = 0;
     this.lastChatUnreadPollMs = 0;
     this.qrGeneratedUri = '';
@@ -3437,7 +4517,14 @@ struct Index {
     this.pendingBrowserOAuthUriAfterVerify = '';
     this.pendingWebLoginFloorSync = false;
     this.localReadFloors.clear();
+    this.showPinnedTopicsSheet = false;
+    this.pinnedSheetPausedForTopic = false;
+    this.showNativeChatPanel = false;
+    this.nativeChatChannelId = 0;
+    this.nativeChatPeerHint = '';
+    this.chatPausedForTopic = false;
     clearPendingTopicTimings();
+    this.closeBrowseTags();
     DiscourseClient.clearAccountScopedCaches();
     SessionStore.clearCachedCategories();
     if (this.selectedCategory !== null && this.selectedCategory.readRestricted) {
@@ -3447,30 +4534,83 @@ struct Index {
     if (isLogout) {
       SessionStore.setActiveReadHistoryOwner('');
       TopicLastViewedFloorStore.clear(true);
+      this.syncPinnedTopicsOwner(true);
       if (this.feedSort === 'new' || this.feedSort === 'unread' || this.feedSort === 'follow') {
         this.feedSort = 'latest';
       }
     }
   }
 
-  private async handlePassiveSessionExpired(): Promise<void> {
-    if (this.currentUser === null) {
+  private isTopicPublicForGuest(topic: TopicSummary): boolean {
+    if (topic.archetype === 'private_message') {
+      return false;
+    }
+    if (topic.categoryId > 0) {
+      const cat: CategoryMeta | undefined = DiscourseClient.getCategoryById(topic.categoryId);
+      if (cat !== undefined && cat.readRestricted) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async handlePassiveSessionExpired(expectedSessionGen: number): Promise<void> {
+    if (
+      this.currentUser === null ||
+      expectedSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
+      ArkWebApiBridge.shared().isSigningIn()
+    ) {
       return;
     }
     const expiredUsername: string = this.currentUser.username;
-    await SessionStore.markSavedAccountNeedsLogin(expiredUsername, true);
+    // 保留非受限公开列表并清空旧账号未读标记，避免被动失效时强行抹白当前阅读/浏览内容并在限流期再触发重刷风暴
+    const preservedPublicTopics: TopicSummary[] = [];
+    for (let i = 0; i < this.topics.length; i++) {
+      if (this.isTopicPublicForGuest(this.topics[i])) {
+        const cleanTopic: TopicSummary = this.topics[i];
+        cleanTopic.unreadPosts = 0;
+        cleanTopic.unseen = false;
+        preservedPublicTopics.push(cleanTopic);
+      }
+    }
+    const preservedHasMore: boolean = this.feedHasMore;
+    const preservedPage: number = this.feedPage;
+
+    if (!await ArkWebApiBridge.shared().clearAllSessionData(expectedSessionGen, true)) {
+      return;
+    }
+    const clearedGen: number = ArkWebApiBridge.shared().getSessionGen();
+    try {
+      await SessionStore.markSavedAccountNeedsLogin(expiredUsername, true);
+    } catch (_) {
+      DiagnosticLogger.warn('AUTH', 'Index', 'Unable to mark expired account');
+    }
     this.savedAccounts = await SessionStore.loadSavedAccounts();
-    await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
-      await ArkWebApiBridge.shared().clearSubdomainCookies();
-      await ArkWebApiBridge.shared().clearAllSessionData();
-    });
+    if (clearedGen !== ArkWebApiBridge.shared().getSessionGen() || ArkWebApiBridge.shared().isSigningIn()) {
+      return;
+    }
+    SessionStore.saveGuestChoice('expired');
     this.resetAccountScopedState(true);
-    this.feedLoading = true;
-    this.feedInitialized = false;
     this.syncLocalMetrics();
-    this.showToast('登录状态已过期，请重新登录');
-    this.loadCategories();
-    await this.loadFeed(true, false);
+    this.showToast('登录状态已过期，已切换为游客浏览，请重新登录');
+    if (preservedPublicTopics.length > 0 && this.feedSort !== 'new' && this.feedSort !== 'unread' && this.feedSort !== 'follow') {
+      this.topics = preservedPublicTopics;
+      this.feedPage = preservedPage;
+      this.feedHasMore = preservedHasMore;
+      this.feedLoading = false;
+      this.feedInitialized = true;
+      this.homeReadyForSession = true;
+      return;
+    }
+    const canReloadNow: boolean = this.webModalMode === 'none' &&
+      !ArkWebApiBridge.shared().isVerifying() &&
+      !ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() &&
+      DiscourseClient.getServerRateLimitUntilMs() <= Date.now();
+    if (canReloadNow) {
+      this.feedLoading = true;
+      this.feedInitialized = false;
+      await this.loadFeed(true, false);
+    }
   }
 
   private async redeemQrText(rawText: string, isAutoRetry: boolean = false): Promise<void> {
@@ -3503,7 +4643,7 @@ struct Index {
       ArkWebApiBridge.shared().notifyLoginSucceeded();
       await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
         await ArkWebApiBridge.shared().clearSubdomainCookies();
-      });
+      }).catch(() => this.showToast('清理子域会话超时，请稍后重试'));
       this.resetAccountScopedState(false);
       this.savedAccounts = await SessionStore.loadSavedAccounts();
       // 按新账号恢复或清空阅读楼层记忆，避免把上一个账号的楼层写入新账号
@@ -3527,6 +4667,13 @@ struct Index {
       this.loadHotTopics(true);
       this.loadNotifications(true);
       this.refreshDirectChatUnread();
+      if (this.pendingDirectChatRecipientAfterLogin.length > 0) {
+        const chatTarget: string = this.pendingDirectChatRecipientAfterLogin;
+        this.pendingDirectChatRecipientAfterLogin = '';
+        if (chatTarget.toLowerCase() !== res.data.username.toLowerCase()) {
+          this.startDirectChatWithUser(chatTarget);
+        }
+      }
     } else if (res.challengeRequired) {
       this.qrNeedsVerify = true;
       if (!isAutoRetry && !this.qrAutoRetriedAfterVerify) {
@@ -3560,6 +4707,10 @@ struct Index {
   }
 
   private async switchToSavedAccount(acc: SavedAccountEntry): Promise<void> {
+    const expectedGen: number = ArkWebApiBridge.shared().getSessionGen();
+    this.pendingBrowserOAuthUriAfterVerify = '';
+    this.pendingDirectChatRecipientAfterLogin = '';
+    SessionStore.clearPendingBrowserOAuth();
     if (acc.needsLogin || acc.cookies.trim().length === 0) {
       this.reloginSavedAccount(acc);
       return;
@@ -3567,13 +4718,9 @@ struct Index {
     if (this.currentUser !== null) {
       await this.persistCurrentUserAccount(this.currentUser);
     }
-    const ok: boolean = await ArkWebApiBridge.shared().runUnderAccountSwitchGate<boolean>(async () => {
-      await ArkWebApiBridge.shared().clearSubdomainCookies();
-      return await ArkWebApiBridge.shared().applyAccountCookies(acc.cookies);
-    });
+    const ok: boolean = await ArkWebApiBridge.shared().applyAccountCookies(acc.cookies, expectedGen);
     if (!ok) {
-      this.showToast('恢复账号凭证失败，请重新登录');
-      this.reloginSavedAccount(acc);
+      this.showToast('切换账号未完成，请重试');
       return;
     }
     this.showAccountSwitcher = false;
@@ -3581,30 +4728,39 @@ struct Index {
     this.showWelcome = false;
     this.resetAccountScopedState(false);
     SessionStore.setActiveReadHistoryOwner(acc.username);
+    this.syncPinnedTopicsOwner(true);
     TopicLastViewedFloorStore.restore(acc.lastViewedFloors);
     SessionStore.saveLastViewedFloors(acc.lastViewedFloors);
     this.feedLoading = true;
     this.feedInitialized = false;
     this.showToast('正在切换至 @' + acc.username);
-    await this.refreshSessionAndInitialData();
+    await this.refreshSessionAndInitialData(true);
   }
 
   private async handleLogout(): Promise<void> {
-    await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
-      await ArkWebApiBridge.shared().clearSubdomainCookies();
-      await ArkWebApiBridge.shared().clearAllSessionData();
-    });
+    this.pendingBrowserOAuthUriAfterVerify = '';
+    this.pendingDirectChatRecipientAfterLogin = '';
+    SessionStore.clearPendingBrowserOAuth();
+    if (!await ArkWebApiBridge.shared().clearAllSessionData()) {
+      this.showToast('退出未完成，请稍后重试');
+      return;
+    }
+    SessionStore.saveGuestChoice('welcome');
     this.resetAccountScopedState(true);
     this.feedLoading = true;
     this.feedInitialized = false;
     this.syncLocalMetrics();
     this.showToast('已退出登录');
-    this.loadCategories();
     await this.loadFeed(true, false);
   }
 
   private async removeSavedAccount(username: string): Promise<void> {
-    await SessionStore.removeSavedAccount(username);
+    try {
+      await SessionStore.removeSavedAccount(username);
+    } catch (_) {
+      this.showToast('移除账号失败，请稍后重试');
+      return;
+    }
     this.savedAccounts = await SessionStore.loadSavedAccounts();
     this.showToast('已移除 @' + username);
   }
@@ -3621,7 +4777,7 @@ struct Index {
     ArkWebApiBridge.shared().notifyLoginSucceeded();
     await ArkWebApiBridge.shared().runUnderAccountSwitchGate(async () => {
       await ArkWebApiBridge.shared().clearSubdomainCookies();
-    });
+    }).catch(() => this.showToast('清理子域会话超时，请稍后重试'));
     // B-2: 保留楼层记忆至 refreshSessionAndInitialData 查明登录用户名后再按账号精准恢复或清空
     this.resetAccountScopedState(false);
     this.pendingWebLoginFloorSync = true;
@@ -3644,6 +4800,18 @@ struct Index {
     Stack({ alignContent: Alignment.TopStart }) {
       // 常驻首页 Feed 实例（仅切换显隐，避免切 Tab 或折叠/展开时丢失滚动位置）
       FeedTabView({
+        tagBarExpanded: this.showBrowseTags,
+        onSetTagBar: (open: boolean) => { this.showBrowseTags = open; },
+        onSelectFeedTag: (value: string) => {
+          this.closeBrowseTags();
+          if (this.selectedTag !== value) {
+            this.selectedTag = value;
+            if (value.length > 0 && this.feedSort === 'follow') {
+              this.feedSort = 'latest';
+            }
+            this.loadFeed(true, false, true);
+          }
+        },
         palette: this.palette,
         fontScale: this.currentFontScale(),
         topAvoidVp: this.topAvoidVp,
@@ -3677,20 +4845,40 @@ struct Index {
         errorMessage: this.feedError,
         challengeRequired: this.feedChallenge,
         loopHintVisible: this.loopHintVisible,
-        notificationUnreadCount: this.currentUser !== null ? this.currentUser.effectiveUnreadCount : 0,
+        notificationUnreadCount: this.currentUser !== null ? messageBadgeTotal(this.currentUser.effectiveUnreadCount, this.chatUnreadCount) : 0,
         refreshUpToDateNotice: this.refreshUpToDateNotice,
         pendingNewCount: this.pendingNewCount,
+        pendingNewTopicsOnly: this.feedSort === 'latest' && this.pendingFeedNewTopicsOnly,
+        customTopRangeConfig: this.customTopRangeConfig,
         rateLimitUntilMs: this.rateLimitUntilMs,
         scrollToTopSignal: this.homeScrollToTopSignal,
+        echRoutingMode: this.echRoutingMode,
+        networkTestRunning: this.networkTestRunning,
+        networkTestResult: this.networkTestResult,
+        pinnedTopicCount: this.pinnedTopics.length,
+        onOpenPinnedTopics: () => {
+          this.closeBrowseTags();
+          this.showPinnedTopicsSheet = true;
+        },
+        onEchRoutingModeChange: (mode: string) => {
+          this.handleEchRoutingModeChange(mode);
+        },
+        onTestConnection: () => {
+          this.handleTestForumConnection();
+        },
         onSelectOpenTopic: (entry: OpenTopicTabEntry) => {
           this.openTopic(entry.id, 0);
         },
         onCloseOpenTopic: (tid: number) => {
           this.closeOpenTopicTab(tid);
         },
+        onCloseAllOpenTopics: () => {
+          this.requestCloseAllOpenTopics();
+        },
         onToggleReaderPaneCollapse: () => {
           const next: boolean = !this.readerCollapsed;
           this.readerCollapsed = next;
+          this.readerManuallyExpanded = !next;
           if (next) {
             this.feedCollapsed = false;
             this.readerActionsWidthVp = 0;
@@ -3717,9 +4905,18 @@ struct Index {
           this.loadFeed(true, false, true);
         },
         onSelectPeriod: (period: TopPeriodKey) => {
+          if (period === 'custom' && this.currentUser === null) {
+            this.promptGuestLogin('登录后使用自定义热榜区间');
+            return;
+          }
           const changed: boolean = period !== this.topPeriod;
           this.topPeriod = period;
           this.loadFeed(true, false, changed);
+        },
+        onApplyCustomTopRange: (cfg: CustomTopRangeConfig) => {
+          this.customTopRangeConfig = cfg;
+          this.topPeriod = 'custom';
+          this.loadFeed(true, false, true);
         },
         onSelectCategory: (cat: CategoryMeta | null, parent: CategoryMeta | null) => {
           if (cat !== null && cat.readRestricted && this.currentUser === null) {
@@ -3728,11 +4925,10 @@ struct Index {
           }
           const prevCatId: number = this.selectedCategory !== null ? this.selectedCategory.id : 0;
           const nextCatId: number = cat !== null ? cat.id : 0;
-          const changed: boolean = prevCatId !== nextCatId || this.selectedTag.length > 0 ||
+          const changed: boolean = prevCatId !== nextCatId ||
             (cat !== null && this.feedSort === 'follow');
           this.selectedCategory = cat;
           this.selectedParentCategory = parent;
-          this.selectedTag = '';
           if (cat !== null && this.feedSort === 'follow') {
             this.feedSort = 'latest';
           }
@@ -3777,6 +4973,7 @@ struct Index {
           this.loopHintVisible = false;
         },
         onOpenSearch: () => {
+          this.closeBrowseTags();
           this.globalSearchQuery = '';
           this.searchPausedForTopic = false;
           this.searchSessionMounted = true;
@@ -3786,11 +4983,10 @@ struct Index {
           this.messagesSubTab = 'notifications';
           this.activeTab = 'messages';
           if (this.currentUser !== null) {
-            this.loadNotifications(true);
-            if (!this.pmInitialized || (this.pmBox === 'inbox' && this.currentUser.unreadPrivateMessages > 0)) {
-              this.loadPrivateMessages(true);
+            this.resumeMessages(Date.now());
+            if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000)) {
+              this.refreshDirectChatUnread();
             }
-            this.refreshDirectChatUnread();
           }
         },
         onOpenProfile: () => {
@@ -3800,12 +4996,13 @@ struct Index {
           this.promptGuestLogin('登录后查看个人关注与未读消息');
         },
         onInspectUser: (uname: string) => {
+          this.userCardPausedForTopic = false;
           this.inspectUsername = uname;
         }
       })
         .visibility(this.activeTab === 'home' ? Visibility.Visible : Visibility.None)
 
-      if (this.activeTab === 'discover') {
+      if (this.visitedDiscoverTab || this.activeTab === 'discover') {
         DiscoverTabView({
           palette: this.palette,
           fontScale: this.currentFontScale(),
@@ -3872,9 +5069,15 @@ struct Index {
             this.activeTab = 'home';
             this.loadFeed(true, false, true);
           },
+          onOpenMiniApps: () => {
+            this.communityDirectoryMode = 'apps';
+          },
           onOpenPortal: (portal: EcosystemPortal) => {
             if (portal.requiresAuth && this.currentUser === null) {
               this.promptGuestLogin('登录后访问 ' + portal.title);
+              return;
+            }
+            if (this.openCommunityDirectoryIfRootUrl(portal.url)) {
               return;
             }
             this.openWebModal('browse', portal.title, portal.url);
@@ -3886,7 +5089,10 @@ struct Index {
             this.showGlobalSearch = true;
           }
         })
-      } else if (this.activeTab === 'messages') {
+          .visibility(this.activeTab === 'discover' ? Visibility.Visible : Visibility.None)
+      }
+
+      if (this.visitedMessagesTab || this.activeTab === 'messages') {
         MessagesTabView({
           palette: this.palette,
           fontScale: this.currentFontScale(),
@@ -3895,15 +5101,22 @@ struct Index {
           isLoggedIn: this.currentUser !== null,
           currentUsername: this.currentUser !== null ? this.currentUser.username : '',
           isWideSplit: this.isWideSplitLayout(),
+          isTabActive: this.activeTab === 'messages',
           selectedTopicId: this.isWideSplitLayout() ? this.activeTopicId : 0,
-          chatUnread: this.chatUnread,
+          chatUnreadCount: this.chatUnreadCount,
           globalUnreadCount: this.currentUser !== null ? this.currentUser.effectiveUnreadCount : 0,
           unreadPmCount: this.currentUser !== null ? this.currentUser.unreadPrivateMessages : 0,
+          jumpSignal: this.messagesJumpSignal,
           selectedSubTab: this.messagesSubTab,
           selectedFilter: this.messagesFilter,
           enableAnimations: this.enableAnimations,
+          homeReady: this.homeReadyForSession,
           notifications: this.notifications,
           notificationsLoading: this.notificationsLoading,
+          pendingNotifications: this.pendingNotifications,
+          notificationsTopSignal: this.notificationsTopSignal,
+          pmTopSignal: this.pmTopSignal,
+          onNotificationPosition: (away: boolean) => { this.notificationsAwayFromTop = away; },
           notificationsInitialized: this.notificationsInitialized,
           notificationsLoadingMore: this.notificationsLoadingMore,
           notificationsHasMore: this.notificationsHasMore,
@@ -3920,6 +5133,9 @@ struct Index {
           onSelectSubTab: (tab: MessagesViewTabKey) => {
             if (tab !== 'chat') {
               this.messagesSubTab = tab;
+              if (tab !== 'pm' || this.pmBox === 'inbox') {
+                this.resumeMessages(Date.now());
+              }
             }
           },
           onSelectFilter: (filter: NotificationFilterKey) => {
@@ -3970,6 +5186,7 @@ struct Index {
             this.openTopic(pm.id, targetFloor, true);
           },
           onInspectUser: (uname: string) => {
+            this.userCardPausedForTopic = false;
             this.inspectUsername = uname;
           },
           onOpenChatWeb: () => {
@@ -3979,7 +5196,10 @@ struct Index {
             this.messagesSubOverlayActive = active;
           }
         })
-      } else if (this.activeTab === 'profile') {
+          .visibility(this.activeTab === 'messages' ? Visibility.Visible : Visibility.None)
+      }
+
+      if (this.visitedProfileTab || this.activeTab === 'profile') {
         ProfileTabView({
           palette: this.palette,
           fontScale: this.currentFontScale(),
@@ -3993,13 +5213,23 @@ struct Index {
           autoOpenFirstTopic: this.autoOpenFirstTopic,
           keepOpenTopics: this.keepOpenTopics,
           rememberReadingFloor: this.rememberReadingFloor,
+          flatPostStreamLayout: this.flatPostStreamLayout,
+          expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
+          quickSilentBookmark: this.quickSilentBookmark,
+          showPostSignatures: this.showPostSignatures,
+          playAnimatedSignatures: this.playAnimatedSignatures,
+          pendingFeedNewTopicsOnly: this.pendingFeedNewTopicsOnly,
+          lockPhonePortrait: this.lockPhonePortrait,
           navOrderCsv: this.navOrderCsv,
           discoverSectionOrderCsv: this.discoverSectionOrderCsv,
           appIconArtwork: this.appIconArtwork,
           appIconBg: this.appIconBg,
           echRoutingMode: this.echRoutingMode,
           echActiveRouteLabel: this.echActiveRouteLabel,
+          networkTestRunning: this.networkTestRunning,
+          networkTestResult: this.networkTestResult,
           isWideSplit: this.isWideSplitLayout(),
+          isTabActive: this.activeTab === 'profile',
           windowSupportsWide: this.windowSupportsWideLayout(),
           windowWidthVp: this.windowWidthVp,
           hasUpdate: this.hasAppUpdate,
@@ -4013,20 +5243,22 @@ struct Index {
           historyCount: this.historyCount,
           draftCount: this.draftCount,
           openBadgesSignal: this.openBadgesSignal,
+          openFeatureTarget: this.profileFeatureTarget,
+          openFeatureSeq: this.profileFeatureSeq,
           onConsumeOpenBadgesSignal: () => {
             this.openBadgesSignal = 0;
           },
           onWebLogin: () => {
             this.startWebLoginFlow(LinDoCopy.WEB_MODAL_LOGIN_TITLE);
           },
-          onBrowserAuthLogin: () => {
-            this.startBrowserOAuthFlow();
-          },
-          onReloginAccount: (acc: SavedAccountEntry) => {
-            this.reloginSavedAccount(acc);
-          },
           onEchRoutingModeChange: (mode: string) => {
             this.handleEchRoutingModeChange(mode);
+          },
+          onTestConnection: () => {
+            this.handleTestForumConnection();
+          },
+          onClearNetworkMemory: () => {
+            this.handleClearNetworkMemory();
           },
           onOpenQrLogin: () => {
             this.openQrLoginModal();
@@ -4039,10 +5271,12 @@ struct Index {
           },
           onInspectSelf: () => {
             if (this.currentUser !== null) {
+              this.userCardPausedForTopic = false;
               this.inspectUsername = this.currentUser.username;
             }
           },
           onInspectUser: (uname: string) => {
+            this.userCardPausedForTopic = false;
             this.inspectUsername = uname;
           },
           onUpdateUserTitle: (nextTitle: string) => {
@@ -4055,7 +5289,18 @@ struct Index {
           onOpenConnect: () => {
             this.openWebModal('browse', LinDoCopy.WEB_MODAL_CONNECT_TITLE, 'https://connect.linux.do/');
           },
+          onMessageAuthor: () => {
+            this.openComposerForPm(DiscourseClient.AUTHOR_FEEDBACK_USERNAME);
+          },
           onOpenPortalUrl: (url: string, title: string) => {
+            if (this.openCommunityDirectoryIfRootUrl(url)) {
+              return;
+            }
+            const portalRoute: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(url);
+            if (portalRoute !== null && portalRoute.kind === 'chat') {
+              this.openChatChannel(portalRoute.chatChannelId, portalRoute.chatMessageId);
+              return;
+            }
             if (url.startsWith('https://linux.do') || url.startsWith('https://connect.linux.do')) {
               this.openWebModal('browse', title, url);
             } else {
@@ -4094,7 +5339,16 @@ struct Index {
             SessionStore.saveWideSplitEnabled(val);
             this.onWindowGeometryChanged();
           },
+          onToggleLightweight: (val: boolean) => {
+            this.lightweight = val;
+            SessionStore.saveLightweight(val);
+            this.rebuildPalette();
+          },
           onToggleAnimations: (val: boolean) => {
+            if (this.lightweight) {
+              return;
+            }
+            this.animationPreference = val;
             this.enableAnimations = val;
             SessionStore.saveEnableAnimations(val);
           },
@@ -4119,6 +5373,37 @@ struct Index {
             this.rememberReadingFloor = val;
             SessionStore.saveRememberReadingFloor(val);
           },
+          onToggleFlatPostStreamLayout: (val: boolean) => {
+            this.flatPostStreamLayout = val;
+            SessionStore.saveFlatPostStreamLayout(val);
+          },
+          onToggleExpandFloorRepliesByDefault: (val: boolean) => {
+            this.expandFloorRepliesByDefault = val;
+            SessionStore.saveExpandFloorRepliesByDefault(val);
+          },
+          onToggleQuickSilentBookmark: (val: boolean) => {
+            this.quickSilentBookmark = val;
+            SessionStore.saveQuickSilentBookmark(val);
+          },
+          onToggleShowPostSignatures: (val: boolean) => {
+            this.showPostSignatures = val;
+            SessionStore.saveShowPostSignatures(val);
+          },
+          onTogglePlayAnimatedSignatures: (val: boolean) => {
+            this.playAnimatedSignatures = val;
+            SessionStore.savePlayAnimatedSignatures(val);
+          },
+          onTogglePendingFeedNewTopicsOnly: (val: boolean) => {
+            this.pendingFeedNewTopicsOnly = val;
+            SessionStore.savePendingFeedNewTopicsOnly(val);
+            this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(this.topics);
+            this.pendingNewCount = 0;
+          },
+          onToggleLockPhonePortrait: (val: boolean) => {
+            this.lockPhonePortrait = val;
+            SessionStore.saveLockPhonePortrait(val);
+            EntryAbility.syncPreferredOrientation(val);
+          },
           onUpdateNavOrderCsv: (csv: string) => {
             this.navOrderCsv = csv;
             this.parsedNavOrder = parseNavOrder(csv);
@@ -4132,17 +5417,14 @@ struct Index {
           onOpenAppIconPicker: () => {
             this.showAppIconPage = true;
           },
-          onSwitchAccount: (acc: SavedAccountEntry) => {
-            this.switchToSavedAccount(acc);
-          },
-          onRemoveSavedAccount: (uname: string) => {
-            this.removeSavedAccount(uname);
-          },
           onCheckUpdate: () => {
             this.triggerUpdateCheck(true);
           },
           onCheckBetaUpdate: () => {
             this.triggerBetaUpdateCheck();
+          },
+          onTriggerVerify: () => {
+            this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
           },
           onToggleDarkQuick: () => {
             this.toggleThemeModeQuick();
@@ -4154,6 +5436,7 @@ struct Index {
             this.profileSubOverlayActive = active;
           }
         })
+          .visibility(this.activeTab === 'profile' ? Visibility.Visible : Visibility.None)
       }
     }
     .width('100%')
@@ -4186,6 +5469,27 @@ struct Index {
     .width(24)
     .height('100%')
     .position({ x: this.computedLeftPaneWidthVp() - 12 + 0.5, y: 0 })
+    .focusable(true)
+    .accessibilityGroup(true)
+    .accessibilityText('分栏宽度，列表占 ' +
+      Math.round(100 * this.computedLeftPaneWidthVp() / Math.max(1, this.usableContentWidthVp())).toString() + '%')
+    .accessibilityDescription('左右方向键调整分栏宽度，回车或双击恢复对半分栏')
+    .onKeyEvent((event: KeyEvent): boolean => {
+      if (event.type !== KeyType.Down || this.metaHeld || event.getModifierKeyState?.(['Ctrl']) ||
+        event.getModifierKeyState?.(['Alt']) || event.getModifierKeyState?.(['Shift'])) {
+        return false;
+      }
+      if (event.keyCode === KeyCode.KEYCODE_ENTER) {
+        this.splitFraction = DEFAULT_MOBILE_SPLIT_FRACTION;
+      } else if (event.keyCode === KeyCode.KEYCODE_DPAD_LEFT || event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT) {
+        this.splitFraction = computeUpdatedSplitFractionAfterDrag(this.usableContentWidthVp(),
+          this.computedLeftPaneWidthVp(), event.keyCode === KeyCode.KEYCODE_DPAD_LEFT ? -24 : 24);
+      } else {
+        return false;
+      }
+      SessionStore.saveSplitFraction(this.splitFraction);
+      return true;
+    })
     .gesture(
       GestureGroup(
         GestureMode.Parallel,
@@ -4225,8 +5529,7 @@ struct Index {
     FloatingBottomNav({
       activeTab: this.activeTab,
       palette: this.palette,
-      unreadCount: this.currentUser !== null ? this.currentUser.effectiveUnreadCount : 0,
-      chatUnread: this.chatUnread,
+      unreadCount: this.currentUser !== null ? messageBadgeTotal(this.currentUser.effectiveUnreadCount, this.chatUnreadCount) : 0,
       hasUpdate: this.hasAppUpdate,
       navOrder: this.parsedNavOrder,
       appIconArtwork: this.appIconArtwork,
@@ -4235,26 +5538,25 @@ struct Index {
       bottomAvoidVp: this.bottomAvoidVp,
       enableAnimations: this.enableAnimations,
       onSelectTab: (tab: MainTabKey) => {
+        if (tab === 'profile') {
+          this.profileFeatureTarget = 'root';
+          this.profileFeatureSeq += 1;
+        }
         if (tab !== this.activeTab) {
-          this.profileSubOverlayActive = false;
-          this.messagesSubOverlayActive = false;
-          if (!this.isWideSplitLayout()) {
-            this.mobileShowingDetail = false;
-          }
+          this.userCardPausedForTopic = false;
+          this.inspectUsername = '';
+          this.mobileShowingDetail = false;
+          this.searchPausedForTopic = false;
+          this.pinnedSheetPausedForTopic = false;
+          this.lastHomeRetapMs = 0;
         }
         this.activeTab = tab;
         if (tab === 'messages' && this.currentUser !== null) {
-          if (this.messagesSubTab === 'notifications' || !this.notificationsInitialized) {
-            this.loadNotifications(true);
+          const nowMs: number = Date.now();
+          this.resumeMessages(nowMs);
+          if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, nowMs)) {
+            this.refreshDirectChatUnread();
           }
-          if (
-            this.messagesSubTab === 'pm' ||
-            !this.pmInitialized ||
-            (this.pmBox === 'inbox' && this.currentUser.unreadPrivateMessages > 0)
-          ) {
-            this.loadPrivateMessages(true);
-          }
-          this.refreshDirectChatUnread();
         }
         if (tab === 'discover') {
           if (this.categories.length === 0) {
@@ -4269,6 +5571,8 @@ struct Index {
         if (tab === 'home') {
           if (!this.isWideSplitLayout() && this.mobileShowingDetail && this.activeTopicId > 0) {
             this.searchPausedForTopic = false;
+            this.pinnedSheetPausedForTopic = false;
+            this.userCardPausedForTopic = false;
             this.clearActiveTopicReader();
             this.readerClosedByUser = true;
             this.syncLocalMetrics();
@@ -4278,13 +5582,28 @@ struct Index {
             this.feedCollapsed = false;
             return;
           }
-          if (this.pendingNewCount > 0 && this.isPendingSnapshotFresh()) {
-            this.applyPendingNewTopics();
-            return;
+          const now: number = Date.now();
+          const refresh: boolean = now - this.lastHomeRetapMs <= 450 && now - this.lastHomeRefreshMs >= 500;
+          this.lastHomeRetapMs = refresh ? 0 : now;
+          if (refresh) {
+            this.lastHomeRefreshMs = now;
+            if (this.pendingNewCount > 0 && this.isPendingSnapshotFresh()) {
+              this.applyPendingNewTopics();
+              return;
+            }
+            this.loadFeed(true, true);
           }
           this.homeScrollToTopSignal += 1;
         } else if (tab === 'discover') {
           this.discoverScrollToTopSignal += 1;
+        } else if (tab === 'messages') {
+          const now: number = Date.now();
+          if (now - this.lastMessagesRetapMs <= 450) {
+            this.lastMessagesRetapMs = 0;
+            this.messagesJumpSignal += 1;
+          } else {
+            this.lastMessagesRetapMs = now;
+          }
         }
       },
       onTapPublish: () => {
@@ -4297,6 +5616,9 @@ struct Index {
   @Builder
   private buildTopicDetailView(showBack: boolean) {
     TopicDetailView({
+      paneActive: this.isReaderPaneVisible() && this.webModalMode === 'none' && !this.showComposer &&
+        (!this.showNativeChatPanel || this.chatPausedForTopic) && (!this.showGlobalSearch || this.searchPausedForTopic) &&
+        (this.inspectUsername.length === 0 || this.userCardPausedForTopic),
       palette: this.palette,
       fontScale: this.currentFontScale(),
       topAvoidVp: this.topAvoidVp,
@@ -4309,6 +5631,7 @@ struct Index {
       enableAnimations: this.enableAnimations,
       isLoggedIn: this.currentUser !== null,
       isStaffUser: this.isStaffUserNow(),
+      currentUserId: this.currentUser !== null ? this.currentUser.id : 0,
       currentUsername: this.currentUser !== null ? this.currentUser.username : '',
       detail: this.activeTopicDetail,
       loading: this.topicLoading,
@@ -4326,24 +5649,72 @@ struct Index {
       initialScrollIndex: this.activeInitialScrollIndex,
       initialScrollOffset: this.activeInitialScrollOffset,
       initialFilterMode: this.activeInitialFilterMode,
+      flatPostStreamLayout: this.flatPostStreamLayout,
+      expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
+      quickSilentBookmark: this.quickSilentBookmark,
+      showPostSignatures: this.showPostSignatures,
+      playAnimatedSignatures: this.playAnimatedSignatures,
+      isTopicPinned: this.isTopicIdPinned(this.activeTopicId),
+      paneWidthVp: this.windowWidthVp,
+      readerFontFamily: this.readerFontFamily,
+      readerFontStep: this.readerFontStep,
+      readerWidthMode: this.readerWidthMode,
+      readerPaperMode: this.readerPaperMode,
+      onChangeReaderFontFamily: (family: string) => {
+        this.readerFontFamily = family;
+        SessionStore.saveReaderFontFamily(family);
+      },
+      onChangeReaderFontStep: (step: number) => {
+        this.readerFontStep = step;
+        SessionStore.saveReaderFontStep(step);
+      },
+      onChangeReaderWidthMode: (mode: string) => {
+        this.readerWidthMode = mode;
+        SessionStore.saveReaderWidthMode(mode);
+      },
+      onChangeReaderPaperMode: (mode: string) => {
+        this.readerPaperMode = mode;
+        SessionStore.saveReaderPaperMode(mode);
+      },
+      onTogglePinTopic: () => {
+        this.togglePinActiveTopic();
+      },
       onOpenTopicStateChanged: (tid: number, scrollIndex: number, scrollOffset: number, filterMode: string) => {
+        if (tid === this.activeTopicId) {
+          this.activeLiveScrollIndex = scrollIndex;
+          this.activeLiveScrollOffset = scrollOffset;
+          this.activeLiveFilterMode = filterMode;
+        }
         if (this.keepOpenTopics) {
           saveOpenTopicState(this.openTopics, tid, scrollIndex, scrollOffset, filterMode);
         }
       },
       onReadingFloorChanged: (tid: number, floor: number) => {
+        if (tid === this.activeTopicId) {
+          this.activeLiveReadingFloor = floor;
+        }
         const tab: OpenTopicTabEntry | null = this.keepOpenTopics ? findOpenTopicTab(this.openTopics, tid) : null;
         if (tab !== null) {
           tab.lastViewedFloor = floor;
         }
       },
       onBack: () => {
+        if (this.popTopicBackStack()) {
+          return;
+        }
         this.clearActiveTopicReader();
         this.readerClosedByUser = true;
         this.syncLocalMetrics();
+        if (this.userCardPausedForTopic && this.inspectUsername.length > 0) {
+          this.userCardPausedForTopic = false;
+        }
         if (this.searchPausedForTopic) {
           this.showGlobalSearch = true;
           this.searchPausedForTopic = false;
+        }
+        if (this.pinnedSheetPausedForTopic) {
+          this.showPinnedTopicsSheet = true;
+          this.pinnedSheetPausedForTopic = false;
         }
       },
       onToggleFeedPaneCollapse: () => {
@@ -4358,6 +5729,9 @@ struct Index {
       },
       onCloseTopic: (tid: number) => {
         this.closeOpenTopicTab(tid);
+      },
+      onCloseAllTopics: () => {
+        this.requestCloseAllOpenTopics();
       },
       onActionsWidthChange: (w: number) => {
         this.readerActionsWidthVp = w;
@@ -4375,6 +5749,7 @@ struct Index {
           return;
         }
         this.activeTopicDetail = updated;
+        this.syncPinnedTopicMetadataFromDetail(updated);
         if (isFiltered !== true) {
           const hadDeletion: boolean = this.activeTopicDetail !== null &&
             updated.posts.length < (this.topicDetailUiCache.get(updated.id)?.detail.posts.length ?? 0);
@@ -4391,6 +5766,11 @@ struct Index {
         this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
       },
       onOpenInWeb: (url: string, title: string, compactSheet?: boolean) => {
+        const featureTarget: NativeFeature | null = FeatureLinks.resolveFeature(url);
+        if (featureTarget !== null) {
+          this.handleNativeFeatureLink(featureTarget);
+          return;
+        }
         if (compactSheet === true || LinuxDoSiteRules.isCompactBrowseWebUrl(url)) {
           const spec: ForumSpecialEmbedSpec | null = LinuxDoSiteRules.classifyForumSpecialEmbed(url, false, title);
           this.openWebModal('browse', title.length > 0 ? title : (spec !== null ? spec.title : '社区微应用'), url, true);
@@ -4399,7 +5779,7 @@ struct Index {
         const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(url);
         if (route !== null) {
           if (title === '网页浏览') {
-            this.handleInternalRoute(route);
+            this.handleInternalRoute(route, true);
           } else {
             this.openWebModal('browse', title, url);
           }
@@ -4408,7 +5788,7 @@ struct Index {
         }
       },
       onOpenInternalRoute: (route: LinuxDoInternalRoute) => {
-        this.handleInternalRoute(route);
+        this.handleInternalRoute(route, true);
       },
       onOpenComposerReply: (tid: number, floor: number, targetAuthor: string, quotedText: string) => {
         this.openComposerForReply(tid, floor, targetAuthor, quotedText);
@@ -4420,10 +5800,11 @@ struct Index {
         this.promptGuestLogin('登录后参与话题回复与互动');
       },
       onInspectUser: (uname: string) => {
+        this.userCardPausedForTopic = false;
         this.inspectUsername = uname;
       },
       onOpenTopicFloor: (tid: number, floor: number) => {
-        this.openTopic(tid, floor);
+        this.openTopic(tid, floor, false, false, false, false, true);
       },
       onOpenImages: (imgs: RichImageItem[], idx: number) => {
         this.lightboxImages = imgs;
@@ -4487,7 +5868,18 @@ struct Index {
           topAvoidVp: this.topAvoidVp,
           bottomAvoidVp: this.bottomAvoidVp,
           savedAccountCount: this.savedAccounts.length,
-          showHomeMotto: this.showHomeMotto,
+          enableAnimations: this.enableAnimations,
+          echRoutingMode: this.echRoutingMode,
+          networkTestRunning: this.networkTestRunning,
+          onEchRoutingModeChange: (mode: string) => {
+            this.handleEchRoutingModeChange(mode);
+          },
+          onTestConnection: () => {
+            this.handleTestForumConnection();
+          },
+          onClearNetworkMemory: () => {
+            this.handleClearNetworkMemory();
+          },
           appIconArtwork: this.appIconArtwork,
           onToggleThemeMode: () => {
             this.toggleThemeModeQuick();
@@ -4507,8 +5899,8 @@ struct Index {
           onOpenSwitchAccount: () => {
             this.showAccountSwitcher = true;
           },
-          onBrowseGuest: () => {
-            SessionStore.saveGuestEntered(true);
+          onBrowseGuest: (remember: boolean) => {
+            SessionStore.saveGuestChoice(remember ? 'browse' : 'welcome');
             this.feedLoading = true;
             this.feedInitialized = false;
             this.showWelcome = false;
@@ -4528,7 +5920,7 @@ struct Index {
                 }
                 .width(this.primaryInnerWidthValue())
                 .constraintSize({
-                  maxWidth: this.isWideSplitLayout() && this.activeTab === 'home' && this.readerCollapsed ? 860 : 10000
+                  maxWidth: this.isWideSplitLayout() && this.activeTab === 'home' && this.readerCollapsed ? COLLAPSED_FEED_MAX_WIDTH_VP : 10000
                 })
                 .height('100%')
               }
@@ -4567,7 +5959,7 @@ struct Index {
               // 阅读器面板（同一实例在单栏/双栏/左栏折叠间无缝复用，绝不销毁重建丢楼层）
               Column() {
                 Column() {
-                  this.buildTopicDetailView(!this.isWideSplitLayout())
+                  this.buildTopicDetailView(!this.isWideSplitLayout() || this.topicBackStackDepth > 0)
                 }
                 .width('100%')
                 .constraintSize({
@@ -4593,6 +5985,12 @@ struct Index {
           }
           .width('100%')
           .height('100%')
+
+          .focusable(true)
+          .onBlur(() => {
+            this.metaHeld = false;
+          })
+          .onKeyEvent((event: KeyEvent): boolean => this.handlePaneShortcut(event))
 
           // 根级跨屏居中悬浮导航栏（宽屏不再挤压在左栏，自动避让右栏 FAB 且在子页/弹窗下隐藏）
           this.buildRootFloatingNavigation()
@@ -4626,6 +6024,47 @@ struct Index {
         .height('100%')
         .padding({ left: this.leftAvoidVp, right: this.rightAvoidVp })
         .backgroundColor(this.palette.cardSurface)
+      }
+
+      // 固定帖子底部半屏抽屉（移动端全宽底部半屏，折叠屏/平板宽屏锚定左侧列表列且不压暗右侧阅读区）
+      if (this.showPinnedTopicsSheet) {
+        Stack() {
+          PinnedTopicsSheet({
+            entries: this.pinnedTopics,
+            knownTopics: this.topics.concat(this.hotTopics),
+            categories: this.categories,
+            palette: this.palette,
+            bottomAvoidVp: this.bottomAvoidVp,
+            isWideSplit: this.isWideSplitLayout() && this.activeTab === 'home',
+            isReaderPaneCollapsed: this.readerCollapsed,
+            leftPaneWidthVp: this.computedLeftPaneWidthVp(),
+            windowWidthVp: this.usableContentWidthVp(),
+            windowHeightVp: this.windowHeightVp,
+            onDismiss: () => {
+              this.showPinnedTopicsSheet = false;
+              this.pinnedSheetPausedForTopic = false;
+            },
+            onSelectTopic: (entry: PinnedTopicEntry) => {
+              this.showPinnedTopicsSheet = false;
+              if (this.isWideSplitLayout()) {
+                this.pinnedSheetPausedForTopic = false;
+              } else {
+                this.pinnedSheetPausedForTopic = true;
+              }
+              this.openTopic(entry.topicId, 0);
+            },
+            onMoveTopic: (tid: number, moveUp: boolean) => {
+              PinnedTopicsStore.move(tid, moveUp);
+            },
+            onUnpinTopic: (tid: number) => {
+              PinnedTopicsStore.unpin(tid);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: this.leftAvoidVp, right: this.rightAvoidVp })
+        .transition(this.opacityFadeTransition())
       }
 
       // 全站搜索浮层（浏览命中话题时保持会话实例不销毁，返回后恢复查询与滚动位置）
@@ -4693,6 +6132,135 @@ struct Index {
         .transition(this.modalLiftTransition())
       }
 
+      // 原生应用广场 & 社区 Wiki 目录面板（对齐 Android MiniAppsPanel / WikiDirectory）
+      if (this.communityDirectoryMode !== 'none') {
+        Stack() {
+          CommunityDirectoryOverlay({
+            palette: this.palette,
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomAvoidVp,
+            ownerUsername: this.currentUser !== null ? this.currentUser.username : '',
+            mode: this.communityDirectoryMode,
+            onClose: () => {
+              this.communityDirectoryMode = 'none';
+            },
+            onOpenWebUrl: (url: string, title: string, compactSheet: boolean) => {
+              this.openWebModal('browse', title, url, compactSheet);
+            },
+            onToast: (msg: string) => {
+              this.showToast(msg);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.modalLiftTransition())
+      }
+
+      // 原生社区聊天面板（目录 + 房间时间线，对齐 Android ChatPanel / CommunityPanel）
+      if (this.showNativeChatPanel && this.currentUser !== null) {
+        Stack() {
+          ChatPanelOverlay({
+            palette: this.palette,
+            covered: this.chatPausedForTopic || this.lightboxImages.length > 0 || this.inspectUsername.length > 0 ||
+              this.webModalMode !== 'none' || this.showAccountSwitcher || this.showQrSheet || this.showComposer ||
+              this.showAppIconPage || this.showGuestGuide || this.showUpdateDialog || this.showCloseAllTopicsConfirm ||
+              this.pendingExternalAssessment !== null,
+            fontScale: this.currentFontScale(),
+            topAvoidVp: this.topAvoidVp,
+            bottomAvoidVp: this.bottomAvoidVp,
+            windowWidthVp: this.windowWidthVp,
+            currentUserId: this.currentUser.id,
+            currentUsername: this.currentUser.username,
+            activeChannelId: this.nativeChatChannelId,
+            peerHintUsername: this.nativeChatPeerHint,
+            verifyRestoreSignal: this.chatVerifyRestoreSignal,
+            nudgeSignal: this.chatNudgeSignal,
+            enableAnimations: this.enableAnimations,
+            onChangeChannel: (nextChId: number) => {
+              this.nativeChatChannelId = nextChId;
+              if (nextChId <= 0) {
+                this.nativeChatPeerHint = '';
+              }
+            },
+            onClose: () => {
+              this.showNativeChatPanel = false;
+              this.nativeChatChannelId = 0;
+              this.nativeChatPeerHint = '';
+              this.chatPausedForTopic = false;
+            },
+            onOpenWebChat: (webUrl: string) => {
+              this.openChatInWebModal(webUrl);
+            },
+            onTriggerVerify: () => {
+              this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+            },
+            onInspectUser: (uname: string) => {
+              this.userCardPausedForTopic = false;
+              this.inspectUsername = uname;
+            },
+            onOpenLightbox: (urls: string[], idx: number) => {
+              const items: RichImageItem[] = [];
+              for (let i = 0; i < urls.length; i++) {
+                items.push(new RichImageItem(urls[i], '', 0, 0, urls[i]));
+              }
+              this.lightboxImages = items;
+              this.lightboxIndex = idx;
+            },
+            onOpenUrl: (targetUrl: string) => {
+              const feat: NativeFeature | null = FeatureLinks.resolveFeature(targetUrl);
+              if (feat !== null) {
+                this.showNativeChatPanel = false;
+                this.chatPausedForTopic = false;
+                this.handleNativeFeatureLink(feat);
+                return;
+              }
+              const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(targetUrl);
+              if (route !== null) {
+                if (route.kind === 'chat') {
+                  this.nativeChatPeerHint = '';
+                  this.nativeChatChannelId = route.chatChannelId;
+                  return;
+                }
+                if (route.kind === 'user') {
+                  this.userCardPausedForTopic = false;
+                  this.inspectUsername = route.username;
+                  return;
+                }
+                if (route.kind === 'topic' || route.kind === 'post') {
+                  if (!this.isWideSplitLayout()) {
+                    this.chatPausedForTopic = true;
+                  } else {
+                    this.showNativeChatPanel = false;
+                  }
+                  this.handleInternalRoute(route);
+                  return;
+                }
+                this.showNativeChatPanel = false;
+                this.chatPausedForTopic = false;
+                this.handleInternalRoute(route);
+                return;
+              }
+              this.openExternalUrlSafely(targetUrl);
+            },
+            onUnreadChanged: (count: number) => {
+              if (this.currentUser !== null && ChatRuntimeStore.getOwner() === this.currentUser.username.trim().toLowerCase()) {
+                this.chatUnreadCount = count;
+                this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
+              }
+            },
+            onToast: (msg: string) => {
+              this.showToast(msg);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .visibility(this.chatPausedForTopic ? Visibility.None : Visibility.Visible)
+        .hitTestBehavior(this.chatPausedForTopic ? HitTestMode.None : HitTestMode.Default)
+        .transition(this.modalLiftTransition())
+      }
+
       // 用户公开名片浮层
       if (this.inspectUsername.length > 0) {
         Stack() {
@@ -4706,10 +6274,16 @@ struct Index {
             bottomAvoidVp: this.bottomAvoidVp,
             enableAnimations: this.enableAnimations,
             onClose: () => {
+              this.userCardPausedForTopic = false;
               this.inspectUsername = '';
             },
             onOpenTopicFloor: (tid: number, pnum: number) => {
-              this.inspectUsername = '';
+              if (this.isWideSplitLayout()) {
+                this.userCardPausedForTopic = false;
+                this.inspectUsername = '';
+              } else {
+                this.userCardPausedForTopic = true;
+              }
               if (this.searchSessionMounted && this.showGlobalSearch) {
                 this.showGlobalSearch = false;
                 if (this.isWideSplitLayout()) {
@@ -4725,10 +6299,15 @@ struct Index {
               this.openExternalUrlSafely(url);
             },
             onSendPm: (targetUsername: string) => {
+              this.userCardPausedForTopic = false;
               this.inspectUsername = '';
               this.openComposerForPm(targetUsername);
             },
+            onStartDirectChat: (targetUsername: string) => {
+              this.startDirectChatWithUser(targetUsername);
+            },
             onRequireLogin: () => {
+              this.userCardPausedForTopic = false;
               this.inspectUsername = '';
               this.promptGuestLogin('登录后关注用户或发送私信');
             },
@@ -4739,6 +6318,8 @@ struct Index {
         }
         .width('100%')
         .height('100%')
+        .visibility(this.userCardPausedForTopic ? Visibility.None : Visibility.Visible)
+        .hitTestBehavior(this.userCardPausedForTopic ? HitTestMode.None : HitTestMode.Default)
         .transition(this.modalLiftTransition())
       }
 
@@ -4765,6 +6346,7 @@ struct Index {
             initialTags: this.composerInitialTags,
             initialRecipients: this.composerInitialRecipients,
             initialDraftKey: this.composerInitialDraftKey,
+            canUseTemplates: this.currentUser !== null && this.currentUser.canUseTemplates,
             opUsername: this.currentOpUsername(),
             opCookedHtml: this.currentOpCookedHtml(),
             onClose: () => {
@@ -4809,6 +6391,7 @@ struct Index {
       if (this.lightboxImages.length > 0) {
         Stack() {
           ImageLightboxOverlay({
+            lightweight: this.lightweight,
             images: this.lightboxImages,
             initialIndex: this.lightboxIndex,
             topAvoidVp: this.topAvoidVp,
@@ -4834,6 +6417,7 @@ struct Index {
       if (this.showAccountSwitcher) {
         Stack() {
           AccountSettingsContent({
+            appIconArtwork: this.appIconArtwork,
             palette: this.palette,
             topAvoidVp: this.topAvoidVp,
             bottomAvoidVp: this.bottomAvoidVp,
@@ -4857,6 +6441,10 @@ struct Index {
             onBrowserAuthAddAccount: () => {
               this.showAccountSwitcher = false;
               this.startBrowserOAuthFlow();
+            },
+            onScanQrLogin: () => {
+              this.showAccountSwitcher = false;
+              this.openQrLoginModal('scan');
             },
             onOpenQrLogin: () => {
               this.showAccountSwitcher = false;
@@ -5032,11 +6620,15 @@ struct Index {
               this.webModalMode = 'none';
               this.webModalCompactSheet = false;
               this.webModalIsChat = false;
+              const hadFeedChallenge: boolean = this.feedChallenge;
+              const hadTopicChallenge: boolean = this.topicChallenge;
+              const hadHotChallenge: boolean = this.hotChallenge;
               this.feedChallenge = false;
               this.topicChallenge = false;
               this.hotChallenge = false;
               this.qrNeedsVerify = false;
-              DiscourseClient.prepareForManualRecovery();
+              DiscourseClient.prepareForManualRecovery(false);
+              this.bumpMediaRecoveryEpoch();
               this.showToast('安全确认已通过');
               const pendingOAuthUri: string = this.pendingBrowserOAuthUriAfterVerify;
               this.pendingBrowserOAuthUriAfterVerify = '';
@@ -5054,24 +6646,28 @@ struct Index {
               }
               if (this.showQrSheet && this.qrOverlayMode === 'generate' && this.qrGeneratedUri.length === 0) {
                 this.generateCrossDeviceQr();
-              }
-              if (this.searchSessionMounted && this.showGlobalSearch) {
-                this.searchVerifyRetrySignal += 1;
-              }
-              if (this.activeTopicId > 0) {
-                this.openTopic(this.activeTopicId, this.highlightedPostNumber, true);
+                return;
               }
               if (!this.showWelcome) {
-                if (this.currentUser === null && ArkWebApiBridge.shared().hasAuthCookie()) {
-                  this.refreshSessionAndInitialData();
-                } else {
-                  this.loadCategories();
-                  this.loadFeed(true, false);
+                // 暂时标记曾受挑战的视图使单视图恢复器精准命中唯一前台视图，避免并发重拉 3~4 个接口
+                if (hadTopicChallenge && this.topicError.length === 0 && this.activeTopicDetail === null) {
+                  this.topicError = '需要完成站点安全验证';
                 }
-                if (this.activeTab === 'discover') {
-                  this.loadHotTopics(true);
+                if (hadFeedChallenge && this.feedError.length === 0) {
+                  this.feedError = '需要完成站点安全验证';
                 }
+                if (hadHotChallenge && this.hotError.length === 0) {
+                  this.hotError = '需要完成站点安全验证';
+                }
+                this.recoverSingleVisibleSurface(true);
+                this.schedulePostVerifyUnreadSync();
               }
+            },
+            onOriginReachedWithoutChallenge: () => {
+              this.webModalMode = 'none';
+              this.webModalCompactSheet = false;
+              this.webModalIsChat = false;
+              this.showToast('已返回原页面，可稍后重试');
             },
             onResetEnv: () => {
               this.showToast('已重置浏览器安全环境');
@@ -5120,6 +6716,62 @@ struct Index {
               this.showUpdateDialog = false;
             }
           })
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.opacityFadeTransition())
+      }
+
+      // 关闭全部已打开帖子确认弹窗（存在关联草稿时触发，对齐 Android showCloseAllTabsConfirm）
+      if (this.showCloseAllTopicsConfirm) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#73000000')
+            .onClick(() => {
+              this.showCloseAllTopicsConfirm = false;
+            })
+          Column({ space: 14 }) {
+            Text('关闭全部已打开帖子？')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .width('100%')
+            Text('部分已打开帖子存在未发送的本地草稿（草稿本身仍会保留在「我的 → 草稿」中），确定全部关闭吗？')
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+            Row({ space: 10 }) {
+              Button('取消')
+                .type(ButtonType.Normal)
+                .layoutWeight(1)
+                .height(40)
+                .borderRadius(10)
+                .fontColor(this.palette.inkPrimary)
+                .backgroundColor(this.palette.subtleSurface)
+                .onClick(() => {
+                  this.showCloseAllTopicsConfirm = false;
+                })
+              Button('全部关闭')
+                .type(ButtonType.Normal)
+                .layoutWeight(1)
+                .height(40)
+                .borderRadius(10)
+                .fontColor('#FFFFFF')
+                .backgroundColor('#EF4444')
+                .onClick(() => {
+                  this.performCloseAllOpenTopics();
+                })
+            }
+            .width('100%')
+          }
+          .width('84%')
+          .constraintSize({ maxWidth: 340 })
+          .padding(18)
+          .borderRadius(16)
+          .backgroundColor(this.palette.cardSurface)
         }
         .width('100%')
         .height('100%')
@@ -5177,6 +6829,17 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down || ev.type === TouchType.Up) {
+        ArkWebApiBridge.shared().markUserActivity();
+      }
+    })
+    .onKeyEvent((ev: KeyEvent): boolean => {
+      if (ev.type === KeyType.Down) {
+        ArkWebApiBridge.shared().markUserActivity();
+      }
+      return false;
+    })
     .backgroundColor(this.palette.canvas)
   }
 }

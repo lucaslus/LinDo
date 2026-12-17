@@ -15,4 +15,5 @@ export const stopGateway: () => void;
 export const verifyLeafDer: (leafDer: Uint8Array, host: string) => boolean;
 export const shouldMitmHost: (host: string) => boolean;
 export const rotateStickyIp: () => void;
+export const rotateStickyIpForChallenge: () => void;
 export const getStatusJson: () => string;

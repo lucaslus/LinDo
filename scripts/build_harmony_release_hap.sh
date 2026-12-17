@@ -24,7 +24,7 @@ if [ ! -f "$APP_DIR/entry/libs/arm64-v8a/liblindo_ech.so" ]; then
 fi
 
 # Extract and cross-check version metadata from app.json5 and LinDoCopy.ets
-read -r VERSION_NAME VERSION_CODE BUILD_NUMBER < <(python3 - "$APP_DIR/AppScope/app.json5" "$APP_DIR/entry/src/main/ets/core/copy/LinDoCopy.ets" <<'PY'
+read -r VERSION_NAME DISPLAY_VERSION VERSION_CODE BUILD_NUMBER < <(python3 - "$APP_DIR/AppScope/app.json5" "$APP_DIR/entry/src/main/ets/core/copy/LinDoCopy.ets" <<'PY'
 import json, re, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -38,13 +38,20 @@ m_ver = re.search(r"VERSION_LABEL\s*:\s*string\s*=\s*'([^']+)'", copy_src)
 m_bld = re.search(r"BUILD_NUMBER\s*:\s*number\s*=\s*(\d+)", copy_src)
 if not m_ver or not m_bld:
     raise SystemExit("ERROR: Failed to parse VERSION_LABEL / BUILD_NUMBER from LinDoCopy.ets")
-if m_ver.group(1) != f"v{version_name}":
-    raise SystemExit(f"ERROR: Version mismatch app.json5={version_name} vs LinDoCopy={m_ver.group(1)}")
-print(version_name, version_code, int(m_bld.group(1)))
+display_ver = m_ver.group(1).lstrip("v").strip()
+core_ver = display_ver.split("-", 1)[0].split("+", 1)[0]
+build_num = int(m_bld.group(1))
+if core_ver != version_name:
+    raise SystemExit(f"ERROR: Version core mismatch app.json5={version_name} vs LinDoCopy={m_ver.group(1)}")
+ver_parts = [int(x) for x in version_name.split(".")[:2]]
+expected_vcode = ver_parts[0] * 1000000 + ver_parts[1] * 1000 + build_num
+if version_code != expected_vcode:
+    raise SystemExit(f"ERROR: versionCode mismatch app.json5={version_code} vs expected={expected_vcode}")
+print(version_name, display_ver, version_code, build_num)
 PY
 )
 
-echo "=== Building unsigned release HAP: LinDo v${VERSION_NAME} (versionCode=${VERSION_CODE}, build=${BUILD_NUMBER}) ==="
+echo "=== Building unsigned release HAP: LinDo v${DISPLAY_VERSION} (bundleVersion=${VERSION_NAME}, versionCode=${VERSION_CODE}, build=${BUILD_NUMBER}) ==="
 (
   cd "$APP_DIR"
   DEVECO_SDK_HOME="$SDK_HOME" "$HVIGORW" assembleHap \
@@ -121,13 +128,16 @@ with zipfile.ZipFile(hap_path, "r") as zf:
     for lib in required_libs:
         if lib not in names:
             raise SystemExit(f"ERROR: Missing native library inside HAP: {lib}")
+    leaked_x86 = [n for n in names if n.startswith("libs/x86_64/")]
+    if leaked_x86:
+        raise SystemExit(f"ERROR: Emulator-only x86_64 native libs leaked into arm64 release HAP: {leaked_x86}")
     print(f"Verified module.json: bundleName={app['bundleName']} versionName={app['versionName']} versionCode={app['versionCode']} debug={app['debug']}")
     print(f"Verified unsigned ZIP layout (gap_before_cd={gap_before_cd}, cd_size={cd_size}), native libs ({len(required_libs)}), and zero signing/cert leaks across {len(names)} archive entries.")
 PY
 
 DIST_DIR="$APP_DIR/dist"
 mkdir -p "$DIST_DIR"
-OUT_NAME="lindo-${VERSION_NAME}-build${BUILD_NUMBER}-harmony-arm64-unsigned.hap"
+OUT_NAME="lindo-${DISPLAY_VERSION}-build${BUILD_NUMBER}-harmony-arm64-unsigned.hap"
 OUT_HAP="$DIST_DIR/$OUT_NAME"
 cp -f "$UNSIGNED_HAP" "$OUT_HAP"
 

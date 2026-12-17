@@ -1,5 +1,6 @@
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { asRecord, readNum } from '../model/LinuxDoModels';
+import { sha256Hex } from './NetworkHistory';
 import { BridgeHttpResponse } from './WebBridgeContract';
 
 export type RequestPriority = 'low' | 'normal' | 'high';
@@ -22,11 +23,18 @@ export class ForegroundChallenge429Result {
   kind: ForegroundChallenge429Kind;
   cooldownMs: number;
   consecutiveHits: number;
+  sessionHits: number;
 
-  constructor(kind: ForegroundChallenge429Kind, cooldownMs: number = 0, consecutiveHits: number = 0) {
+  constructor(
+    kind: ForegroundChallenge429Kind,
+    cooldownMs: number = 0,
+    consecutiveHits: number = 0,
+    sessionHits: number = 0
+  ) {
     this.kind = kind;
     this.cooldownMs = cooldownMs;
     this.consecutiveHits = consecutiveHits;
+    this.sessionHits = sessionHits;
   }
 }
 
@@ -38,6 +46,7 @@ export class SlidingWindowPacer {
   private readonly maxPerWindow: number;
   private readonly windowMs: number;
   private departuresMs: number[] = [];
+  private nextQueuedSlotMs: number = 0;
 
   constructor(maxPerWindow: number = 6, windowMs: number = 3000) {
     this.maxPerWindow = maxPerWindow;
@@ -49,19 +58,202 @@ export class SlidingWindowPacer {
     while (this.departuresMs.length > 0 && this.departuresMs[0] <= cutoff) {
       this.departuresMs.shift();
     }
-    if (this.departuresMs.length < this.maxPerWindow) {
-      this.departuresMs.push(nowMs);
-      return 0;
-    }
-    const oldest: number = this.departuresMs.shift() ?? nowMs;
-    const departureAt: number = Math.max(nowMs, oldest + this.windowMs);
+    const available: number = this.departuresMs.length >= this.maxPerWindow
+      ? ((this.departuresMs.shift() ?? nowMs) + this.windowMs)
+      : nowMs;
+    const queuedSlot: number = this.nextQueuedSlotMs > 0 ? this.nextQueuedSlotMs : nowMs;
+    const departureAt: number = Math.max(nowMs, available, queuedSlot);
+    this.nextQueuedSlotMs = departureAt > nowMs ? (departureAt + 100) : 0;
     this.departuresMs.push(departureAt);
     return Math.max(0, departureAt - nowMs);
   }
 
   reset(): void {
     this.departuresMs = [];
+    this.nextQueuedSlotMs = 0;
   }
+}
+
+/**
+ * 无代理 `Native ECH` 直连专属平滑微节流器（1:1 对齐 Android `EchDirectMicroPacer`）：
+ * - 任意 6s 窗口内前 3 个请求 0ms 零延迟直通，保持首屏与正常看帖秒开体感；
+ * - 连续快刷时从第 4 个请求起自动垫入至少 280ms 微间隔（封顶 1400ms），削平大陆直连打向单一 `-HKG` Anycast 边缘节点的瞬时毛刺；
+ * - 代理 / VPN / `system_default`（`echActive === false`）下完全旁路（0ms）。
+ */
+export class EchDirectMicroPacer {
+  private readonly freeBurst: number;
+  private readonly windowMs: number;
+  private readonly stepSpacingMs: number;
+  private readonly maxWaitMs: number;
+  private scheduledDeparturesMs: number[] = [];
+
+  constructor(
+    freeBurst: number = 3,
+    windowMs: number = 6000,
+    stepSpacingMs: number = 280,
+    maxWaitMs: number = 1400
+  ) {
+    this.freeBurst = freeBurst;
+    this.windowMs = windowMs;
+    this.stepSpacingMs = stepSpacingMs;
+    this.maxWaitMs = maxWaitMs;
+  }
+
+  reserveDelayMs(echActive: boolean, nowMs: number = Date.now()): number {
+    if (!echActive) {
+      return 0;
+    }
+    const cutoff: number = nowMs - this.windowMs;
+    while (this.scheduledDeparturesMs.length > 0 && this.scheduledDeparturesMs[0] <= cutoff) {
+      this.scheduledDeparturesMs.shift();
+    }
+    if (this.scheduledDeparturesMs.length < this.freeBurst) {
+      this.scheduledDeparturesMs.push(nowMs);
+      return 0;
+    }
+    const lastDep: number = this.scheduledDeparturesMs.length > 0
+      ? this.scheduledDeparturesMs[this.scheduledDeparturesMs.length - 1]
+      : nowMs;
+    const departureAt: number = Math.min(nowMs + this.maxWaitMs, Math.max(nowMs, lastDep + this.stepSpacingMs));
+    this.scheduledDeparturesMs.push(departureAt);
+    return Math.max(0, departureAt - nowMs);
+  }
+
+  reset(): void {
+    this.scheduledDeparturesMs = [];
+  }
+}
+
+/**
+ * 验证循环检测器与短间隔 `challenge-429` ECH Sticky IP 轮换决策器（1:1 对齐 Android `ChallengeLoopDetector`）。
+ */
+export class ChallengeLoopDetector {
+  static readonly PASS_WINDOW_MS: number = 15 * 60_000;
+  static readonly POST_PASS_429_WINDOW_MS: number = 10 * 60_000;
+  static readonly SHORT_POST_PASS_ROTATE_WINDOW_MS: number = 90_000;
+  static readonly STICKY_ROTATE_COOLDOWN_MS: number = 60_000;
+
+  private passTimesMs: number[] = [];
+  private challenge429TimesMs: number[] = [];
+  private lastPassAtMs: number = 0;
+  private lastStickyRotateAtMs: number = 0;
+  private loopActive: boolean = false;
+
+  private prune(nowMs: number): void {
+    const passCutoff: number = nowMs - ChallengeLoopDetector.PASS_WINDOW_MS;
+    while (this.passTimesMs.length > 0 && this.passTimesMs[0] < passCutoff) {
+      this.passTimesMs.shift();
+    }
+    const hitCutoff: number = nowMs - ChallengeLoopDetector.POST_PASS_429_WINDOW_MS;
+    while (this.challenge429TimesMs.length > 0 && this.challenge429TimesMs[0] < hitCutoff) {
+      this.challenge429TimesMs.shift();
+    }
+    if (this.loopActive && (this.passTimesMs.length < 2 || this.challenge429TimesMs.length === 0)) {
+      this.loopActive = false;
+    }
+  }
+
+  noteVerifyPassed(nowMs: number = Date.now()): void {
+    this.prune(nowMs);
+    this.passTimesMs.push(nowMs);
+    this.lastPassAtMs = nowMs;
+  }
+
+  noteChallenge429(nowMs: number = Date.now()): boolean {
+    this.prune(nowMs);
+    this.challenge429TimesMs.push(nowMs);
+    if (
+      this.passTimesMs.length >= 2 &&
+      this.lastPassAtMs > 0 &&
+      (nowMs - this.lastPassAtMs) <= ChallengeLoopDetector.POST_PASS_429_WINDOW_MS
+    ) {
+      this.loopActive = true;
+    }
+    return this.loopActive;
+  }
+
+  isLoopDetected(nowMs: number = Date.now()): boolean {
+    this.prune(nowMs);
+    return this.loopActive;
+  }
+
+  lastPassAgeSecs(nowMs: number = Date.now()): number {
+    if (this.lastPassAtMs <= 0) {
+      return -1;
+    }
+    return Math.floor(Math.max(0, nowMs - this.lastPassAtMs) / 1000);
+  }
+
+  recentChallenge429Count(nowMs: number = Date.now()): number {
+    this.prune(nowMs);
+    return this.challenge429TimesMs.length;
+  }
+
+  shouldRotateEchStickyIpOnChallenge429(
+    echActive: boolean,
+    verifying: boolean,
+    nowMs: number = Date.now()
+  ): boolean {
+    if (!echActive || verifying) {
+      return false;
+    }
+    this.prune(nowMs);
+    if (
+      this.lastStickyRotateAtMs > 0 &&
+      nowMs >= this.lastStickyRotateAtMs &&
+      (nowMs - this.lastStickyRotateAtMs) < ChallengeLoopDetector.STICKY_ROTATE_COOLDOWN_MS
+    ) {
+      return false;
+    }
+    const shortPostPassRepeat: boolean =
+      this.lastPassAtMs > 0 &&
+      nowMs >= this.lastPassAtMs &&
+      (nowMs - this.lastPassAtMs) <= ChallengeLoopDetector.SHORT_POST_PASS_ROTATE_WINDOW_MS;
+    if (!shortPostPassRepeat && !this.isLoopDetected(nowMs)) {
+      return false;
+    }
+    this.lastStickyRotateAtMs = nowMs;
+    return true;
+  }
+
+  reset(): void {
+    this.passTimesMs = [];
+    this.challenge429TimesMs = [];
+    this.lastPassAtMs = 0;
+    this.lastStickyRotateAtMs = 0;
+    this.loopActive = false;
+  }
+}
+
+export function isPassiveBackgroundPollUrl(method: string, url: string): boolean {
+  const trimmed: string = url.trim();
+  const withoutOrigin: string = trimmed.startsWith('https://linux.do/')
+    ? trimmed.slice('https://linux.do/'.length)
+    : (trimmed.startsWith('/') ? trimmed.slice(1) : trimmed);
+  const qIdx: number = withoutOrigin.indexOf('?');
+  const noQuery: string = qIdx >= 0 ? withoutOrigin.slice(0, qIdx) : withoutOrigin;
+  const hIdx: number = noQuery.indexOf('#');
+  const cleanPath: string = hIdx >= 0 ? noQuery.slice(0, hIdx) : noQuery;
+  const upperMethod: string = method.trim().toUpperCase();
+  if (upperMethod === 'POST') {
+    return cleanPath === 'topics/timings' || cleanPath === 'drafts.json' || cleanPath.startsWith('message-bus/');
+  }
+  if (upperMethod === 'GET') {
+    if (
+      cleanPath === 'latest.json' ||
+      cleanPath === 'new.json' ||
+      cleanPath === 'unread.json' ||
+      cleanPath === 'top.json' ||
+      cleanPath === 'session/current.json' ||
+      cleanPath === 'notifications.json' ||
+      cleanPath === 'chat/api/me/channels' ||
+      cleanPath === 'chat/api/me/channels.json'
+    ) {
+      return true;
+    }
+    return cleanPath.startsWith('t/') && cleanPath.endsWith('/posts.json');
+  }
+  return false;
 }
 
 /**
@@ -81,7 +273,7 @@ export class AdaptiveTokenBucket {
 
   constructor(
     initialRate: number = 2.0,
-    minRate: number = 1.0,
+    minRate: number = 0.5,
     maxRate: number = 4.2,
     maxBurst: number = 4.5
   ) {
@@ -102,9 +294,21 @@ export class AdaptiveTokenBucket {
     return this.total429Count;
   }
 
+  private effectiveBurst(): number {
+    if (this.total429Count === 0 || this.rate >= this.initialRate) {
+      return this.maxBurst;
+    }
+    const scaled: number = this.maxBurst * (this.rate / Math.max(0.1, this.initialRate));
+    return Math.max(2.0, Math.min(this.maxBurst, scaled));
+  }
+
+  currentMaxBurst(): number {
+    return this.effectiveBurst();
+  }
+
   reserveDelayMs(nowMs: number = Date.now(), cost: number = 1.0): number {
     const elapsedSec: number = Math.max(0, nowMs - this.lastRefillMs) / 1000.0;
-    this.tokens = Math.min(this.maxBurst, this.tokens + elapsedSec * this.rate);
+    this.tokens = Math.min(this.effectiveBurst(), this.tokens + elapsedSec * this.rate);
     this.lastRefillMs = nowMs;
     this.tokens -= cost;
     if (this.tokens >= 0) {
@@ -205,7 +409,7 @@ export class PriorityGate {
     const canEnter: boolean =
       this.inflight < this.maxInflight &&
       (!isLow || this.lowInflight < this.maxLowInflight) &&
-      this.waiters.length === 0;
+      (this.waiters.length === 0 || this.pickNextEligibleIndex(nowMs) < 0);
     if (canEnter) {
       this.inflight += 1;
       if (isLow) {
@@ -265,46 +469,122 @@ export class PriorityGate {
   }
 }
 
+export function challengeReadKey(generation: number, method: string, url: string): string {
+  let target: string = url;
+  if (url.startsWith('https://linux.do/t/') && url.includes('track_visit=')) {
+    const qIdx: number = url.indexOf('?');
+    if (qIdx >= 0) {
+      const base: string = url.slice(0, qIdx);
+      const rawParams: string[] = url.slice(qIdx + 1).split('&');
+      const kept: string[] = [];
+      for (let i: number = 0; i < rawParams.length; i++) {
+        if (!rawParams[i].startsWith('track_visit=')) {
+          kept.push(rawParams[i]);
+        }
+      }
+      target = kept.length > 0 ? (base + '?' + kept.join('&')) : base;
+    }
+  }
+  return sha256Hex(generation.toString() + '|' + method.toUpperCase() + '|' + target);
+}
+
 /**
- * 自适应两段式 CF 429 分类器（对齐 Android `Cf429AdaptiveClassifier`）：
- * - 持有健康在位 `cf_clearance` 且首次突发 CF 429：短冷却 2.5s 保护健康票据；
- * - 12s 内连续第 2 次命中或无健康票据：升级进入验证提醒/轮换。
+ * 按操作维度退避的 CF 429 分类器（1:1 对齐 Android `v1.1.61` `Cf429AdaptiveClassifier`）：
+ * - 首次命中 CF 429：按该读操作键退避 `30s`；
+ * - 手动重试再次命中同一操作：升级退避 `60s`；
+ * - 仅当同一读操作在有效窗口/手动重试下返回真实 2xx JSON 才确认清除，不被其他 2xx 或切网误清。
  */
 export class Cf429AdaptiveClassifier {
-  private readonly burstWindowMs: number;
-  private readonly firstHitCooldownMs: number;
-  private consecutiveHits: number = 0;
-  private lastHitAtMs: number = 0;
+  static readonly FIRST_BACKOFF_MS: number = 30_000;
+  static readonly REPEAT_BACKOFF_MS: number = 60_000;
+  static readonly MANUAL_RETRY_WINDOW_MS: number = 5_000;
 
-  constructor(burstWindowMs: number = 12000, firstHitCooldownMs: number = 2500) {
-    this.burstWindowMs = burstWindowMs;
-    this.firstHitCooldownMs = firstHitCooldownMs;
+  private consecutiveHits: number = 0;
+  private sessionHits: number = 0;
+  private backoffUntilMs: number = 0;
+  private operation: string | null = null;
+  private manualUntilMs: number = 0;
+  private earlyRetryUsed: boolean = false;
+
+  markManualRetry(nowMs: number = Date.now()): void {
+    if (this.operation !== null) {
+      this.manualUntilMs = nowMs + Cf429AdaptiveClassifier.MANUAL_RETRY_WINDOW_MS;
+    }
   }
 
-  classify(hasHealthyIncumbent: boolean, nowMs: number = Date.now()): Cf429Classification {
-    if (this.lastHitAtMs > 0 && (nowMs - this.lastHitAtMs) > this.burstWindowMs) {
-      this.consecutiveHits = 0;
+  consumeRetry(target: string | null, nowMs: number = Date.now()): boolean {
+    if (target === null || target !== this.operation || nowMs >= this.manualUntilMs) {
+      return false;
     }
-    this.lastHitAtMs = nowMs;
-    this.consecutiveHits += 1;
-    if (hasHealthyIncumbent && this.consecutiveHits === 1) {
-      return new Cf429Classification('short_cooldown', this.firstHitCooldownMs);
+    if (nowMs < this.backoffUntilMs && this.earlyRetryUsed) {
+      return false;
     }
-    return new Cf429Classification('escalate_verify', 0);
+    this.earlyRetryUsed = nowMs < this.backoffUntilMs;
+    this.manualUntilMs = 0;
+    return true;
+  }
+
+  challengeBackoff(nowMs: number, target: string | null = 'default', manual: boolean = true): number {
+    this.sessionHits += 1;
+    if (nowMs >= this.backoffUntilMs) {
+      const repeat: boolean = manual && target !== null && target === this.operation;
+      this.operation = target;
+      this.manualUntilMs = 0;
+      this.earlyRetryUsed = false;
+      if (!repeat) {
+        this.consecutiveHits = 0;
+      }
+      const wait: number = repeat
+        ? Cf429AdaptiveClassifier.REPEAT_BACKOFF_MS
+        : Cf429AdaptiveClassifier.FIRST_BACKOFF_MS;
+      this.backoffUntilMs = nowMs + wait;
+      this.consecutiveHits += 1;
+    }
+    return Math.max(0, this.backoffUntilMs - nowMs);
   }
 
   currentConsecutiveHits(): number {
     return this.consecutiveHits;
   }
 
-  noteHealthy2xx(): void {
-    this.consecutiveHits = 0;
-    this.lastHitAtMs = 0;
+  totalHitsSinceReset(): number {
+    return this.sessionHits;
+  }
+
+  backoffRemainingMs(nowMs: number = Date.now()): number {
+    return Math.max(0, this.backoffUntilMs - nowMs);
+  }
+
+  isBackingOff(nowMs: number = Date.now()): boolean {
+    return nowMs < this.backoffUntilMs;
+  }
+
+  confirm(target: string | null, nowMs: number = Date.now(), manualRetry: boolean = false): boolean {
+    if (this.operation !== null && target !== this.operation) {
+      return false;
+    }
+    if (nowMs < this.backoffUntilMs && !(manualRetry && target !== null && target === this.operation)) {
+      return false;
+    }
+    this.reset();
+    return true;
+  }
+
+  hasPendingRead(): boolean {
+    return this.operation !== null;
+  }
+
+  isPausedRead(target: string, nowMs: number = Date.now()): boolean {
+    return this.operation === target && nowMs < this.backoffUntilMs;
   }
 
   reset(): void {
+    this.operation = null;
+    this.manualUntilMs = 0;
+    this.earlyRetryUsed = false;
     this.consecutiveHits = 0;
-    this.lastHitAtMs = 0;
+    this.sessionHits = 0;
+    this.backoffUntilMs = 0;
   }
 }
 
@@ -376,14 +656,21 @@ export class NetworkPolicyEngine {
     /(?:wait|try again in|retry in|again in)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)/i;
 
   private static readonly pacer: SlidingWindowPacer = new SlidingWindowPacer(6, 3000);
-  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 1.0, 4.2, 4.5);
+  private static readonly echDirectMicroPacer: EchDirectMicroPacer = new EchDirectMicroPacer();
+  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.2, 6.0);
+  private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0);
   private static readonly priorityGate: PriorityGate = new PriorityGate(3, 1, 4000);
-  private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier(12000, 2500);
+  private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier();
+  static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector();
   private static readonly readCoalescer: ReadCoalescer<BridgeHttpResponse> = new ReadCoalescer<BridgeHttpResponse>();
 
   private static serverRateLimitUntilMs: number = 0;
+  private static backgroundReadWaitUntilMs: number = 0;
+  private static mediaCooldownUntilMs: number = 0;
+  private static rateLimitEpoch: number = 0;
   private static fgChallenge429CooldownUntilMs: number = 0;
   private static cfBlockUntilMs: number = 0;
+  private static verifyAttentionNeeded: boolean = false;
   private static fgProbeInFlight: boolean = false;
   private static fgProbeExhausted: boolean = false;
   private static fgProbeWaiters: Array<() => void> = [];
@@ -397,22 +684,67 @@ export class NetworkPolicyEngine {
     return NetworkPolicyEngine.networkChangeEpoch;
   }
 
+  static getRateLimitEpoch(): number {
+    return NetworkPolicyEngine.rateLimitEpoch;
+  }
+
   static acquirePermit(priority: RequestPriority): Promise<PriorityPermit> {
     return NetworkPolicyEngine.priorityGate.acquire(priority);
   }
 
-  static async paceOutgoingRequest(isBackground: boolean): Promise<void> {
+  static async paceOutgoingRequest(isBackground: boolean, echDirectActive: boolean = false): Promise<void> {
     const now: number = Date.now();
     const pacerWait: number = NetworkPolicyEngine.pacer.reserveDelayMs(now);
     const bucketCost: number = isBackground ? 1.0 : 0.85;
     const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
+    const echMicroWait: number = NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now);
     const short429Wait: number = NetworkPolicyEngine.fgChallenge429CooldownUntilMs > now
       ? Math.min(3500, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
       : 0;
-    const delayMs: number = Math.max(pacerWait, bucketWait, short429Wait);
+    const delayMs: number = Math.max(pacerWait, bucketWait, echMicroWait, short429Wait);
     if (delayMs > 0) {
       await NetworkPolicyEngine.sleepMs(delayMs);
     }
+  }
+
+  static reserveMediaPaceDelayMs(nowMs: number = Date.now()): number {
+    return NetworkPolicyEngine.mediaTokenBucket.reserveDelayMs(nowMs, 1.0);
+  }
+
+  static onMediaSuccess2xx(): void {
+    NetworkPolicyEngine.mediaTokenBucket.onSuccess2xx();
+  }
+
+  static currentMediaRate(): number {
+    return NetworkPolicyEngine.mediaTokenBucket.currentRate();
+  }
+
+  static mediaRecoveryDelayMs(nowMs: number = Date.now()): number {
+    return Math.max(0, NetworkPolicyEngine.mediaCooldownUntilMs - nowMs,
+      NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs), NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs),
+      NetworkPolicyEngine.getCfBlockUntilMs(nowMs) - nowMs, NetworkPolicyEngine.getCf429BackoffRemainingMs(nowMs));
+  }
+
+  static isMediaInCooldown(nowMs: number = Date.now()): boolean {
+    return nowMs < NetworkPolicyEngine.mediaCooldownUntilMs;
+  }
+
+  static noteMediaRateLimit(
+    isChallenge: boolean,
+    retryAfterHeader: string = '',
+    nowMs: number = Date.now()
+  ): number {
+    NetworkPolicyEngine.mediaTokenBucket.onTrue429(nowMs);
+    const defaultMs: number = isChallenge ? 8000 : 4000;
+    const rawHintMs: number = NetworkPolicyEngine.serverRetryAfterMs(retryAfterHeader, '', '', nowMs);
+    const clampedHintMs: number = rawHintMs > 0 ? Math.max(4000, Math.min(60_000, rawHintMs)) : defaultMs;
+    const waitMs: number = Math.max(defaultMs, clampedHintMs);
+    NetworkPolicyEngine.mediaCooldownUntilMs = Math.max(NetworkPolicyEngine.mediaCooldownUntilMs, nowMs + waitMs);
+    return waitMs;
+  }
+
+  static clearMediaCooldown(): void {
+    NetworkPolicyEngine.mediaCooldownUntilMs = 0;
   }
 
   static shareRead(key: string, send: () => Promise<BridgeHttpResponse>): Promise<BridgeHttpResponse> {
@@ -423,13 +755,32 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.tokenBucket.onTrue429(nowMs);
   }
 
-  static onHealthy2xx(): void {
+  static onHealthy2xx(
+    confirmedReadKey: string | null = null,
+    wasManualRetry: boolean = false,
+    dispatchedRateLimitEpoch: number = -1,
+    nowMs: number = Date.now()
+  ): boolean {
     NetworkPolicyEngine.tokenBucket.onSuccess2xx();
-    NetworkPolicyEngine.cf429Classifier.noteHealthy2xx();
     NetworkPolicyEngine.fgProbeExhausted = false;
-    NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
-    NetworkPolicyEngine.cfBlockUntilMs = 0;
     NetworkPolicyEngine.resetReadRecoveryCanary();
+    const confirmedChallenge: boolean = confirmedReadKey !== null
+      ? NetworkPolicyEngine.cf429Classifier.confirm(confirmedReadKey, nowMs, wasManualRetry)
+      : (!NetworkPolicyEngine.cf429Classifier.hasPendingRead());
+    if (confirmedChallenge) {
+      NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
+      NetworkPolicyEngine.cfBlockUntilMs = 0;
+      NetworkPolicyEngine.verifyAttentionNeeded = false;
+    }
+    if (
+      dispatchedRateLimitEpoch >= 0 &&
+      dispatchedRateLimitEpoch === NetworkPolicyEngine.rateLimitEpoch &&
+      NetworkPolicyEngine.serverRateLimitUntilMs > 0 &&
+      nowMs >= NetworkPolicyEngine.serverRateLimitUntilMs
+    ) {
+      NetworkPolicyEngine.serverRateLimitUntilMs = 0;
+    }
+    return confirmedChallenge;
   }
 
   static recordServerRateLimit(waitMs: number, nowMs: number = Date.now()): void {
@@ -439,8 +790,32 @@ export class NetworkPolicyEngine {
     const nextUntil: number = nowMs + safeMs;
     if (nextUntil > NetworkPolicyEngine.serverRateLimitUntilMs) {
       NetworkPolicyEngine.serverRateLimitUntilMs = nextUntil;
+      NetworkPolicyEngine.rateLimitEpoch += 1;
     }
     NetworkPolicyEngine.tokenBucket.onTrue429(nowMs);
+  }
+
+  static recordBackgroundRateLimit(waitMs: number, nowMs: number = Date.now()): void {
+    const safeMs: number = Number.isFinite(waitMs)
+      ? Math.max(2000, Math.min(NetworkPolicyEngine.MAX_RETRY_AFTER_MS, Math.floor(waitMs)))
+      : 10_000;
+    const nextUntil: number = nowMs + safeMs;
+    if (nextUntil > NetworkPolicyEngine.backgroundReadWaitUntilMs) {
+      NetworkPolicyEngine.backgroundReadWaitUntilMs = nextUntil;
+    }
+    NetworkPolicyEngine.tokenBucket.onTrue429(nowMs);
+  }
+
+  static getBackgroundReadWaitUntilMs(nowMs: number = Date.now()): number {
+    if (NetworkPolicyEngine.backgroundReadWaitUntilMs > 0 && nowMs >= NetworkPolicyEngine.backgroundReadWaitUntilMs) {
+      NetworkPolicyEngine.backgroundReadWaitUntilMs = 0;
+    }
+    return NetworkPolicyEngine.backgroundReadWaitUntilMs;
+  }
+
+  static getBackgroundReadWaitRemainingMs(nowMs: number = Date.now()): number {
+    const until: number = NetworkPolicyEngine.getBackgroundReadWaitUntilMs(nowMs);
+    return until > nowMs ? (until - nowMs) : 0;
   }
 
   static getServerRateLimitUntilMs(nowMs: number = Date.now()): number {
@@ -457,7 +832,84 @@ export class NetworkPolicyEngine {
   }
 
   static shouldBlockBackgroundForRateLimit(nowMs: number = Date.now()): boolean {
-    return NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 || NetworkPolicyEngine.fgProbeInFlight;
+    return NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
+      NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs) > 0 ||
+      NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs) ||
+      NetworkPolicyEngine.verifyAttentionNeeded ||
+      NetworkPolicyEngine.fgProbeInFlight;
+  }
+
+  static hasPendingChallenge429Read(): boolean {
+    return NetworkPolicyEngine.cf429Classifier.hasPendingRead();
+  }
+
+  static getCf429ConsecutiveHits(): number {
+    return NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits();
+  }
+
+  static getCf429SessionHits(): number {
+    return NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset();
+  }
+
+  static getCf429BackoffRemainingMs(nowMs: number = Date.now()): number {
+    return NetworkPolicyEngine.cf429Classifier.backoffRemainingMs(nowMs);
+  }
+
+  static isVerifyAttentionNeeded(): boolean {
+    return NetworkPolicyEngine.verifyAttentionNeeded;
+  }
+
+  static setVerifyAttentionNeeded(needed: boolean): void {
+    NetworkPolicyEngine.verifyAttentionNeeded = needed;
+  }
+
+  static isPausedChallengeRead(readKey: string, nowMs: number = Date.now()): boolean {
+    return readKey.length > 0 && NetworkPolicyEngine.cf429Classifier.isPausedRead(readKey, nowMs);
+  }
+
+  static consumeManualChallengeRetry(readKey: string, nowMs: number = Date.now()): boolean {
+    return readKey.length > 0 && NetworkPolicyEngine.cf429Classifier.consumeRetry(readKey, nowMs);
+  }
+
+  static isChallenge429BackingOff(nowMs: number = Date.now()): boolean {
+    return NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs);
+  }
+
+  static clearChallenge429BackoffOnVerifyPass(): void {
+    NetworkPolicyEngine.cf429Classifier.reset();
+    NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
+    NetworkPolicyEngine.cfBlockUntilMs = 0;
+    NetworkPolicyEngine.verifyAttentionNeeded = false;
+    NetworkPolicyEngine.clearMediaCooldown();
+  }
+
+  static canResumePostImage(
+    nowMs: number = Date.now(),
+    isVerifying: boolean = false,
+    bgChallengeCooldownUntilMs: number = 0
+  ): boolean {
+    if (isVerifying) {
+      return false;
+    }
+    if (NetworkPolicyEngine.isMediaInCooldown(nowMs)) {
+      return false;
+    }
+    if (NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0) {
+      return false;
+    }
+    if (NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs) > 0) {
+      return false;
+    }
+    if (NetworkPolicyEngine.getCfBlockUntilMs(nowMs) > nowMs) {
+      return false;
+    }
+    if (bgChallengeCooldownUntilMs > nowMs) {
+      return false;
+    }
+    if (NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs)) {
+      return false;
+    }
+    return true;
   }
 
   static tryAcquireForegroundRateLimitProbe(nowMs: number = Date.now()): boolean {
@@ -553,8 +1005,9 @@ export class NetworkPolicyEngine {
     status: number,
     rawBody: string,
     retryAfterHeader: string,
-    hasHealthyIncumbent: boolean,
-    nowMs: number = Date.now()
+    hasHealthyIncumbentOrManual: boolean,
+    nowMs: number = Date.now(),
+    targetKey: string = 'default'
   ): ForegroundChallenge429Result {
     if (status !== 429) {
       return new ForegroundChallenge429Result('ignore', 0, 0);
@@ -567,16 +1020,22 @@ export class NetworkPolicyEngine {
     if (serverWait > 0) {
       return new ForegroundChallenge429Result('ignore', 0, 0);
     }
-    const decision: Cf429Classification = NetworkPolicyEngine.cf429Classifier.classify(hasHealthyIncumbent, nowMs);
+    const waitMs: number = NetworkPolicyEngine.cf429Classifier.challengeBackoff(
+      nowMs,
+      targetKey.length > 0 ? targetKey : 'default',
+      hasHealthyIncumbentOrManual
+    );
+    NetworkPolicyEngine.verifyAttentionNeeded = true;
     const hits: number = NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits();
-    if (decision.kind === 'short_cooldown') {
+    const sessionHits: number = NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset();
+    if (hits <= 1) {
       NetworkPolicyEngine.fgChallenge429CooldownUntilMs = Math.max(
         NetworkPolicyEngine.fgChallenge429CooldownUntilMs,
-        nowMs + decision.cooldownMs
+        nowMs + Math.min(waitMs, 3500)
       );
-      return new ForegroundChallenge429Result('short_cooldown', decision.cooldownMs, hits);
+      return new ForegroundChallenge429Result('short_cooldown', waitMs, hits, sessionHits);
     }
-    return new ForegroundChallenge429Result('escalate_passive_attention', 0, hits);
+    return new ForegroundChallenge429Result('escalate_passive_attention', waitMs, hits, sessionHits);
   }
 
   static noteCfChallenge(nowMs: number = Date.now(), durationMs: number = NetworkPolicyEngine.DEFAULT_CF_BLOCK_MS): void {
@@ -598,30 +1057,60 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.cfBlockUntilMs = 0;
   }
 
-  static prepareForManualRecovery(): void {
-    NetworkPolicyEngine.serverRateLimitUntilMs = 0;
-    NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
-    NetworkPolicyEngine.cfBlockUntilMs = 0;
-    NetworkPolicyEngine.fgProbeExhausted = false;
-    NetworkPolicyEngine.cf429Classifier.reset();
-    NetworkPolicyEngine.pacer.reset();
-    NetworkPolicyEngine.resetReadRecoveryCanary();
-    DiagnosticLogger.info('NETWORK', 'PolicyEngine', 'Cleared rate-limit & CF cooldowns for manual recovery');
-  }
-
-  static resetOnNetworkChange(): void {
-    NetworkPolicyEngine.networkChangeEpoch += 1;
-    NetworkPolicyEngine.cf429Classifier.reset();
-    NetworkPolicyEngine.pacer.reset();
-    NetworkPolicyEngine.tokenBucket.reset();
+  /**
+   * 1:1 对齐 Android `v1.1.61` `prepareForManualRecovery`：
+   * - 仅开启 5 秒手动重试窗口（`cf429Classifier.markManualRetry`）并重置本地 pacer；
+   * - 严禁绕过服务端下发的活跃 `serverRateLimitUntilMs`（`Retry-After` 必须被尊重）。
+   */
+  static prepareForManualRecovery(nowMs: number = Date.now(), explicitRetry: boolean = true): void {
+    if (explicitRetry) {
+      NetworkPolicyEngine.cf429Classifier.markManualRetry(nowMs);
+    }
     NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
     NetworkPolicyEngine.fgProbeExhausted = false;
-    NetworkPolicyEngine.cfBlockUntilMs = 0;
+    NetworkPolicyEngine.pacer.reset();
+    NetworkPolicyEngine.echDirectMicroPacer.reset();
+    NetworkPolicyEngine.clearMediaCooldown();
     NetworkPolicyEngine.resetReadRecoveryCanary();
     DiagnosticLogger.info(
       'NETWORK',
       'PolicyEngine',
-      'Reset network policy on route/network change (epoch=' + NetworkPolicyEngine.networkChangeEpoch.toString() + ')'
+      'Armed recovery window (explicitRetry=' + (explicitRetry ? 'true' : 'false') + ', active server Retry-After preserved)'
+    );
+  }
+
+  static resetForTest(): void {
+    NetworkPolicyEngine.serverRateLimitUntilMs = 0;
+    NetworkPolicyEngine.backgroundReadWaitUntilMs = 0;
+    NetworkPolicyEngine.mediaCooldownUntilMs = 0;
+    NetworkPolicyEngine.rateLimitEpoch = 0;
+    NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
+    NetworkPolicyEngine.cfBlockUntilMs = 0;
+    NetworkPolicyEngine.verifyAttentionNeeded = false;
+    NetworkPolicyEngine.fgProbeInFlight = false;
+    NetworkPolicyEngine.fgProbeExhausted = false;
+    NetworkPolicyEngine.cf429Classifier.reset();
+    NetworkPolicyEngine.challengeLoopDetector.reset();
+    NetworkPolicyEngine.pacer.reset();
+    NetworkPolicyEngine.echDirectMicroPacer.reset();
+    NetworkPolicyEngine.tokenBucket.reset();
+    NetworkPolicyEngine.mediaTokenBucket.reset();
+    NetworkPolicyEngine.resetReadRecoveryCanary();
+  }
+
+  static resetOnNetworkChange(): void {
+    NetworkPolicyEngine.networkChangeEpoch += 1;
+    NetworkPolicyEngine.pacer.reset();
+    NetworkPolicyEngine.echDirectMicroPacer.reset();
+    NetworkPolicyEngine.tokenBucket.reset();
+    NetworkPolicyEngine.clearMediaCooldown();
+    NetworkPolicyEngine.challengeLoopDetector.reset();
+    NetworkPolicyEngine.fgProbeExhausted = false;
+    NetworkPolicyEngine.resetReadRecoveryCanary();
+    DiagnosticLogger.info(
+      'NETWORK',
+      'PolicyEngine',
+      'Reset network pacer on route/network change (epoch=' + NetworkPolicyEngine.networkChangeEpoch.toString() + ')'
     );
     NetworkPolicyEngine.notifyReadRecoveryListeners();
   }
@@ -705,6 +1194,22 @@ export class NetworkPolicyEngine {
     return parsed > 0 ? parsed : 2000;
   }
 
+  static effectiveRetryAfter(
+    status: number,
+    retryAfterHeader: string,
+    rateLimitResetHeader: string = '',
+    nowMs: number = Date.now()
+  ): string {
+    if (status !== 429) {
+      return retryAfterHeader;
+    }
+    const waitMs: number = NetworkPolicyEngine.serverRetryAfterMs(retryAfterHeader, rateLimitResetHeader, '', nowMs);
+    if (waitMs <= 0) {
+      return '';
+    }
+    return Math.floor(waitMs / 1000).toString();
+  }
+
   static serverRetryAfterMs(
     retryAfterHeader: string,
     rateLimitResetHeader: string = '',
@@ -713,19 +1218,22 @@ export class NetworkPolicyEngine {
   ): number {
     const nowSec: number = Math.floor(nowMs / 1000);
 
-    // 1. Retry-After header
+    // 1. Retry-After header (whole-second clock matching Rust/Android; zero or expired hints must NOT mask reset/body)
     const ra: string = retryAfterHeader.trim();
     if (ra.length > 0) {
       if (/^\d+$/.test(ra)) {
         const secs: number = Number(ra);
-        if (Number.isFinite(secs) && secs >= 0) {
+        if (Number.isFinite(secs) && secs > 0) {
           return Math.min(604_800, Math.floor(secs)) * 1000;
         }
-      }
-      const parsedDateMs: number = Date.parse(ra);
-      if (Number.isFinite(parsedDateMs) && parsedDateMs > 0) {
-        const diff: number = parsedDateMs - nowMs;
-        return Math.max(0, Math.min(NetworkPolicyEngine.MAX_RETRY_AFTER_MS, diff));
+      } else {
+        const parsedDateMs: number = Date.parse(ra);
+        if (Number.isFinite(parsedDateMs) && parsedDateMs > 0) {
+          const diffSecs: number = Math.floor(parsedDateMs / 1000) - nowSec;
+          if (diffSecs > 0) {
+            return Math.min(604_800, diffSecs) * 1000;
+          }
+        }
       }
     }
 
@@ -741,7 +1249,7 @@ export class NetworkPolicyEngine {
       }
     }
 
-    // 3. Discourse JSON extras.wait_seconds / extras.time_left
+    // 3. Discourse JSON extras.wait_seconds / extras.time_left (supports number or numeric string)
     const trimmedBody: string = body.trim();
     if (trimmedBody.length > 0) {
       if (trimmedBody.startsWith('{')) {
@@ -749,13 +1257,20 @@ export class NetworkPolicyEngine {
           const parsed: Record<string, Object> | null = asRecord(JSON.parse(trimmedBody) as Object);
           if (parsed !== null) {
             const extras: Record<string, Object> | null = asRecord(parsed['extras']) ?? parsed;
-            const waitSec: number = readNum(extras, 'wait_seconds', 0);
-            if (Number.isFinite(waitSec) && waitSec > 0) {
-              return Math.ceil(Math.min(604_800, waitSec)) * 1000;
-            }
-            const timeLeft: number = readNum(extras, 'time_left', 0);
-            if (Number.isFinite(timeLeft) && timeLeft > 0) {
-              return Math.ceil(Math.min(604_800, timeLeft)) * 1000;
+            const waitKeys: string[] = ['wait_seconds', 'time_left'];
+            for (let k = 0; k < waitKeys.length; k++) {
+              const rawVal: Object | undefined = extras[waitKeys[k]];
+              let hintSec: number = 0;
+              if (typeof rawVal === 'number') {
+                hintSec = rawVal;
+              } else if (typeof rawVal === 'string') {
+                hintSec = Number(rawVal.trim());
+              } else {
+                hintSec = readNum(extras, waitKeys[k], 0);
+              }
+              if (Number.isFinite(hintSec) && hintSec > 0) {
+                return Math.ceil(Math.min(604_800, hintSec)) * 1000;
+              }
             }
           }
         } catch (_parseErr) {

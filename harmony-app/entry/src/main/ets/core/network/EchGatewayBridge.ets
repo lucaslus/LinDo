@@ -8,38 +8,29 @@ import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 import { SessionStore } from '../storage/SessionStore';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
+import {
+  FakeIpProbeHistory,
+  ForumProxyMatcher,
+  NetworkHistory,
+  SystemDnsClassification,
+  classifySystemDnsAddresses,
+} from './NetworkHistory';
 
 export const APP_STORAGE_ECH_READY: string = 'lindoEchReady';
 
-export type EchRoutingMode = 'smart_auto' | 'ech_priority' | 'system_default';
+export type EchRoutingMode = 'smart_auto' | 'system_default';
 
 export function normalizeEchRoutingMode(raw: string): EchRoutingMode {
   const clean: string = raw.trim().toLowerCase();
   if (clean === 'system_default') {
     return 'system_default';
   }
-  if (clean === 'ech_priority' || clean === 'direct_only') {
-    return 'ech_priority';
-  }
+  // 简化为双模式（智能推荐 / 跟随系统网络），历史 ech_priority/direct_only/smart_bypass 兼容归并为 smart_auto
   return 'smart_auto';
 }
 
 export function isFakeOrTunIpv4String(ip: string): boolean {
-  const parts: string[] = ip.trim().split('.');
-  if (parts.length !== 4) {
-    return false;
-  }
-  const o0: number = Number(parts[0]);
-  const o1: number = Number(parts[1]);
-  const o2: number = Number(parts[2]);
-  const o3: number = Number(parts[3]);
-  if (!Number.isInteger(o0) || !Number.isInteger(o1) || !Number.isInteger(o2) || !Number.isInteger(o3)) {
-    return false;
-  }
-  if (o0 < 0 || o0 > 255 || o1 < 0 || o1 > 255 || o2 < 0 || o2 > 255 || o3 < 0 || o3 > 255) {
-    return false;
-  }
-  return (o0 === 198 && (o1 === 18 || o1 === 19)) || (o0 === 172 && o1 === 19);
+  return classifySystemDnsAddresses([ip]) === 'FAKE_IP';
 }
 
 export class EchStatusSnapshot {
@@ -53,7 +44,7 @@ export class EchStatusSnapshot {
   stickyIp: string = '';
   vpnActive: boolean = false;
   upstreamFakeIpDetected: boolean = false;
-  vpnLockdownYielded: boolean = false;
+  hasIpv4Route: boolean = true;
   echHandshakeCount: number = 0;
   lastEchAccepted: boolean = false;
   apiLevel: number = 0;
@@ -87,28 +78,66 @@ class ResolvedSystemProxy {
 class RouteDecision {
   wantEchDirect: boolean;
   wantTlsBridge: boolean;
-  vpnYielded: boolean;
 
-  constructor(wantEchDirect: boolean, wantTlsBridge: boolean, vpnYielded: boolean) {
+  constructor(wantEchDirect: boolean, wantTlsBridge: boolean) {
     this.wantEchDirect = wantEchDirect;
     this.wantTlsBridge = wantTlsBridge;
-    this.vpnYielded = vpnYielded;
+  }
+}
+
+class ResolvedNetworkProps {
+  handle: connection.NetHandle | null;
+  netId: number;
+  vpnActive: boolean;
+  hasIpv4Route: boolean;
+  interfaceName: string;
+  gateways: string[];
+  dnses: string[];
+  domains: string;
+  dnsNetworkKey: string;
+  bearersStr: string;
+
+  constructor(
+    handle: connection.NetHandle | null,
+    netId: number,
+    vpnActive: boolean,
+    hasIpv4Route: boolean,
+    interfaceName: string,
+    gateways: string[],
+    dnses: string[],
+    domains: string,
+    dnsNetworkKey: string,
+    bearersStr: string
+  ) {
+    this.handle = handle;
+    this.netId = netId;
+    this.vpnActive = vpnActive;
+    this.hasIpv4Route = hasIpv4Route;
+    this.interfaceName = interfaceName;
+    this.gateways = gateways;
+    this.dnses = dnses;
+    this.domains = domains;
+    this.dnsNetworkKey = dnsNetworkKey;
+    this.bearersStr = bearersStr;
   }
 }
 
 /**
- * 鸿蒙原生 BoringSSL ECH 网关控制器（对齐 Android `v1.1.59` `EchGatewayManager.kt` + `EchRoutingPolicy.kt`）：
- * - 动态监听网络/VPN/代理/软路由 Fake-IP (`198.18.0.0/15`, `172.19.0.0/16`) 变化并实时切换路由；
- * - 无代理/VPN 时启用 `EchDirect` + ArkWeb `ProxyController` 代理覆写；
- * - 检测到 VPN / 系统代理 / 旁路由 Fake-IP 时自动让行 ArkWeb，同时切换本地网关至 `SystemTlsBridge`
- *   保障 `EchImageCache` 等非 WebView CDN 请求延续 Chromium BoringSSL TLS 指纹；
- * - 即使冷启动处于 VPN/代理态也始终注册 `NetConnection` 监听，关闭 VPN 后立即自动晋升 ECH 直连。
+ * 鸿蒙原生 BoringSSL ECH 网关控制器（对齐 Android `v1.1.61` `EchGatewayManager.kt` + `EchRoutingPolicy.kt` + `NetworkHistory.kt`）：
+ * - 严格仅将 RFC 2544 `198.18.0.0/15` 判定为 Fake-IP，配备 15s TTL 与连续 2 次 PUBLIC 滞回保护；
+ * - 检测 IPv4 默认出站路由（无 IPv4 路由时自动让行系统网络）与系统代理 `exclusionList` 排除列表；
+ * - 24h 加盐网络记忆（`NetworkHistory`）在冷启动提供 provisional 提示且冷启动 DNS 探测限时 250ms 异步收口；
+ * - 前台在途请求或验证弹窗活跃时延迟切换路由，避免中途打断用户操作。
  */
 export class EchGatewayBridge {
   private static readonly ROUTE_MODE_ECH_DIRECT: number = 0;
   private static readonly ROUTE_MODE_SYSTEM_TLS_BRIDGE: number = 1;
   private static readonly STICKY_ROTATE_COOLDOWN_MS: number = 4000;
-  private static readonly RECONCILE_DEBOUNCE_MS: number = 350;
+  private static readonly RECONCILE_DEBOUNCE_MS: number = 1500;
+  private static readonly NETWORK_DNS_WAIT_MS: number = 250;
+  private static readonly NETWORK_DNS_TTL_MS: number = 15_000;
+  private static readonly PENDING_ROUTE_DEFER_MS: number = 250;
+  private static readonly ROUTING_HISTORY_FILE: string = 'routing-history-v1.json';
 
   private static snapshot: EchStatusSnapshot = new EchStatusSnapshot();
   private static appContext: common.Context | null = null;
@@ -127,10 +156,25 @@ export class EchGatewayBridge {
   private static initPromise: Promise<boolean> | null = null;
   private static reconcileQueue: Promise<void> = Promise.resolve();
   private static reconcileDebounceTimerId: number = -1;
+  private static dnsFollowUpTimerId: number = -1;
+  private static pendingRouteDeferTimerId: number = -1;
   private static netCon: connection.NetConnection | null = null;
   private static caCertPath: string = '';
   private static lastStickyRotateAtMs: number = 0;
   private static routeChangedListener: ((reason: string) => void) | null = null;
+  private static busyChecker: (() => boolean) | null = null;
+
+  private static networkHistory: NetworkHistory | null = null;
+  private static currentDnsNetworkKey: string = '';
+  private static currentHistoryKey: string = '';
+  private static dnsGeneration: number = 0;
+  private static dnsProbeHistory: FakeIpProbeHistory = new FakeIpProbeHistory(false);
+  private static lastDnsProbeAtMs: number = 0;
+  private static dnsProbeInFlightGen: number = -1;
+  private static routeTicketCounter: number = 0;
+  private static activeRouteTicket: string = '';
+  private static activeRouteTicketHistoryKey: string = '';
+  private static activeRouteTicketUsedEch: boolean = false;
 
   static hasSystemHttpProxyDetected(): boolean {
     return EchGatewayBridge.systemProxyDetected;
@@ -146,6 +190,11 @@ export class EchGatewayBridge {
 
   static getCaCertPath(): string {
     return EchGatewayBridge.caCertPath;
+  }
+
+  static proxyOverrideDiagnosticTag(): string {
+    const port: number = EchGatewayBridge.lastAppliedProxyPort;
+    return (EchGatewayBridge.proxyActive && port > 0) ? ('active:' + port.toString()) : 'cleared';
   }
 
   /**
@@ -179,6 +228,10 @@ export class EchGatewayBridge {
     return EchGatewayBridge.snapshot.mode;
   }
 
+  static getStickyIp(): string {
+    return EchGatewayBridge.snapshot.stickyIp;
+  }
+
   static getActiveRouteMode(): string {
     if (EchGatewayBridge.snapshot.mode === 'system_default') {
       return 'system_default';
@@ -201,16 +254,16 @@ export class EchGatewayBridge {
       return '网关异常：' + s.lastError.slice(0, 48);
     }
     if (s.mode === 'system_default') {
-      return '已关闭 · 使用系统默认网络';
+      return '已关闭 · 跟随系统网络';
     }
-    if (s.mode === 'smart_auto' && (s.vpnActive || s.upstreamFakeIpDetected || s.vpnLockdownYielded) && !s.active) {
+    if (s.mode === 'smart_auto' && (s.vpnActive || s.upstreamFakeIpDetected) && !s.active) {
       if (s.upstreamFakeIpDetected) {
-        return '检测到旁路由/Fake-IP · 已自动使用代理通道（关闭代理后自动启用直连）';
+        return '检测到旁路由/Fake-IP · 已自动跟随系统网络（关闭代理后自动启用直连）';
       }
-      return '检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）';
+      return '检测到代理/VPN · 已自动跟随系统网络（关闭代理后自动启用直连）';
     }
-    if (s.mode === 'ech_priority' && s.vpnActive && s.vpnLockdownYielded && !s.active) {
-      return '当前 VPN 禁止绕过 · 已自动回退代理通道（关闭 VPN 后自动启用直连）';
+    if (s.mode === 'smart_auto' && !s.hasIpv4Route && !s.active) {
+      return '当前没有 IPv4 出站路由 · 跟随系统网络';
     }
     if (!s.active) {
       return '正在初始化 ECH 通道…';
@@ -235,11 +288,11 @@ export class EchGatewayBridge {
     if (s.upstreamFakeIpDetected) {
       summary += ' fakeIp=true';
     }
+    if (!s.hasIpv4Route) {
+      summary += ' ipv4=false';
+    }
     if (s.tlsBridgeOnly && s.bridgePort > 0) {
       summary += ' tlsBridge=true bridgePort=' + s.bridgePort.toString();
-    }
-    if (s.vpnLockdownYielded) {
-      summary += ' vpnYield=true';
     }
     if (s.lastError.length > 0) {
       summary += ' err=' + s.lastError.slice(0, 80);
@@ -251,11 +304,65 @@ export class EchGatewayBridge {
     EchGatewayBridge.routeChangedListener = listener;
   }
 
+  static setBusyChecker(checker: (() => boolean) | null): void {
+    EchGatewayBridge.busyChecker = checker;
+  }
+
+  static isVpnRoute(): boolean {
+    return EchGatewayBridge.snapshot.vpnActive;
+  }
+
+  static getRouteTicket(): string {
+    return EchGatewayBridge.activeRouteTicket;
+  }
+
+  static noteSuccessfulRead(ticket: string): void {
+    if (ticket.length === 0 || ticket !== EchGatewayBridge.activeRouteTicket) {
+      return;
+    }
+    const hist: NetworkHistory | null = EchGatewayBridge.networkHistory;
+    const hKey: string = EchGatewayBridge.activeRouteTicketHistoryKey;
+    if (hist !== null && hKey.length > 0) {
+      hist.success(hKey, EchGatewayBridge.activeRouteTicketUsedEch, Date.now());
+    }
+  }
+
+  static clearNetworkMemory(): boolean {
+    const hist: NetworkHistory | null = EchGatewayBridge.ensureNetworkHistory(EchGatewayBridge.appContext);
+    if (hist !== null) {
+      hist.clear();
+    }
+    EchGatewayBridge.resetDnsProbeState();
+    DiagnosticLogger.info('NETWORK', 'EchBridge', 'Cleared persisted network routing memory');
+    if (EchGatewayBridge.snapshot.supported && EchGatewayBridge.appContext !== null) {
+      EchGatewayBridge.scheduleReconcile('clear_network_memory', 120);
+    }
+    return true;
+  }
+
+  private static resetDnsProbeState(): void {
+    EchGatewayBridge.dnsGeneration += 1;
+    EchGatewayBridge.currentDnsNetworkKey = '';
+    EchGatewayBridge.currentHistoryKey = '';
+    EchGatewayBridge.dnsProbeHistory = new FakeIpProbeHistory(false);
+    EchGatewayBridge.lastDnsProbeAtMs = 0;
+    EchGatewayBridge.dnsProbeInFlightGen = -1;
+    if (EchGatewayBridge.dnsFollowUpTimerId >= 0) {
+      clearTimeout(EchGatewayBridge.dnsFollowUpTimerId);
+      EchGatewayBridge.dnsFollowUpTimerId = -1;
+    }
+    if (EchGatewayBridge.pendingRouteDeferTimerId >= 0) {
+      clearTimeout(EchGatewayBridge.pendingRouteDeferTimerId);
+      EchGatewayBridge.pendingRouteDeferTimerId = -1;
+    }
+  }
+
   static async setRoutingMode(mode: string): Promise<void> {
     const normalized: EchRoutingMode = normalizeEchRoutingMode(mode);
     const changed: boolean = EchGatewayBridge.snapshot.mode !== normalized;
     EchGatewayBridge.snapshot.mode = normalized;
     SessionStore.saveEchRoutingMode(normalized);
+    EchGatewayBridge.resetDnsProbeState();
     DiagnosticLogger.info('NETWORK', 'EchBridge', 'User selected routing mode=' + normalized);
     if (!EchGatewayBridge.snapshot.supported) {
       return;
@@ -362,25 +469,61 @@ export class EchGatewayBridge {
     mode: EchRoutingMode,
     vpnNow: boolean,
     sysProxy: ResolvedSystemProxy,
-    fakeIpNow: boolean
+    fakeIpNow: boolean,
+    hasIpv4Route: boolean
   ): RouteDecision {
     if (mode === 'system_default') {
-      return new RouteDecision(false, false, false);
+      return new RouteDecision(false, false);
     }
-    if (mode === 'smart_auto') {
-      const hasProxyOrVpn: boolean = vpnNow || sysProxy.present || fakeIpNow;
-      if (!hasProxyOrVpn) {
-        return new RouteDecision(true, false, false);
+    const hasProxyOrVpn: boolean = vpnNow || sysProxy.present || fakeIpNow;
+    if (hasIpv4Route && !hasProxyOrVpn) {
+      return new RouteDecision(true, false);
+    }
+    const wantBridge: boolean = hasIpv4Route && (!sysProxy.present || sysProxy.supportedForBridge);
+    return new RouteDecision(false, wantBridge);
+  }
+
+  private static ensureNetworkHistory(ctx: common.Context | null): NetworkHistory | null {
+    if (EchGatewayBridge.networkHistory !== null) {
+      return EchGatewayBridge.networkHistory;
+    }
+    if (ctx === null) {
+      return null;
+    }
+    const histPath: string = ctx.filesDir + '/' + EchGatewayBridge.ROUTING_HISTORY_FILE;
+    let raw: string | null = null;
+    try {
+      if (fileIo.accessSync(histPath)) {
+        raw = fileIo.readTextSync(histPath);
       }
-      const wantBridge: boolean = !sysProxy.present || sysProxy.supportedForBridge;
-      return new RouteDecision(false, wantBridge, false);
+    } catch (_err) {
+      raw = null;
     }
-    // ech_priority: 鸿蒙无物理 NIC 绕过 VPN 的底层能力，无 VPN 时固定直连，有 VPN 时安全回退 SystemTlsBridge
-    if (!vpnNow) {
-      return new RouteDecision(true, false, false);
-    }
-    const wantBridgeUnderVpn: boolean = !sysProxy.present || sysProxy.supportedForBridge;
-    return new RouteDecision(false, wantBridgeUnderVpn, true);
+    const persist = (content: string): void => {
+      try {
+        if (content.length === 0) {
+          if (fileIo.accessSync(histPath)) {
+            fileIo.unlinkSync(histPath);
+          }
+          return;
+        }
+        const tmpPath: string = histPath + '.tmp';
+        const fd: fileIo.File = fileIo.openSync(
+          tmpPath,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+        );
+        try {
+          fileIo.writeSync(fd.fd, content);
+        } finally {
+          fileIo.closeSync(fd.fd);
+        }
+        fileIo.renameSync(tmpPath, histPath);
+      } catch (_err) {
+        // ignore storage errors
+      }
+    };
+    EchGatewayBridge.networkHistory = new NetworkHistory(raw, Date.now(), persist);
+    return EchGatewayBridge.networkHistory;
   }
 
   private static async reconcileRoute(reason: string, notifyIfChanged: boolean): Promise<void> {
@@ -391,21 +534,73 @@ export class EchGatewayBridge {
     if (ctx === null) {
       return;
     }
+    const history: NetworkHistory | null = EchGatewayBridge.ensureNetworkHistory(ctx);
 
     const mode: EchRoutingMode = EchGatewayBridge.snapshot.mode;
-    const vpnNow: boolean = await EchGatewayBridge.hasActiveVpn();
-    const sysProxy: ResolvedSystemProxy = await EchGatewayBridge.resolveSystemHttpProxy();
-    let fakeIpNow: boolean = false;
-    if (mode !== 'system_default' && !vpnNow && !sysProxy.present) {
-      fakeIpNow = await EchGatewayBridge.probeUpstreamFakeIp();
-    } else if (vpnNow) {
-      // VPN 激活时顺带采样 Fake-IP 标志供诊断和 UI 提示使用
-      fakeIpNow = await EchGatewayBridge.probeUpstreamFakeIp();
+    const netProps: ResolvedNetworkProps = await EchGatewayBridge.inspectDefaultNetwork();
+    const vpnNow: boolean = netProps.vpnActive;
+    const hasIpv4Route: boolean = netProps.hasIpv4Route;
+    const sysProxy: ResolvedSystemProxy = await EchGatewayBridge.resolveSystemHttpProxy(netProps.handle);
+
+    // 切换底层网络标识时重置 DNS 探测代次，并从 24h 网络记忆读取 provisional Fake-IP 提示
+    if (netProps.dnsNetworkKey !== EchGatewayBridge.currentDnsNetworkKey) {
+      EchGatewayBridge.currentDnsNetworkKey = netProps.dnsNetworkKey;
+      EchGatewayBridge.dnsGeneration += 1;
+      EchGatewayBridge.lastDnsProbeAtMs = 0;
+      EchGatewayBridge.dnsProbeInFlightGen = -1;
+      const identity: string | null = NetworkHistory.buildIdentity(
+        netProps.netId,
+        netProps.interfaceName,
+        netProps.gateways,
+        netProps.dnses,
+        netProps.domains
+      );
+      const hKey: string = (history !== null && identity !== null) ? history.key(identity) : '';
+      EchGatewayBridge.currentHistoryKey = hKey;
+      const provisionalFake: boolean = (history !== null && hKey.length > 0) ? history.hint(hKey, Date.now()) : false;
+      EchGatewayBridge.dnsProbeHistory = new FakeIpProbeHistory(provisionalFake);
+      if (provisionalFake) {
+        DiagnosticLogger.info('NETWORK', 'EchBridge', 'Loaded provisional Fake-IP hint from 24h NetworkHistory');
+      }
     }
 
-    const netSig: string = await EchGatewayBridge.computeNetworkSignature(vpnNow, sysProxy, fakeIpNow);
-    const prevNetSig: string = EchGatewayBridge.lastNetSignature;
+    let fakeIpNow: boolean = EchGatewayBridge.dnsProbeHistory.detected;
+    if (mode !== 'system_default' && hasIpv4Route && !vpnNow && !sysProxy.present) {
+      fakeIpNow = await EchGatewayBridge.probeUpstreamFakeIpBounded(
+        netProps.handle,
+        reason === 'cold_start' ? EchGatewayBridge.NETWORK_DNS_WAIT_MS : 600,
+        history,
+        EchGatewayBridge.currentHistoryKey
+      );
+    }
+
     const prevRouteMode: string = EchGatewayBridge.getActiveRouteMode();
+    const decision: RouteDecision = EchGatewayBridge.decideRoute(mode, vpnNow, sysProxy, fakeIpNow, hasIpv4Route);
+    const desiredRouteMode: string = decision.wantEchDirect
+      ? 'ech_direct'
+      : (decision.wantTlsBridge ? 'system_tls_bridge' : 'stopped');
+
+    // 在途前台请求或验证弹窗活跃时，延迟异步 DNS 引发的路由翻转，防止打断当前验证或请求
+    if (
+      (reason === 'dns_async_update' || reason === 'dns_followup_probe') &&
+      desiredRouteMode !== prevRouteMode &&
+      EchGatewayBridge.busyChecker !== null &&
+      EchGatewayBridge.busyChecker()
+    ) {
+      if (EchGatewayBridge.pendingRouteDeferTimerId < 0) {
+        EchGatewayBridge.pendingRouteDeferTimerId = setTimeout(() => {
+          EchGatewayBridge.pendingRouteDeferTimerId = -1;
+          EchGatewayBridge.enqueueReconcile(reason, true);
+        }, EchGatewayBridge.PENDING_ROUTE_DEFER_MS);
+      }
+      return;
+    }
+
+    const proxyTag: string = sysProxy.present ? (sysProxy.host + ':' + sysProxy.port.toString()) : 'none';
+    const netSig: string = 'id=' + netProps.netId.toString() + '|b=' + netProps.bearersStr +
+      '|vpn=' + (vpnNow ? '1' : '0') + '|ipv4=' + (hasIpv4Route ? '1' : '0') +
+      '|proxy=' + proxyTag + '|fake=' + (fakeIpNow ? '1' : '0');
+    const prevNetSig: string = EchGatewayBridge.lastNetSignature;
     const prevProxyActive: boolean = EchGatewayBridge.proxyActive;
 
     EchGatewayBridge.vpnDetected = vpnNow;
@@ -413,10 +608,9 @@ export class EchGatewayBridge {
     EchGatewayBridge.fakeIpDetected = fakeIpNow;
     EchGatewayBridge.lastNetSignature = netSig;
 
-    const decision: RouteDecision = EchGatewayBridge.decideRoute(mode, vpnNow, sysProxy, fakeIpNow);
     EchGatewayBridge.snapshot.vpnActive = vpnNow || sysProxy.present || fakeIpNow;
     EchGatewayBridge.snapshot.upstreamFakeIpDetected = fakeIpNow;
-    EchGatewayBridge.snapshot.vpnLockdownYielded = decision.vpnYielded;
+    EchGatewayBridge.snapshot.hasIpv4Route = hasIpv4Route;
 
     let routeFlipped: boolean = false;
 
@@ -613,6 +807,14 @@ export class EchGatewayBridge {
     const modeOrProxyChanged: boolean =
       routeFlipped || prevRouteMode !== nextRouteMode || prevProxyActive !== EchGatewayBridge.proxyActive;
 
+    if (modeOrProxyChanged || netChanged || EchGatewayBridge.activeRouteTicket.length === 0) {
+      EchGatewayBridge.routeTicketCounter += 1;
+      EchGatewayBridge.activeRouteTicket =
+        EchGatewayBridge.routeTicketCounter.toString() + ':' + nextRouteMode + ':' + EchGatewayBridge.currentHistoryKey;
+      EchGatewayBridge.activeRouteTicketHistoryKey = EchGatewayBridge.currentHistoryKey;
+      EchGatewayBridge.activeRouteTicketUsedEch = nextRouteMode === 'ech_direct';
+    }
+
     if (notifyIfChanged && (modeOrProxyChanged || netChanged)) {
       NetworkPolicyEngine.resetOnNetworkChange();
       const cb: ((r: string) => void) | null = EchGatewayBridge.routeChangedListener;
@@ -626,17 +828,83 @@ export class EchGatewayBridge {
     }
   }
 
-  private static async hasActiveVpn(): Promise<boolean> {
+  private static async inspectDefaultNetwork(): Promise<ResolvedNetworkProps> {
     try {
       if (!connection.hasDefaultNetSync()) {
-        return false;
+        return new ResolvedNetworkProps(null, 0, false, true, '', [], [], '', 'none', '');
       }
       const handle: connection.NetHandle = await connection.getDefaultNet();
-      const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
-      const bearers: connection.NetBearType[] = caps.bearerTypes ?? [];
-      return bearers.includes(connection.NetBearType.BEARER_VPN);
+      const netId: number = handle.netId;
+      let vpnActive: boolean = false;
+      let bearersStr: string = '';
+      try {
+        const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
+        const bearers: connection.NetBearType[] = caps.bearerTypes ?? [];
+        vpnActive = bearers.includes(connection.NetBearType.BEARER_VPN);
+        const bParts: string[] = [];
+        for (let i: number = 0; i < bearers.length; i++) {
+          bParts.push(bearers[i].toString());
+        }
+        bParts.sort();
+        bearersStr = bParts.join(',');
+      } catch (_capErr) {
+        // ignore
+      }
+
+      let interfaceName: string = '';
+      let domains: string = '';
+      const gateways: string[] = [];
+      const dnses: string[] = [];
+      let hasDefaultRouteReported: boolean = false;
+      let hasIpv4DefaultRoute: boolean = false;
+      try {
+        const props: connection.ConnectionProperties = await connection.getConnectionProperties(handle);
+        interfaceName = (props.interfaceName ?? '').trim();
+        domains = (props.domains ?? '').trim();
+        const rawDns: Array<connection.NetAddress> = props.dnses ?? [];
+        for (let i: number = 0; i < rawDns.length; i++) {
+          const addr: string = (rawDns[i].address ?? '').trim();
+          if (addr.length > 0) {
+            dnses.push(addr);
+          }
+        }
+        const rawRoutes: Array<connection.RouteInfo> = props.routes ?? [];
+        for (let i: number = 0; i < rawRoutes.length; i++) {
+          const r: connection.RouteInfo = rawRoutes[i];
+          const gw: string = (r.gateway?.address ?? '').trim();
+          if (gw.length > 0 && !gateways.includes(gw)) {
+            gateways.push(gw);
+          }
+          if (r.isDefaultRoute) {
+            hasDefaultRouteReported = true;
+            const destAddr: string = (r.destination?.address?.address ?? '').trim();
+            const destFamily: number = r.destination?.address?.family ?? 0;
+            if (destFamily === 1 || destAddr === '0.0.0.0' || (destAddr.length > 0 && destAddr.includes('.'))) {
+              hasIpv4DefaultRoute = true;
+            }
+          }
+        }
+      } catch (_propErr) {
+        // ignore
+      }
+
+      const hasIpv4Route: boolean = !hasDefaultRouteReported || hasIpv4DefaultRoute;
+      const dnsNetworkKey: string = netId.toString() + '|' + interfaceName + '|' +
+        gateways.slice().sort().join(',') + '|' + dnses.slice().sort().join(',') + '|' + domains;
+      return new ResolvedNetworkProps(
+        handle,
+        netId,
+        vpnActive,
+        hasIpv4Route,
+        interfaceName,
+        gateways,
+        dnses,
+        domains,
+        dnsNetworkKey,
+        bearersStr
+      );
     } catch (_err) {
-      return false;
+      return new ResolvedNetworkProps(null, 0, false, true, '', [], [], '', 'none', '');
     }
   }
 
@@ -652,7 +920,11 @@ export class EchGatewayBridge {
     return bare.includes(':') && /^[0-9a-f:]+$/i.test(bare);
   }
 
-  private static resolveHostAddressesWithTimeout(host: string, timeoutMs: number): Promise<Array<connection.NetAddress>> {
+  private static resolveHostAddressesOnHandle(
+    handle: connection.NetHandle | null,
+    host: string,
+    timeoutMs: number
+  ): Promise<Array<connection.NetAddress>> {
     return new Promise<Array<connection.NetAddress>>((resolve: (addrs: Array<connection.NetAddress>) => void) => {
       let settled: boolean = false;
       const timerId: number = setTimeout(() => {
@@ -661,7 +933,10 @@ export class EchGatewayBridge {
           resolve([]);
         }
       }, timeoutMs);
-      connection.getAddressesByName(host)
+      const queryPromise: Promise<Array<connection.NetAddress>> = handle !== null
+        ? handle.getAddressesByName(host)
+        : connection.getAddressesByName(host);
+      queryPromise
         .then((addrs: Array<connection.NetAddress>) => {
           if (!settled) {
             settled = true;
@@ -679,26 +954,91 @@ export class EchGatewayBridge {
     });
   }
 
-  private static async probeUpstreamFakeIp(): Promise<boolean> {
-    const hosts: string[] = ['linux.do', 'cdn.ldstatic.com'];
-    for (let h = 0; h < hosts.length; h++) {
-      const addrs: Array<connection.NetAddress> = await EchGatewayBridge.resolveHostAddressesWithTimeout(hosts[h], 1400);
-      for (let i = 0; i < addrs.length; i++) {
-        const ip: string = (addrs[i].address ?? '').trim();
-        if (ip.length > 0 && isFakeOrTunIpv4String(ip)) {
-          DiagnosticLogger.info('NETWORK', 'EchBridge', 'Detected upstream Fake-IP DNS (' + hosts[h] + ' -> ' + ip + ')');
-          return true;
-        }
-      }
-      if (addrs.length > 0) {
-        // 已解析出真实公网/非 Fake-IP 地址，无需继续探测备用域名
-        return false;
-      }
+  private static async probeUpstreamFakeIpBounded(
+    handle: connection.NetHandle | null,
+    waitBudgetMs: number,
+    history: NetworkHistory | null,
+    historyKey: string
+  ): Promise<boolean> {
+    const now: number = Date.now();
+    if (
+      EchGatewayBridge.lastDnsProbeAtMs > 0 &&
+      (now - EchGatewayBridge.lastDnsProbeAtMs) < EchGatewayBridge.NETWORK_DNS_TTL_MS &&
+      EchGatewayBridge.dnsProbeHistory.confirmed
+    ) {
+      return EchGatewayBridge.dnsProbeHistory.detected;
     }
-    return false;
+
+    const genSnap: number = EchGatewayBridge.dnsGeneration;
+    if (EchGatewayBridge.dnsProbeInFlightGen === genSnap) {
+      return EchGatewayBridge.dnsProbeHistory.detected;
+    }
+    EchGatewayBridge.dnsProbeInFlightGen = genSnap;
+
+    const fullProbe: Promise<SystemDnsClassification> = EchGatewayBridge.resolveHostAddressesOnHandle(handle, 'linux.do', 1800)
+      .then((addrs: Array<connection.NetAddress>): SystemDnsClassification => {
+        const ips: string[] = [];
+        for (let i: number = 0; i < addrs.length; i++) {
+          const ip: string = (addrs[i].address ?? '').trim();
+          if (ip.length > 0) {
+            ips.push(ip);
+          }
+        }
+        return classifySystemDnsAddresses(ips);
+      })
+      .catch((): SystemDnsClassification => 'UNKNOWN');
+
+    const applyProbeResult = (cls: SystemDnsClassification, isLateAsync: boolean): void => {
+      if (EchGatewayBridge.dnsProbeInFlightGen === genSnap) {
+        EchGatewayBridge.dnsProbeInFlightGen = -1;
+      }
+      if (genSnap !== EchGatewayBridge.dnsGeneration) {
+        return;
+      }
+      const prevDetected: boolean = EchGatewayBridge.dnsProbeHistory.detected;
+      EchGatewayBridge.dnsProbeHistory.observe(cls);
+      EchGatewayBridge.lastDnsProbeAtMs = Date.now();
+      const nextDetected: boolean = EchGatewayBridge.dnsProbeHistory.detected;
+      if (cls !== 'UNKNOWN' && history !== null && historyKey.length > 0) {
+        history.record(historyKey, nextDetected, Date.now());
+      }
+      if (nextDetected) {
+        DiagnosticLogger.info('NETWORK', 'EchBridge', 'System DNS classified as ' + cls + ' (fakeIp=true)');
+      }
+      if (EchGatewayBridge.dnsProbeHistory.awaitingSecondPublic && EchGatewayBridge.dnsFollowUpTimerId < 0) {
+        EchGatewayBridge.dnsFollowUpTimerId = setTimeout(() => {
+          EchGatewayBridge.dnsFollowUpTimerId = -1;
+          EchGatewayBridge.enqueueReconcile('dns_followup_probe', true);
+        }, EchGatewayBridge.NETWORK_DNS_TTL_MS + 50);
+      }
+      if (isLateAsync && prevDetected !== nextDetected) {
+        EchGatewayBridge.enqueueReconcile('dns_async_update', true);
+      }
+    };
+
+    let timedOut: boolean = false;
+    const boundedResult: SystemDnsClassification | null = await new Promise<SystemDnsClassification | null>((resolve) => {
+      const tId: number = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, Math.max(50, waitBudgetMs));
+      fullProbe.then((cls: SystemDnsClassification) => {
+        clearTimeout(tId);
+        if (timedOut) {
+          applyProbeResult(cls, true);
+        } else {
+          resolve(cls);
+        }
+      });
+    });
+
+    if (boundedResult !== null) {
+      applyProbeResult(boundedResult, false);
+    }
+    return EchGatewayBridge.dnsProbeHistory.detected;
   }
 
-  private static async resolveSystemHttpProxy(): Promise<ResolvedSystemProxy> {
+  private static async resolveSystemHttpProxy(handle: connection.NetHandle | null): Promise<ResolvedSystemProxy> {
     try {
       const proxy: connection.HttpProxy = await connection.getDefaultHttpProxy();
       const host: string = (proxy.host ?? '').trim();
@@ -706,48 +1046,25 @@ export class EchGatewayBridge {
       if (host.length === 0 || port <= 0 || port > 65535) {
         return new ResolvedSystemProxy(false, '', 0, false);
       }
-      if (EchGatewayBridge.isIpLiteralOrLocalhost(host)) {
-        return new ResolvedSystemProxy(true, host, port, true);
+      const exclusions: string[] = proxy.exclusionList ?? [];
+      if (!ForumProxyMatcher.applies('linux.do', true, false, false, exclusions)) {
+        return new ResolvedSystemProxy(false, '', 0, false);
       }
-      const resolved: Array<connection.NetAddress> = await EchGatewayBridge.resolveHostAddressesWithTimeout(host, 1200);
+      const hasNonEmptyExclusion: boolean = exclusions.some((e: string) => (e ?? '').trim().length > 0);
+      if (EchGatewayBridge.isIpLiteralOrLocalhost(host)) {
+        return new ResolvedSystemProxy(true, host, port, !hasNonEmptyExclusion);
+      }
+      const resolved: Array<connection.NetAddress> = await EchGatewayBridge.resolveHostAddressesOnHandle(handle, host, 1200);
       for (let i = 0; i < resolved.length; i++) {
         const ip: string = (resolved[i].address ?? '').trim();
         if (ip.length > 0 && EchGatewayBridge.isIpLiteralOrLocalhost(ip)) {
-          return new ResolvedSystemProxy(true, ip, port, true);
+          return new ResolvedSystemProxy(true, ip, port, !hasNonEmptyExclusion);
         }
       }
       return new ResolvedSystemProxy(true, host, port, false);
     } catch (_err) {
       return new ResolvedSystemProxy(false, '', 0, false);
     }
-  }
-
-  private static async computeNetworkSignature(
-    vpnNow: boolean,
-    sysProxy: ResolvedSystemProxy,
-    fakeIpNow: boolean
-  ): Promise<string> {
-    let netId: string = 'none';
-    let bearersStr: string = '';
-    try {
-      if (connection.hasDefaultNetSync()) {
-        const handle: connection.NetHandle = await connection.getDefaultNet();
-        netId = handle.netId.toString();
-        const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
-        const bearers: connection.NetBearType[] = caps.bearerTypes ?? [];
-        const parts: string[] = [];
-        for (let i = 0; i < bearers.length; i++) {
-          parts.push(bearers[i].toString());
-        }
-        parts.sort();
-        bearersStr = parts.join(',');
-      }
-    } catch (_err) {
-      // ignore
-    }
-    const proxyTag: string = sysProxy.present ? (sysProxy.host + ':' + sysProxy.port.toString()) : 'none';
-    return 'id=' + netId + '|b=' + bearersStr + '|vpn=' + (vpnNow ? '1' : '0') +
-      '|proxy=' + proxyTag + '|fake=' + (fakeIpNow ? '1' : '0');
   }
 
   private static registerNetworkMonitor(): void {
@@ -928,6 +1245,14 @@ export class EchGatewayBridge {
   }
 
   static rotateStickyIp(reason: string = ''): void {
+    EchGatewayBridge.rotateStickyIpInternal(false, reason);
+  }
+
+  static rotateStickyIpForChallenge(reason: string = 'challenge_429_30m'): void {
+    EchGatewayBridge.rotateStickyIpInternal(true, reason);
+  }
+
+  private static rotateStickyIpInternal(forChallenge: boolean, reason: string): void {
     if (!EchGatewayBridge.started) {
       return;
     }
@@ -937,10 +1262,19 @@ export class EchGatewayBridge {
     }
     EchGatewayBridge.lastStickyRotateAtMs = now;
     try {
-      echNative.rotateStickyIp();
+      if (forChallenge) {
+        echNative.rotateStickyIpForChallenge();
+      } else {
+        echNative.rotateStickyIp();
+      }
       EchGatewayBridge.refreshNativeStatus();
       const suffix: string = reason.length > 0 ? (' (' + reason + ')') : '';
-      DiagnosticLogger.info('NETWORK', 'EchBridge', 'Rotated sticky IP -> ' + EchGatewayBridge.snapshot.stickyIp + suffix);
+      DiagnosticLogger.info(
+        'NETWORK',
+        'EchBridge',
+        (forChallenge ? 'Rotated sticky IP (30m challenge penalty) -> ' : 'Rotated sticky IP -> ') +
+          EchGatewayBridge.snapshot.stickyIp + suffix
+      );
     } catch (err) {
       DiagnosticLogger.warn('NETWORK', 'EchBridge', 'rotateStickyIp failed: ' + JSON.stringify(err));
     }
@@ -1013,6 +1347,14 @@ export class EchGatewayBridge {
     if (EchGatewayBridge.reconcileDebounceTimerId >= 0) {
       clearTimeout(EchGatewayBridge.reconcileDebounceTimerId);
       EchGatewayBridge.reconcileDebounceTimerId = -1;
+    }
+    if (EchGatewayBridge.dnsFollowUpTimerId >= 0) {
+      clearTimeout(EchGatewayBridge.dnsFollowUpTimerId);
+      EchGatewayBridge.dnsFollowUpTimerId = -1;
+    }
+    if (EchGatewayBridge.pendingRouteDeferTimerId >= 0) {
+      clearTimeout(EchGatewayBridge.pendingRouteDeferTimerId);
+      EchGatewayBridge.pendingRouteDeferTimerId = -1;
     }
     if (EchGatewayBridge.netCon !== null) {
       try {

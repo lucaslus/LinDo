@@ -1,3 +1,6 @@
+import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { GlassTitleBar } from '../ui/GlassTitleBar';
+import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { inputMethod } from '@kit.IMEKit';
@@ -15,6 +18,7 @@ import {
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, TimingsSendResult } from '../core/network/DiscourseClient';
+import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
 import { postPreviewText } from '../core/render/PostPreviewText';
 import { LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
@@ -46,11 +50,11 @@ import {
 import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import { BadgeDetailBottomSheet, SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
-import { EarlierRepliesControl } from '../ui/EarlierRepliesControl';
+import { EarlierRepliesControl, EarlierRepliesLoadingPill } from '../ui/EarlierRepliesControl';
 import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';
 import { ReaderEmptyState } from '../ui/ReaderEmptyState';
+import { BookmarkEditorDialog, BookmarkEditorTarget } from '../ui/BookmarkEditorDialog';
 import {
-  BookmarkReminderDialog,
   extractMultiPostTocHeadings,
   FlagPostDialog,
   PostRevisionsDialog,
@@ -58,10 +62,24 @@ import {
   TocHeadingEntry,
   TopicTocDialog
 } from '../ui/ReaderEnhancementsSheet';
-import { TopicFloorNavigator } from '../ui/TopicFloorNavigator';
+import { TopicFloorCounterCapsule, TopicFloorNavigator } from '../ui/TopicFloorNavigator';
 import { TopicNotificationLevelDialog } from '../ui/Wave2RichMediaViews';
+import { TopicExportSheet } from '../ui/TopicExportSheet';
+import {
+  applyImmersivePaperPalette,
+  computeImmersiveHorizontalInsetVp,
+  JumpToFirstCommentPill,
+  LindoImmersiveReaderActiveBar,
+  LindoImmersiveTypographySheet,
+  LindoReaderMiniTimelinePill,
+  LindoTopicMapCard,
+  resolveImmersiveFontDeltaFp,
+  resolveImmersiveFontFamilyName
+} from '../ui/ReaderModeComponents';
 
 class ConsolidatedTimingBatch {
+  owner: string = '';
+  generation: number = ArkWebApiBridge.shared().getSessionGen();
   topicId: number;
   topicTimeMs: number;
   timings: Map<number, number>;
@@ -86,6 +104,7 @@ export class TopicTimingsQueue {
   private static drainInFlight: boolean = false;
   private static sessionGen: number = 0;
   private static ownerKey: string = '';
+  private static ownerGeneration: number = -1;
 
   private static readonly MAX_PER_POST_MS: number = 360000;
   private static readonly CF_BLOCK_MS: number = 90000;
@@ -93,12 +112,41 @@ export class TopicTimingsQueue {
   private static readonly MAX_RETRIES: number = 4;
   private static readonly RETRY_BACKOFFS_MS: number[] = [5000, 10000, 20000, 40000];
   private static readonly MAX_QUEUED_TOPICS: number = 24;
+  private static readonly MIN_DISPATCH_SPACING_MS: number = 15000;
+  private static lastPacedDispatchAtMs: number = 0;
+  private static deferredDrainTimerId: number = -1;
+
+  private static clearDeferredTimer(): void {
+    if (TopicTimingsQueue.deferredDrainTimerId >= 0) {
+      clearTimeout(TopicTimingsQueue.deferredDrainTimerId);
+      TopicTimingsQueue.deferredDrainTimerId = -1;
+    }
+  }
+
+  private static scheduleDeferredDrain(delayMs: number): void {
+    if (TopicTimingsQueue.deferredDrainTimerId >= 0 || TopicTimingsQueue.queue.size === 0) {
+      return;
+    }
+    const clampedMs: number = Math.max(350, Math.min(35000, delayMs));
+    TopicTimingsQueue.deferredDrainTimerId = setTimeout(() => {
+      TopicTimingsQueue.deferredDrainTimerId = -1;
+      TopicTimingsQueue.drain();
+    }, clampedMs);
+  }
 
   static clearPendingTimings(): void {
     TopicTimingsQueue.sessionGen += 1;
+    TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.queue.clear();
     TopicTimingsQueue.blockUntilMs = 0;
+    TopicTimingsQueue.lastPacedDispatchAtMs = 0;
     TopicTimingsQueue.ownerKey = '';
+    TopicTimingsQueue.ownerGeneration = -1;
+  }
+
+  static pauseAndDropQueuedBatchesForColdVerify(): void {
+    TopicTimingsQueue.clearDeferredTimer();
+    TopicTimingsQueue.queue.clear();
   }
 
   static syncOwner(isLoggedIn: boolean, username: string): boolean {
@@ -108,13 +156,23 @@ export class TopicTimingsQueue {
       TopicTimingsQueue.clearPendingTimings();
       return hadOwnerOrWork;
     }
-    if (TopicTimingsQueue.ownerKey.length > 0 && TopicTimingsQueue.ownerKey !== nextOwner) {
-      TopicTimingsQueue.clearPendingTimings();
-      TopicTimingsQueue.ownerKey = nextOwner;
+    const bridge = ArkWebApiBridge.shared();
+    const generation = bridge.getSessionGen();
+    if (!bridge.matchesAccount(nextOwner, generation)) {
       return true;
     }
+    const changed = TopicTimingsQueue.ownerKey.length > 0 &&
+      (TopicTimingsQueue.ownerKey !== nextOwner || TopicTimingsQueue.ownerGeneration !== generation);
+    if (changed) {
+      TopicTimingsQueue.clearPendingTimings();
+    }
     TopicTimingsQueue.ownerKey = nextOwner;
-    return false;
+    TopicTimingsQueue.ownerGeneration = generation;
+    return changed;
+  }
+
+  private static currentOwner(): boolean {
+    return ArkWebApiBridge.shared().matchesAccount(TopicTimingsQueue.ownerKey, TopicTimingsQueue.ownerGeneration);
   }
 
   static hasPending(): boolean {
@@ -128,7 +186,7 @@ export class TopicTimingsQueue {
     attempts: number = 0,
     nextRetryAtMs: number = 0
   ): void {
-    if (topicId <= 0 || timings.size === 0 || TopicTimingsQueue.ownerKey.length === 0) {
+    if (topicId <= 0 || timings.size === 0 || !TopicTimingsQueue.currentOwner()) {
       return;
     }
     const existing: ConsolidatedTimingBatch | undefined = TopicTimingsQueue.queue.get(topicId);
@@ -157,6 +215,7 @@ export class TopicTimingsQueue {
       copied.set(floor, Math.min(TopicTimingsQueue.MAX_PER_POST_MS, Math.max(0, ms)));
     });
     const batch: ConsolidatedTimingBatch = new ConsolidatedTimingBatch(topicId, Math.max(0, topicTimeMs), copied);
+    batch.owner = TopicTimingsQueue.ownerKey;
     batch.attempts = attempts;
     batch.nextRetryAtMs = nextRetryAtMs;
     TopicTimingsQueue.queue.set(topicId, batch);
@@ -170,24 +229,62 @@ export class TopicTimingsQueue {
     ) {
       return;
     }
+    if (!TopicTimingsQueue.currentOwner()) {
+      TopicTimingsQueue.clearPendingTimings();
+      return;
+    }
     const nowMs: number = Date.now();
     const globalBlockUntil: number = Math.max(
       TopicTimingsQueue.blockUntilMs,
       DiscourseClient.getCfBlockUntilMs(),
-      DiscourseClient.getServerRateLimitUntilMs()
+      DiscourseClient.getServerRateLimitUntilMs(),
+      ArkWebApiBridge.shared().getBackgroundChallengeCooldownUntilMs(),
+      NetworkPolicyEngine.getBackgroundReadWaitUntilMs(nowMs)
     );
     if (nowMs < globalBlockUntil) {
+      TopicTimingsQueue.scheduleDeferredDrain(globalBlockUntil - nowMs + 120);
+      return;
+    }
+    const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
+    if (bridge.isPostVerifyBackgroundQuietActive(nowMs)) {
+      TopicTimingsQueue.scheduleDeferredDrain(bridge.getPostVerifyBackgroundQuietRemainingMs(nowMs) + 120);
+      return;
+    }
+    if (
+      bridge.isVerifyingOrHasInFlightForeground() ||
+      bridge.isWithinPostForegroundQuietWindow(nowMs) ||
+      NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(nowMs)
+    ) {
+      TopicTimingsQueue.scheduleDeferredDrain(TopicTimingsQueue.MIN_DISPATCH_SPACING_MS);
+      return;
+    }
+    if (
+      TopicTimingsQueue.lastPacedDispatchAtMs > 0 &&
+      (nowMs - TopicTimingsQueue.lastPacedDispatchAtMs) >= 0 &&
+      (nowMs - TopicTimingsQueue.lastPacedDispatchAtMs) < TopicTimingsQueue.MIN_DISPATCH_SPACING_MS
+    ) {
+      TopicTimingsQueue.scheduleDeferredDrain(
+        TopicTimingsQueue.MIN_DISPATCH_SPACING_MS - (nowMs - TopicTimingsQueue.lastPacedDispatchAtMs) + 50
+      );
       return;
     }
     const dueBatches: ConsolidatedTimingBatch[] = [];
+    let earliestFutureMs: number = 0;
     TopicTimingsQueue.queue.forEach((batch: ConsolidatedTimingBatch) => {
       if (batch.nextRetryAtMs <= nowMs) {
         dueBatches.push(batch);
+      } else if (earliestFutureMs === 0 || batch.nextRetryAtMs < earliestFutureMs) {
+        earliestFutureMs = batch.nextRetryAtMs;
       }
     });
     if (dueBatches.length === 0) {
+      if (earliestFutureMs > nowMs) {
+        TopicTimingsQueue.scheduleDeferredDrain(earliestFutureMs - nowMs + 80);
+      }
       return;
     }
+    TopicTimingsQueue.clearDeferredTimer();
+    TopicTimingsQueue.lastPacedDispatchAtMs = nowMs;
     const activeBatch: ConsolidatedTimingBatch = dueBatches[0];
     const sessionGenAtStart: number = TopicTimingsQueue.sessionGen;
     const ownerAtStart: string = TopicTimingsQueue.ownerKey;
@@ -197,9 +294,12 @@ export class TopicTimingsQueue {
       const res: TimingsSendResult = await DiscourseClient.sendTopicTimingsWithResult(
         activeBatch.topicId,
         activeBatch.topicTimeMs,
-        activeBatch.timings
+        activeBatch.timings,
+        activeBatch.owner,
+        activeBatch.generation
       );
-      if (TopicTimingsQueue.sessionGen !== sessionGenAtStart || TopicTimingsQueue.ownerKey !== ownerAtStart) {
+      if (TopicTimingsQueue.sessionGen !== sessionGenAtStart || TopicTimingsQueue.ownerKey !== ownerAtStart ||
+        !TopicTimingsQueue.currentOwner()) {
         return;
       }
       if (res.ok) {
@@ -252,7 +352,8 @@ export class TopicTimingsQueue {
         }
       }
     } catch (_err) {
-      if (TopicTimingsQueue.sessionGen !== sessionGenAtStart || TopicTimingsQueue.ownerKey !== ownerAtStart) {
+      if (TopicTimingsQueue.sessionGen !== sessionGenAtStart || TopicTimingsQueue.ownerKey !== ownerAtStart ||
+        !TopicTimingsQueue.currentOwner()) {
         return;
       }
       if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
@@ -278,29 +379,17 @@ export class TopicTimingsQueue {
       TopicTimingsQueue.ownerKey === ownerAtStart &&
       TopicTimingsQueue.queue.size > 0
     ) {
-      const afterMs: number = Date.now();
-      const postBlockUntil: number = Math.max(
-        TopicTimingsQueue.blockUntilMs,
-        DiscourseClient.getCfBlockUntilMs(),
-        DiscourseClient.getServerRateLimitUntilMs()
-      );
-      if (afterMs >= postBlockUntil) {
-        const moreDue: ConsolidatedTimingBatch[] = [];
-        TopicTimingsQueue.queue.forEach((b: ConsolidatedTimingBatch) => {
-          if (b.nextRetryAtMs <= afterMs) {
-            moreDue.push(b);
-          }
-        });
-        if (moreDue.length > 0) {
-          TopicTimingsQueue.drain();
-        }
-      }
+      TopicTimingsQueue.scheduleDeferredDrain(TopicTimingsQueue.MIN_DISPATCH_SPACING_MS);
     }
   }
 }
 
 export function clearPendingTopicTimings(): void {
   TopicTimingsQueue.clearPendingTimings();
+}
+
+export function pauseAndDropPendingTopicTimingsForColdVerify(): void {
+  TopicTimingsQueue.pauseAndDropQueuedBatchesForColdVerify();
 }
 
 @Component
@@ -383,7 +472,9 @@ export struct TopicDetailView {
   @Prop enableAnimations: boolean = true;
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
   @Prop isStaffUser: boolean = false;
+  @Prop currentUserId: number = 0;
   @Prop @Watch('onAuthOwnerChanged') currentUsername: string = '';
+  @Prop @Watch('onAppForegroundChanged') paneActive: boolean = true;
   @Prop @Watch('onDetailPropChanged') detail: TopicDetail | null = null;
   @Prop loading: boolean = false;
   @Prop errorMessage: string = '';
@@ -400,6 +491,22 @@ export struct TopicDetailView {
   @Prop initialScrollIndex: number = 0;
   @Prop initialScrollOffset: number = 0;
   @Prop initialFilterMode: string = '';
+  @Prop flatPostStreamLayout: boolean = false;
+  @Prop expandFloorRepliesByDefault: boolean = false;
+  @Prop quickSilentBookmark: boolean = false;
+  @Prop showPostSignatures: boolean = true;
+  @Prop playAnimatedSignatures: boolean = true;
+  @Prop isTopicPinned: boolean = false;
+  @Prop paneWidthVp: number = 0;
+  @Prop readerFontFamily: string = 'sans';
+  @Prop readerFontStep: number = 0;
+  @Prop readerWidthMode: string = 'standard';
+  @Prop readerPaperMode: string = 'theme';
+
+  onChangeReaderFontFamily: (family: string) => void = () => {};
+  onChangeReaderFontStep: (step: number) => void = () => {};
+  onChangeReaderWidthMode: (mode: string) => void = () => {};
+  onChangeReaderPaperMode: (mode: string) => void = () => {};
 
   onReadingFloorChanged: (topicId: number, floor: number) => void = () => {};
   onOpenTopicStateChanged: (topicId: number, scrollIndex: number, scrollOffset: number, filterMode: string) => void = () => {};
@@ -407,6 +514,7 @@ export struct TopicDetailView {
   onToggleFeedPaneCollapse: () => void = () => {};
   onSelectOpenTopic: (entry: OpenTopicTabEntry) => void = () => {};
   onCloseTopic: (topicId: number) => void = () => {};
+  onCloseAllTopics: () => void = () => {};
   onActionsWidthChange: (widthVp: number) => void = () => {};
   onModalOverlayChanged: (active: boolean) => void = () => {};
   onReload: () => void = () => {};
@@ -422,6 +530,7 @@ export struct TopicDetailView {
   onOpenImages: (images: RichImageItem[], index: number) => void = () => {};
   onSelectTag: (tag: string) => void = () => {};
   onSelectCategoryName: (catName: string) => void = () => {};
+  onTogglePinTopic: () => void = () => {};
   onToast: (msg: string) => void = () => {};
 
   private listScroller: Scroller = new Scroller();
@@ -432,6 +541,12 @@ export struct TopicDetailView {
   @State private searchKeyword: string = '';
   @State private searchMatchCursor: number = 0;
   @State private localHighlightFloor: number = 0;
+  @State @Watch('notifyModalOverlayState') private showPmMembers: boolean = false;
+  @State private pmMemberBusy: boolean = false;
+  @State private pmInviteName: string = '';
+  @State private pmConfirmRemove: string = '';
+  @State private pmMemberError: string = '';
+  private pmMemberEpoch: number = 0;
   @State @Watch('notifyModalOverlayState') private showNotifDialog: boolean = false;
   @State @Watch('notifyModalOverlayState') private showFloorNavigator: boolean = false;
   @State private returnFloorNumber: number = 0;
@@ -443,6 +558,7 @@ export struct TopicDetailView {
   @State private filterMode: 'all' | 'summary' | 'only_op' = 'all';
   @State private filterSwitching: boolean = false;
   @State private inPlaceRefreshing: boolean = false;
+  @State private lastRefreshFailed: boolean = false;
   @State private pullRefreshing: boolean = false;
   @State private pullRefreshStatus: RefreshStatus = RefreshStatus.Inactive;
   @State private pullOffsetVp: number = 0;
@@ -472,9 +588,16 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private showTocDialog: boolean = false;
   @State @Watch('notifyModalOverlayState') private revisionsPost: PostItem | null = null;
   @State @Watch('notifyModalOverlayState') private reactionUsersPost: PostItem | null = null;
-  @State @Watch('notifyModalOverlayState') private bookmarkPost: PostItem | null = null;
+  @State @Watch('notifyModalOverlayState') private bookmarkEditorTarget: BookmarkEditorTarget | null = null;
   @State @Watch('notifyModalOverlayState') private flagPost: PostItem | null = null;
   @State @Watch('notifyModalOverlayState') private inspectedBadge: GrantedBadgeItem | null = null;
+  @State private immersiveReaderActive: boolean = false;
+  @State @Watch('notifyModalOverlayState') private showImmersiveTypographySheet: boolean = false;
+  @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
+  @State private isListScrolling: boolean = false;
+  @State private measuredPaneWidthVp: number = 0;
+  @State private scrubPreviewFloor: number = 0;
+  private scrubStartFloor: number = 1;
   @State private dwellReadFloors: number[] = [];
   @State private pendingNewReplyCount: number = 0;
   @State private pendingNewReplyFirstFloor: number = 0;
@@ -487,7 +610,9 @@ export struct TopicDetailView {
   private cachedAllDetail: TopicDetail | null = null;
   private expectingFilterPropEcho: boolean = false;
   private timingTopicId: number = 0;
-  private timingEnteredAtMs: number = 0;
+  private timingGeneration: number = -1;
+  private lastReadingTickMs: number = 0;
+  private timingFloorTotals: Map<number, number> = new Map<number, number>();
   private timingFloorDwell: Map<number, number> = new Map<number, number>();
   private timingTickTimer: number = -1;
   private timingAccumulatedSinceFlushMs: number = 0;
@@ -496,6 +621,7 @@ export struct TopicDetailView {
   private livePollTimer: number = -1;
   private livePollInFlight: boolean = false;
   private livePollActiveUntilMs: number = 0;
+  private livePollIdleEmptyPolls: number = 0;
   private livePollFailures: number = 0;
   private livePollRetryAtMs: number = 0;
   private livePollStoppedForAuth: boolean = false;
@@ -550,12 +676,13 @@ export struct TopicDetailView {
   }
 
   private onAuthOwnerChanged(): void {
+    this.closePmMembers();
     const resetOccurred: boolean = TopicTimingsQueue.syncOwner(this.isLoggedIn, this.currentUsername);
-    if (resetOccurred || !this.isLoggedIn) {
-      this.timingFloorDwell = new Map<number, number>();
-      this.timingAccumulatedSinceFlushMs = 0;
-      this.timingUnreadRushPending = false;
-      this.timingTopicId = 0;
+    if (resetOccurred || !this.isLoggedIn || this.timingGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
+      this.resetReadingClock(0, Date.now());
+    }
+    if (this.isLoggedIn && this.currentUsername.length > 0 && this.detail !== null && this.timingTopicId === 0) {
+      this.resetReadingClock(this.detail.id, Date.now());
     }
   }
 
@@ -563,12 +690,14 @@ export struct TopicDetailView {
     if (this.disposed) {
       return;
     }
-    if (!this.appInForeground) {
+    if (!this.appInForeground || !this.paneActive) {
       this.flushTimingsNow(true);
+      // A retained ArkUI List need not emit onScrollIndex again on resume.
+      this.lastReadingTickMs = 0;
       this.stopTimingLoop();
     } else {
       const nowMs: number = Date.now();
-      this.timingEnteredAtMs = nowMs;
+      this.lastReadingTickMs = nowMs;
       this.lastScrolledAtMs = nowMs;
       TopicTimingsQueue.syncOwner(this.isLoggedIn, this.currentUsername);
       this.startTimingLoop();
@@ -711,6 +840,7 @@ export struct TopicDetailView {
   }
 
   private markLiveReplyActive(): void {
+    this.livePollIdleEmptyPolls = 0;
     this.livePollActiveUntilMs = Date.now() + TopicDetailView.LIVE_POLL_ACTIVE_WINDOW_MS;
   }
 
@@ -943,6 +1073,15 @@ export struct TopicDetailView {
     }
   }
 
+  private titleCapsule(secondary: boolean = false, interactive: boolean = false): TitleGlass {
+    const background = this.palette.isLightweight ? this.palette.elevatedCardSurface :
+      (this.palette.isDark ? '#C7101217' : '#CCFAFBFD');
+    const shadow = secondary ? (this.palette.isDark ? '#33000000' : '#0F0F172A') :
+      (this.palette.isDark ? '#40000000' : '#120F172A');
+    return new TitleGlass(this.palette, background, { width: 0.65, color: this.palette.hairline },
+      { radius: secondary ? 8 : 10, color: shadow, offsetX: 0, offsetY: 2 }, interactive && this.enableAnimations);
+  }
+
   private topBarClearanceVp(): number {
     const fallback: number = this.topAvoidVp + 54 + (this.keepOpenTopics && this.openTopics.length > 0 ? 56 : 0);
     return this.measuredTopBarHeightVp > fallback ? this.measuredTopBarHeightVp : fallback;
@@ -950,16 +1089,82 @@ export struct TopicDetailView {
 
   private notifyModalOverlayState(): void {
     const active: boolean = this.showFloorNavigator ||
-      this.showNotifDialog ||
+      this.showPmMembers || this.showNotifDialog ||
       this.showTocDialog ||
+      this.showImmersiveTypographySheet ||
+      this.showTopicExportSheet ||
       this.confirmUnbookmarkTopic ||
       this.pendingDeletePost !== null ||
       this.revisionsPost !== null ||
       this.reactionUsersPost !== null ||
-      this.bookmarkPost !== null ||
+      this.bookmarkEditorTarget !== null ||
       this.flagPost !== null ||
       this.inspectedBadge !== null;
     this.onModalOverlayChanged(active);
+  }
+
+  private readerPalette(): LinDoPalette {
+    return applyImmersivePaperPalette(this.palette, this.immersiveReaderActive, this.readerPaperMode);
+  }
+
+  private effectiveHorizontalInsetVp(): number {
+    const availW: number = this.measuredPaneWidthVp > 0 ? this.measuredPaneWidthVp : this.paneWidthVp;
+    return computeImmersiveHorizontalInsetVp(availW, 0, this.immersiveReaderActive, this.readerWidthMode);
+  }
+
+  private firstReplyFloorNumber(): number {
+    const posts: PostItem[] = this.filteredDisplayPosts();
+    for (let i = 0; i < posts.length; i++) {
+      if (posts[i].postNumber > 1 && posts[i].postType === 1) {
+        return posts[i].postNumber;
+      }
+    }
+    for (let i = 0; i < posts.length; i++) {
+      if (posts[i].postNumber > 1) {
+        return posts[i].postNumber;
+      }
+    }
+    return 2;
+  }
+
+  private shouldShowJumpToFirstComment(): boolean {
+    return !this.loading &&
+      this.detail !== null &&
+      this.currentReadingFloor() === 1 &&
+      this.returnFloorNumber <= 0 &&
+      !this.showResumedBanner &&
+      this.totalFloorCount() >= 2;
+  }
+
+  private shouldShowMiniTimeline(): boolean {
+    const availW: number = this.measuredPaneWidthVp > 0 ? this.measuredPaneWidthVp : this.paneWidthVp;
+    return availW >= 820 &&
+      this.flatPostStreamLayout &&
+      !this.immersiveReaderActive &&
+      this.detail !== null &&
+      this.detail.posts.length > 0;
+  }
+
+  private timelineCreatedAtText(): string {
+    if (this.detail === null) {
+      return '';
+    }
+    if (this.detail.topicMap !== null && this.detail.topicMap.createdAtIso.trim().length > 0) {
+      return this.detail.topicMap.createdAtIso;
+    }
+    const op: PostItem | null = this.findLoadedOpPost();
+    return op !== null ? op.createdAtIso : '';
+  }
+
+  private timelineLastPostedAtText(): string {
+    if (this.detail === null) {
+      return '';
+    }
+    if (this.detail.topicMap !== null && this.detail.topicMap.lastPostedAtIso.trim().length > 0) {
+      return this.detail.topicMap.lastPostedAtIso;
+    }
+    const posts: PostItem[] = this.detail.posts;
+    return posts.length > 0 ? posts[posts.length - 1].createdAtIso : '';
   }
 
   private onKeyboardHeightChanged(): void {
@@ -1253,8 +1458,8 @@ export struct TopicDetailView {
       this.flagPost = null;
       return true;
     }
-    if (this.bookmarkPost !== null) {
-      this.bookmarkPost = null;
+    if (this.bookmarkEditorTarget !== null) {
+      this.bookmarkEditorTarget = null;
       return true;
     }
     if (this.reactionUsersPost !== null) {
@@ -1269,8 +1474,20 @@ export struct TopicDetailView {
       this.inspectedBadge = null;
       return true;
     }
+    if (this.showTopicExportSheet) {
+      this.showTopicExportSheet = false;
+      return true;
+    }
+    if (this.showImmersiveTypographySheet) {
+      this.showImmersiveTypographySheet = false;
+      return true;
+    }
     if (this.showTocDialog) {
       this.showTocDialog = false;
+      return true;
+    }
+    if (this.showPmMembers) {
+      this.closePmMembers();
       return true;
     }
     if (this.showNotifDialog) {
@@ -1300,6 +1517,12 @@ export struct TopicDetailView {
   }
 
   private onDetailPropChanged(): void {
+    this.indexedPosts = null;
+    this.indexedStream = null;
+    this.indexById.clear();
+    this.byFloor.clear();
+    this.childrenByFloor.clear();
+    this.streamPositions.clear();
     const newId: number = this.detail !== null ? this.detail.id : 0;
     if (newId !== this.lastResetTopicId) {
       if (this.lastResetTopicId > 0) {
@@ -1315,8 +1538,10 @@ export struct TopicDetailView {
       this.floorPersistReady = false;
       this.loadingOpForEdit = false;
       this.lastResetTopicId = newId;
+      this.resetReadingClock(newId, Date.now());
       this.lastScrolledAtMs = Date.now();
       this.livePollFailures = 0;
+      this.livePollIdleEmptyPolls = 0;
       this.livePollRetryAtMs = 0;
       this.livePollActiveUntilMs = 0;
       this.livePollStoppedForAuth = false;
@@ -1349,6 +1574,10 @@ export struct TopicDetailView {
       this.tailFeedbackSeq += 1;
       this.aiSummaryVisible = false;
       this.aiSummaryLoading = false;
+      this.immersiveReaderActive = false;
+      this.showImmersiveTypographySheet = false;
+      this.showTopicExportSheet = false;
+      this.isListScrolling = false;
       this.aiSummaryText = '';
       this.aiSummaryRemote = false;
       this.expandTopBarTitle = false;
@@ -1360,6 +1589,7 @@ export struct TopicDetailView {
       this.highlightClearSeq += 1;
       this.scrollSettleSeq += 1;
       this.pullRefreshSafetySeq += 1;
+      this.closePmMembers();
       this.showNotifDialog = false;
       this.showFloorNavigator = false;
       this.showTocDialog = false;
@@ -1370,7 +1600,8 @@ export struct TopicDetailView {
       this.pmArchivedLocal = this.detail !== null ? this.detail.archived : false;
       this.revisionsPost = null;
       this.reactionUsersPost = null;
-      this.bookmarkPost = null;
+      this.bookmarkEditorTarget = null;
+      this.scrubPreviewFloor = 0;
       this.flagPost = null;
       this.inspectedBadge = null;
       this.dwellReadFloors = [];
@@ -1479,53 +1710,74 @@ export struct TopicDetailView {
     }
   }
 
+  private resetReadingClock(topicId: number, nowMs: number): void {
+    this.timingGeneration = ArkWebApiBridge.shared().getSessionGen();
+    this.timingTopicId = topicId;
+    this.lastReadingTickMs = this.appInForeground && this.paneActive ? nowMs : 0;
+    this.timingFloorDwell.clear();
+    this.timingFloorTotals.clear();
+    this.lastTimingFlushAtMs = 0;
+    this.timingAccumulatedSinceFlushMs = 0;
+    this.timingUnreadRushPending = false;
+  }
+
+  private accrueVisibleReading(nowMs: number): void {
+    const previous: number = this.lastReadingTickMs;
+    this.lastReadingTickMs = nowMs;
+    if (previous <= 0 || nowMs <= previous || this.timingTopicId <= 0 || this.visibleFloors.length === 0 ||
+      (nowMs - this.lastScrolledAtMs) > TopicDetailView.TIMING_PAUSE_UNLESS_SCROLLED_MS) {
+      return;
+    }
+    // Clamp a delayed timer just like Android ScreenTrackEngine. The topic clock runs once for all visible floors.
+    const delta: number = Math.min(3000, nowMs - previous);
+    this.timingAccumulatedSinceFlushMs += delta;
+    for (let i = 0; i < this.visibleFloors.length; i++) {
+      const floor: number = this.visibleFloors[i];
+      const total: number = this.timingFloorTotals.get(floor) ?? 0;
+      const credited: number = Math.min(delta, TopicDetailView.TIMING_MAX_PER_POST_MS - total);
+      if (floor <= 0 || credited <= 0) {
+        continue;
+      }
+      this.timingFloorTotals.set(floor, total + credited);
+      this.timingFloorDwell.set(floor, (this.timingFloorDwell.get(floor) ?? 0) + credited);
+      if (total < TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS &&
+        total + credited >= TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS &&
+        this.detail !== null && this.detail.id === this.timingTopicId && floor > this.detail.lastReadPostNumber) {
+        if (!this.dwellReadFloors.includes(floor)) {
+          this.dwellReadFloors = this.dwellReadFloors.concat([floor]);
+        }
+        if (!this.alreadyReadPosts.has(floor)) {
+          this.timingUnreadRushPending = true;
+        }
+      }
+    }
+  }
+
   private startTimingLoop(): void {
     this.stopTimingLoop();
-    if (this.disposed || !this.appInForeground) {
+    if (this.disposed || !this.appInForeground || !this.paneActive) {
       return;
     }
     this.lastScrolledAtMs = Date.now();
+    this.lastReadingTickMs = this.lastScrolledAtMs;
+    if (this.detail !== null && this.timingTopicId !== this.detail.id) {
+      this.resetReadingClock(this.detail.id, this.lastReadingTickMs);
+    }
     this.timingTickTimer = setInterval(() => {
-      if (this.disposed || !this.appInForeground || this.detail === null || !this.isLoggedIn) {
+      if (this.disposed || !this.appInForeground || !this.paneActive || this.detail === null || !this.isLoggedIn) {
         return;
       }
       const nowMs: number = Date.now();
       if (this.timingTopicId !== this.detail.id) {
         this.flushTimingsNow(true);
-        this.timingTopicId = this.detail.id;
-        this.timingEnteredAtMs = nowMs;
-        this.timingAccumulatedSinceFlushMs = 0;
-        this.timingUnreadRushPending = false;
-        this.timingFloorDwell = new Map<number, number>();
+        this.resetReadingClock(this.detail.id, nowMs);
       }
-      // 对齐 Android ScreenTrackEngine `PAUSE_UNLESS_SCROLLED_MS = 180_000ms`：
-      // 超过 3 分钟未滚动/触摸时暂停停留计时累积，防止静置屏幕虚增阅读时长。
-      const isIdlePaused: boolean = (nowMs - this.lastScrolledAtMs) > TopicDetailView.TIMING_PAUSE_UNLESS_SCROLLED_MS;
-      if (!isIdlePaused) {
-        this.timingAccumulatedSinceFlushMs += 1000;
-        for (let i = 0; i < this.visibleFloors.length; i++) {
-          const pnum: number = this.visibleFloors[i];
-          const prev: number = this.timingFloorDwell.get(pnum) ?? 0;
-          const nextMs: number = prev < TopicDetailView.TIMING_MAX_PER_POST_MS ? prev + 1000 : prev;
-          if (prev < TopicDetailView.TIMING_MAX_PER_POST_MS) {
-            this.timingFloorDwell.set(pnum, nextMs);
-          }
-          // 1s 停留即触发本地未读消退与未读加速上报（对齐 Android ScreenTrackEngine 1s 阈值）
-          if (nextMs >= TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS) {
-            if (pnum > this.detail.lastReadPostNumber && !this.dwellReadFloors.includes(pnum)) {
-              this.dwellReadFloors = this.dwellReadFloors.concat([pnum]);
-            }
-            if (!this.alreadyReadPosts.has(pnum)) {
-              this.timingUnreadRushPending = true;
-            }
-          }
-        }
-        const dueIntervalFlush: boolean = this.timingAccumulatedSinceFlushMs >= TopicDetailView.TIMING_FLUSH_INTERVAL_MS;
-        const dueUnreadRush: boolean = this.timingUnreadRushPending &&
-          (this.lastTimingFlushAtMs <= 0 || (nowMs - this.lastTimingFlushAtMs) >= TopicDetailView.MIN_RUSH_FLUSH_GAP_MS);
-        if (dueIntervalFlush || dueUnreadRush) {
-          this.flushTimingsNow(false);
-        }
+      this.accrueVisibleReading(nowMs);
+      const dueIntervalFlush: boolean = this.timingAccumulatedSinceFlushMs >= TopicDetailView.TIMING_FLUSH_INTERVAL_MS;
+      const dueUnreadRush: boolean = this.timingUnreadRushPending &&
+        (this.lastTimingFlushAtMs <= 0 || (nowMs - this.lastTimingFlushAtMs) >= TopicDetailView.MIN_RUSH_FLUSH_GAP_MS);
+      if (dueIntervalFlush || dueUnreadRush) {
+        this.flushTimingsNow(false);
       }
       if (TopicTimingsQueue.hasPending()) {
         TopicTimingsQueue.drain();
@@ -1551,13 +1803,18 @@ export struct TopicDetailView {
       clearTimeout(this.livePollTimer);
       this.livePollTimer = -1;
     }
-    if (this.disposed || !this.appInForeground || this.detail === null || this.livePollStoppedForAuth) {
+    if (this.disposed || !this.appInForeground || !this.paneActive || this.detail === null || this.livePollStoppedForAuth) {
       return;
     }
     const nowMs: number = Date.now();
+    const idleMultiplier: number = Math.min(5, this.livePollIdleEmptyPolls + 1);
+    const fallbackIdleMs: number = Math.min(
+      TopicDetailView.LIVE_POLL_MAX_BACKOFF_MS,
+      TopicDetailView.LIVE_POLL_QUIET_MS * idleMultiplier
+    );
     const baseCadenceMs: number = nowMs < this.livePollActiveUntilMs
       ? TopicDetailView.LIVE_POLL_ACTIVE_MS
-      : TopicDetailView.LIVE_POLL_QUIET_MS;
+      : fallbackIdleMs;
     const rateRemMs: number = Math.max(0, DiscourseClient.getServerRateLimitUntilMs() - nowMs);
     const cfRemMs: number = Math.max(0, DiscourseClient.getCfBlockUntilMs() - nowMs);
     const retryRemMs: number = Math.max(0, this.livePollRetryAtMs - nowMs);
@@ -1567,7 +1824,7 @@ export struct TopicDetailView {
       : Math.max(baseCadenceMs, cooldownMs);
     this.livePollTimer = setTimeout(() => {
       this.livePollTimer = -1;
-      if (!this.disposed && this.appInForeground) {
+      if (!this.disposed && this.appInForeground && this.paneActive) {
         this.pollTailUpdates();
       }
     }, Math.max(1000, waitMs));
@@ -1703,6 +1960,7 @@ export struct TopicDetailView {
     const prevMode: 'all' | 'summary' | 'only_op' = this.filterMode;
     const reqSeq: number = ++this.refreshReqSeq;
 
+    this.lastRefreshFailed = false;
     this.inPlaceRefreshing = true;
     if (fromPull) {
       this.pullRefreshing = true;
@@ -1718,6 +1976,7 @@ export struct TopicDetailView {
       }
       return;
     }
+    this.lastRefreshFailed = !res.ok || res.data === null;
     this.inPlaceRefreshing = false;
     this.clearPullRefreshState();
 
@@ -1751,6 +2010,7 @@ export struct TopicDetailView {
       this.pendingNewReplyFirstFloor = 0;
       this.livePollStoppedForAuth = false;
       this.livePollFailures = 0;
+      this.livePollIdleEmptyPolls = 0;
       this.livePollRetryAtMs = 0;
       this.onDetailUpdated(nextDetail, prevMode !== 'all');
       this.scheduleNextLivePoll();
@@ -1778,7 +2038,7 @@ export struct TopicDetailView {
     const prevLoadedIds: Set<number> = new Set<number>(this.detail.posts.map((p: PostItem) => p.id));
     this.tailRefreshing = true;
     const res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(topicIdSnap, 0, '', false, false, false);
-    if (this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
+    if (!this.paneActive || this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
       if (!this.disposed) {
         this.tailRefreshing = false;
       }
@@ -1812,7 +2072,7 @@ export struct TopicDetailView {
     }
     const batch: number[] = newTailIds.slice(0, 20);
     const postsRes: ApiResult<PostItem[]> = await DiscourseClient.fetchTopicPostsByIds(topicIdSnap, batch);
-    if (this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
+    if (!this.paneActive || this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
       if (!this.disposed) {
         this.tailRefreshing = false;
       }
@@ -1844,14 +2104,14 @@ export struct TopicDetailView {
   private async pollTailUpdates(): Promise<void> {
     if (
       this.disposed ||
-      !this.appInForeground ||
+      !this.appInForeground || !this.paneActive ||
       this.detail === null ||
       this.loading ||
       this.filterMode !== 'all' ||
       this.livePollInFlight ||
       this.livePollStoppedForAuth
     ) {
-      if (!this.disposed && this.appInForeground && !this.livePollStoppedForAuth) {
+      if (!this.disposed && this.appInForeground && this.paneActive && !this.livePollStoppedForAuth) {
         this.scheduleNextLivePoll();
       }
       return;
@@ -1880,7 +2140,7 @@ export struct TopicDetailView {
       res = new ApiResult<PostItem[]>(false, null, 0, 'poll_exception');
     }
     this.livePollInFlight = false;
-    if (this.disposed || this.detail === null || this.detail.id !== topicIdSnap || this.filterMode !== 'all') {
+    if (!this.paneActive || this.disposed || this.detail === null || this.detail.id !== topicIdSnap || this.filterMode !== 'all') {
       return;
     }
     if (!res.ok || res.data === null) {
@@ -1920,9 +2180,13 @@ export struct TopicDetailView {
       }
     }
     if (fresh.length === 0) {
+      if (nowMs >= this.livePollActiveUntilMs) {
+        this.livePollIdleEmptyPolls = Math.min(4, this.livePollIdleEmptyPolls + 1);
+      }
       this.scheduleNextLivePoll();
       return;
     }
+    this.livePollIdleEmptyPolls = 0;
     fresh.sort((a: PostItem, b: PostItem) => a.postNumber - b.postNumber);
 
     const maxLoadedFloor: number = this.detail.posts.length > 0
@@ -1996,14 +2260,17 @@ export struct TopicDetailView {
   }
 
   private flushTimingsNow(force: boolean = false): void {
-    if (TopicTimingsQueue.syncOwner(this.isLoggedIn, this.currentUsername)) {
-      this.timingFloorDwell = new Map<number, number>();
-      this.timingAccumulatedSinceFlushMs = 0;
-      this.timingUnreadRushPending = false;
-      this.timingTopicId = 0;
-    }
-    if (!this.isLoggedIn || this.timingTopicId <= 0) {
+    if (!ArkWebApiBridge.shared().matchesAccount(this.currentUsername, this.timingGeneration)) {
       return;
+    }
+    if (TopicTimingsQueue.syncOwner(this.isLoggedIn, this.currentUsername)) {
+      this.resetReadingClock(0, Date.now());
+    }
+    if (!this.isLoggedIn || this.currentUsername.length === 0 || this.timingTopicId <= 0) {
+      return;
+    }
+    if (force && this.lastReadingTickMs > 0) {
+      this.accrueVisibleReading(Date.now());
     }
     if (this.timingFloorDwell.size === 0) {
       if (TopicTimingsQueue.hasPending()) {
@@ -2018,25 +2285,23 @@ export struct TopicDetailView {
     const payload: Map<number, number> = new Map<number, number>();
     const flushedFloors: number[] = [];
     this.timingFloorDwell.forEach((ms: number, floor: number) => {
-      if (force || !this.alreadyReadPosts.has(floor) || ms >= TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS) {
-        if (ms > 0) {
-          payload.set(floor, ms);
-          flushedFloors.push(floor);
-        }
+      if (ms > 0) {
+        payload.set(floor, ms);
+        flushedFloors.push(floor);
       }
     });
     if (payload.size === 0) {
       return;
     }
-    const elapsed: number = Math.max(0, nowMs - this.timingEnteredAtMs);
-    // 先合并入账号隔离的持久化重传队列，再清空本地增量缓冲（确保 429/CF/临时失败不丢失已读进度）
-    TopicTimingsQueue.consolidateBatch(this.timingTopicId, elapsed, payload);
+    // Only credit active time. Wall time since a prior flush includes background and idle periods.
+    TopicTimingsQueue.consolidateBatch(this.timingTopicId, this.timingAccumulatedSinceFlushMs, payload);
     for (let i = 0; i < flushedFloors.length; i++) {
       this.timingFloorDwell.delete(flushedFloors[i]);
-      this.alreadyReadPosts.add(flushedFloors[i]);
+      if ((this.timingFloorTotals.get(flushedFloors[i]) ?? 0) >= TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS) {
+        this.alreadyReadPosts.add(flushedFloors[i]);
+      }
     }
     this.lastTimingFlushAtMs = nowMs;
-    this.timingEnteredAtMs = nowMs;
     this.timingAccumulatedSinceFlushMs = 0;
     this.timingUnreadRushPending = false;
     TopicTimingsQueue.drain();
@@ -2081,10 +2346,7 @@ export struct TopicDetailView {
     if (this.detail === null || this.detail.posts.length === 0 || this.filterMode !== 'all') {
       return [];
     }
-    const loadedSet: Set<number> = new Set<number>();
-    for (let i = 0; i < this.detail.posts.length; i++) {
-      loadedSet.add(this.detail.posts[i].id);
-    }
+    this.ensurePostIndex();
     const lastId: number = this.detail.posts[this.detail.posts.length - 1].id;
     const idx: number = this.detail.streamIds.indexOf(lastId);
     if (idx < 0 || idx >= this.detail.streamIds.length - 1) {
@@ -2092,23 +2354,50 @@ export struct TopicDetailView {
     }
     const out: number[] = [];
     for (let i = idx + 1; i < this.detail.streamIds.length; i++) {
-      if (!loadedSet.has(this.detail.streamIds[i])) {
+      if (!this.indexById.has(this.detail.streamIds[i])) {
         out.push(this.detail.streamIds[i]);
       }
     }
     return out;
   }
 
-  private findPostIndexById(postId: number): number {
-    if (this.detail === null || postId <= 0) {
-      return -1;
+  // Detail updates replace the posts/stream snapshots. Build each index once
+  // per snapshot so recycled rows can resolve live data without scanning the list.
+  private indexedPosts: PostItem[] | null = null;
+  private indexedStream: number[] | null = null;
+  private indexById: Map<number, number> = new Map<number, number>();
+  private byFloor: Map<number, PostItem> = new Map<number, PostItem>();
+  private childrenByFloor: Map<number, PostItem[]> = new Map<number, PostItem[]>();
+  private streamPositions: Map<number, number> = new Map<number, number>();
+
+  private ensurePostIndex(): void {
+    const posts: PostItem[] | null = this.detail === null ? null : this.detail.posts;
+    if (posts === this.indexedPosts) {
+      return;
     }
-    for (let i = 0; i < this.detail.posts.length; i++) {
-      if (this.detail.posts[i].id === postId) {
-        return i;
+    this.indexedPosts = posts;
+    this.indexById.clear();
+    this.byFloor.clear();
+    this.childrenByFloor.clear();
+    if (posts === null) {
+      return;
+    }
+    for (let i = 0; i < posts.length; i++) {
+      const post: PostItem = posts[i];
+      this.indexById.set(post.id, i);
+      this.byFloor.set(post.postNumber, post);
+      const parent: number = post.replyToPostNumber;
+      if (parent > 0 && parent !== post.postNumber) {
+        const children: PostItem[] = this.childrenByFloor.get(parent) ?? [];
+        children.push(post);
+        this.childrenByFloor.set(parent, children);
       }
     }
-    return -1;
+  }
+
+  private findPostIndexById(postId: number): number {
+    this.ensurePostIndex();
+    return postId > 0 ? (this.indexById.get(postId) ?? -1) : -1;
   }
 
   /**
@@ -2125,18 +2414,21 @@ export struct TopicDetailView {
     }
     const curId: number = posts[postIndex].id;
     const nextId: number = posts[postIndex + 1].id;
-    const idxA: number = this.detail.streamIds.indexOf(curId);
-    const idxB: number = this.detail.streamIds.indexOf(nextId);
+    if (this.indexedStream !== this.detail.streamIds) {
+      this.indexedStream = this.detail.streamIds;
+      this.streamPositions.clear();
+      for (let i = 0; i < this.detail.streamIds.length; i++) {
+        this.streamPositions.set(this.detail.streamIds[i], i);
+      }
+    }
+    const idxA: number = this.streamPositions.get(curId) ?? -1;
+    const idxB: number = this.streamPositions.get(nextId) ?? -1;
     if (idxA < 0 || idxB <= idxA + 1) {
       return [];
     }
-    const loadedSet: Set<number> = new Set<number>();
-    for (let i = 0; i < posts.length; i++) {
-      loadedSet.add(posts[i].id);
-    }
     const out: number[] = [];
     for (let i = idxA + 1; i < idxB; i++) {
-      if (!loadedSet.has(this.detail.streamIds[i])) {
+      if (!this.indexById.has(this.detail.streamIds[i])) {
         out.push(this.detail.streamIds[i]);
       }
     }
@@ -2164,7 +2456,100 @@ export struct TopicDetailView {
     return out;
   }
 
-  private async loadMiddleGapAfterPost(postId: number): Promise<void> {
+  private pruneMissingStreamIds(streamIds: number[], requestedBatch: number[], returnedPosts: PostItem[]): number[] {
+    if (requestedBatch.length === 0 || streamIds.length === 0) {
+      return streamIds;
+    }
+    const returnedSet: Set<number> = new Set<number>();
+    for (let i = 0; i < returnedPosts.length; i++) {
+      returnedSet.add(returnedPosts[i].id);
+    }
+    const missingSet: Set<number> = new Set<number>();
+    for (let i = 0; i < requestedBatch.length; i++) {
+      const rid: number = requestedBatch[i];
+      if (!returnedSet.has(rid)) {
+        missingSet.add(rid);
+      }
+    }
+    if (missingSet.size === 0) {
+      return streamIds;
+    }
+    const pruned: number[] = [];
+    for (let i = 0; i < streamIds.length; i++) {
+      if (!missingSet.has(streamIds[i])) {
+        pruned.push(streamIds[i]);
+      }
+    }
+    return pruned;
+  }
+
+  private captureAnchorPostViewportY(anchorPostId: number): number {
+    const fallbackY: number = this.topBarClearanceVp();
+    if (anchorPostId <= 0) {
+      return fallbackY;
+    }
+    const idx: number = this.findPostIndexById(anchorPostId);
+    if (idx < 0) {
+      return fallbackY;
+    }
+    const listIdx: number = idx + (this.earlierUnloadedIds().length > 0 ? 2 : 1);
+    try {
+      const rect: RectResult = this.listScroller.getItemRect(listIdx);
+      if (Number.isFinite(rect.y)) {
+        return rect.y;
+      }
+    } catch (_err) {
+      // fallback to topBarClearanceVp
+    }
+    return fallbackY;
+  }
+
+  private restoreAnchorPostViewportY(topicIdSnap: number, anchorPostId: number, anchorTopY: number): void {
+    if (anchorPostId <= 0) {
+      return;
+    }
+    const settleSnap: number = ++this.scrollSettleSeq;
+    this.scheduleSafeTimeout(() => {
+      if (settleSnap !== this.scrollSettleSeq || this.detail === null || this.detail.id !== topicIdSnap) {
+        return;
+      }
+      const newIdx: number = this.findPostIndexById(anchorPostId);
+      if (newIdx >= 0) {
+        const hasMoreEarlier: boolean = this.earlierUnloadedIds().length > 0;
+        const targetListIdx: number = newIdx + (hasMoreEarlier ? 2 : 1);
+        try {
+          this.listScroller.scrollToIndex(
+            targetListIdx,
+            false,
+            ScrollAlign.START,
+            { extraOffset: LengthMetrics.vp(-anchorTopY) }
+          );
+        } catch (_err) {
+          // ignore if List scroller is not yet bound
+        }
+      }
+    }, 16);
+  }
+
+  private mergeJumpWindowDetail(existing: TopicDetail, incoming: TopicDetail): TopicDetail {
+    const mergedPosts: PostItem[] = this.mergePostsInOrder(existing.posts, incoming.posts);
+    const merged: TopicDetail = incoming.cloneWithPosts(mergedPosts);
+    if (existing.streamIds.length > incoming.streamIds.length) {
+      merged.streamIds = existing.streamIds.slice();
+    }
+    if (existing.hasSummary && !merged.hasSummary) {
+      merged.hasSummary = true;
+    }
+    if (merged.bookmarkId <= 0 && existing.bookmarkId > 0 && merged.bookmarked) {
+      merged.bookmarkId = existing.bookmarkId;
+    }
+    if (merged.suggestedTopics.length === 0 && existing.suggestedTopics.length > 0) {
+      merged.suggestedTopics = existing.suggestedTopics.slice();
+    }
+    return merged;
+  }
+
+  private async loadMiddleGapAfterPost(postId: number, fromBelow: boolean = false): Promise<void> {
     if (this.detail === null) {
       return;
     }
@@ -2174,9 +2559,20 @@ export struct TopicDetailView {
       return;
     }
     const topicIdSnap: number = this.detail.id;
+    const postIdx: number = this.findPostIndexById(postId);
+    const postListIdx: number = postIdx >= 0 ? (postIdx + (this.earlierUnloadedIds().length > 0 ? 2 : 1)) : -1;
+    const effectiveFromBelow: boolean = fromBelow || (postListIdx >= 0 && this.firstVisibleIdx > postListIdx);
+    let anchorPostId: number = 0;
+    let anchorTopY: number = this.topBarClearanceVp();
+    if (effectiveFromBelow && postIdx >= 0 && postIdx + 1 < this.detail.posts.length) {
+      anchorPostId = this.detail.posts[postIdx + 1].id;
+      anchorTopY = this.captureAnchorPostViewportY(anchorPostId);
+    }
     this.loadingGapKeys = this.loadingGapKeys.concat([key]);
     this.failedGapKeys = this.removeKeyFromList(this.failedGapKeys, key);
-    const batch: number[] = gapIds.slice(0, 20);
+    const batch: number[] = effectiveFromBelow
+      ? gapIds.slice(Math.max(0, gapIds.length - 20))
+      : gapIds.slice(0, 20);
     const res: ApiResult<PostItem[]> = await DiscourseClient.fetchTopicPostsByIds(topicIdSnap, batch);
     if (this.disposed) {
       return;
@@ -2185,10 +2581,17 @@ export struct TopicDetailView {
     if (this.detail === null || this.detail.id !== topicIdSnap) {
       return;
     }
-    if (res.ok && res.data !== null && res.data.length > 0) {
-      const merged: PostItem[] = this.mergePostsInOrder(this.detail.posts, res.data);
+    if (res.ok && res.data !== null) {
+      const nextStream: number[] = this.pruneMissingStreamIds(this.detail.streamIds, batch, res.data);
+      const merged: PostItem[] = res.data.length > 0
+        ? this.mergePostsInOrder(this.detail.posts, res.data)
+        : this.detail.posts;
       const updated: TopicDetail = this.detail.cloneWithPosts(merged);
+      updated.streamIds = nextStream;
       this.emitDetailMutation(updated);
+      if (effectiveFromBelow && anchorPostId > 0 && res.data.length > 0) {
+        this.restoreAnchorPostViewportY(topicIdSnap, anchorPostId, anchorTopY);
+      }
     } else if (res.challengeRequired) {
       this.onTriggerVerify();
     } else {
@@ -2211,6 +2614,7 @@ export struct TopicDetailView {
     const topicIdSnap: number = this.detail.id;
     const anchorPostIdx: number = Math.max(0, Math.min(this.detail.posts.length - 1, this.firstVisibleIdx - 2));
     const anchorPostId: number = this.detail.posts.length > 0 ? this.detail.posts[anchorPostIdx].id : 0;
+    const anchorTopY: number = this.captureAnchorPostViewportY(anchorPostId);
     this.loadingEarlier = true;
     this.earlierError = '';
     this.earlierNeedsVerify = false;
@@ -2224,33 +2628,20 @@ export struct TopicDetailView {
     if (this.detail === null || this.detail.id !== topicIdSnap) {
       return;
     }
-    if (res.ok && res.data !== null && res.data.length > 0) {
-      this.armSuppressAutoLoadEarlier(1000);
-      const merged: PostItem[] = this.mergePostsInOrder(this.detail.posts, res.data);
-      const updated: TopicDetail = this.detail.cloneWithPosts(merged);
-      this.emitDetailMutation(updated);
-      if (anchorPostId > 0) {
-        const settleSnap: number = ++this.scrollSettleSeq;
-        this.scheduleSafeTimeout(() => {
-          if (settleSnap !== this.scrollSettleSeq || this.detail === null || this.detail.id !== topicIdSnap) {
-            return;
-          }
-          const newIdx: number = this.findPostIndexById(anchorPostId);
-          if (newIdx >= 0) {
-            const hasMoreEarlier: boolean = this.earlierUnloadedIds().length > 0;
-            const targetListIdx: number = newIdx + (hasMoreEarlier ? 2 : 1);
-            try {
-              this.listScroller.scrollToIndex(
-                targetListIdx,
-                false,
-                ScrollAlign.START,
-                { extraOffset: LengthMetrics.vp(-this.topBarClearanceVp()) }
-              );
-            } catch (_err) {
-              // ignore if List scroller is not yet bound
-            }
-          }
-        }, 16);
+    if (res.ok && res.data !== null) {
+      const nextStream: number[] = this.pruneMissingStreamIds(this.detail.streamIds, batch, res.data);
+      if (res.data.length > 0) {
+        this.armSuppressAutoLoadEarlier(1000);
+        const merged: PostItem[] = this.mergePostsInOrder(this.detail.posts, res.data);
+        const updated: TopicDetail = this.detail.cloneWithPosts(merged);
+        updated.streamIds = nextStream;
+        this.emitDetailMutation(updated);
+        this.restoreAnchorPostViewportY(topicIdSnap, anchorPostId, anchorTopY);
+      } else if (nextStream.length !== this.detail.streamIds.length) {
+        // 请求批次内的楼层均已删除/隐藏，剔除幽灵 ID 防止无限触发顶部加载
+        const updated: TopicDetail = this.detail.cloneWithPosts(this.detail.posts);
+        updated.streamIds = nextStream;
+        this.emitDetailMutation(updated);
       }
     } else if (res.challengeRequired) {
       this.earlierNeedsVerify = true;
@@ -2280,10 +2671,16 @@ export struct TopicDetailView {
     if (this.detail === null || this.detail.id !== topicIdSnap) {
       return;
     }
-    if (res.ok && res.data !== null && res.data.length > 0) {
-      const merged: PostItem[] = this.mergePostsInOrder(this.detail.posts, res.data);
-      const updated: TopicDetail = this.detail.cloneWithPosts(merged);
-      this.emitDetailMutation(updated);
+    if (res.ok && res.data !== null) {
+      const nextStream: number[] = this.pruneMissingStreamIds(this.detail.streamIds, batch, res.data);
+      const merged: PostItem[] = res.data.length > 0
+        ? this.mergePostsInOrder(this.detail.posts, res.data)
+        : this.detail.posts;
+      if (res.data.length > 0 || nextStream.length !== this.detail.streamIds.length) {
+        const updated: TopicDetail = this.detail.cloneWithPosts(merged);
+        updated.streamIds = nextStream;
+        this.emitDetailMutation(updated);
+      }
     } else if (res.challengeRequired) {
       this.laterNeedsVerify = true;
     } else if (!res.ok) {
@@ -2316,41 +2713,18 @@ export struct TopicDetailView {
   }
 
   private findLoadedPostByNumber(postNumber: number): PostItem | null {
-    if (this.detail === null || postNumber <= 0) {
-      return null;
-    }
-    for (let i = 0; i < this.detail.posts.length; i++) {
-      if (this.detail.posts[i].postNumber === postNumber) {
-        return this.detail.posts[i];
-      }
-    }
-    return null;
+    this.ensurePostIndex();
+    return postNumber > 0 ? (this.byFloor.get(postNumber) ?? null) : null;
   }
 
   private findLocalChildReplies(parentPostNumber: number): PostItem[] {
-    if (this.detail === null || parentPostNumber <= 0) {
-      return [];
-    }
-    const out: PostItem[] = [];
-    for (let i = 0; i < this.detail.posts.length; i++) {
-      const p: PostItem = this.detail.posts[i];
-      if (p.replyToPostNumber === parentPostNumber && p.postNumber !== parentPostNumber) {
-        out.push(p);
-      }
-    }
-    return out;
+    this.ensurePostIndex();
+    return this.childrenByFloor.get(parentPostNumber) ?? [];
   }
 
   private resolveLivePostById(postId: number, fallback: PostItem): PostItem {
-    if (this.detail === null) {
-      return fallback;
-    }
-    for (let i = 0; i < this.detail.posts.length; i++) {
-      if (this.detail.posts[i].id === postId) {
-        return this.detail.posts[i];
-      }
-    }
-    return fallback;
+    const index: number = this.findPostIndexById(postId);
+    return index >= 0 && this.detail !== null ? this.detail.posts[index] : fallback;
   }
 
   private async jumpToFloor(
@@ -2384,8 +2758,12 @@ export struct TopicDetailView {
     }
     const reqSeq: number = ++this.jumpReqSeq;
     this.fetchingJumpWindow = true;
-    // 无损窗口加载：保留已加载楼层，中间缝隙由 middleGap 自动呈现
-    if (this.filterMode === 'all' && this.detail.streamIds.length >= clamped) {
+    // 无损窗口加载：保留已加载楼层，中间缝隙由 middleGap 自动呈现；
+    // 末楼跳转 (`alignTail`) 需确保 streamIds 完整，避免流截断时跳到伪末尾。
+    const canFastStreamJump: boolean = this.filterMode === 'all' &&
+      this.detail.streamIds.length >= clamped &&
+      (!alignTail || this.detail.streamIds.length >= this.detail.postsCount);
+    if (canFastStreamJump) {
       const targetStreamIdx: number = alignTail
         ? Math.max(0, this.detail.streamIds.length - 1)
         : (clamped - 1);
@@ -2446,9 +2824,12 @@ export struct TopicDetailView {
       return;
     }
     if (res.ok && res.data !== null) {
+      const mergedDetail: TopicDetail = this.filterMode === 'all'
+        ? this.mergeJumpWindowDetail(this.detail, res.data)
+        : res.data;
       this.filterMode = 'all';
-      this.cachedAllDetail = res.data;
-      this.onDetailUpdated(res.data, false);
+      this.cachedAllDetail = mergedDetail;
+      this.onDetailUpdated(mergedDetail, false);
       this.scheduleHighlightAutoClear(clamped);
       this.scheduleSafeTimeout(() => {
         if (this.detail !== null && this.detail.id === topicIdSnap) {
@@ -2547,17 +2928,67 @@ export struct TopicDetailView {
       return;
     }
     const topicIdSnap: number = this.detail.id;
-    const res: ApiResult<boolean> = await DiscourseClient.toggleTopicBookmark(topicIdSnap, this.detail.bookmarked);
+    let firstPostId: number = 0;
+    for (let i = 0; i < this.detail.posts.length; i++) {
+      if (this.detail.posts[i].postNumber === 1 && this.detail.posts[i].id > 0) {
+        firstPostId = this.detail.posts[i].id;
+        break;
+      }
+    }
+    if (firstPostId <= 0 && this.detail.streamIds.length > 0) {
+      firstPostId = this.detail.streamIds[0];
+    }
+    const existingBmId: number = this.detail.bookmarkId > 0
+      ? this.detail.bookmarkId
+      : DiscourseClient.getCachedTopicBookmarkId(topicIdSnap);
+    const res: ApiResult<boolean> = await DiscourseClient.toggleTopicBookmark(
+      topicIdSnap,
+      this.detail.bookmarked,
+      firstPostId,
+      existingBmId
+    );
     if (this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
       return;
     }
     if (res.ok && res.data !== null) {
       const bookmarkedVal: boolean = res.data;
-      const updated: TopicDetail = this.detail.cloneWithPosts(this.detail.posts);
+      const nextBmId: number = bookmarkedVal ? DiscourseClient.getCachedTopicBookmarkId(topicIdSnap) : 0;
+      const syncPosts = (posts: PostItem[]): PostItem[] => {
+        if (firstPostId <= 0) {
+          return posts;
+        }
+        let changed: boolean = false;
+        const out: PostItem[] = posts.map((p: PostItem) => {
+          if (p.id === firstPostId) {
+            changed = true;
+            const c: PostItem = p.cloneUpdated();
+            c.bookmarked = bookmarkedVal;
+            c.bookmarkId = nextBmId;
+            if (!bookmarkedVal) {
+              c.bookmarkName = '';
+              c.bookmarkReminderAtIso = '';
+            }
+            return c;
+          }
+          return p;
+        });
+        return changed ? out : posts;
+      };
+      const updated: TopicDetail = this.detail.cloneWithPosts(syncPosts(this.detail.posts));
       updated.bookmarked = bookmarkedVal;
+      updated.bookmarkId = nextBmId;
+      if (!bookmarkedVal) {
+        updated.bookmarkName = '';
+        updated.bookmarkReminderAtIso = '';
+      }
       this.emitDetailMutation(updated, (all: TopicDetail): TopicDetail => {
-        const nextAll: TopicDetail = all.cloneWithPosts(all.posts);
+        const nextAll: TopicDetail = all.cloneWithPosts(syncPosts(all.posts));
         nextAll.bookmarked = bookmarkedVal;
+        nextAll.bookmarkId = nextBmId;
+        if (!bookmarkedVal) {
+          nextAll.bookmarkName = '';
+          nextAll.bookmarkReminderAtIso = '';
+        }
         return nextAll;
       });
       this.onToast(bookmarkedVal ? '已收藏话题' : '已移除话题收藏');
@@ -2572,8 +3003,159 @@ export struct TopicDetailView {
     return this.detail !== null && this.detail.archetype === 'private_message';
   }
 
+  private knownBookmarkNamesForEditor(): string[] {
+    const out: string[] = [];
+    if (this.detail === null) {
+      return out;
+    }
+    if (this.detail.bookmarkName.trim().length > 0) {
+      out.push(this.detail.bookmarkName.trim());
+    }
+    for (let i = 0; i < this.detail.posts.length; i++) {
+      const nm: string = this.detail.posts[i].bookmarkName.trim();
+      if (nm.length > 0) {
+        out.push(nm);
+      }
+    }
+    return out;
+  }
+
+  private jumpToTopFloor(): void {
+    this.dismissResumedBanner();
+    const visiblePosts: PostItem[] = this.filteredDisplayPosts();
+    let hasOpInVisible: boolean = false;
+    for (let i = 0; i < visiblePosts.length; i++) {
+      if (visiblePosts[i].postNumber === 1) {
+        hasOpInVisible = true;
+        break;
+      }
+    }
+    if (hasOpInVisible) {
+      try {
+        this.listScroller.scrollToIndex(0, this.enableAnimations, ScrollAlign.START);
+      } catch (_err) {
+        this.jumpToFloor(1, 0, false, false);
+      }
+    } else {
+      this.jumpToFloor(1, 0, false, false);
+    }
+  }
+
   private isPmArchived(): boolean {
     return this.pmArchivedLocal || (this.detail !== null && this.detail.archived);
+  }
+
+  private closePmMembers(): void {
+    this.pmMemberEpoch += 1;
+    this.showPmMembers = false;
+    this.pmMemberBusy = false;
+    this.pmInviteName = '';
+    this.pmConfirmRemove = '';
+    this.pmMemberError = '';
+  }
+
+  private async updatePmMember(username: string, remove: boolean): Promise<void> {
+    const name = username.trim().replace(/^@/, '');
+    if (!this.detail || !this.isPrivateMessage() || !this.isLoggedIn || this.pmMemberBusy ||
+      (remove ? !this.detail.canRemoveAllowedUsers : !this.detail.canInviteTo)) {
+      return;
+    }
+    const key = name.toLowerCase();
+    if (name.length === 0 || key === this.currentUsername.toLowerCase() || /[\s,@]/.test(name)) {
+      this.pmMemberError = '请填写其他成员的用户名';
+      return;
+    }
+    const exists = this.detail.allowedUsers.some((member: string) => member.toLowerCase() === key);
+    if (remove !== exists) {
+      this.pmMemberError = remove ? '该成员已不在私信中' : '该用户已是成员';
+      return;
+    }
+    this.pmMemberError = '';
+    if (remove && this.pmConfirmRemove !== name) {
+      this.pmConfirmRemove = name;
+      return;
+    }
+    const topicId = this.detail.id;
+    const gen = ArkWebApiBridge.shared().getSessionGen();
+    const epoch = ++this.pmMemberEpoch;
+    this.pmMemberBusy = true;
+    try {
+      const result = await DiscourseClient.changePmMember(topicId, name, remove);
+      if (this.disposed || !this.detail || this.detail.id !== topicId || gen !== ArkWebApiBridge.shared().getSessionGen()) {
+        return;
+      }
+      if (result.ok) {
+        if (epoch === this.pmMemberEpoch) {
+          this.closePmMembers();
+        }
+        this.onToast(remove ? '已移除 @' + name : '已邀请 @' + name);
+        this.refreshTopicInPlace(false);
+      } else if (epoch === this.pmMemberEpoch) {
+        if (result.challengeRequired) {
+          this.closePmMembers();
+          this.onTriggerVerify();
+        } else {
+          this.pmMemberError = result.errorMessage;
+        }
+      }
+    } catch (_) {
+      if (epoch === this.pmMemberEpoch) {
+        this.pmMemberError = '成员变更未确认，请刷新后核对';
+      }
+    } finally {
+      if (epoch === this.pmMemberEpoch) {
+        this.pmMemberBusy = false;
+        this.pmConfirmRemove = '';
+      }
+    }
+  }
+
+  @Builder
+  private pmMembersDialog() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column().width('100%').height('100%').backgroundColor('#73000000').onClick(() => this.closePmMembers())
+      if (this.detail !== null) {
+        Column({ space: 12 }) {
+          Row() {
+            Text('私信成员').fontWeight(FontWeight.Bold).fontSize(17).fontColor(this.palette.inkPrimary)
+            Blank()
+            Button('关闭').fontSize(14).type(ButtonType.Capsule).onClick(() => this.closePmMembers())
+          }.width('100%')
+          Scroll() {
+            Column() {
+              ForEach(this.detail.allowedUsers, (name: string) => {
+                Row({ space: 8 }) {
+                  Text('@' + name).fontSize(15).fontColor(this.palette.inkPrimary).layoutWeight(1)
+                  if (this.detail !== null && this.detail.canRemoveAllowedUsers &&
+                    name.toLowerCase() !== this.currentUsername.toLowerCase()) {
+                    Button(this.pmConfirmRemove === name ? '确认移除' : '移除')
+                      .fontSize(14).fontColor(this.palette.dangerText).backgroundColor(this.palette.subtleSurface)
+                      .enabled(!this.pmMemberBusy).onClick(() => this.updatePmMember(name, true))
+                  }
+                }.width('100%').constraintSize({ minHeight: 46 })
+              }, (name: string) => name)
+            }.width('100%')
+          }.width('100%').constraintSize({ maxHeight: '48%' })
+          if (this.detail.canInviteTo) {
+            Row({ space: 8 }) {
+              TextInput({ text: this.pmInviteName, placeholder: '成员用户名' })
+                .layoutWeight(1).enabled(!this.pmMemberBusy)
+                .onChange((value: string) => {
+                  this.pmInviteName = value;
+                  this.pmConfirmRemove = '';
+                })
+                .onSubmit(() => this.updatePmMember(this.pmInviteName, false))
+              Button('邀请').enabled(!this.pmMemberBusy && this.pmInviteName.trim().length > 0)
+                .onClick(() => this.updatePmMember(this.pmInviteName, false))
+            }.width('100%')
+          }
+          if (this.pmMemberError.length > 0) {
+            Text(this.pmMemberError).fontSize(13).fontColor(this.palette.dangerText).width('100%')
+          }
+        }.width('90%').constraintSize({ maxWidth: 440 }).padding(16).borderRadius(16)
+        .backgroundColor(this.palette.cardSurface)
+      }
+    }.width('100%').height('100%')
   }
 
   private async togglePrivateMessageArchive(): Promise<void> {
@@ -2665,12 +3247,15 @@ export struct TopicDetailView {
       ? post.myReactionId
       : (post.likedByMe ? 'heart' : '');
     const currentlyActive: boolean = prevReactionId === reactionId;
-    const res: ApiResult<boolean> = await DiscourseClient.toggleReaction(post.id, reactionId, currentlyActive);
-    if (this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
+    const res: ApiResult<boolean> | null = await DiscourseClient.toggleReaction(post.id, reactionId, currentlyActive);
+    if (res === null || this.disposed || this.detail === null || this.detail.id !== topicIdSnap) {
       return;
     }
     if (res.ok && res.data !== null) {
       const nextActive: boolean = res.data;
+      if (nextActive === currentlyActive) {
+        return;
+      }
       const applyLikeToPosts = (srcPosts: PostItem[]): PostItem[] => {
         const out: PostItem[] = [];
         for (let i = 0; i < srcPosts.length; i++) {
@@ -3101,6 +3686,8 @@ export struct TopicDetailView {
         Row({ space: 10 }) {
           SmartAvatar({
             avatarTemplate: st.originalPoster.avatarTemplate,
+            animatedAvatar: st.originalPoster.animatedAvatar,
+            motionEnabled: this.enableAnimations && !this.isListScrolling,
             username: st.originalPoster.username,
             sizeVp: 28,
             palette: this.palette
@@ -3153,11 +3740,7 @@ export struct TopicDetailView {
             enableAnimations: this.enableAnimations,
             useIconArtwork: true
           })
-          Text(
-            this.filterSwitching
-              ? '正在切换筛选…'
-              : ('正在同步后续楼层 (' + this.filteredDisplayPosts().length.toString() + '/' + this.totalFloorCount().toString() + ')')
-          )
+          Text(this.filterSwitching ? '切换筛选…' : '加载中…')
             .fontSize(12.2)
             .fontColor(this.palette.inkSecondary)
           LinDoWaveDots({
@@ -3195,7 +3778,7 @@ export struct TopicDetailView {
           })
         } else if (this.laterUnloadedIds().length > 0) {
           Row({ space: 4 }) {
-            Text('加载后续楼层 (' + this.laterUnloadedIds().length.toString() + ')')
+            Text('加载更多')
               .fontSize(12.5)
               .fontColor(this.palette.inkSecondary)
             LinDoIcon({ name: 'ChevronDown', sizeVp: 13, color: this.palette.inkTertiary })
@@ -3399,6 +3982,9 @@ export struct TopicDetailView {
               .width(42)
               .height(42)
               .margin({ left: 12, top: this.topAvoidVp + 6 })
+              .accessibilityGroup(true)
+              .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
+              .focusable(true)
               .onClick(() => {
                 this.onToggleFeedPaneCollapse();
               })
@@ -3450,25 +4036,43 @@ export struct TopicDetailView {
                           : 0,
                         topicArchived: this.detail !== null ? this.detail.archived : false,
                         topicClosedForReply: this.detail !== null ? (this.detail.closed && !this.isStaffUser) : false,
-                        palette: this.palette,
+                        palette: this.readerPalette(),
                         fontScale: this.fontScale,
                         highlighted: (this.highlightedPostNumber > 0 && post.postNumber === this.highlightedPostNumber) ||
                           (this.localHighlightFloor > 0 && post.postNumber === this.localHighlightFloor),
                         isLoggedIn: this.isLoggedIn,
+                        currentUserId: this.currentUserId,
                         currentUsername: this.currentUsername,
                         searchKeyword: this.showSearchStrip ? this.searchKeyword : '',
                         repliedPost: this.findLoadedPostByNumber(this.resolveLivePostById(post.id, post).replyToPostNumber),
                         localChildReplies: this.findLocalChildReplies(post.postNumber),
                         bottomAvoidVp: this.bottomAvoidVp,
                         enableAnimations: this.enableAnimations,
+                        flatPostStreamLayout: this.flatPostStreamLayout,
+                        expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
+                        showPostSignatures: this.showPostSignatures,
+                        playAnimatedSignatures: this.playAnimatedSignatures,
+                        streamIds: this.detail !== null ? this.detail.streamIds : [],
+                        immersiveReaderActive: this.immersiveReaderActive,
+                        bodyFontFamily: resolveImmersiveFontFamilyName(this.immersiveReaderActive, this.readerFontFamily),
+                        bodyFontDeltaFp: resolveImmersiveFontDeltaFp(this.immersiveReaderActive, this.readerFontStep),
+                        isListScrolling: this.isListScrolling,
                         onToggleLike: (p: PostItem, reactionId: string) => {
                           this.handleTogglePostLike(p, reactionId);
                         },
                         onToggleBookmark: (p: PostItem) => {
-                          this.bookmarkPost = p;
+                          if (!this.isLoggedIn) {
+                            this.onRequireLogin();
+                            return;
+                          }
+                          this.bookmarkEditorTarget = BookmarkEditorTarget.fromPost(p, this.detail !== null ? this.detail.id : 0);
                         },
                         onOpenBookmarkReminder: (p: PostItem) => {
-                          this.bookmarkPost = p;
+                          if (!this.isLoggedIn) {
+                            this.onRequireLogin();
+                            return;
+                          }
+                          this.bookmarkEditorTarget = BookmarkEditorTarget.fromPost(p, this.detail !== null ? this.detail.id : 0);
                         },
                         onToggleAcceptAnswer: (p: PostItem) => {
                           this.handleToggleAcceptAnswer(p);
@@ -3543,8 +4147,33 @@ export struct TopicDetailView {
                     .width('100%')
                     .opacity(this.filterSwitching && post.postNumber > 1 ? 0.48 : 1.0)
 
-                    // 1 楼脚部筛选栏（单楼全量态仅渲染极细分割线）
+                    // 1 楼下方话题概览卡 (`LindoTopicMapCard`) + 脚部筛选栏
                     if (post.postNumber === 1) {
+                      if (!this.immersiveReaderActive && this.detail !== null && this.detail.archetype !== 'private_message') {
+                        LindoTopicMapCard({
+                          detail: this.detail,
+                          postCount: this.totalFloorCount(),
+                          palette: this.readerPalette(),
+                          enableAnimations: this.enableAnimations,
+                          onInspectUser: (u: string) => {
+                            this.onInspectUser(u);
+                          },
+                          onOpenUrl: (url: string) => {
+                            const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute(url);
+                            if (route !== null) {
+                              if (route.kind === 'topic') {
+                                this.onOpenTopicFloor(route.topicId, route.postNumber);
+                              } else if (route.kind === 'user' && route.username.length > 0) {
+                                this.onInspectUser(route.username);
+                              } else {
+                                this.onOpenInternalRoute(route);
+                              }
+                            } else {
+                              this.openExternalOrSpecialUrl(url);
+                            }
+                          }
+                        })
+                      }
                       this.firstPostFilterStrip()
                     }
 
@@ -3592,6 +4221,8 @@ export struct TopicDetailView {
             }
             .width('100%')
             .height('100%')
+            .padding({ left: this.effectiveHorizontalInsetVp(), right: this.effectiveHorizontalInsetVp() })
+            .backgroundColor(this.readerPalette().cardSurface)
             .cachedCount(HARMONY_READER_CACHED_COUNT)
             .friction(HARMONY_LIST_FRICTION)
             .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
@@ -3603,9 +4234,22 @@ export struct TopicDetailView {
                 this.suppressAutoLoadEarlierUntilMs = 0;
                 this.floorPersistReady = true;
                 this.dismissResumedBanner();
+              } else if (ev.type === TouchType.Move) {
+                if (!this.isListScrolling) {
+                  this.isListScrolling = true;
+                }
               }
             })
+            .onScrollFrameBegin((offset: number, _state: ScrollState) => {
+              if (Math.abs(offset) > 0.5 && !this.isListScrolling) {
+                this.isListScrolling = true;
+              }
+              return { offsetRemain: offset };
+            })
             .onScrollIndex((firstIdx: number, lastIdx: number) => {
+              if (!this.paneActive || !this.appInForeground) {
+                return;
+              }
               this.markUserScrolled();
               this.firstVisibleIdx = firstIdx;
               const curEarlierLen: number = this.earlierUnloadedIds().length;
@@ -3628,8 +4272,11 @@ export struct TopicDetailView {
                   visible.push(curPosts[pIdx].postNumber);
                 }
               }
+              if (this.appInForeground && this.paneActive && this.isLoggedIn && this.timingTopicId > 0) {
+                this.accrueVisibleReading(Date.now());
+              }
+              this.visibleFloors = visible;
               if (visible.length > 0) {
-                this.visibleFloors = visible;
                 const bottomPnum: number = visible[visible.length - 1];
                 this.visibleBottomFloor = bottomPnum;
                 const anchorFloor: number = (firstIdx === 0 && curEarlierLen === 0) ? 1 : visible[0];
@@ -3644,6 +4291,7 @@ export struct TopicDetailView {
               }
             })
             .onScrollStop(() => {
+              this.isListScrolling = false;
               this.markUserScrolled();
               this.emitOpenTopicStateNow();
             })
@@ -3679,11 +4327,17 @@ export struct TopicDetailView {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.palette.canvas)
+      .backgroundColor(this.readerPalette().canvas)
+      .onAreaChange((_oldA: Area, newA: Area) => {
+        const w: number = Number(newA.width);
+        if (w > 0 && Math.abs(w - this.measuredPaneWidthVp) > 1) {
+          this.measuredPaneWidthVp = w;
+        }
+      })
 
       // Layer 1: 悬浮毛玻璃 42vp 顶栏 + OpenTopicBar + 二级工具条 + 帖内搜索条 + 顶部新回复/刷新反馈胶囊
       if (this.detail !== null || this.loading || this.errorMessage.length > 0 || (this.keepOpenTopics && this.openTopics.length > 0)) {
-        Column() {
+        GlassTitleBar({ palette: this.palette, initialHeight: 42, topInset: this.topAvoidVp + 6 }) {
           Column() {
           Row({ space: 8 }) {
             if (this.showBackButton) {
@@ -3693,10 +4347,7 @@ export struct TopicDetailView {
               .type(ButtonType.Circle)
               .width(42)
               .height(42)
-              .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-              .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-              .border({ width: 0.65, color: this.palette.hairline })
-              .shadow({ radius: 10, color: this.palette.isDark ? '#40000000' : '#120F172A', offsetX: 0, offsetY: 2 })
+              .attributeModifier(this.titleCapsule(false, true))
               .onClick(() => {
                 this.onBack();
               })
@@ -3710,14 +4361,18 @@ export struct TopicDetailView {
               }
               .width(42)
               .height(42)
+              .accessibilityGroup(true)
+              .accessibilityText(this.feedCollapsed ? '展开话题列表' : '收起话题列表')
+              .focusable(true)
               .onClick(() => {
                 this.onToggleFeedPaneCollapse();
               })
             }
 
-            Row({ space: 6 }) {
+            Row({ space: 8 }) {
               Text(this.isShowTitleInBar() && this.detail !== null ? this.displayTopicTitle() : this.modeTitleLabel())
                 .fontSize(this.isShowTitleInBar() ? 14.2 : 14)
+                .lineHeight(19.5)
                 .fontWeight(this.isShowTitleInBar() ? FontWeight.Bold : 600)
                 .fontColor(this.palette.inkPrimary)
                 .maxLines(this.isShowTitleInBar() && this.expandTopBarTitle ? 6 : 1)
@@ -3729,9 +4384,9 @@ export struct TopicDetailView {
                 Stack({ alignContent: Alignment.Center }) {
                   LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
                 }
-                .width(28)
-                .height(28)
-                .borderRadius(14)
+                .width(32)
+                .height(32)
+                .borderRadius(16)
                 .onClick(() => {
                   this.onBack();
                 })
@@ -3741,15 +4396,12 @@ export struct TopicDetailView {
             .constraintSize({ minHeight: 42 })
             .padding({
               left: 14,
-              right: (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) ? 8 : 14,
-              top: 6,
-              bottom: 6
+              right: (this.isWideSplit && !this.keepOpenTopics && this.detail !== null) ? 6 : 14,
+              top: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0,
+              bottom: this.isShowTitleInBar() && this.expandTopBarTitle ? 9 : 0
             })
             .borderRadius(this.isShowTitleInBar() && this.expandTopBarTitle ? 20 : 21)
-            .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.65, color: this.palette.hairline })
-            .shadow({ radius: 10, color: this.palette.isDark ? '#40000000' : '#120F172A', offsetX: 0, offsetY: 2 })
+            .attributeModifier(this.titleCapsule(false, true))
             .justifyContent(FlexAlign.Start)
             .alignItems(VerticalAlign.Center)
             .onClick(() => {
@@ -3764,14 +4416,14 @@ export struct TopicDetailView {
               }
             })
 
-            Row({ space: 2 }) {
+            Row({ space: 1 }) {
               Button() {
-                LinDoIcon({
-                  name: 'Refresh',
-                  sizeVp: 18.5,
-                  color: (this.inPlaceRefreshing || this.loading) ? this.palette.brandGold : this.palette.inkPrimary
-                })
+                RefreshActionIcon({ palette: this.palette, sizeVp: 18.5, loading: this.inPlaceRefreshing || this.loading,
+                  failed: this.lastRefreshFailed || this.errorMessage.length > 0 || this.challengeRequired,
+                  animate: this.enableAnimations, resetKey: this.detail?.id ?? 0 })
               }
+              .enabled(!this.inPlaceRefreshing && !this.loading)
+              .accessibilityText('刷新话题')
               .type(ButtonType.Circle)
               .width(36)
               .height(36)
@@ -3783,17 +4435,55 @@ export struct TopicDetailView {
               if (this.detail !== null) {
                 Button() {
                   LinDoIcon({
-                    name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
+                    name: this.isTopicPinned ? 'PinFilled' : 'Pin',
                     sizeVp: 19,
-                    color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkPrimary
+                    color: this.isTopicPinned ? this.palette.brandGold : this.palette.inkSecondary
                   })
                 }
+                .accessibilityText(this.isTopicPinned ? '取消固定帖子' : '固定帖子')
                 .type(ButtonType.Circle)
                 .width(36)
                 .height(36)
                 .backgroundColor(Color.Transparent)
                 .onClick(() => {
-                  if (this.detail !== null && this.detail.bookmarked) {
+                  this.onTogglePinTopic();
+                })
+
+                Button() {
+                  LinDoIcon({
+                    name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
+                    sizeVp: 19,
+                    color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkSecondary
+                  })
+                }
+                .accessibilityText(this.detail.bookmarked ? '编辑收藏' : '收藏')
+                .type(ButtonType.Circle)
+                .width(36)
+                .height(36)
+                .backgroundColor(Color.Transparent)
+                .onClick(() => {
+                  if (!this.isLoggedIn) {
+                    this.onRequireLogin();
+                    return;
+                  }
+                  if (this.detail === null) {
+                    return;
+                  }
+                  if (!this.quickSilentBookmark) {
+                    const existingBmId: number = this.detail.bookmarkId > 0
+                      ? this.detail.bookmarkId
+                      : DiscourseClient.getCachedTopicBookmarkId(this.detail.id);
+                    this.bookmarkEditorTarget = BookmarkEditorTarget.fromTopicHeader(
+                      this.detail.id,
+                      this.detail,
+                      this.detail.bookmarked,
+                      existingBmId,
+                      this.detail.bookmarkName,
+                      this.detail.bookmarkReminderAtIso
+                    );
+                    return;
+                  }
+                  if (this.detail.bookmarked) {
                     this.confirmUnbookmarkTopic = true;
                   } else {
                     this.toggleTopicBookmark();
@@ -3804,9 +4494,10 @@ export struct TopicDetailView {
                   LinDoIcon({
                     name: 'MoreHoriz',
                     sizeVp: 19,
-                    color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkPrimary
+                    color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkSecondary
                   })
                 }
+                .accessibilityText('更多操作')
                 .type(ButtonType.Circle)
                 .width(36)
                 .height(36)
@@ -3819,29 +4510,28 @@ export struct TopicDetailView {
             .height(42)
             .padding({ left: 4, right: 4 })
             .borderRadius(21)
-            .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.65, color: this.palette.hairline })
-            .shadow({ radius: 10, color: this.palette.isDark ? '#40000000' : '#120F172A', offsetX: 0, offsetY: 2 })
+            .attributeModifier(this.titleCapsule())
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding({ left: 12, right: 12 })
           .alignItems(VerticalAlign.Center)
 
-          if (this.keepOpenTopics && this.openTopics.length > 0) {
-            OpenTopicBar({
-              tabs: this.openTopics,
-              activeTopicId: this.detail !== null ? this.detail.id : 0,
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onSelectTopic: (entry: OpenTopicTabEntry) => {
-                this.onSelectOpenTopic(entry);
-              },
-              onCloseTopic: (tid: number) => {
-                this.onCloseTopic(tid);
-              }
-            })
+          if (this.immersiveReaderActive) {
+            Column() {
+              LindoImmersiveReaderActiveBar({
+                palette: this.readerPalette(),
+                onOpenSettings: () => {
+                  this.showImmersiveTypographySheet = true;
+                },
+                onExitImmersive: () => {
+                  this.immersiveReaderActive = false;
+                }
+              })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 6 })
+            .transition(this.stripTransition())
           }
 
           if (this.showSecondaryStrip && this.detail !== null) {
@@ -3857,6 +4547,28 @@ export struct TopicDetailView {
                       onTap: () => {
                         this.showSecondaryStrip = false;
                         this.triggerQuickEditOp();
+                      }
+                    })
+                  }
+                  SecondaryToolChip({
+                    iconName: 'BookOpen',
+                    label: this.immersiveReaderActive ? '退出沉浸' : '沉浸阅读',
+                    active: this.immersiveReaderActive,
+                    palette: this.palette,
+                    onTap: () => {
+                      this.showSecondaryStrip = false;
+                      this.immersiveReaderActive = !this.immersiveReaderActive;
+                    }
+                  })
+                  if (this.detail.posts.length > 0) {
+                    SecondaryToolChip({
+                      iconName: 'Download',
+                      label: '导出',
+                      active: false,
+                      palette: this.palette,
+                      onTap: () => {
+                        this.showSecondaryStrip = false;
+                        this.showTopicExportSheet = true;
                       }
                     })
                   }
@@ -3888,7 +4600,17 @@ export struct TopicDetailView {
                   })
                   if (this.isPrivateMessage() && this.isLoggedIn) {
                     SecondaryToolChip({
-                      iconName: 'Inbox',
+                      iconName: 'User',
+                      label: '私信成员',
+                      active: this.showPmMembers,
+                      palette: this.palette,
+                      onTap: () => {
+                        this.showSecondaryStrip = false;
+                        this.showPmMembers = true;
+                      }
+                    })
+                    SecondaryToolChip({
+                      iconName: this.isPmArchived() ? 'Inbox' : 'Archive',
                       label: this.pmArchiveBusy ? '处理中…' : (this.isPmArchived() ? '移回收件箱' : '归档私信'),
                       active: this.isPmArchived(),
                       palette: this.palette,
@@ -3961,10 +4683,7 @@ export struct TopicDetailView {
             .justifyContent(FlexAlign.Center)
             .margin({ left: 12, right: 12, top: 6 })
             .borderRadius(18)
-            .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.65, color: this.palette.hairline })
-            .shadow({ radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 })
+            .attributeModifier(this.titleCapsule(true))
             .transition(this.stripTransition())
           }
 
@@ -4020,10 +4739,7 @@ export struct TopicDetailView {
               .height(38)
               .padding({ left: 12, right: 8 })
               .borderRadius(18)
-              .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-              .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-              .border({ width: 0.65, color: this.palette.hairline })
-              .shadow({ radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 })
+              .attributeModifier(this.titleCapsule(true))
               .alignItems(VerticalAlign.Center)
             }
             .width('100%')
@@ -4071,12 +4787,22 @@ export struct TopicDetailView {
             .padding({ left: 14, right: 14 })
             .margin({ top: 8, left: 12, right: 12 })
             .borderRadius(18)
-            .backgroundColor(this.palette.isDark ? '#D9161922' : '#E6FAFBFD')
-            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.65, color: this.palette.hairline })
-            .shadow({ radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 })
+            .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.elevatedCardSurface :
+              (this.palette.isDark ? '#D9161922' : '#E6FAFBFD'),
+              { width: 0.65, color: this.palette.hairline },
+              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }))
             .alignItems(VerticalAlign.Center)
             .transition(this.pillDropTransition())
+          } else if (this.loadingEarlier) {
+            Row() {
+              EarlierRepliesLoadingPill({
+                loadingEarlier: this.loadingEarlier,
+                palette: this.palette,
+                enableAnimations: this.enableAnimations
+              })
+            }
+            .margin({ top: 8 })
+            .justifyContent(FlexAlign.Center)
           } else if (this.pendingNewReplyCount > 0) {
             Row({ space: 5 }) {
               Text('↓ ' + this.pendingNewReplyCount.toString() + ' 条新回复')
@@ -4117,24 +4843,20 @@ export struct TopicDetailView {
             .padding({ left: 14, right: 14 })
             .margin({ top: 8, left: 12, right: 12 })
             .borderRadius(17)
-            .backgroundColor(this.palette.isDark ? '#D9161922' : '#E6FAFBFD')
-            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.65, color: this.palette.hairline })
-            .shadow({ radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 })
+            .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.elevatedCardSurface :
+              (this.palette.isDark ? '#D9161922' : '#E6FAFBFD'),
+              { width: 0.65, color: this.palette.hairline },
+              { radius: 10, color: this.palette.isDark ? '#44000000' : '#140F172A', offsetX: 0, offsetY: 2 }))
             .alignItems(VerticalAlign.Center)
             .transition(this.pillDropTransition())
           }
         }
-        .width('100%')
-        .padding({ top: this.topAvoidVp + 6 })
-        .alignItems(HorizontalAlign.Center)
-        .hitTestBehavior(HitTestMode.Transparent)
       }
 
       // Layer 2: 右下角悬浮玻璃楼层胶囊 + 48vp 圆形编辑 FAB（软键盘弹出时自动隐藏，对齐 Android showReaderActions）
       if (this.detail !== null && this.keyboardHeightVp <= 0) {
         Stack({ alignContent: Alignment.BottomEnd }) {
-          Column({ space: 8 }) {
+          Column({ space: 6 }) {
             if (this.returnFloorNumber > 0) {
               Button() {
                 Row({ space: 4 }) {
@@ -4148,7 +4870,7 @@ export struct TopicDetailView {
               .type(ButtonType.Capsule)
               .height(32)
               .backgroundColor(this.palette.isDark ? '#CC16181F' : '#CCFDFEFF')
-              .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+              .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
               .border({ width: 0.6, color: this.palette.hairline })
               .shadow({ radius: 10, color: this.palette.isDark ? '#40000000' : '#140F172A', offsetX: 0, offsetY: 3 })
               .padding({ left: 12, right: 12 })
@@ -4164,18 +4886,20 @@ export struct TopicDetailView {
               if (this.canShowQuickEditOp()) {
                 Button() {
                   Row({ space: 5 }) {
-                    LinDoIcon({ name: 'Edit', sizeVp: 14.5, color: this.palette.brandGold })
-                    Text(this.loadingOpForEdit ? '加载…' : '编辑主贴')
-                      .fontSize(12)
+                    LinDoIcon({ name: 'Edit', sizeVp: 15, color: this.palette.brandGold })
+                    Text(this.loadingOpForEdit ? '加载…' : '主贴')
+                      .fontSize(12.5)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.inkPrimary)
                       .maxLines(1)
                   }
                 }
                 .type(ButtonType.Capsule)
-                .height(40)
-                .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-                .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+                .accessibilityText('编辑主贴')
+                .enabled(!this.loadingOpForEdit)
+                .height(48)
+                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+                .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
                 .border({ width: 0.65, color: this.palette.hairline })
                 .shadow({ radius: 12, color: this.palette.isDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 4 })
                 .padding({ left: 12, right: 12 })
@@ -4184,43 +4908,63 @@ export struct TopicDetailView {
                 })
               }
 
-              Button() {
-                Row({ space: 4 }) {
-                  Text(
-                    this.fetchingJumpWindow
-                      ? '跳转中…'
-                      : (this.currentReadingFloor().toString() + ' / ' + this.totalFloorCount().toString() + ' 楼')
-                  )
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkSecondary)
-                  LinDoIcon({ name: 'ChevronUp', sizeVp: 15, color: this.palette.inkSecondary })
-                }
+              if (this.shouldShowJumpToFirstComment()) {
+                JumpToFirstCommentPill({
+                  palette: this.readerPalette(),
+                  pillEnabled: !this.filterSwitching && !this.fetchingJumpWindow,
+                  onTap: () => {
+                    this.dismissResumedBanner();
+                    this.jumpToFloor(this.firstReplyFloorNumber(), 1);
+                  }
+                })
               }
-              .type(ButtonType.Capsule)
-              .height(40)
-              .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-              .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-              .border({ width: 0.65, color: this.palette.hairline })
-              .shadow({ radius: 12, color: this.palette.isDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 4 })
-              .padding({ left: 14, right: 12 })
-              .onClick(() => {
-                this.showFloorNavigator = true;
+
+              if (this.shouldShowMiniTimeline()) {
+                LindoReaderMiniTimelinePill({
+                  palette: this.readerPalette(),
+                  createdAtText: this.timelineCreatedAtText(),
+                  currentFloor: this.currentReadingFloor(),
+                  totalFloorCount: this.totalFloorCount(),
+                  lastPostedAtText: this.timelineLastPostedAtText(),
+                  onTap: () => {
+                    this.showFloorNavigator = true;
+                  }
+                })
+              }
+
+              TopicFloorCounterCapsule({
+                palette: this.readerPalette(),
+                capsuleEnabled: this.detail.posts.length > 0 && !this.filterSwitching && !this.fetchingJumpWindow,
+                fetchingJumpWindow: this.fetchingJumpWindow,
+                currentFloor: this.currentReadingFloor(),
+                totalFloorCount: this.totalFloorCount(),
+                onOpenNavigator: () => {
+                  this.showFloorNavigator = true;
+                },
+                onQuickJumpFloor: (targetFloor: number) => {
+                  this.dismissResumedBanner();
+                  const total: number = this.totalFloorCount();
+                  this.jumpToFloor(targetFloor, this.currentReadingFloor(), targetFloor >= total);
+                },
+                onJumpToTop: () => {
+                  this.jumpToTopFloor();
+                },
+                onJumpToBottom: () => {
+                  this.dismissResumedBanner();
+                  this.jumpToFloor(this.totalFloorCount(), 0, true, false);
+                }
               })
 
               if (this.detail.archived || (this.detail.closed && !this.isStaffUser)) {
-                Row({ space: 6 }) {
-                  LinDoIcon({ name: 'Lock', sizeVp: 16, color: this.palette.inkSecondary })
+                Row() {
                   Text(this.detail.archived ? LinDoCopy.TOPIC_ARCHIVED_LABEL : LinDoCopy.TOPIC_CLOSED_LABEL)
-                    .fontSize(12.5)
-                    .fontWeight(FontWeight.Medium)
+                    .fontSize(13)
                     .fontColor(this.palette.inkSecondary)
                 }
-                .height(44)
-                .padding({ left: 14, right: 14 })
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .borderRadius(22)
-                .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-                .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+                .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
                 .border({ width: 0.65, color: this.palette.hairline })
                 .alignItems(VerticalAlign.Center)
                 .onClick(() => {
@@ -4239,8 +4983,8 @@ export struct TopicDetailView {
                 .type(ButtonType.Circle)
                 .width(48)
                 .height(48)
-                .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-                .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+                .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
                 .border({ width: 0.65, color: this.palette.hairline })
                 .shadow({ radius: 14, color: this.palette.isDark ? '#66000000' : '#240F172A', offsetX: 0, offsetY: 4 })
                 .onClick(() => {
@@ -4270,6 +5014,48 @@ export struct TopicDetailView {
         .hitTestBehavior(HitTestMode.Transparent)
       }
 
+      if (this.showImmersiveTypographySheet) {
+        LindoImmersiveTypographySheet({
+          palette: this.readerPalette(),
+          readerFontFamily: this.readerFontFamily,
+          readerFontStep: this.readerFontStep,
+          readerWidthMode: this.readerWidthMode,
+          readerPaperMode: this.readerPaperMode,
+          onChangeFontFamily: (family: string) => {
+            this.onChangeReaderFontFamily(family);
+          },
+          onChangeFontStep: (step: number) => {
+            this.onChangeReaderFontStep(step);
+          },
+          onChangeWidthMode: (mode: string) => {
+            this.onChangeReaderWidthMode(mode);
+          },
+          onChangePaperMode: (mode: string) => {
+            this.onChangeReaderPaperMode(mode);
+          },
+          onDismiss: () => {
+            this.showImmersiveTypographySheet = false;
+          },
+          onExitImmersive: () => {
+            this.immersiveReaderActive = false;
+          }
+        })
+      }
+
+      if (this.showTopicExportSheet && this.detail !== null) {
+        TopicExportSheet({
+          palette: this.readerPalette(),
+          detail: this.detail,
+          opUsernameFallback: this.detail.opUsername,
+          onDismiss: () => {
+            this.showTopicExportSheet = false;
+          },
+          onExportFeedback: (msg: string) => {
+            this.onToast(msg);
+          }
+        })
+      }
+
       if (this.showFloorNavigator && this.detail !== null) {
         TopicFloorNavigator({
           currentFloor: this.currentReadingFloor(),
@@ -4286,6 +5072,9 @@ export struct TopicDetailView {
         })
       }
 
+      if (this.showPmMembers && this.detail !== null && this.isPrivateMessage() && this.isLoggedIn) {
+        this.pmMembersDialog()
+      }
       if (this.showNotifDialog && this.detail !== null) {
         TopicNotificationLevelDialog({
           currentLevel: this.detail.notificationLevel,
@@ -4495,61 +5284,61 @@ export struct TopicDetailView {
         })
       }
 
-      if (this.bookmarkPost !== null) {
-        BookmarkReminderDialog({
-          postId: this.bookmarkPost.id,
-          postNumber: this.bookmarkPost.postNumber,
-          existingBookmarkId: this.bookmarkPost.bookmarkId,
-          existingNote: this.bookmarkPost.bookmarkName,
-          existingReminderAtIso: this.bookmarkPost.bookmarkReminderAtIso,
+      if (this.bookmarkEditorTarget !== null) {
+        BookmarkEditorDialog({
+          target: this.bookmarkEditorTarget,
+          accountUsername: this.currentUsername,
+          knownBookmarkNames: this.knownBookmarkNamesForEditor(),
           palette: this.palette,
           bottomAvoidVp: this.bottomAvoidVp,
           enableAnimations: this.enableAnimations,
-          onSaved: (bid: number, reminderIso: string, savedNote: string) => {
-            if (!this.disposed && this.detail !== null && this.bookmarkPost !== null) {
-              const targetId: number = this.bookmarkPost.id;
-              const applySave = (srcPosts: PostItem[]): PostItem[] => srcPosts.map((p: PostItem) => {
-                if (p.id === targetId) {
+          onSaved: (bid: number, savedName: string, savedReminderIso: string) => {
+            if (!this.disposed && this.detail !== null && this.bookmarkEditorTarget !== null) {
+              const targetSnap: BookmarkEditorTarget = this.bookmarkEditorTarget;
+              const active: boolean = bid > 0;
+              const isTopicLvl: boolean = targetSnap.isTopicLevel || targetSnap.postNumber <= 1;
+              const applyBookmark = (srcPosts: PostItem[]): PostItem[] => srcPosts.map((p: PostItem) => {
+                const matches: boolean =
+                  (targetSnap.bookmarkableType === 'Post' && p.id === targetSnap.bookmarkableId) ||
+                  (isTopicLvl && p.postNumber === 1);
+                if (matches) {
                   const cp: PostItem = p.cloneUpdated();
-                  cp.bookmarked = true;
-                  cp.bookmarkId = bid;
-                  cp.bookmarkName = savedNote;
-                  cp.bookmarkReminderAtIso = reminderIso;
+                  cp.bookmarked = active;
+                  cp.bookmarkId = active ? bid : 0;
+                  cp.bookmarkName = active ? savedName : '';
+                  cp.bookmarkReminderAtIso = active ? savedReminderIso : '';
                   return cp;
                 }
                 return p;
               });
-              const updated: TopicDetail = this.detail.cloneWithPosts(applySave(this.detail.posts));
-              this.emitDetailMutation(updated, (all: TopicDetail): TopicDetail => all.cloneWithPosts(applySave(all.posts)));
-            }
-          },
-          onRemoved: () => {
-            if (!this.disposed && this.detail !== null && this.bookmarkPost !== null) {
-              const targetId: number = this.bookmarkPost.id;
-              const applyRemove = (srcPosts: PostItem[]): PostItem[] => srcPosts.map((p: PostItem) => {
-                if (p.id === targetId) {
-                  const cp: PostItem = p.cloneUpdated();
-                  cp.bookmarked = false;
-                  cp.bookmarkId = 0;
-                  cp.bookmarkName = '';
-                  cp.bookmarkReminderAtIso = '';
-                  return cp;
+              const updated: TopicDetail = this.detail.cloneWithPosts(applyBookmark(this.detail.posts));
+              if (isTopicLvl) {
+                updated.bookmarked = active;
+                updated.bookmarkId = active ? bid : 0;
+                updated.bookmarkName = active ? savedName : '';
+                updated.bookmarkReminderAtIso = active ? savedReminderIso : '';
+              }
+              this.emitDetailMutation(updated, (all: TopicDetail): TopicDetail => {
+                const nextAll: TopicDetail = all.cloneWithPosts(applyBookmark(all.posts));
+                if (isTopicLvl) {
+                  nextAll.bookmarked = active;
+                  nextAll.bookmarkId = active ? bid : 0;
+                  nextAll.bookmarkName = active ? savedName : '';
+                  nextAll.bookmarkReminderAtIso = active ? savedReminderIso : '';
                 }
-                return p;
+                return nextAll;
               });
-              const updated: TopicDetail = this.detail.cloneWithPosts(applyRemove(this.detail.posts));
-              this.emitDetailMutation(updated, (all: TopicDetail): TopicDetail => all.cloneWithPosts(applyRemove(all.posts)));
             }
           },
           onChallengeRequired: () => {
-            this.bookmarkPost = null;
+            this.bookmarkEditorTarget = null;
             this.onTriggerVerify();
           },
           onToast: (msg: string) => {
             this.onToast(msg);
           },
           onDismiss: () => {
-            this.bookmarkPost = null;
+            this.bookmarkEditorTarget = null;
           }
         })
       }
@@ -4594,7 +5383,7 @@ export struct TopicDetailView {
         Text(this.displayTopicTitle())
           .fontSize(19.5 * this.fontScale)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.inkPrimary)
+          .fontColor(this.readerPalette().inkPrimary)
           .lineHeight(27 * this.fontScale)
           .copyOption(CopyOptions.LocalDevice)
 
@@ -4720,8 +5509,9 @@ export struct TopicDetailView {
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: this.topBarClearanceVp(), bottom: 14 })
+      .backgroundColor(this.readerPalette().cardSurface)
       .alignItems(HorizontalAlign.Start)
-      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+      .border({ width: { bottom: 0.5 }, color: this.readerPalette().hairline })
     }
   }
 
@@ -4729,7 +5519,7 @@ export struct TopicDetailView {
   private firstPostFilterStrip() {
     if (this.detail !== null) {
       if (this.totalFloorCount() <= 1 && this.filterMode === 'all') {
-        Divider().color(this.palette.hairline).strokeWidth(0.5)
+        Divider().color(this.readerPalette().hairline).strokeWidth(0.5)
       } else {
         Row({ space: 8 }) {
           Text(
@@ -4743,12 +5533,12 @@ export struct TopicDetailView {
           )
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.inkSecondary)
+            .fontColor(this.readerPalette().inkSecondary)
             .layoutWeight(1)
 
           if (this.filterSwitching) {
             LinDoWaveDots({
-              colorHex: this.palette.inkSecondary,
+              colorHex: this.readerPalette().inkSecondary,
               dotSizeVp: 3.5,
               enableAnimations: this.enableAnimations
             })
@@ -4758,10 +5548,10 @@ export struct TopicDetailView {
             Text('全部')
               .fontSize(11.8)
               .fontWeight(this.filterMode === 'all' ? 600 : FontWeight.Normal)
-              .fontColor(this.filterMode === 'all' ? this.palette.activeChipText : this.palette.inkTertiary)
+              .fontColor(this.filterMode === 'all' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(6)
-              .backgroundColor(this.filterMode === 'all' ? this.palette.canvas : Color.Transparent)
+              .backgroundColor(this.filterMode === 'all' ? this.readerPalette().canvas : Color.Transparent)
               .onClick(() => {
                 this.switchFilterMode('all');
               })
@@ -4770,10 +5560,10 @@ export struct TopicDetailView {
               Text('热门回复')
                 .fontSize(11.8)
                 .fontWeight(this.filterMode === 'summary' ? 600 : FontWeight.Normal)
-                .fontColor(this.filterMode === 'summary' ? this.palette.activeChipText : this.palette.inkTertiary)
+                .fontColor(this.filterMode === 'summary' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
                 .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                 .borderRadius(6)
-                .backgroundColor(this.filterMode === 'summary' ? this.palette.canvas : Color.Transparent)
+                .backgroundColor(this.filterMode === 'summary' ? this.readerPalette().canvas : Color.Transparent)
                 .onClick(() => {
                   this.switchFilterMode('summary');
                 })
@@ -4782,22 +5572,22 @@ export struct TopicDetailView {
             Text('只看楼主')
               .fontSize(11.8)
               .fontWeight(this.filterMode === 'only_op' ? 600 : FontWeight.Normal)
-              .fontColor(this.filterMode === 'only_op' ? this.palette.activeChipText : this.palette.inkTertiary)
+              .fontColor(this.filterMode === 'only_op' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(6)
-              .backgroundColor(this.filterMode === 'only_op' ? this.palette.canvas : Color.Transparent)
+              .backgroundColor(this.filterMode === 'only_op' ? this.readerPalette().canvas : Color.Transparent)
               .onClick(() => {
                 this.switchFilterMode('only_op');
               })
           }
           .padding(2)
           .borderRadius(8)
-          .backgroundColor(this.palette.subtleSurface)
+          .backgroundColor(this.readerPalette().subtleSurface)
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 9, bottom: 9 })
-        .backgroundColor(this.palette.cardSurface)
-        .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+        .backgroundColor(this.readerPalette().cardSurface)
+        .border({ width: { bottom: 0.5 }, color: this.readerPalette().hairline })
         .alignItems(VerticalAlign.Center)
       }
     }

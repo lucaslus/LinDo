@@ -1,3 +1,6 @@
+import { bundleManager } from '@kit.AbilityKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
@@ -200,11 +203,35 @@ export struct LinDoAppIconPage {
   @State private draftArtwork: AppIconArtworkKey = 'happy';
   @State private draftBg: AppIconBgKey = 'system';
   @State private appliedBanner: string = '';
+  @State private desktopIconName: string | undefined = undefined;
+  @State private applying: boolean = false;
+  private supportsDesktopIcons: boolean = deviceInfo.apiAvailable('26.0.0');
   @State private storedAnimationsEnabled: boolean = true;
 
   aboutToAppear(): void {
     this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.syncDraftFromCurrent();
+    if (this.supportsDesktopIcons) {
+      this.applying = true;
+      this.loadDesktopIcon().finally(() => {
+        this.applying = false;
+      });
+    }
+  }
+
+  private async loadDesktopIcon(): Promise<void> {
+    try {
+      if (deviceInfo.apiAvailable('26.0.0')) {
+        const icons = await bundleManager.getAlternateIcons();
+        this.desktopIconName = icons.find((icon: bundleManager.AlternateIconInfo) => icon.enabled)?.iconName ?? '';
+      }
+    } catch (error) {
+      DiagnosticLogger.warn('SYSTEM', 'DesktopIcon', 'Cannot read alternate icons: ' + (error as BusinessError).code);
+    }
+  }
+
+  private desiredDesktopIcon(artwork: AppIconArtworkKey, bg: AppIconBgKey): string {
+    return artwork === 'happy' && bg === 'system' ? '' : artwork + '_' + bg;
   }
 
   private animEnabled(): boolean {
@@ -236,7 +263,8 @@ export struct LinDoAppIconPage {
     const curArt: AppIconArtworkKey = normalizeAppIconArtwork(this.currentArtwork);
     const curBg: AppIconBgKey = normalizeAppIconBg(this.currentBg, curArt);
     const nextBg: AppIconBgKey = normalizeAppIconBg(this.draftBg, this.draftArtwork);
-    return this.draftArtwork !== curArt || nextBg !== curBg;
+    return this.draftArtwork !== curArt || nextBg !== curBg ||
+      (this.supportsDesktopIcons && this.desktopIconName !== this.desiredDesktopIcon(this.draftArtwork, nextBg));
   }
 
   private rowArtworks(rowIndex: number): AppIconArtworkSpec[] {
@@ -251,15 +279,46 @@ export struct LinDoAppIconPage {
     return resolveIconTileBgHex(bgKey, this.palette.isDark);
   }
 
-  private handleApply(): void {
-    if (!this.hasPendingChanges()) {
+  private async handleApply(): Promise<void> {
+    if (this.applying || !this.hasPendingChanges()) {
       return;
     }
-    const safeBg: AppIconBgKey = normalizeAppIconBg(this.draftBg, this.draftArtwork);
-    this.onApplyIcon(this.draftArtwork, safeBg);
-    this.appliedBanner = '已同步应用内品牌标识为「' + resolveIconDisplayLabel(this.draftArtwork, safeBg) +
-      '」；桌面启动器图标受自签包策略限制，正式签发版本生效。';
-    this.onToast('已更新应用图标样式：' + resolveIconDisplayLabel(this.draftArtwork, safeBg));
+    const art: AppIconArtworkKey = this.draftArtwork;
+    const bg: AppIconBgKey = normalizeAppIconBg(this.draftBg, art);
+    this.applying = true;
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      const desired: string = this.desiredDesktopIcon(art, bg);
+      try {
+        if (this.desktopIconName !== desired) {
+          try {
+            await bundleManager.setAlternateIcon(desired);
+          } catch (error) {
+            // Clearing an already-default launcher icon is idempotent.
+            const code: number = (error as BusinessError).code;
+            if (desired !== '' || code !== 17700309) {
+              DiagnosticLogger.warn('SYSTEM', 'DesktopIcon', 'Cannot set alternate icon: ' + code);
+              this.onToast('桌面图标切换失败，请重试');
+              return;
+            }
+          }
+          await this.loadDesktopIcon();
+          if (this.desktopIconName !== desired) {
+            this.onToast('系统暂未确认桌面图标切换，请重试');
+            return;
+          }
+        }
+        this.onApplyIcon(art, bg);
+        this.appliedBanner = '已更新桌面和应用内图标。';
+        this.onToast('已更新桌面图标');
+      } finally {
+        this.applying = false;
+      }
+      return;
+    }
+    this.onApplyIcon(art, bg);
+    this.appliedBanner = '已更新应用内图标。';
+    this.onToast('已更新应用内图标');
+    this.applying = false;
   }
 
   build() {
@@ -284,7 +343,7 @@ export struct LinDoAppIconPage {
           .layoutWeight(1)
           .margin({ left: 6 })
 
-        Button('应用图标')
+        Button('应用')
           .height(34)
           .fontSize(13.5)
           .fontWeight(600)
@@ -292,7 +351,7 @@ export struct LinDoAppIconPage {
           .backgroundColor(this.hasPendingChanges() ? this.palette.accent : this.palette.subtleSurface)
           .borderRadius(17)
           .padding({ left: 14, right: 14 })
-          .enabled(this.hasPendingChanges())
+          .enabled(this.hasPendingChanges() && !this.applying)
           .onClick(() => {
             this.handleApply();
           })
@@ -305,6 +364,13 @@ export struct LinDoAppIconPage {
 
       Scroll() {
         Column({ space: 18 }) {
+          if (!this.supportsDesktopIcons) {
+            Text('此系统版本仅支持更换应用内图标。')
+              .fontSize(13)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+          }
+
           if (this.appliedBanner.length > 0) {
             Row({ space: 8 }) {
               LinDoIcon({ name: 'Check', sizeVp: 14, color: this.palette.brandGold })
@@ -387,6 +453,9 @@ export struct LinDoAppIconPage {
                   .borderRadius(12)
                   .alignItems(HorizontalAlign.Center)
                   .onClick(() => {
+                    if (this.applying) {
+                      return;
+                    }
                     this.draftArtwork = spec.key;
                     this.draftBg = normalizeAppIconBg(this.draftBg, spec.key);
                     this.appliedBanner = '';
@@ -447,6 +516,9 @@ export struct LinDoAppIconPage {
                   .borderRadius(10)
                   .alignItems(VerticalAlign.Center)
                   .onClick(() => {
+                    if (this.applying) {
+                      return;
+                    }
                     this.draftBg = bgSpec.key;
                     this.appliedBanner = '';
                   })
@@ -457,7 +529,7 @@ export struct LinDoAppIconPage {
           }
 
           if (this.appliedBanner.length === 0) {
-            Text('应用后将同步更新应用内欢迎页、首页左上角字标及底部“首页”图标形象。')
+            Text(this.supportsDesktopIcons ? '应用后同步更新手机桌面和 Lindo 内的图标。' : '应用后更新欢迎页和首页图标。')
               .fontSize(12)
               .lineHeight(17)
               .fontColor(this.palette.inkTertiary)

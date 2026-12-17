@@ -1,7 +1,9 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import { FeatureLinks } from '../core/links/FeatureLinks';
 import { PollModel, PostItem, stripHtmlToPlainText } from '../core/model/LinuxDoModels';
-import { EchImageCache } from '../core/network/EchImageCache';
+import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
+import { EchImageCache, ImageRequest, ImageLoadOutcome } from '../core/network/EchImageCache';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
 import { CodeSyntaxHighlighter, HighlightSpan, MermaidPreviewModel } from '../core/render/CodeSyntaxHighlighter';
 import {
@@ -16,7 +18,11 @@ import {
 import { LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import { ForumSpecialEmbedSpec, LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
+import {
+  APP_STORAGE_MEDIA_RECOVERY_EPOCH,
+  HARMONY_LIST_FLING_SPEED_LIMIT,
+  HARMONY_LIST_FRICTION
+} from '../state/AppState';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import {
   AcademicPreviewDialog,
@@ -191,7 +197,7 @@ function isPostImageAssetUrl(rawUrl: string): boolean {
     cleanPath.endsWith('.avif') ||
     cleanPath.endsWith('.svg') ||
     lower.includes('/uploads/') ||
-    lower.includes('cdn.ldstatic.com');
+    lower.includes('.ldstatic.com');
 }
 
 function isExternalArticleImageLink(img: RichImageItem): boolean {
@@ -527,10 +533,44 @@ struct PostSingleImageCard {
   @State private measuredH: number = 0;
   @State private loadFailed: boolean = false;
   @State private loadCompleted: boolean = false;
+  // 0=loading, 1=loaded, -1=transient failure (eligible for 1 auto-resume), -2=explicit/permanent failure
+  @State private loadState: number = 0;
+  @State private reloadNonce: number = 0;
+  @State private stalledLoading: boolean = false;
+  @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onMediaRecoveryEpochChanged') private mediaRecoveryEpoch: number = 0;
   private lastUrl: string = '';
+  private autoResumeCount: number = 0;
+  private stallTimerId: number = -1;
+  private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.syncImageState();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearStallTimer();
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimerId >= 0) {
+      clearTimeout(this.stallTimerId);
+      this.stallTimerId = -1;
+    }
+  }
+
+  private armStallTimer(): void {
+    this.clearStallTimer();
+    this.stalledLoading = false;
+    const expectedUrl: string = this.image.url;
+    const expectedNonce: number = this.reloadNonce;
+    this.stallTimerId = setTimeout(() => {
+      this.stallTimerId = -1;
+      if (!this.disposed && this.loadState === 0 && this.image.url === expectedUrl && this.reloadNonce === expectedNonce) {
+        this.stalledLoading = true;
+      }
+    }, 12_500);
   }
 
   private onImagePropChanged(): void {
@@ -539,10 +579,24 @@ struct PostSingleImageCard {
     }
   }
 
+  private onMediaRecoveryEpochChanged(): void {
+    if (this.disposed || this.loadState !== -1 || this.autoResumeCount >= 1) {
+      return;
+    }
+    if (!ArkWebApiBridge.shared().canResumePostImage()) {
+      return;
+    }
+    this.autoResumeCount += 1;
+    this.retryImageLoad(false);
+  }
+
   private syncImageState(): void {
     this.lastUrl = this.image.url;
     this.loadFailed = false;
     this.loadCompleted = false;
+    this.loadState = 0;
+    this.stalledLoading = false;
+    this.autoResumeCount = 0;
     const cached: CachedImageDims | null = PostImageDimensionCache.get(this.image.url);
     if (cached !== null) {
       this.measuredW = cached.widthVp;
@@ -551,6 +605,26 @@ struct PostSingleImageCard {
       this.measuredW = 0;
       this.measuredH = 0;
     }
+    this.armStallTimer();
+  }
+
+  private retryImageLoad(resetAutoCount: boolean = true): void {
+    if (resetAutoCount) {
+      this.autoResumeCount = 0;
+    }
+    if (this.image.url.trim().length > 0) {
+      EchImageCache.evictCachedUrl(this.image.url);
+    }
+    const fullUrl: string = this.image.resolvedFullUrl();
+    if (fullUrl.length > 0 && fullUrl !== this.image.url) {
+      EchImageCache.evictCachedUrl(fullUrl);
+    }
+    this.loadFailed = false;
+    this.loadCompleted = false;
+    this.loadState = 0;
+    this.stalledLoading = false;
+    this.reloadNonce += 1;
+    this.armStallTimer();
   }
 
   private resolvedBox(): ResolvedImageBoxSize | null {
@@ -662,6 +736,17 @@ struct PostSingleImageCard {
             .fontSize(12.5)
             .fontColor(this.palette.inkSecondary)
             .layoutWeight(1)
+          Text('重试图片')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkPrimary)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(999)
+            .backgroundColor(this.palette.cardSurface)
+            .border({ width: 0.5, color: this.palette.hairline })
+            .onClick(() => {
+              this.retryImageLoad(true);
+            })
           Text(this.imageBadgeLabel().length > 0 ? this.imageBadgeLabel() : '查看图片')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
@@ -669,6 +754,9 @@ struct PostSingleImageCard {
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .borderRadius(999)
             .backgroundColor(this.palette.activeChipBg)
+            .onClick(() => {
+              this.handleTap();
+            })
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -676,9 +764,6 @@ struct PostSingleImageCard {
         .backgroundColor(this.palette.subtleSurface)
         .border({ width: 0.5, color: this.palette.hairline })
         .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          this.handleTap();
-        })
       } else {
         Stack({ alignContent: Alignment.BottomEnd }) {
           EchImage({
@@ -694,11 +779,19 @@ struct PostSingleImageCard {
             loadingIconColor: this.palette.inkTertiary,
             enableAnimations: this.enableAnimations,
             isDarkSurface: this.palette.isDark,
+            reloadNonce: this.reloadNonce,
+            allowRecoveryAutoResume: false,
             onLoadSuccess: () => {
+              this.clearStallTimer();
+              this.stalledLoading = false;
               this.loadCompleted = true;
+              this.loadState = 1;
             },
             onLoadedDimensions: (wVp: number, hVp: number) => {
+              this.clearStallTimer();
+              this.stalledLoading = false;
               this.loadCompleted = true;
+              this.loadState = 1;
               PostImageDimensionCache.put(this.image.url, wVp, hVp);
               const actualAr: number = wVp / Math.max(1, hVp);
               const declaredAr: number = this.image.width > 0 && this.image.height > 0
@@ -709,12 +802,28 @@ struct PostSingleImageCard {
                 this.measuredH = hVp;
               }
             },
-            onLoadFailed: () => {
+            onLoadFailureDetailed: (transientFailure: boolean) => {
+              this.clearStallTimer();
+              this.stalledLoading = false;
               this.loadFailed = true;
+              this.loadState = transientFailure ? -1 : -2;
             }
           })
 
-          if (this.imageBadgeLabel().length > 0) {
+          if (this.stalledLoading && !this.loadCompleted) {
+            Text('重试图片')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.inkPrimary)
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(999)
+              .backgroundColor(withHexAlpha(this.palette.cardSurface, 'EB'))
+              .border({ width: 0.5, color: this.palette.hairline })
+              .onClick(() => {
+                this.retryImageLoad(true);
+              })
+          } else if (this.imageBadgeLabel().length > 0) {
             Text(this.imageBadgeLabel())
               .fontSize(11)
               .fontWeight(600)
@@ -768,6 +877,8 @@ export struct PostRichContent {
   @Prop polls: PollModel[] = [];
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop fontScale: number = 1.0;
+  @Prop bodyFontFamily: string = '';
+  @Prop bodyFontDeltaFp: number = 0;
   @Prop searchKeyword: string = '';
   @Prop isLoggedIn: boolean = true;
   @Prop bottomAvoidVp: number = 0;
@@ -799,7 +910,8 @@ export struct PostRichContent {
   @State private emojiRefreshTick: number = 0;
 
   private cachedEmojiUris: Map<string, string> = new Map<string, string>();
-  private loadingEmojiUrls: Set<string> = new Set<string>();
+  private resumeEmojis: boolean = false;
+  private loadingEmojiUrls: Map<string, ImageRequest> = new Map<string, ImageRequest>();
   private lastBoundPostId: number = 0;
   private disposed: boolean = false;
   private pendingCopyTimers: number[] = [];
@@ -817,8 +929,14 @@ export struct PostRichContent {
     this.prefetchEmojisFromCurrentBlocks();
   }
 
+  private cancelEmojiRequests(): void {
+    this.loadingEmojiUrls.forEach((ticket: ImageRequest) => ticket.cancel());
+    this.loadingEmojiUrls.clear();
+  }
+
   aboutToDisappear(): void {
     this.disposed = true;
+    this.cancelEmojiRequests();
     for (let i = 0; i < this.pendingCopyTimers.length; i++) {
       clearTimeout(this.pendingCopyTimers[i]);
     }
@@ -831,6 +949,7 @@ export struct PostRichContent {
   }
 
   private onRichSourceChange(): void {
+    this.cancelEmojiRequests();
     if (this.postId !== this.lastBoundPostId) {
       this.lastBoundPostId = this.postId;
       this.expandedDetailsKeys = [];
@@ -852,6 +971,7 @@ export struct PostRichContent {
   }
 
   private prefetchEmojisFromCurrentBlocks(): void {
+    this.resumeEmojis = false;
     const blocks: RichBlockNode[] = this.computeRichBlocks();
     this.scanBlockListForEmojis(blocks);
   }
@@ -887,16 +1007,20 @@ export struct PostRichContent {
       if (this.cachedEmojiUris.has(sp.url) || this.loadingEmojiUrls.has(sp.url)) {
         continue;
       }
-      this.loadingEmojiUrls.add(sp.url);
       const targetUrl: string = sp.url;
-      EchImageCache.resolveLocalUri(targetUrl).then((uri: string) => {
-        this.loadingEmojiUrls.delete(targetUrl);
-        if (uri.length > 0) {
-          this.cachedEmojiUris.set(targetUrl, uri);
+      const ticket = EchImageCache.request(targetUrl);
+      this.loadingEmojiUrls.set(targetUrl, ticket);
+      ticket.result.then((result: ImageLoadOutcome) => {
+        if (!this.disposed && this.loadingEmojiUrls.get(targetUrl) === ticket && result.uri.length > 0) {
+          this.cachedEmojiUris.set(targetUrl, result.uri);
           this.emojiRefreshTick += 1;
         }
       }).catch(() => {
-        this.loadingEmojiUrls.delete(targetUrl);
+        // Keep the text fallback.
+      }).finally(() => {
+        if (this.loadingEmojiUrls.get(targetUrl) === ticket) {
+          this.loadingEmojiUrls.delete(targetUrl);
+        }
       });
     }
   }
@@ -1050,6 +1174,10 @@ export struct PostRichContent {
   private handleLinkTap(rawUrl: string): void {
     const clean: string = rawUrl.trim();
     if (clean.length === 0) {
+      return;
+    }
+    if (FeatureLinks.resolveFeature(clean) !== null) {
+      this.onOpenExternalUrl(clean);
       return;
     }
     if (clean.startsWith('#fn') || clean.startsWith('#footnote')) {
@@ -1286,6 +1414,14 @@ export struct PostRichContent {
     return Math.max(0, Math.min(allImgs.length - 1, fallbackIdx));
   }
 
+  private effFontSize(baseVp: number): number {
+    return Math.max(11, Math.min(30, baseVp + this.bodyFontDeltaFp));
+  }
+
+  private effLineHeight(baseVp: number): number {
+    return Math.max(17, Math.min(48, baseVp + this.bodyFontDeltaFp * 1.55));
+  }
+
   @Builder
   private renderSpanText(
     spans: RichInlineSpan[],
@@ -1302,17 +1438,17 @@ export struct PostRichContent {
         if (sp.kind === 'emoji') {
           if (sp.emojiUri.length > 0) {
             ImageSpan(sp.emojiUri)
-              .width(fontSizeVp * (sp.largeEmoji ? 1.65 : 1.25))
-              .height(fontSizeVp * (sp.largeEmoji ? 1.65 : 1.25))
+              .width(this.effFontSize(fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
+              .height(this.effFontSize(fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
               .verticalAlign(ImageSpanAlignment.CENTER)
           } else {
             Span(sp.emojiFallback)
-              .fontSize(sp.largeEmoji ? fontSizeVp * 1.45 : fontSizeVp)
+              .fontSize(sp.largeEmoji ? this.effFontSize(fontSizeVp) * 1.45 : this.effFontSize(fontSizeVp))
               .fontColor(baseColor)
           }
         } else if (sp.kind === 'spoiler') {
           Span(sp.spoilerRevealed ? (' ' + sp.text + ' ') : ' [剧透内容 · 点击查看] ')
-            .fontSize(sp.spoilerRevealed ? fontSizeVp : fontSizeVp * 0.88)
+            .fontSize(sp.spoilerRevealed ? this.effFontSize(fontSizeVp) : this.effFontSize(fontSizeVp) * 0.88)
             .fontColor(sp.spoilerRevealed ? baseColor : this.palette.brandGold)
             .fontWeight(sp.spoilerRevealed ? FontWeight.Normal : FontWeight.Medium)
             .textBackgroundStyle({
@@ -1326,7 +1462,7 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'footnote') {
           Span(' ' + sp.text + ' ')
-            .fontSize(fontSizeVp * 0.82)
+            .fontSize(this.effFontSize(fontSizeVp) * 0.82)
             .fontWeight(600)
             .fontColor(this.palette.activeChipText)
             .textBackgroundStyle({ color: this.palette.activeChipBg, radius: 4 })
@@ -1335,7 +1471,7 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'link' || sp.kind === 'mention') {
           Span(sp.text)
-            .fontSize(fontSizeVp)
+            .fontSize(this.effFontSize(fontSizeVp))
             .fontWeight(sp.kind === 'mention' || sp.bold || defaultBold ? 600 : FontWeight.Normal)
             .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontColor(sp.matched ? (this.palette.isDark ? '#FEF08A' : '#111827') : this.palette.accent)
@@ -1358,7 +1494,7 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'code' || sp.code) {
           Span(' ' + sp.text + ' ')
-            .fontSize(fontSizeVp * 0.9)
+            .fontSize(this.effFontSize(fontSizeVp) * 0.9)
             .fontFamily('monospace')
             .fontWeight(sp.bold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(sp.matched ? (this.palette.isDark ? '#FEF08A' : '#111827') : this.palette.inkPrimary)
@@ -1370,7 +1506,7 @@ export struct PostRichContent {
             })
         } else {
           Span(sp.text)
-            .fontSize(fontSizeVp)
+            .fontSize(this.effFontSize(fontSizeVp))
             .fontWeight(this.resolveSpanWeight(sp, defaultBold))
             .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontColor(this.resolveSpanTextColor(sp, baseColor, inQuote))
@@ -1382,9 +1518,11 @@ export struct PostRichContent {
         }
       }, (_sp: DisplayRichSpan, idx: number) =>
         blockKey + '_' + idx.toString() + '_' + allImgs.length.toString() + '_' + this.searchKeyword +
-          '_' + this.emojiRefreshTick.toString() + '_' + this.revealedSpoilerKeys.length.toString())
+          '_' + this.emojiRefreshTick.toString() + '_' + this.revealedSpoilerKeys.length.toString() +
+          '_' + this.bodyFontFamily + '_' + this.bodyFontDeltaFp.toString())
     }
-    .lineHeight(lineHeightVp)
+    .fontFamily(this.bodyFontFamily.length > 0 ? this.bodyFontFamily : 'HarmonyOS Sans')
+    .lineHeight(this.effLineHeight(lineHeightVp))
     .letterSpacing(this.palette.isDark ? 0.2 : 0.1)
     .width('100%')
     .copyOption(CopyOptions.LocalDevice)
@@ -2522,6 +2660,15 @@ export struct PostRichContent {
       this.renderRichRoot()
     }
     .width('100%')
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      if (!visible && this.loadingEmojiUrls.size > 0) {
+        this.resumeEmojis = true;
+        this.cancelEmojiRequests();
+      } else if (visible && this.resumeEmojis && !this.disposed) {
+        this.prefetchEmojisFromCurrentBlocks();
+        this.expandedQuoteBlocks.forEach((blocks: RichBlockNode[]) => this.scanBlockListForEmojis(blocks));
+      }
+    })
     .bindContentCover(this.hasActiveRichDialog(), this.richDialogOverlayBuilder(), {
       modalTransition: ModalTransition.NONE,
       backgroundColor: Color.Transparent,

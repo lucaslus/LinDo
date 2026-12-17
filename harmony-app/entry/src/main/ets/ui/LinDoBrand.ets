@@ -23,7 +23,7 @@ export struct LinDoBrandWordmark {
     Row({ space: 0 }) {
       if (this.showIcon) {
         LinDoIconArtworkView({
-          artwork: this.appIconArtwork,
+          artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
           sizeVp: this.iconSizeVp
         })
         Column().width(9)

@@ -1,3 +1,4 @@
+import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import { LengthMetrics } from '@kit.ArkUI';
 import { ChartRowSpec, ForumComposerMarkup, ForumMarkupKind } from '../core/compose/ForumComposerMarkup';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
@@ -48,8 +49,10 @@ function pickerSheetTransition(enabled: boolean): TransitionEffect {
 class PairItem<T> {
   left: T;
   right: T | null;
+  third: T | null;
 
-  constructor(left: T, right: T | null) {
+  constructor(left: T, right: T | null, third: T | null = null) {
+    this.third = third;
     this.left = left;
     this.right = right;
   }
@@ -411,6 +414,13 @@ export struct ComposerCategoryPickerSheet {
  */
 @Component
 export struct ComposerTagPickerSheet {
+  @Prop browseMode: boolean = false;
+  @Prop fontScale: number = 1;
+  @State private optionsWidth: number = 0;
+  @Prop maxTags: number = 5;
+  @Prop ruleHint: string = '';
+  @Prop disabledTags: string[] = [];
+  @Prop allowCreate: boolean = false;
   @Prop selectedTags: string[] = [];
   @Prop tagSearchText: string = '';
   @Prop suggestions: string[] = [];
@@ -451,18 +461,24 @@ export struct ComposerTagPickerSheet {
     return combined;
   }
 
+  private tagColumnCount(): number {
+    return this.optionsWidth >= 3 * 148 * Math.max(1, this.fontScale) ? 3 : 2;
+  }
+
   private tagRows(): Array<PairItem<string>> {
     const list: string[] = this.mergedTags();
     const out: Array<PairItem<string>> = [];
-    for (let i = 0; i < list.length; i += 2) {
-      out.push(new PairItem<string>(list[i], i + 1 < list.length ? list[i + 1] : null));
+    const step = this.tagColumnCount();
+    for (let i = 0; i < list.length; i += step) {
+      out.push(new PairItem<string>(list[i], i + 1 < list.length ? list[i + 1] : null,
+        step === 3 && i + 2 < list.length ? list[i + 2] : null));
     }
     return out;
   }
 
   private canOfferCreate(): boolean {
     const clean: string = this.cleanQueryTag();
-    if (clean.length === 0 || this.selectedTags.length >= 5) {
+    if (this.browseMode || !this.allowCreate || clean.length === 0 || this.selectedTags.length >= this.maxTags) {
       return false;
     }
     const lower: string = clean.toLowerCase();
@@ -522,6 +538,7 @@ export struct ComposerTagPickerSheet {
     .constraintSize({ minHeight: 46 })
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
     .borderRadius(8)
+    .opacity(this.disabledTags.indexOf(tag) >= 0 && !this.isTagSelected(tag) ? 0.55 : 1)
     .backgroundColor(this.isTagSelected(tag) ? withHexAlpha(this.palette.brandGold, '1A') : this.palette.cardSurface)
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
@@ -545,11 +562,11 @@ export struct ComposerTagPickerSheet {
           .backgroundColor(this.palette.hairline)
 
         Row({ space: 8 }) {
-          Text('选择话题标签')
+          Text(this.browseMode ? '浏览标签' : '选择话题标签')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.inkPrimary)
-          Text('已选 ' + this.selectedTags.length.toString() + '/5')
+          Text(this.browseMode ? '' : '已选 ' + this.selectedTags.length.toString() + '/' + this.maxTags.toString())
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.inkSecondary)
@@ -602,6 +619,9 @@ export struct ComposerTagPickerSheet {
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
+        if (this.ruleHint.length > 0) {
+          Text(this.ruleHint).fontSize(13).fontColor(this.palette.dangerText).width('100%')
+        }
         if (this.loading && this.mergedTags().length === 0) {
           Column() {
             LinDoLoadingIndicator({
@@ -643,7 +663,7 @@ export struct ComposerTagPickerSheet {
               if (this.tagRows().length === 0 && !this.canOfferCreate()) {
                 Column() {
                   LinDoEmptyState({
-                    message: this.cleanQueryTag().length === 0 ? '该版块暂无可选标签' : ('未找到包含 "' + this.cleanQueryTag() + '" 的标签'),
+                    message: this.cleanQueryTag().length === 0 ? (this.browseMode ? '暂无标签' : '该版块暂无可选标签') : ('未找到包含 "' + this.cleanQueryTag() + '" 的标签'),
                     actionLabel: '',
                     palette: this.palette,
                     enableAnimations: this.enableAnimations
@@ -663,6 +683,14 @@ export struct ComposerTagPickerSheet {
                       } else {
                         Blank().layoutWeight(1)
                       }
+                      if (this.tagColumnCount() === 3) {
+                        Column().width(0.5).height(22).backgroundColor(this.palette.hairline)
+                        if (pair.third !== null) {
+                          this.tagCell(pair.third)
+                        } else {
+                          Blank().layoutWeight(1)
+                        }
+                      }
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
@@ -671,11 +699,14 @@ export struct ComposerTagPickerSheet {
                       Divider().color(this.palette.hairline).strokeWidth(0.5)
                     }
                   }
-                }, (pair: PairItem<string>, idx: number) => 'tg_' + pair.left + '_' + (pair.right ?? '') + '_' + this.selectedTags.join(',') + '_' + (idx === this.tagRows().length - 1 ? 'l' : 'm'))
+                }, (pair: PairItem<string>, idx: number) => 'tg_' + this.tagColumnCount().toString() + '_' + pair.left + '_' + (pair.right ?? '') + '_' + (pair.third ?? '') + '_' + this.selectedTags.join(',') + '_' + (idx === this.tagRows().length - 1 ? 'l' : 'm'))
               }
             }
             .width('100%')
           }
+          .onAreaChange((_old: Area, area: Area) => {
+            this.optionsWidth = Number(area.width);
+          })
           .constraintSize({
             minHeight: this.keyboardHeightVp > 0 ? 120 : 160,
             maxHeight: this.keyboardHeightVp > 0 ? 200 : 360
@@ -1484,6 +1515,8 @@ export struct ComposerEmojiPickerSheet {
  */
 @Component
 export struct ComposerToolsSheet {
+  @Prop canUseTemplates: boolean = false;
+  onOpenTemplates: () => void = () => {};
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop bottomAvoidVp: number = 0;
   @Prop canQuoteOp: boolean = false;
@@ -1694,6 +1727,13 @@ export struct ComposerToolsSheet {
                 .fontColor(this.palette.inkSecondary)
                 .width('100%')
 
+              if (this.canUseTemplates) {
+                Row() {
+                  this.toolButton('FileText', '论坛模板', '插入常用内容', () => {
+                    this.onOpenTemplates();
+                  })
+                }.width('100%')
+              }
               Row({ space: 8 }) {
                 this.toolButton('Table', '插入表格', '自定义行列数', () => {
                   this.subPanel = 'table';
@@ -2146,6 +2186,7 @@ export struct ComposerToolsSheet {
                 .fontColor(this.palette.inkSecondary)
               Toggle({ type: ToggleType.Switch, isOn: this.pollPublic })
                 .selectedColor(this.palette.accent)
+                .attributeModifier(new ControlMaterial(this.palette.isLightweight))
                 .onChange((v: boolean) => {
                   this.pollPublic = v;
                 })

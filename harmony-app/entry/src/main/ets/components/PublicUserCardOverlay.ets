@@ -76,6 +76,7 @@ export struct PublicUserCardOverlay {
   onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};
   onOpenExternalUrl: (url: string) => void = () => {};
   onSendPm: (targetUsername: string) => void = () => {};
+  onStartDirectChat: (targetUsername: string) => void = () => {};
   onRequireLogin: () => void = () => {};
   onToast: (msg: string) => void = () => {};
 
@@ -383,6 +384,39 @@ export struct PublicUserCardOverlay {
   }
 
   @Builder
+  private profileSkeleton() {
+    Column() {
+      Row().width('88%').height(13).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+      Row().width('56%').height(12).borderRadius(4).backgroundColor(this.palette.subtleSurface).margin({ top: 7 })
+      Divider().strokeWidth(0.5).color(this.palette.hairline).margin({ top: 14, bottom: 10 })
+      Row({ space: 22 }) {
+        Row().width(56).height(15).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+        Row().width(68).height(15).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+        Row().width(68).height(15).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+      }
+      Divider().strokeWidth(0.5).color(this.palette.hairline).margin({ top: 14 })
+      Row({ space: 20 }) {
+        ForEach(['动态', '主题', '回复', '徽章'], (label: string) => {
+          Text(label).fontSize(13).fontColor(this.palette.inkTertiary)
+        }, (label: string) => label)
+      }
+      .padding({ top: 10, bottom: 10 })
+      ForEach([0, 1, 2, 3], (idx: number) => {
+        Divider().strokeWidth(0.5).color(this.palette.hairline)
+        Column({ space: 7 }) {
+          Row() {
+            Row().width(96).height(11).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+            Blank()
+            Row().width(34).height(11).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+          }.width('100%')
+          Row().width('82%').height(15).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+          Row().width('62%').height(13).borderRadius(4).backgroundColor(this.palette.subtleSurface)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 12, bottom: 12 })
+      }, (idx: number) => idx.toString())
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 6 })
+  }
+
+  @Builder
   private tabPill(tab: UserCardTabKey) {
     Column({ space: 4 }) {
       Text(this.tabLabel(tab))
@@ -468,6 +502,25 @@ export struct PublicUserCardOverlay {
                   this.onSendPm(this.card.username);
                 }
               })
+
+              if (this.card.canChatUser) {
+                Row({ space: 4 }) {
+                  LinDoIcon({ name: 'MessageCircle', sizeVp: 14, color: this.palette.inkPrimary })
+                  Text('发起聊天')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.palette.inkPrimary)
+                }
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.subtleSurface)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  if (this.card !== null) {
+                    this.onStartDirectChat(this.card.username);
+                  }
+                })
+              }
             }
             .alignItems(VerticalAlign.Center)
           }
@@ -485,6 +538,8 @@ export struct PublicUserCardOverlay {
             Row({ space: 14 }) {
               SmartAvatar({
                 avatarTemplate: this.card !== null ? this.card.avatarTemplate : '',
+                animatedAvatar: this.card !== null ? this.card.animatedAvatar : '',
+                motionEnabled: this.enableAnimations,
                 username: this.card !== null ? this.card.username : this.username,
                 primaryGroupName: this.card !== null ? this.card.primaryGroupName : '',
                 flairUrl: this.card !== null ? this.card.flairUrl : '',
@@ -515,7 +570,7 @@ export struct PublicUserCardOverlay {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
 
-                if (this.hasDistinctHandle() || this.card !== null) {
+                if (this.hasDistinctHandle() || (this.card !== null && this.card.trustLevel >= 0)) {
                   Row({ space: 6 }) {
                     if (this.hasDistinctHandle()) {
                       Text('@' + (this.card !== null ? this.card.username : this.username))
@@ -526,7 +581,7 @@ export struct PublicUserCardOverlay {
                         .flexShrink(1)
                     }
 
-                    if (this.card !== null) {
+                    if (this.card !== null && this.card.trustLevel >= 0) {
                       Text(this.trustLevelBadgeLabel(this.card.trustLevel))
                         .fontSize(11)
                         .fontWeight(600)
@@ -554,16 +609,7 @@ export struct PublicUserCardOverlay {
             .width('100%')
 
             if (this.loadingCard && this.card === null) {
-              Column() {
-                LinDoLoadingIndicator({
-                  label: LinDoCopy.LOADING,
-                  palette: this.palette,
-                  enableAnimations: this.animEnabled()
-                })
-              }
-              .width('100%')
-              .padding({ top: 32, bottom: 32 })
-              .justifyContent(FlexAlign.Center)
+              this.profileSkeleton()
             } else if ((this.errorMsg.length > 0 || this.card === null) && this.card === null) {
               LinDoLoadFailure({
                 message: this.errorMsg.length > 0 ? this.errorMsg : '无法获取用户资料',

@@ -24,6 +24,7 @@ void lindo_ech_stop_gateway(void);
 int32_t lindo_ech_verify_leaf_der(const uint8_t* der_ptr, size_t der_len, const char* host);
 int32_t lindo_ech_should_mitm_host(const char* host);
 void lindo_ech_rotate_sticky_ip(void);
+void lindo_ech_rotate_sticky_ip_for_challenge(void);
 char* lindo_ech_get_status_json(void);
 void lindo_ech_free_string(char* ptr);
 }
@@ -198,6 +199,13 @@ static napi_value RotateStickyIp(napi_env env, napi_callback_info /*info*/) {
     return undef;
 }
 
+static napi_value RotateStickyIpForChallenge(napi_env env, napi_callback_info /*info*/) {
+    lindo_ech_rotate_sticky_ip_for_challenge();
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
 static napi_value GetStatusJson(napi_env env, napi_callback_info /*info*/) {
     return MakeJsStringAndFree(env, lindo_ech_get_status_json());
 }
@@ -216,6 +224,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "verifyLeafDer", nullptr, VerifyLeafDer, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "shouldMitmHost", nullptr, ShouldMitmHost, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "rotateStickyIp", nullptr, RotateStickyIp, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "rotateStickyIpForChallenge", nullptr, RotateStickyIpForChallenge, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getStatusJson", nullptr, GetStatusJson, nullptr, nullptr, nullptr, napi_default, nullptr }
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

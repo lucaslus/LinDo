@@ -1,3 +1,4 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
@@ -22,9 +23,25 @@ export struct LindoAppUpdateDialog {
   onClose: () => void = () => {};
 
   @State private storedAnimationsEnabled: boolean = true;
+  @State private linkCopied: boolean = false;
 
   aboutToAppear(): void {
     this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
+    this.linkCopied = false;
+  }
+
+  private copyFallbackDownloadLink(): void {
+    const url: string = this.targetDownloadUrl();
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.linkCopied = true;
+      }).catch(() => {
+        this.linkCopied = false;
+      });
+    } catch (_err) {
+      this.linkCopied = false;
+    }
   }
 
   private animEnabled(): boolean {
@@ -137,13 +154,13 @@ export struct LindoAppUpdateDialog {
 
           Column({ space: 3 }) {
             Text(this.dialogTitle())
-              .fontSize(16)
+              .fontSize(15)
               .fontWeight(600)
               .fontColor(this.palette.inkPrimary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.subtitleText())
-              .fontSize(12.5)
+              .fontSize(12)
               .fontColor(this.palette.inkTertiary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -230,19 +247,43 @@ export struct LindoAppUpdateDialog {
           }
           .width('100%')
         } else if (this.hasError()) {
-          Row({ space: 8 }) {
-            LinDoIcon({ name: 'AlertTriangle', sizeVp: 16, color: this.palette.dangerText })
-            Text(this.info !== null ? this.info.errorMessage : '检查更新失败，请稍后重试')
-              .fontSize(13)
-              .lineHeight(18.5)
-              .fontColor(this.palette.inkPrimary)
-              .layoutWeight(1)
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              LinDoIcon({ name: 'AlertTriangle', sizeVp: 16, color: this.palette.dangerText })
+              Text(this.info !== null ? this.info.errorMessage : '检查更新失败，请稍后重试')
+                .fontSize(13)
+                .lineHeight(18.5)
+                .fontColor(this.palette.inkPrimary)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 14 }) {
+              Text('使用浏览器下载安装包')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.brandGold)
+                .onClick(() => {
+                  this.onDownload(this.targetDownloadUrl());
+                })
+
+              Text(this.linkCopied ? '已复制下载链接' : '复制下载链接')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.inkSecondary)
+                .onClick(() => {
+                  this.copyFallbackDownloadLink();
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding(12)
           .borderRadius(12)
           .backgroundColor(this.palette.dangerBg)
-          .alignItems(VerticalAlign.Center)
+          .alignItems(HorizontalAlign.Start)
         } else {
           Row({ space: 8 }) {
             LinDoIcon({ name: 'CheckCircleFilled', sizeVp: 16, color: '#10B981' })
@@ -306,6 +347,7 @@ export struct LindoAppUpdateDialog {
               .fontWeight(FontWeight.Medium)
               .enabled(!this.checking)
               .onClick(() => {
+                this.linkCopied = false;
                 this.onRecheck();
               })
 
@@ -325,10 +367,10 @@ export struct LindoAppUpdateDialog {
         }
         .width('100%')
       }
-      .width('90%')
-      .constraintSize({ maxWidth: 340, maxHeight: '88%' })
-      .padding(20)
-      .borderRadius(18)
+      .width('calc(100% - 40vp)')
+      .constraintSize({ maxWidth: 364, maxHeight: '88%' })
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .borderRadius(this.palette.isLightweight ? 4 : 16)
       .backgroundColor(this.palette.cardSurface)
       .border({ width: 0.5, color: this.palette.hairline })
       .shadow({ radius: 22, color: '#33000000', offsetX: 0, offsetY: 8 })

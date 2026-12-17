@@ -85,6 +85,7 @@ export class LinDoPalette {
   onSuccessContainer: string;
   dangerText: string;
   dangerBg: string;
+  isLightweight: boolean;
 
   constructor(
     isDark: boolean,
@@ -115,7 +116,8 @@ export class LinDoPalette {
     successContainer: string,
     onSuccessContainer: string,
     dangerText: string,
-    dangerBg: string
+    dangerBg: string,
+    isLightweight: boolean = false
   ) {
     this.isDark = isDark;
     this.themeKey = themeKey;
@@ -146,6 +148,7 @@ export class LinDoPalette {
     this.onSuccessContainer = onSuccessContainer;
     this.dangerText = dangerText;
     this.dangerBg = dangerBg;
+    this.isLightweight = isLightweight;
   }
 }
 
@@ -158,8 +161,36 @@ export function findBrandTheme(key: string): BrandThemeSpec {
   return BRAND_THEMES[0];
 }
 
-export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey): LinDoPalette {
+export function blendSurface(surface: string, accent: string, fraction: number): string {
+  let result: string = '#';
+  for (let i = 1; i <= 5; i += 2) {
+    const a: number = Number.parseInt(surface.substring(i, i + 2), 16);
+    const b: number = Number.parseInt(accent.substring(i, i + 2), 16);
+    result += Math.round(a + (b - a) * fraction).toString(16).padStart(2, '0');
+  }
+  return result;
+}
+
+export const LIGHTWEIGHT_STYLE_KEY: string = 'lindo.lightweightStyle';
+
+export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean = false): LinDoPalette {
   const opt: BrandThemeSpec = findBrandTheme(themeKey);
+  if (lightweight) {
+    const accent: string = isDark ? opt.darkChipText : opt.lightChipText;
+    const canvas: string = isDark ? '#111214' : '#FFFFFF';
+    return new LinDoPalette(
+      isDark, opt.key, canvas, isDark ? '#111214' : '#FAFAFB', canvas,
+      isDark ? '#141619' : '#FAFAFB', isDark ? '#1A1D22' : '#FFFFFF',
+      isDark ? '#1A1D22' : '#F3F4F6', isDark ? '#141619' : '#F7F8FA',
+      isDark ? '#22252C' : '#EEF0F4', isDark ? '#ECEEF2' : '#111827',
+      isDark ? '#ECEEF2' : '#111827', isDark ? '#D4D7DD' : '#1F2937',
+      isDark ? '#949BA8' : '#525866', isDark ? '#7D8492' : '#687080',
+      isDark ? '#23262E' : '#E9ECF0', accent, canvas, accent, opt.swatchColor,
+      accent, blendSurface(canvas, accent, isDark ? 0.13 : 0.08), accent, accent, canvas,
+      isDark ? '#15352D' : '#E6F5ED', isDark ? '#77DAB1' : '#166343',
+      isDark ? '#FCA5A5' : '#B91C1C', isDark ? '#451A1A' : '#FEE2E2', true
+    );
+  }
   if (!isDark) {
     const isGold: boolean = opt.key === 'OFFICIAL_GOLD';
     return new LinDoPalette(
@@ -328,17 +359,21 @@ export function resolveAvatarUrl(avatarTemplate: string, size: number = 96): str
   if (raw.length === 0) {
     return '';
   }
-  const replaced: string = raw.split('{size}').join(size.toString());
-  if (replaced.startsWith('https://') || replaced.startsWith('http://')) {
-    return replaced;
+  // Match Android's static thumbnail buckets, including concrete URLs from chat and search.
+  const tier: string = size > 144 ? '288' : '144';
+  let url: string = normalizeAbsoluteLinuxDoUrl(raw.split('{size}').join(tier));
+  const sized: RegExpExecArray | null =
+    /\/(?:user_avatar\/[^/?#]+\/[^/?#]+|letter_avatar\/[^/?#]+|v\d+\/letter\/[^/?#]+\/[^/?#]+)\/(\d+)(?=\/|\.)/.exec(url.split('?')[0].split('#')[0]);
+  if (sized !== null) {
+    const end: number = sized.index + sized[0].length;
+    url = url.slice(0, end - sized[1].length) + tier + url.slice(end);
   }
-  if (replaced.startsWith('//')) {
-    return 'https:' + replaced;
+  url = url.replace(/^https?:\/\/linux\.do\/(user_avatar\/linux\.do|letter_avatar)\//i, 'https://cdn.ldstatic.com/$1/');
+  url = url.replace(/^https?:\/\/(?:linux\.do|cdn\.ldstatic\.com)\/letter_avatar_proxy\//i, 'https://avatars.discourse-cdn.com/');
+  if (url.startsWith('https://avatars.discourse-cdn.com/')) {
+    url = url.replace(/\.webp(\?.*)?$/i, '.png$1');
   }
-  if (replaced.startsWith('/')) {
-    return 'https://linux.do' + replaced;
-  }
-  return 'https://linux.do/' + replaced;
+  return url;
 }
 
 export class CategoryVisualSpec {

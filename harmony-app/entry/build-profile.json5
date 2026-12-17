@@ -6,13 +6,35 @@
       "arguments": "",
       "cppFlags": "",
       "abiFilters": [
-        "arm64-v8a"
+        "arm64-v8a",
+        "x86_64"
       ]
     }
   },
   "buildOptionSet": [
     {
+      "name": "debug",
+      "externalNativeOptions": {
+        "abiFilters": [
+          "arm64-v8a",
+          "x86_64"
+        ]
+      }
+    },
+    {
       "name": "release",
+      "externalNativeOptions": {
+        "abiFilters": [
+          "arm64-v8a"
+        ]
+      },
+      "nativeLib": {
+        "filter": {
+          "excludes": [
+            "**/x86_64/*.so"
+          ]
+        }
+      },
       "arkOptions": {
         "obfuscation": {
           "ruleOptions": {
@@ -28,6 +50,9 @@
   "targets": [
     {
       "name": "default"
+    },
+    {
+      "name": "ohosTest"
     }
   ]
 }

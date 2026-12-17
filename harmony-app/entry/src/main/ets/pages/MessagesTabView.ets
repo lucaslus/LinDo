@@ -1,3 +1,6 @@
+import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { GlassTitleBar } from '../ui/GlassTitleBar';
+import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { TopicRow } from '../components/TopicRow';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
@@ -6,13 +9,12 @@ import {
   PrivateMessageBoxKey,
   TopicSummary
 } from '../core/model/LinuxDoModels';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import {
   BackNavigationBridge,
   HARMONY_LIST_CACHED_COUNT,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION,
-  HARMONY_REFRESH_OFFSET_VP,
   HARMONY_REFRESH_PULL_DOWN_RATIO
 } from '../state/AppState';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
@@ -67,7 +69,7 @@ const PM_BOXES: PmBoxTab[] = [
 
 /**
  * 1:1 复刻 Android 消息页：
- * - 顶栏：左侧 `通知 / 私信 / 聊天` 标签（`16fp Bold` / `15fp Regular` + `20×2.5vp` 指示条 + 聊天 `8vp` `#EF4444` 未读红点）；
+ * - 顶栏：左侧 `通知 / 私信 / 聊天` 标签（`16fp Bold` / `15fp Regular` + `20×2.5vp` 指示条 + 聊天未读数角标）；
  * - 通知页采用 6 枚筛选（全部/未读/回复/表态/提及/系统）+ 完整 Discourse 通知码映射 + 下拉刷新 + 筛选态加载更早通知；
  * - 完整保留 `notificationsInitialized` / `pmInitialized` 冷启动防闪烁门控。
  */
@@ -80,22 +82,29 @@ export struct MessagesTabView {
   @Prop isLoggedIn: boolean = false;
   @Prop currentUsername: string = '';
   @Prop isWideSplit: boolean = false;
+  @Prop isTabActive: boolean = true;
   @Prop selectedTopicId: number = 0;
-  @Prop chatUnread: boolean = false;
-  @Prop globalUnreadCount: number = 0;
+  @Prop chatUnreadCount: number = 0;
+  @Prop @Watch('onGlobalUnreadChanged') globalUnreadCount: number = 0;
   @Prop unreadPmCount: number = 0;
+  @Prop @Watch('onJumpSignalChanged') jumpSignal: number = 0;
   @Prop @Watch('onExternalSubTabChanged') selectedSubTab: MessagesViewTabKey = 'notifications';
   @Prop @Watch('onExternalFilterChanged') selectedFilter: NotificationFilterKey = 'all';
   @Prop enableAnimations: boolean = true;
+  @Prop homeReady: boolean = true;
 
   @Prop @Watch('onNotificationsDataChanged') notifications: NotificationItem[] = [];
   @Prop @Watch('onNotifLoadingChanged') notificationsLoading: boolean = false;
+  @Prop pendingNotifications: boolean = false;
+  @Prop @Watch('returnNotificationsToTop') notificationsTopSignal: number = 0;
+  @Prop @Watch('returnPmToTop') pmTopSignal: number = 0;
+  onNotificationPosition: (away: boolean) => void = () => {};
   @Prop notificationsInitialized: boolean = false;
-  @Prop @Watch('onNotificationsDataChanged') notificationsLoadingMore: boolean = false;
+  @Prop @Watch('maybeAutoFetchForEmptyFilter') notificationsLoadingMore: boolean = false;
   @Prop notificationsHasMore: boolean = false;
   @Prop notificationsError: string = '';
 
-  @Prop pmTopics: TopicSummary[] = [];
+  @Prop @Watch('rebuildPmIndex') pmTopics: TopicSummary[] = [];
   @Prop pmBox: PrivateMessageBoxKey = 'inbox';
   @Prop @Watch('onPmLoadingChanged') pmLoading: boolean = false;
   @Prop pmInitialized: boolean = false;
@@ -122,7 +131,7 @@ export struct MessagesTabView {
   onSubOverlayChanged: (active: boolean) => void = () => {};
 
   @State private subTab: MessagesViewTabKey = 'notifications';
-  @State private notifFilter: NotificationFilterKey = 'all';
+  @State @Watch('rebuildNotificationIndex') private notifFilter: NotificationFilterKey = 'all';
   @State private filterAutoFetches: number = 0;
   @State @Watch('notifySubOverlayState') private showMarkReadConfirm: boolean = false;
   @State @Watch('notifySubOverlayState') private showPmManagerSheet: boolean = false;
@@ -130,6 +139,11 @@ export struct MessagesTabView {
   @State private pmPullRefreshing: boolean = false;
   @State private notifPullStatus: RefreshStatus = RefreshStatus.Inactive;
   @State private pmPullStatus: RefreshStatus = RefreshStatus.Inactive;
+  @State private notifFirstVisibleIdx: number = 0;
+  @State private pmFirstVisibleIdx: number = 0;
+  private notifListScroller: ListScroller = new ListScroller();
+  private pmListScroller: ListScroller = new ListScroller();
+  private lastObservedGlobalUnread: number = -1;
   private notifRefreshFallbackTimerId: number = -1;
   private pmRefreshFallbackTimerId: number = -1;
   private backInterceptorId: number = 0;
@@ -137,7 +151,10 @@ export struct MessagesTabView {
   aboutToAppear(): void {
     this.subTab = this.selectedSubTab;
     this.notifFilter = this.selectedFilter;
-    this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleMessagesBackPress(), 10);
+    this.rebuildNotificationIndex();
+    this.rebuildPmIndex();
+    this.lastObservedGlobalUnread = this.globalUnreadCount;
+    this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleMessagesBackPress(), 11);
     this.maybeAutoFetchForEmptyFilter();
   }
 
@@ -148,6 +165,7 @@ export struct MessagesTabView {
     }
     this.clearNotifRefreshTimer();
     this.clearPmRefreshTimer();
+    this.onNotificationPosition(false);
     this.onSubOverlayChanged(false);
   }
 
@@ -156,6 +174,9 @@ export struct MessagesTabView {
   }
 
   private handleMessagesBackPress(): boolean {
+    if (!this.isTabActive) {
+      return false;
+    }
     if (this.showMarkReadConfirm) {
       this.showMarkReadConfirm = false;
       return true;
@@ -189,7 +210,79 @@ export struct MessagesTabView {
   }
 
   onNotificationsDataChanged(): void {
+    this.rebuildNotificationIndex();
     this.maybeAutoFetchForEmptyFilter();
+  }
+
+  onGlobalUnreadChanged(): void {
+    const prev: number = this.lastObservedGlobalUnread;
+    this.lastObservedGlobalUnread = this.globalUnreadCount;
+    if (
+      this.isLoggedIn &&
+      this.notificationsInitialized &&
+      this.isTabActive && this.subTab === 'notifications' &&
+      this.notifFirstVisibleIdx === 0 && !this.notificationsLoadingMore &&
+      !this.notificationsLoading &&
+      this.globalUnreadCount > this.countUnread() &&
+      (prev < 0 || this.globalUnreadCount > prev)
+    ) {
+      this.onRefreshNotifications();
+    }
+  }
+
+  onJumpSignalChanged(): void {
+    if (this.jumpSignal > 0 && this.isLoggedIn) {
+      this.triggerJumpPositioning();
+    }
+  }
+
+  private findFirstUnreadNotifListIndex(): number {
+    const items: NotificationItem[] = this.getFilteredNotifications();
+    const headerOffset: number = this.notificationsError.length > 0 ? 1 : 0;
+    for (let i = 0; i < items.length; i++) {
+      if (!items[i].read) {
+        return i + headerOffset;
+      }
+    }
+    return -1;
+  }
+
+  private findFirstUnreadPmListIndex(): number {
+    for (let i = 0; i < this.pmTopics.length; i++) {
+      const pm: TopicSummary = this.pmTopics[i];
+      if (pm.unreadPosts > 0 || pm.unseen) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private triggerJumpPositioning(): void {
+    if (this.subTab === 'notifications') {
+      if (this.getFilteredNotifications().length === 0) {
+        return;
+      }
+      const unreadIdx: number = this.findFirstUnreadNotifListIndex();
+      const targetIdx: number = (unreadIdx >= 0 && unreadIdx !== this.notifFirstVisibleIdx) ? unreadIdx : 0;
+      try {
+        this.notifListScroller.scrollToIndex(targetIdx, this.enableAnimations);
+      } catch (_err) {
+        // ignore scroller not attached yet
+      }
+      return;
+    }
+    if (this.subTab === 'pm') {
+      if (this.pmTopics.length === 0) {
+        return;
+      }
+      const unreadIdx: number = this.findFirstUnreadPmListIndex();
+      const targetIdx: number = (unreadIdx >= 0 && unreadIdx !== this.pmFirstVisibleIdx) ? unreadIdx : 0;
+      try {
+        this.pmListScroller.scrollToIndex(targetIdx, this.enableAnimations);
+      } catch (_err) {
+        // ignore scroller not attached yet
+      }
+    }
   }
 
   private maybeAutoFetchForEmptyFilter(): void {
@@ -443,27 +536,34 @@ export struct MessagesTabView {
     return out;
   }
 
-  private resolveLiveNotification(id: number, fallback: NotificationItem): NotificationItem {
-    for (let i = 0; i < this.notifications.length; i++) {
-      if (this.notifications[i].id === id) {
-        return this.notifications[i];
-      }
+  @State private notifById: Map<number, NotificationItem> = new Map<number, NotificationItem>();
+  @State private pmById: Map<number, TopicSummary> = new Map<number, TopicSummary>();
+  @State private lastNotifId: number = -1;
+
+  private rebuildNotificationIndex(): void {
+    const next: Map<number, NotificationItem> = new Map<number, NotificationItem>();
+    const filtered: NotificationItem[] = this.getFilteredNotifications();
+    for (let i = 0; i < filtered.length; i++) {
+      next.set(filtered[i].id, filtered[i]);
     }
-    return fallback;
+    this.notifById = next;
+    this.lastNotifId = filtered.length > 0 ? filtered[filtered.length - 1].id : -1;
   }
 
-  private isNotificationLastById(id: number): boolean {
-    const list: NotificationItem[] = this.getFilteredNotifications();
-    return list.length > 0 && list[list.length - 1].id === id;
+  private rebuildPmIndex(): void {
+    const next: Map<number, TopicSummary> = new Map<number, TopicSummary>();
+    for (let i = 0; i < this.pmTopics.length; i++) {
+      next.set(this.pmTopics[i].id, this.pmTopics[i]);
+    }
+    this.pmById = next;
+  }
+
+  private resolveLiveNotification(id: number, fallback: NotificationItem): NotificationItem {
+    return this.notifById.get(id) ?? fallback;
   }
 
   private resolveLivePm(id: number, fallback: TopicSummary): TopicSummary {
-    for (let i = 0; i < this.pmTopics.length; i++) {
-      if (this.pmTopics[i].id === id) {
-        return this.pmTopics[i];
-      }
-    }
-    return fallback;
+    return this.pmById.get(id) ?? fallback;
   }
 
   private isPmLastById(id: number): boolean {
@@ -473,19 +573,6 @@ export struct MessagesTabView {
   private isPmVisitedRead(id: number, fallback: TopicSummary): boolean {
     const live: TopicSummary = this.resolveLivePm(id, fallback);
     return live.unreadPosts === 0 && !live.unseen;
-  }
-
-  private tabDotColor(tab: MessagesViewTabKey): string {
-    if (tab === 'chat' && this.chatUnread) {
-      return '#EF4444';
-    }
-    if (tab === 'pm' && this.hasUnreadPm()) {
-      return '#0EA5E9';
-    }
-    if (tab === 'notifications' && this.countUnread() > 0) {
-      return this.palette.brandGold;
-    }
-    return '';
   }
 
   private switchToSubTab(tab: MessagesViewTabKey): void {
@@ -500,14 +587,31 @@ export struct MessagesTabView {
     if (!this.isLoggedIn) {
       return;
     }
-    if (tab === 'pm') {
-      if (this.pmBox !== 'inbox') {
-        this.onSelectPmBox('inbox');
-      } else if (!this.pmLoading) {
-        this.onRefreshPm();
+    if (tab === 'pm' && this.pmBox !== 'inbox') {
+      this.onSelectPmBox('inbox');
+    }
+  }
+
+  private returnNotificationsToTop(): void {
+    if (this.notifFirstVisibleIdx > 0) {
+      this.notifFirstVisibleIdx = 0;
+      this.onNotificationPosition(false);
+      try {
+        this.notifListScroller.scrollToIndex(0, false, ScrollAlign.START);
+      } catch (_err) {
+        // A newly mounted sub-tab already starts at index zero.
       }
-    } else if (!this.notificationsLoading) {
-      this.onRefreshNotifications();
+    }
+  }
+
+  private returnPmToTop(): void {
+    if (this.pmFirstVisibleIdx > 0) {
+      this.pmFirstVisibleIdx = 0;
+      try {
+        this.pmListScroller.scrollToIndex(0, false, ScrollAlign.START);
+      } catch (_err) {
+        // A newly mounted sub-tab already starts at index zero.
+      }
     }
   }
 
@@ -544,35 +648,57 @@ export struct MessagesTabView {
 
   @Builder
   private topNavTabItem(tab: MessagesViewTabKey, label: string) {
-    Column({ space: 4 }) {
-      Row({ space: 4 }) {
+    Row() {
+      Stack({ alignContent: Alignment.Bottom }) {
         Text(label)
-          .fontSize(this.subTab === tab ? 16 : 15)
+          .fontSize(15)
           .fontWeight(this.subTab === tab ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.subTab === tab ? this.palette.inkPrimary : this.palette.inkSecondary)
-
-        if (this.tabDotColor(tab).length > 0) {
-          Row()
-            .width(7.5)
-            .height(7.5)
-            .borderRadius(3.75)
-            .backgroundColor(this.tabDotColor(tab))
-            .margin({ bottom: 7 })
+          .height(48).maxLines(1)
+        if (this.subTab === tab) {
+          Row().width(14).height(3).borderRadius(1.5).backgroundColor(this.palette.tabIndicatorColor)
         }
       }
-      .alignItems(VerticalAlign.Center)
-
-      Column()
-        .width(14)
-        .height(3)
-        .borderRadius(1.5)
-        .backgroundColor(this.subTab === tab ? this.palette.tabIndicatorColor : Color.Transparent)
-        .animation(this.enableAnimations ? { duration: 180, curve: Curve.EaseOut } : { duration: 0 })
+      if (tab === 'chat') {
+        Stack({ alignContent: Alignment.Start }) {
+          if (this.chatUnreadCount > 0) {
+            Text(this.chatUnreadCount > 99 ? '99+' : this.chatUnreadCount.toString())
+              .fontSize(10).lineHeight(11).fontWeight(FontWeight.Bold).fontColor(Color.White)
+              .height(16).constraintSize({ minWidth: 16 })
+              .padding({ left: this.chatUnreadCount < 10 ? 4 : 4.5, right: this.chatUnreadCount < 10 ? 4 : 4.5 })
+              .textAlign(TextAlign.Center)
+              .borderRadius(this.palette.isLightweight ? 3 : 8)
+              .backgroundColor(this.palette.isLightweight ? '#E05A56' : '#D92D3F')
+              .accessibilityText(this.chatUnreadCount.toString() + ' 条未读聊天')
+          }
+        }
+        .constraintSize({ minWidth: 29 * this.fontScale }).margin({ left: 4 })
+      }
     }
-    .alignItems(HorizontalAlign.Center)
-    .padding({ left: 3, right: 3, top: 6, bottom: 2 })
+    .height(48).padding({ left: 3, right: 3 })
+    .accessibilityDescription(this.subTab === tab ? '已选中' : '')
+    .onClick(() => this.switchToSubTab(tab))
+  }
+
+  @Builder
+  private pendingNotificationPill() {
+    Row({ space: 5 }) {
+      LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.brandGold })
+      Text('有新消息')
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.brandGold)
+        .maxLines(1)
+    }
+    .height(31)
+    .padding({ left: 12, right: 12 })
+    .margin({ top: 8 })
+    .backgroundColor(this.palette.isDark ? '#1B202A' : this.palette.elevatedCardSurface)
+    .borderRadius(this.palette.isLightweight ? 6 : 16)
+    .border({ width: 0.6, color: withHexAlpha(this.palette.brandGold, '8C') })
     .onClick(() => {
-      this.switchToSubTab(tab);
+      this.returnNotificationsToTop();
+      this.onRefreshNotifications();
     })
   }
 
@@ -581,15 +707,15 @@ export struct MessagesTabView {
     Column() {
       // 6 枚筛选（全部/未读/回复/表态/提及/系统，1:1 对齐 Android GoogleM3FilterPill）
       Scroll() {
-        Row({ space: 14 }) {
+        Row({ space: 4 }) {
           ForEach(NOTIF_FILTERS, (f: NotifFilterTab) => {
             Text(f.label)
               .fontSize(13)
               .fontWeight(this.notifFilter === f.key ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.notifFilter === f.key ? this.palette.activeChipText : this.palette.inkSecondary)
               .textAlign(TextAlign.Center)
-              .constraintSize({ minWidth: 44 })
-              .padding({ left: 2, right: 2, top: 10, bottom: 10 })
+              .constraintSize({ minWidth: 48, minHeight: 48 })
+              .padding({ left: 2, right: 2 })
               .animation(this.enableAnimations ? { duration: 160, curve: Curve.EaseOut } : { duration: 0 })
               .onClick(() => {
                 if (this.notifFilter !== f.key) {
@@ -601,7 +727,7 @@ export struct MessagesTabView {
               })
           }, (f: NotifFilterTab) => 'nf_' + f.key)
         }
-        .padding({ left: 14, right: 14 })
+        .padding({ left: 12, right: 12 })
       }
       .width('100%')
       .scrollable(ScrollDirection.Horizontal)
@@ -703,7 +829,7 @@ export struct MessagesTabView {
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         }
         .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
-        .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
+        .refreshOffset(88)
         .pullToRefresh(true)
         .onStateChange((state: RefreshStatus) => {
           this.notifPullStatus = state;
@@ -714,103 +840,117 @@ export struct MessagesTabView {
         .layoutWeight(1)
         .width('100%')
       } else {
-        Refresh({ refreshing: $$this.notifPullRefreshing, builder: this.notifRefreshBuilder() }) {
-          List() {
-            if (this.notificationsError.length > 0) {
-              ListItem() {
-                LinDoLoadFailure({
-                  message: this.notificationsError,
-                  palette: this.palette,
-                  onRetry: () => {
-                    this.onRefreshNotifications();
-                  }
-                })
-              }
-            }
-
-            ForEach(this.getFilteredNotifications(), (item: NotificationItem) => {
-              ListItem() {
-                LinDoNotificationRow({
-                  item: this.resolveLiveNotification(item.id, item),
-                  palette: this.palette,
-                  fontScale: this.fontScale,
-                  showDivider: !this.isNotificationLastById(item.id),
-                  readState: this.resolveLiveNotification(item.id, item).read ? 1 : 0,
-                  enableAnimations: this.enableAnimations,
-                  onTap: () => {
-                    this.handleNotificationTap(this.resolveLiveNotification(item.id, item));
-                  },
-                  onInspectUser: (uname: string) => {
-                    this.onInspectUser(uname);
-                  }
-                })
-              }
-            }, (item: NotificationItem) => 'notif_' + item.id.toString())
-
-            ListItem() {
-              if (this.notifFilter !== 'all' && this.notificationsHasMore && this.getFilteredNotifications().length < 10) {
-                Row({ space: 6 }) {
-                  if (this.notificationsLoadingMore) {
-                    LinDoLoadingIndicator({
-                      label: LinDoCopy.LOADING,
-                      palette: this.palette,
-                      compact: true,
-                      enableAnimations: this.enableAnimations
-                    })
-                  } else {
-                    Text('加载更早通知')
-                      .fontSize(13.5)
-                      .fontWeight(600)
-                      .fontColor(this.palette.activeChipText)
-                      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                      .onClick(() => {
-                        this.onLoadMoreNotifications();
-                      })
-                  }
+        Stack({ alignContent: Alignment.Top }) {
+          Refresh({ refreshing: $$this.notifPullRefreshing, builder: this.notifRefreshBuilder() }) {
+            List({ scroller: this.notifListScroller }) {
+              if (this.notificationsError.length > 0) {
+                ListItem() {
+                  LinDoLoadFailure({
+                    message: this.notificationsError,
+                    palette: this.palette,
+                    onRetry: () => {
+                      this.onRefreshNotifications();
+                    }
+                  })
                 }
-                .width('100%')
-                .padding({ top: 8, bottom: 8 })
-                .justifyContent(FlexAlign.Center)
-              } else {
-                LinearPulseLoadingFooter({
-                  loading: this.notificationsLoadingMore,
-                  hasMore: this.notificationsHasMore,
-                  atEnd: !this.notificationsHasMore && !this.notificationsLoadingMore,
-                  palette: this.palette,
-                  enableAnimations: this.enableAnimations,
-                  onLoadMore: () => {
-                    this.onLoadMoreNotifications();
+              }
+
+              ForEach(this.getFilteredNotifications(), (item: NotificationItem) => {
+                ListItem() {
+                  LinDoNotificationRow({
+                    item: this.resolveLiveNotification(item.id, item),
+                    palette: this.palette,
+                    fontScale: this.fontScale,
+                    showDivider: item.id !== this.lastNotifId,
+                    readState: this.resolveLiveNotification(item.id, item).read ? 1 : 0,
+                    enableAnimations: this.enableAnimations,
+                    homeReady: this.homeReady,
+                    onTap: () => {
+                      this.handleNotificationTap(this.resolveLiveNotification(item.id, item));
+                    },
+                    onInspectUser: (uname: string) => {
+                      this.onInspectUser(uname);
+                    }
+                  })
+                }
+              }, (item: NotificationItem) => 'notif_' + item.id.toString())
+
+              ListItem() {
+                if (this.notifFilter !== 'all' && this.notificationsHasMore && this.getFilteredNotifications().length < 10) {
+                  Row({ space: 6 }) {
+                    if (this.notificationsLoadingMore) {
+                      LinDoLoadingIndicator({
+                        label: LinDoCopy.LOADING,
+                        palette: this.palette,
+                        compact: true,
+                        enableAnimations: this.enableAnimations
+                      })
+                    } else {
+                      Text('加载更早通知')
+                        .fontSize(13.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.activeChipText)
+                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                        .onClick(() => {
+                          this.onLoadMoreNotifications();
+                        })
+                    }
                   }
-                })
+                  .width('100%')
+                  .padding({ top: 8, bottom: 8 })
+                  .justifyContent(FlexAlign.Center)
+                } else {
+                  LinearPulseLoadingFooter({
+                    loading: this.notificationsLoadingMore,
+                    hasMore: this.notificationsHasMore,
+                    atEnd: !this.notificationsHasMore && !this.notificationsLoadingMore,
+                    palette: this.palette,
+                    enableAnimations: this.enableAnimations,
+                    onLoadMore: () => {
+                      this.onLoadMoreNotifications();
+                    }
+                  })
+                }
+              }
+
+              ListItem() {
+                Row().height(this.bottomClearanceVp)
               }
             }
-
-            ListItem() {
-              Row().height(this.bottomClearanceVp)
-            }
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.palette.cardSurface)
+            .friction(HARMONY_LIST_FRICTION)
+            .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+            .cachedCount(HARMONY_LIST_CACHED_COUNT)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .onScrollIndex((first: number) => {
+              if ((this.notifFirstVisibleIdx > 0) !== (first > 0)) {
+                this.onNotificationPosition(first > 0);
+              }
+              this.notifFirstVisibleIdx = first;
+            })
+            .onReachEnd(() => {
+              if (this.notificationsHasMore && !this.notificationsLoadingMore && !this.notificationsLoading) {
+                this.onLoadMoreNotifications();
+              }
+            })
           }
+          .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
+          .refreshOffset(88)
+          .pullToRefresh(true)
+          .onStateChange((state: RefreshStatus) => {
+            this.notifPullStatus = state;
+          })
+          .onRefreshing(() => {
+            this.triggerNotifPullRefresh();
+          })
           .width('100%')
           .height('100%')
-          .backgroundColor(this.palette.cardSurface)
-          .friction(HARMONY_LIST_FRICTION)
-          .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-          .cachedCount(HARMONY_LIST_CACHED_COUNT)
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-          .onReachEnd(() => {
-            if (this.notificationsHasMore && !this.notificationsLoadingMore && !this.notificationsLoading) {
-              this.onLoadMoreNotifications();
-            }
-          })
+          if (this.pendingNotifications && !this.notificationsLoading) {
+            this.pendingNotificationPill()
+          }
         }
-        .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
-        .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
-        .pullToRefresh(true)
-        .onStateChange((state: RefreshStatus) => {
-          this.notifPullStatus = state;
-        })
-        .onRefreshing(() => {
-          this.triggerNotifPullRefresh();
-        })
         .layoutWeight(1)
         .width('100%')
       }
@@ -876,7 +1016,7 @@ export struct MessagesTabView {
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         }
         .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
-        .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
+        .refreshOffset(88)
         .pullToRefresh(true)
         .onStateChange((state: RefreshStatus) => {
           this.pmPullStatus = state;
@@ -888,7 +1028,7 @@ export struct MessagesTabView {
         .width('100%')
       } else {
         Refresh({ refreshing: $$this.pmPullRefreshing, builder: this.pmRefreshBuilder() }) {
-          List() {
+          List({ scroller: this.pmListScroller }) {
             ForEach(this.pmTopics, (pm: TopicSummary) => {
               ListItem() {
                 TopicRow({
@@ -934,6 +1074,9 @@ export struct MessagesTabView {
           .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
           .cachedCount(HARMONY_LIST_CACHED_COUNT)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+          .onScrollIndex((first: number) => {
+            this.pmFirstVisibleIdx = first;
+          })
           .onReachEnd(() => {
             if (this.pmHasMore && !this.pmLoading) {
               this.onLoadMorePm();
@@ -941,7 +1084,7 @@ export struct MessagesTabView {
           })
         }
         .pullDownRatio(HARMONY_REFRESH_PULL_DOWN_RATIO)
-        .refreshOffset(HARMONY_REFRESH_OFFSET_VP)
+        .refreshOffset(88)
         .pullToRefresh(true)
         .onStateChange((state: RefreshStatus) => {
           this.pmPullStatus = state;
@@ -1143,93 +1286,82 @@ export struct MessagesTabView {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         Column() {
-        // 2 行式「消息」顶栏：Row 1 标题与操作按钮，Row 2 通知 / 私信 / 聊天 标签
-        Column() {
-          Row({ space: 8 }) {
-            Text(LinDoCopy.TAB_MESSAGES)
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.inkPrimary)
+        GlassTitleBar({ palette: this.palette, initialHeight: this.topAvoidVp + (this.isLoggedIn ? 96 : 48) }) {
+          // 2 行式「消息」顶栏：Row 1 标题与操作按钮，Row 2 通知 / 私信 / 聊天 标签
+          Column() {
+            Row() {
+              Text(LinDoCopy.TAB_MESSAGES)
+                .fontSize(22)
+                  .letterSpacing(-0.4)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.inkPrimary)
 
-            Blank()
+              Blank()
 
-            if (!this.isLoggedIn) {
-              Text('登录')
-                .fontSize(13.5)
-                .fontWeight(600)
-                .fontColor(this.palette.activeChipText)
-                .padding({ left: 10, right: 6, top: 6, bottom: 6 })
-                .onClick(() => {
-                  this.onRequireLogin();
-                })
-            } else {
-              if (this.subTab === 'notifications') {
-                if (this.countUnread() > 0 || this.globalUnreadCount > 0) {
-                  Text(LinDoCopy.MSG_MARK_ALL_READ)
-                    .fontSize(12.5)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkSecondary)
-                    .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-                    .onClick(() => {
-                      this.showMarkReadConfirm = true;
-                    })
-                }
-              } else {
-                Text(LinDoCopy.MSG_MANAGE_PM)
-                  .fontSize(12.5)
+              if (!this.isLoggedIn) {
+                Text('登录')
+                  .fontSize(14)
                   .fontWeight(600)
                   .fontColor(this.palette.activeChipText)
-                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                  .borderRadius(14)
-                  .backgroundColor(this.palette.subtleSurface)
+                  .padding({ left: 10, right: 6, top: 6, bottom: 6 })
                   .onClick(() => {
-                    this.openPmManagerSheet();
+                    this.onRequireLogin();
                   })
-
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({ name: 'Edit', sizeVp: 17, color: this.palette.inkPrimary })
-                }
-                .width(34)
-                .height(34)
-                .onClick(() => {
-                  this.onComposePm();
-                })
-              }
-
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Refresh', sizeVp: 18, color: this.palette.inkPrimary })
-              }
-              .width(34)
-              .height(34)
-              .onClick(() => {
+              } else {
                 if (this.subTab === 'notifications') {
-                  this.onRefreshNotifications();
+                  if (this.countUnread() > 0 || this.globalUnreadCount > 0) {
+                    Text(LinDoCopy.MSG_MARK_ALL_READ)
+                      .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette.inkSecondary)
+                      .height(48).padding({ left: 12, right: 12 }).maxLines(1)
+                      .enabled(!this.notificationsLoading)
+                      .onClick(() => { this.showMarkReadConfirm = true; })
+                  }
+                  Stack({ alignContent: Alignment.Center }) {
+                    RefreshActionIcon({ palette: this.palette, loading: this.notificationsLoading,
+                      failed: this.notificationsError.length > 0, animate: this.enableAnimations })
+                  }
+                  .height(48).width(48).enabled(!this.notificationsLoading)
+                  .accessibilityText('刷新通知')
+                  .onClick(() => this.onRefreshNotifications())
                 } else {
-                  this.onRefreshPm();
+                  Stack({ alignContent: Alignment.Center }) {
+                    LinDoIcon({ name: 'Inbox', sizeVp: 21,
+                      color: this.pmLoading ? this.palette.inkTertiary : this.palette.inkSecondary })
+                  }
+                  .width(48).height(48).enabled(!this.pmLoading)
+                  .accessibilityText(LinDoCopy.MSG_MANAGE_PM)
+                  .onClick(() => this.openPmManagerSheet())
+                  Stack({ alignContent: Alignment.Center }) {
+                    LinDoIcon({ name: 'Edit', sizeVp: 20, color: this.palette.activeChipText })
+                  }
+                  .width(48).height(48)
+                  .accessibilityText('写私信')
+                  .onClick(() => this.onComposePm())
                 }
-              })
+              }
+            }
+            .width('100%')
+            .height(48 + this.topAvoidVp)
+            .padding({ left: 16, right: 16, top: this.topAvoidVp })
+            .alignItems(VerticalAlign.Center)
+
+            if (this.isLoggedIn) {
+              Scroll() {
+                Row({ space: 18 }) {
+                  this.topNavTabItem('notifications', LinDoCopy.MSG_TAB_NOTIFICATIONS)
+                  this.topNavTabItem('pm', LinDoCopy.MSG_TAB_PRIVATE_MESSAGES)
+                  this.topNavTabItem('chat', LinDoCopy.MSG_TAB_CHAT)
+                }
+              }
+              .width('100%').height(48).padding({ left: 16, right: 16 })
+              .align(Alignment.Start)
+              .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
             }
           }
           .width('100%')
-          .height(44 + this.topAvoidVp)
-          .padding({ left: 16, right: 12, top: this.topAvoidVp })
-          .alignItems(VerticalAlign.Center)
-
-          if (this.isLoggedIn) {
-            Row({ space: 20 }) {
-              this.topNavTabItem('notifications', LinDoCopy.MSG_TAB_NOTIFICATIONS)
-              this.topNavTabItem('pm', LinDoCopy.MSG_TAB_PRIVATE_MESSAGES)
-              this.topNavTabItem('chat', LinDoCopy.MSG_TAB_CHAT)
-            }
-            .width('100%')
-            .height(38)
-            .padding({ left: 16, right: 16 })
-            .alignItems(VerticalAlign.Center)
-          }
+          .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C2101217' : '#C7F4F6F8'),
+            {}))
         }
-        .width('100%')
-        .backgroundColor(this.palette.isDark ? '#C2101217' : '#C7F4F6F8')
-        .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 

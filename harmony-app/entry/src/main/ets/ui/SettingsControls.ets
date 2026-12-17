@@ -1,3 +1,4 @@
+import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import {
   AppearanceMode,
   BRAND_THEMES,
@@ -118,7 +119,9 @@ export struct SettingsActionRow {
 export struct SettingsToggleRow {
   @Prop iconName: string = 'Sliders';
   @Prop title: string = '';
+  @Prop hint: string = '';
   @Prop checked: boolean = false;
+  @Prop enabledRow: boolean = true;
   @Prop indentNoIcon: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onChange: (val: boolean) => void = () => {};
@@ -130,21 +133,36 @@ export struct SettingsToggleRow {
         if (this.iconName.length > 0) {
           LinDoIcon({ name: this.iconName, sizeVp: 20, color: this.palette.inkSecondary })
         }
-        Text(this.title)
-          .fontSize(15)
-          .fontColor(this.palette.inkPrimary)
-          .layoutWeight(1)
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(15)
+            .fontColor(this.palette.inkPrimary)
+            .width('100%')
+          if (this.hint.trim().length > 0) {
+            Text(this.hint)
+              .fontSize(12)
+              .lineHeight(16.5)
+              .fontColor(this.palette.inkTertiary)
+              .width('100%')
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
         Toggle({ type: ToggleType.Switch, isOn: this.checked })
           .selectedColor(this.palette.brandGold)
           .switchPointColor(this.palette.onAccent)
+          .enabled(this.enabledRow)
+          .attributeModifier(new ControlMaterial(this.palette.isLightweight))
           .onChange((v: boolean) => {
-            if (v !== this.checked) {
+            if (this.enabledRow && v !== this.checked) {
               this.onChange(v);
             }
           })
       }
       .width('100%')
       .constraintSize({ minHeight: 50 })
+      .opacity(this.enabledRow ? 1.0 : 0.48)
       .padding({
         left: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
         right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
@@ -152,8 +170,12 @@ export struct SettingsToggleRow {
         bottom: 8
       })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor(this.pressed ? this.palette.subtleSurface : Color.Transparent)
+      .backgroundColor(this.pressed && this.enabledRow ? this.palette.subtleSurface : Color.Transparent)
       .onTouch((ev: TouchEvent) => {
+        if (!this.enabledRow) {
+          this.pressed = false;
+          return;
+        }
         if (ev.type === TouchType.Down) {
           this.pressed = true;
         } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
@@ -161,7 +183,9 @@ export struct SettingsToggleRow {
         }
       })
       .onClick(() => {
-        this.onChange(!this.checked);
+        if (this.enabledRow) {
+          this.onChange(!this.checked);
+        }
       })
 
       Divider()
@@ -527,6 +551,7 @@ export struct SettingsFontSlider {
         .selectedColor(this.palette.brandGold)
         .showSteps(true)
         .width('100%')
+        .attributeModifier(new ControlMaterial(this.palette.isLightweight))
         .onChange((val: number, mode: SliderChangeMode) => {
           const idx: number = Math.max(0, Math.min(FONT_SCALE_PRESETS.length - 1, Math.round(val)));
           this.previewIdx = idx;

@@ -14,6 +14,9 @@
     "pages": "$profile:main_pages",
     "requestPermissions": [
       {
+        "name": "ohos.permission.PRINT"
+      },
+      {
         "name": "ohos.permission.INTERNET"
       },
       {
@@ -64,6 +67,20 @@
               {
                 "scheme": "lindo",
                 "host": "qr-login"
+              },
+              {
+                "scheme": "lindo",
+                "host": "go"
+              },
+              {
+                "scheme": "https",
+                "host": "linux.do",
+                "pathRegex": "^/?((t|p|c|tag|tags|u)/.+|badges(/.*)?)$"
+              },
+              {
+                "scheme": "https",
+                "host": "www.linux.do",
+                "pathRegex": "^/?((t|p|c|tag|tags|u)/.+|badges(/.*)?)$"
               },
               {
                 "scheme": "discourse",

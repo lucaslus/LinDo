@@ -1,0 +1,1741 @@
+// Run from lindo-harmony on macOS with DevEco installed. Only reads .ets sources. Uses no device or network.
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const devEco = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
+const ts = require(path.join(devEco, 'tools/hvigor/hvigor/node_modules/typescript'))
+const fs = require('fs'), crypto = require('crypto')
+const root = process.argv[2] || path.join(__dirname,'../harmony-app/entry/src/main/ets/')
+const read = name => fs.readFileSync(root + name + '.ets','utf8')
+const noop = () => {}
+const defaultMocks = new Proxy({}, {get:()=>noop})
+const lib = {
+  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}},
+  util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
+  NotificationItem:class {}, sha256Hex:s=>crypto.createHash('sha256').update(s).digest('hex'),
+  asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
+}
+function load(name, src=read(name)) {
+  const code=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
+  let exports={}
+  new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true})
+  Object.assign(lib,exports)
+  return exports
+}
+load('core/site/LinuxDoEmojiCatalog')
+load('core/model/LinuxDoModels')
+load('core/network/WebBridgeContract')
+const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
+const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
+const {DiscourseClient:C}=load('core/network/DiscourseClient')
+const state=load('state/AppState')
+const outcomes = {}
+const Report = (k,v) => { outcomes[k] = v; console.log(k,JSON.stringify(v)) }
+const part = (src,start,end) => {
+  const a=src.indexOf(start), b=src.indexOf(end,a+start.length)
+  assert.ok(a>=0 && b>a, start)
+  return src.slice(a,b)
+}
+const tick=()=>new Promise(res=>setImmediate(res))
+const vm=require('node:vm')
+const makeBrowser=()=>{
+  N.resetForTest()
+  const bridge=new B()
+  B.shared=()=>bridge
+  const calls=[]
+  Object.assign(bridge,{originReady:true,isAppInForeground:()=>true,readCookies:()=>'_t=fake',
+    hasAuthCookie:()=>true,persistAuthCookiesToStore:async()=>{},cachedCsrf:'unit-test-token'})
+  const win={location:{origin:'https://linux.do',protocol:'https:'},LinDoJsBridge:bridge.proxyObject}
+  const request=async (url,options)=>{
+    const path=new URL(url).pathname
+    const call={path,options,url}
+    calls.push(call)
+    const reply=await new Promise(resolve=>{call.reply=resolve})
+    const status=reply.status??200
+    return {status,ok:status>=200&&status<300,headers:new Headers(reply.headers??{}),text:async()=>reply.body??''}
+  }
+  const ctx={window:win,document:{querySelector:()=>null},fetch:request,AbortController,setTimeout,clearTimeout,URL}
+  bridge.controller={runJavaScript:async script=>vm.runInNewContext(script,ctx)}
+  const wait=async path=>{
+    for(let i=0;i<250;i++){
+      const hit=calls.find(c=>c.path===path&&!c.consumed)
+      if(hit){hit.consumed=true;return hit}
+      await new Promise(r=>setTimeout(r,4))
+    }
+    throw Error('No '+path+' in '+calls.map(c=>c.path))
+  }
+  return {bridge,calls,wait}
+}
+
+// Exercise the real storage and migration methods. The platform adapters here are
+// in-memory doubles, with Node AES-GCM used for authenticated round trips.
+async function verifyProtectedStorage() {
+  const values = new Map(), assets = new Map()
+  let locked = false
+  const prefs = {
+    getAllSync: () => Object.fromEntries(values),
+    getSync: (k, d) => values.get(k) ?? d,
+    putSync: (k, v) => values.set(k, v), deleteSync: k => values.delete(k),
+    flushSync: noop, flush: async () => {}
+  }
+  const alias = attrs => Buffer.from(attrs.get('alias')).toString()
+  lib.asset = {
+    Tag: { ALIAS: 'alias', SECRET: 'secret' }, Accessibility: {}, ConflictResolution: {}, ReturnType: {},
+    query: async attrs => {
+      if (locked) throw new Error('locked')
+      return assets.has(alias(attrs)) ? [assets.get(alias(attrs))] : []
+    },
+    add: async attrs => {
+      if (locked) throw new Error('locked')
+      assets.set(alias(attrs), attrs)
+    },
+    remove: async attrs => assets.delete(alias(attrs))
+  }
+  lib.util = {
+    Base64Helper: class {
+      encodeToStringSync(raw) { return Buffer.from(raw).toString('base64') }
+      decodeSync(s) { return Buffer.from(s, 'base64') }
+    },
+    TextEncoder: class { encodeInto(s) { return Buffer.from(s) } },
+    TextDecoder: { create: () => ({ decodeToString: raw => Buffer.from(raw).toString() }) }
+  }
+  lib.cryptoFramework = {
+    CryptoMode: { ENCRYPT_MODE: 1, DECRYPT_MODE: 2 },
+    createRandom: () => ({ generateRandomSync: n => ({ data: crypto.randomBytes(n) }) }),
+    createSymKeyGenerator: () => ({ convertKeySync: blob => blob.data }),
+    createCipher: alg => ({
+      initSync(mode, key, params) {
+        assert.equal(alg, 'AES256|GCM|NoPadding')
+        this.encrypt = mode === 1
+        this.c = (this.encrypt ? crypto.createCipheriv : crypto.createDecipheriv)('aes-256-gcm', key, params.iv.data)
+        this.c.setAAD(params.aad.data)
+        if (!this.encrypt) this.c.setAuthTag(params.authTag.data)
+      },
+      doFinalSync({data}) {
+        const bytes = [this.c.update(data), this.c.final()]
+        if (this.encrypt) bytes.push(this.c.getAuthTag())
+        return { data: Buffer.concat(bytes) }
+      }
+    })
+  }
+  const {SessionStore:S, LocalDraftEntry, accountCookieSnapshot} = load('core/storage/SessionStore')
+  assert.equal(accountCookieSnapshot('cf_clearance=old; _t=t==; _forum_session=f; other=no'), '_t=t==; _forum_session=f')
+  assert.equal(accountCookieSnapshot('_t=; _forum_session=  ; another_t=bad'), '')
+  S.pref=prefs
+  assert.equal(S.loadPreferences().lightweight,false)
+  S.saveEnableAnimations(true)
+  S.saveLightweight(true)
+  assert.equal(S.loadPreferences().lightweight,true)
+  S.saveLightweight(false)
+  assert.equal(S.loadPreferences().enableAnimations,true)
+  assert.equal(S.browserAgentChanged('a'),false)
+  assert.equal(S.browserAgentChanged('a'),false)
+  assert.equal(S.browserAgentChanged('b'),true)
+  assert.equal(S.browserAgentChanged('b'),false)
+  values.set(S.KEY_DRAFTS, '[]')
+  values.set(S.KEY_FALLBACK_COOKIES, 'legacy-value')
+  await S.initializeVault(prefs)
+  assert.ok(values.get(S.KEY_DRAFTS).startsWith(S.ENVELOPE))
+  assert.equal(S.readProtected(prefs, S.KEY_FALLBACK_COOKIES), 'legacy-value')
+  await verifyAccountIsolation(S)
+  const draft = Object.assign(new LocalDraftEntry(), {owner:'one', draftKey:'topic_12', raw:'私人内容🌲', updatedAtMs:Date.now()})
+  assert.ok(S.saveDraft(draft))
+  const first = values.get(S.KEY_DRAFTS)
+  assert.ok(!first.includes(draft.raw))
+  assert.ok(S.saveDraft(draft))
+  assert.notEqual(values.get(S.KEY_DRAFTS), first)
+  assert.equal(S.getDraft('one', 'topic_12').raw, draft.raw)
+  assert.equal(S.getDraft('two', 'topic_12'), null)
+  assert.throws(() => S.open('different', first))
+  const corrupt = first.slice(0, -8) + (first.at(-8) === 'A' ? 'B' : 'A') + first.slice(-7)
+  values.set(S.KEY_DRAFTS, corrupt)
+  assert.equal(S.saveDraft(draft), false)
+  assert.equal(values.get(S.KEY_DRAFTS), corrupt)
+  const long = 'long-value-'.repeat(260)
+  assert.ok(await S.writeAssetSecret('login', 'old', 'fallback'))
+  locked = true
+  assert.equal(await S.writeAssetSecret('login', 'new', 'fallback'), false)
+  assert.equal(values.has('fallback'), false)
+  assert.equal(Buffer.from(assets.get('login').get('secret')).toString(), 'old')
+  locked = false
+  assert.ok(await S.writeAssetSecret('login', long, 'fallback'))
+  assert.equal(assets.has('login'), false)
+  assert.ok(!values.get('fallback').includes('long-value'))
+  assert.equal(S.readProtected(prefs,'fallback'), long)
+  await Promise.all([S.saveSessionCookies('sample'), S.clearSessionCookies()])
+  assert.equal(assets.has(S.ASSET_ALIAS_COOKIES), false)
+  S.vaultKey = null
+  assets.clear()
+  await S.initializeVault(prefs)
+  assert.equal(S.vaultKey, null)
+  assert.equal(await S.writeAssetSecret('login', long, 'fallback'), false)
+  Report('protected_storage',{migration:true,isolated:true,authenticated:true,failClosed:true})
+}
+
+async function verifyAccountIsolation(S) {
+  const shared=B.shared, originalLoad=S.loadSessionCookies
+  const setup=()=>{
+    const env=makeBrowser(), b=env.bridge
+    const jar=new Map([['_t','test-one'],['_forum_session','fs-one']])
+    const readJar=()=>[...jar.entries()].map(([k,v])=>k+'='+v).join('; ')
+    lib.webview={WebCookieManager:{
+      clearAllCookiesSync:()=>jar.clear(),fetchCookieSync:readJar,saveCookieAsync:async()=>{},
+      configCookieSync:(_,v)=>{const [name,value]=v.split(';')[0].split('=');value?jar.set(name,value):jar.delete(name)}
+    }}
+    for(const method of ['persistAuthCookiesToStore','readCookies','hasAuthCookie'])delete b[method]
+    b.setCsrfOwner('one')
+    b.clearSubdomainCookies=async()=>{}
+    b.reloadOriginDocument=noop
+    return {...env,jar}
+  }
+  const detail=read('pages/TopicDetailView')
+  const {TopicTimingsQueue:q}=load('queue',
+    'import {NetworkPolicyEngine,DiscourseClient,ArkWebApiBridge,DiagnosticLogger} from "net";'+
+    part(detail,'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings('))
+  try {
+    const one='_t=test-one; _forum_session=fs-one'
+    for (const [status,expected] of [[200,'two'],[302,'two'],[302,'wrong'],[302,''],[200,'expired']]) {
+      const {bridge,wait,jar,calls}=setup()
+      await S.saveSessionCookies(one)
+      for(const [username,cookies] of [['one',one],['two','_t=previous']]) {
+        await S.upsertSavedAccount(Object.assign(new lib.SavedAccountEntry(),{username,cookies,needsLogin:false}))
+      }
+      const login=C.exchangeUserApiKeyOtp('fake','',expected==='expired'?'two':expected)
+      ;(await wait('/session/csrf.json')).reply({body:'{"csrf":"test"}'})
+      const otp=await wait('/session/otp/fake')
+      jar.set('_t','test-two')
+      jar.set('_forum_session','fs-two')
+      otp.reply({status})
+      const check=await wait('/session/current.json')
+      if(expected==='wrong'){
+        const jarApi=lib.webview.WebCookieManager
+        const configure=jarApi.configCookieSync
+        let failed=false
+        jarApi.configCookieSync=(origin,spec)=>{
+          if(!failed&&spec.startsWith('_t=test-one;')){failed=true;throw Error('temporary CookieManager failure')}
+          configure(origin,spec)
+        }
+      }
+      assert.equal((await C.fetchCurrentUser()).ok,false)
+      await bridge.persistAuthCookiesToStore()
+      assert.equal(await S.loadSessionCookies(),one)
+      assert.equal(calls.length,3)
+      check.reply({body:'{"current_user":{"id":2,"username":"two"}}',
+        headers:expected==='expired'?{'discourse-logged-out':'true'}:{}})
+      const success=expected==='two'||expected===''
+      assert.equal((await login).ok,success)
+      assert.equal(bridge.isSigningIn(),false)
+      assert.equal(bridge.accountOwner(),success?'two':'one')
+      const saved=Object.fromEntries((await S.loadSavedAccounts()).map(a=>[a.username,a.cookies]))
+      assert.equal(saved.one,one)
+      assert.equal(saved.two,success?'_t=test-two; _forum_session=fs-two':'_t=previous')
+      assert.equal(bridge.getAuthCookiePair(),success?saved.two:one)
+      assert.equal(await S.loadSessionCookies(),bridge.getAuthCookiePair())
+    }
+    for(const mode of ['logout','switch','rotate','heal']){
+      const {bridge,wait,jar,calls}=setup()
+      jar.clear()
+      let release
+      S.loadSessionCookies=()=>new Promise(r=>{release=r})
+      const loading=C.fetchTopicDetail(18)
+      ;(await wait('/t/18.json')).reply({status:404})
+      for(let i=0;!release&&i<150;i++)await new Promise(r=>setTimeout(r,4))
+      assert.ok(release)
+      if(mode==='logout') assert.equal(await bridge.clearAllSessionData(),true)
+      if(mode==='switch') assert.equal(await bridge.applyAccountCookies('_t=test-two'),true)
+      if(mode==='rotate') jar.set('_t','fresh')
+      release(one)
+      if(mode==='heal') (await wait('/t/18.json')).reply({body:'{"id":18,"post_stream":{"posts":[],"stream":[]}}'})
+      await loading
+      assert.equal(calls.length,mode==='heal'?2:1)
+      assert.equal(jar.get('_t'),({logout:undefined,switch:'test-two',rotate:'fresh',heal:'test-one'})[mode])
+    }
+    S.loadSessionCookies=originalLoad
+    await tick()
+    const {bridge,calls}=setup()
+    q.syncOwner(true,'one')
+    const oldGen=bridge.getSessionGen()
+    q.consolidateBatch(9,1300,new Map([[4,1300]]))
+    let resume,entered
+    const swapping=new Promise(r=>entered=r)
+    lib.webview.WebCookieManager.saveCookieAsync=async()=>{
+      if (!resume) await new Promise(r=>{resume=r;entered()})
+    }
+    const switching=bridge.applyAccountCookies('_t=test-two')
+    await swapping
+    assert.ok(bridge.accountGateWriterActive)
+    assert.equal(bridge.readCookies(),'_t=test-two')
+    const sending=q.drain()
+    await tick()
+    assert.equal(bridge.accountGateReaderWaiters.length,0)
+    resume()
+    assert.equal(await switching,true)
+    bridge.setCsrfOwner('two')
+    q.clearPendingTimings()
+    await sending
+    bridge.setCsrfOwner('one')
+    await C.sendTopicTimingsWithResult(9,1300,new Map([[4,1300]]),'one',oldGen)
+    assert.equal(calls.length,0)
+    // A batch that was valid when it entered the network scheduler may be stale
+    // when it finally acquires the account gate, even if the username repeats.
+    const queued=setup()
+    const held=await N.acquirePermit('low')
+    q.syncOwner(true,'one')
+    q.consolidateBatch(9,1300,new Map([[4,1300]]))
+    const draining=q.drain()
+    await tick()
+    assert.ok(q.drainInFlight)
+    assert.ok(await queued.bridge.applyAccountCookies('_t=test-two'))
+    queued.bridge.setCsrfOwner('two')
+    assert.ok(await queued.bridge.applyAccountCookies(one))
+    queued.bridge.setCsrfOwner('one')
+    held.release()
+    await draining
+    assert.equal(q.hasPending(),false)
+    assert.equal(queued.calls.length,0)
+    const reaction=C.toggleReaction(4,'heart',false)
+    ;(await queued.wait('/session/csrf.json')).reply({body:'{"csrf":"test"}'})
+    ;(await queued.wait('/discourse-reactions/posts/4/custom-reactions/heart/toggle.json')).reply({body:'<html>login</html>'})
+    assert.equal((await reaction).ok,false)
+    assert.equal(queued.calls.filter(req=>req.options.method==='PUT').length,1)
+    Report('account_isolation',{otp:5,restore:4,oldTimingPosts:calls.length,htmlReaction:false})
+  } finally {
+    S.loadSessionCookies=originalLoad
+    B.shared=shared
+    q.clearPendingTimings()
+    N.resetForTest()
+  }
+}
+
+// Android v1.1.66-beta.2, FeedToolbar.kt and CommunityPostFloor. Check ArkTS math and
+// control declarations separately. This is an offline guard, not a screenshot comparison.
+function verifyMobileUi() {
+  const toolbar=read('ui/FeedToolbar'), feed=read('pages/FeedTabView')
+  const {feedActionWidth,feedSortSpacing}=load('toolbar',part(toolbar,'export function feedActionWidth','class SortTabSpec'))
+  const {getLinDoIconSpec}=load('core/icons/LinDoIconCatalog')
+  for(const icon of ['AppsGrid','FaTag','Refresh','LayoutCards','LayoutCompact','Heart','HeartFilled','BoostRocket',
+    'MoreHoriz','Reply','BookmarkFilled','Check','Inbox','Edit','Layers','Sparkles','HomeSelected']) {
+    assert.ok(getLinDoIconSpec(icon)?.paths.length,icon)
+  }
+  assert.doesNotMatch(feed+toolbar,/Text\(LinDoCopy.CATEGORY_FILTER_TOGGLE\)|# 浏览标签/)
+  assert.match(toolbar,/control\('AppsGrid', 22,[\s\S]+control\('FaTag', 17,[\s\S]+sizeVp: 20,[\s\S]+'LayoutCards', 19/)
+  assert.match(feed,/this\.categoryOption\(null,[\s\S]*FeedTagFilterPanel\(/)
+  const {Filters}=load('filters', 'export class Filters {'+
+    part(feed,'  private dismissFilters()', '  private handleScrollIndex(')+'}')
+  const filters=Object.assign(new Filters(),{categoryBarExpanded:false,tagBarExpanded:false,
+    runSafeAnimateTo:(_,fn)=>fn(),onSetTagBar:v=>{filters.tagBarExpanded=v}})
+  for(const [tag, catOpen, tagOpen] of [[false,true,false],[true,false,true],[false,true,false],[false,false,false],
+    [true,false,true],[true,false,false]]) {
+    filters.toggleFilter(tag)
+    assert.deepEqual([filters.categoryBarExpanded,filters.tagBarExpanded],[catOpen,tagOpen])
+  }
+  filters.toggleFilter(true)
+  filters.dismissFilters()
+  assert.equal(filters.tagBarExpanded,false)
+  const {localTagPool,feedTagSuggestions,cleanFeedTag}=load('tag filtering',
+    'import {SearchTagItem} from "models";'+part(read('ui/FeedTagFilterPanel'),'const CURATED:', '@Component'))
+  const pool=localTagPool([{tags:['Alpine','Linux','Docker']},{tags:['#linux','LINUX','Docker']}])
+  assert.deepEqual(pool.slice(0,3),['Linux','Docker','Alpine'])
+  assert.equal(cleanFeedTag('  ##Linux '),'Linux')
+  const merged=feedTagSuggestions(pool,[{name:'Docker',count:8},{name:'Linux',count:12},{name:'linux',count:1},{name:'line',count:4}],'lin')
+  assert.deepEqual(merged.map(v=>[v.name,v.count]),[['Linux',12],['Docker',8],['line',4]])
+  assert.equal(feedTagSuggestions(Array.from({length:80},(_,i)=>String(i)),[], '').length,24)
+  assert.deepEqual(feedTagSuggestions(['rLIN','Linux'],[], 'lin').map(v=>v.name),['Linux','rLIN'])
+  assert.deepEqual(feedTagSuggestions([], [{name:'stale',count:1}], ''), [])
+  const floor=read('components/PostFloorCard')
+  const actions=part(floor,'// 右侧交互按钮群','// 展开子回复列表')
+  const sizes=[...actions.matchAll(/\.width\((\d+)\)\s*\.height\((\d+)\)/g)].map(m=>m.slice(1).map(Number))
+  assert.deepEqual(sizes,[[48,48],[48,48],[36,48],[48,48],[48,48]])
+  assert.match(actions,/'HeartFilled' : 'Heart',\s*sizeVp: 19,[\s\S]*'BoostRocket',\s*sizeVp: 20,[\s\S]*'MoreHoriz',\s*sizeVp: 19,[\s\S]*'Reply',\s*sizeVp: 18.5,/)
+  const chips=part(floor,'// 单行统一底栏','// 右侧交互按钮群')
+  assert.match(chips,/Row\(\{ space: 10 \}\)/)
+  assert.match(chips,/\.align\(Alignment.Start\)/)
+  assert.match(chips,/\.fontSize\(13\.5\)/)
+  const {Reaction}=load('reaction','export class Reaction {'+
+    part(floor,'  private isOwnerAuthor()', '  private childLikeTint(')+'}')
+  for (const post of [{canLike:true},{canLike:false},{likedByMe:true},{myReactionId:'heart'},
+    {canLike:true,yours:true},{canLike:true,username:'ME'},{canLike:true,postType:3},{canLike:true,deletedAtIso:'today'}]) {
+    const row={username:'other',postType:1,myReactionId:'',deletedAtIso:'',...post}
+    const view=Object.assign(new Reaction(),{post:row,currentUsername:'me',topicArchived:false,
+      isChildLiked:()=>!!row.likedByMe,isDeletedPost:()=>!!row.deletedAtIso})
+    const allowed=!!(row.canLike||row.likedByMe)&&!row.yours&&row.username==='other'&&row.postType===1&&!row.deletedAtIso
+    assert.equal(view.canReactToPost(),allowed||row.myReactionId==='heart')
+    assert.equal(view.canReactToChild(row),allowed)
+    view.topicArchived=true
+    assert.equal(view.canReactToPost(),false)
+    assert.equal(view.canReactToChild(row),false)
+  }
+  for (const [id,name,own] of [[9,'oldname',true],[10,'me',false],[0,'ME',true],[0,'other',false]]) {
+    const post={userId:id,username:name,canLike:true,myReactionId:'',deletedAtIso:'',postType:1}
+    const view=Object.assign(new Reaction(),{post,currentUserId:9,currentUsername:'me',topicArchived:false,
+      isDeletedPost:()=>false,isChildLiked:()=>false})
+    assert.equal(view.canReactToPost(),!own)
+    assert.equal(view.canReactToChild(post),!own)
+  }
+  const chat=read('components/ChatPanelOverlay')
+  const {chatBubbleLimit}=load('chat geometry',part(chat,'export function chatBubbleLimit','@Component'))
+  const {Dock}=load('navigation','export class Dock {'+
+    part(read('components/FloatingBottomNav'),'  private dockHorizontalPaddingVp()', '  private handleSlotTap(')+'}')
+  let toolbarChecks=0,bubbleChecks=0,dockChecks=0
+  for (const width of [240,280,320,344,344.5,345,346,360,375,390,412,432,480,600,768,820,1024]) {
+    for (const wide of [false,true]) {
+      assert.equal(feedActionWidth(width,wide),width<345?33:wide?40:36)
+      assert.equal(feedSortSpacing(width,wide),width<345?8:wide?16:11)
+      toolbarChecks++
+      for (const lite of [false,true]) {
+        for (const trailing of (wide ? [0,48,104,172] : [0])) {
+          const dock=Object.assign(new Dock(),{palette:{isLightweight:lite},containerWidthVp:width,
+            isWideSplit:wide,trailingActionsWidthVp:trailing})
+          const flat=lite&&trailing===0
+          const inner=flat?width:width-48
+          const available=Math.max(0,inner-trailing)
+          const w=flat?width:Math.min(432,available)
+          assert.equal(dock.computedDockMaxWidth(),w)
+          assert.equal((inner-w)/2+dock.wideCollisionOffsetVp(),Math.min((inner-w)/2,available-w))
+          dockChecks++
+        }
+      }
+    }
+    const bubble=chatBubbleLimit(width)
+    assert.equal(bubble,Math.min(520,(width-30)*.82,width-75))
+    assert.ok(bubble+42<=width-30)
+    bubbleChecks++
+  }
+  assert.equal(chatBubbleLimit(0),0)
+  const {BRAND_THEMES,buildLinDoPalette}=load('core/theme/LinDoPalette')
+  let paletteChecks=0
+  for(const theme of BRAND_THEMES) for(const dark of [true,false]) {
+    const lite=buildLinDoPalette(dark,theme.key,true)
+    assert.equal(lite.isLightweight,true)
+    assert.equal(lite.canvas,dark?'#111214':'#FFFFFF')
+    assert.equal(lite.brandGold,dark?theme.darkChipText:theme.lightChipText)
+    assert.match(lite.activeChipBg,/^#[a-f0-9]{6}$/i)
+    assert.equal(buildLinDoPalette(dark,theme.key).isLightweight,false)
+    paletteChecks++
+  }
+  Report('mobile_ui',{toolbarChecks,dockChecks,bubbleChecks,paletteChecks,actionSizes:sizes,filterToggles:6})
+}
+
+// Exercise the same ArkTS modifiers as the app. Pre-26 runtimes have neither
+// apiAvailable nor uiMaterial, so accessing either there must fail this test.
+function verifyImmersiveGlass() {
+  const src=read('core/theme/ImmersiveGlass')
+  const run=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
+  let checks=0
+  for(const [version,capability,enabled] of [
+    [12,'absent',false],[15,'absent',false],[25,'absent',false],[26,'unsupported',false],
+    [26,'disabled',false],[26,'throws',false],[26,'native',true],[27,'native',true]
+  ]) {
+    const api={}, calls=[], deviceInfo={sdkApiVersion:version}
+    let probes=0
+    if(version>=26) deviceInfo.apiAvailable=v=>v==='26.0.0'
+    const uiMaterial=version<26?undefined:{
+      isImmersiveMaterialSupported:()=>{
+        probes++
+        if(capability==='throws') throw Error('unavailable')
+        return capability!=='unsupported'
+      },
+      getMaterialInfo:()=>({state:capability==='disabled'?2:0}),MaterialState:{DISABLE:2},
+      Material:{empty:'off'},ImmersiveStyle:{THIN:'thin',REGULAR:'regular',THICK:'thick'},
+      ImmersiveMaterial:class {constructor(options={}){this.options=options}}
+    }
+    new Function('exports','require','BlurStyle','ThemeColorMode',run)(
+      api,()=>({deviceInfo,uiMaterial}),{Thin:'blur',NONE:'none'},{DARK:'dark',LIGHT:'light'})
+    const component={}
+    for (const op of ['systemMaterial','backgroundColor','backgroundBlurStyle','shadow','border']) {
+      component[op]=(...args)=>{calls.push([op,...args]);return component}
+    }
+    assert.equal(api.useImmersiveGlass(true),false)
+    assert.equal(probes,0)
+    for(const lite of [false,true,false]) {
+      const native=enabled&&!lite
+      const palette={isLightweight:lite,isDark:true}
+      assert.equal(api.useImmersiveGlass(lite),native)
+      assert.equal(api.immersiveMaterial(palette,'popup')?.options.style,native?'thick':undefined)
+      assert.equal(api.immersiveMaterial(palette,'navigation')?.options.style,native?'thin':undefined)
+      calls.length=0
+      new api.TitleGlass(palette,'tint',{width:1},{radius:4}).applyNormalAttribute(component)
+      if(native) {
+        assert.deepEqual(calls.map(c=>c[0]),['systemMaterial'])
+        const darkTint=api.immersiveMaterial(palette,'navigation').options.materialColor
+        const lightTint=api.immersiveMaterial({...palette,isDark:false},'navigation').options.materialColor
+        assert.notEqual(darkTint,lightTint)
+        assert.equal(calls[0][1].options.materialColor,darkTint)
+        assert.equal(calls[0][1].options.style,'regular')
+        assert.equal(calls[0][1].options.lightEffect,null)
+        new api.TitleGlass(palette,'tint',{},undefined).applyNormalAttribute(component)
+        assert.equal(calls[1][1].options.style,'thin')
+        assert.equal(calls[1][1].options.applyShadow,false)
+        new api.TitleGlass(palette,'tint',{},{radius:4},true).applyNormalAttribute(component)
+        assert.equal(calls[2][1].options.interactive,true)
+        assert.ok(calls[2][1].options.lightEffect)
+      } else {
+        assert.deepEqual(calls.slice(0,3),[['backgroundColor','tint'],
+          ['backgroundBlurStyle',lite?'none':'blur',{colorMode:'dark'}],['border',{width:1}]])
+        assert.equal(calls.length,lite?3:4)
+      }
+      calls.length=0
+      new api.ControlMaterial(lite).applyNormalAttribute(component)
+      assert.equal(calls.length,enabled?1:0)
+      if(enabled) assert.equal(calls[0][1]==='off',lite)
+      checks++
+    }
+    assert.equal(probes,version<26?0:1)
+  }
+  const {applyImmersivePaperPalette}=load('reader palette',
+    'import { LinDoPalette } from "palette";'+part(read('ui/ReaderModeComponents'),
+      'export function applyImmersivePaperPalette','export function formatTopicMapShortDate'))
+  for (const lite of [true,false]) for(const paper of ['light','sepia','dark']) {
+    const base=lib.buildLinDoPalette(false,lib.BRAND_THEMES[0].key,lite)
+    assert.equal(applyImmersivePaperPalette(base,true,paper).isLightweight,lite)
+  }
+  const nav=read('components/FloatingBottomNav')
+  const {Slots}=load('slots','export class Slots {'+
+    part(nav,'  private navToTab(', '  private syncIndicator(')+part(nav,'  private handleSlotTap(', '  @Builder')+'}')
+  const events=[]
+  const dock=Object.assign(new Slots(),{navOrder:['MESSAGES','PUBLISH','HOME','PROFILE','DISCOVER'],activeTab:'home',
+    onTapPublish:()=>events.push('publish'),onRetapActiveTab:tab=>events.push('retap '+tab),
+    onSelectTab:tab=>{dock.activeTab=tab;events.push(tab)}})
+  assert.equal(dock.activeSlotIndex(),2)
+  for(const index of [2,1,0,4,3,2]) {
+    dock.handleSlotTap(dock.navOrder[index])
+    assert.equal(dock.activeSlotIndex(),index===1?2:index)
+  }
+  assert.deepEqual(events,['retap home','home','publish','messages','discover','profile','home'])
+  assert.match(nav,/barPosition: BarPosition.End[\s\S]*\.barOverlap\(true\)[\s\S]*\.barFloatingStyle\(/)
+  const background=part(nav,'  private nativeBackground()', '  private classicBackground()')
+  assert.match(background,/hitTestBehavior\(HitTestMode.None\)/)
+  assert.doesNotMatch(background,/BottomNavSlot|onTabBarClick/)
+  assert.match(nav,/BottomNavSlot\(\{[\s\S]*onTap:[\s\S]*this.handleSlotTap\(item\)/)
+  Report('immersive_glass',{checks,readerPalettes:6,dockEvents:events})
+}
+
+function verifyLoginRoutes() {
+  const index=read('pages/Index')
+  const {Login}=load('login routes','import { SessionStore } from "api"; export class Login {'+
+    part(index,'  private openQrLoginModal(', '  private copyQrGeneratedUri(')+'}')
+  const results=[]
+  const original=lib.SessionStore
+  try {
+    for(const [signedIn,mode,cached,expected] of [
+      [false,undefined,false,'scan'],[true,undefined,false,'generate'],
+      [true,undefined,true,'generate'],[true,'scan',false,'scan'],[true,'scan',true,'scan']
+    ]) {
+      let generated=0,cleared=0
+      lib.SessionStore={clearPendingBrowserOAuth:()=>cleared++}
+      const login=Object.assign(new Login(),{currentUser:signedIn?{}:null,
+        qrGeneratedUri:cached?'cached':'',generateCrossDeviceQr:()=>generated++})
+      login.openQrLoginModal(mode)
+      assert.equal(login.showQrSheet,true)
+      assert.equal(login.qrOverlayMode,expected)
+      assert.equal(generated,expected==='generate'&&!cached?1:0)
+      assert.equal(cleared,expected==='scan'?1:0)
+      results.push(expected)
+    }
+  } finally {lib.SessionStore=original}
+  Report('login_routes',results)
+}
+
+async function verifyDesktopIconChanges() {
+  const src=read('ui/LinDoAppIcon')
+  const {IconControls}=load('desktop icon controls',
+    'import {bundleManager, deviceInfo, DiagnosticLogger} from "mocks";'+
+      part(src,'export function normalizeAppIconArtwork(', 'export function resolveIconTileBgHex(')+
+      'export class IconControls {'+
+      part(src,'  private async loadDesktopIcon(', '  private animEnabled(')+
+      part(src,'  private hasPendingChanges(', '  private rowArtworks(')+
+      part(src,'  private async handleApply(', '  build() {')+'}')
+  const manifest=JSON.parse(fs.readFileSync(path.join(root,'../../../../AppScope/app.json5'),'utf8')).app
+  const names=manifest.alternateIcons.map(icon=>icon.name)
+  assert.equal(new Set(names).size,18)
+  for (const icon of manifest.alternateIcons) {
+    const dir=path.join(root,'../../../../AppScope/resources/base/media')
+    const layer=JSON.parse(fs.readFileSync(path.join(dir,icon.icon.replace('$media:','')+'.json'),'utf8'))['layered-image']
+    for (const resource of [layer.background,layer.foreground]) {
+      assert.ok(fs.existsSync(path.join(dir,resource.replace('$media:','')+'.png')))
+    }
+  }
+  const calls=[]
+  const applied=[]
+  let active=''
+  let supported=true
+  let fail=false
+  lib.deviceInfo={apiAvailable:()=>supported}
+  lib.bundleManager={
+    getAlternateIcons:async()=>names.map(iconName=>({iconName,enabled:iconName===active})),
+    setAlternateIcon:async name=>{
+      calls.push(name)
+      if(fail) throw {code:17700310}
+      if(name==='' && active==='') throw {code:17700309}
+      act(name)
+    }
+  }
+  function act(name) {
+    assert.ok(name==='' || names.includes(name))
+    active=name
+  }
+  const page=Object.assign(new IconControls(),{supportsDesktopIcons:true,currentArtwork:'happy',currentBg:'system',
+    draftArtwork:'wink',draftBg:'black',onToast:noop,onApplyIcon:(art,bg)=>{
+      applied.push(art+'_'+bg)
+      page.currentArtwork=art
+      page.currentBg=bg
+    }})
+  await page.loadDesktopIcon()
+  await Promise.all([page.handleApply(),page.handleApply()])
+  assert.deepEqual(calls,['wink_black'])
+  assert.equal(page.desktopIconName,'wink_black')
+  assert.deepEqual(applied,['wink_black'])
+  fail=true
+  page.draftArtwork='classic';page.draftBg='amber'
+  await page.handleApply()
+  assert.equal(page.desktopIconName,'wink_black')
+  assert.equal(applied.length,1)
+  fail=false
+  page.draftArtwork='happy';page.draftBg='system'
+  await page.handleApply()
+  assert.equal(page.desktopIconName,'')
+  assert.equal(applied.at(-1),'happy_system')
+  supported=false
+  page.supportsDesktopIcons=false
+  page.draftArtwork='classic';page.draftBg='amber'
+  await page.handleApply()
+  assert.equal(applied.at(-1),'classic_amber')
+  assert.deepEqual(calls,['wink_black','classic_amber',''])
+  Report('desktop_icons',{alternates:names.length,selection:true,restore:true,inFlight:true,failure:true,legacy:true})
+}
+
+async function repro(){
+  await verifyDesktopIconChanges()
+  verifyLoginRoutes()
+  verifyMobileUi()
+  verifyImmersiveGlass()
+  const b=B.shared()
+  let order=[], finish
+  const wait=new Promise(resolve=>finish=resolve)
+  const a=b.runUnderAccountSwitchGate(async()=>{order.push('start A');await wait;order.push('end A')})
+  await tick()
+  const other=b.runUnderAccountSwitchGate(async()=>{order.push('start B');order.push('end B')})
+  await tick()
+  finish()
+  await Promise.all([a,other])
+  Report('switch_order',order)
+  await b.acquireAccountReadGate()
+  const handoff=[]
+  const firstWriter=b.runUnderAccountSwitchGate(async()=>{
+    handoff.push('first')
+    await tick()
+    handoff.push('released')
+  })
+  b.releaseAccountReadGate()
+  const laterWriter=b.runUnderAccountSwitchGate(async()=>handoff.push('later'))
+  await Promise.all([firstWriter,laterWriter])
+  assert.deepEqual(handoff,['first','released','later'])
+  Report('reader_writer_handoff',handoff)
+  await b.acquireAccountReadGate()
+  const schedule=global.setTimeout
+  global.setTimeout=(fn,ms,...args)=>schedule(fn,ms===30000?10:ms,...args)
+  try {
+    await assert.rejects(b.runUnderAccountSwitchGate(async()=>assert.fail('switched while reading')), /account_drain_timeout/)
+    assert.equal(b.accountGateWriterActive,false)
+  } finally {
+    global.setTimeout=schedule
+    b.releaseAccountReadGate()
+  }
+  b.isAppInForeground=()=>true
+  b.originReady=true
+  b.readCookies=()=>b.csrfOwnerTag==='A'?'_t=simulatedA':'_t=simulatedB'
+  b.hasAuthCookie=()=>true
+  b.csrfOwnerTag='A'
+  const simulated=[]
+  b.controller={runJavaScript:async ()=>{
+    const [key,call]=[...b.pendingCalls.entries()][0]
+    clearTimeout(call.timerId)
+    b.pendingCalls.delete(key)
+    simulated.push({owner:b.csrfOwnerTag,gen:b.getSessionGen(),path:new URL(call.url).pathname})
+    call.resolve(new lib.BridgeHttpResponse(429,'{"errors":["wait"]}','','16','','','','','target',true))
+  }}
+  const holds=await Promise.all([1,2,3].map(()=>N.acquirePermit('normal')))
+  const post=b.executeHttp('https://linux.do/posts.json','POST',undefined,'raw=simulated')
+  await tick()
+  await b.runUnderAccountSwitchGate(async()=>{ b.csrfOwnerTag='B';b.sessionGen++ })
+  holds.forEach(p=>p.release())
+  await post
+  Report('post_queued_by_A',simulated.splice(0))
+  N.resetForTest()
+  const request=()=>C.executeReadHttp('https://linux.do/latest.json')
+  await Promise.all([request(),request()])
+  Report('two_callers_one_429',{dispatched:simulated.length,observed:N.tokenBucket.total429s(),rate:N.tokenBucket.currentRate()})
+  simulated.length=0
+  N.resetForTest()
+  await request()
+  Report('single_429',{dispatched:simulated.length,observed:N.tokenBucket.total429s(),rate:N.tokenBucket.currentRate()})
+  N.resetForTest()
+  const origController = b.controller
+  for(const sync of [true,false]){
+    const failed = {runJavaScript:()=>{
+      if(sync)throw new Error('stage gone')
+      return Promise.reject(new Error('renderer gone'))
+    }}
+    const http = new Promise(resolve=>b.pendingCalls.set('http',{resolve,timerId:setTimeout(noop,1000)}))
+    const binary = new Promise(resolve=>b.pendingBinaryCalls.set('binary',{resolve,timerId:setTimeout(noop,1000)}))
+    b.runBridgeScript(failed,'http','http')
+    b.runBridgeScript(failed,'binary','binary')
+    b.runBridgeScript(failed,'cancel')
+    await tick()
+    assert.equal(b.pendingCalls.size,0)
+    assert.equal(b.pendingBinaryCalls.size,0)
+    assert.equal((await http).status,0)
+    assert.equal(await binary,'ERR:run_js_failed')
+  }
+  {
+    const bridge=new B()
+    let reloads=0, inForeground=false
+    const ctrl={}
+    bridge.controller=ctrl
+    bridge.originReady=true
+    bridge.isAppInForeground=()=>inForeground
+    bridge.reloadOriginDocument=()=>{reloads++}
+    bridge.onRendererExit({})
+    assert.equal(bridge.originReady,true)
+    bridge.onRendererExit(ctrl)
+    assert.equal(reloads,0)
+    assert.equal(bridge.originReady,false)
+    inForeground=true
+    bridge.ensureOriginLoaded()
+    assert.equal(reloads,1)
+  }
+  Report('arkweb_teardown',{syncAndAsync:true,pending:0,deferredReload:true})
+  const readDirectory=C.readDirectChatDirectory
+  let directoryCalls=0
+  C.readDirectChatDirectory=async()=>{directoryCalls++;await tick();return {ok:true, data:{unread:false}}}
+  const directory=C.fetchDirectChatSnapshot(42,'b',false)
+  const directoryPanel=C.fetchDirectChatSnapshot(42,'B',true)
+  const otherAccount=C.fetchDirectChatSnapshot(43,'c',false)
+  await Promise.all([directory,directoryPanel,otherAccount])
+  assert.equal(directoryCalls,2)
+  assert.equal(C.chatDirectoryInFlight.size,0)
+  C.readDirectChatDirectory=readDirectory
+  Report('beta3_chat_directory',{requests:3,owners:2,dispatched:directoryCalls})
+  const oldGateway=lib.EchGatewayBridge
+  let route=0, observed=0
+  lib.EchGatewayBridge=new Proxy({
+    isVpnRoute:()=>route===1,getRouteTicket:()=>String(route)
+  },{get:(obj,name)=>obj[name]??noop})
+  b.controller={runJavaScript:async ()=>{
+    const [key,call]=[...b.pendingCalls.entries()][0]
+    clearTimeout(call.timerId)
+    b.pendingCalls.delete(key)
+    observed++
+    route=1
+    call.resolve(observed===1
+      ?new lib.BridgeHttpResponse(403,'<html>','challenge','','','','','','target',true)
+      :new lib.BridgeHttpResponse(200,'{}','','','','','','','target',true))
+  }}
+  const onNewRoute=await b.executeHttp('https://linux.do/latest.json','GET')
+  assert.equal(onNewRoute.status,200)
+  assert.equal(observed,2)
+  assert.equal(b.isBackgroundChallengeCooldownActive(),false)
+  lib.EchGatewayBridge=oldGateway
+  N.resetForTest()
+  Report('beta3_late_read',{attempts:observed,status:onNewRoute.status})
+  let retried = 0
+  b.controller={runJavaScript:async ()=>{
+    const [key,call]=[...b.pendingCalls.entries()][0]
+    clearTimeout(call.timerId)
+    b.pendingCalls.delete(key)
+    retried++
+    call.resolve(new lib.BridgeHttpResponse(retried===1?429:200,'{}','','1','','','','','target',true))
+  }}
+  const recovered=await Promise.all([request(),request()])
+  assert.equal(retried,2)
+  assert.deepEqual(recovered.map(r=>r.status),[200,200])
+  assert.equal(N.tokenBucket.total429s(),1)
+  assert.equal(N.isForegroundRateLimitProbeActive(), false)
+  Report('coalesced_retry',{callers:2,attempts:retried,counted429:1})
+  b.controller=origController
+  N.resetForTest()
+  await request()
+  let sent=0
+  C.markNotificationRead=async()=>{sent++;return {ok:true}}
+  const overlay=()=>C.overlayNotificationReadStates([{id:42,topicId:99,postNumber:3,count:1,notificationType:1,read:false}],new Map([[99,4]]))
+  overlay()
+  N.resetForTest()
+  const row=overlay()[0]
+  await tick()
+  Report('notification_after_recovery',{readLocally:row.read,queued:C.pendingMarkReadQueue.slice(),sent})
+  b.isAppInForeground=()=>false
+  C.enqueueAutoMarkNotificationRead(43)
+  assert.equal(sent,1)
+  assert.deepEqual(C.pendingMarkReadQueue,[43])
+  b.isAppInForeground=()=>true
+  C.resumeNotificationReads()
+  await tick()
+  assert.equal(sent,2)
+  assert.deepEqual(C.pendingMarkReadQueue,[])
+  simulated.length=0
+  N.resetForTest()
+  b.armPostVerifyBackgroundQuietWindow(Date.now()-1800)
+  const unread=await C.fetchDirectChatUnread(42,'B')
+  const status=await C.executeReadHttp('https://linux.do/notifications.json?limit=60&silent=true',undefined,true)
+  Report('verify_plus_1800ms',{dispatched:simulated.length,unreadResult:unread,notificationStatus:status.status,accounted429:N.tokenBucket.total429s(),backgroundWait:N.getBackgroundReadWaitRemainingMs()})
+  b.postVerifyBgQuietUntilMs=0
+  N.resetForTest()
+  const avatar='https://linux.do/user_avatar/site/avatar.png'
+  const attachment='https://linux.do/uploads/media/1.png'
+  const accountBKey=b.mediaCacheKey(attachment)
+  b.csrfOwnerTag='A'
+  assert.notEqual(b.mediaCacheKey(attachment),accountBKey)
+  assert.equal(b.mediaCacheKey(avatar),avatar)
+  b.csrfOwnerTag='B'
+  const observedModes=[]
+  const location={origin:'https://linux.do'}
+  b.lastForegroundFinishedAtMs=0
+  b.controller={runJavaScript:async script=>{
+    const window={location,LinDoJsBridge:{onBinaryResult:(id,ok,msg)=>{
+      const row=b.pendingBinaryCalls.get(id)
+      clearTimeout(row.timerId)
+      b.pendingBinaryCalls.delete(id)
+      row.resolve('ERR:'+msg)
+    }}}
+    const fetch=async (url,options)=>{
+      observedModes.push(options.credentials)
+      return {ok:false,status:404}
+    }
+    new Function('window','location','fetch',script)(window,location,fetch)
+  }}
+  for(const url of [avatar,attachment,'https://cdn.linux.do/uploads/media/1.png','https://linux.do/uploads/../user_avatar/x.png']) {
+    await b.fetchBinaryBase64Detailed(url)
+  }
+  assert.deepEqual(observedModes,['omit','same-origin','omit','omit'])
+  Report('binary_fetch',{modes:observedModes,accountIsolated:true})
+  for (const mode of ['cooldown','verify','cancel','retry-after','normal']) {
+    N.resetForTest()
+    let sent=0, cancelled=false
+    b.controller={runJavaScript:async script=>{
+      const window={location,LinDoJsBridge:{onBinaryResult:(id,ok,msg)=>b.completeBinaryRequest(id,ok,msg)}}
+      const fetch=async()=>{
+        sent++
+        if(sent===1)setTimeout(()=>{
+          if(mode==='cooldown')N.noteMediaRateLimit(false,'30')
+          if(mode==='verify')b.verifyingActive=true
+          if(mode==='cancel')cancelled=true
+        },40)
+        return {ok:false,status:502,headers:new Headers(mode==='retry-after'?{'Retry-After':'30'}:{})}
+      }
+      await new Function('window','location','fetch','return '+script)(window,location,fetch)
+    }}
+    await b.fetchBinaryBase64Detailed(avatar,()=>cancelled)
+    assert.equal(sent,mode==='normal'?2:1,mode)
+    b.verifyingActive=false
+  }
+  N.resetForTest()
+  const {MarkdownUploadController}=load('core/compose/ComposerUploadGuard')
+  const upload=new MarkdownUploadController()
+  const scripts=[]
+  b.controller={runJavaScript:async s=>{scripts.push(s)}}
+  const activeUpload=b.uploadMultipartBase64('photo.jpg','image/jpeg','YQ==','composer',upload)
+  await tick()
+  upload.abortAll()
+  assert.equal((await activeUpload).status,0)
+  assert.equal(b.pendingCalls.size,0)
+  assert.equal(b.accountGateReaders,0)
+  assert.ok(scripts[1].includes('__lindoCancelHttp'))
+  let expired=false
+  b.onSessionExpired=()=>{expired=true}
+  const R=lib.BridgeHttpResponse
+  const target=(status,body)=>new R(status,body,'','','','','','','target',true)
+  const originalHttp=b.executeHttp
+  try {
+    let release, writes=0
+    const held=new Promise(resolve=>{release=resolve})
+    b.executeHttp=async(url,method)=>{
+      assert.equal(method,'PUT')
+      writes++
+      if(writes===1) return held
+      return target(200,'{"current_user_reaction":{"id":"heart"}}')
+    }
+    const pending=C.toggleReaction(30,'heart',false)
+    assert.equal(await C.toggleReaction(30,'heart',false),null)
+    assert.equal(await C.toggleReaction(30,'rocket',false),null)
+    assert.equal((await C.toggleReaction(31,'heart',false)).data,true)
+    assert.equal(writes,2)
+    b.sessionGen++
+    assert.equal((await C.toggleReaction(30,'heart',false)).data,true)
+    release(new R(404,'{}'))
+    assert.equal(await pending,null)
+    assert.equal(writes,3)
+    b.executeHttp=async()=>{throw new Error('connection closed')}
+    assert.equal((await C.toggleReaction(31,'heart',true)).ok,false)
+    b.executeHttp=async()=>target(200,'{"current_user_reaction":null}')
+    assert.equal((await C.toggleReaction(31,'heart',true)).data,false)
+    for (const res of [target(200,'<html>login</html>'),new R(200,'{"current_user_reaction":null}'),
+      new R(404,'{}','','','','','','','csrf',false),target(200,'{"errors":["bad"],"current_user_reaction":null}'),
+      target(200,'{"id":32,"current_user_reaction":{"id":"heart"}}'),
+      Object.assign(target(200,'{"current_user_reaction":null}'),{loggedOutHeader:'true'})]) {
+      b.executeHttp=async(_,method)=>{assert.equal(method,'PUT');return res}
+      assert.equal((await C.toggleReaction(31,'heart',true)).ok,false)
+    }
+    const methods=[]
+    b.executeHttp=async(url,method,headers,body,bg)=>{
+      methods.push(method)
+      if (method==='PUT') return target(200,'')
+      assert.equal(bg,true)
+      assert.ok(url.endsWith('/posts/31.json'))
+      return target(200,'{"id":31,"current_user_reaction":{"id":"heart"}}')
+    }
+    assert.equal((await C.toggleReaction(31,'heart',false)).data,true)
+    assert.deepEqual(methods,['PUT','GET'])
+    assert.equal(C.pendingReactions.size,0)
+    Report('reaction_toggle',{samePostSuppressed:2,independentPost:true,newAccount:true,staleFallback:false,unlockAfterFailure:true})
+  } finally {
+    b.executeHttp=originalHttp
+  }
+  const responses=[new R(401,'{}'),new R(401,'{}'),new R(503,'busy')]
+  b.executeHttp=async()=>responses.shift()
+  const expiredVerdict=await b.verifySessionExpiryInBackground(false,b.sessionGen,'B','simulatedB')
+  Report('401_401_503',{expiredVerdict,expiredCallback:expired,requests:3-responses.length})
+  b.executeHttp=async()=>new R(503,'')
+  assert.ok((await b.ensureWriteSessionReady(false)).body.includes('session_uncertain'))
+  b.executeHttp=async()=>new R(200,'{"current_user":{"id":1,"username":"B"}}')
+  assert.equal(await b.ensureWriteSessionReady(false),null)
+  assert.equal(b.isCurrentSessionProbeDenied(new R(200,'{"current_user":{"id":3,"username":"other"}}')),'inconclusive')
+  assert.equal(b.isStrictHtmlGuestPage('<html><meta name="csrf-token"><div data-preloaded="&quot;site&quot;"></div></html>'),false)
+  assert.equal(b.isStrictHtmlGuestPage('<html class="anon"><div id="current-user"></div></html>'),false)
+  assert.equal(b.isStrictHtmlGuestPage('<html class="anon"><body></body></html>'),true)
+  for (const body of ['{"pending_post":{}}','{"action":"enqueued","errors":["rejected"]}','{"topic_id":12,"success":false}','not-json']) {
+    b.executeHttp=async()=>new R(200,body)
+    assert.equal((await C.createReply(1,'example')).ok,false)
+    assert.equal((await C.createTopic('example','text',1,[])).ok,false)
+    assert.equal((await C.createPrivateMessage('example','text',['recipient'])).ok,false)
+  }
+  b.executeHttp=async()=>new R(200,'{"action":"enqueued"}')
+  assert.equal((await C.createReply(1,'example')).ok,true)
+  b.executeHttp=async()=>new R(200,'{"topic_id":88}')
+  assert.equal((await C.createTopic('example','text',1,[])).data,88)
+  b.executeHttp=async()=>new R(200,'')
+  const reply=await C.createReply(1,'example')
+  const topic=await C.createTopic('example','text',1,[])
+  const pm=await C.createPrivateMessage('example','text',['recipient'])
+  Report('empty_http_200',{reply:[reply.ok,reply.data],topic:[topic.ok,topic.data],pm:[pm.ok,pm.data]})
+  for(const verify of [new R(200,'{"draft_sequence":8,"draft":{"reply":"new text"}}'),new R(503,'')]){
+    const calls=[]
+    b.executeHttp=async(url,method)=>{calls.push(method+' '+new URL(url).search);return method==='GET'?verify:new R(200,'{}')}
+    const deletion=await C.deleteCloudDraft('topic_1',7)
+    assert.equal(deletion.ok,false)
+    assert.equal(calls.length,2)
+    Report('draft_delete',{verifyStatus:verify.status,calls,success:deletion.ok})
+  }
+  b.executeHttp=async()=>new R(200,'{"draft_sequence":8,"draft":null}')
+  assert.equal((await C.deleteCloudDraft('topic_1',7)).ok,true)
+  const requests=[]
+  b.executeHttp=async (url,method,headers,body)=>{
+    requests.push([url,method,body])
+    return new R(200,'{"success":"OK"}')
+  }
+  assert.ok((await C.changePmMember(12,'@abc',false)).ok)
+  assert.ok((await C.changePmMember(12,'abc',true)).ok)
+  assert.deepEqual(requests,[
+    ['https://linux.do/t/12/invite.json','POST','user=abc'],
+    ['https://linux.do/t/12/remove-allowed-user.json','PUT','username=abc']])
+  const oldRead=C.executeReadHttp
+  const urls=[]
+  C.executeReadHttp=async(url,headers,bg)=>{
+    assert.ok(bg && headers.get('Discourse-Background')==='true')
+    urls.push(url)
+    return new R(200,'{"required_tag_group":{"name":"组"},"max_tags_per_topic":3,"results":[{"name":"locked","disabled":true,"title":"禁止"},{"name":"Foo","count":42},{"name":"foo"}]}')
+  }
+  const browse=await C.searchTags(' #Foo ',0,[],true)
+  await C.searchTags('foo',0,[],true)
+  assert.deepEqual(browse.tags,['locked','Foo'])
+  assert.deepEqual(browse.browseOptions.map(t=>[t.name,t.count]),[['locked',0],['Foo',42]])
+  assert.deepEqual(browse.disabled,[])
+  assert.equal(urls.length,1)
+  assert.ok(!urls[0].includes('filterForInput') && !urls[0].includes('limit='))
+  const edit=await C.searchTags('foo',42,['bar'])
+  assert.ok(urls[1].includes('categoryId=42') && urls[1].includes('selected_tags%5B%5D=bar'))
+  assert.deepEqual(edit.disabled,['locked'])
+  assert.ok(edit.ruleHint().includes('组'))
+  assert.equal(edit.maxTags,3)
+  b.sessionGen++
+  await C.searchTags('foo',0,[],true)
+  assert.equal(urls.length,3)
+  C.executeReadHttp=async()=>new R(429,'{}')
+  assert.equal(await C.searchTags('other',0,[],true),null)
+  let siteQueries=0
+  C.executeReadHttp=async(url,headers,bg)=>{
+    assert.ok(url.endsWith('/site.json') && bg && headers.get('Discourse-Background')==='true')
+    return ++siteQueries===1 ? new R(200,'{"can_create_tag":true}') : new R(429,'')
+  }
+  assert.equal(await C.canCreateTag(),true)
+  assert.equal(await C.canCreateTag(),true)
+  b.sessionGen++
+  assert.equal(await C.canCreateTag(),false)
+  assert.equal(siteQueries,2)
+  C.executeReadHttp=oldRead
+  const userSearchCalls=[]
+  C.executeReadHttp=async(url,headers,bg)=>{
+    userSearchCalls.push([url,headers?.get('Discourse-Background'),bg])
+    return new R(200,JSON.stringify({users:[{username:'foo_bar'},{username:' Foo ',trust_level:3,avatar_template:'/z.png'},
+      {username:'  '},{username:'FOO'},...Array.from({length:24},(_,i)=>({username:'dir'+i}))]}))
+  }
+  assert.equal((await C.searchDirectoryUsers(' ＠ ')).data.users.length,0)
+  const users=await C.searchDirectoryUsers(' ＠Foo ')
+  assert.equal(users.data?.users.length,20)
+  assert.equal(users.data.users[0].trustLevel,3)
+  assert.deepEqual(users.data.users.slice(0,3).map(u=>u.username),['Foo','foo_bar','dir0'])
+  assert.equal(C.getCachedUserAvatar('foo'),'/z.png')
+  await C.searchDirectoryUsers('@Foo')
+  assert.deepEqual(userSearchCalls,[['https://linux.do/u/search/users.json?term=Foo&include_groups=false&limit=20','true',true]])
+  assert.equal((await C.searchDirectoryUsersSilent('Foo',6)).length,6)
+  b.sessionGen++
+  await C.searchDirectoryUsers('Foo')
+  assert.equal(userSearchCalls.length,3)
+  for (const resp of [new R(429,'{}'),new R(403,'<html>','challenge'),new R(200,'<html>')]) {
+    C.executeReadHttp=async()=>resp
+    const failed=await C.searchDirectoryUsers('unknown')
+    assert.equal(failed.ok,false)
+    assert.equal(failed.challengeRequired,false)
+    assert.deepEqual(await C.searchDirectoryUsersSilent('unknown',6),[])
+  }
+  C.executeReadHttp=async()=>{b.sessionGen++;return new R(200,'{"users":[{"username":"previous"}]}')}
+  assert.equal((await C.searchDirectoryUsers('changed')).ok,false)
+  C.executeReadHttp=oldRead
+
+  const searchSource=read('components/GlobalSearchOverlay')
+  const {SearchState}=load('search scope',
+    'import {SessionStore,DiscourseClient,LinuxDoSiteRules} from "mocks";'+
+    part(searchSource,'class SearchSortTab','class KeywordPairRow')+
+    part(searchSource,'const SEARCH_SORTS','const HOT_SEARCH_KEYWORD_ROWS')+
+    'export class SearchState {'+part(searchSource,'  private buildAdvancedCoreQuery','  private handleScrollIndex')+'}')
+  const prevSearch=C.searchFullSite, prevDir=C.searchDirectoryUsers, prevLinks=lib.LinuxDoSiteRules
+  const prevRecord=lib.SessionStore.recordSearchQuery
+  try {
+    lib.LinuxDoSiteRules={pastedTopicLink:()=>null}
+    lib.SessionStore.recordSearchQuery=()=>[]
+    const queries=[]
+    let stale
+    C.searchDirectoryUsers=async q=>{queries.push(q);return users}
+    C.searchFullSite=async q=>{
+      queries.push(q)
+      if(queries.length===1) return new Promise(resolve=>{stale=resolve})
+      return new lib.ApiResult(true,new lib.GlobalSearchBundle(),200)
+    }
+    const model=Object.assign(new SearchState(),{queryText:'＠Foo',searchReqSeq:0,linkRequest:0,selectedCategorySlug:'dev',
+      tagFilterText:'',authorFilterText:'',timeWindow:'',userScope:false,sortKey:'likes',dismissKeyboard:noop})
+    const old=model.executeSearch(true)
+    model.switchScope(true)
+    await tick()
+    stale(new lib.ApiResult(true,new lib.GlobalSearchBundle(),200))
+    await old
+    assert.equal(model.users.length,20)
+    assert.equal(model.hasMorePosts,false)
+    assert.equal(model.directRoute,null)
+    model.searchPostsByAuthor('Foo')
+    await tick()
+    assert.equal(model.showMoreFilters,true)
+    assert.equal(model.userScope,false)
+    assert.deepEqual(queries,['＠Foo #dev order:likes','Foo','#dev @Foo order:likes'])
+    Report('search_scope',{userLimit:20,combinedLimit:6,staleIgnored:true,failures:3,authorFilter:true})
+  } finally {
+    C.searchFullSite=prevSearch
+    C.searchDirectoryUsers=prevDir
+    lib.LinuxDoSiteRules=prevLinks
+    lib.SessionStore.recordSearchQuery=prevRecord
+  }
+  Report('pm_and_tags',{memberActions:2,browseCache:true,accountIsolated:true,categoryRules:true})
+  const src=read('components/ComposerOverlay')
+  const {Editor}=load('draft state excerpt',
+    'import {ArkWebApiBridge,DiscourseClient} from "mock"; const hasUnfinishedUploadPlaceholder=()=>false; export class Editor {\n'+
+      part(src,'  private cloudKey()', '  private finishSubmittedDraft()')+'\n}')
+  const editor=Object.assign(new Editor(),{disposed:false,mode:'reply',draftOwner:'B',editorGeneration:b.sessionGen,
+    cloudConflict:null,activeDraftKey:'topic_5',topicId:5,replyToPostNumber:3,rawText:'draft',cloudRevision:2,
+    cloudSequence:-1,cloudDirty:true,draftTimerId:-1,cloudTimer:-1})
+  const saves=[]
+  editor.scheduleCloudSync=()=>{}
+  editor.writeDraftNow=()=>{}
+  C.isDirectChatSnapshotLocallyDeferred=()=>false
+  C.fetchCloudDraft=async()=>({ok:true,data:{sequence:9,item:{replyToPostNumber:3,raw:'remote'}}})
+  C.saveCloudDraft=async(key,seq)=>{saves.push([key,seq]);return {ok:true,data:seq+1}}
+  await editor.syncCloudDraft()
+  assert.deepEqual(saves,[])
+  assert.equal(editor.cloudConflict.raw,'remote')
+  editor.resolveCloudConflict(false)
+  await editor.syncCloudDraft()
+  assert.deepEqual(saves,[['topic_5',9]])
+  assert.equal(editor.cloudSequence,10)
+  editor.cloudDirty=true
+  b.sessionGen++
+  await editor.syncCloudDraft()
+  assert.equal(saves.length,1)
+  Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0})
+  const index=read('pages/Index')
+  const {Startup}=load('startup excerpt',
+    'import {ApiResult, DiscourseClient, PendingFeedSnapshot, ArkWebApiBridge, DiagnosticLogger, SessionStore} from "api"; const FEED_REQUEST_TIMEOUT_MS=34000; export class Startup { '+
+    part(index,'  private pendingHomeSessionSeq:', '  private cloneCurrentUser(')+
+    part(index,'  private async fetchTopicFeedWithTimeout(', '  private upsertOpenTabFromDetail(')+'}')
+  {
+    const saved={fetchCurrentUser:C.fetchCurrentUser,prepareForManualRecovery:C.prepareForManualRecovery,
+      getServerRateLimitUntilMs:C.getServerRateLimitUntilMs, executeReadHttp:C.executeReadHttp}
+    const events=[]
+    C.fetchCurrentUser=async()=>{ events.push('user');return {ok:false,challengeRequired:false} }
+    C.prepareForManualRecovery=noop
+    C.getServerRateLimitUntilMs=()=>0
+    const ok={ok:true,data:{topics:[],hasMore:false,nextPage:1}}
+    const init=()=>Object.assign(new Startup(),{accountSessionSeq:1,feedRequestSeq:0,showWelcome:false,
+      topics:[],feedError:'',selectedCategory:null,feedSort:'latest',currentUser:null,refreshUpToDateTimerId:-1,
+      clearWarmupTimers:noop,applyLocalReadFloorsToList:t=>t,buildBaselinePendingSnapshot:()=>({}),
+      schedulePostHomeWarmup:noop,tryAutoOpenFirstTopicIfEligible:noop,warmupTimerIds:[],
+      fetchTopicFeedWithTimeout:async()=>{events.push('feed');return ok}})
+    const home=init()
+    home.fetchTopicFeedWithTimeout=async()=>{events.push('429');return {ok:false,errorMessage:'verify',challengeRequired:true}}
+    await home.refreshSessionAndInitialData()
+    assert.deepEqual(events,['429'])
+    home.fetchTopicFeedWithTimeout=init().fetchTopicFeedWithTimeout
+    await home.loadFeed(true,true)
+    await home.loadFeed(true)
+    assert.deepEqual(events,['429','feed','user','feed'])
+    events.length=0
+    await init().refreshSessionAndInitialData(true)
+    assert.deepEqual(events,['user','feed'])
+    events.length=0
+    const stale=init(), loading=stale.refreshSessionAndInitialData()
+    stale.accountSessionSeq++
+    await loading
+    assert.deepEqual(events,['feed'])
+    events.length=0
+    const recover=init()
+    let tries=0
+    recover.fetchTopicFeedWithTimeout=async()=>++tries===1
+      ? {ok:false,status:0,errorMessage:'offline'} : {...ok,status:200}
+    N.resetForTest()
+    await recover.refreshSessionAndInitialData()
+    assert.equal(tries,2)
+    assert.equal(recover.feedError,'')
+    assert.deepEqual(events,['user'])
+    const interrupted=init()
+    let abortedTries=0
+    interrupted.fetchTopicFeedWithTimeout=async()=>{abortedTries++;return {ok:false,status:0,errorMessage:'offline'}}
+    const pending=interrupted.refreshSessionAndInitialData()
+    await tick()
+    interrupted.accountSessionSeq++
+    await pending
+    assert.equal(abortedTries,1)
+    for (const status of [401,403,429]) {
+      const blocked=init()
+      let calls=0
+      blocked.fetchTopicFeedWithTimeout=async()=>{calls++;return {ok:false,status,errorMessage:'wait'}}
+      await blocked.refreshSessionAndInitialData()
+      assert.equal(calls,1)
+    }
+    Report('cold_start',{withChallenge:1,sessionOnRetry:1,oldAccountFollowup:0,recoveryAttempts:tries})
+    let queries=0
+    C.executeReadHttp=async(url,headers,background)=>{
+      queries++
+      assert.equal(headers.get('Discourse-Background'),'true')
+      assert.equal(background,true)
+      return {status:429,isCloudflareChallenge:()=>true}
+    }
+    const result=await C.fetchPostById(304,true)
+    assert.equal(result.ok,false)
+    assert.equal(result.challengeRequired,false)
+    assert.equal(queries,1)
+    Object.assign(C,saved)
+    Report('search_post_429',{queries,visibleChallenge:false})
+  }
+  {
+    const {ReturnToMessages}=load('message resume excerpt','export class ReturnToMessages { '+
+      part(index,'  private resumeMessages(', '  private countVisibleUnreadNotifications(')+'}')
+    const reloads=[]
+    const view=Object.assign(new ReturnToMessages(),{currentUser:{effectiveUnreadCount:3,unreadPrivateMessages:0},
+      pmInitialized:true,pmBox:'inbox',notificationsInitialized:true,notificationsAwayFromTop:true,
+      messagesSubTab:'notifications',leftNotificationsAtMs:1000,leftPmAtMs:1000,notificationsTopSignal:0,pmTopSignal:0,
+      countUnreadPmTopicsInInbox:()=>0,countVisibleUnreadNotifications:()=>1,
+      loadNotifications:()=>reloads.push('notifications'),loadPrivateMessages:()=>reloads.push('pm')})
+    view.resumeMessages(30999)
+    assert.deepEqual(reloads,[])
+    view.messagesSubTab='pm'
+    view.resumeMessages(31000)
+    assert.deepEqual(reloads,['pm'])
+    assert.equal(view.pmTopSignal,1)
+    view.messagesSubTab='notifications'
+    view.resumeMessages(33000)
+    assert.equal(view.notificationsTopSignal,0)
+    view.leftNotificationsAtMs=33000
+    view.resumeMessages(63000)
+    assert.deepEqual(reloads,['pm','notifications'])
+    assert.equal(view.notificationsTopSignal,1)
+    Report('message_resume',{quickPeek:0,staleRefreshPerTab:1})
+    const {Inbox}=load('inbox excerpt','export class Inbox { '+
+      part(index, '  private mergeQuietNotificationsPageZero(', '  private refreshUnreadNotificationsQuietly(')+'}')
+    const initial=Array.from({length:100},(_,i)=>({id:120-i}))
+    const inbox=Object.assign(new Inbox(),{notificationsAwayFromTop:true,notifications:initial,notificationsNextUrl:'page3'})
+    inbox.mergeQuietNotificationsPageZero([{id:121}],'page2')
+    assert.equal(inbox.pendingNotifications,true)
+    assert.equal(inbox.notifications,initial)
+    assert.equal(inbox.notificationsNextUrl,'page3')
+    inbox.notificationsAwayFromTop=false
+    inbox.mergeQuietNotificationsPageZero([{id:121},{id:120}],'page2')
+    assert.equal(inbox.pendingNotifications,false)
+    assert.equal(inbox.notifications.length,101)
+    assert.equal(inbox.notifications[0].id,121)
+    assert.equal(inbox.notifications.at(-1).id,21)
+    Report('notifications_preserve_position',{initial:100,afterMerge:101})
+  }
+  {
+    const {Picker}=load('picker excerpt','import {picker, ArkWebApiBridge, DiagnosticLogger} from "api"; export class Picker { '+
+      part(read('components/ChatPanelOverlay'), '  private async pickAndAttachDocument(', '  private async readAndUploadUri(')+'}')
+    let attached=0
+    lib.picker={DocumentSelectOptions:class{},DocumentViewPicker:class{async select(){await tick();return ['file:///sample']}}}
+    const room=Object.assign(new Picker(),{activeChannelId:10,roomEpoch:1,pendingAttachment:null,
+      getUIContext:()=>({getHostContext:noop}),readAndUploadUri:async()=>{attached++}})
+    await room.pickAndAttachDocument()
+    assert.equal(attached,1)
+    const swapped=room.pickAndAttachDocument()
+    room.roomEpoch++
+    room.activeChannelId=11
+    await swapped
+    const signedOut=room.pickAndAttachDocument()
+    b.sessionGen++
+    await signedOut
+    assert.equal(attached,1)
+    Report('chat_picker',{normal:1,afterRoomOrSessionChange:0})
+  }
+  {
+    const panel=read('components/ChatPanelOverlay')
+    const {Receipt}=load('visible receipt',
+      'import {ArkWebApiBridge,DiscourseClient,ChatRuntimeStore} from "mocks"; export class Receipt {'+
+      part(panel,'  private onKeyboardHeightChanged()', '  private jumpToMessageById(')+
+      part(panel,'  private async syncLatestRoomSilently()', '  private readableLatestId(')+
+      part(panel,'  private clearAutoReadTimer()', '  private clearHighlightTimer()')+
+      part(panel,'  private readableLatestId(', '  private inferAttachmentMeta(')+'}')
+    const orig={store:lib.ChatRuntimeStore,send:C.markChatChannelRead,limit:C.getServerRateLimitUntilMs,
+      cooldown:b.getBackgroundChallengeCooldownUntilMs,set:global.setTimeout,clear:global.clearTimeout,now:Date.now}
+    let now=10000, pending, limit=0, sent=0, status=503, rect={height:50,y:100}
+    const delays=[],confirmed=[]
+    const store={pendingReads:new Map(),readThrough:new Map(),getOwner:()=> 'user',remaining:row=>row.unread,
+      confirmRead:(row,id,m)=>{store.readThrough.set(id,m);confirmed.push(m)}}
+    const row={id:2,lastId:20,memberRead:10,unread:1,threadUnread:0}
+    const room=Object.assign(new Receipt(),{roomMessages:[{id:20}],roomEpoch:1,currentRoomChannel:()=>row,
+      roomListHeight:150,roomListScroller:{getItemRect:()=>rect,isAtEnd:()=>rect.y+rect.height<=150},totalRoomListItems:()=>1,
+      toolMode:'none',activeMessageMenu:null,activePersonMenuUser:'',activeChannelId:2,roomReady:true,
+      roomTask:'OPEN',roomLastFailure:'NONE',atLatestMessage:true,appInForeground:true,hasIncomingBanner:()=>false,
+      syncChannelsFromStore:noop,autoReadTimerId:-1,autoReadKey:''})
+    const fire=async()=>{
+      assert.ok(pending,'expected receipt timer')
+      const task=pending
+      pending=undefined
+      now+=task.ms
+      await task.fn()
+    }
+    try {
+      lib.ChatRuntimeStore=store
+      C.getServerRateLimitUntilMs=()=>limit
+      b.getBackgroundChallengeCooldownUntilMs=()=>0
+      C.markChatChannelRead=async()=>{
+        sent++
+        if(status===429) limit=Date.now()+6000
+        return new lib.ApiResult(status===200,status===200,status,'',status===403)
+      }
+      global.setTimeout=(fn,ms)=>{pending={fn,ms};delays.push(ms);return 1}
+      global.clearTimeout=()=>{pending=undefined}
+      Date.now=()=>now
+      room.scheduleAutoMarkReadIfEligible()
+      assert.equal(pending,undefined)
+      room.roomTask='NONE'
+      rect.y=120
+      room.scheduleAutoMarkReadIfEligible()
+      assert.equal(pending,undefined)
+      now+=440
+      rect.y=100
+      room.updateRoomBottom()
+      assert.equal(pending.ms,450)
+      now+=449
+      assert.equal(sent,0)
+      for(const key of ['covered','roomScrolling','showRoomMoreMenu','activeMessageMenu']){
+        room[key]=true
+        room.onRoomVisibilityChanged()
+        assert.equal(pending,undefined)
+        room[key]=key==='activeMessageMenu'?null:false
+        room.onRoomVisibilityChanged()
+        assert.equal(pending.ms,450)
+      }
+      room.scheduleAutoMarkReadIfEligible()
+      rect.y=120
+      await fire()
+      rect.y=100
+      room.scheduleAutoMarkReadIfEligible()
+      room.appInForeground=false
+      await fire()
+      room.appInForeground=true
+      room.scheduleAutoMarkReadIfEligible()
+      b.sessionGen++
+      await fire()
+      room.scheduleAutoMarkReadIfEligible()
+      room.atLatestMessage=false
+      await fire()
+      assert.equal(sent,0)
+      room.atLatestMessage=true
+      room.scheduleAutoMarkReadIfEligible()
+      await fire()
+      status=429
+      await fire()
+      status=200
+      await fire()
+      assert.deepEqual(delays.slice(-3),[450,2500,6350])
+      assert.deepEqual(confirmed,[20])
+      assert.equal(pending,undefined)
+      row.lastId=room.roomMessages[0].id=21
+      status=503
+      room.scheduleAutoMarkReadIfEligible()
+      await fire();await fire();await fire()
+      assert.deepEqual(delays.slice(-3),[450,2500,5000])
+      assert.equal(sent,6)
+      assert.equal(pending,undefined)
+      row.lastId=room.roomMessages[0].id=22
+      status=403
+      room.scheduleAutoMarkReadIfEligible()
+      await fire()
+      assert.equal(pending,undefined)
+      assert.equal(store.pendingReads.size,0)
+      row.lastId=room.roomMessages[0].id=23
+      C.markChatChannelRead=async()=>{b.sessionGen++;return new lib.ApiResult(true,true,200)}
+      room.scheduleAutoMarkReadIfEligible()
+      await fire()
+      assert.deepEqual(confirmed,[20])
+      assert.equal(store.pendingReads.size,0)
+      const fetchHistory=C.fetchChatHistory
+      try {
+        let scrolls=0, yOffset=120
+        room.roomListScroller.currentOffset=()=>({yOffset})
+        room.roomListScroller.scrollToIndex=()=>scrolls++
+        room.scrollToLatestMessage(true,true)
+        yOffset--
+        await fire()
+        assert.equal(scrolls,0)
+        room.roomScrolling=true
+        room.onKeyboardHeightChanged()
+        assert.equal(pending,undefined)
+        room.roomScrolling=false
+        store.noteRoomLatest=noop
+        room.scrollToLatestMessage=()=>scrolls++
+        room.roomMessages=[{id:20}]
+        room.unseenRemoteId=0
+        room.liveRetryAtMs=0
+        b.backgroundChallengeUntilMs=0
+        limit=0
+        for(const offset of [1,20,300]){
+          room.atLatestMessage=true
+          rect.y=100
+          C.fetchChatHistory=async()=>{rect.y=100+offset;return {ok:true,data:[{id:20},{id:21}]}}
+          await room.syncLatestRoomSilently()
+          assert.equal(scrolls,0)
+          assert.equal(room.unseenRemoteId,21)
+          assert.equal(room.roomMessages.at(-1).id,20)
+        }
+        rect={y:-150,height:300}
+        room.updateRoomBottom()
+        await room.syncLatestRoomSilently()
+        assert.equal(scrolls,0)
+        C.fetchChatHistory=async()=>({ok:true,data:[{id:20},{id:21}]})
+        rect={y:-150,height:300}
+        room.updateRoomBottom()
+        await room.syncLatestRoomSilently()
+        assert.equal(scrolls,1)
+      } finally {
+        C.fetchChatHistory=fetchHistory
+      }
+      Report('visible_read',{dwellMs:450,scrolledAwayJumps:0,limitedMs:6350,maxAttempts:3,challengeRetried:false,staleConfirmed:false})
+    } finally {
+      lib.ChatRuntimeStore=orig.store
+      C.markChatChannelRead=orig.send
+      C.getServerRateLimitUntilMs=orig.limit
+      b.getBackgroundChallengeCooldownUntilMs=orig.cooldown
+      global.setTimeout=orig.set
+      global.clearTimeout=orig.clear
+      Date.now=orig.now
+    }
+  }
+  // Run the generated ArkWeb JavaScript through the real bridge callback and
+  // response parser. Only the browser I/O and server are test doubles.
+  {
+    const shared=B.shared
+    const store=lib.SessionStore
+    lib.SessionStore={...store,saveLastUsername:noop,setActiveReadHistoryOwner:noop}
+    const profile={body:'{"current_user":{"id":101,"username":"reader"}}'}
+    const feed={body:'{"users":[],"topic_list":{"topics":[{"id":99,"title":"hello"}]}}'}
+    for (const sessionFirst of [true,false]){
+      const {wait}=makeBrowser()
+      const home=C.fetchTopicFeed('latest','daily',0,'',0)
+      const session=C.fetchCurrentUser()
+      const latest=await wait('/latest.json'), current=await wait('/session/current.json')
+      if(sessionFirst){current.reply(profile);await session;latest.reply(feed)}
+      else{latest.reply(feed);await home;current.reply(profile)}
+      const response=await home
+      assert.equal((await session).ok,true)
+      assert.equal(response.status,200)
+    }
+    for (const order of ['session','detail','switch']) {
+      const {bridge,wait,calls}=makeBrowser()
+      const current=C.fetchCurrentUser(), topic=C.fetchTopicDetail(99)
+      const user=await wait('/session/current.json'), visit=await wait('/t/99.json')
+      const reply=()=>visit.reply({body:'{"id":99,"post_stream":{"posts":[],"stream":[]}}'})
+      if(order==='detail'){reply();await topic}
+      user.reply(profile)
+      assert.ok((await current).ok)
+      if(order==='switch')bridge.setCsrfOwner('someone-else')
+      if(order!=='detail')reply()
+      assert.equal((await topic).ok,order!=='switch')
+      assert.equal(calls.filter(c=>c.path==='/t/99.json').length,1)
+    }
+    const makeHome=()=>Object.assign(new Startup(),{accountSessionSeq:1,feedRequestSeq:0,showWelcome:false,
+      topics:[],feedError:'',selectedCategory:null,feedSort:'latest',currentUser:null,refreshUpToDateTimerId:-1,
+      pendingDirectChatRecipientAfterLogin:'',syncLocalMetrics:noop,persistCurrentUserAccount:async()=>{},
+      clearWarmupTimers:noop,applyLocalReadFloorsToList:t=>t,buildBaselinePendingSnapshot:()=>({}),
+      schedulePostHomeWarmup:noop,tryAutoOpenFirstTopicIfEligible:noop,warmupTimerIds:[]})
+    const counts={}
+    for(const code of [0,502,503,504,401,403,429,'challenge','background','switch']) {
+      const {bridge,wait,calls}=makeBrowser()
+      const started=makeHome().refreshSessionAndInitialData()
+      const reply={status:typeof code==='number'?code:503,body:'{"errors":["unavailable"]}',
+        headers:code===429?{'retry-after':'1'}:code==='challenge'?{'cf-mitigated':'challenge'}:{}}
+      ;(await wait('/latest.json')).reply(reply)
+      if(code==='background') bridge.isAppInForeground=()=>false
+      if(code==='switch') bridge.setCsrfOwner('someone-else')
+      const expected=[0,502,503,504].includes(code)?2:1
+      if(expected===2) (await wait('/latest.json')).reply(reply)
+      await started
+      counts[code]=calls.length
+      assert.equal(calls.length,expected,String(code))
+    }
+    Report('physical_home_gets',counts)
+    const {wait,calls,bridge}=makeBrowser()
+    const home=makeHome()
+    const boot=home.refreshSessionAndInitialData()
+    const latest=await wait('/latest.json')
+    assert.equal(calls.length,1)
+    assert.equal(latest.options.headers['Discourse-Present'],undefined)
+    assert.equal(latest.options.headers['Discourse-Logged-In'],'true')
+    assert.equal(latest.options.headers['Discourse-Background'],undefined)
+    latest.reply(feed)
+    const current=await wait('/session/current.json')
+    assert.equal(home.topics[0].id,99)
+    current.reply(profile)
+    await boot
+    assert.equal(home.currentUser.username,'reader')
+    assert.equal(home.feedError,'')
+    assert.deepEqual(calls.map(c=>c.path),['/latest.json','/session/current.json'])
+    Report('arkweb_cold_owner',{concurrentSessionFirst:200,concurrentFeedFirst:200,serializedFeed:200})
+    bridge.cachedCsrf=''
+    bridge.markUserActivity()
+    bridge.setBridgePaused(true)
+    bridge.setBridgePaused(false)
+    assert.equal(bridge.lastActivityMs,0)
+    bridge.markUserActivity()
+    const topic=C.fetchTopicDetail(99)
+    const visit=await wait('/t/99.json')
+    assert.equal(new URL(visit.url).searchParams.get('track_visit'),'true')
+    assert.equal(visit.options.headers['Discourse-Track-View'],'1')
+    assert.equal(visit.options.headers['Discourse-Track-View-Topic-Id'],'99')
+    assert.equal(visit.options.headers['Discourse-Present'],'true')
+    visit.reply({body:'{"id":99,"post_stream":{"posts":[],"stream":[]}}'})
+    await topic
+    const timing=C.sendTopicTimingsWithResult(99,2500,new Map([[2,2100],[3,400]]))
+    const csrf=await wait('/session/csrf.json')
+    assert.equal(csrf.options.headers['Discourse-Background'],'true')
+    assert.equal(csrf.options.headers['Discourse-Present'],undefined)
+    csrf.reply({body:'{"csrf":"unit-test-token"}'})
+    const post=await wait('/topics/timings')
+    assert.equal(post.options.method,'POST')
+    assert.equal(post.options.credentials,'include')
+    assert.equal(post.options.referrer,'https://linux.do/t/99')
+    for(const name of ['Discourse-Background','Discourse-Logged-In','X-SILENCE-LOGGER']){
+      assert.equal(post.options.headers[name],'true',name)
+    }
+    assert.equal(post.options.headers['Discourse-Present'],undefined)
+    assert.equal(post.options.headers['X-CSRF-Token'],'unit-test-token')
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(post.options.body)),
+      {topic_id:'99',topic_time:'2500','timings[2]':'2100','timings[3]':'400'})
+    post.reply({status:204})
+    assert.equal((await timing).ok,true)
+    const negative=C.sendTopicTimingsWithResult(99,1000,new Map([[4,1000]]))
+    ;(await wait('/topics/timings')).reply({body:'<html>login</html>'})
+    assert.equal((await negative).ok,false)
+    // Advance past the quiet period between a visible read and a background fetch.
+    bridge.lastForegroundFinishedAtMs=Date.now()-60000
+    N.resetForTest()
+    const passive=C.fetchTopicDetail(100,0,'',false,true,true)
+    const passiveRequest=await wait('/t/100.json')
+    assert.equal(new URL(passiveRequest.url).searchParams.get('track_visit'),'false')
+    assert.equal(passiveRequest.options.headers['Discourse-Track-View'],undefined)
+    assert.equal(passiveRequest.options.headers['Discourse-Present'],undefined)
+    assert.equal(passiveRequest.options.headers['Discourse-Background'],'true')
+    passiveRequest.reply({body:'{"id":100,"post_stream":{"posts":[],"stream":[]}}'})
+    await passive
+    Report('arkweb_presence_and_timing',{foreground:true,trackedVisit:true,passiveView:false,
+      silentCsrf:true,timing:204,htmlConfirmed:false})
+    B.shared=shared
+    lib.SessionStore=store
+    N.resetForTest()
+  }
+  {
+    load('core/network/DirectChatUnread')
+    const {parseChatDisplaySpans:spans}=load('chat spans',
+      'import {expandChatDateTags, LinuxDoEmojiCatalog, FeatureLinks} from "chat";'+
+      part(read('ui/ChatComposerToolsSheet'),'export class ChatDisplaySpan','export function applyChatFormatInsert('))
+    const display=(s,rich)=>spans(s,rich).map(p=>p.text).join('')
+    for(const rich of [true,false]){
+      assert.equal(display('好 :smiling_face_with_three_hearts::+1: :saluting_face:',rich),'好 🥰👍 🫡')
+      assert.equal(display('`:+1:`',rich),rich?':+1:':'`:+1:`')
+      assert.equal(display('https://linux.do/:heart:',rich),'https://linux.do/:heart:')
+      assert.equal(display(':not_a_real_name:',rich),':not_a_real_name:')
+    }
+    assert.equal(spans('**:+1:**')[0].bold,true)
+    assert.equal(spans('**:+1:**')[0].text,'👍')
+    lib.LinuxDoEmojiCatalog.dynamicCustomUrls.set('tieba_test','https://linux.do/test.png')
+    const custom=spans('A:tieba_test:B')
+    assert.equal(custom[1].emojiUrl,'https://linux.do/test.png')
+    assert.equal(custom[2].text,'B')
+    Report('chat_emoji',{rich:true,plain:true,custom:true,codeAndUrlPreserved:true})
+  }
+  const {Floor}=load('floor excerpt','export class Floor { '+
+    part(read('components/PostFloorCard'),'  private isUnreadFloor()', '  private smallActionIcon()')+'}')
+  const floor=Object.assign(new Floor(),{isLoggedIn:true,post:{postNumber:1,isRead:false},lastReadPostNumber:0})
+  assert.equal(floor.isUnreadFloor(),true)
+  floor.lastReadPostNumber=1
+  assert.equal(floor.isUnreadFloor(),false)
+  floor.lastReadPostNumber=0
+  floor.post.isRead=true
+  assert.equal(floor.isUnreadFloor(),false)
+  floor.isLoggedIn=false
+  floor.post.isRead=false
+  assert.equal(floor.isUnreadFloor(),false)
+  Report('first_visit_floor',{checks:4})
+  const methods=part(index,'  private windowSupportsWideLayout()', '  private usableContentWidthVp()')+
+    part(index,'  private isReaderPaneVisible()', '  private primaryPaneWidthValue()')+
+    part(index,'  private onWindowGeometryChanged()', '  private tryAutoOpenFirstTopicIfEligible()')
+  const select=part(index,'      onSelectTab: (tab: MainTabKey) => {','        this.activeTab = tab;')
+  const {Ui}=load('index excerpt', 'import { shouldUseWideSplitLayout } from "AppState"; export class Ui {\n'+methods+
+    '\nselect(tab:string){\n'+select.slice(select.indexOf('{')+1)+'this.activeTab=tab;\n}\n}')
+  const ui=Object.assign(new Ui(),{activeTab:'home',mobileShowingDetail:true,wideSplitEnabled:true,prevWideSplitState:true,windowWidthVp:720,windowHeightVp:800,activeTopicId:1,readerCollapsed:false})
+  ui.select('profile')
+  ui.windowWidthVp=390;ui.onWindowGeometryChanged()
+  Report('fold_after_tab_switch',{selected:ui.activeTab,reader:ui.isReaderPaneVisible(),tabContent:ui.isPrimaryTabPaneVisible()})
+  let checks=0, mismatches=0
+  for (const w of [320,360,390,430,599,600,639,640,641,670,699,700,720,768,820,839,840,841,960,1024,1280,1440]){
+    for(const h of [400,479,480,481,600,800,1024]){
+      checks++
+      if(state.shouldUseWideSplitLayout(w,h)!==(w>=840||w>=640&&h>=480))mismatches++
+      for(const f of [0,.28,.35,.5,.62,1]){
+        const left=Math.min(w<700?248:280,(w-1)*.45)
+        const right=Math.max(left,w-1-(w<700?284:320))
+        const expected=Math.max(left,Math.min(right,(w-1)*Math.max(.28,Math.min(.62,f))))
+        checks++
+        if(Math.abs(state.computeSplitPaneLeftWidthVp(w,f)-expected)>.001)mismatches++
+      }
+    }
+  }
+  Report('geometry_vs_android_formulas',{checks,mismatches})
+  let drawerChecks=0
+  for(const width of [320, 640, 641, 700, 820, 840, 1024, 1280, 1440]){
+    for(const insets of [0, 26, 55]){
+      for(const f of [.28,.35,.5,.62]){
+        const available=width-insets
+        const pane=state.computeSplitPaneLeftWidthVp(available,f)
+        assert.equal(state.pinnedDrawerWidthVp(available,pane,false),pane)
+        assert.equal(state.pinnedDrawerWidthVp(available,pane,true),Math.min(820,available))
+        drawerChecks+=2
+      }
+    }
+  }
+  assert.equal(state.pinnedDrawerWidthVp(640,248,false),248)
+  Report('beta3_pinned_drawer',{checks:drawerChecks+1})
+  const script=fs.readFileSync(path.resolve(root,'../resources/rawfile/login-frame-layout.js'),'utf8')
+  let resize
+  const style={removeProperty(name){delete this[name]}}
+  const rect={left:10,right:300,width:290,height:320,top:-25,bottom:295}
+  const frame={src:'https://static.hcaptcha.com/example#frame=challenge',getBoundingClientRect:()=>rect,style}
+  const viewport={height:480,scale:1,addEventListener:(type,cb)=>{resize=cb}}
+  const context={window:{addEventListener:noop,visualViewport:viewport},location:{origin:'https://linux.do'},
+    document:{body:{},querySelectorAll:()=>[frame]},CSS:{supports:()=>true},innerHeight:640,innerWidth:360,
+    MutationObserver:class{observe(){}disconnect(){}}, URL, URLSearchParams,
+    getComputedStyle:()=>({translate:'none'}),requestAnimationFrame:cb=>cb()}
+  require('node:vm').runInNewContext(script,context)
+  assert.equal(style.translate,'0px 33px')
+  viewport.height=280
+  resize()
+  assert.equal(style.translate,undefined)
+  viewport.height=480
+  frame.src='https://example.org/example#frame=challenge'
+  resize()
+  assert.equal(style.translate,undefined)
+  Report('beta3_login_layout',{checks:3})
+  let dragChecks=0, dragMismatch=0
+  for(const w of [640,641,660,690,699,700,720,768,820,839,840,841,960,1024,1280,1440]){
+    for(const f of [.28,.35,.5,.62]){
+      for(const dx of [-960,-120,-1,0,1,120,960]){
+        const usable=w-1, minLeft=Math.min(w<700?248:280,usable*.45)
+        const maxLeft=Math.max(minLeft,usable-(w<700?284:320))
+        const left=Math.max(minLeft,Math.min(maxLeft,usable*f))
+        const expected=Math.max(.28,Math.min(.62,Math.max(minLeft,Math.min(maxLeft,left+dx))/usable))
+        dragChecks++
+        if(Math.abs(state.computeUpdatedSplitFractionAfterDrag(w,left,dx)-expected)>.001)dragMismatch++
+      }
+    }
+  }
+  Report('drag_vs_android_formulas',{checks:dragChecks,mismatches:dragMismatch})
+  const detail=read('pages/TopicDetailView')
+  const {PostIndex}=load('post index excerpt','export class PostIndex { '+
+    part(detail,'  private laterUnloadedIds()', '  private middleGapKeyForPost(')+
+    part(detail,'  private findLoadedPostByNumber(', '  private async jumpToFloor(')+'}')
+  {
+    const posts=Array.from({length:1000},(_,i)=>({id:2*i+1,postNumber:i+1,replyToPostNumber:i?1:0}))
+    const model=Object.assign(new PostIndex(),{filterMode:'all',detail:{posts,streamIds:Array.from({length:2000},(_,i)=>i+1)}})
+    assert.deepEqual(model.laterUnloadedIds(),[2000])
+    for (let i=0;i<999;i++) {
+      assert.deepEqual(model.middleGapIdsAfterPost(posts[i].id),[posts[i].id+1])
+      assert.equal(model.findLoadedPostByNumber(i+1),posts[i])
+      assert.equal(model.resolveLivePostById(posts[i].id,null),posts[i])
+    }
+    assert.equal(model.findLocalChildReplies(1).length,999)
+    model.detail={posts:[posts[0],{id:2,postNumber:2,replyToPostNumber:1}],streamIds:[1,2]}
+    assert.deepEqual(model.middleGapIdsAfterPost(1),[])
+    assert.equal(model.findLoadedPostByNumber(1000),null)
+    assert.equal(model.findLocalChildReplies(1).length,1)
+    assert.equal(model.resolveLivePostById(3,null),null)
+    Report('reader_lookup',{posts:1000,gaps:999,staleMatches:0})
+  }
+  {
+    const {TopicTimingsQueue:queue,TopicDetailView:Clock}=load('reading clock',
+      'import {NetworkPolicyEngine, DiscourseClient, ArkWebApiBridge, DiagnosticLogger} from "net";'+
+      part(detail,'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings(')+
+      'export class TopicDetailView { '+
+      part(detail,'  private static readonly MIN_RUSH_FLUSH_GAP_MS:', '  private static readonly LIVE_POLL_')+
+      part(detail,'  private onAppForegroundChanged()', '  private normalizeFilterModeInput(')+
+      part(detail,'  private resetReadingClock(', '  private startTimingLoop()')+
+      part(detail,'  private flushTimingsNow(', '  private totalFloorCount()')+'}')
+    const realNow=Date.now
+    const drain=queue.drain
+    const originalSend=C.sendTopicTimingsWithResult
+    let now=100000
+    try{
+      Date.now=()=>now
+      queue.drain=noop
+      b.setCsrfOwner('alice')
+      queue.syncOwner(true,'alice')
+      const clock=Object.assign(new Clock(),{paneActive:true,appInForeground:true,isLoggedIn:true,currentUsername:'alice',
+        timingFloorDwell:new Map(),timingFloorTotals:new Map(),detail:{id:9,lastReadPostNumber:0},
+        lastScrolledAtMs:now,visibleFloors:[2,3],dwellReadFloors:[],alreadyReadPosts:new Set(),
+        stopTimingLoop:noop,startTimingLoop:noop})
+      clock.resetReadingClock(9,now)
+      clock.accrueVisibleReading(now+=1000)
+      assert.equal(clock.timingUnreadRushPending,true)
+      assert.deepEqual(clock.dwellReadFloors,[2,3])
+      clock.appInForeground=false
+      clock.onAppForegroundChanged()
+      assert.equal(queue.queue.get(9).topicTimeMs,1000)
+      now+=600000
+      clock.appInForeground=true
+      clock.onAppForegroundChanged()
+      assert.deepEqual(clock.visibleFloors,[2,3])
+      clock.accrueVisibleReading(now+=1100)
+      clock.accrueVisibleReading(now+=181000)
+      clock.flushTimingsNow(true)
+      const batch=queue.queue.get(9)
+      assert.equal(batch.topicTimeMs,2100)
+      assert.deepEqual([...batch.timings],[[2,2100],[3,2100]])
+      clock.visibleFloors=[]
+      clock.lastScrolledAtMs=now
+      clock.accrueVisibleReading(now+=1500)
+      assert.equal(clock.timingAccumulatedSinceFlushMs,0)
+      clock.visibleFloors=[3]
+      clock.timingFloorTotals.set(3,359500)
+      clock.accrueVisibleReading(now+=7500)
+      assert.equal(clock.timingAccumulatedSinceFlushMs,3000)
+      assert.equal(clock.timingFloorDwell.get(3),500)
+      clock.flushTimingsNow(true)
+      clock.accrueVisibleReading(now+=1000)
+      assert.equal(clock.timingFloorDwell.size,0)
+      b.setCsrfOwner('bob')
+      assert.equal(queue.syncOwner(true,'bob'),true)
+      assert.equal(queue.queue.size,0)
+      clock.timingFloorDwell.set(3,1200)
+      clock.flushTimingsNow(true)
+      assert.equal(queue.queue.size,0)
+      assert.equal(queue.ownerKey,'bob')
+      b.setCsrfOwner('alice')
+      clock.flushTimingsNow(true)
+      assert.equal(queue.queue.size,0)
+      b.setCsrfOwner('bob')
+      queue.syncOwner(true,'bob')
+      queue.drain=drain
+      N.resetForTest()
+      b.lastForegroundFinishedAtMs=0
+      b.backgroundChallengeUntilMs=0
+      b.postVerifyBackgroundQuietUntilMs=0
+      let attempts=0
+      C.sendTopicTimingsWithResult=async()=>++attempts===1
+        ? {ok:false,rateLimited:true,retryAfterMs:60000} : {ok:true}
+      queue.consolidateBatch(9,1000,new Map([[3,1000]]))
+      await queue.drain()
+      assert.equal(attempts,1)
+      assert.equal(queue.hasPending(),true)
+      now+=59000
+      await queue.drain()
+      assert.equal(attempts,1)
+      now+=1100
+      await queue.drain()
+      assert.equal(attempts,2)
+      assert.equal(queue.hasPending(),false)
+      Report('reading_clock',{activeMs:2100,backgroundMsExcluded:600000,idleExcluded:true,
+        twoFloorsOneClock:true,perFloorLimitMs:360000,rateLimitRespected:true})
+    }finally{
+      Date.now=realNow
+      queue.drain=drain
+      queue.clearPendingTimings()
+      C.sendTopicTimingsWithResult=originalSend
+      N.resetForTest()
+    }
+  }
+  const {Reader}=load('reader excerpt','export class Reader {\n'+
+    part(detail,'  private startTimingLoop()', '  private stopTimingLoop()')+
+    part(detail,'  private async pollTailUpdates()', '    const nowMs: number = Date.now();')+'throw Error("inactive polling");\n}\n}')
+  const reader=Object.assign(new Reader(),{stopTimingLoop:noop,paneActive:false,appInForeground:true,filterMode:'all',
+    isLoggedIn:true,disposed:false,detail:{id:1},scheduleNextLivePoll:()=>assert.fail('scheduled hidden reader')})
+  reader.startTimingLoop()
+  assert.equal(reader.timingTickTimer,undefined)
+  await reader.pollTailUpdates()
+  load('core/links/FeatureLinks')
+  const scrub=part(read('core/diagnostics/DiagnosticLogger'),'  static sanitize(raw:', '  static normalizePathForTelemetry')
+  const {Scrub}=load('sanitize excerpt','import {FeatureLinks} from "links";export class Scrub {\n'+scrub+'\n}')
+  const cleaned=Scrub.sanitize('Cookie: _t=fakeSession; _rt=fakeRotation; authentication_data=fakeAuth; _forum_session=fakeForum')
+  Report('diagnostic_redaction',{session:cleaned.includes('fakeSession'),rotation:cleaned.includes('fakeRotation'),auth:cleaned.includes('fakeAuth'),forum:cleaned.includes('fakeForum')})
+  lib.SessionStore={loadLastPromptedRelease:()=>''}
+  const {AppUpdateManager:U}=load('core/update/AppUpdateManager')
+  const assets=['Lindo-1.2.0-arm64-unsigned.hap','Lindo-1.2.0-arm64-signed.hap'].map(name=>({name,browser_download_url:'https://github.com/lucaslus/LinDo/releases/download/v1.2.0/'+name}))
+  const update=U.parseReleaseObject({tag_name:'v1.2.0',draft:false,prerelease:false,assets},false)
+  Report('simulated_release_assets',{selected:update.releaseUrl.split('/').pop(),prompt:update.shouldAutoPrompt})
+  assert.deepEqual(outcomes.switch_order,['start A','end A','start B','end B'])
+  assert.deepEqual(outcomes.post_queued_by_A,[])
+  for (const name of ['single_429','two_callers_one_429']) {
+    assert.deepEqual(outcomes[name],{dispatched:1,observed:1,rate:1.1})
+  }
+  assert.deepEqual(outcomes.notification_after_recovery,{readLocally:true,queued:[],sent:1})
+  assert.deepEqual(outcomes.verify_plus_1800ms,{dispatched:0,unreadResult:null,notificationStatus:429,accounted429:0,backgroundWait:0})
+  assert.deepEqual(outcomes['401_401_503'],{expiredVerdict:'unknown',expiredCallback:false,requests:3})
+  for (const result of Object.values(outcomes.empty_http_200)) assert.equal(result[0],false)
+  assert.deepEqual(outcomes.fold_after_tab_switch,{selected:'profile',reader:false,tabContent:true})
+  assert.deepEqual(outcomes.geometry_vs_android_formulas,{checks:1078,mismatches:0})
+  assert.deepEqual(outcomes.drag_vs_android_formulas,{checks:448,mismatches:0})
+  assert.ok(Object.values(outcomes.diagnostic_redaction).every(flag=>!flag))
+  assert.equal(update.releaseUrl,assets[1].browser_download_url)
+  assert.ok(update.shouldAutoPrompt)
+  await verifyProtectedStorage()
+  console.log('PASS Harmony offline regression checks')
+}
+let completed=false
+process.once('beforeExit',()=>{
+  if(!completed && !process.exitCode){
+    console.error('Regression checks exited with an unresolved promise')
+    process.exitCode=1
+  }
+})
+repro().then(()=>{completed=true}).catch(e=>{console.error(e);process.exitCode=1})

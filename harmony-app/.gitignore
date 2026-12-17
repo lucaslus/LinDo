@@ -10,6 +10,7 @@
 **/oh_modules
 **/build
 **/.cxx
+**/.test
 *.p12
 *.p7b
 *.cer

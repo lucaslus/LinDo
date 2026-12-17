@@ -5,7 +5,7 @@ import { LinuxDoEmojiCatalog } from '../site/LinuxDoEmojiCatalog';
 
 export type MainTabKey = 'home' | 'discover' | 'messages' | 'profile';
 export type FeedSortKey = 'latest' | 'top' | 'new' | 'unread' | 'follow';
-export type TopPeriodKey = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
+export type TopPeriodKey = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly' | 'all' | 'custom';
 export type MessagesSubTab = 'notifications' | 'pm';
 export type NotificationFilterKey = 'all' | 'unread' | 'replies' | 'reactions' | 'mentions' | 'system';
 export type PrivateMessageBoxKey = 'inbox' | 'sent' | 'archive';
@@ -15,6 +15,7 @@ export class CurrentUserProfile {
   username: string = '';
   name: string = '';
   avatarTemplate: string = '';
+  animatedAvatar: string = '';
   trustLevel: number = 0;
   title: string = '';
   flairUrl: string = '';
@@ -22,6 +23,7 @@ export class CurrentUserProfile {
   admin: boolean = false;
   moderator: boolean = false;
   canInviteToForum: boolean = false;
+  canUseTemplates: boolean = true;
   unreadNotifications: number = 0;
   unreadHighPriorityNotifications: number = 0;
   allUnreadNotificationsCount: number = 0;
@@ -49,7 +51,7 @@ export class TopicUser {
   animatedAvatar: string = '';
   primaryGroupName: string = '';
   flairUrl: string = '';
-  trustLevel: number = 1;
+  trustLevel: number = -1;
   admin: boolean = false;
   moderator: boolean = false;
 }
@@ -311,10 +313,11 @@ export class PostItem {
   username: string = '';
   displayName: string = '';
   avatarTemplate: string = '';
+  animatedAvatar: string = '';
   primaryGroupName: string = '';
   flairUrl: string = '';
   userTitle: string = '';
-  trustLevel: number = 1;
+  trustLevel: number = -1;
   moderator: boolean = false;
   admin: boolean = false;
   version: number = 1;
@@ -341,12 +344,15 @@ export class PostItem {
   isRead: boolean = false;
   canViewEditHistory: boolean = false;
   editReason: string = '';
+  yours: boolean = false;
+  canLike: boolean = true;
   canEdit: boolean = false;
   canDelete: boolean = false;
   deletedAtIso: string = '';
   boosts: PostBoostChip[] = [];
   canBoost: boolean = false;
   authorBadges: GrantedBadgeItem[] = [];
+  userSignature: string = '';
 
   cloneUpdated(): PostItem {
     const c: PostItem = new PostItem();
@@ -357,6 +363,7 @@ export class PostItem {
     c.username = this.username;
     c.displayName = this.displayName;
     c.avatarTemplate = this.avatarTemplate;
+    c.animatedAvatar = this.animatedAvatar;
     c.primaryGroupName = this.primaryGroupName;
     c.flairUrl = this.flairUrl;
     c.userTitle = this.userTitle;
@@ -387,14 +394,42 @@ export class PostItem {
     c.isRead = this.isRead;
     c.canViewEditHistory = this.canViewEditHistory;
     c.editReason = this.editReason;
+    c.yours = this.yours;
+    c.canLike = this.canLike;
     c.canEdit = this.canEdit;
     c.canDelete = this.canDelete;
     c.deletedAtIso = this.deletedAtIso;
     c.boosts = this.boosts.slice();
     c.canBoost = this.canBoost;
     c.authorBadges = this.authorBadges.slice();
+    c.userSignature = this.userSignature;
     return c;
   }
+}
+
+export class TopicMapParticipant {
+  userId: number = 0;
+  username: string = '';
+  displayName: string = '';
+  avatarTemplate: string = '';
+  postCount: number = 1;
+}
+
+export class TopicMapLink {
+  url: string = '';
+  title: string = '';
+  domain: string = '';
+  clicks: number = 0;
+  isInternal: boolean = false;
+  isAttachment: boolean = false;
+}
+
+export class TopicMapInfo {
+  createdAtIso: string = '';
+  lastPostedAtIso: string = '';
+  participantCount: number = 0;
+  participants: TopicMapParticipant[] = [];
+  links: TopicMapLink[] = [];
 }
 
 export class TopicDetail {
@@ -415,7 +450,13 @@ export class TopicDetail {
   archived: boolean = false;
   hasSummary: boolean = false;
   bookmarked: boolean = false;
+  bookmarkId: number = 0;
+  bookmarkName: string = '';
+  bookmarkReminderAtIso: string = '';
   canEditTopic: boolean = false;
+  canInviteTo: boolean = false;
+  canRemoveAllowedUsers: boolean = false;
+  allowedUsers: string[] = [];
   notificationLevel: number = 1;
   acceptedAnswerPostNumber: number = 0;
   hasAcceptedAnswer: boolean = false;
@@ -423,6 +464,7 @@ export class TopicDetail {
   streamIds: number[] = [];
   posts: PostItem[] = [];
   suggestedTopics: TopicSummary[] = [];
+  topicMap: TopicMapInfo | null = null;
 
   cloneWithPosts(nextPosts: PostItem[]): TopicDetail {
     const copy: TopicDetail = new TopicDetail();
@@ -443,7 +485,13 @@ export class TopicDetail {
     copy.archived = this.archived;
     copy.hasSummary = this.hasSummary;
     copy.bookmarked = this.bookmarked;
+    copy.bookmarkId = this.bookmarkId;
+    copy.bookmarkName = this.bookmarkName;
+    copy.bookmarkReminderAtIso = this.bookmarkReminderAtIso;
     copy.canEditTopic = this.canEditTopic;
+    copy.canInviteTo = this.canInviteTo;
+    copy.canRemoveAllowedUsers = this.canRemoveAllowedUsers;
+    copy.allowedUsers = this.allowedUsers.slice();
     copy.notificationLevel = this.notificationLevel;
     copy.acceptedAnswerPostNumber = this.acceptedAnswerPostNumber;
     copy.hasAcceptedAnswer = this.hasAcceptedAnswer;
@@ -451,6 +499,7 @@ export class TopicDetail {
     copy.streamIds = this.streamIds.slice();
     copy.posts = nextPosts;
     copy.suggestedTopics = this.suggestedTopics.slice();
+    copy.topicMap = this.topicMap;
     return copy;
   }
 }
@@ -473,6 +522,8 @@ export class NotificationItem {
   badgeName: string = '';
   chatChannelId: number = 0;
   chatMessageId: number = 0;
+  groupName: string = '';
+  customActionLabel: string = '';
 }
 
 export class GrantedBadgeItem {
@@ -497,9 +548,10 @@ export class PublicUserCardModel {
   username: string = '';
   name: string = '';
   avatarTemplate: string = '';
+  animatedAvatar: string = '';
   flairUrl: string = '';
   primaryGroupName: string = '';
-  trustLevel: number = 0;
+  trustLevel: number = -1;
   title: string = '';
   bioExcerpt: string = '';
   location: string = '';
@@ -520,6 +572,7 @@ export class PublicUserCardModel {
   postCount: number = 0;
   solvedCount: number = 0;
   isFollowing: boolean = false;
+  canChatUser: boolean = true;
   featuredBadges: GrantedBadgeItem[] = [];
 }
 
@@ -603,6 +656,8 @@ export class PendingFeedSnapshot {
   freshPage0: TopicSummary[] = [];
   seenChanges: Map<number, PendingTopicWatermark> = new Map<number, PendingTopicWatermark>();
   fetchedAtMs: number = 0;
+  baselineMaxTopicId: number = 0;
+  newTopicsOnly: boolean = false;
 }
 
 export class PendingFeedApplyDecision {
@@ -639,7 +694,7 @@ export function countEffectivePendingTopics(
   }
   let count: number = 0;
   snapshot.seenChanges.forEach((watermark: PendingTopicWatermark, id: number) => {
-    if (isWatermarkAheadOfTopic(watermark, currentById.get(id))) {
+    if ((!snapshot.newTopicsOnly || id > snapshot.baselineMaxTopicId) && isWatermarkAheadOfTopic(watermark, currentById.get(id))) {
       count += 1;
     }
   });
@@ -651,9 +706,21 @@ export function evaluatePendingFeedPoll(
   currentTopics: TopicSummary[],
   freshPage0: TopicSummary[],
   nowMs: number,
-  allowEmptyCurrent: boolean = false
+  allowEmptyCurrent: boolean = false,
+  newTopicsOnly: boolean = false
 ): PendingFeedSnapshot {
+  let currentMaxId: number = 0;
+  for (let i = 0; i < currentTopics.length; i++) {
+    if (currentTopics[i].id > currentMaxId) {
+      currentMaxId = currentTopics[i].id;
+    }
+  }
+  const resolvedBaselineMaxId: number = prev.baselineMaxTopicId > 0
+    ? Math.max(prev.baselineMaxTopicId, currentMaxId)
+    : currentMaxId;
   const empty: PendingFeedSnapshot = new PendingFeedSnapshot();
+  empty.baselineMaxTopicId = resolvedBaselineMaxId;
+  empty.newTopicsOnly = newTopicsOnly;
   if ((!allowEmptyCurrent && currentTopics.length === 0) || freshPage0.length === 0) {
     return empty;
   }
@@ -666,16 +733,21 @@ export function evaluatePendingFeedPoll(
   for (let i = 0; i < freshPage0.length; i++) {
     const item: TopicSummary = freshPage0[i];
     freshById.set(item.id, item);
-    if (!item.pinned && isTopicAheadOfCurrent(item, currentById.get(item.id))) {
+    if (
+      !item.pinned &&
+      (!newTopicsOnly || item.id > resolvedBaselineMaxId) &&
+      isTopicAheadOfCurrent(item, currentById.get(item.id))
+    ) {
       changedInFresh.push(item);
     }
   }
-  if (changedInFresh.length === 0) {
-    return empty;
-  }
   const nextSeen: Map<number, PendingTopicWatermark> = new Map<number, PendingTopicWatermark>();
   prev.seenChanges.forEach((prevWatermark: PendingTopicWatermark, id: number) => {
-    if (!freshById.has(id) && isWatermarkAheadOfTopic(prevWatermark, currentById.get(id))) {
+    if (
+      (!newTopicsOnly || id > resolvedBaselineMaxId) &&
+      !freshById.has(id) &&
+      isWatermarkAheadOfTopic(prevWatermark, currentById.get(id))
+    ) {
       nextSeen.set(id, prevWatermark);
     }
   });
@@ -683,6 +755,9 @@ export function evaluatePendingFeedPoll(
     const item: TopicSummary = changedInFresh[i];
     nextSeen.delete(item.id);
     nextSeen.set(item.id, new PendingTopicWatermark(item.highestPostNumber, item.postsCount));
+  }
+  if (nextSeen.size === 0) {
+    return empty;
   }
   while (nextSeen.size > MAX_TRACKED_PENDING_TOPICS) {
     const iter = nextSeen.keys().next();
@@ -695,6 +770,8 @@ export function evaluatePendingFeedPoll(
   snap.freshPage0 = freshPage0;
   snap.seenChanges = nextSeen;
   snap.fetchedAtMs = nowMs;
+  snap.baselineMaxTopicId = resolvedBaselineMaxId;
+  snap.newTopicsOnly = newTopicsOnly;
   return snap;
 }
 

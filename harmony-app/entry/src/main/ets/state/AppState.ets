@@ -19,6 +19,7 @@ export const APP_STORAGE_BOTTOM_AVOID_VP: string = 'lindoBottomAvoidVp';
 export const APP_STORAGE_LEFT_AVOID_VP: string = 'lindoLeftAvoidVp';
 export const APP_STORAGE_RIGHT_AVOID_VP: string = 'lindoRightAvoidVp';
 export const APP_STORAGE_FOLD_STATUS: string = 'lindoFoldStatus';
+export const APP_STORAGE_MEDIA_RECOVERY_EPOCH: string = 'lindoMediaRecoveryEpoch';
 
 /**
  * 1:1 对齐 Android `LinDoApp.kt` 宽屏与折叠屏自适应布局常量与几何算法：
@@ -37,6 +38,12 @@ export const DUAL_FOLD_INNER_MIN_WIDTH_VP: number = 640;
 export const DUAL_FOLD_INNER_MIN_HEIGHT_VP: number = 480;
 export const WIDE_LANDSCAPE_MIN_WIDTH_VP: number = 840;
 
+export const COLLAPSED_FEED_MAX_WIDTH_VP: number = 820;
+
+export function pinnedDrawerWidthVp(available: number, left: number, collapsed: boolean): number {
+  return Math.max(0, Math.min(available, collapsed ? COLLAPSED_FEED_MAX_WIDTH_VP : left));
+}
+
 export class SplitPaneBounds {
   minLeftVp: number;
   maxLeftVp: number;
@@ -47,7 +54,16 @@ export class SplitPaneBounds {
   }
 }
 
-export function shouldUseWideSplitLayout(widthVp: number, heightVp: number): boolean {
+// ArkUI RESIZE already removes the keyboard from the measured viewport.
+export function chatBottomInsetVp(keyboardVp: number, bottomVp: number, spacingVp: number): number {
+  return keyboardVp > 0 ? 8 : Math.max(0, bottomVp) + spacingVp;
+}
+
+export function shouldUseWideSplitLayout(widthVp: number, heightVp: number, foldable: boolean = false): boolean {
+  // A portrait foldable can exceed 640 vp while leaving each pane narrower than a phone.
+  if (foldable && heightVp > widthVp) {
+    return false;
+  }
   if (!Number.isFinite(widthVp) || widthVp <= 0) {
     return false;
   }

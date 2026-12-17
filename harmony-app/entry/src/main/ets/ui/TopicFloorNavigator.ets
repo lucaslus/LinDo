@@ -1,7 +1,235 @@
+import { ControlMaterial } from '../core/theme/ImmersiveGlass';
+import { LengthMetricsUnit } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_KEYBOARD_HEIGHT_VP } from '../state/AppState';
 import { LinDoIcon } from './components/LinDoIcons';
+
+const QUICK_JUMP_TOP_PATH: string = 'M5.5 4.75 L18.5 4.75 M12 8.75 L12 19.5 M7.5 13.25 L12 8.75 L16.5 13.25';
+const QUICK_JUMP_BOTTOM_PATH: string = 'M5.5 19.25 L18.5 19.25 M12 4.5 L12 15.25 M7.5 10.75 L12 15.25 L16.5 10.75';
+
+@Component
+struct QuickJumpWingIcon {
+  @Prop @Watch('redraw') isTop: boolean = true;
+  @Prop @Watch('redraw') sizeVp: number = 16;
+  @Prop @Watch('redraw') colorHex: string = '#161A22';
+
+  private settings: RenderingContextSettings = new RenderingContextSettings(true);
+  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings, LengthMetricsUnit.PX);
+  private canvasReady: boolean = false;
+
+  private fallbackToPx(vp: number): number {
+    try {
+      return this.getUIContext().vp2px(vp);
+    } catch (_err) {
+      return vp * 3;
+    }
+  }
+
+  private redraw(): void {
+    if (!this.canvasReady) {
+      return;
+    }
+    const size: number = this.sizeVp > 0 ? this.sizeVp : 16;
+    const wPx: number = this.ctx.width > 0 ? this.ctx.width : this.fallbackToPx(size);
+    const hPx: number = this.ctx.height > 0 ? this.ctx.height : this.fallbackToPx(size);
+    this.ctx.clearRect(0, 0, wPx, hPx);
+    const p: Path2D = new Path2D(this.isTop ? QUICK_JUMP_TOP_PATH : QUICK_JUMP_BOTTOM_PATH, LengthMetricsUnit.PX);
+    this.ctx.save();
+    this.ctx.scale(wPx / 24, hPx / 24);
+    this.ctx.strokeStyle = this.colorHex;
+    this.ctx.lineWidth = 2.0;
+    this.ctx.lineCap = 'round';
+    this.ctx.lineJoin = 'round';
+    this.ctx.stroke(p);
+    this.ctx.restore();
+  }
+
+  build() {
+    Canvas(this.ctx)
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .hitTestBehavior(HitTestMode.None)
+      .onReady(() => {
+        this.canvasReady = true;
+        this.redraw();
+      })
+  }
+}
+
+/**
+ * 1:1 复刻 Android `ReaderQuickNav.kt` (`fe86726`) 一体化三段式首末楼与楼层导航胶囊 (`[ ⤒ | 当前 / 总楼 | ⤓ ]`)：
+ * - 左翼一键回首楼顶部，右翼一键达末楼底部，中段轻点打开精确跳楼面板、按住上下拖拽单手快刷楼层；
+ * - 浮动态采用 `48vp` 高度与右侧 `48vp` 圆形回复按钮平齐。
+ */
+@Component
+export struct TopicFloorCounterCapsule {
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop capsuleEnabled: boolean = true;
+  @Prop fetchingJumpWindow: boolean = false;
+  @Prop currentFloor: number = 1;
+  @Prop totalFloorCount: number = 1;
+
+  onOpenNavigator: () => void = () => {};
+  onQuickJumpFloor: (targetFloor: number) => void = () => {};
+  onJumpToTop: () => void = () => {};
+  onJumpToBottom: () => void = () => {};
+
+  @State private scrubPreviewFloor: number = 0;
+  private dragStartFloor: number = 1;
+
+  private safeCurrent(): number {
+    return Math.max(1, this.currentFloor);
+  }
+
+  private safeTotal(): number {
+    return Math.max(1, this.totalFloorCount);
+  }
+
+  private showQuickWings(): boolean {
+    return this.safeTotal() > 1 && this.scrubPreviewFloor <= 0;
+  }
+
+  private canJumpTop(): boolean {
+    return this.capsuleEnabled && !this.fetchingJumpWindow && this.safeCurrent() > 1;
+  }
+
+  private canJumpBottom(): boolean {
+    return this.capsuleEnabled && !this.fetchingJumpWindow && this.safeCurrent() < this.safeTotal();
+  }
+
+  private centerLabel(): string {
+    if (this.scrubPreviewFloor > 0) {
+      return '跳至 #' + this.scrubPreviewFloor.toString() + ' / ' + this.safeTotal().toString() + ' 楼';
+    }
+    if (this.fetchingJumpWindow) {
+      return '跳转中…';
+    }
+    return this.safeCurrent().toString() + ' / ' + this.safeTotal().toString() + ' 楼';
+  }
+
+  build() {
+    Row({ space: 0 }) {
+      if (this.showQuickWings()) {
+        Stack({ alignContent: Alignment.Center }) {
+          QuickJumpWingIcon({
+            isTop: true,
+            sizeVp: 16,
+            colorHex: this.canJumpTop()
+              ? this.palette.inkPrimary
+              : withHexAlpha(this.palette.inkTertiary, '5C')
+          })
+        }
+        .width(40)
+        .height('100%')
+        .onClick(() => {
+          if (this.canJumpTop()) {
+            this.onJumpToTop();
+          }
+        })
+
+        Column()
+          .width(0.5)
+          .height(18)
+          .backgroundColor(withHexAlpha(this.palette.hairline, this.palette.isDark ? 'B8' : 'D9'))
+      }
+
+      Row({ space: 3 }) {
+        Text(this.centerLabel())
+          .fontSize(12.6)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(
+            this.scrubPreviewFloor > 0
+              ? this.palette.brandGold
+              : (!this.capsuleEnabled ? this.palette.inkTertiary : this.palette.inkPrimary)
+          )
+          .maxLines(1)
+
+        if (!this.showQuickWings() && this.scrubPreviewFloor <= 0) {
+          LinDoIcon({
+            name: 'ChevronUp',
+            sizeVp: 14,
+            color: this.capsuleEnabled ? this.palette.inkSecondary : this.palette.inkTertiary
+          })
+        }
+      }
+      .height('100%')
+      .padding({
+        left: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14),
+        right: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14)
+      })
+      .alignItems(VerticalAlign.Center)
+      .gesture(
+        PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+          .onActionStart(() => {
+            if (this.capsuleEnabled && !this.fetchingJumpWindow && this.safeTotal() > 1) {
+              const base: number = Math.max(1, Math.min(this.safeTotal(), this.safeCurrent()));
+              this.dragStartFloor = base;
+              this.scrubPreviewFloor = base;
+            }
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            if (this.scrubPreviewFloor > 0) {
+              const total: number = this.safeTotal();
+              const span: number = Math.max(1, total - 1);
+              const delta: number = Math.round((event.offsetY / 210) * span);
+              this.scrubPreviewFloor = Math.max(1, Math.min(total, this.dragStartFloor + delta));
+            }
+          })
+          .onActionEnd(() => {
+            if (this.scrubPreviewFloor > 0) {
+              const target: number = this.scrubPreviewFloor;
+              this.scrubPreviewFloor = 0;
+              this.onQuickJumpFloor(target);
+            }
+          })
+          .onActionCancel(() => {
+            this.scrubPreviewFloor = 0;
+          })
+      )
+      .onClick(() => {
+        if (this.capsuleEnabled) {
+          this.onOpenNavigator();
+        }
+      })
+
+      if (this.showQuickWings()) {
+        Column()
+          .width(0.5)
+          .height(18)
+          .backgroundColor(withHexAlpha(this.palette.hairline, this.palette.isDark ? 'B8' : 'D9'))
+
+        Stack({ alignContent: Alignment.Center }) {
+          QuickJumpWingIcon({
+            isTop: false,
+            sizeVp: 16,
+            colorHex: this.canJumpBottom()
+              ? this.palette.inkPrimary
+              : withHexAlpha(this.palette.inkTertiary, '5C')
+          })
+        }
+        .width(40)
+        .height('100%')
+        .onClick(() => {
+          if (this.canJumpBottom()) {
+            this.onJumpToBottom();
+          }
+        })
+      }
+    }
+    .height(48)
+    .borderRadius(24)
+    .clip(true)
+    .backgroundColor(this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+    .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+    .border({
+      width: this.scrubPreviewFloor > 0 ? 1.0 : 0.65,
+      color: this.scrubPreviewFloor > 0 ? withHexAlpha(this.palette.brandGold, 'BF') : this.palette.hairline
+    })
+    .shadow({ radius: this.palette.isLightweight ? 0 : 14, color: this.palette.isDark ? '#59000000' : '#1F0F172A', offsetX: 0, offsetY: 4 })
+    .alignItems(VerticalAlign.Center)
+  }
+}
 
 /**
  * 1:1 复刻 Android `TopicFloorNavigator.kt`：
@@ -215,6 +443,7 @@ export struct TopicFloorNavigator {
               .selectedColor(this.palette.brandGold)
               .trackColor(withHexAlpha(this.palette.inkTertiary, '59'))
               .width('100%')
+              .attributeModifier(new ControlMaterial(this.palette.isLightweight))
               .onChange((val: number) => {
                 this.sliderTarget = Math.max(1, Math.min(this.clampedMax(), Math.round(val)));
               })

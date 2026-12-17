@@ -1,8 +1,11 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { TopicDetail, TopicSummary } from '../core/model/LinuxDoModels';
+import { TopicBackStackEntry, TopicReaderBackStack } from '../core/site/TopicReaderBackStack';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from './components/LinDoIcons';
 import { ExpandableSettingRow, SettingsToggleRow } from './SettingsControls';
+
+export { TopicBackStackEntry, TopicReaderBackStack };
 
 export type NavigationItemKey = 'HOME' | 'DISCOVER' | 'PUBLISH' | 'MESSAGES' | 'PROFILE';
 
@@ -167,6 +170,44 @@ export function normalizeOpenTopicFilterMode(mode: string): OpenTopicFilterMode 
   return 'all';
 }
 
+export type ReaderFontFamilyKey = 'sans' | 'serif' | 'mono';
+export type ReaderWidthModeKey = 'narrow' | 'standard' | 'wide' | 'full';
+export type ReaderPaperModeKey = 'theme' | 'light' | 'sepia' | 'dark';
+
+export function normalizeReaderFontFamily(raw: string): ReaderFontFamilyKey {
+  const clean: string = raw.trim().toLowerCase();
+  if (clean === 'serif') {
+    return 'serif';
+  }
+  if (clean === 'mono') {
+    return 'mono';
+  }
+  return 'sans';
+}
+
+export function normalizeReaderFontStep(step: number): number {
+  if (!Number.isFinite(step)) {
+    return 0;
+  }
+  return Math.max(-2, Math.min(6, Math.round(step)));
+}
+
+export function normalizeReaderWidthMode(raw: string): ReaderWidthModeKey {
+  const clean: string = raw.trim().toLowerCase();
+  if (clean === 'narrow' || clean === 'wide' || clean === 'full') {
+    return clean as ReaderWidthModeKey;
+  }
+  return 'standard';
+}
+
+export function normalizeReaderPaperMode(raw: string): ReaderPaperModeKey {
+  const clean: string = raw.trim().toLowerCase();
+  if (clean === 'light' || clean === 'sepia' || clean === 'dark') {
+    return clean as ReaderPaperModeKey;
+  }
+  return 'theme';
+}
+
 export class OpenTopicScrollState {
   scrollIndex: number = 0;
   scrollOffset: number = 0;
@@ -302,8 +343,10 @@ export struct OpenTopicBar {
   @Prop @Watch('onActiveTabStateChanged') activeTopicId: number = 0;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop enableAnimations: boolean = true;
+  @Prop showCloseAll: boolean = false;
   onSelectTopic: (entry: OpenTopicTabEntry) => void = () => {};
   onCloseTopic: (topicId: number) => void = () => {};
+  onCloseAllTopics: () => void = () => {};
 
   private barScroller: Scroller = new Scroller();
   private disposed: boolean = false;
@@ -428,6 +471,33 @@ export struct OpenTopicBar {
             .alignItems(VerticalAlign.Center)
           }
         }, (entry: OpenTopicTabEntry) => entry.id.toString() + '_' + entry.title)
+
+        if (this.showCloseAll && this.tabs.length >= 2) {
+          ListItem() {
+            Row() {
+              Text('关闭全部')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.inkSecondary)
+                .maxLines(1)
+            }
+            .height(48)
+            .padding({ left: 13, right: 13 })
+            .borderRadius(24)
+            .backgroundColor(this.pillBg(false))
+            .border({ width: 0.6, color: this.pillBorder(false) })
+            .shadow({
+              radius: 8,
+              color: this.palette.isDark ? '#33000000' : '#140F172A',
+              offsetX: 0,
+              offsetY: 2
+            })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.onCloseAllTopics();
+            })
+          }
+        }
       }
       .listDirection(Axis.Horizontal)
       .alignListItem(ListItemAlign.Center)
@@ -470,16 +540,30 @@ export struct CustomizationSetting {
   @Prop autoOpenFirstTopic: boolean = false;
   @Prop keepOpenTopics: boolean = false;
   @Prop rememberReadingFloor: boolean = true;
+  @Prop flatPostStreamLayout: boolean = false;
+  @Prop expandFloorRepliesByDefault: boolean = false;
+  @Prop quickSilentBookmark: boolean = false;
+  @Prop showPostSignatures: boolean = true;
+  @Prop playAnimatedSignatures: boolean = true;
+  @Prop pendingFeedNewTopicsOnly: boolean = false;
+  @Prop lockPhonePortrait: boolean = false;
   @Prop navOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
   @Prop discoverSectionOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @Prop isWideSplit: boolean = false;
-  @Prop enableAnimations: boolean = true;
+  @Prop enableAnimations: boolean = false;
   @Prop showDivider: boolean = false;
 
   onToggleShowHomeMotto: (val: boolean) => void = () => {};
   onToggleAutoOpenFirstTopic: (val: boolean) => void = () => {};
   onToggleKeepOpenTopics: (val: boolean) => void = () => {};
   onToggleRememberReadingFloor: (val: boolean) => void = () => {};
+  onToggleFlatPostStreamLayout: (val: boolean) => void = () => {};
+  onToggleExpandFloorRepliesByDefault: (val: boolean) => void = () => {};
+  onToggleQuickSilentBookmark: (val: boolean) => void = () => {};
+  onToggleShowPostSignatures: (val: boolean) => void = () => {};
+  onTogglePlayAnimatedSignatures: (val: boolean) => void = () => {};
+  onTogglePendingFeedNewTopicsOnly: (val: boolean) => void = () => {};
+  onToggleLockPhonePortrait: (val: boolean) => void = () => {};
   onUpdateNavOrder: (next: NavigationItemKey[]) => void = () => {};
   onUpdateDiscoverSectionOrder: (next: DiscoverSectionKey[]) => void = () => {};
 
@@ -702,23 +786,100 @@ export struct CustomizationSetting {
 
       SettingsToggleRow({
         iconName: '',
-        title: '保留多个打开的帖子',
-        checked: this.keepOpenTopics,
-        indentNoIcon: false,
-        palette: this.palette,
-        onChange: (v: boolean) => {
-          this.onToggleKeepOpenTopics(v);
-        }
-      })
-
-      SettingsToggleRow({
-        iconName: '',
         title: '记住上次查看楼层',
         checked: this.rememberReadingFloor,
         indentNoIcon: false,
         palette: this.palette,
         onChange: (v: boolean) => {
           this.onToggleRememberReadingFloor(v);
+        }
+      })
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '原站顺序（平铺阅读）',
+        hint: '按 #1 → #N 线性展示，可按需原地展开父楼与子回复',
+        checked: this.flatPostStreamLayout,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onToggleFlatPostStreamLayout(v);
+        }
+      })
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '默认展开楼层关联回复',
+        hint: this.flatPostStreamLayout ? '平铺阅读模式下默认收起关联回复，避免重复阅读' : '',
+        checked: this.expandFloorRepliesByDefault && !this.flatPostStreamLayout,
+        enabledRow: !this.flatPostStreamLayout,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onToggleExpandFloorRepliesByDefault(v);
+        }
+      })
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '单击静默收藏',
+        hint: '开启后点击收藏直接添加书签；关闭时点击直出备注与提醒编辑',
+        checked: this.quickSilentBookmark,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onToggleQuickSilentBookmark(v);
+        }
+      })
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '显示帖子与回复个人签名',
+        hint: '展示楼层底部的小尾巴签名',
+        checked: this.showPostSignatures,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onToggleShowPostSignatures(v);
+        }
+      })
+
+      if (this.showPostSignatures) {
+        SettingsToggleRow({
+          iconName: '',
+          title: '播放动态签名',
+          hint: this.palette.isLightweight ? '轻量主题已自动静态展示' : '视口停滚后按需 GPU 加速播放（离屏自动暂停）',
+          checked: this.playAnimatedSignatures && !this.palette.isLightweight,
+          enabledRow: !this.palette.isLightweight,
+          indentNoIcon: false,
+          palette: this.palette,
+          onChange: (v: boolean) => {
+            this.onTogglePlayAnimatedSignatures(v);
+          }
+        })
+      }
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '仅提示新建主题',
+        hint: '首页「动态」流仅在出现全新话题时提示，忽略旧帖回帖顶起',
+        checked: this.pendingFeedNewTopicsOnly,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onTogglePendingFeedNewTopicsOnly(v);
+        }
+      })
+
+      SettingsToggleRow({
+        iconName: '',
+        title: '手机端锁定竖屏',
+        hint: '避免侧躺刷帖时自动横屏；平板与折叠屏展开态自动豁免',
+        checked: this.lockPhonePortrait,
+        indentNoIcon: false,
+        palette: this.palette,
+        onChange: (v: boolean) => {
+          this.onToggleLockPhonePortrait(v);
         }
       })
 

@@ -18,6 +18,7 @@ export struct LinDoNotificationRow {
   @Prop showDivider: boolean = true;
   @Prop readState: number = -1;
   @Prop enableAnimations: boolean = true;
+  @Prop @Watch('onHomeReadyChanged') homeReady: boolean = true;
   onTap: () => void = () => {};
   onInspectUser: (username: string) => void = () => {};
 
@@ -39,6 +40,12 @@ export struct LinDoNotificationRow {
   onItemChanged(): void {
     this.rowPressed = false;
     this.syncAvatarTemplate();
+  }
+
+  private onHomeReadyChanged(): void {
+    if (this.homeReady && this.resolvedAvatarTemplate.length === 0) {
+      this.syncAvatarTemplate();
+    }
   }
 
   private primaryActorUsername(): string {
@@ -63,7 +70,7 @@ export struct LinDoNotificationRow {
     }
     const cached: string = DiscourseClient.getCachedUserAvatar(actor);
     this.resolvedAvatarTemplate = cached;
-    if (cached.length > 0) {
+    if (cached.length > 0 || !this.homeReady) {
       return;
     }
     const seq: number = ++this.avatarReqSeq;
@@ -130,6 +137,9 @@ export struct LinDoNotificationRow {
   }
 
   private resolveActionText(): string {
+    if (this.item.customActionLabel.trim().length > 0) {
+      return this.item.customActionLabel.trim();
+    }
     const t: number = this.item.notificationType;
     if (t === 800 || t === 36) {
       return '关注了你';
@@ -161,8 +171,20 @@ export struct LinDoNotificationRow {
     if (t === 3) {
       return '引用了你的内容';
     }
+    if (t === 4) {
+      return '编辑了帖子';
+    }
+    if (t === 8) {
+      return '邀请了你';
+    }
+    if (t === 10) {
+      return '移动了帖子';
+    }
     if (t === 11) {
       return '关联了你的帖子';
+    }
+    if (t === 13) {
+      return '接受了你的邀请';
     }
     if (t === 5 || t === 19 || t === 25 || t === 39 || t === 900) {
       return '赞了你的帖子';
@@ -171,7 +193,11 @@ export struct LinDoNotificationRow {
       return '发送了私信';
     }
     if (t === 12) {
-      return '授予你新徽章「' + (this.item.badgeName.length > 0 ? this.item.badgeName : '社区荣誉') + '」';
+      const b: string = this.item.badgeName.trim();
+      if (b.length > 0) {
+        return b.includes('徽章') ? ('授予「' + b + '」') : ('授予「' + b + '」徽章');
+      }
+      return '授予你新徽章';
     }
     if (t === 20) {
       return '帖子已通过审核';
@@ -179,10 +205,90 @@ export struct LinDoNotificationRow {
     if (t === 24) {
       return '书签提醒';
     }
+    if (t === 35 || t === 41 || t === 42 || t === 44 || t === 45 || t === 1000) {
+      return t === 35 ? '提及了你' : (t === 1000 ? '采纳了你的回答' : '社区通知');
+    }
     if (t === 14 || t === 18 || t === 21 || t === 22 || t === 23) {
       return '社区系统更新';
     }
     return '给你发来新通知';
+  }
+
+  private resolveInlineActionTag(): string {
+    const title: string = this.item.fancyTitle.trim();
+    const actor: string = this.item.actorUsername.trim();
+    const t: number = this.item.notificationType;
+    if (title.length === 0 || actor.length === 0 || t === 12 || t === 20) {
+      return '';
+    }
+    const custom: string = this.item.customActionLabel.trim();
+    if (custom.length > 0) {
+      if (custom.includes('采纳')) {
+        return '采纳了回答';
+      }
+      if (custom.includes('指派')) {
+        return '指派了话题';
+      }
+      return custom !== title ? custom : '';
+    }
+    if (t === 1 || t === 15 || t === 35) {
+      return '提及了你';
+    }
+    if (t === 2) {
+      return '回复了你';
+    }
+    if (t === 9) {
+      return '回复了话题';
+    }
+    if (t === 3) {
+      return '引用了你';
+    }
+    if (t === 4) {
+      return '编辑了帖子';
+    }
+    if (t === 5 || t === 19 || t === 25 || t === 39 || t === 900) {
+      return this.item.postNumber > 1 ? '赞了回复' : '赞了主帖';
+    }
+    if (t === 6) {
+      return '发来私信';
+    }
+    if (t === 7) {
+      return '私信邀请';
+    }
+    if (t === 11) {
+      return '关联了帖子';
+    }
+    if (t === 13) {
+      return '接受了邀请';
+    }
+    if (t === 17 || t === 37 || t === 801) {
+      return '发布了话题';
+    }
+    if (t === 38 || t === 802) {
+      return '发表了回复';
+    }
+    if (t === 24) {
+      return '书签提醒';
+    }
+    if (t === 36 || t === 800) {
+      return '关注了你';
+    }
+    if (this.isBoostNotification()) {
+      return '发来短评';
+    }
+    if (t === 29 || t === 32) {
+      return '聊天提及';
+    }
+    if (t === 33) {
+      return '聊天引用';
+    }
+    if (this.isChatNotification()) {
+      return '发来聊天';
+    }
+    if (t === 1000) {
+      return '采纳了回答';
+    }
+    return '';
   }
 
   private cornerIconName(): string {
@@ -216,13 +322,28 @@ export struct LinDoNotificationRow {
       }
       return 'HeartFilled';
     }
-    if (t === 2 || t === 9 || t === 11 || t === 17 || t === 37 || t === 38 || t === 801 || t === 802) {
+    if (t === 4) {
+      return 'Edit';
+    }
+    if (t === 11) {
+      return 'Link';
+    }
+    if (t === 13) {
+      return 'User';
+    }
+    if (t === 24) {
+      return 'Bookmark';
+    }
+    if (t === 1000) {
+      return 'Check';
+    }
+    if (t === 2 || t === 9 || t === 17 || t === 37 || t === 38 || t === 801 || t === 802) {
       return 'Reply';
     }
     if (t === 3 || t === 33) {
       return 'Quote';
     }
-    if (t === 1 || t === 15 || t === 29 || t === 32) {
+    if (t === 1 || t === 15 || t === 29 || t === 32 || t === 35) {
       return 'AtSign';
     }
     if (t === 6 || t === 7 || t === 16) {
@@ -237,7 +358,7 @@ export struct LinDoNotificationRow {
     if (t === 20) {
       return 'ShieldCheck';
     }
-    if (this.item.chatChannelId > 0 || t === 30 || t === 31) {
+    if (this.item.chatChannelId > 0 || t === 30 || t === 31 || t === 41 || t === 42) {
       return 'MessageCircle';
     }
     return 'Bell';
@@ -273,8 +394,9 @@ export struct LinDoNotificationRow {
 
   private targetTitleLabel(): string {
     if (this.item.notificationType === 12) {
-      if (this.item.badgeName.trim().length > 0) {
-        return this.item.badgeName.trim();
+      const b: string = this.item.badgeName.trim();
+      if (b.length > 0) {
+        return b.includes('徽章') ? ('授予「' + b + '」') : ('授予「' + b + '」徽章');
       }
       if (this.item.fancyTitle.trim().length > 0) {
         return this.item.fancyTitle.trim();
@@ -341,14 +463,27 @@ export struct LinDoNotificationRow {
 
         Column({ space: 2.5 }) {
           Row({ space: 8 }) {
-            Text(this.actorNameLabel())
-              .fontSize(13.8 * this.fontScale)
-              .lineHeight(18.5 * this.fontScale)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.inkPrimary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+            Row({ space: 6 }) {
+              Text(this.actorNameLabel())
+                .fontSize(13.8 * this.fontScale)
+                .lineHeight(18.5 * this.fontScale)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.inkPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '72%' })
+
+              if (this.resolveInlineActionTag().length > 0) {
+                Text(this.resolveInlineActionTag())
+                  .fontSize(11.8 * this.fontScale)
+                  .lineHeight(16 * this.fontScale)
+                  .fontColor(this.palette.inkTertiary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
 
             if (this.item.createdAtIso.trim().length > 0) {
               Text(formatRelativeTime(this.item.createdAtIso))

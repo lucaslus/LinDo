@@ -27,6 +27,7 @@ export struct ImageLightboxOverlay {
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
+  @Prop lightweight: boolean = false;
   @StorageProp(APP_STORAGE_LEFT_AVOID_VP) private leftAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_RIGHT_AVOID_VP) private rightAvoidVp: number = 0;
   onClose: () => void = () => {};
@@ -46,6 +47,9 @@ export struct ImageLightboxOverlay {
   @State private containerHeightVp: number = 640;
   @State private copiedLink: boolean = false;
   @State private fullLoaded: boolean = false;
+  @State private fullFailed: boolean = false;
+  @State private previewFailed: boolean = false;
+  @State private reloadNonce: number = 0;
   @State private savingImage: boolean = false;
   @State private saveToast: string = '';
   @State private showChrome: boolean = true;
@@ -124,8 +128,34 @@ export struct ImageLightboxOverlay {
   private resetForNewSlide(): void {
     this.resetTransform();
     this.fullLoaded = false;
+    this.fullFailed = false;
+    this.previewFailed = false;
+    this.reloadNonce = 0;
     this.copiedLink = false;
     this.saveToast = '';
+  }
+
+  private retryCurrentImage(): void {
+    const fullUrl: string = this.currentFullUrl();
+    const previewUrl: string = this.currentPreviewUrl();
+    if (fullUrl.length > 0) {
+      EchImageCache.evictCachedUrl(fullUrl);
+    }
+    if (previewUrl.length > 0 && previewUrl !== fullUrl) {
+      EchImageCache.evictCachedUrl(previewUrl);
+    }
+    this.fullLoaded = false;
+    this.fullFailed = false;
+    this.previewFailed = false;
+    this.reloadNonce += 1;
+  }
+
+  private isCurrentImageUnavailable(): boolean {
+    if (!this.fullFailed) {
+      return false;
+    }
+    const previewUrl: string = this.currentPreviewUrl();
+    return previewUrl.length === 0 || previewUrl === this.currentFullUrl() || this.previewFailed;
   }
 
   private stepSlide(delta: number): void {
@@ -309,7 +339,14 @@ export struct ImageLightboxOverlay {
               imgWidth: '100%',
               imgHeight: '100%',
               fit: ImageFit.Contain,
-              placeholderBg: '#00000000'
+              placeholderBg: '#00000000',
+              reloadNonce: this.reloadNonce,
+              onLoadSuccess: () => {
+                this.previewFailed = false;
+              },
+              onLoadFailed: () => {
+                this.previewFailed = true;
+              }
             })
               .padding({
                 left: 8 + this.leftAvoidVp,
@@ -331,10 +368,15 @@ export struct ImageLightboxOverlay {
             imgHeight: '100%',
             fit: ImageFit.Contain,
             placeholderBg: '#00000000',
-            showLoadingIcon: !this.fullLoaded && this.currentPreviewUrl() === this.currentFullUrl(),
+            showLoadingIcon: !this.fullLoaded && !this.fullFailed && this.currentPreviewUrl() === this.currentFullUrl(),
             loadingIconColor: '#99FFFFFF',
+            reloadNonce: this.reloadNonce,
             onLoadSuccess: () => {
               this.fullLoaded = true;
+              this.fullFailed = false;
+            },
+            onLoadFailed: () => {
+              this.fullFailed = true;
             }
           })
             .padding({
@@ -348,6 +390,31 @@ export struct ImageLightboxOverlay {
               x: this.scaleValue > 1.05 ? this.offsetX : this.swipeDragX,
               y: this.scaleValue > 1.05 ? this.offsetY : this.dismissDragY
             })
+
+          if (this.isCurrentImageUnavailable()) {
+            Column({ space: 12 }) {
+              LinDoIcon({ name: 'Image', sizeVp: 30, color: '#99FFFFFF' })
+              Text('图片加载失败')
+                .fontSize(13.5)
+                .fontColor('#D9FFFFFF')
+              Button('重试图片')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .backgroundColor('#38FFFFFF')
+                .border({ width: 0.5, color: '#4DFFFFFF' })
+                .borderRadius(999)
+                .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                .onClick(() => {
+                  this.retryCurrentImage();
+                })
+            }
+            .padding({ left: 22, right: 22, top: 18, bottom: 18 })
+            .borderRadius(16)
+            .backgroundColor('#B8111827')
+            .border({ width: 0.5, color: '#2EFFFFFF' })
+            .alignItems(HorizontalAlign.Center)
+          }
         }
       }
       .width('100%')
@@ -693,8 +760,8 @@ export struct ImageLightboxOverlay {
         }
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .borderRadius(22)
-        .backgroundColor('#24FFFFFF')
-        .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.DARK })
+        .backgroundColor(this.lightweight ? '#222222' : '#24FFFFFF')
+        .backgroundBlurStyle(this.lightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: ThemeColorMode.DARK })
         .border({ width: 0.5, color: '#2EFFFFFF' })
         .alignItems(VerticalAlign.Center)
       }

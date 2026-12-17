@@ -329,8 +329,8 @@ def copy_svg_ensuring_viewbox(src: Path, dst: Path) -> None:
     dst.write_text(text, encoding="utf-8")
 
 
-def render_happy_composited_png(
-    mark_src: Path, expr_svg: Path, dst: Path, canvas_size: int, art_size: int
+def render_launcher_foreground(
+    mark_src: Path, expr_svg: Path | None, dst: Path, canvas_size: int, art_size: int
 ) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     swift_code = r"""
@@ -344,9 +344,13 @@ let outPath = args[3]
 let canvas = Int(args[4])!
 let art = CGFloat(Int(args[5])!)
 
-guard let markImg = NSImage(contentsOfFile: markPath),
-      let exprImg = NSImage(contentsOfFile: exprPath) else {
-    fputs("Failed to load mark or expr image\n", stderr)
+guard let markImg = NSImage(contentsOfFile: markPath) else {
+    fputs("Failed to load launcher artwork\n", stderr)
+    exit(1)
+}
+let exprImg = exprPath.isEmpty ? nil : NSImage(contentsOfFile: exprPath)
+if !exprPath.isEmpty && exprImg == nil {
+    fputs("Failed to load launcher expression\n", stderr)
     exit(1)
 }
 guard let rep = NSBitmapImageRep(
@@ -373,7 +377,7 @@ NSRect(x: 0, y: 0, width: canvas, height: canvas).fill()
 let offset = (CGFloat(canvas) - art) / 2.0
 let destRect = NSRect(x: offset, y: offset, width: art, height: art)
 markImg.draw(in: destRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-exprImg.draw(in: destRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+exprImg?.draw(in: destRect, from: .zero, operation: .sourceOver, fraction: 1.0)
 NSGraphicsContext.restoreGraphicsState()
 guard let pngData = rep.representation(using: .png, properties: [:]) else {
     exit(1)
@@ -381,14 +385,66 @@ guard let pngData = rep.representation(using: .png, properties: [:]) else {
 try pngData.write(to: URL(fileURLWithPath: outPath))
 """
     subprocess.run(
-        ["/usr/bin/swift", "-", str(mark_src), str(expr_svg), str(dst), str(canvas_size), str(art_size)],
+        ["/usr/bin/swift", "-", str(mark_src), str(expr_svg) if expr_svg else "", str(dst), str(canvas_size), str(art_size)],
         input=swift_code,
         text=True,
         check=True,
     )
 
 
+def generate_launcher_icons() -> None:
+    mark = BRAND_DIR / "sources/mark-transparent.png"
+    # The launcher applies its own mask. Keep enough room for the mask without
+    # adding the large inset from the old Android adaptive-icon canvas.
+    canvas_size, artwork_size = 1024, 752
+    ARTWORKS = ("happy", "classic", "wink", "surprised", "sleepy", "official")
+    BACKGROUNDS = {
+        "system": "background",
+        "white": "icon_bg_white",
+        "black": "icon_bg_black",
+        "amber": "icon_bg_amber",
+    }
+    for target in (APP_SCOPE_MEDIA, ENTRY_MEDIA):
+        target.mkdir(parents=True, exist_ok=True)
+        dark_media = target.parent.parent / "dark/media"
+        dark_media.mkdir(parents=True, exist_ok=True)
+        write_solid_png(target / "background.png", canvas_size, canvas_size, (250, 251, 253, 255))
+        write_solid_png(dark_media / "background.png", canvas_size, canvas_size, (18, 18, 18, 255))
+
+    colors = {"white": (255, 255, 255, 255), "black": (18, 18, 18, 255), "amber": (246, 183, 60, 255)}
+    for name, color in colors.items():
+        write_solid_png(APP_SCOPE_MEDIA / (BACKGROUNDS[name] + ".png"), canvas_size, canvas_size, color)
+
+    alternate_icons = []
+    for artwork in ARTWORKS:
+        expression = BRAND_DIR / "expressions" / (artwork + ".svg")
+        source = BRAND_DIR / "linuxdo-mark.svg" if artwork == "official" else mark
+        foreground = "foreground" if artwork == "happy" else "icon_fg_" + artwork
+        render_launcher_foreground(source, expression if expression.is_file() else None,
+                                   APP_SCOPE_MEDIA / (foreground + ".png"), canvas_size, artwork_size)
+        for background, background_resource in BACKGROUNDS.items():
+            if (artwork == "happy" and background == "system") or (background == "amber" and artwork != "classic"):
+                continue
+            name = artwork + "_" + background
+            resource = "launcher_" + name
+            layer = {"layered-image": {
+                "background": "$media:" + background_resource,
+                "foreground": "$media:" + foreground,
+            }}
+            (APP_SCOPE_MEDIA / (resource + ".json")).write_text(json.dumps(layer, indent=2) + "\n")
+            alternate_icons.append({"name": name, "icon": "$media:" + resource})
+
+    shutil.copyfile(APP_SCOPE_MEDIA / "foreground.png", ENTRY_MEDIA / "foreground.png")
+    manifest = APP_SCOPE_MEDIA.parents[2] / "app.json5"
+    config = json.loads(manifest.read_text(encoding="utf-8"))
+    config["app"]["alternateIcons"] = alternate_icons
+    manifest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--launcher-only"]:
+        generate_launcher_icons()
+        return 0
     APP_SCOPE_MEDIA.mkdir(parents=True, exist_ok=True)
     ENTRY_MEDIA.mkdir(parents=True, exist_ok=True)
     ENTRY_RAWFILE.mkdir(parents=True, exist_ok=True)
@@ -439,14 +495,12 @@ def main() -> int:
         mascot_synced += 1
 
     # 4. Sync rawfile WebView probe scripts (1:1 shared with Android)
-    for script_name in ("visible-forum-page.js", "visible-login-session.js"):
+    for script_name in ("visible-forum-page.js", "visible-login-session.js", "login-frame-layout.js"):
         shutil.copyfile(ANDROID_ASSETS / script_name, ENTRY_RAWFILE / script_name)
 
-    # 5. Generate HarmonyOS layered launcher icon PNGs & start window icon with Happy expression (LinDoAppIcon.Default)
-    for target_dir in (APP_SCOPE_MEDIA, ENTRY_MEDIA):
-        write_solid_png(target_dir / "background.png", 1024, 1024, (0xFA, 0xFB, 0xFD, 0xFF))
-        render_happy_composited_png(mark_src, happy_expr_svg, target_dir / "foreground.png", 1024, 569)
-    render_happy_composited_png(mark_src, happy_expr_svg, ENTRY_MEDIA / "startIcon.png", 512, 448)
+    # 5. Generate the launcher and start-window resources.
+    generate_launcher_icons()
+    render_launcher_foreground(mark_src, happy_expr_svg, ENTRY_MEDIA / "startIcon.png", 512, 448)
 
     print(
         f"Generated LinDoIconCatalog.ets ({len(icons)} icons: {len(base_icons)}+{len(EXTRA_ICONS)} base + {len(badge_icons)} badges), "

@@ -1,3 +1,4 @@
+import { immersiveMaterial, useImmersiveGlass } from '../core/theme/ImmersiveGlass';
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { inputMethod } from '@kit.IMEKit';
@@ -29,6 +30,8 @@ import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/component
 import { LinDoWaveDots } from '../ui/LinDoMascot';
 import { EchImage } from './EchImage';
 import { PostRichContent } from './PostRichContent';
+import { PostSignatureView } from './PostSignatureView';
+import { LinearParentPostExpanderSection } from '../ui/ReaderModeComponents';
 
 /**
  * 统一表态图形：核心表态使用矢量图标（HeartFilled/Rocket/ThumbUp/Flame），
@@ -298,12 +301,22 @@ export struct PostFloorCard {
   @Prop fontScale: number = 1.0;
   @Prop highlighted: boolean = false;
   @Prop isLoggedIn: boolean = false;
+  @Prop currentUserId: number = 0;
   @Prop currentUsername: string = '';
   @Prop searchKeyword: string = '';
   @Prop repliedPost: PostItem | null = null;
   @Prop localChildReplies: PostItem[] = [];
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
+  @Prop flatPostStreamLayout: boolean = false;
+  @Prop @Watch('onExpandDefaultChanged') expandFloorRepliesByDefault: boolean = false;
+  @Prop showPostSignatures: boolean = true;
+  @Prop playAnimatedSignatures: boolean = true;
+  @Prop streamIds: number[] = [];
+  @Prop immersiveReaderActive: boolean = false;
+  @Prop bodyFontFamily: string = '';
+  @Prop bodyFontDeltaFp: number = 0;
+  @Prop isListScrolling: boolean = false;
 
   onToggleLike: (post: PostItem, reactionId: string) => void = () => {};
   onToggleBookmark: (post: PostItem) => void = () => {};
@@ -359,6 +372,7 @@ export struct PostFloorCard {
     this.lastPostId = this.post.id;
     this.wasUnread = this.isUnreadFloor();
     this.maybeFetchReplyParent();
+    this.applyDefaultExpandIfNeeded();
   }
 
   aboutToDisappear(): void {
@@ -380,6 +394,25 @@ export struct PostFloorCard {
   private onUnreadInputsChanged(): void {
     if (this.isUnreadFloor()) {
       this.wasUnread = true;
+    }
+  }
+
+  private onExpandDefaultChanged(): void {
+    this.applyDefaultExpandIfNeeded();
+  }
+
+  private applyDefaultExpandIfNeeded(): void {
+    if (!this.expandFloorRepliesByDefault || this.flatPostStreamLayout) {
+      return;
+    }
+    if (Math.max(this.post.replyCount, this.localChildReplies.length) <= 0) {
+      return;
+    }
+    if (!this.childRepliesExpanded) {
+      this.childRepliesExpanded = true;
+    }
+    if (this.localChildReplies.length < this.post.replyCount && this.remoteChildReplies.length === 0 && !this.childRepliesLoading) {
+      this.fetchRemoteChildReplies(true);
     }
   }
 
@@ -406,6 +439,7 @@ export struct PostFloorCard {
       this.wasUnread = this.isUnreadFloor();
       this.likeBounceScale = 1.0;
       this.maybeFetchReplyParent();
+      this.applyDefaultExpandIfNeeded();
     } else if (this.isUnreadFloor()) {
       this.wasUnread = true;
     }
@@ -449,7 +483,7 @@ export struct PostFloorCard {
   }
 
   private maybeFetchReplyParent(): void {
-    if (this.repliedPost !== null || this.post.replyToPostNumber <= 0 || this.topicId <= 0) {
+    if (this.flatPostStreamLayout || this.repliedPost !== null || this.post.replyToPostNumber <= 0 || this.topicId <= 0) {
       return;
     }
     if (!this.shouldShowReplyBanner()) {
@@ -469,11 +503,23 @@ export struct PostFloorCard {
     });
   }
 
+  // 表态列表重复读取可操作状态，避免对相同长正文反复做 HTML 清理。
+  private deletedBodyCache: string | undefined = undefined;
+  private deletedBodyMatch: boolean = false;
+
   private isDeletedPost(): boolean {
     if (this.post.deletedAtIso.trim().length > 0) {
       return true;
     }
-    const plain: string = stripHtmlToPlainText(this.post.cookedHtml, false).trim();
+    const body: string = this.post.cookedHtml;
+    if (body !== this.deletedBodyCache) {
+      this.deletedBodyCache = body;
+      this.deletedBodyMatch = this.matchesDeletedText(stripHtmlToPlainText(body, false).trim());
+    }
+    return this.deletedBodyMatch;
+  }
+
+  private matchesDeletedText(plain: string): boolean {
     if (plain.length === 0 || plain.length > 80) {
       return false;
     }
@@ -483,7 +529,7 @@ export struct PostFloorCard {
   }
 
   private isUnreadFloor(): boolean {
-    return this.isLoggedIn && this.lastReadPostNumber > 0 && this.post.postNumber > this.lastReadPostNumber;
+    return this.isLoggedIn && !this.post.isRead && this.post.postNumber > Math.max(0, this.lastReadPostNumber);
   }
 
   private smallActionIcon(): string {
@@ -750,13 +796,16 @@ export struct PostFloorCard {
       this.onRequireLogin();
       return;
     }
-    if (this.currentUsername.length > 0 && cr.username.toLowerCase() === this.currentUsername.toLowerCase()) {
-      this.onToast('不能给自己的帖子点赞');
+    if (!this.canReactToChild(cr)) {
       return;
     }
     const active: boolean = this.isChildLiked(cr);
     const prevCount: number = this.displayChildLikes(cr);
-    const res: ApiResult<boolean> = await DiscourseClient.toggleReaction(cr.id, 'heart', active);
+    const parentId: number = this.post.id;
+    const res: ApiResult<boolean> | null = await DiscourseClient.toggleReaction(cr.id, 'heart', active);
+    if (res === null || this.disposed || this.post.id !== parentId) {
+      return;
+    }
     if (res.ok && res.data !== null) {
       const nextLiked: boolean = res.data;
       const likedCopy: Map<number, boolean> = new Map<number, boolean>(this.childLikeOverrides);
@@ -841,17 +890,21 @@ export struct PostFloorCard {
     }
   }
 
-  private async fetchRemoteChildReplies(): Promise<void> {
-    if (this.childRepliesLoading) {
+  private async fetchRemoteChildReplies(isBackground: boolean = false): Promise<void> {
+    if (this.childRepliesLoading || this.post.id <= 0) {
       return;
     }
+    const targetPostId: number = this.post.id;
     this.childRepliesLoading = true;
     this.childRepliesError = '';
-    const res: ApiResult<PostItem[]> = await DiscourseClient.fetchPostReplies(this.post.id);
+    const res: ApiResult<PostItem[]> = await DiscourseClient.fetchPostReplies(targetPostId, isBackground);
+    if (this.disposed || this.post.id !== targetPostId) {
+      return;
+    }
     this.childRepliesLoading = false;
     if (res.ok && res.data !== null) {
       this.remoteChildReplies = res.data;
-    } else if (res.challengeRequired) {
+    } else if (res.challengeRequired && !isBackground) {
       this.onChallengeRequired();
     } else {
       this.childRepliesError = res.errorMessage.length > 0 ? res.errorMessage : '加载子回复失败';
@@ -874,7 +927,62 @@ export struct PostFloorCard {
   }
 
   private isOwnerAuthor(): boolean {
-    return this.currentUsername.length > 0 && this.post.username.toLowerCase() === this.currentUsername.toLowerCase();
+    return this.ownedByCurrentAccount(this.post);
+  }
+
+  private ownedByCurrentAccount(post: PostItem): boolean {
+    if (post.yours) {
+      return true;
+    }
+    if (this.currentUserId > 0 && post.userId > 0) {
+      return post.userId === this.currentUserId;
+    }
+    const name: string = this.currentUsername.trim().toLowerCase();
+    return name.length > 0 && post.username.trim().toLowerCase() === name;
+  }
+
+  private canReactToPost(): boolean {
+    // 已表态时接口可能关闭 can_like，仍须允许用户撤销。
+    return !this.isOwnerAuthor() && !this.topicArchived && this.post.postType !== 3 &&
+      (this.post.canLike || this.post.likedByMe || this.post.myReactionId.length > 0) && !this.isDeletedPost();
+  }
+
+  private canReactToChild(child: PostItem): boolean {
+    return !this.ownedByCurrentAccount(child) && !this.topicArchived && child.postType !== 3 && child.deletedAtIso.length === 0 &&
+      (child.canLike || this.isChildLiked(child));
+  }
+
+  private childLikeTint(child: PostItem): string {
+    if (!this.canReactToChild(child)) {
+      return withHexAlpha(this.palette.inkTertiary, '5C');
+    }
+    return this.isChildLiked(child) ? '#E11D48' : this.palette.inkTertiary;
+  }
+
+  private toggleReactionPicker(): void {
+    if (!this.canReactToPost()) {
+      this.onToast(this.reactionBlockedToast());
+      return;
+    }
+    if (!this.isLoggedIn) {
+      this.onRequireLogin();
+      return;
+    }
+    this.showReactionPicker = !this.showReactionPicker;
+    if (this.showReactionPicker) {
+      this.showBoostComposer = false;
+      this.showBoostEmojiBar = false;
+    }
+  }
+
+  private reactionBlockedToast(): string {
+    if (this.isOwnerAuthor()) {
+      return '不能给自己的帖子点赞';
+    }
+    if (this.topicArchived) {
+      return '话题已归档，暂不可表态';
+    }
+    return '当前楼层暂不可点赞或表态';
   }
 
   private floorRowBg(): string {
@@ -920,6 +1028,8 @@ export struct PostFloorCard {
           Stack() {
             SmartAvatar({
               avatarTemplate: this.post.avatarTemplate,
+              animatedAvatar: this.post.animatedAvatar,
+              motionEnabled: this.enableAnimations && !this.isListScrolling,
               username: this.post.username,
               sizeVp: 20,
               palette: this.palette,
@@ -978,6 +1088,8 @@ export struct PostFloorCard {
           LinDoIcon({ name: this.smallActionIcon(), sizeVp: 13.5, color: this.palette.inkTertiary })
           SmartAvatar({
             avatarTemplate: this.post.avatarTemplate,
+            animatedAvatar: this.post.animatedAvatar,
+            motionEnabled: this.enableAnimations && !this.isListScrolling,
             username: this.post.username,
             sizeVp: 18,
             palette: this.palette,
@@ -1013,11 +1125,13 @@ export struct PostFloorCard {
       .backgroundColor(withHexAlpha(this.palette.subtleSurface, '8C'))
     } else {
       Column() {
-        Column({ space: 10 }) {
+        Column() {
           // 头部：42vp 头像 + Bold 作者名 + 管理员/版主盾 + 徽章 + 楼主 + 最佳解答 + ✎ version + 楼层时间 + 未读金点
           Row({ space: 11 }) {
             SmartAvatar({
               avatarTemplate: this.post.avatarTemplate,
+              animatedAvatar: this.post.animatedAvatar,
+              motionEnabled: this.enableAnimations && !this.isListScrolling,
               username: this.post.username,
               primaryGroupName: this.post.primaryGroupName,
               flairUrl: this.post.flairUrl,
@@ -1029,9 +1143,10 @@ export struct PostFloorCard {
             })
 
             Column({ space: 2 }) {
-              Row({ space: 5 }) {
-                Text(this.post.displayName)
+              Row({ space: 4.5 }) {
+                Text(this.primaryAuthorName())
                   .fontSize(14.6 * this.fontScale)
+                  .lineHeight(16.5 * this.fontScale)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette.inkPrimary)
                   .maxLines(1)
@@ -1093,9 +1208,10 @@ export struct PostFloorCard {
 
                 if (this.post.version > 1) {
                   Text('✎ ' + (this.post.version - 1).toString())
-                    .fontSize(10.5)
+                    .fontSize(10.5).lineHeight(13).maxLines(1)
                     .fontColor(this.palette.inkSecondary)
-                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                    .accessibilityText('查看编辑历史')
+                    .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
                     .borderRadius(4)
                     .backgroundColor(this.palette.subtleSurface)
                     .onClick(() => {
@@ -1104,7 +1220,7 @@ export struct PostFloorCard {
                 }
 
                 Text(this.floorTimeMetaLabel())
-                  .fontSize(11.2)
+                  .fontSize(11.2).lineHeight(14).maxLines(1)
                   .fontColor(this.palette.inkTertiary)
 
                 if (this.isUnreadFloor() || this.wasUnread) {
@@ -1115,7 +1231,7 @@ export struct PostFloorCard {
                     .backgroundColor(this.palette.brandGold)
                     .opacity(this.isUnreadFloor() ? 0.58 : 0.0)
                     .animation({
-                      duration: this.enableAnimations ? 1800 : 0,
+                      duration: this.enableAnimations ? 2600 : 0,
                       delay: this.enableAnimations && !this.isUnreadFloor() ? 250 : 0,
                       curve: Curve.EaseOut
                     })
@@ -1138,68 +1254,118 @@ export struct PostFloorCard {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+          .opacity(this.immersiveReaderActive ? 0.62 : 1.0)
 
-          // 回复父楼跳转预览条（2vp 左 hairline + 24vp 头像 + 1 行摘要 + 可选 34vp 缩略图）
+          // 回复父楼预览：线性平铺流 (`flatPostStreamLayout`) 支持原地向上展开父楼卡片，经典模式保持跳转预览条
           if (this.shouldShowReplyBanner()) {
-            Row({ space: 8 }) {
-              if (this.replyBannerAvatar().length > 0) {
-                SmartAvatar({
-                  avatarTemplate: this.replyBannerAvatar(),
-                  username: this.post.replyToUsername,
-                  sizeVp: 24,
-                  palette: this.palette
-                })
-              }
-              Column({ space: 2 }) {
-                Row({ space: 5 }) {
-                  Text('回复 ' + (this.replyBannerAuthor().length > 0 ? this.replyBannerAuthor() : ('#' + this.post.replyToPostNumber.toString())))
-                    .fontSize(12 * this.fontScale)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkSecondary)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .flexShrink(1)
-                  Text(this.post.replyToPostNumber.toString() + ' 楼')
-                    .fontSize(11.2)
-                    .fontColor(this.palette.inkTertiary)
+            if (this.flatPostStreamLayout) {
+              LinearParentPostExpanderSection({
+                topicId: this.topicId,
+                currentPostNumber: this.post.postNumber,
+                targetReplyFloorNum: this.post.replyToPostNumber,
+                targetReplyUsername: this.post.replyToUsername,
+                targetReplyAvatarTemplate: this.post.replyToAvatarTemplate,
+                loadedParentPost: this.repliedPost,
+                streamIds: this.streamIds,
+                palette: this.palette,
+                fontScale: this.fontScale,
+                bodyFontFamily: this.bodyFontFamily,
+                bodyFontDeltaFp: this.bodyFontDeltaFp,
+                isLoggedIn: this.isLoggedIn,
+                bottomAvoidVp: this.bottomAvoidVp,
+                enableAnimations: this.enableAnimations,
+                onJumpToFloor: (targetFloor: number, returnToFloor: number) => {
+                  this.onJumpToFloor(targetFloor, returnToFloor);
+                },
+                onOpenTopicFloor: (tid: number, pnum: number) => {
+                  this.onOpenTopicFloor(tid, pnum);
+                },
+                onOpenInternalRoute: (route: LinuxDoInternalRoute) => {
+                  this.onOpenInternalRoute(route);
+                },
+                onOpenExternalUrl: (url: string) => {
+                  this.onOpenExternalUrl(url);
+                },
+                onInspectUser: (u: string) => {
+                  this.onInspectUser(u);
+                },
+                onOpenImages: (imgs: RichImageItem[], idx: number) => {
+                  this.onOpenImages(imgs, idx);
+                },
+                onChallengeRequired: () => {
+                  this.onChallengeRequired();
+                },
+                onRequireLogin: () => {
+                  this.onRequireLogin();
+                },
+                onToast: (msg: string) => {
+                  this.onToast(msg);
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-
-                if (this.replyBannerSnippet().length > 0) {
-                  Text(this.replyBannerSnippet())
-                    .fontSize(12 * this.fontScale)
-                    .fontColor(this.palette.inkTertiary)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
+              })
+            } else {
+              Row({ space: 8 }) {
+                if (this.replyBannerAvatar().length > 0) {
+                  SmartAvatar({
+                    avatarTemplate: this.replyBannerAvatar(),
+                    username: this.post.replyToUsername,
+                    sizeVp: 24,
+                    palette: this.palette
+                  })
                 }
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
+                Column({ space: 2 }) {
+                  Row({ space: 5 }) {
+                    Text('回复 ' + (this.replyBannerAuthor().length > 0 ? this.replyBannerAuthor() : ('#' + this.post.replyToPostNumber.toString())))
+                      .fontSize(12 * this.fontScale)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.inkSecondary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    Text(this.post.replyToPostNumber.toString() + ' 楼')
+                      .fontSize(11.2)
+                      .fontColor(this.palette.inkTertiary)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
 
-              if (this.replyBannerThumbnail().length > 0) {
-                EchImage({
-                  url: this.replyBannerThumbnail(),
-                  imgWidth: 34,
-                  imgHeight: 34,
-                  radiusVp: 6,
-                  fit: ImageFit.Cover,
-                  placeholderBg: this.palette.subtleSurface
-                })
-              }
+                  if (this.replyBannerSnippet().length > 0) {
+                    Text(this.replyBannerSnippet())
+                      .fontSize(12 * this.fontScale)
+                      .fontColor(this.palette.inkTertiary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
 
-              LinDoIcon({ name: 'ChevronRight', sizeVp: 13, color: this.palette.inkTertiary })
+                if (this.replyBannerThumbnail().length > 0) {
+                  EchImage({
+                    url: this.replyBannerThumbnail(),
+                    imgWidth: 34,
+                    imgHeight: 34,
+                    radiusVp: 6,
+                    fit: ImageFit.Cover,
+                    placeholderBg: this.palette.subtleSurface
+                  })
+                }
+
+                LinDoIcon({ name: 'ChevronRight', sizeVp: 13, color: this.palette.inkTertiary })
+              }
+              .width('100%')
+              .margin({ top: 6 })
+              .constraintSize({ minHeight: 50 })
+              .padding({ left: 10, top: 4, bottom: 4 })
+              .border({ width: { left: 2 }, color: this.palette.hairline })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.onJumpToFloor(this.post.replyToPostNumber, this.post.postNumber);
+              })
             }
-            .width('100%')
-            .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-            .border({ width: { left: 2 }, color: this.palette.hairline })
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              this.onJumpToFloor(this.post.replyToPostNumber, this.post.postNumber);
-            })
           }
 
+          Column().height(8)
           // 富文本正文
           PostRichContent({
             postId: this.post.id,
@@ -1207,6 +1373,8 @@ export struct PostFloorCard {
             polls: this.post.polls,
             palette: this.palette,
             fontScale: this.fontScale,
+            bodyFontFamily: this.bodyFontFamily,
+            bodyFontDeltaFp: this.bodyFontDeltaFp,
             searchKeyword: this.searchKeyword,
             isLoggedIn: this.isLoggedIn,
             bottomAvoidVp: this.bottomAvoidVp,
@@ -1253,11 +1421,25 @@ export struct PostFloorCard {
             }
           })
 
+          PostSignatureView({
+            post: this.post,
+            showPostSignatures: this.showPostSignatures,
+            playAnimatedSignatures: this.playAnimatedSignatures,
+            enableAnimations: this.enableAnimations,
+            immersiveReaderActive: this.immersiveReaderActive,
+            isListScrolling: this.isListScrolling,
+            palette: this.palette,
+            onOpenLink: (url: string) => {
+              this.onOpenExternalUrl(url);
+            }
+          })
+
           // 小火箭 Boost 气泡流（28vp 高 / 14vp 圆角，支持自定义表情与点击详情/@作者/删除）
           if (this.post.boosts.length > 0) {
-            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+            Column().height(10)
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
               ForEach(this.post.boosts, (chip: PostBoostChip) => {
-                Row({ space: 4 }) {
+                Row({ space: 5 }) {
                   SmartAvatar({
                     avatarTemplate: chip.avatarTemplate,
                     username: chip.username,
@@ -1283,7 +1465,7 @@ export struct PostFloorCard {
                   }, (_tk: BoostTextToken, ti: number) => 'btk_' + chip.id.toString() + '_' + ti.toString() + '_' + this.emojiCatalogVersion.toString())
                 }
                 .height(28)
-                .padding({ left: 7, right: 9 })
+                .padding({ left: 8.5, right: 8.5 })
                 .borderRadius(14)
                 .backgroundColor(
                   this.expandedBoostId === chip.id || this.isOwnBoost(chip)
@@ -1365,6 +1547,7 @@ export struct PostFloorCard {
                 })
               }
               .width('100%')
+              .margin({ top: 6 })
               .padding({ left: 10, right: 8, top: 5, bottom: 5 })
               .borderRadius(8)
               .backgroundColor(
@@ -1376,11 +1559,13 @@ export struct PostFloorCard {
             }
           }
 
+          Column().height(3)
+
           // 站点白名单表态快捷条 (42vp 高, 21vp 圆角, 仅展示 activeReactions + 关闭按钮，杜绝发送非白名单表情触发 422)
           if (this.showReactionPicker) {
-            Row({ space: 4 }) {
+            Row({ space: 6 }) {
               Scroll() {
-                Row({ space: 2 }) {
+                Row({ space: 6 }) {
                   ForEach(LinuxDoEmojiCatalog.activeReactions, (emo: LinuxDoEmojiItem) => {
                     Stack({ alignContent: Alignment.Center }) {
                       PostReactionGlyph({
@@ -1394,29 +1579,38 @@ export struct PostFloorCard {
                     .height(32)
                     .borderRadius(16)
                     .backgroundColor(this.post.myReactionId === emo.shortcode ? this.palette.activeChipBg : Color.Transparent)
+                    .border({ width: 0.6, color: this.post.myReactionId === emo.shortcode
+                      ? withHexAlpha(this.palette.brandGold, '73') : Color.Transparent })
+                    .accessibilityText(emo.shortcode)
                     .onClick(() => {
+                      if (!this.canReactToPost()) {
+                        this.showReactionPicker = false;
+                        this.onToast(this.reactionBlockedToast());
+                        return;
+                      }
                       this.triggerLikeBounce();
                       this.showReactionPicker = false;
                       this.onToggleLike(this.post, emo.shortcode);
                     })
                   }, (emo: LinuxDoEmojiItem) => emo.shortcode + '_' + this.emojiCatalogVersion.toString())
                 }
-                .padding({ left: 6, right: 4 })
+                .padding({ left: 10 })
                 .alignItems(VerticalAlign.Center)
               }
               .layoutWeight(1)
               .scrollable(ScrollDirection.Horizontal)
+              .align(Alignment.Start)
               .scrollBar(BarState.Off)
               .friction(HARMONY_LIST_FRICTION)
               .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
               .height(40)
 
               Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Close', sizeVp: 13.5, color: this.palette.inkTertiary })
+                LinDoIcon({ name: 'Close', sizeVp: 14, color: this.palette.inkTertiary })
               }
               .width(26)
               .height(26)
-              .margin({ right: 6 })
+              .margin({ right: 10 })
               .borderRadius(13)
               .onClick(() => {
                 this.showReactionPicker = false;
@@ -1428,6 +1622,7 @@ export struct PostFloorCard {
             .backgroundColor(this.palette.subtleSurface)
             .border({ width: 0.6, color: this.palette.hairline })
             .alignItems(VerticalAlign.Center)
+            .margin({ bottom: 10 })
             .transition(this.panelTransition())
           }
 
@@ -1567,34 +1762,36 @@ export struct PostFloorCard {
               }
             }
             .width('100%')
+            .margin({ bottom: 10 })
             .transition(this.panelTransition())
           }
 
           // 单行统一底栏（1:1 对齐 Android：左=表态芯片+子回复数，右=♡/🚀/⋯/↩）
-          Row({ space: 4 }) {
+          Row() {
             Scroll() {
-              Row({ space: 6 }) {
+              Row({ space: 10 }) {
                 ForEach(this.displayReactions(), (rc: PostReactionChip) => {
-                  Row({ space: 4 }) {
+                  Row({ space: 5 }) {
                     PostReactionGlyph({
                       reactionId: rc.id,
-                      sizeVp: 14.5,
+                      sizeVp: 18,
                       active: this.isReactionMine(rc.id),
                       palette: this.palette
                     })
                     Text(rc.count.toString())
-                      .fontSize(12.5)
-                      .fontWeight(this.isReactionMine(rc.id) ? 600 : FontWeight.Normal)
-                      .fontColor(this.isReactionMine(rc.id) ? this.palette.activeChipText : this.palette.inkSecondary)
+                      .fontSize(13.5)
+                      .fontWeight(this.isReactionMine(rc.id) ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.isReactionMine(rc.id) ? this.palette.brandGold :
+                        (this.canReactToPost() ? this.palette.inkSecondary : withHexAlpha(this.palette.inkSecondary, 'B8')))
                   }
-                  .height(28)
-                  .padding({ left: 8, right: 8 })
-                  .borderRadius(14)
-                  .backgroundColor(this.isReactionMine(rc.id) ? this.palette.activeChipBg : this.palette.subtleSurface)
+                  .height(30)
+                  .padding({ left: this.isReactionMine(rc.id) ? 8 : 2, right: this.isReactionMine(rc.id) ? 8 : 2 })
+                  .borderRadius(15)
+                  .backgroundColor(this.isReactionMine(rc.id) ? withHexAlpha(this.palette.activeChipBg, 'A6') : Color.Transparent)
                   .alignItems(VerticalAlign.Center)
                   .onClick(() => {
-                    if (this.isOwnerAuthor()) {
-                      this.onToast('不能给自己的帖子点赞');
+                    if (!this.canReactToPost()) {
+                      this.onToast(this.reactionBlockedToast());
                       return;
                     }
                     this.triggerLikeBounce();
@@ -1612,24 +1809,24 @@ export struct PostFloorCard {
 
                 if (this.displayReactions().length > 0 && this.effectiveReplyCount() > 0) {
                   Text('·')
-                    .fontSize(12)
-                    .fontColor(this.palette.inkTertiary)
+                    .fontSize(13)
+                    .fontColor(withHexAlpha(this.palette.inkTertiary, 'A6'))
                 }
 
                 if (this.effectiveReplyCount() > 0) {
-                  Row({ space: 3 }) {
+                  Row({ space: 3.5 }) {
                     Text(this.effectiveReplyCount().toString() + ' 条回复')
-                      .fontSize(12.5)
+                      .fontSize(12.8)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.inkSecondary)
+                      .fontColor(this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkSecondary)
                     LinDoIcon({
                       name: this.childRepliesExpanded ? 'ChevronUp' : 'ChevronDown',
                       sizeVp: 13.5,
-                      color: this.palette.inkTertiary
+                      color: this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkTertiary
                     })
                   }
-                  .height(32)
-                  .padding({ left: 2, right: 4 })
+                  .height(30)
+                  .padding({ left: 4, right: 4 })
                   .alignItems(VerticalAlign.Center)
                   .onClick(() => {
                     this.toggleChildReplies();
@@ -1639,6 +1836,7 @@ export struct PostFloorCard {
               .alignItems(VerticalAlign.Center)
             }
             .scrollable(ScrollDirection.Horizontal)
+            .align(Alignment.Start)
             .scrollBar(BarState.Off)
             .friction(HARMONY_LIST_FRICTION)
             .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
@@ -1650,28 +1848,33 @@ export struct PostFloorCard {
                 if (this.post.myReactionId.length > 0 && this.post.myReactionId !== 'heart') {
                   PostReactionGlyph({
                     reactionId: this.post.myReactionId,
-                    sizeVp: 17,
+                    sizeVp: 18,
                     active: true,
                     palette: this.palette
                   })
                 } else {
                   LinDoIcon({
                     name: this.post.likedByMe || this.post.myReactionId.length > 0 ? 'HeartFilled' : 'Heart',
-                    sizeVp: 17.5,
-                    color: this.post.likedByMe || this.post.myReactionId.length > 0 ? '#E11D48' : this.palette.inkSecondary
+                    sizeVp: 19,
+                    color: !this.canReactToPost() ? this.palette.inkTertiary :
+                      (this.post.likedByMe || this.post.myReactionId.length > 0 ? '#E11D48' :
+                        (this.showReactionPicker ? this.palette.brandGold : this.palette.inkSecondary))
                   })
                 }
               }
-              .width(40)
-              .height(40)
+              .width(48)
+              .height(48)
+              .accessibilityText(!this.canReactToPost() ? this.reactionBlockedToast() :
+                (this.post.likedByMe || this.post.myReactionId.length > 0 ? '取消表态' : '点赞，长按选择表情'))
+              .opacity(this.canReactToPost() ? 1.0 : 0.36)
               .scale({ x: this.likeBounceScale, y: this.likeBounceScale })
               .onClick(() => {
                 if (this.showReactionPicker) {
                   this.showReactionPicker = false;
                   return;
                 }
-                if (this.isOwnerAuthor()) {
-                  this.onToast('不能给自己的帖子点赞');
+                if (!this.canReactToPost()) {
+                  this.onToast(this.reactionBlockedToast());
                   return;
                 }
                 this.triggerLikeBounce();
@@ -1680,14 +1883,7 @@ export struct PostFloorCard {
               .gesture(
                 LongPressGesture({ repeat: false })
                   .onAction(() => {
-                    if (this.isOwnerAuthor()) {
-                      this.onToast('不能给自己的帖子点赞');
-                      return;
-                    }
-                    this.showReactionPicker = !this.showReactionPicker;
-                    if (this.showReactionPicker) {
-                      this.showBoostComposer = false;
-                    }
+                    this.toggleReactionPicker();
                   })
               )
 
@@ -1695,12 +1891,13 @@ export struct PostFloorCard {
                 Stack({ alignContent: Alignment.Center }) {
                   LinDoIcon({
                     name: 'BoostRocket',
-                    sizeVp: 17.5,
-                    color: this.showBoostComposer ? this.palette.brandGold : this.palette.inkSecondary
+                    sizeVp: 20,
+                    color: this.showBoostComposer ? this.palette.accent : this.palette.inkSecondary
                   })
                 }
-                .width(40)
-                .height(40)
+                .width(48)
+                .height(48)
+                .accessibilityText('小火箭 Boost')
                 .onClick(() => {
                   this.showBoostComposer = !this.showBoostComposer;
                   if (!this.showBoostComposer) {
@@ -1711,20 +1908,39 @@ export struct PostFloorCard {
                 })
               }
 
+              if (this.post.bookmarked && this.post.postNumber > 1) {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({
+                    name: 'BookmarkFilled',
+                    sizeVp: 16,
+                    color: this.palette.brandGold
+                  })
+                }
+                .width(36)
+                .height(48)
+                .accessibilityText('编辑收藏')
+                .onClick(() => {
+                  this.onOpenBookmarkReminder(this.post);
+                })
+              }
+
               Stack({ alignContent: Alignment.Center }) {
                 LinDoIcon({
                   name: this.copiedFloorLink ? 'Check' : 'MoreHoriz',
-                  sizeVp: 17.5,
+                  sizeVp: 19,
                   color: this.copiedFloorLink || this.showMoreActions ? this.palette.brandGold : this.palette.inkSecondary
                 })
               }
-              .width(40)
-              .height(40)
+              .width(48)
+              .height(48)
+              .accessibilityText('更多操作')
               .bindPopup(this.showMoreActions, {
                 builder: this.floorMoreMenu(),
                 placement: Placement.Top,
                 enableArrow: false,
-                popupColor: this.palette.cardSurface,
+                popupColor: useImmersiveGlass(this.palette.isLightweight) ? undefined : this.palette.cardSurface,
+                systemMaterial: this.showMoreActions ?
+                  immersiveMaterial(this.palette, 'popup') : undefined,
                 onStateChange: (ev) => {
                   if (!ev.isVisible) {
                     this.showMoreActions = false;
@@ -1735,29 +1951,30 @@ export struct PostFloorCard {
                 this.showMoreActions = !this.showMoreActions;
               })
 
-              if (this.canReplyInTopic()) {
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({
-                    name: 'Reply',
-                    sizeVp: 17.5,
-                    color: this.palette.inkSecondary
-                  })
-                }
-                .width(40)
-                .height(40)
-                .onClick(() => {
-                  this.onReplyFloor(this.post, '');
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({
+                  name: 'Reply',
+                  sizeVp: 18.5,
+                  color: this.palette.inkSecondary
                 })
               }
+              .width(48)
+              .height(48)
+              .opacity(this.canReplyInTopic() ? 1 : 0.38)
+              .enabled(this.canReplyInTopic())
+              .accessibilityText(this.canReplyInTopic() ? '回复本楼' : '当前话题不可回复')
+              .onClick(() => {
+                this.onReplyFloor(this.post, '');
+              })
             }
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          // 展开子回复列表（合并本地已加载 + 远端 `/posts/{id}/replies.json`）
+          // 展开子回复列表（合并本地已加载 + 远端 `/posts/{id}/replies.json`；平铺阅读模式下强制默认折叠，可按需原地展开）
           if (this.childRepliesExpanded) {
-            Column({ space: 8 }) {
+            Column({ space: 10 }) {
               if (this.childRepliesLoading && this.mergedChildReplies().length === 0) {
                 Row({ space: 8 }) {
                   LinDoWaveDots({
@@ -1789,26 +2006,26 @@ export struct PostFloorCard {
                   .fontColor(this.palette.inkSecondary)
               } else {
                 ForEach(this.mergedChildReplies(), (cr: PostItem) => {
-                  Column({ space: 4 }) {
-                    if (this.mergedChildReplies().length > 0 && this.mergedChildReplies()[0].id !== cr.id) {
-                      Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ bottom: 4 })
-                    }
-                    Row({ space: 8 }) {
+                  Column() {
+                    Row({ space: 9 }) {
                       SmartAvatar({
                         avatarTemplate: cr.avatarTemplate,
+                        animatedAvatar: cr.animatedAvatar,
+                        motionEnabled: this.enableAnimations && !this.isListScrolling,
                         username: cr.username,
                         primaryGroupName: cr.primaryGroupName,
-                        flairUrl: '',
+                        flairUrl: cr.flairUrl,
                         sizeVp: 28,
                         palette: this.palette,
                         onTap: () => {
                           this.onInspectUser(cr.username);
                         }
                       })
-                      Column({ space: 3 }) {
-                        Row({ space: 5 }) {
-                          Text(cr.displayName)
+                      Column() {
+                        Row({ space: 4.5 }) {
+                          Text(cr.displayName.trim().length > 0 ? cr.displayName : cr.username)
                             .fontSize(13 * this.fontScale)
+                            .lineHeight(16 * this.fontScale)
                             .fontWeight(600)
                             .fontColor(this.palette.inkPrimary)
                             .maxLines(1)
@@ -1822,18 +2039,20 @@ export struct PostFloorCard {
                           }
                           Blank()
                           Text(this.childMetaLabel(cr))
-                            .fontSize(11.5)
+                            .fontSize(12)
+                            .lineHeight(14)
                             .fontColor(this.palette.inkTertiary)
-                          LinDoIcon({ name: 'ChevronRight', sizeVp: 12, color: this.palette.inkTertiary })
+                          LinDoIcon({ name: 'ChevronRight', sizeVp: 12.5, color: this.palette.inkTertiary })
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
 
                         if (postPreviewText(cr.cookedHtml, 160).length > 0) {
                           Text(postPreviewText(cr.cookedHtml, 160))
-                            .fontSize(13.5 * this.fontScale)
+                            .margin({ top: 3 })
+                            .fontSize(13.8 * this.fontScale)
                             .fontColor(this.palette.inkBody)
-                            .lineHeight(20 * this.fontScale)
+                            .lineHeight(20.5 * this.fontScale)
                             .maxLines(3)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .width('100%')
@@ -1843,30 +2062,34 @@ export struct PostFloorCard {
                           Row({ space: 4 }) {
                             LinDoIcon({
                               name: this.isChildLiked(cr) ? 'HeartFilled' : 'Heart',
-                              sizeVp: 12.5,
-                              color: this.isChildLiked(cr) ? '#E11D48' : this.palette.inkTertiary
+                              sizeVp: 13,
+                              color: this.childLikeTint(cr)
                             })
                             Text(this.displayChildLikes(cr) > 0 ? this.displayChildLikes(cr).toString() : '赞')
                               .fontSize(11.5)
-                              .fontColor(this.isChildLiked(cr) ? '#E11D48' : this.palette.inkTertiary)
+                              .fontColor(this.childLikeTint(cr))
                           }
+                          .padding({ left: 3, right: 3, top: 1, bottom: 1 })
+                          .enabled(this.canReactToChild(cr))
+                          .accessibilityText(this.isChildLiked(cr) ? '取消点赞' : '点赞回复')
                           .onClick(() => {
                             this.toggleChildLike(cr);
                           })
 
                           if (this.canReplyInTopic()) {
-                            Row({ space: 4 }) {
+                            Row({ space: 3 }) {
                               LinDoIcon({ name: 'Reply', sizeVp: 12.5, color: this.palette.inkTertiary })
                               Text('回复')
                                 .fontSize(11.5)
                                 .fontColor(this.palette.inkTertiary)
                             }
+                            .padding({ left: 3, right: 3, top: 1, bottom: 1 })
                             .onClick(() => {
                               this.onReplyFloor(cr, '');
                             })
                           }
                         }
-                        .padding({ top: 2 })
+                        .padding({ top: 5 })
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)
@@ -1875,16 +2098,18 @@ export struct PostFloorCard {
                     .alignItems(VerticalAlign.Top)
                   }
                   .width('100%')
-                  .padding({ top: 3, bottom: 3 })
+                  .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                   .onClick(() => {
                     this.onJumpToFloor(cr.postNumber, this.post.postNumber);
                   })
                 }, (cr: PostItem) => 'cr_' + cr.id.toString() + '_' + this.childLikeTick.toString())
               }
             }
-            .width('100%')
-            .padding({ left: 12, top: 4, bottom: 6 })
-            .border({ width: { left: 1.5 }, color: this.palette.isDark ? this.palette.hairline : '#3D4F5665' })
+            .width('calc(100% - 8vp)')
+            .padding({ left: 8.5, top: 2, bottom: 6 })
+            .margin({ left: 8 })
+            .border({ width: { left: 1.5 }, color: this.palette.isDark
+              ? withHexAlpha(this.palette.hairline, 'F2') : withHexAlpha(this.palette.inkTertiary, '3D') })
             .transition(this.panelTransition())
           }
         }
@@ -1924,10 +2149,10 @@ export struct PostFloorCard {
   @Builder
   private floorMoreMenu() {
     Column({ space: 2 }) {
-      if (!this.isOwnerAuthor()) {
+      if (this.canReactToPost()) {
         this.floorMenuRow('Smile', '表情表态', this.palette.inkPrimary, () => {
           this.showMoreActions = false;
-          this.showReactionPicker = !this.showReactionPicker;
+          this.toggleReactionPicker();
         })
       }
       if (this.canReplyInTopic()) {
@@ -1945,7 +2170,7 @@ export struct PostFloorCard {
       if (this.isLoggedIn) {
         this.floorMenuRow(
           this.post.bookmarked ? 'BookmarkFilled' : 'Bookmark',
-          this.post.bookmarked ? '编辑书签提醒' : '收藏并设提醒',
+          this.post.bookmarked ? '编辑书签' : '收藏本楼',
           this.post.bookmarked ? this.palette.brandGold : this.palette.inkPrimary,
           () => {
             this.showMoreActions = false;

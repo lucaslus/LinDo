@@ -1,7 +1,11 @@
 import { PollModel, PollOptionModel, ReactionUserEntry } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
+import {
+  APP_STORAGE_MEDIA_RECOVERY_EPOCH,
+  HARMONY_LIST_FLING_SPEED_LIMIT,
+  HARMONY_LIST_FRICTION
+} from '../state/AppState';
 import { LinDoWaveDots } from '../ui/LinDoMascot';
 import { LinDoIcon } from './LinDoIcon';
 import { SmartAvatar } from './SmartAvatar';
@@ -41,6 +45,7 @@ export struct PollCardView {
   @State private votersCache: Map<string, ReactionUserEntry[]> = new Map<string, ReactionUserEntry[]>();
   @State private votersVersion: number = 0;
   @State private errorMessage: string = '';
+  @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onRecoveryEpochChanged') private recoveryEpoch: number = 0;
   private lastPollDigest: string = '';
   private lastPollIdentity: string = '';
   private disposed: boolean = false;
@@ -56,6 +61,12 @@ export struct PollCardView {
 
   private onPollPropChanged(): void {
     this.syncFromProp(false);
+  }
+
+  private onRecoveryEpochChanged(): void {
+    if (!this.disposed && this.errorMessage.length > 0 && !this.submitting && !this.retracting) {
+      this.errorMessage = '';
+    }
   }
 
   private buildPollDigest(): string {

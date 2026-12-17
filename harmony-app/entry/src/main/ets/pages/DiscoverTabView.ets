@@ -1,3 +1,6 @@
+import { TitleGlass } from '../core/theme/ImmersiveGlass';
+import { GlassTitleBar } from '../ui/GlassTitleBar';
+import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
   CategoryMeta,
@@ -286,6 +289,7 @@ export struct DiscoverTabView {
   onOpenTopic: (topicId: number) => void = () => {};
   onSelectCategory: (cat: CategoryMeta, parent: CategoryMeta | null) => void = () => {};
   onSelectTag: (tag: string) => void = () => {};
+  onOpenMiniApps: () => void = () => {};
   onOpenPortal: (portal: EcosystemPortal) => void = () => {};
   onOpenSearch: () => void = () => {};
 
@@ -475,6 +479,9 @@ export struct DiscoverTabView {
   }
 
   private headerFrostedBg(): string {
+    if (this.palette.isLightweight) {
+      return this.palette.cardSurface;
+    }
     return withHexAlpha(this.palette.cardSurface, this.palette.isDark ? 'CC' : 'D4');
   }
 
@@ -483,7 +490,7 @@ export struct DiscoverTabView {
   }
 
   private glassPillBg(): string {
-    return this.palette.isDark ? '#C7101217' : '#CCFAFBFD';
+    return this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD');
   }
 
   private glassPillBorder(): string {
@@ -580,17 +587,11 @@ export struct DiscoverTabView {
       .height(38)
       .padding({ left: 14, right: 14 })
       .borderRadius(19)
-      .backgroundColor(this.glassPillBg())
-      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({ width: 0.65, color: this.glassPillBorder() })
-      .shadow({
-        radius: 14,
-        color: this.palette.isDark ? '#55000000' : '#1A0F172A',
-        offsetX: 0,
-        offsetY: 4
-      })
+      .attributeModifier(new TitleGlass(this.palette, this.glassPillBg(),
+        { width: 0.65, color: this.glassPillBorder() },
+        { radius: 14, color: this.palette.isDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 4 }))
       .alignItems(VerticalAlign.Center)
-      .margin({ top: this.headerHeightVp + 8 })
+      .margin({ top: 8 })
       .hitTestBehavior(HitTestMode.None)
       .transition(this.capsuleTransition())
     }
@@ -656,15 +657,14 @@ export struct DiscoverTabView {
         .backgroundColor(this.palette.subtleSurface)
 
         Stack({ alignContent: Alignment.Center }) {
-          LinDoIcon({
-            name: 'Refresh',
-            sizeVp: 15,
-            color: this.hotLoading ? this.palette.inkTertiary : this.palette.inkSecondary
-          })
+          RefreshActionIcon({ palette: this.palette, sizeVp: 15, loading: this.hotLoading,
+            failed: this.hotError.length > 0 || this.hotChallenge, animate: this.enableAnimations })
         }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .enabled(!this.hotLoading)
+        .accessibilityText('刷新热门话题')
         .stateStyles({
           normal: {
             .opacity(1.0)
@@ -1150,55 +1150,60 @@ export struct DiscoverTabView {
       .width('100%')
       .height('100%')
 
-      // 顶部悬浮毛玻璃下拉刷新零度娘胶囊
-      this.renderFloatingPullCapsule()
+      GlassTitleBar({ palette: this.palette, initialHeight: this.headerHeightVp }) {
+        Column() {
+          Row() {
+            Text(LinDoCopy.TAB_DISCOVER)
+              .fontSize(22)
+              .fontWeight(FontWeight.Bold)
+              .letterSpacing(-0.4)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
 
-      // 48vp 悬浮毛玻璃顶栏
-      Column() {
-        Row() {
-          Text(LinDoCopy.TAB_DISCOVER)
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .letterSpacing(-0.4)
-            .fontColor(this.palette.inkPrimary)
-            .layoutWeight(1)
-
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'Search', sizeVp: 22, color: this.palette.inkPrimary })
-          }
-          .width(38)
-          .height(38)
-          .borderRadius(19)
-          .stateStyles({
-            normal: {
-              .opacity(1.0)
-            },
-            pressed: {
-              .opacity(0.65)
+            Row({ space: 5 }) {
+              LinDoIcon({ name: 'AppsGrid', sizeVp: 19, color: this.palette.inkPrimary })
+              Text('微应用').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.inkPrimary).maxLines(1)
             }
-          })
-          .onClick(() => {
-            this.onOpenSearch();
-          })
+            .height(40).padding({ left: 4, right: 4 })
+            .borderRadius(6)
+            .onClick(() => this.onOpenMiniApps())
+
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'Search', sizeVp: 22, color: this.palette.inkPrimary })
+            }
+            .margin({ left: 14 })
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .accessibilityText('搜索')
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.65)
+              }
+            })
+            .onClick(() => {
+              this.onOpenSearch();
+            })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 960 })
+          .height(48)
+          .padding({ left: 16, right: 16 })
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .constraintSize({ maxWidth: 960 })
-        .height(48)
-        .padding({ left: 16, right: 16 })
-        .alignItems(VerticalAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .padding({ top: this.topAvoidVp })
+        .attributeModifier(new TitleGlass(this.palette, this.headerFrostedBg(),
+          { width: { bottom: 0.5 }, color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9') }))
+        .onAreaChange((_oldA: Area, newA: Area) => {
+          this.updateHeaderHeight(newA);
+        })
+        this.renderFloatingPullCapsule()
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .padding({ top: this.topAvoidVp })
-      .backgroundColor(this.headerFrostedBg())
-      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({
-        width: { bottom: 0.5 },
-        color: withHexAlpha(this.palette.hairline, this.palette.isDark ? 'C7' : 'D9')
-      })
-      .onAreaChange((_oldA: Area, newA: Area) => {
-        this.updateHeaderHeight(newA);
-      })
     }
     .width('100%')
     .height('100%')

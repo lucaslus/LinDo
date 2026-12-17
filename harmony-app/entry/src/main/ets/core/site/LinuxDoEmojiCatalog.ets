@@ -632,7 +632,18 @@ export class LinuxDoEmojiCatalog {
       return direct;
     }
     const noTone: string = trimmed.replace(/:t[2-6]$/, '');
-    return m.get(noTone) ?? '';
+    const base: string = m.get(noTone) ?? '';
+    const tone: RegExpExecArray | null = /:t([2-6])$/.exec(trimmed);
+    if (tone !== null && base.length > 0) {
+      const modifiers: string[] = ['🏻', '🏼', '🏽', '🏾', '🏿'];
+      return base.replace(/\uFE0F$/, '') + modifiers[Number(tone[1]) - 2];
+    }
+    return base;
+  }
+
+  static registeredImageUrl(shortcode: string): string {
+    const key: string = shortcode.trim().toLowerCase();
+    return LinuxDoEmojiCatalog.dynamicCustomUrls.get(key) ?? '';
   }
 
   static resolveReactionImageUrl(reactionIdOrShortcode: string): string {

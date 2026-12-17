@@ -1,3 +1,5 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { immersiveMaterial, useImmersiveGlass } from '../core/theme/ImmersiveGlass';
 import { curves } from '@kit.ArkUI';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { MainTabKey } from '../core/model/LinuxDoModels';
@@ -12,7 +14,6 @@ struct BottomNavSlot {
   @Prop selected: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop unreadCount: number = 0;
-  @Prop chatUnread: boolean = false;
   @Prop hasUpdate: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop enableAnimations: boolean = true;
@@ -74,11 +75,12 @@ struct BottomNavSlot {
           .fontColor(this.palette.tabIndicatorColor)
           .maxLines(1)
       }
+      .id('bottom_nav_' + this.item)
       .width('100%')
-      .height(50)
+      .height(49)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .borderRadius(25)
+      .borderRadius(this.palette.isLightweight ? 0 : 25)
       .stateStyles({
         normal: {
           .opacity(1.0)
@@ -94,7 +96,7 @@ struct BottomNavSlot {
       Column({ space: 3 }) {
         Stack({ alignContent: Alignment.TopEnd }) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.item === 'HOME') {
+            if (this.item === 'HOME' && !this.palette.isLightweight) {
               LinDoIconArtworkView({
                 artwork: this.appIconArtwork,
                 sizeVp: 26
@@ -109,7 +111,7 @@ struct BottomNavSlot {
           }
           .width('100%')
           .height('100%')
-          .opacity(this.item === 'HOME' ? (this.selected ? 1.0 : 0.84) : 1.0)
+          .opacity(this.item === 'HOME' && !this.palette.isLightweight ? (this.selected ? 1.0 : 0.84) : 1.0)
           .animation({
             duration: this.enableAnimations ? 180 : 0,
             curve: Curve.FastOutSlowIn
@@ -121,7 +123,7 @@ struct BottomNavSlot {
                 .fontSize(9)
                 .lineHeight(9)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.palette.onAccent)
+                .fontColor('#FFFFFF')
                 .maxLines(1)
             }
             .height(15)
@@ -131,17 +133,9 @@ struct BottomNavSlot {
               right: this.isSingleDigitBadge() ? 0 : 4
             })
             .borderRadius(7.5)
-            .backgroundColor(this.palette.brandGold)
+            .backgroundColor('#D92D3F')
+            .accessibilityText('消息未读 ' + this.unreadCount.toString() + ' 条')
             .translate({ x: this.isSingleDigitBadge() ? -1 : 2, y: -2 })
-          }
-
-          if (this.item === 'MESSAGES' && this.chatUnread) {
-            Row()
-              .width(8)
-              .height(8)
-              .borderRadius(4)
-              .backgroundColor('#EF4444')
-              .position({ x: this.unreadCount > 0 ? 0 : 26, y: 0 })
           }
 
           if (this.item === 'PROFILE' && this.hasUpdate) {
@@ -163,11 +157,12 @@ struct BottomNavSlot {
           .fontColor(this.selected ? this.palette.brandGold : this.palette.inkSecondary)
           .maxLines(1)
       }
+      .id('bottom_nav_' + this.item)
       .width('100%')
-      .height(50)
+      .height(49)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .borderRadius(25)
+      .borderRadius(this.palette.isLightweight ? 0 : 25)
       .stateStyles({
         normal: {
           .opacity(1.0)
@@ -184,14 +179,13 @@ struct BottomNavSlot {
 }
 
 /**
- * 1:1 复刻 Android `GoogleM3NavigationBar`（5 槽位自适应排序、滑动选中胶囊、`chatUnread` 红点、`hasUpdate` 金点、宽屏右避让与当前 Tab 重按回顶）。
+ * 1:1 复刻 Android `GoogleM3NavigationBar`（5 槽位自适应排序、滑动选中胶囊、消息角标、`hasUpdate` 金点、宽屏右避让与当前 Tab 重按回顶）。
  */
 @Component
 export struct FloatingBottomNav {
   @Prop @Watch('syncIndicator') activeTab: MainTabKey = 'home';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop unreadCount: number = 0;
-  @Prop chatUnread: boolean = false;
   @Prop hasUpdate: boolean = false;
   @Prop @Watch('syncIndicator') navOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
@@ -291,17 +285,24 @@ export struct FloatingBottomNav {
   }
 
   private dockHorizontalPaddingVp(): number {
-    return this.containerWidthVp > 0 && this.containerWidthVp < 360 ? 12 : 24;
+    return this.dockedFlat() ? 0 : 24;
+  }
+
+  private dockedFlat(): boolean {
+    return this.palette.isLightweight && this.trailingActionsWidthVp === 0;
   }
 
   private computedDockMaxWidth(): number {
+    if (this.dockedFlat() && this.containerWidthVp > 0) {
+      return this.containerWidthVp;
+    }
     const hPad: number = this.dockHorizontalPaddingVp();
     if (this.containerWidthVp <= 0) {
       return 432;
     }
     const innerMax: number = Math.max(0, this.containerWidthVp - hPad * 2);
     const trailing: number = this.isWideSplit ? Math.max(0, this.trailingActionsWidthVp) : 0;
-    const available: number = Math.max(240, innerMax - trailing);
+    const available: number = Math.max(0, innerMax - trailing);
     return Math.min(432, available);
   }
 
@@ -311,7 +312,7 @@ export struct FloatingBottomNav {
     }
     const hPad: number = this.dockHorizontalPaddingVp();
     const innerMax: number = Math.max(0, this.containerWidthVp - hPad * 2);
-    const available: number = Math.max(240, innerMax - this.trailingActionsWidthVp);
+    const available: number = Math.max(0, innerMax - this.trailingActionsWidthVp);
     const dockWidth: number = Math.min(432, available);
     const centeredStart: number = (innerMax - dockWidth) / 2;
     const targetStart: number = Math.max(0, Math.min(centeredStart, available - dockWidth));
@@ -330,74 +331,126 @@ export struct FloatingBottomNav {
     this.onSelectTab(tab);
   }
 
-  build() {
-    Row() {
-      Stack({ alignContent: Alignment.Start }) {
-        // 滑动玻璃选中胶囊
-        if (this.slotWidthVp() > 0) {
-          Row()
-            .width(this.slotWidthVp())
-            .height(50)
-            .borderRadius(25)
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: this.slidingGradientColors()
-            })
-            .border({
-              width: 0.6,
-              color: this.palette.isDark ? '#28FFFFFF' : '#CCFFFFFF'
-            })
-            .shadow({
-              radius: 4,
-              color: this.palette.isDark ? '#33000000' : '#14000000',
-              offsetX: 0,
-              offsetY: 1
-            })
-            .translate({ x: this.slidingPillOffsetX(), y: 0 })
-        }
-
-        Row({ space: 0 }) {
-          ForEach(this.navOrder, (item: NavigationItemKey) => {
-            BottomNavSlot({
-              item: item,
-              selected: this.isSlotSelected(item),
-              palette: this.palette,
-              unreadCount: this.unreadCount,
-              chatUnread: this.chatUnread,
-              hasUpdate: this.hasUpdate,
-              appIconArtwork: this.appIconArtwork,
-              enableAnimations: this.enableAnimations,
-              onTap: () => {
-                this.handleSlotTap(item);
-              }
-            })
-            .layoutWeight(1)
-          }, (item: NavigationItemKey) => item)
-        }
-        .width('100%')
-        .height(50)
-        .onAreaChange((_oldA: Area, newA: Area) => {
-          const w: number = Number(newA.width);
-          if (w > 0 && Math.abs(w - this.dockInnerWidthVp) > 0.5) {
-            this.dockInnerWidthVp = w;
-            this.animatedSlotIndex = this.activeSlotIndex();
-          }
-        })
+  // Only the background is platform-specific. Keep gestures, selection and
+  // accessibility on the same five buttons in every mode, including Publish.
+  @Builder
+  private nativeBackground() {
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      Tabs({ barPosition: BarPosition.End }) {
+        TabContent() {}.tabBar('')
       }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barHeight(57)
+      .divider(null)
+      .barFloatingStyle({
+        barSideMargin: 0,
+        barBottomMargin: 0,
+        barWidth: { smallBarWidth: '100%', mediumBarWidth: '100%', largeBarWidth: '100%' },
+        maskColor: Color.Transparent,
+        systemMaterial: immersiveMaterial(this.palette, 'navigation')
+      })
       .width('100%')
-      .constraintSize({ maxWidth: this.computedDockMaxWidth() })
-      .height(58)
-      .padding({ left: 5, right: 5, top: 4, bottom: 4 })
-      .borderRadius(29)
-      .backgroundColor(this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
-      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({ width: 0.65, color: this.palette.isDark ? '#42969CA8' : '#294F5665' })
+      .height(57)
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+    }
+  }
+
+  @Builder
+  private classicBackground() {
+    Row()
+      .width('100%')
+      .height('100%')
+      .borderRadius(this.palette.isLightweight ? 0 : 29)
+      .backgroundColor(this.palette.isLightweight ? this.palette.canvas : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+      .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+      .border({ width: this.palette.isLightweight ? 0 : 0.65, color: this.palette.isDark ? '#42969CA8' : '#294F5665' })
       .shadow({
-        radius: 18,
+        radius: this.palette.isLightweight ? 0 : 18,
         color: this.palette.isDark ? '#66000000' : '#1A0F172A',
         offsetX: 0,
         offsetY: 6
       })
+      .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private dockControls() {
+    Stack({ alignContent: Alignment.Start }) {
+      // 滑动玻璃选中胶囊
+      if (!this.palette.isLightweight && this.slotWidthVp() > 0) {
+        Row()
+          .width(this.slotWidthVp())
+          .height(49)
+          .borderRadius(this.palette.isLightweight ? 0 : 25)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: this.slidingGradientColors()
+          })
+          .border({
+            width: 0.6,
+            color: this.palette.isDark ? '#28FFFFFF' : '#CCFFFFFF'
+          })
+          .shadow({
+            radius: 4,
+            color: this.palette.isDark ? '#33000000' : '#14000000',
+            offsetX: 0,
+            offsetY: 1
+          })
+          .translate({ x: this.slidingPillOffsetX(), y: 0 })
+          .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 0 }) {
+        ForEach(this.navOrder, (item: NavigationItemKey) => {
+          BottomNavSlot({
+            item: item,
+            selected: this.isSlotSelected(item),
+            palette: this.palette,
+            unreadCount: this.unreadCount,
+            hasUpdate: this.hasUpdate,
+            appIconArtwork: this.appIconArtwork,
+            enableAnimations: this.enableAnimations,
+            onTap: () => {
+              this.handleSlotTap(item);
+            }
+          })
+          .layoutWeight(1)
+        }, (item: NavigationItemKey) => item)
+      }
+      .width('100%')
+      .height(49)
+      .onAreaChange((_oldA: Area, newA: Area) => {
+        const w: number = Number(newA.width);
+        if (w > 0 && Math.abs(w - this.dockInnerWidthVp) > 0.5) {
+          this.dockInnerWidthVp = w;
+          this.animatedSlotIndex = this.activeSlotIndex();
+        }
+      })
+    }
+    .width('100%')
+    .height(this.dockedFlat() ? 59 : 57)
+    .padding({ left: this.dockedFlat() ? 4 : 5, right: this.dockedFlat() ? 4 : 5,
+      top: this.dockedFlat() ? 5 : 4, bottom: this.dockedFlat() ? 5 : 4 })
+  }
+
+  build() {
+    Row() {
+      Stack() {
+        if (useImmersiveGlass(this.palette.isLightweight)) {
+          WithTheme({ colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+            this.nativeBackground()
+          }
+        } else {
+          this.classicBackground()
+        }
+        this.dockControls()
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: this.computedDockMaxWidth() })
+      .height(this.dockedFlat() ? 59 : 57)
       .translate({ x: this.wideCollisionOffsetVp(), y: 0 })
       .animation({
         duration: this.enableAnimations ? 220 : 0,
@@ -406,11 +459,13 @@ export struct FloatingBottomNav {
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
+    .backgroundColor(this.dockedFlat() ? this.palette.canvas : Color.Transparent)
+    .border({ width: { top: this.dockedFlat() ? 0.5 : 0 }, color: this.palette.hairline })
     .padding({
       left: this.dockHorizontalPaddingVp(),
       right: this.dockHorizontalPaddingVp(),
-      top: 6,
-      bottom: this.bottomAvoidVp + 10
+      top: this.dockedFlat() ? 0 : 6,
+      bottom: this.bottomAvoidVp + (this.dockedFlat() ? 0 : 10)
     })
     .onAreaChange((_oldA: Area, newA: Area) => {
       const w: number = Number(newA.width);

@@ -2,18 +2,92 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { connection, http } from '@kit.NetworkKit';
-import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
+import { image } from '@kit.ImageKit';
+import { ImageDownloadQueue, ImageSlot } from './ImageDownloadQueue';
+import { AvatarMemoryCache } from './AvatarMemoryCache';
+import { AvatarTiming, DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { normalizeAbsoluteLinuxDoUrl } from '../theme/LinDoPalette';
-import { ArkWebApiBridge } from './ArkWebApiBridge';
+import { ArkWebApiBridge, BinaryFetchResult } from './ArkWebApiBridge';
 import { EchGatewayBridge } from './EchGatewayBridge';
+import { NetworkPolicyEngine } from './NetworkPolicyEngine';
+
+// A file can outlive the job that served it. All views bound to that version
+// join its one replacement, including decode callbacks arriving after completion.
+class ImageFileVersion {
+  replacement?: ImageJob;
+}
+
+export class ImageLoadOutcome {
+  version?: ImageFileVersion;
+  fromCache: boolean = false;
+  uri: string;
+  pixels: image.PixelMap | undefined = undefined;
+  transientFailure: boolean;
+  status: number;
+  cfChallenge: boolean;
+
+  constructor(
+    uri: string,
+    transientFailure: boolean = false,
+    status: number = 0,
+    cfChallenge: boolean = false
+  ) {
+    this.uri = uri;
+    this.transientFailure = transientFailure;
+    this.status = status;
+    this.cfChallenge = cfChallenge;
+  }
+}
+
+// Each view owns a subscription. Cancellation never invalidates another view's download.
+export class ImageRequest {
+  result: Promise<ImageLoadOutcome>;
+  timing: AvatarTiming;
+  private unsubscribe: (() => void) | undefined;
+
+  constructor(result: Promise<ImageLoadOutcome>, timing: AvatarTiming, cancel?: () => void) {
+    this.result = result;
+    this.timing = timing;
+    this.unsubscribe = cancel;
+  }
+
+  cancel(): void {
+    if (this.unsubscribe) {
+      this.unsubscribe();
+      this.unsubscribe = undefined;
+    }
+  }
+}
+
+class ImageJob {
+  slot: ImageSlot;
+  timing: AvatarTiming = new AvatarTiming();
+  consumers: number = 0;
+  avatarConsumers: number = 0;
+  measuredAvatar: boolean = false;
+  result: Promise<ImageLoadOutcome> = Promise.resolve(new ImageLoadOutcome(''));
+
+  constructor(url: string, avatar: boolean) {
+    this.slot = new ImageSlot(EchGatewayBridge.extractHostFromUrl(url), avatar);
+  }
+}
 
 class NetStackImageAttempt {
   status: number;
   bytes: Uint8Array | null;
+  transientFailure: boolean;
+  cfChallenge: boolean;
 
-  constructor(status: number, bytes: Uint8Array | null) {
+  constructor(
+    status: number,
+    bytes: Uint8Array | null,
+    transientFailure: boolean = false,
+    cfChallenge: boolean = false
+  ) {
     this.status = status;
     this.bytes = bytes;
+    this.transientFailure = transientFailure;
+    this.cfChallenge = cfChallenge;
   }
 }
 
@@ -28,10 +102,9 @@ export class EchImageCache {
   private static cacheDir: string = '';
   private static memoryUriMap: Map<string, string> = new Map<string, string>();
   private static pathMap: Map<string, string> = new Map<string, string>();
-  private static inFlight: Map<string, Promise<string>> = new Map<string, Promise<string>>();
-  private static activeCount: number = 0;
-  private static waitQueue: Array<() => void> = [];
-  private static readonly MAX_CONCURRENT: number = 6;
+  private static versions: Map<string, ImageFileVersion> = new Map<string, ImageFileVersion>();
+  private static inFlight: Map<string, ImageJob> = new Map<string, ImageJob>();
+  private static readonly queue: ImageDownloadQueue = new ImageDownloadQueue();
   private static readonly MAX_MEMORY_ENTRIES: number = 600;
   private static readonly TARGET_MEMORY_ENTRIES: number = 500;
   private static readonly MAX_DISK_FILES: number = 1000;
@@ -49,6 +122,7 @@ export class EchImageCache {
     [2, 1, 0]
   ];
   private static writesSincePrune: number = 0;
+  private static pruning: boolean = false;
   private static cacheEpoch: number = 0;
   private static base64Helper: util.Base64Helper = new util.Base64Helper();
 
@@ -93,17 +167,20 @@ export class EchImageCache {
     }
   }
 
-  static evictCachedUrl(rawUrl: string): void {
+  static evictCachedUrl(rawUrl: string, failed?: ImageLoadOutcome): void {
     const norm: string = EchImageCache.normalizeImageUrl(rawUrl);
-    if (norm.length === 0) {
+    const cacheKey = ArkWebApiBridge.shared().mediaCacheKey(norm);
+    if (norm.length === 0 || (failed && (!failed.version || EchImageCache.versions.get(cacheKey) !== failed.version))) {
       return;
     }
-    EchImageCache.memoryUriMap.delete(norm);
-    const cachedPath: string | undefined = EchImageCache.pathMap.get(norm);
-    EchImageCache.pathMap.delete(norm);
+    EchImageCache.versions.delete(cacheKey);
+    AvatarMemoryCache.remove(cacheKey);
+    EchImageCache.memoryUriMap.delete(cacheKey);
+    const cachedPath: string | undefined = EchImageCache.pathMap.get(cacheKey);
+    EchImageCache.pathMap.delete(cacheKey);
     const targetPath: string = cachedPath !== undefined && cachedPath.length > 0
       ? cachedPath
-      : (EchImageCache.cacheDir.length > 0 ? EchImageCache.buildDiskPath(norm) : '');
+      : (EchImageCache.cacheDir.length > 0 ? EchImageCache.buildDiskPath(cacheKey) : '');
     if (targetPath.length > 0) {
       try {
         if (fileIo.accessSync(targetPath)) {
@@ -117,14 +194,15 @@ export class EchImageCache {
 
   static getCachedFilePath(rawUrl: string): string {
     const norm: string = EchImageCache.normalizeImageUrl(rawUrl);
+    const cacheKey = ArkWebApiBridge.shared().mediaCacheKey(norm);
     if (norm.length === 0) {
       return '';
     }
-    const mem: string | undefined = EchImageCache.pathMap.get(norm);
+    const mem: string | undefined = EchImageCache.pathMap.get(cacheKey);
     if (mem !== undefined) {
       try {
         if (fileIo.accessSync(mem)) {
-          EchImageCache.touchMemoryLru(norm);
+          EchImageCache.touchMemoryLru(cacheKey);
           return mem;
         }
       } catch (_err) {
@@ -134,12 +212,12 @@ export class EchImageCache {
     if (EchImageCache.cacheDir.length === 0) {
       return '';
     }
-    const candidate: string = EchImageCache.buildDiskPath(norm);
+    const candidate: string = EchImageCache.buildDiskPath(cacheKey);
     try {
       if (fileIo.accessSync(candidate)) {
         const st: fileIo.Stat = fileIo.statSync(candidate);
         if (st.size > 32) {
-          EchImageCache.putPathOnlyLru(norm, candidate);
+          EchImageCache.putPathOnlyLru(cacheKey, candidate);
           return candidate;
         }
       }
@@ -150,59 +228,89 @@ export class EchImageCache {
   }
 
   static resolveLocalUri(rawUrl: string): Promise<string> {
-    const norm: string = EchImageCache.normalizeImageUrl(rawUrl);
-    if (norm.length === 0) {
-      return Promise.resolve('');
+    return EchImageCache.resolveLocalUriDetailed(rawUrl).then((outcome: ImageLoadOutcome) => outcome.uri);
+  }
+
+  static resolveLocalUriDetailed(rawUrl: string): Promise<ImageLoadOutcome> {
+    return EchImageCache.request(rawUrl).result;
+  }
+
+  // The UI may use only fully decoded, public thumbnails synchronously.
+  static peekAvatar(rawUrl: string): ImageLoadOutcome | undefined {
+    const key = EchImageCache.normalizeImageUrl(rawUrl);
+    const pixels = AvatarMemoryCache.get(key);
+    if (!pixels) {
+      return undefined;
     }
-    if (norm.startsWith('file://') || norm.startsWith('data:')) {
-      return Promise.resolve(norm);
+    EchImageCache.touchMemoryLru(key);
+    const uri = EchImageCache.memoryUriMap.get(key) ?? fileUri.getUriFromPath(EchImageCache.buildDiskPath(key));
+    const result = new ImageLoadOutcome(uri, false, 200);
+    result.pixels = pixels;
+    result.fromCache = true;
+    result.version = EchImageCache.versions.get(key);
+    return result;
+  }
+
+  static request(rawUrl: string, staticAvatar: boolean = false, failed?: ImageLoadOutcome): ImageRequest {
+    const url: string = EchImageCache.normalizeImageUrl(rawUrl);
+    const timing = new AvatarTiming();
+    if (!url || url.startsWith('file://') || url.startsWith('data:')) {
+      timing.source = 'local';
+      return new ImageRequest(Promise.resolve(new ImageLoadOutcome(url, false, url ? 200 : 0)), timing);
     }
-    const existingMem: string | undefined = EchImageCache.memoryUriMap.get(norm);
-    if (existingMem !== undefined) {
-      const memPath: string | undefined = EchImageCache.pathMap.get(norm);
-      if (memPath === undefined || memPath.length === 0) {
-        EchImageCache.memoryUriMap.delete(norm);
-      } else {
-        try {
-          if (fileIo.accessSync(memPath)) {
-            EchImageCache.touchMemoryLru(norm);
-            return Promise.resolve(existingMem);
-          }
-        } catch (_err) {
-          // stale path -> evict below
+    const key = ArkWebApiBridge.shared().mediaCacheKey(url);
+    const version = failed?.version;
+    if (version && !version.replacement) {
+      EchImageCache.evictCachedUrl(url, failed);
+    }
+    const prior = version?.replacement;
+    const current = prior && !prior.slot.cancelled ? prior : EchImageCache.inFlight.get(key);
+    const job = current ?? new ImageJob(url, staticAvatar);
+    if (version) {
+      version.replacement = job;
+    }
+    job.consumers++;
+    if (staticAvatar) {
+      job.avatarConsumers++;
+      job.measuredAvatar = true;
+      EchImageCache.queue.setAvatarPriority(job.slot, true);
+    }
+    if (current) {
+      timing.source = 'shared';
+    } else {
+      EchImageCache.inFlight.set(key, job);
+      job.result = EchImageCache.load(url, key, job).finally(() => {
+        if (job.measuredAvatar && !job.slot.cancelled) {
+          DiagnosticLogger.recordAvatarWork(job.timing);
         }
-        EchImageCache.memoryUriMap.delete(norm);
-        EchImageCache.pathMap.delete(norm);
-      }
-    }
-    if (EchImageCache.cacheDir.length > 0) {
-      const diskPath: string = EchImageCache.buildDiskPath(norm);
-      try {
-        if (fileIo.accessSync(diskPath)) {
-          const st: fileIo.Stat = fileIo.statSync(diskPath);
-          if (st.size > 32) {
-            const uri: string = fileUri.getUriFromPath(diskPath);
-            EchImageCache.putMemoryUri(norm, uri, diskPath);
-            return Promise.resolve(uri);
-          }
+        if (EchImageCache.inFlight.get(key) === job) {
+          EchImageCache.inFlight.delete(key);
         }
-      } catch (_err) {
-        // download below
+      });
+    }
+    return new ImageRequest(job.result, current ? timing : job.timing, () => {
+      job.consumers--;
+      if (staticAvatar && --job.avatarConsumers === 0 && job.consumers > 0) {
+        EchImageCache.queue.setAvatarPriority(job.slot, false);
       }
-    }
-    const existingFlight: Promise<string> | undefined = EchImageCache.inFlight.get(norm);
-    if (existingFlight !== undefined) {
-      return existingFlight;
-    }
-    const promise: Promise<string> = EchImageCache.downloadAndCache(norm).finally(() => {
-      EchImageCache.inFlight.delete(norm);
+      if (job.consumers === 0 && !job.slot.running && EchImageCache.inFlight.get(key) === job) {
+        EchImageCache.inFlight.delete(key);
+        EchImageCache.queue.cancel(job.slot);
+      }
     });
-    EchImageCache.inFlight.set(norm, promise);
-    return promise;
+  }
+
+  private static isPublicThumbnail(url: string): boolean {
+    return /^https:\/\/(?:cdn\.ldstatic\.com\/(?:user_avatar\/linux\.do|letter_avatar)|avatars\.discourse-cdn\.com\/v[0-9]+\/letter)\//i.test(url)
+      && !/\.gif(?:[?#]|$)/i.test(url);
   }
 
   static clearDiskCache(): number {
     EchImageCache.cacheEpoch += 1;
+    EchImageCache.inFlight.forEach((job: ImageJob) => EchImageCache.queue.cancel(job.slot));
+    EchImageCache.inFlight.clear();
+    EchImageCache.versions.clear();
+    AvatarMemoryCache.clear();
     EchImageCache.memoryUriMap.clear();
     EchImageCache.pathMap.clear();
     if (EchImageCache.cacheDir.length === 0) {
@@ -234,7 +342,13 @@ export class EchImageCache {
     if (t.startsWith('file://') || t.startsWith('data:')) {
       return t;
     }
-    return normalizeAbsoluteLinuxDoUrl(t);
+    // Only Discourse's built-in public emoji namespace is shared with the CDN.
+    // Do not redirect custom uploads, private attachments, or arbitrary signed URLs.
+    const url = normalizeAbsoluteLinuxDoUrl(t);
+    if (/^https?:\/\/linux\.do\/images\/emoji\/(?:[a-z0-9_+-]+\/)+[a-z0-9_+.-]+\.(?:png|gif|webp|svg|jpg)(?:\?v=[a-z0-9._-]+)?$/i.test(url)) {
+      return url.replace(/^https?:\/\/linux\.do\//i, 'https://cdn.ldstatic.com/');
+    }
+    return url;
   }
 
   private static touchMemoryLru(url: string): void {
@@ -261,6 +375,7 @@ export class EchImageCache {
         }
       });
       for (let i = 0; i < toRemove.length; i++) {
+        EchImageCache.versions.delete(toRemove[i]);
         EchImageCache.memoryUriMap.delete(toRemove[i]);
         EchImageCache.pathMap.delete(toRemove[i]);
       }
@@ -276,6 +391,7 @@ export class EchImageCache {
       });
       for (let i = 0; i < toRemovePath.length; i++) {
         EchImageCache.pathMap.delete(toRemovePath[i]);
+        EchImageCache.versions.delete(toRemovePath[i]);
         EchImageCache.memoryUriMap.delete(toRemovePath[i]);
       }
     }
@@ -340,25 +456,6 @@ export class EchImageCache {
     return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
   }
 
-  private static acquireSlot(): Promise<void> {
-    if (EchImageCache.activeCount < EchImageCache.MAX_CONCURRENT) {
-      EchImageCache.activeCount += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve: () => void) => {
-      EchImageCache.waitQueue.push(resolve);
-    });
-  }
-
-  private static releaseSlot(): void {
-    const next: (() => void) | undefined = EchImageCache.waitQueue.shift();
-    if (next !== undefined) {
-      next();
-    } else {
-      EchImageCache.activeCount = Math.max(0, EchImageCache.activeCount - 1);
-    }
-  }
-
   private static isValidImagePayload(bytes: Uint8Array): boolean {
     if (bytes.length <= 32) {
       return false;
@@ -386,113 +483,192 @@ export class EchImageCache {
     return true;
   }
 
-  private static pruneDiskCacheIfNeeded(): void {
-    if (EchImageCache.cacheDir.length === 0) {
+  private static async pruneDiskCacheIfNeeded(): Promise<void> {
+    if (EchImageCache.cacheDir.length === 0 || EchImageCache.pruning) {
       return;
     }
+    EchImageCache.pruning = true;
+    const epoch: number = EchImageCache.cacheEpoch;
+    const directory: string = EchImageCache.cacheDir;
     try {
-      const files: string[] = fileIo.listFileSync(EchImageCache.cacheDir);
-      if (files.length <= EchImageCache.MAX_DISK_FILES) {
-        let quickBytes: number = 0;
-        for (let i = 0; i < files.length; i++) {
-          try {
-            quickBytes += fileIo.statSync(EchImageCache.cacheDir + '/' + files[i]).size;
-          } catch (_err) {
-            // ignore
-          }
-        }
-        if (quickBytes <= EchImageCache.MAX_DISK_BYTES) {
-          return;
-        }
-      }
+      const files: string[] = await fileIo.listFile(directory);
       const entries: Array<Array<Object>> = [];
       let totalBytes: number = 0;
       for (let i = 0; i < files.length; i++) {
-        const fullPath: string = EchImageCache.cacheDir + '/' + files[i];
-        try {
-          const st: fileIo.Stat = fileIo.statSync(fullPath);
-          totalBytes += st.size;
-          entries.push([fullPath, st.mtime, st.size]);
-        } catch (_err) {
-          // ignore
+        if (epoch !== EchImageCache.cacheEpoch) {
+          return;
         }
+        if (files[i].includes('.tmp_')) {
+          continue;
+        }
+        const path: string = directory + '/' + files[i];
+        try {
+          const st: fileIo.Stat = await fileIo.stat(path);
+          totalBytes += st.size;
+          entries.push([path, st.mtime, st.size]);
+        } catch (_err) {
+          // Evicted while scanning.
+        }
+      }
+      if (entries.length <= EchImageCache.MAX_DISK_FILES && totalBytes <= EchImageCache.MAX_DISK_BYTES) {
+        return;
       }
       entries.sort((a: Array<Object>, b: Array<Object>) => (a[1] as number) - (b[1] as number));
       const targetFiles: number = Math.floor(EchImageCache.MAX_DISK_FILES * 0.8);
       const targetBytes: number = Math.floor(EchImageCache.MAX_DISK_BYTES * 0.8);
       let remainingFiles: number = entries.length;
       for (let i = 0; i < entries.length && (remainingFiles > targetFiles || totalBytes > targetBytes); i++) {
-        const p: string = entries[i][0] as string;
-        const sz: number = entries[i][2] as number;
+        if (epoch !== EchImageCache.cacheEpoch) {
+          return;
+        }
+        const path: string = entries[i][0] as string;
         try {
-          fileIo.unlinkSync(p);
+          const live: fileIo.Stat = await fileIo.stat(path);
+          if (epoch !== EchImageCache.cacheEpoch || live.mtime !== entries[i][1] || live.size !== entries[i][2]) {
+            continue;
+          }
+          await fileIo.unlink(path);
           remainingFiles -= 1;
-          totalBytes = Math.max(0, totalBytes - sz);
+          totalBytes -= live.size;
         } catch (_err) {
-          // ignore
+          // Eviction is best effort.
         }
       }
     } catch (_err) {
-      // ignore prune error
+      // Cache maintenance must never interrupt an image load.
+    } finally {
+      EchImageCache.pruning = false;
     }
   }
 
-  private static async downloadAndCache(url: string): Promise<string> {
-    await EchImageCache.acquireSlot();
-    const epochAtStart: number = EchImageCache.cacheEpoch;
+  private static async load(url: string, key: string, job: ImageJob): Promise<ImageLoadOutcome> {
+    const epoch = EchImageCache.cacheEpoch;
+    const session = ArkWebApiBridge.shared().getSessionGen();
+    const stale = (): boolean => job.slot.cancelled || epoch !== EchImageCache.cacheEpoch ||
+      (key !== url && session !== ArkWebApiBridge.shared().getSessionGen());
+    if (!EchImageCache.cacheDir) {
+      return new ImageLoadOutcome('');
+    }
+    const path = EchImageCache.pathMap.get(key) ?? EchImageCache.buildDiskPath(key);
+    const timing = job.timing;
+    const lookupStart: number = Date.now();
+    let size: number = 0;
     try {
-      const bytes: Uint8Array | null = await EchImageCache.fetchImageBytes(url);
+      size = (await fileIo.stat(path)).size;
+    } catch (_) {
+      // A cold cache or an OS-evicted file is a miss.
+    }
+    timing.diskMs = Math.max(0, Date.now() - lookupStart);
+    if (stale()) {
+      return new ImageLoadOutcome('');
+    }
+    const thumbnail: boolean = EchImageCache.isPublicThumbnail(url);
+    if (size > 32) {
+      timing.source = 'disk';
+      return EchImageCache.ready(key, path, job, thumbnail && size <= 1024 * 1024, stale);
+    }
+    EchImageCache.pathMap.delete(key);
+    EchImageCache.memoryUriMap.delete(key);
+    const queuedAt = Date.now();
+    if (!await EchImageCache.queue.acquire(job.slot)) {
+      return new ImageLoadOutcome('');
+    }
+    timing.queueMs = Math.max(0, Date.now() - queuedAt);
+    try {
+      if (stale()) {
+        return new ImageLoadOutcome('');
+      }
+      const attempt = await EchImageCache.fetchImageBytesDetailed(url, timing, () => {
+        if (job.consumers > 0 && !stale()) {
+          return false;
+        }
+        if (EchImageCache.inFlight.get(key) === job) {
+          EchImageCache.inFlight.delete(key);
+        }
+        return true;
+      });
+      if (timing.networkAttempts === 0) {
+        timing.source = 'local';
+      }
+      if (stale()) {
+        return new ImageLoadOutcome('');
+      }
+      const bytes = attempt.bytes;
       if (bytes === null || !EchImageCache.isValidImagePayload(bytes)) {
-        return '';
+        return new ImageLoadOutcome('', attempt.transientFailure, attempt.status, attempt.cfChallenge);
       }
-      if (EchImageCache.cacheDir.length === 0) {
-        return '';
+      const buffer: ArrayBuffer = bytes.buffer instanceof ArrayBuffer &&
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer : new Uint8Array(bytes).buffer as ArrayBuffer;
+      const writeStart = Date.now();
+      await EchImageCache.writeFile(path, buffer, stale);
+      timing.diskMs += Math.max(0, Date.now() - writeStart);
+      if (stale()) {
+        return new ImageLoadOutcome('');
       }
-      const finalPath: string = EchImageCache.buildDiskPath(url);
-      const tmpPath: string = finalPath + '.tmp_' + Date.now().toString() + '_' + Math.floor(Math.random() * 10000).toString();
-      let f: fileIo.File | null = null;
-      let renamed: boolean = false;
-      try {
-        f = fileIo.openSync(
-          tmpPath,
-          fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY
-        );
-        fileIo.writeSync(f.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-        fileIo.closeSync(f);
-        f = null;
-        fileIo.renameSync(tmpPath, finalPath);
-        renamed = true;
-      } finally {
-        if (f !== null) {
-          try {
-            fileIo.closeSync(f);
-          } catch (_closeErr) {
-            // ignore
-          }
-        }
-        if (!renamed) {
-          try {
-            fileIo.unlinkSync(tmpPath);
-          } catch (_unlinkErr) {
-            // ignore
-          }
-        }
-      }
-      const uri: string = fileUri.getUriFromPath(finalPath);
-      if (epochAtStart === EchImageCache.cacheEpoch) {
-        EchImageCache.putMemoryUri(url, uri, finalPath);
-      }
-      EchImageCache.writesSincePrune += 1;
+      EchImageCache.writesSincePrune++;
       if (EchImageCache.writesSincePrune >= 40) {
         EchImageCache.writesSincePrune = 0;
         EchImageCache.pruneDiskCacheIfNeeded();
       }
-      return uri;
-    } catch (err) {
-      DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Save failed url=' + url + ' err=' + JSON.stringify(err));
-      return '';
+      return EchImageCache.ready(key, path, job, thumbnail && buffer.byteLength <= 1024 * 1024, stale, buffer);
+    } catch (_) {
+      DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Image load failed host=' + job.slot.host);
+      return new ImageLoadOutcome('', true);
     } finally {
-      EchImageCache.releaseSlot();
+      EchImageCache.queue.release(job.slot);
+    }
+  }
+
+  private static async ready(key: string, path: string, job: ImageJob, decode: boolean,
+    stale: () => boolean, bytes?: ArrayBuffer): Promise<ImageLoadOutcome> {
+    const uri = fileUri.getUriFromPath(path);
+    const result = new ImageLoadOutcome(uri, false, 200);
+    result.fromCache = bytes === undefined;
+    const version = (result.fromCache ? EchImageCache.versions.get(key) : undefined) ?? new ImageFileVersion();
+    if (decode && job.avatarConsumers > 0) {
+      job.timing.decoded = true;
+      const start = Date.now();
+      result.pixels = await AvatarMemoryCache.decode(path, bytes);
+      job.timing.decodeMs = Math.max(0, Date.now() - start);
+    }
+    if (stale()) {
+      return new ImageLoadOutcome('');
+    }
+    result.version = version;
+    EchImageCache.versions.set(key, version);
+    if (result.pixels && job.avatarConsumers > 0) {
+      AvatarMemoryCache.put(key, result.pixels);
+    }
+    EchImageCache.putMemoryUri(key, uri, path);
+    return result;
+  }
+
+  private static async writeFile(path: string, buffer: ArrayBuffer, stale: () => boolean): Promise<void> {
+    const tmp = path + '.tmp_' + Date.now().toString() + '_' + Math.floor(Math.random() * 1000000).toString();
+    let published: boolean = false;
+    try {
+      const file = await fileIo.open(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      try {
+        const written = await fileIo.write(file.fd, buffer);
+        if (written !== buffer.byteLength) {
+          throw new Error('Short image write');
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      if (!stale()) {
+        await fileIo.rename(tmp, path);
+        published = true;
+      }
+    } catch (_) {
+      throw new Error('Cannot persist media file');
+    } finally {
+      if (!published) {
+        try {
+          await fileIo.unlink(tmp);
+        } catch (_) {}
+      }
     }
   }
 
@@ -501,7 +677,8 @@ export class EchImageCache {
   }
 
   private static isLinuxDoAssetHost(host: string): boolean {
-    return host === 'linux.do' || host.endsWith('.linux.do') || host === 'ldstatic.com' || host.endsWith('.ldstatic.com');
+    return host === 'linux.do' || host.endsWith('.linux.do') || host === 'ldstatic.com' || host.endsWith('.ldstatic.com') ||
+      host === 'avatars.discourse-cdn.com';
   }
 
   private static isExactLinuxDoOriginUrl(url: string): boolean {
@@ -572,14 +749,64 @@ export class EchImageCache {
     hdr['sec-ch-ua-platform'] = '"' + platform + '"';
   }
 
+  private static readResponseHeaderCaseInsensitive(headerObj: Object | undefined, targetLower: string): string {
+    if (headerObj === undefined || headerObj === null || typeof headerObj !== 'object') {
+      return '';
+    }
+    const rec: Record<string, Object> = headerObj as Record<string, Object>;
+    const keys: string[] = Object.keys(rec);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      if (k.toLowerCase() === targetLower) {
+        const val: Object = rec[k];
+        if (typeof val === 'string') {
+          return val.trim();
+        }
+        if (Array.isArray(val) && val.length > 0) {
+          return String(val[0]).trim();
+        }
+        return String(val).trim();
+      }
+    }
+    return '';
+  }
+
+  private static isTransientMediaFailure(
+    status: number,
+    cfChallenge: boolean,
+    isHtml: boolean,
+    hasRetryAfter: boolean
+  ): boolean {
+    if (cfChallenge || isHtml || hasRetryAfter) {
+      return false;
+    }
+    if (status === 404 || status === 410 || status === 413 || status === 415 ||
+      status === 429 || status === 503 || status === 504 || status === 403 || status === 401) {
+      return false;
+    }
+    return status === 0 || status === 500 || status === 502;
+  }
+
   private static async requestImageViaNetStack(
     url: string,
     host: string,
     hdr: Record<string, string>,
-    useEch: boolean
+    useEch: boolean,
+    timing: AvatarTiming,
+    abandoned: () => boolean
   ): Promise<NetStackImageAttempt> {
+    if (abandoned() || (EchImageCache.isLinuxDoAssetHost(host) && ArkWebApiBridge.shared().shouldPauseBinaryFetch())) {
+      return new NetStackImageAttempt(0, null, true);
+    }
     const req: http.HttpRequest = http.createHttp();
     let httpStatus: number = 0;
+    let cfChallenge: boolean = false;
+    let isHtml: boolean = false;
+    let hasRetryAfter: boolean = false;
+    const mediaStartMs: number = Date.now();
+    const mediaRoute: string = useEch
+      ? (EchGatewayBridge.isEchDirectActive() ? 'netstack_ech' : 'netstack_tlsbridge')
+      : 'netstack_direct';
     try {
       const opts: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
@@ -587,7 +814,7 @@ export class EchImageCache {
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         maxLimit: EchImageCache.MAX_IMAGE_DOWNLOAD_BYTES,
         connectTimeout: 8000,
-        readTimeout: 15000
+        readTimeout: 12000
       };
       if (useEch) {
         const proxySpec: connection.HttpProxy = {
@@ -601,44 +828,77 @@ export class EchImageCache {
           opts.caPath = caPath;
         }
       }
+      timing.networkAttempts++;
       const res: http.HttpResponse = await req.request(url, opts);
       httpStatus = res.responseCode;
-      if (httpStatus >= 200 && httpStatus < 300 && res.result instanceof ArrayBuffer) {
-        const bytes: Uint8Array = new Uint8Array(res.result);
-        if (EchImageCache.isValidImagePayload(bytes)) {
-          return new NetStackImageAttempt(httpStatus, bytes);
+      DiagnosticLogger.recordMediaObservation(httpStatus, Date.now() - mediaStartMs, mediaRoute);
+      const cfHeader: string = EchImageCache.readResponseHeaderCaseInsensitive(res.header, 'cf-mitigated').toLowerCase();
+      const ctHeader: string = EchImageCache.readResponseHeaderCaseInsensitive(res.header, 'content-type').toLowerCase();
+      const raHeader: string = EchImageCache.readResponseHeaderCaseInsensitive(res.header, 'retry-after');
+      cfChallenge = cfHeader.includes('challenge');
+      isHtml = ctHeader.includes('text/html');
+      hasRetryAfter = raHeader.length > 0;
+      const isHtmlChallenge: boolean = isHtml && (httpStatus === 403 || httpStatus === 429 || httpStatus === 503);
+      if (EchImageCache.isLinuxDoAssetHost(host) &&
+        (httpStatus === 429 || cfChallenge || isHtmlChallenge || (httpStatus >= 500 && hasRetryAfter))) {
+        NetworkPolicyEngine.noteMediaRateLimit(cfChallenge || isHtmlChallenge, raHeader);
+      }
+      if (httpStatus === 429 && raHeader.length > 0) {
+        const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(raHeader, '', '');
+        if (waitMs > 0) {
+          NetworkPolicyEngine.recordBackgroundRateLimit(waitMs);
         }
       }
+      if (!cfChallenge && !isHtml && httpStatus >= 200 && httpStatus < 300 && res.result instanceof ArrayBuffer) {
+        const bytes: Uint8Array = new Uint8Array(res.result);
+        if (EchImageCache.isValidImagePayload(bytes)) {
+          if (EchImageCache.isLinuxDoAssetHost(host)) {
+            NetworkPolicyEngine.onMediaSuccess2xx();
+          }
+          return new NetStackImageAttempt(httpStatus, bytes, false, false);
+        }
+        return new NetStackImageAttempt(httpStatus, null, false, false);
+      }
     } catch (err) {
+      DiagnosticLogger.recordMediaObservation(0, Date.now() - mediaStartMs, mediaRoute);
       DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'NetStack fetch failed host=' + host + ' err=' + JSON.stringify(err));
+      return new NetStackImageAttempt(httpStatus, null, true, false);
     } finally {
+      timing.networkMs += Math.max(0, Date.now() - mediaStartMs);
       try {
         req.destroy();
       } catch (_err) {
         // ignore
       }
     }
-    return new NetStackImageAttempt(httpStatus, null);
+    const transient: boolean = httpStatus === 429 || cfChallenge || (isHtml && (httpStatus === 403 || httpStatus === 503)) ||
+      (httpStatus >= 500 && hasRetryAfter) ||
+      EchImageCache.isTransientMediaFailure(httpStatus, cfChallenge, isHtml, hasRetryAfter);
+    return new NetStackImageAttempt(httpStatus, null, transient, cfChallenge);
   }
 
-  private static async fetchImageBytes(url: string): Promise<Uint8Array | null> {
+  private static async fetchImageBytesDetailed(url: string, timing: AvatarTiming,
+    abandoned: () => boolean): Promise<NetStackImageAttempt> {
+    const onAttempt = (elapsedMs: number): void => {
+      timing.networkAttempts++;
+      timing.networkMs += elapsedMs;
+    };
     const host: string = EchGatewayBridge.extractHostFromUrl(url);
-    // 严格单栈隔离（对齐 Android `AndroidRichMediaBridge.kt:349-364`）：
-    // 第一方 `https://linux.do/` 资源只允许走同源 ArkWeb `fetch(credentials: 'include')`，
-    // 失败时直接返回 null，严禁降级到无 Cookie NetStack 以免触发匿名 Cloudflare/403 风控。
+    // Main-site assets stay on ArkWeb with the bridge's own credentials policy.
     if (EchImageCache.isExactLinuxDoOriginUrl(url)) {
-      const b64: string = await ArkWebApiBridge.shared().fetchBinaryBase64(url);
-      if (b64.length > 0) {
+      const bin: BinaryFetchResult = await ArkWebApiBridge.shared().fetchBinaryBase64Detailed(url, abandoned, onAttempt);
+      if (bin.ok && bin.base64.length > 0) {
         try {
-          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(b64);
+          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(bin.base64);
           if (EchImageCache.isValidImagePayload(decoded)) {
-            return decoded;
+            return new NetStackImageAttempt(200, decoded, false, false);
           }
+          return new NetStackImageAttempt(200, null, false, false);
         } catch (_decErr) {
-          return null;
+          return new NetStackImageAttempt(200, null, false, false);
         }
       }
-      return null;
+      return new NetStackImageAttempt(bin.status, null, bin.transientFailure, bin.cfChallenge);
     }
 
     const hdr: Record<string, string> = {
@@ -657,36 +917,41 @@ export class EchImageCache {
     }
 
     const useEch: boolean = EchGatewayBridge.isGatewayActive() && EchGatewayBridge.shouldMitmHost(host);
-    const firstAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, useEch);
+    const firstAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, useEch, timing, abandoned);
     if (firstAttempt.bytes !== null) {
-      return firstAttempt.bytes;
+      return firstAttempt;
     }
 
+    let lastAttempt: NetStackImageAttempt = firstAttempt;
     // 本地 ECH 代理返回 502（如边缘节点连接重置）时，轮换 Sticky IP 并仅重试一次
-    if (useEch && firstAttempt.status === 502) {
+    if (useEch && firstAttempt.status === 502 && !firstAttempt.cfChallenge && !abandoned() &&
+      !ArkWebApiBridge.shared().shouldPauseBinaryFetch()) {
       DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Local ECH 502 (image_local_502) host=' + host + ', rotating sticky IP and retrying once');
       EchGatewayBridge.rotateStickyIp('image_local_502');
       const retryUseEch: boolean = EchGatewayBridge.isGatewayActive() && EchGatewayBridge.shouldMitmHost(host);
-      const retryAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, retryUseEch);
+      const retryAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, retryUseEch, timing, abandoned);
       if (retryAttempt.bytes !== null) {
-        return retryAttempt.bytes;
+        return retryAttempt;
       }
+      lastAttempt = retryAttempt;
     }
 
-    // Fallback via Hidden ArkWeb fetch for other first-party *.linux.do subdomains
-    if (EchImageCache.isFirstPartyOriginHost(host)) {
-      const b64: string = await ArkWebApiBridge.shared().fetchBinaryBase64(url);
-      if (b64.length > 0) {
+    // Fallback via Hidden ArkWeb fetch for other first-party *.linux.do subdomains (unless already cfChallenge/429/404)
+    if (EchImageCache.isFirstPartyOriginHost(host) && !lastAttempt.cfChallenge &&
+      lastAttempt.status !== 429 && lastAttempt.status !== 404 && lastAttempt.status !== 410 && lastAttempt.status !== 413) {
+      const bin: BinaryFetchResult = await ArkWebApiBridge.shared().fetchBinaryBase64Detailed(url, abandoned, onAttempt);
+      if (bin.ok && bin.base64.length > 0) {
         try {
-          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(b64);
+          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(bin.base64);
           if (EchImageCache.isValidImagePayload(decoded)) {
-            return decoded;
+            return new NetStackImageAttempt(200, decoded, false, false);
           }
         } catch (_decErr) {
-          return null;
+          return new NetStackImageAttempt(200, null, false, false);
         }
       }
+      return new NetStackImageAttempt(bin.status, null, bin.transientFailure, bin.cfChallenge);
     }
-    return null;
+    return lastAttempt;
   }
 }

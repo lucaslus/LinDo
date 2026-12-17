@@ -10,8 +10,8 @@ export class LinDoCopy {
   static readonly THIRD_PARTY_CLIENT: string = 'LINUX DO 第三方客户端';
   static readonly SLOGAN_DOT: string = '真诚 · 友善 · 团结 · 专业';
   static readonly ABOUT_MOTTO_FULL: string = '真诚、友善、团结、专业，共建你我引以为荣之社区。';
-  static readonly VERSION_LABEL: string = 'v1.1.59';
-  static readonly BUILD_NUMBER: number = 161;
+  static readonly VERSION_LABEL: string = 'v1.1.65-beta.3';
+  static readonly BUILD_NUMBER: number = 201;
 
   // 欢迎页与登录
   static readonly WELCOME_GREETING: string = '登录 Lindo';
@@ -41,16 +41,18 @@ export class LinDoCopy {
   static readonly SORT_UNREAD: string = '未读';
   static readonly SORT_FOLLOW: string = '关注';
   static readonly NEW_TOPICS_BANNER: string = '{0} 篇新帖';
+  static readonly NEW_CREATED_TOPICS_BANNER: string = '{0} 篇新主题';
   static readonly NEW_UNREAD_BANNER: string = '{0} 条未读更新';
   static readonly NEW_DYNAMIC_BANNER: string = '{0} 条新动态';
-  static readonly CATEGORY_FILTER_TOGGLE: string = '分类';
   static readonly ALL_LABEL: string = '全部';
 
   static readonly PERIOD_DAILY: string = '今日';
   static readonly PERIOD_WEEKLY: string = '本周';
   static readonly PERIOD_MONTHLY: string = '本月';
+  static readonly PERIOD_QUARTERLY: string = '本季';
   static readonly PERIOD_YEARLY: string = '今年';
   static readonly PERIOD_ALL: string = '全部';
+  static readonly PERIOD_CUSTOM: string = '自定义';
 
   // 发现页分区
   static readonly SECTION_HOT_TOPICS: string = '热门话题';
@@ -89,9 +91,9 @@ export class LinDoCopy {
 
   // 个人中心分组与设置
   static readonly PROFILE_GROUP_ACCOUNT: string = '社区与账号';
-  static readonly PROFILE_GROUP_APPEARANCE: string = '外观';
-  static readonly PROFILE_GROUP_READING: string = '阅读';
-  static readonly PROFILE_GROUP_GENERAL: string = '通用';
+  static readonly PROFILE_GROUP_APPEARANCE: string = '外观与动效';
+  static readonly PROFILE_GROUP_READING: string = '阅读与排版';
+  static readonly PROFILE_GROUP_GENERAL: string = '网络与系统';
   static readonly PROFILE_CUSTOMIZATION: string = '佬友定制';
   static readonly PROFILE_APP_ICON: string = '应用图标';
 
@@ -123,7 +125,7 @@ export class LinDoCopy {
   static readonly ACCEPTED_ANSWER_BADGE: string = '最佳解答';
   static readonly OP_BADGE: string = '楼主';
   static readonly MOD_BADGE: string = '版主';
-  static readonly SEARCH_PLACEHOLDER: string = '搜索话题、标签或用户';
+  static readonly SEARCH_PLACEHOLDER: string = '搜索话题、标签、用户或粘贴帖子链接';
   static readonly GUEST_MESSAGES_NOTICE: string = '登录后查看消息通知';
   static readonly GUEST_PROFILE_TITLE: string = '未登录游客';
   static readonly GUEST_PROFILE_SUBTITLE: string = '登录后同步个人资料、收藏与通知';

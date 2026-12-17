@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -10,11 +10,16 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import {
   ArkWebApiBridge,
   ClearanceSettleTracker,
+  FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS,
+  POST_CHALLENGE_SETTLE_404_BUDGET_MS,
+  POST_CHALLENGE_SETTLE_MAX_BUDGET_MS,
   POST_CHALLENGE_SETTLE_POLL_MS,
+  POST_CHALLENGE_SETTLE_WINDOW_MS,
   VERIFY_LOOP_GUIDE_URL
 } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
+import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../state/AppState';
@@ -43,6 +48,7 @@ export struct WebModalOverlay {
   onClose: () => void = () => {};
   onLoginSucceeded: () => void = () => {};
   onVerifyPassed: () => void = () => {};
+  onOriginReachedWithoutChallenge: () => void = () => {};
   onResetEnv: () => void = () => {};
   onOpenExternalGuide: (url: string) => void = () => {};
   onOpenInSystemBrowser: (url: string) => void = () => {};
@@ -59,10 +65,17 @@ export struct WebModalOverlay {
   @State private resettingEnv: boolean = false;
   @State private challengeCount: number = 0;
   @State private slowLoadDetected: boolean = false;
+  @State private loginSlowHintVisible: boolean = false;
+  @State private loginRetryConfirmVisible: boolean = false;
+  @State private loginCompactScale: boolean = false;
+  @State private presentVerifyCard: boolean = true;
   @State private noChallengePrompted: boolean = false;
   @State private verifyCookieReady: boolean = true;
   @State private circuitBroken: boolean = false;
+  @State private circuitBreakerDetail: string = '';
   @State private renderExited: boolean = false;
+  @State private verifyNetworkErrorMsg: string = '';
+  @State private switchingToSystemNetwork: boolean = false;
   @State private jsPromptVisible: boolean = false;
   @State private jsPromptMessage: string = '';
   @State private jsPromptInput: string = '';
@@ -75,23 +88,42 @@ export struct WebModalOverlay {
   private lastLoadedModalKey: string = '';
   private probeTimerId: number = -1;
   private slowTimerId: number = -1;
+  private loginSlowTimerId: number = -1;
+  private verifyPresentTimerId: number = -1;
   private forumInspectScript: string = '';
   private loginSessionScript: string = '';
+  private loginFrameLayoutScript: string = '';
   private completed: boolean = false;
   private verifySettling: boolean = false;
   private disposed: boolean = false;
   private sawChallenge: boolean = false;
+  private reloadedAfterChallenge: boolean = false;
   private escalatedToChallenge: boolean = false;
   private fallbackToRootAttempted: boolean = false;
+  private pendingGatewayFailureUrl: string = '';
   private pageFinished: boolean = false;
   private verificationWindowId: number = 0;
   private preVerifyClearances: string[] = [];
   private consoleErrCount: number = 0;
   private httpErrLogCount: number = 0;
+  private subresNetErrCount: number = 0;
+  private openedAtMs: number = 0;
+  private cfTagAtOpen: string = 'none';
+  private seenConsoleErrors: Set<string> = new Set<string>();
+  private seenSubresourceHttpErrors: Set<string> = new Set<string>();
+  private loginGateOwned: boolean = false;
+  private verifyGateOwned: boolean = false;
+  private loginProbeOwner: string = '';
+  private loginProbeSeq: number = 0;
   private navEpoch: number = 0;
   private finishedEpoch: number = -1;
   private failedEpoch: number = -1;
   private challengedEpoch: number = -1;
+  private forumDomObservedEpoch: number = -1;
+  private forumDomObservedAtMs: number = 0;
+  private unchallengedApiProbedEpoch: number = -1;
+  private unchallengedApiProbeInFlight: boolean = false;
+  private closingSalvageInFlight: boolean = false;
   private pendingErrorBeforeBegin: boolean = false;
   private pendingChallengeBeforeBegin: boolean = false;
 
@@ -104,17 +136,31 @@ export struct WebModalOverlay {
     this.completed = false;
     this.verifySettling = false;
     this.sawChallenge = false;
+    this.reloadedAfterChallenge = false;
     this.preVerifyClearances = [];
     this.consoleErrCount = 0;
     this.httpErrLogCount = 0;
+    this.subresNetErrCount = 0;
+    this.openedAtMs = Date.now();
+    const rawCfTag: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
+    this.cfTagAtOpen = rawCfTag.length > 0 ? rawCfTag : 'none';
+    this.seenConsoleErrors.clear();
+    this.seenSubresourceHttpErrors.clear();
     this.escalatedToChallenge = false;
     this.fallbackToRootAttempted = false;
+    this.pendingGatewayFailureUrl = '';
     this.pageFinished = false;
     this.challengeCount = 0;
     this.slowLoadDetected = false;
+    this.loginSlowHintVisible = false;
+    this.loginRetryConfirmVisible = false;
+    this.loginCompactScale = false;
     this.noChallengePrompted = false;
     this.circuitBroken = false;
+    this.circuitBreakerDetail = '';
     this.renderExited = false;
+    this.verifyNetworkErrorMsg = '';
+    this.switchingToSystemNetwork = false;
     this.jsPromptVisible = false;
     this.jsPromptMessage = '';
     this.jsPromptInput = '';
@@ -127,6 +173,11 @@ export struct WebModalOverlay {
     this.finishedEpoch = -1;
     this.failedEpoch = -1;
     this.challengedEpoch = -1;
+    this.forumDomObservedEpoch = -1;
+    this.forumDomObservedAtMs = 0;
+    this.unchallengedApiProbedEpoch = -1;
+    this.unchallengedApiProbeInFlight = false;
+    this.closingSalvageInFlight = false;
     this.pendingErrorBeforeBegin = false;
     this.pendingChallengeBeforeBegin = false;
     this.backInterceptorId = BackNavigationBridge.register(() => this.handleSystemBack(), 100);
@@ -137,39 +188,196 @@ export struct WebModalOverlay {
       // ignore
     }
     this.loadRawScripts();
+    this.syncBridgeGatesForMode(this.mode);
     if (this.mode === 'verify') {
+      this.presentVerifyCard = false;
       this.verifyCookieReady = false;
       this.verificationWindowId = ArkWebApiBridge.shared().bumpVerificationWindow();
       ArkWebApiBridge.shared().noteChallengedClearance();
       DiagnosticLogger.info(
         'NETWORK',
         'SiteVerify',
-        'Visible verification card opened window=' + this.verificationWindowId.toString() + ' recentFg=' +
-          ArkWebApiBridge.shared().recentForegroundVerifyRequests().join(',')
+        'Visible verification card opened window=' + this.verificationWindowId.toString() +
+          ' proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
+          ' cf429Hits=' + NetworkPolicyEngine.getCf429ConsecutiveHits().toString() + '/' +
+          NetworkPolicyEngine.getCf429SessionHits().toString() +
+          ' cfBefore=' + this.cfTagAtOpen +
+          ' recentFg=' + ArkWebApiBridge.shared().recentForegroundVerifyRequests().join(',')
       );
+      this.startVerifyPresentTimer();
       this.startSlowTimer();
       this.prepareVerifyCookiesAndProbe();
     } else {
+      this.presentVerifyCard = true;
       this.verifyCookieReady = true;
       if (this.mode === 'login') {
+        DiagnosticLogger.info(
+          'AUTH',
+          'WebLogin',
+          'Visible login page opened (proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
+            ', target=' + DiagnosticLogger.normalizePathForTelemetry(this.currentUrl) + ')'
+        );
+        this.loginProbeOwner = this.nextLoginProbeOwner();
+        this.startLoginSlowTimer();
         this.startProbeLoop();
       }
     }
   }
 
   aboutToDisappear(): void {
+    const visibleMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
+    if (this.mode === 'verify') {
+      const rawAfter: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
+      const cfAfter: string = rawAfter.length > 0 ? rawAfter : 'none';
+      DiagnosticLogger.info(
+        'NETWORK',
+        'SiteVerify',
+        'Visible verification page closed (visibleMs=' + visibleMs.toString() +
+          ', forumReached=' + (this.completed ? 'true' : 'false') +
+          ', challengeObserved=' + (this.sawChallenge ? 'true' : 'false') +
+          ', reloadedAfterChallenge=' + (this.reloadedAfterChallenge ? 'true' : 'false') +
+          ', circuitBroken=' + (this.circuitBroken ? 'true' : 'false') +
+          ', challengeEscalated=' + (this.escalatedToChallenge ? 'true' : 'false') +
+          ', noChallengePrompted=' + (this.noChallengePrompted ? 'true' : 'false') +
+          ', subresNetErr=' + this.subresNetErrCount.toString() +
+          ', subresHttpErr=' + this.httpErrLogCount.toString() +
+          ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
+          ', cf=' + this.cfTagAtOpen + '->' + cfAfter + ')'
+      );
+    } else if (this.mode === 'login') {
+      DiagnosticLogger.info(
+        'AUTH',
+        'WebLogin',
+        'Visible login page closed (visibleMs=' + visibleMs.toString() +
+          ', authenticated=' + (this.completed ? 'true' : 'false') +
+          ', subresNetErr=' + this.subresNetErrCount.toString() +
+          ', subresHttpErr=' + this.httpErrLogCount.toString() +
+          ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ')'
+      );
+    }
     this.disposed = true;
+    this.releaseAllBridgeGates();
     this.cancelPendingJsPrompt();
     this.pendingDownloadNames.clear();
     BackNavigationBridge.unregister(this.backInterceptorId);
     this.backInterceptorId = -1;
     this.stopProbeLoop();
     this.stopSlowTimer();
+    this.stopLoginSlowTimer();
+    this.stopVerifyPresentTimer();
+  }
+
+  private nextLoginProbeOwner(): string {
+    this.loginProbeSeq += 1;
+    return 'harmony_login_' + Date.now().toString() + '_' + this.loginProbeSeq.toString();
+  }
+
+  private syncBridgeGatesForMode(mode: WebModalMode): void {
+    const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
+    if (mode === 'login') {
+      if (this.verifyGateOwned) {
+        bridge.setVerifying(false);
+        this.verifyGateOwned = false;
+      }
+      if (!this.loginGateOwned) {
+        bridge.beginLogin(this);
+        this.loginGateOwned = true;
+      }
+    } else if (mode === 'verify') {
+      if (this.loginGateOwned) {
+        bridge.endLogin(this);
+        this.loginGateOwned = false;
+      }
+      if (!this.verifyGateOwned) {
+        bridge.setVerifying(true);
+        this.verifyGateOwned = true;
+      }
+    } else {
+      this.releaseAllBridgeGates();
+    }
+  }
+
+  private releaseAllBridgeGates(): void {
+    const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
+    if (this.loginGateOwned) {
+      bridge.endLogin(this);
+      this.loginGateOwned = false;
+    }
+    if (this.verifyGateOwned) {
+      bridge.setVerifying(false);
+      this.verifyGateOwned = false;
+    }
+  }
+
+  private startLoginSlowTimer(): void {
+    this.stopLoginSlowTimer();
+    this.loginSlowHintVisible = false;
+    this.loginSlowTimerId = setTimeout(() => {
+      this.loginSlowTimerId = -1;
+      if (!this.disposed && !this.completed && this.mode === 'login' && !this.pageFinished) {
+        this.loginSlowHintVisible = true;
+      }
+    }, 4000);
+  }
+
+  private stopLoginSlowTimer(): void {
+    if (this.loginSlowTimerId >= 0) {
+      clearTimeout(this.loginSlowTimerId);
+      this.loginSlowTimerId = -1;
+    }
+  }
+
+  private startVerifyPresentTimer(): void {
+    this.stopVerifyPresentTimer();
+    this.verifyPresentTimerId = setTimeout(() => {
+      this.verifyPresentTimerId = -1;
+      if (!this.disposed && this.mode === 'verify') {
+        this.presentVerifyCard = true;
+      }
+    }, 1200);
+  }
+
+  private stopVerifyPresentTimer(): void {
+    if (this.verifyPresentTimerId >= 0) {
+      clearTimeout(this.verifyPresentTimerId);
+      this.verifyPresentTimerId = -1;
+    }
+  }
+
+  private revealVerifyCardNow(): void {
+    this.stopVerifyPresentTimer();
+    if (!this.presentVerifyCard) {
+      this.presentVerifyCard = true;
+    }
+  }
+
+  private toggleLoginViewportScale(): void {
+    this.loginCompactScale = !this.loginCompactScale;
+    const zoomStr: string = this.loginCompactScale ? '0.86' : '1';
+    try {
+      this.controller.runJavaScript(
+        '(function(){try{if(document&&document.documentElement){document.documentElement.style.zoom="' +
+          zoomStr + '";window.dispatchEvent(new Event("resize"));}}catch(_){}})()'
+      ).catch(() => {});
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  private retryLoginConfirmNow(): void {
+    this.loginRetryConfirmVisible = false;
+    this.loginProbeOwner = this.nextLoginProbeOwner();
+    this.statusHint = '正在重新确认登录态…';
+    this.runSessionProbe(false);
   }
 
   private handleSystemBack(): boolean {
     if (this.jsPromptVisible) {
       this.cancelPendingJsPrompt();
+      return true;
+    }
+    if (this.mode === 'verify') {
+      this.requestVerifyDismiss();
       return true;
     }
     if (this.mode === 'browse' && this.controllerAttached && !this.renderExited) {
@@ -200,8 +408,13 @@ export struct WebModalOverlay {
     this.renderExited = false;
     this.completed = false;
     this.verifySettling = false;
+    this.loginSlowHintVisible = false;
+    this.loginRetryConfirmVisible = false;
+    this.loginCompactScale = false;
     this.cancelPendingJsPrompt();
+    this.syncBridgeGatesForMode(this.mode);
     if (this.mode === 'verify') {
+      this.presentVerifyCard = false;
       this.verifyCookieReady = false;
       this.sawChallenge = false;
       this.escalatedToChallenge = false;
@@ -210,15 +423,27 @@ export struct WebModalOverlay {
       this.slowLoadDetected = false;
       this.noChallengePrompted = false;
       this.circuitBroken = false;
+      this.circuitBreakerDetail = '';
+      this.reloadedAfterChallenge = false;
+      this.verifyNetworkErrorMsg = '';
+      this.pendingGatewayFailureUrl = '';
+      this.switchingToSystemNetwork = false;
+      this.stopLoginSlowTimer();
+      this.startVerifyPresentTimer();
       this.startSlowTimer();
       this.prepareVerifyCookiesAndProbe();
       return;
     }
     this.stopSlowTimer();
+    this.stopVerifyPresentTimer();
+    this.presentVerifyCard = true;
     this.verifyCookieReady = true;
     if (this.mode === 'login') {
+      this.loginProbeOwner = this.nextLoginProbeOwner();
+      this.startLoginSlowTimer();
       this.startProbeLoop();
     } else {
+      this.stopLoginSlowTimer();
       this.stopProbeLoop();
     }
     if (this.controllerAttached) {
@@ -232,12 +457,15 @@ export struct WebModalOverlay {
 
   private async prepareVerifyCookiesAndProbe(): Promise<void> {
     try {
-      await ArkWebApiBridge.shared().sanitizeStaleClearanceCookiesBeforeVerify(1500);
+      await ArkWebApiBridge.shared().sanitizeStaleClearanceCookiesBeforeVerify(1500, false);
     } catch (_err) {
       // continue even if sanitize fails
     }
     if (!this.disposed) {
-      this.preVerifyClearances = ArkWebApiBridge.shared().readCurrentClearanceValues();
+      if (!this.reloadedAfterChallenge) {
+        this.preVerifyClearances = ArkWebApiBridge.shared().readCurrentClearanceValues();
+      }
+      ArkWebApiBridge.shared().seedChallengeRejectionInitialTag();
       this.verifyCookieReady = true;
       this.startProbeLoop();
     }
@@ -265,12 +493,132 @@ export struct WebModalOverlay {
     return false;
   }
 
+  private hasSystemTunnel(): boolean {
+    return EchGatewayBridge.hasVpnDetected() ||
+      EchGatewayBridge.hasSystemHttpProxyDetected() ||
+      EchGatewayBridge.isFakeIpDetected();
+  }
+
+  private canOfferSystemSwitch(): boolean {
+    return EchGatewayBridge.isEchDirectActive() && this.hasSystemTunnel();
+  }
+
+  private isLinuxDoMainHostUrl(rawUrl: string): boolean {
+    const clean: string = rawUrl.trim().toLowerCase();
+    return clean === 'https://linux.do' || clean.startsWith('https://linux.do/');
+  }
+
+  private requestVerifyDismiss(): void {
+    if (this.completed || this.disposed || this.closingSalvageInFlight) {
+      return;
+    }
+    if (this.noChallengePrompted) {
+      this.stopProbeLoop();
+      this.stopSlowTimer();
+      this.releaseAllBridgeGates();
+      this.onOriginReachedWithoutChallenge();
+      return;
+    }
+    const canTrySalvage: boolean =
+      this.mode === 'verify' &&
+      !this.circuitBroken &&
+      !this.noChallengePrompted &&
+      this.verifyNetworkErrorMsg.length === 0 &&
+      (this.sawChallenge || this.reloadedAfterChallenge) &&
+      this.navEpoch >= 2 &&
+      this.challengedEpoch !== this.navEpoch &&
+      this.isLinuxDoMainHostUrl(this.currentUrl) &&
+      this.hasFreshHealthyVerifyClearance();
+    if (!canTrySalvage) {
+      this.onClose();
+      return;
+    }
+    this.closingSalvageInFlight = true;
+    ArkWebApiBridge.shared().flushCookiesAsync().then(async () => {
+      if (this.disposed || this.completed) {
+        return;
+      }
+      if (this.hasFreshHealthyVerifyClearance()) {
+        this.completed = true;
+        this.stopProbeLoop();
+        this.stopSlowTimer();
+        this.syncPreloadedReactionsFromPage();
+        DiagnosticLogger.info(
+          'NETWORK',
+          'SiteVerify',
+          'Salvaged manual verification close after fresh cf_clearance rotation (epoch=' + this.navEpoch.toString() + ')'
+        );
+        await ArkWebApiBridge.shared().noteVerifyPassed(true);
+        ArkWebApiBridge.shared().clearChallengeRejectionTracker();
+        await ArkWebApiBridge.shared().persistAuthCookiesToStore();
+        this.releaseAllBridgeGates();
+        ArkWebApiBridge.shared().ensureOriginLoaded();
+        if (!this.disposed) {
+          this.onVerifyPassed();
+        }
+      } else {
+        this.onClose();
+      }
+    }).finally(() => {
+      this.closingSalvageInFlight = false;
+    });
+  }
+
+  private hasFreshHealthyVerifyClearance(): boolean {
+    if (!ArkWebApiBridge.shared().hasHealthyUnchallengedClearance()) {
+      return false;
+    }
+    const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
+    for (let i = 0; i < liveVals.length; i++) {
+      const val: string = liveVals[i].trim();
+      if (
+        val.length > 0 &&
+        !this.preVerifyClearances.includes(val) &&
+        !ArkWebApiBridge.shared().isClearanceChallenged(val)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async switchVerifyToSystemNetwork(): Promise<void> {
+    if (this.switchingToSystemNetwork) {
+      return;
+    }
+    this.switchingToSystemNetwork = true;
+    this.statusHint = '正在切换至系统网络…';
+    try {
+      await EchGatewayBridge.setRoutingMode('system_default');
+    } catch (_err) {
+      // ignore
+    } finally {
+      this.switchingToSystemNetwork = false;
+    }
+    if (!this.disposed) {
+      this.sawChallenge = false;
+      this.reloadedAfterChallenge = false;
+      this.notifyToast('已切换为跟随系统网络');
+      this.restartVerificationLoad();
+    }
+  }
+
   private restartVerificationLoad(): void {
+    if (this.verifySettling) {
+      return;
+    }
+    const wasCircuitBroken: boolean = this.circuitBroken;
+    this.reloadedAfterChallenge = wasCircuitBroken ? false : (this.sawChallenge || this.reloadedAfterChallenge);
+    this.sawChallenge = false;
+    this.escalatedToChallenge = false;
     this.challengeCount = 0;
     this.circuitBroken = false;
+    this.circuitBreakerDetail = '';
     this.noChallengePrompted = false;
     this.slowLoadDetected = false;
     this.renderExited = false;
+    this.verifyNetworkErrorMsg = '';
+    this.pendingGatewayFailureUrl = '';
     this.pageFinished = false;
     this.fallbackToRootAttempted = false;
     this.statusHint = '';
@@ -278,8 +626,13 @@ export struct WebModalOverlay {
     this.finishedEpoch = -1;
     this.failedEpoch = -1;
     this.challengedEpoch = -1;
+    this.forumDomObservedEpoch = -1;
+    this.forumDomObservedAtMs = 0;
+    this.unchallengedApiProbedEpoch = -1;
+    this.unchallengedApiProbeInFlight = false;
     this.pendingErrorBeforeBegin = false;
     this.pendingChallengeBeforeBegin = false;
+    ArkWebApiBridge.shared().clearChallengeRejectionTracker();
     this.startSlowTimer();
     this.startProbeLoop();
     try {
@@ -420,7 +773,7 @@ export struct WebModalOverlay {
     const host: string = (match[1] ?? '').toLowerCase();
     return host === 'linux.do' ||
       host.endsWith('.linux.do') ||
-      host === 'challenges.cloudflare.com' ||
+      host === 'challenges.cloudflare.com' || host.endsWith('.challenges.cloudflare.com') ||
       host === 'github.com' ||
       host.endsWith('.github.com') ||
       host === 'accounts.google.com' ||
@@ -452,11 +805,13 @@ export struct WebModalOverlay {
     return true;
   }
 
-  private tripCircuitBreaker(hint: string): void {
+  private tripCircuitBreaker(hint: string, detail: string = ''): void {
     if (this.circuitBroken) {
       return;
     }
     this.circuitBroken = true;
+    this.circuitBreakerDetail = detail;
+    this.revealVerifyCardNow();
     this.stopProbeLoop();
     this.statusHint = hint;
     DiagnosticLogger.warn('NETWORK', 'SiteVerify', 'Verification circuit breaker tripped: ' + hint);
@@ -707,11 +1062,58 @@ export struct WebModalOverlay {
       this.challengedEpoch !== this.navEpoch;
   }
 
+  private isForumDomSettledForVerify(): boolean {
+    if (this.navEpoch <= 0 || this.failedEpoch === this.navEpoch || this.challengedEpoch === this.navEpoch) {
+      return false;
+    }
+    if (this.pageFinished && this.finishedEpoch === this.navEpoch) {
+      return true;
+    }
+    return this.forumDomObservedEpoch === this.navEpoch &&
+      this.forumDomObservedAtMs > 0 &&
+      (Date.now() - this.forumDomObservedAtMs) >= FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS;
+  }
+
+  private showNoChallengePrompt(hint: string = '当前页面没有可完成的安全验证。请返回原页面，手动重试刚才的操作。'): void {
+    this.noChallengePrompted = true;
+    this.stopProbeLoop();
+    this.stopSlowTimer();
+    this.revealVerifyCardNow();
+    this.statusHint = hint;
+    try {
+      this.controller.stop();
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  private async escalateToChallengeRoute(hintText: string): Promise<void> {
+    this.escalatedToChallenge = true;
+    this.pageFinished = false;
+    this.forumDomObservedEpoch = -1;
+    this.forumDomObservedAtMs = 0;
+    this.statusHint = hintText;
+    try {
+      await ArkWebApiBridge.shared().sanitizeStaleClearanceCookiesBeforeVerify(1200, true);
+    } catch (_err) {
+      // ignore cookie hygiene failure
+    }
+    if (this.disposed || this.completed || this.circuitBroken) {
+      return;
+    }
+    try {
+      this.controller.loadUrl('https://linux.do/challenge');
+    } catch (_err) {
+      // ignore
+    }
+  }
+
   private startSlowTimer(): void {
     this.stopSlowTimer();
     this.slowTimerId = setTimeout(() => {
       if (!this.completed && this.mode === 'verify') {
         this.slowLoadDetected = true;
+        this.revealVerifyCardNow();
       }
     }, 12000);
   }
@@ -770,6 +1172,7 @@ export struct WebModalOverlay {
       const loginBytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('visible-login-session.js');
       this.forumInspectScript = decoder.decodeToString(forumBytes);
       this.loginSessionScript = decoder.decodeToString(loginBytes);
+      this.loginFrameLayoutScript = decoder.decodeToString(ctx.resourceManager.getRawFileContentSync('login-frame-layout.js'));
     } catch (err) {
       DiagnosticLogger.warn('NETWORK', 'WebModal', 'Could not load rawfile probe scripts: ' + JSON.stringify(err));
     }
@@ -777,12 +1180,13 @@ export struct WebModalOverlay {
 
   private startProbeLoop(): void {
     this.stopProbeLoop();
+    const intervalMs: number = this.mode === 'login' ? 300 : 1000;
     this.probeTimerId = setInterval(() => {
       if (this.completed) {
         return;
       }
-      this.runSessionProbe();
-    }, 1200);
+      this.runSessionProbe(false);
+    }, intervalMs);
   }
 
   private stopProbeLoop(): void {
@@ -792,14 +1196,20 @@ export struct WebModalOverlay {
     }
   }
 
-  private runSessionProbe(): void {
-    if (this.forumInspectScript.length === 0) {
+  private runSessionProbe(localOnly: boolean = false): void {
+    if (this.forumInspectScript.length === 0 || !this.controllerAttached || this.disposed) {
       return;
     }
+    const capturedEpoch: number = this.navEpoch;
     if (this.mode === 'login' && this.loginSessionScript.length > 0) {
+      const owner: string = this.loginProbeOwner.length > 0 ? this.loginProbeOwner : 'harmony_modal';
       const script: string = '(function(){try{var fn=' + this.forumInspectScript + ';var run=' +
-        this.loginSessionScript + ';return run("harmony_modal", fn);}catch(e){return JSON.stringify({state:"idle"});}})()';
+        this.loginSessionScript + ';return run(' + JSON.stringify(owner) + ', fn, ' +
+        (localOnly ? 'true' : 'false') + ', true);}catch(e){return JSON.stringify({state:"idle"});}})()';
       this.controller.runJavaScript(script).then((raw: string) => {
+        if (this.disposed || capturedEpoch !== this.navEpoch) {
+          return;
+        }
         this.handleLoginProbeResult(raw);
       }).catch(() => {
         // wait for next tick
@@ -808,6 +1218,9 @@ export struct WebModalOverlay {
       const script: string = '(function(){try{var fn=' + this.forumInspectScript +
         ';return JSON.stringify(fn(document,true,true,false));}catch(e){return "{}";}})()';
       this.controller.runJavaScript(script).then((raw: string) => {
+        if (this.disposed || capturedEpoch !== this.navEpoch) {
+          return;
+        }
         this.handleVerifyProbeResult(raw);
       }).catch(() => {
         // wait for next tick
@@ -865,12 +1278,39 @@ export struct WebModalOverlay {
     }
     const text: string = this.unwrapJsString(raw);
     if (text.includes('"state":"challenge"')) {
+      this.loginSlowHintVisible = false;
+      this.loginRetryConfirmVisible = false;
       this.statusHint = '正在完成安全确认…';
+      return;
+    }
+    if (text.includes('"state":"settling"') || text.includes('"state":"waiting"')) {
+      this.loginSlowHintVisible = false;
+      this.loginRetryConfirmVisible = false;
+      this.statusHint = '正在同步登录状态…';
+      return;
+    }
+    if (text.includes('"state":"login"')) {
+      this.loginRetryConfirmVisible = false;
+      return;
+    }
+    if (
+      text.includes('"state":"guest"') ||
+      text.includes('"state":"lookupChallenge"') ||
+      text.includes('"state":"denied"') ||
+      text.includes('"state":"error"')
+    ) {
+      this.loginRetryConfirmVisible = true;
+      this.statusHint = text.includes('"state":"lookupChallenge"')
+        ? '安全确认后请点击重新确认登录'
+        : '暂未读取到登录态，可点击重新确认登录';
       return;
     }
     if (text.includes('"state":"ready"')) {
       this.completed = true;
+      this.loginSlowHintVisible = false;
+      this.loginRetryConfirmVisible = false;
       this.stopProbeLoop();
+      this.stopLoginSlowTimer();
       this.dismissLoginKeyboard();
       this.syncPreloadedReactionsFromPage();
       DiagnosticLogger.info('AUTH', 'WebModal', 'Detected completed LINUX DO login in ArkWeb');
@@ -878,30 +1318,47 @@ export struct WebModalOverlay {
         if (this.disposed) {
           return;
         }
+        this.releaseAllBridgeGates();
         ArkWebApiBridge.shared().ensureOriginLoaded();
         this.onLoginSucceeded();
       });
     }
   }
 
-  private async completeVerifySuccess(reason: string): Promise<void> {
-    if (this.completed || this.verifySettling) {
+  private async completeVerifySuccess(
+    reason: string,
+    challengeRoute404: boolean = false,
+    freshClearanceObserved: boolean = false
+  ): Promise<void> {
+    if (this.completed || this.verifySettling || this.circuitBroken || this.noChallengePrompted) {
       return;
     }
     this.stopProbeLoop();
     this.stopSlowTimer();
     const observed: boolean = this.sawChallenge;
-    if (observed) {
+    const requireFresh: boolean = challengeRoute404 || this.reloadedAfterChallenge;
+    let settledClearance: string = '';
+    if (observed || this.reloadedAfterChallenge || freshClearanceObserved || challengeRoute404) {
       this.verifySettling = true;
       this.statusHint = '正在完成安全令牌落盘…';
+      const settleStartMs: number = Date.now();
       const tracker: ClearanceSettleTracker = new ClearanceSettleTracker(
         this.preVerifyClearances,
-        Date.now()
+        settleStartMs,
+        POST_CHALLENGE_SETTLE_WINDOW_MS,
+        requireFresh ? POST_CHALLENGE_SETTLE_404_BUDGET_MS : POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
       );
-      while (!this.disposed) {
+      while (!this.disposed && !this.circuitBroken && !this.noChallengePrompted) {
         await ArkWebApiBridge.shared().flushCookiesAsync();
         const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-        if (tracker.evaluateAll(liveVals, Date.now())) {
+        const candidates: string[] = [];
+        for (let i = 0; i < liveVals.length; i++) {
+          if (!requireFresh || !ArkWebApiBridge.shared().isClearanceChallenged(liveVals[i])) {
+            candidates.push(liveVals[i]);
+          }
+        }
+        if (tracker.evaluateAll(candidates, Date.now())) {
+          settledClearance = tracker.settledClearance;
           break;
         }
         await new Promise<void>((resolve: () => void) => {
@@ -909,7 +1366,27 @@ export struct WebModalOverlay {
         });
       }
       this.verifySettling = false;
-      if (this.disposed) {
+      DiagnosticLogger.info(
+        'NETWORK',
+        'SiteVerify',
+        'Post-challenge clearance observation ended (stable=' + (settledClearance.length > 0 ? 'true' : 'false') +
+          ', settleMs=' + (Date.now() - settleStartMs).toString() + ')'
+      );
+      if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
+        return;
+      }
+    }
+    await ArkWebApiBridge.shared().flushCookiesAsync();
+    if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
+      return;
+    }
+    if (requireFresh) {
+      const currentVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
+      const provenFresh: boolean = settledClearance.length > 0 &&
+        currentVals.includes(settledClearance) &&
+        !ArkWebApiBridge.shared().isClearanceChallenged(settledClearance);
+      if (!provenFresh) {
+        this.showNoChallengePrompt();
         return;
       }
     }
@@ -921,41 +1398,182 @@ export struct WebModalOverlay {
       'Verification passed window=' + this.verificationWindowId.toString() + ' reason=' + reason +
         ' challengeObserved=' + (observed ? 'true' : 'false')
     );
-    await ArkWebApiBridge.shared().noteVerifyPassed(observed);
+    await ArkWebApiBridge.shared().noteVerifyPassed(observed || settledClearance.length > 0);
     ArkWebApiBridge.shared().clearChallengeRejectionTracker();
     await ArkWebApiBridge.shared().persistAuthCookiesToStore();
+    this.releaseAllBridgeGates();
     ArkWebApiBridge.shared().ensureOriginLoaded();
     if (!this.disposed) {
       this.onVerifyPassed();
     }
   }
 
+  private async probeUnchallengedOriginApiHealth(expectedEpoch: number): Promise<void> {
+    if (
+      this.unchallengedApiProbeInFlight ||
+      this.disposed ||
+      this.completed ||
+      this.circuitBroken ||
+      this.noChallengePrompted ||
+      !this.controllerAttached
+    ) {
+      return;
+    }
+    this.unchallengedApiProbeInFlight = true;
+    this.unchallengedApiProbedEpoch = expectedEpoch;
+    const slotId: string = 'vp_' + Date.now().toString() + '_' + Math.floor(Math.random() * 10000).toString();
+    try {
+      const startScript: string =
+        '(function(){try{' +
+        'if(!window.location||window.location.origin!=="https://linux.do")return "bad_origin";' +
+        'window.__lindoVerifyProbes=window.__lindoVerifyProbes||{};' +
+        'var slot={done:false,status:0,challenged:false,csrf:""};' +
+        'window.__lindoVerifyProbes[' + JSON.stringify(slotId) + ']=slot;' +
+        'var ctrl=new AbortController();var timer=setTimeout(function(){try{ctrl.abort();}catch(_){}},3000);' +
+        'fetch("https://linux.do/session/csrf.json",{method:"GET",credentials:"include",cache:"no-store",' +
+        'headers:{"Accept":"application/json","X-Requested-With":"XMLHttpRequest"},signal:ctrl.signal})' +
+        '.then(function(r){var cf=(r.headers.get("cf-mitigated")||"").toLowerCase();' +
+        'var ct=(r.headers.get("content-type")||"").toLowerCase();' +
+        'return r.text().then(function(txt){var csrf="";' +
+        'if(txt&&txt.trim().indexOf("{")===0){try{csrf=String((JSON.parse(txt)||{}).csrf||"");}catch(_){}}' +
+        'var bodyChl=/cf-turnstile|challenges\\.cloudflare\\.com|_cf_chl_opt|Just a moment/i.test(txt||"");' +
+        'slot.status=r.status||0;' +
+        'slot.challenged=cf.indexOf("challenge")>=0||((r.status===403||r.status===429||r.status===503)&&(bodyChl||ct.indexOf("text/html")>=0));' +
+        'slot.csrf=(!slot.challenged&&r.status>=200&&r.status<300)?csrf:"";slot.done=true;});})' +
+        '.catch(function(){slot.done=true;}).finally(function(){clearTimeout(timer);});' +
+        'return "started";}catch(_){return "err";}})()';
+      const launchRaw: string = await this.controller.runJavaScript(startScript);
+      if (this.unwrapJsString(launchRaw) !== 'started') {
+        if (!this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
+          this.showNoChallengePrompt();
+        }
+        return;
+      }
+      const deadlineMs: number = Date.now() + 3300;
+      let probeStatus: number = 0;
+      let probeChallenged: boolean = false;
+      let probeCsrf: string = '';
+      while (Date.now() < deadlineMs && !this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(() => resolve(), 95);
+        });
+        const pollRaw: string = await this.controller.runJavaScript(
+          '(function(){try{var p=window.__lindoVerifyProbes&&window.__lindoVerifyProbes[' + JSON.stringify(slotId) + '];' +
+            'if(!p||!p.done)return "";delete window.__lindoVerifyProbes[' + JSON.stringify(slotId) + '];' +
+            'return JSON.stringify(p);}catch(_){return "err";}})()'
+        );
+        const unwrapped: string = this.unwrapJsString(pollRaw);
+        if (unwrapped.length === 0) {
+          continue;
+        }
+        if (unwrapped !== 'err' && unwrapped.startsWith('{')) {
+          try {
+            const rec: Record<string, Object> = JSON.parse(unwrapped) as Record<string, Object>;
+            probeStatus = typeof rec['status'] === 'number' ? (rec['status'] as number) : 0;
+            probeChallenged = rec['challenged'] === true;
+            probeCsrf = typeof rec['csrf'] === 'string' ? (rec['csrf'] as string).trim() : '';
+          } catch (_parseErr) {
+            // fall through
+          }
+        }
+        break;
+      }
+      if (this.disposed || this.completed || this.circuitBroken || this.noChallengePrompted || expectedEpoch !== this.navEpoch) {
+        return;
+      }
+      if (!probeChallenged && probeStatus >= 200 && probeStatus < 300 && probeCsrf.length > 0) {
+        ArkWebApiBridge.shared().updateCachedCsrf(probeCsrf);
+        DiagnosticLogger.info(
+          'NETWORK',
+          'SiteVerify',
+          'Origin HTML unchallenged and /session/csrf.json healthy (status=' + probeStatus.toString() + '); completing verification recovery'
+        );
+        await this.completeVerifySuccess('unchallenged_origin_healthy_csrf', false, false);
+      } else if (probeChallenged && !this.escalatedToChallenge) {
+        ArkWebApiBridge.shared().noteChallengedClearance();
+        DiagnosticLogger.info(
+          'NETWORK',
+          'SiteVerify',
+          'Origin HTML unchallenged but /session/csrf.json challenged (status=' + probeStatus.toString() + '); escalating once to /challenge'
+        );
+        await this.escalateToChallengeRoute('正在请求站点安全校验页…');
+      } else {
+        this.showNoChallengePrompt();
+      }
+    } catch (_err) {
+      if (!this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
+        this.showNoChallengePrompt();
+      }
+    } finally {
+      this.unchallengedApiProbeInFlight = false;
+    }
+  }
+
   private handleVerifyProbeResult(raw: string): void {
-    if (this.completed || this.circuitBroken) {
+    if (this.completed || this.verifySettling || this.circuitBroken || this.noChallengePrompted) {
       return;
     }
     const text: string = this.unwrapJsString(raw);
     if (text.includes('"challenge":true')) {
       this.sawChallenge = true;
+      if (this.navEpoch > 0) {
+        this.challengedEpoch = this.navEpoch;
+      }
       this.noChallengePrompted = false;
+      this.forumDomObservedEpoch = -1;
+      this.forumDomObservedAtMs = 0;
       this.statusHint = '请按页面提示完成安全确认';
+      if (text.includes('"widgetVisible":true')) {
+        this.revealVerifyCardNow();
+      }
       return;
     }
-    if (text.includes('"forum":true') && this.isCurrentNavigationClean2xx()) {
-      if (this.sawChallenge || ArkWebApiBridge.shared().hasHealthyUnchallengedClearance()) {
-        this.completeVerifySuccess(this.sawChallenge ? 'challenge_resolved' : 'rotated_cf_clearance');
-      } else if (!this.escalatedToChallenge) {
-        this.escalatedToChallenge = true;
-        this.pageFinished = false;
-        this.statusHint = '正在请求站点安全校验页…';
-        try {
-          this.controller.loadUrl('https://linux.do/challenge');
-        } catch (_err) {
-          // ignore
+    if (text.includes('"forum":true')) {
+      if (this.forumDomObservedEpoch !== this.navEpoch) {
+        this.forumDomObservedEpoch = this.navEpoch;
+        this.forumDomObservedAtMs = Date.now();
+      }
+      if (!this.isForumDomSettledForVerify()) {
+        if (
+          (this.sawChallenge || this.reloadedAfterChallenge) &&
+          this.navEpoch >= 2 &&
+          this.failedEpoch !== this.navEpoch &&
+          this.challengedEpoch !== this.navEpoch &&
+          this.isLinuxDoMainHostUrl(this.currentUrl) &&
+          this.hasFreshHealthyVerifyClearance()
+        ) {
+          this.completeVerifySuccess('fast_track_post_challenge', false, true);
         }
+        return;
+      }
+      const freshRotated: boolean = this.hasFreshHealthyVerifyClearance();
+      if (this.sawChallenge || this.reloadedAfterChallenge || freshRotated) {
+        this.completeVerifySuccess(
+          (freshRotated && !this.sawChallenge) ? 'silent_clearance_rotated' : 'challenge_resolved',
+          false,
+          freshRotated
+        );
+      } else if (ArkWebApiBridge.shared().hasHealthyUnchallengedClearance()) {
+        if (this.unchallengedApiProbedEpoch !== this.navEpoch) {
+          this.probeUnchallengedOriginApiHealth(this.navEpoch);
+        }
+      } else if (!this.escalatedToChallenge) {
+        this.escalateToChallengeRoute('正在请求站点安全校验页…');
       } else {
-        this.noChallengePrompted = true;
-        this.statusHint = '页面已正常加载，如仍受限请刷新或重置环境';
+        this.showNoChallengePrompt();
+      }
+    } else {
+      this.forumDomObservedEpoch = -1;
+      this.forumDomObservedAtMs = 0;
+      if (
+        (this.sawChallenge || this.reloadedAfterChallenge) &&
+        this.navEpoch >= 2 &&
+        this.failedEpoch !== this.navEpoch &&
+        this.challengedEpoch !== this.navEpoch &&
+        this.isLinuxDoMainHostUrl(this.currentUrl) &&
+        this.hasFreshHealthyVerifyClearance()
+      ) {
+        this.completeVerifySuccess('fast_track_post_challenge', false, true);
       }
     }
   }
@@ -974,11 +1592,15 @@ export struct WebModalOverlay {
     this.resettingEnv = false;
     this.preVerifyClearances = [];
     this.sawChallenge = false;
+    this.reloadedAfterChallenge = false;
     this.escalatedToChallenge = false;
     this.fallbackToRootAttempted = false;
     this.noChallengePrompted = false;
     this.circuitBroken = false;
+    this.circuitBreakerDetail = '';
     this.renderExited = false;
+    this.verifyNetworkErrorMsg = '';
+    this.pendingGatewayFailureUrl = '';
     this.challengeCount = 0;
     this.slowLoadDetected = false;
     this.pageFinished = false;
@@ -986,6 +1608,10 @@ export struct WebModalOverlay {
     this.finishedEpoch = -1;
     this.failedEpoch = -1;
     this.challengedEpoch = -1;
+    this.forumDomObservedEpoch = -1;
+    this.forumDomObservedAtMs = 0;
+    this.unchallengedApiProbedEpoch = -1;
+    this.unchallengedApiProbeInFlight = false;
     this.pendingErrorBeforeBegin = false;
     this.pendingChallengeBeforeBegin = false;
     this.startSlowTimer();
@@ -1095,6 +1721,9 @@ export struct WebModalOverlay {
       .onRenderExited((event) => {
         this.renderExited = true;
         this.pageFinished = false;
+        if (this.mode === 'verify') {
+          this.revealVerifyCardNow();
+        }
         this.statusHint = '页面渲染进程已中断，请点击重新加载';
         DiagnosticLogger.warn(
           'NETWORK',
@@ -1105,25 +1734,44 @@ export struct WebModalOverlay {
       })
       .onConsole((event) => {
         if (event !== undefined && event.message.getMessageLevel() === MessageLevel.Error && this.consoleErrCount < 12) {
+          const msg: string = event.message.getMessage();
+          const srcHost: string = EchGatewayBridge.extractHostFromUrl(event.message.getSourceId());
+          if (DiagnosticLogger.isNoisyWebViewConsoleError(srcHost, msg)) {
+            return false;
+          }
+          const dedupeKey: string = srcHost + '|' + msg.slice(0, 120);
+          if (this.seenConsoleErrors.has(dedupeKey)) {
+            return false;
+          }
+          this.seenConsoleErrors.add(dedupeKey);
           this.consoleErrCount += 1;
           DiagnosticLogger.warn(
             'NETWORK',
             'WebConsole',
-            '[' + this.mode + '] ' + event.message.getMessage().slice(0, 180)
+            '[' + this.mode + '] ' + msg.slice(0, 180)
           );
         }
         return false;
       })
       .onPageBegin((event) => {
-        if (event !== undefined && event.url.length > 0) {
-          this.currentUrl = event.url;
+        const beginUrl: string = event !== undefined ? event.url : '';
+        if (beginUrl.length > 0) {
+          this.currentUrl = beginUrl;
         }
         this.renderExited = false;
+        if (this.pendingGatewayFailureUrl.length > 0 && beginUrl === this.pendingGatewayFailureUrl) {
+          this.pendingGatewayFailureUrl = '';
+        } else {
+          this.verifyNetworkErrorMsg = '';
+          this.pendingGatewayFailureUrl = '';
+        }
         if (this.mode === 'login') {
           this.dismissLoginKeyboard();
         }
         this.navEpoch += 1;
         this.pageFinished = false;
+        this.forumDomObservedEpoch = -1;
+        this.forumDomObservedAtMs = 0;
         if (this.pendingErrorBeforeBegin) {
           this.failedEpoch = this.navEpoch;
           if (this.pendingChallengeBeforeBegin) {
@@ -1143,6 +1791,8 @@ export struct WebModalOverlay {
           } catch (_err) {
             this.canGoBack = false;
           }
+        } else if (this.mode === 'login' && this.currentUrl.startsWith('https://linux.do') && !this.completed) {
+          this.runSessionProbe(true);
         }
       })
       .onProgressChange((event) => {
@@ -1162,26 +1812,39 @@ export struct WebModalOverlay {
         const reqUrl: string = event.request.getRequestUrl();
         const code: number = event.response.getResponseCode();
         if (!event.request.isMainFrame()) {
+          const subHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl);
+          const subPath: string = DiagnosticLogger.normalizePathForTelemetry(reqUrl);
+          if (DiagnosticLogger.isBenignModalHttpError(subHost, subPath, code, false)) {
+            return;
+          }
           if (
             code >= 400 &&
             this.httpErrLogCount < 12 &&
             (reqUrl.includes('linux.do') || reqUrl.includes('challenges.cloudflare.com'))
           ) {
+            const subKey: string = code.toString() + '|' + subHost + '|' + subPath;
+            if (this.seenSubresourceHttpErrors.has(subKey)) {
+              return;
+            }
+            this.seenSubresourceHttpErrors.add(subKey);
             this.httpErrLogCount += 1;
             DiagnosticLogger.warn(
               'NETWORK',
               'WebModal',
-              'Subresource HTTP ' + code.toString() + ' url=' + DiagnosticLogger.normalizePathForTelemetry(reqUrl)
+              'Subresource HTTP ' + code.toString() + ' url=' + subPath
             );
           }
           return;
         }
         let cfMitigated: string = '';
+        let contentType: string = '';
         const headers: Array<Header> = event.response.getResponseHeader();
         for (let i = 0; i < headers.length; i++) {
-          if (headers[i].headerKey.toLowerCase() === 'cf-mitigated') {
+          const hk: string = headers[i].headerKey.toLowerCase();
+          if (hk === 'cf-mitigated') {
             cfMitigated = headers[i].headerValue.toLowerCase();
-            break;
+          } else if (hk === 'content-type') {
+            contentType = headers[i].headerValue.toLowerCase();
           }
         }
         const isChallengeResp: boolean = (code === 403 || code === 429 || (code >= 500 && code <= 599)) &&
@@ -1205,28 +1868,37 @@ export struct WebModalOverlay {
           this.sawChallenge = true;
           this.noChallengePrompted = false;
           this.challengeCount += 1;
+          if (this.challengeCount >= 2) {
+            this.revealVerifyCardNow();
+          }
           this.statusHint = '请按页面提示完成安全确认';
           if (this.mode === 'verify' && !this.completed && !this.circuitBroken && !this.resettingEnv) {
             const clearanceTag: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
-            const action: 'none' | 'level1_reset' | 'circuit_break' =
+            const action: 'none' | 'circuit_break' =
               ArkWebApiBridge.shared().recordChallengeRejection(clearanceTag);
-            if (action === 'level1_reset') {
-              if (ArkWebApiBridge.shared().canRunCrossModalAutoReset()) {
-                ArkWebApiBridge.shared().markCrossModalAutoReset();
-                DiagnosticLogger.warn(
-                  'NETWORK',
-                  'SiteVerify',
-                  'Auto-resetting ArkWeb environment after repeated cross-modal challenges tag=' +
-                    (clearanceTag.length > 0 ? clearanceTag : 'none')
-                );
-                this.handleResetEnvironment();
-              } else {
-                this.tripCircuitBreaker('安全确认在冷却期内再次被拒绝，已暂停自动重试');
-              }
-            } else if (action === 'circuit_break') {
-              this.tripCircuitBreaker('安全确认连续被拒绝，已暂停自动重试');
+            if (action === 'circuit_break') {
+              const echActive: boolean = EchGatewayBridge.isEchDirectActive();
+              const vpnOrProxy: boolean = EchGatewayBridge.hasVpnDetected() ||
+                EchGatewayBridge.hasSystemHttpProxyDetected() ||
+                EchGatewayBridge.isFakeIpDetected();
+              this.tripCircuitBreaker(
+                '安全确认连续被拒绝，已暂停自动重试',
+                ArkWebApiBridge.describeCircuitBreakerRecovery(echActive, vpnOrProxy)
+              );
             }
           }
+          return;
+        }
+        const isGetReq: boolean = event.request.getRequestMethod().toUpperCase() === 'GET';
+        const isGatewayPlainError: boolean = isGetReq && code >= 502 && code <= 504 &&
+          (contentType.includes('text/plain') || EchGatewayBridge.isEchDirectActive());
+        if (this.mode === 'verify' && !this.completed && !this.circuitBroken && !this.resettingEnv && isGatewayPlainError) {
+          this.pendingGatewayFailureUrl = reqUrl;
+          this.verifyNetworkErrorMsg = '网络连接失败，请检查网络或代理设置';
+          this.statusHint = '网络连接失败，请检查网络或代理设置';
+          this.slowLoadDetected = true;
+          this.revealVerifyCardNow();
+          DiagnosticLogger.warn('NETWORK', 'SiteVerify', 'MainFrame gateway HTTP ' + code.toString() + ' shown as native offline overlay');
           return;
         }
         if (
@@ -1253,20 +1925,78 @@ export struct WebModalOverlay {
           return;
         }
         if (this.mode === 'verify' && code === 404 && reqUrl.startsWith('https://linux.do/challenge')) {
-          this.noChallengePrompted = true;
-          this.statusHint = '当前无需额外挑战页，可点击下方手动确认或重置环境';
+          if (this.sawChallenge || this.reloadedAfterChallenge) {
+            this.completeVerifySuccess('challenge_route_404', true);
+          } else {
+            this.showNoChallengePrompt();
+          }
         }
       })
       .onErrorReceive((event) => {
-        if (event !== undefined && event.request.isMainFrame()) {
-          this.failedEpoch = this.navEpoch > 0 ? this.navEpoch : this.failedEpoch;
-          this.slowLoadDetected = true;
-          DiagnosticLogger.warn('NETWORK', 'WebModal', 'MainFrame net error: ' + event.error.getErrorInfo() + ' code=' + event.error.getErrorCode().toString() + ' url=' + event.request.getRequestUrl());
+        if (event === undefined) {
+          return;
         }
+        if (!event.request.isMainFrame()) {
+          if ((this.mode === 'verify' || this.mode === 'login') && !this.completed) {
+            const reqUrl: string = event.request.getRequestUrl();
+            const reqHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl).toLowerCase();
+            const relevant: boolean = reqHost.includes('cloudflare.com') ||
+              reqHost.includes('hcaptcha.com') ||
+              reqHost.includes('recaptcha.net') ||
+              reqHost.endsWith('linux.do');
+            if (this.mode === 'verify' &&
+              (reqHost === 'challenges.cloudflare.com' || reqHost.endsWith('.challenges.cloudflare.com')) &&
+              event.error.getErrorCode() === -111) {
+              this.verifyNetworkErrorMsg = '验证组件连接失败，请重试或切换系统网络';
+              this.revealVerifyCardNow();
+            }
+            if (relevant) {
+              this.subresNetErrCount += 1;
+              if (this.subresNetErrCount <= 12) {
+                const normPath: string = DiagnosticLogger.normalizePathForTelemetry(reqUrl);
+                const desc: string = event.error.getErrorInfo().trim().slice(0, 80);
+                const sinceOpenMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
+                DiagnosticLogger.warn(
+                  this.mode === 'verify' ? 'NETWORK' : 'AUTH',
+                  this.mode === 'verify' ? 'SiteVerify' : 'WebLogin',
+                  'Subresource network error (host=' + reqHost +
+                    ', path=' + normPath +
+                    ', code=' + event.error.getErrorCode().toString() +
+                    ', desc=' + (desc.length > 0 ? desc : 'none') +
+                    ', sinceOpenMs=' + sinceOpenMs.toString() +
+                    ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ')'
+                );
+              }
+            }
+          }
+          return;
+        }
+        this.failedEpoch = this.navEpoch > 0 ? this.navEpoch : this.failedEpoch;
+        this.slowLoadDetected = true;
+        if (this.mode === 'verify') {
+          this.pendingGatewayFailureUrl = event.request.getRequestUrl();
+          this.verifyNetworkErrorMsg = '网络连接失败，请检查网络或代理设置';
+          this.statusHint = '网络连接失败，请检查网络或代理设置';
+          this.revealVerifyCardNow();
+        }
+        DiagnosticLogger.warn('NETWORK', 'WebModal', 'MainFrame net error: ' + event.error.getErrorInfo() + ' code=' + event.error.getErrorCode().toString() + ' url=' + event.request.getRequestUrl());
       })
       .onPageEnd(() => {
         this.pageFinished = true;
         this.finishedEpoch = this.navEpoch;
+        if (this.mode === 'login') {
+          this.loginSlowHintVisible = false;
+          this.stopLoginSlowTimer();
+          if (this.loginCompactScale) {
+            try {
+              this.controller.runJavaScript(
+                '(function(){try{if(document&&document.documentElement){document.documentElement.style.zoom="0.86";}}catch(_){}})()'
+              ).catch(() => {});
+            } catch (_err) {
+              // ignore
+            }
+          }
+        }
         if (this.mode === 'browse') {
           try {
             this.canGoBack = this.controller.accessBackward();
@@ -1274,8 +2004,17 @@ export struct WebModalOverlay {
             this.canGoBack = false;
           }
         }
-        if ((this.mode === 'login' || this.mode === 'verify') && !this.circuitBroken) {
-          this.runSessionProbe();
+        if (this.mode === 'login' && !this.circuitBroken) {
+          if (this.loginFrameLayoutScript.length > 0) {
+            try {
+              this.controller.runJavaScript(this.loginFrameLayoutScript).catch((_err: BusinessError) => {});
+            } catch (_err) {
+              // The page may have closed while loading.
+            }
+          }
+          this.runSessionProbe(true);
+        } else if (this.mode === 'verify' && !this.circuitBroken) {
+          this.runSessionProbe(false);
         }
       })
       .onSslErrorEvent((event) => {
@@ -1284,6 +2023,12 @@ export struct WebModalOverlay {
         if (EchGatewayBridge.verifyGatewaySslCert(targetUrl, chain)) {
           event.handler.handleConfirm();
         } else {
+          DiagnosticLogger.warn(
+            this.mode === 'verify' ? 'NETWORK' : 'AUTH',
+            this.mode === 'verify' ? 'SiteVerify' : 'WebModal',
+            'Rejected non-ECH SSL error (host=' + EchGatewayBridge.extractHostFromUrl(targetUrl) +
+              ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ')'
+          );
           event.handler.handleCancel();
         }
       })
@@ -1393,9 +2138,12 @@ export struct WebModalOverlay {
         Column()
           .width('100%')
           .height('100%')
-          .backgroundColor(this.palette.isDark ? '#99000000' : '#6B000000')
+          .backgroundColor(this.presentVerifyCard ? (this.palette.isDark ? '#99000000' : '#6B000000') : Color.Transparent)
+          .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.None)
           .onClick(() => {
-            this.onClose();
+            if (this.presentVerifyCard) {
+              this.requestVerifyDismiss();
+            }
           })
 
         Column({ space: 0 }) {
@@ -1444,7 +2192,7 @@ export struct WebModalOverlay {
             .height(40)
             .borderRadius(20)
             .onClick(() => {
-              this.onClose();
+              this.requestVerifyDismiss();
             })
           }
           .width('100%')
@@ -1489,7 +2237,11 @@ export struct WebModalOverlay {
                     .fontWeight(600)
                     .fontColor(this.palette.inkPrimary)
                     .textAlign(TextAlign.Center)
-                  Text('通常因系统全局代理或 VPN Fake-IP 与站点出口 IP 不一致导致，可点击重置环境或查看排查指南。')
+                  Text(
+                    this.circuitBreakerDetail.length > 0
+                      ? this.circuitBreakerDetail
+                      : '站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。'
+                  )
                     .fontSize(12)
                     .fontColor(this.palette.inkSecondary)
                     .lineHeight(18)
@@ -1506,16 +2258,29 @@ export struct WebModalOverlay {
                       .onClick(() => {
                         this.onOpenExternalGuide(VERIFY_LOOP_GUIDE_URL);
                       })
-                    Text(this.resettingEnv ? '重置中…' : '重置环境重试')
-                      .fontSize(12.5)
-                      .fontWeight(600)
-                      .fontColor(this.palette.onAccent)
-                      .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                      .borderRadius(14)
-                      .backgroundColor(this.palette.brandGold)
-                      .onClick(() => {
-                        this.handleResetEnvironment();
-                      })
+                    if (this.canOfferSystemSwitch()) {
+                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换为跟随系统网络并重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.onAccent)
+                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.brandGold)
+                        .onClick(() => {
+                          this.switchVerifyToSystemNetwork();
+                        })
+                    } else {
+                      Text('重新加载')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.onAccent)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.brandGold)
+                        .onClick(() => {
+                          this.restartVerificationLoad();
+                        })
+                    }
                   }
                   .padding({ top: 4 })
                 }
@@ -1556,6 +2321,53 @@ export struct WebModalOverlay {
                 .alignItems(HorizontalAlign.Center)
                 .backgroundColor(this.verifyCardSurfaceHex())
                 .transition(this.gentleFadeTransition())
+              } else if (this.verifyNetworkErrorMsg.length > 0) {
+                Column({ space: 10 }) {
+                  LinDoIcon({ name: 'AlertTriangle', sizeVp: 26, color: this.palette.brandGold })
+                  Text(this.verifyNetworkErrorMsg)
+                    .fontSize(14)
+                    .fontWeight(600)
+                    .fontColor(this.palette.inkPrimary)
+                    .textAlign(TextAlign.Center)
+                  Text('如正在使用代理或 VPN，请确认节点可用后重试。')
+                    .fontSize(12)
+                    .fontColor(this.palette.inkSecondary)
+                    .lineHeight(18)
+                    .textAlign(TextAlign.Center)
+                    .padding({ left: 18, right: 18 })
+                  Row({ space: 10 }) {
+                    if (this.canOfferSystemSwitch()) {
+                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.accent)
+                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(withHexAlpha(this.palette.accent, '16'))
+                        .onClick(() => {
+                          this.switchVerifyToSystemNetwork();
+                        })
+                    }
+                    Text('重试')
+                      .fontSize(12.5)
+                      .fontWeight(600)
+                      .fontColor(this.palette.onAccent)
+                      .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                      .borderRadius(14)
+                      .backgroundColor(this.palette.brandGold)
+                      .onClick(() => {
+                        this.restartVerificationLoad();
+                      })
+                  }
+                  .padding({ top: 4 })
+                }
+                .width('100%')
+                .height('100%')
+                .padding(16)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+                .backgroundColor(this.verifyCardSurfaceHex())
+                .transition(this.gentleFadeTransition())
               }
             }
             .width('100%')
@@ -1582,53 +2394,81 @@ export struct WebModalOverlay {
           }
 
           if (this.showRecoveryFooter()) {
-            Row({ space: 8 }) {
-              if (this.noChallengePrompted) {
-                Text('已完成，返回')
+            Column({ space: 6 }) {
+              if (
+                EchGatewayBridge.hasVpnDetected() ||
+                EchGatewayBridge.hasSystemHttpProxyDetected() ||
+                EchGatewayBridge.isFakeIpDetected()
+              ) {
+                Text('验证无响应？请确认 linux.do 与 challenges.cloudflare.com 走同一节点')
+                  .fontSize(11)
+                  .fontColor(this.palette.inkTertiary)
+                  .width('100%')
+                  .lineHeight(15)
+              }
+              Row({ space: 8 }) {
+                if (this.noChallengePrompted) {
+                  Text('返回原页面')
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette.onAccent)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(12)
+                    .backgroundColor(this.palette.brandGold)
+                    .onClick(() => {
+                      this.stopProbeLoop();
+                      this.stopSlowTimer();
+                      this.releaseAllBridgeGates();
+                      this.onOriginReachedWithoutChallenge();
+                    })
+                } else {
+                  Text(this.canOfferSystemSwitch() ? '加载较慢？可切换系统网络或重试' : '加载较慢？可重试验证')
+                    .fontSize(12)
+                    .fontColor(this.palette.inkSecondary)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+
+                Blank()
+
+                if (this.canOfferSystemSwitch()) {
+                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.accent)
+                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                    .onClick(() => {
+                      this.switchVerifyToSystemNetwork();
+                    })
+                }
+
+                Text('重新加载')
                   .fontSize(12)
-                  .fontWeight(600)
-                  .fontColor(this.palette.onAccent)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.brandGold)
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                  .onClick(() => {
+                    this.restartVerificationLoad();
+                  })
+
+                Text(this.resettingEnv ? '重置中…' : '重置环境')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(12)
-                  .backgroundColor(this.palette.brandGold)
+                  .backgroundColor(this.palette.subtleSurface)
                   .onClick(() => {
-                    this.completeVerifySuccess('manual_confirm_no_challenge');
+                    this.handleResetEnvironment();
                   })
-              } else {
-                Text('加载较慢？可重试验证')
-                  .fontSize(12)
-                  .fontColor(this.palette.inkSecondary)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
-
-              Blank()
-
-              Text('重新加载')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.brandGold)
-                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                .onClick(() => {
-                  this.restartVerificationLoad();
-                })
-
-              Text(this.resettingEnv ? '重置中…' : '重置环境')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkSecondary)
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(12)
-                .backgroundColor(this.palette.subtleSurface)
-                .onClick(() => {
-                  this.handleResetEnvironment();
-                })
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .padding({ left: 14, right: 10, top: 8, bottom: 8 })
             .backgroundColor(this.palette.isDark ? withHexAlpha(this.palette.tonalPill, '8C') : this.palette.subtleSurface)
             .border({ width: { top: 0.5 }, color: this.palette.hairline })
-            .alignItems(VerticalAlign.Center)
             .transition(this.gentleFadeTransition())
           }
         }
@@ -1640,13 +2480,51 @@ export struct WebModalOverlay {
         .backgroundColor(this.verifyCardSurfaceHex())
         .border({ width: 0.5, color: this.palette.isDark ? '#14FFFFFF' : this.palette.hairline })
         .shadow({ radius: this.palette.isDark ? 24 : 16, color: '#40000000', offsetX: 0, offsetY: 10 })
+        .opacity(this.presentVerifyCard ? 1.0 : 0.01)
+        .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.None)
         .transition(this.verifyCardTransition())
         .onClick(() => {
           // absorb taps on card chrome so scrim does not dismiss
         })
+
+        if (!this.presentVerifyCard) {
+          Row({ space: 10 }) {
+            LoadingProgress().width(16).height(16).color(this.palette.brandGold)
+            Text('正在连接站点…')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+            Text('展开')
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.palette.brandGold)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.revealVerifyCardNow();
+              })
+            Text('关闭')
+              .fontSize(12.5)
+              .fontColor(this.palette.inkSecondary)
+              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.requestVerifyDismiss();
+              })
+          }
+          .width(Math.min(360, Math.max(240, this.windowWidthVp - 32)))
+          .padding({ left: 14, right: 10, top: 10, bottom: 10 })
+          .borderRadius(16)
+          .backgroundColor(this.verifyCardSurfaceHex())
+          .border({ width: 0.5, color: this.palette.hairline })
+          .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 6 })
+          .position({ x: '50%', y: '100%' })
+          .markAnchor({ x: '50%', y: 76 + this.bottomAvoidVp })
+          .alignItems(VerticalAlign.Center)
+        }
       }
       .width('100%')
       .height('100%')
+      .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.Transparent)
     } else if (this.mode === 'browse' && this.compactSheet) {
       // v1.1.59 紧凑半屏内嵌页（88% 高、顶部圆角 20vp、适配 LDC 红包 / CDK / 社区小应用）
       Stack({ alignContent: Alignment.Bottom }) {
@@ -1788,7 +2666,7 @@ export struct WebModalOverlay {
         .width('100%')
         .constraintSize({ maxWidth: 520 })
         .height('88%')
-        .padding({ bottom: this.bottomAvoidVp })
+        .padding({ bottom: this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp })
         .backgroundColor(this.palette.cardSurface)
         .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
         .clip(true)
@@ -1851,6 +2729,19 @@ export struct WebModalOverlay {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 4, right: 4 })
 
+            if (this.mode === 'login') {
+              Text(this.loginCompactScale ? '还原大小' : '适应屏幕')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.inkSecondary)
+                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                .borderRadius(12)
+                .backgroundColor(this.palette.subtleSurface)
+                .onClick(() => {
+                  this.toggleLoginViewportScale();
+                })
+            }
+
             if (this.mode === 'login' && this.keyboardHeightVp > 0) {
               Text('收起键盘')
                 .fontSize(12.5)
@@ -1904,6 +2795,46 @@ export struct WebModalOverlay {
           }
           .width('100%')
           .height(2)
+
+          if (this.mode === 'login' && (this.loginSlowHintVisible || this.loginRetryConfirmVisible)) {
+            Row({ space: 8 }) {
+              Text(
+                this.loginRetryConfirmVisible
+                  ? '已完成登录但暂未同步？可手动重新确认。'
+                  : '正在加载登录页。也可以返回选择扫码登录。'
+              )
+                .fontSize(12)
+                .fontColor(this.palette.inkSecondary)
+                .layoutWeight(1)
+                .maxLines(2)
+              if (this.loginRetryConfirmVisible) {
+                Text('重新确认登录')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette.onAccent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(12)
+                  .backgroundColor(this.palette.brandGold)
+                  .onClick(() => {
+                    this.retryLoginConfirmNow();
+                  })
+              } else {
+                Text('返回')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.brandGold)
+                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                  .onClick(() => {
+                    this.onClose();
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+            .alignItems(VerticalAlign.Center)
+          }
         }
         .width('100%')
         .padding({ top: this.topAvoidVp })
@@ -1941,7 +2872,7 @@ export struct WebModalOverlay {
       }
       .width('100%')
       .height('100%')
-      .padding({ bottom: this.bottomAvoidVp })
+      .padding({ bottom: this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp })
       .backgroundColor(this.palette.cardSurface)
     }
 

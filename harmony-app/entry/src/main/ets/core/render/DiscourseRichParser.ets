@@ -263,7 +263,7 @@ function parseIntAttr(tagHtml: string, attrName: string): number {
 
 function isImageAssetUrl(rawUrl: string): boolean {
   const cleanPath: string = rawUrl.split('#')[0].split('?')[0].toLowerCase();
-  if (cleanPath.includes('/uploads/') || rawUrl.toLowerCase().includes('cdn.ldstatic.com')) {
+  if (cleanPath.includes('/uploads/') || rawUrl.toLowerCase().includes('.ldstatic.com')) {
     return true;
   }
   for (let i = 0; i < IMAGE_FILE_EXTENSIONS.length; i++) {

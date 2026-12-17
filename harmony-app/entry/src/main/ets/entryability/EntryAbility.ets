@@ -3,6 +3,7 @@ import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import { HarmonyOrientationPolicy } from '../core/links/DeepLinkPolicy';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
@@ -48,6 +49,7 @@ export default class EntryAbility extends UIAbility {
   private cutoutRightAvoidVp: number = 0;
   private foldListenerRegistered: boolean = false;
   private lastBackgroundAtMs: number = 0;
+  private stageGeneration: number = 0;
   private readonly foldStatusHandler = (status: display.FoldStatus): void => {
     AppStorage.setOrCreate<number>(APP_STORAGE_FOLD_STATUS, status);
     this.refreshWindowMetrics();
@@ -74,6 +76,26 @@ export default class EntryAbility extends UIAbility {
     };
     win.setWindowSystemBarProperties(barProps).catch((_err: BusinessError) => {
       // ignore on unsupported form factors
+    });
+  }
+
+  static syncPreferredOrientation(lockPhonePortraitOverride?: boolean): void {
+    const win: window.Window | null = EntryAbility.activeMainWindow;
+    if (win === null || deviceInfo.deviceType === '2in1') {
+      return;
+    }
+    const lockPref: boolean = lockPhonePortraitOverride !== undefined
+      ? lockPhonePortraitOverride
+      : SessionStore.loadPreferences().lockPhonePortrait;
+    const widthVp: number = AppStorage.get<number>(APP_STORAGE_WINDOW_WIDTH_VP) ?? 390;
+    const heightVp: number = AppStorage.get<number>(APP_STORAGE_WINDOW_HEIGHT_VP) ?? 844;
+    const smallestWidthVp: number = Math.min(widthVp, heightVp);
+    const shouldLock: boolean = HarmonyOrientationPolicy.shouldLockPortrait(lockPref, smallestWidthVp);
+    const targetOrientation: window.Orientation = shouldLock
+      ? window.Orientation.PORTRAIT
+      : window.Orientation.FOLLOW_DESKTOP;
+    win.setPreferredOrientation(targetOrientation).catch((_err: BusinessError) => {
+      // ignore on unsupported windowing modes
     });
   }
 
@@ -132,12 +154,14 @@ export default class EntryAbility extends UIAbility {
       const pausedMs: number = Math.max(0, Date.now() - this.lastBackgroundAtMs);
       this.lastBackgroundAtMs = 0;
       ArkWebApiBridge.shared().reapStaleRequests(pausedMs);
+      ArkWebApiBridge.shared().ensureOriginLoaded();
     }
   }
 
   onBackground(): void {
     this.lastBackgroundAtMs = Date.now();
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
+    AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, 0);
     ArkWebApiBridge.shared().abortPendingBackgroundRequests();
     ArkWebApiBridge.shared().setBridgePaused(true);
     TopicLastViewedFloorStore.flushPendingPersist();
@@ -145,11 +169,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    const generation: number = ++this.stageGeneration;
     SessionStore.init(this.context)
       .catch(() => {
         // continue with defaults if preferences unavailable
       })
       .then(() => {
+        if (generation !== this.stageGeneration) {
+          return;
+        }
         const persistedReactions: string = SessionStore.loadEnabledReactions();
         if (persistedReactions.length > 0) {
           const parts: string[] = persistedReactions.split('|');
@@ -159,12 +187,17 @@ export default class EntryAbility extends UIAbility {
         // 在 loadContent 前预先写入真实窗口尺寸与安全区，避免折叠屏展开态/平板首帧闪现 390vp 窄屏布局
         this.seedWindowMetricsBeforeLoad(windowStage);
         windowStage.loadContent('pages/Index', (err: BusinessError) => {
+          if (generation !== this.stageGeneration) {
+            return;
+          }
           if (err.code !== 0) {
             DiagnosticLogger.error('SYSTEM', 'EntryAbility', 'loadContent failed: ' + JSON.stringify(err));
             return;
           }
           this.setupImmersiveWindow(windowStage);
         });
+      }).catch(() => {
+        DiagnosticLogger.error('SYSTEM', 'EntryAbility', 'Window initialization failed');
       });
   }
 
@@ -180,6 +213,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.stageGeneration += 1;
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
     TopicLastViewedFloorStore.flushPendingPersist();
     SessionStore.flushNowSync();
@@ -210,6 +244,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.stageGeneration += 1;
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
     TopicLastViewedFloorStore.flushPendingPersist();
     SessionStore.flushNowSync();
@@ -299,6 +334,7 @@ export default class EntryAbility extends UIAbility {
       if (heightVp > 0) {
         AppStorage.setOrCreate<number>(APP_STORAGE_WINDOW_HEIGHT_VP, heightVp);
       }
+      EntryAbility.syncPreferredOrientation();
       this.applyAvoidAreaPayload(
         window.AvoidAreaType.TYPE_SYSTEM,
         win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM),
@@ -398,6 +434,9 @@ export default class EntryAbility extends UIAbility {
       }
 
       win.on('keyboardHeightChange', (heightPx: number) => {
+        if (this.mainWindow !== win || AppStorage.get<boolean>(APP_STORAGE_APP_IN_FOREGROUND) === false) {
+          return;
+        }
         const kbVp: number = heightPx > 0 ? this.pxToVpSafe(heightPx, this.mainUiContext) : 0;
         AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, kbVp);
       });

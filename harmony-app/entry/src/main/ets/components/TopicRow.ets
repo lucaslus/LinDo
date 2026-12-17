@@ -41,15 +41,16 @@ struct TopicTagBadge {
       Text(this.tag)
         .fontSize(11.5)
         .lineHeight(14)
-        .fontColor(this.palette.inkSecondary)
+        .fontColor(this.palette.isLightweight ? this.palette.inkTertiary : this.palette.inkSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 96 })
     }
     .height(22)
     .padding({ left: 6, right: 6 })
-    .borderRadius(4)
-    .backgroundColor(this.palette.isDark ? '#2B2D31' : this.palette.tonalPill)
+    .borderRadius(this.palette.isLightweight ? 0 : 4)
+    .backgroundColor(this.palette.isLightweight ? Color.Transparent : (this.palette.isDark ? '#2B2D31' : this.palette.tonalPill))
+    .border({ width: this.palette.isLightweight ? 0.75 : 0, color: this.palette.hairline })
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -70,6 +71,7 @@ export struct TopicRow {
   @Prop showExcerpt: boolean = false;
   @Prop isVisitedRead: boolean = false;
   @Prop enableAnimations: boolean = true;
+  @Prop isListScrolling: boolean = false;
   onOpenTopic: (topic: TopicSummary) => void = () => {};
   onInspectUser: (username: string) => void = () => {};
 
@@ -213,7 +215,7 @@ export struct TopicRow {
   }
 
   private repliesCount(): number {
-    return Math.max(0, this.topic.replyCount > 0 ? this.topic.replyCount : this.topic.postsCount - 1);
+    return Math.max(0, this.topic.replyCount, this.topic.postsCount - 1);
   }
 
   private relativeTimeLabel(): string {
@@ -310,6 +312,8 @@ export struct TopicRow {
         Row({ space: 10 }) {
           SmartAvatar({
             avatarTemplate: this.topic.originalPoster.avatarTemplate,
+            animatedAvatar: this.topic.originalPoster.animatedAvatar,
+            motionEnabled: this.enableAnimations && !this.isListScrolling,
             username: this.topic.originalPoster.username,
             primaryGroupName: this.topic.originalPoster.primaryGroupName,
             flairUrl: '',
@@ -411,6 +415,8 @@ export struct TopicRow {
           Column() {
             SmartAvatar({
               avatarTemplate: this.topic.originalPoster.avatarTemplate,
+              animatedAvatar: this.topic.originalPoster.animatedAvatar,
+              motionEnabled: this.enableAnimations && !this.isListScrolling,
               username: this.topic.originalPoster.username,
               primaryGroupName: this.topic.originalPoster.primaryGroupName,
               flairUrl: '',
@@ -435,7 +441,7 @@ export struct TopicRow {
                     color: this.palette.inkTertiary
                   })
                 }
-                .margin({ top: 4.5 })
+                .margin({ top: 4 })
                 .flexShrink(0)
               }
               Text(this.topic.title)

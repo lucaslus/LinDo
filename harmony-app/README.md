@@ -16,7 +16,7 @@
 
 ## 本地构建与真机调试
 
-1. 安装 **DevEco Studio 5.0+**（建议 5.0.5 / 5.1+，含 HarmonyOS SDK API 15+ 与 `hdc`）。
+1. 安装带 **HarmonyOS SDK 26.0.0 或更高版本** 和 `hdc` 的 DevEco Studio。最低运行版本仍为 5.0.0（API 12）。
 2. 如更新了共享图标或品牌资产，在仓库根目录执行：
    ```sh
    python3 scripts/sync-harmony-assets.py

@@ -1,16 +1,29 @@
+import { ChatToolSheet } from '../ui/ChatComposerToolsSheet';
 import { fileIo } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import {
+  hasUnfinishedUploadPlaceholder,
+  MarkdownUploadController,
+  stripUnfinishedUploadPlaceholders,
+  UPLOAD_ABORT_CONFIRM_BUTTON,
+  UPLOAD_ABORT_CONFIRM_DETAIL,
+  UPLOAD_ABORT_CONFIRM_TITLE,
+  UPLOAD_ABORT_WAIT_BUTTON,
+  UPLOAD_IN_PROGRESS_SUBMIT_BLOCK_HINT
+} from '../core/compose/ComposerUploadGuard';
 import { ForumComposerMarkup } from '../core/compose/ForumComposerMarkup';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import {
   CategoryMeta,
+  CloudDraftItem,
   PostItem,
   stripHtmlToPlainText,
   TopicUser
 } from '../core/model/LinuxDoModels';
-import { ApiResult, DiscourseClient, RawPostEditSnapshot, UploadMediaResult } from '../core/network/DiscourseClient';
+import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
+import { ApiResult, DiscourseClient, TagChoices, DraftLookup, RawPostEditSnapshot, UploadMediaResult } from '../core/network/DiscourseClient';
 import { buildDiscourseQuote } from '../core/render/PostPreviewText';
 import { LinuxDoEmojiCatalog, LinuxDoEmojiItem } from '../core/site/LinuxDoEmojiCatalog';
 import { LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
@@ -85,6 +98,8 @@ class UploadedImageEntry {
  */
 @Component
 export struct ComposerOverlay {
+  @Prop canUseTemplates: boolean = false;
+  @State private showTemplates: boolean = false;
   @Prop mode: ComposerMode = 'reply';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop fontScale: number = 1.0;
@@ -135,6 +150,10 @@ export struct ComposerOverlay {
   @State private showCategorySheet: boolean = false;
   @State private showTagSheet: boolean = false;
   @State private tagSearchText: string = '';
+  @State private tagRules: TagChoices | null = null;
+  @State private tagHint: string = '';
+  @State private canCreateTag: boolean = false;
+  @State private tagMax: number = 5;
   @State private tagSuggestions: string[] = [];
   @State private tagLoading: boolean = false;
 
@@ -155,6 +174,7 @@ export struct ComposerOverlay {
   @State private showToolsSheet: boolean = false;
   @State private showSaveDraftDialog: boolean = false;
   @State private showDiscardEditDialog: boolean = false;
+  @State private showUploadAbortDialog: boolean = false;
   @State private showLotteryCostDialog: boolean = false;
   @State private canUndo: boolean = false;
   @State private canRedo: boolean = false;
@@ -181,6 +201,21 @@ export struct ComposerOverlay {
   private mentionSearchSeq: number = 0;
   private inlineMentionSearchSeq: number = 0;
   private tagSearchSeq: number = 0;
+  private editorGeneration: number = -1;
+  private cloudTimer: number = -1;
+  private cloudSequence: number = -1;
+  private cloudMatches: boolean = false;
+  private cloudDirty: boolean = false;
+  private cloudBusy: boolean = false;
+  private cloudSaveInFlight: Promise<ApiResult<number>> | null = null;
+  private cloudLocalOnly: boolean = false;
+  private draftOwner: string = '';
+  private cloudRevision: number = 0;
+  @State private cloudConflict: CloudDraftItem | null = null;
+  @State private cloudStatus: string = '';
+  private selectionStart: number = -1;
+  private selectionEnd: number = -1;
+  private uploadController: MarkdownUploadController = new MarkdownUploadController();
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -188,7 +223,19 @@ export struct ComposerOverlay {
     this.editMetaSavedPartially = false;
     this.resolvedEditPostNumber = this.replyToPostNumber;
     this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
+    this.uploadController.onStripAndReset = () => {
+      const cleaned: string = stripUnfinishedUploadPlaceholders(this.rawText);
+      if (cleaned !== this.rawText) {
+        this.rawText = cleaned;
+      }
+      this.uploadingImage = false;
+    };
+    this.editorGeneration = ArkWebApiBridge.shared().getSessionGen();
+    this.draftOwner = this.currentUsername;
     this.initComposerState();
+    if (this.canSyncDraft()) {
+      this.syncCloudDraft();
+    }
     this.backInterceptorId = BackNavigationBridge.register(() => {
       return this.handleSystemBackPress();
     }, 70);
@@ -231,7 +278,13 @@ export struct ComposerOverlay {
   }
 
   aboutToDisappear(): void {
+    if (this.draftTimerId >= 0 && !this.draftSuppressed) {
+      this.writeDraftNow();
+    }
     this.disposed = true;
+    this.cancelCloudTimer();
+    this.uploadController.onStripAndReset = null;
+    this.uploadController.abortAll();
     this.mentionSearchSeq += 1;
     this.inlineMentionSearchSeq += 1;
     this.tagSearchSeq += 1;
@@ -268,12 +321,12 @@ export struct ComposerOverlay {
 
   private deleteActiveDrafts(): void {
     if (this.activeDraftKey.length > 0) {
-      SessionStore.deleteDraft(this.currentUsername, this.activeDraftKey);
+      SessionStore.deleteDraft(this.draftOwner, this.activeDraftKey);
     }
     if (this.mode === 'reply' && this.topicId > 0 && this.replyToPostNumber > 0) {
       const legacyKey: string = 'topic_' + this.topicId.toString() + '_r_' + this.replyToPostNumber.toString();
       if (legacyKey !== this.activeDraftKey) {
-        SessionStore.deleteDraft(this.currentUsername, legacyKey);
+        SessionStore.deleteDraft(this.draftOwner, legacyKey);
       }
     }
   }
@@ -423,10 +476,10 @@ export struct ComposerOverlay {
       this.rawText = this.initialRaw;
     }
 
-    let existing: LocalDraftEntry | null = SessionStore.getDraft(this.currentUsername, this.activeDraftKey);
+    let existing: LocalDraftEntry | null = SessionStore.getDraft(this.draftOwner, this.activeDraftKey);
     if (existing === null && this.mode === 'reply' && this.topicId > 0 && this.replyToPostNumber > 0) {
       existing = SessionStore.getDraft(
-        this.currentUsername,
+        this.draftOwner,
         'topic_' + this.topicId.toString() + '_r_' + this.replyToPostNumber.toString()
       );
     }
@@ -435,7 +488,7 @@ export struct ComposerOverlay {
         this.titleText = existing.title;
       }
       if (this.rawText.length === 0 && existing.raw.length > 0) {
-        this.rawText = existing.raw;
+        this.rawText = stripUnfinishedUploadPlaceholders(existing.raw);
       }
       if (this.selectedCategoryId <= 0 && existing.categoryId > 0) {
         this.selectedCategoryId = existing.categoryId;
@@ -530,11 +583,152 @@ export struct ComposerOverlay {
     }
   }
 
+  private cloudKey(): string {
+    return this.activeDraftKey === 'new_pm' ? 'new_private_message' : this.activeDraftKey;
+  }
+
+  private canSyncDraft(): boolean {
+    return !this.cloudLocalOnly && !this.disposed && !this.draftSuppressed && this.mode !== 'edit' && this.draftOwner.length > 0 &&
+      this.activeDraftKey.length > 0 && this.editorGeneration === ArkWebApiBridge.shared().getSessionGen();
+  }
+
+  private cancelCloudTimer(): void {
+    if (this.cloudTimer >= 0) {
+      clearTimeout(this.cloudTimer);
+      this.cloudTimer = -1;
+    }
+  }
+
+  private scheduleCloudSync(delayMs: number = 5000): void {
+    this.cancelCloudTimer();
+    if (!this.canSyncDraft() || this.cloudConflict !== null) {
+      return;
+    }
+    this.cloudTimer = setTimeout(() => {
+      this.cloudTimer = -1;
+      this.syncCloudDraft();
+    }, delayMs);
+  }
+
+  private resolveCloudConflict(useCloud: boolean): void {
+    const item: CloudDraftItem | null = this.cloudConflict;
+    if (item === null || !this.canSyncDraft()) {
+      return;
+    }
+    this.cloudConflict = null;
+    if (useCloud) {
+      this.cancelPendingDraftWrite();
+      this.rawText = item.raw;
+      if (this.mode !== 'reply') {
+        this.titleText = item.title;
+        this.selectedTags = item.tags.slice();
+        this.selectedCategoryId = item.categoryId;
+        this.recipientsText = item.recipients;
+      }
+      this.writeDraftNow();
+      this.cloudDirty = false;
+      this.cloudMatches = true;
+      this.cloudStatus = '已恢复云草稿';
+    } else {
+      this.writeDraftNow();
+      this.cloudDirty = true;
+      this.cloudStatus = '待同步';
+      this.scheduleCloudSync();
+    }
+  }
+
+  private async syncCloudDraft(): Promise<void> {
+    if (!this.canSyncDraft() || this.cloudBusy || this.cloudConflict !== null || this.submitting) {
+      return;
+    }
+    if (this.uploadingImage || DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
+      this.scheduleCloudSync(20000);
+      return;
+    }
+    this.cloudBusy = true;
+    const key: string = this.cloudKey();
+    const revision: number = this.cloudRevision;
+    try {
+      if (this.cloudSequence < 0) {
+        const remote: ApiResult<DraftLookup> = await DiscourseClient.fetchCloudDraft(key);
+        if (!this.canSyncDraft() || this.submitting) {
+          return;
+        }
+        if (!remote.ok || remote.data === null) {
+          this.cloudStatus = this.cloudDirty ? '仅本地暂存' : '';
+          if (this.cloudDirty) {
+            this.scheduleCloudSync(60000);
+          }
+          return;
+        }
+        this.cloudSequence = remote.data.sequence;
+        const item: CloudDraftItem | null = remote.data.item;
+        if (item !== null) {
+          const sameTarget: boolean = this.mode !== 'reply' || item.replyToPostNumber === this.replyToPostNumber;
+          const sameMeta: boolean = this.mode === 'reply' || (item.title === this.titleText &&
+            item.categoryId === this.selectedCategoryId && item.recipients === this.recipientsText &&
+            JSON.stringify(item.tags) === JSON.stringify(this.selectedTags));
+          if (!sameTarget || item.raw !== this.rawText || !sameMeta) {
+            this.cloudConflict = item;
+            this.cloudStatus = '';
+            return;
+          }
+          this.cloudMatches = true;
+          this.cloudDirty = false;
+        }
+      }
+      if (!this.cloudDirty || revision !== this.cloudRevision || this.draftTimerId >= 0 ||
+        this.rawText.trim().length === 0 || hasUnfinishedUploadPlaceholder(this.rawText)) {
+        return;
+      }
+      const action: string = this.mode === 'new_pm' ? 'privateMessage' : (this.mode === 'new_topic' ? 'createTopic' : 'reply');
+      this.cloudSaveInFlight = DiscourseClient.saveCloudDraft(key, this.cloudSequence,
+        this.rawText, action, this.mode === 'reply' ? '' : this.titleText, this.selectedCategoryId,
+        this.selectedTags, this.topicId, this.replyToPostNumber, this.recipientsText);
+      const saved = await this.cloudSaveInFlight;
+      if (!this.canSyncDraft()) {
+        return;
+      }
+      if (saved.ok && saved.data !== null) {
+        this.cloudSequence = saved.data;
+        this.cloudMatches = true;
+        this.cloudDirty = revision !== this.cloudRevision;
+        this.cloudStatus = this.cloudDirty ? '待同步' : '已同步';
+      } else {
+        this.cloudSequence = -1;
+        this.cloudMatches = false;
+        this.cloudStatus = '仅本地暂存';
+        this.scheduleCloudSync(saved.status === 409 ? 1000 : 60000);
+      }
+    } catch (_) {
+      this.cloudSequence = -1;
+      this.cloudMatches = false;
+      this.cloudStatus = '云同步暂不可用';
+      this.scheduleCloudSync(60000);
+    } finally {
+      this.cloudSaveInFlight = null;
+      this.cloudBusy = false;
+      if (this.cloudDirty && this.cloudTimer < 0 && this.rawText.trim().length > 0 && !this.submitting) {
+        this.scheduleCloudSync();
+      }
+    }
+  }
+
+  private finishSubmittedDraft(): void {
+    this.cancelCloudTimer();
+    if (this.canSyncDraft() && this.cloudMatches && this.cloudSequence >= 0 && this.cloudConflict === null) {
+      DiscourseClient.deleteCloudDraft(this.cloudKey(), this.cloudSequence, true);
+    }
+    this.cancelPendingDraftWrite(true);
+    this.deleteActiveDrafts();
+  }
+
   private writeDraftNow(): void {
     if (this.disposed || this.draftSuppressed || this.mode === 'edit' || this.activeDraftKey.length === 0) {
       return;
     }
-    const trimmedRaw: string = this.rawText.trim();
+    const cleanDraftRaw: string = stripUnfinishedUploadPlaceholders(this.rawText);
+    const trimmedRaw: string = cleanDraftRaw.trim();
     const trimmedTitle: string = this.titleText.trim();
     const hasPmRecipients: boolean = this.mode === 'new_pm' && this.recipientsText.trim().length > 0;
     if (trimmedRaw.length === 0 && trimmedTitle.length === 0 && !hasPmRecipients) {
@@ -543,17 +737,23 @@ export struct ComposerOverlay {
     }
     const entry: LocalDraftEntry = new LocalDraftEntry();
     entry.draftKey = this.activeDraftKey;
-    entry.owner = this.currentUsername;
+    entry.owner = this.draftOwner;
     entry.action = this.mode;
     entry.title = this.titleText;
-    entry.raw = this.rawText;
+    entry.raw = cleanDraftRaw;
     entry.categoryId = this.selectedCategoryId;
     entry.tags = this.selectedTags.slice();
     entry.topicId = this.topicId;
     entry.replyToPostNumber = this.replyToPostNumber;
     entry.recipients = this.recipientsText;
     entry.updatedAtMs = Date.now();
-    SessionStore.saveDraft(entry);
+    if (!SessionStore.saveDraft(entry)) {
+      this.cloudStatus = '本地保存失败';
+      this.errorBanner = '本地草稿暂时无法安全保存，请在离开前复制内容';
+    }
+    this.cloudRevision += 1;
+    this.cloudDirty = true;
+    this.scheduleCloudSync();
   }
 
   private scheduleSaveDraft(): void {
@@ -591,6 +791,13 @@ export struct ComposerOverlay {
   }
 
   private handleSystemBackPress(): boolean {
+    if (this.submitting) {
+      return true;
+    }
+    if (this.showUploadAbortDialog) {
+      this.showUploadAbortDialog = false;
+      return true;
+    }
     if (this.showLotteryCostDialog) {
       this.showLotteryCostDialog = false;
       return true;
@@ -601,6 +808,10 @@ export struct ComposerOverlay {
     }
     if (this.showSaveDraftDialog) {
       this.showSaveDraftDialog = false;
+      return true;
+    }
+    if (this.showTemplates) {
+      this.showTemplates = false;
       return true;
     }
     if (this.showToolsSheet) {
@@ -660,11 +871,18 @@ export struct ComposerOverlay {
   }
 
   private handleBackTap(): void {
+    if (this.submitting) {
+      return;
+    }
     if (this.previewMode) {
       this.previewMode = false;
       return;
     }
     this.dismissKeyboard();
+    if (this.uploadingImage) {
+      this.showUploadAbortDialog = true;
+      return;
+    }
     if (this.hasUnsavedEdits()) {
       if (this.mode === 'edit') {
         this.showDiscardEditDialog = true;
@@ -732,7 +950,7 @@ export struct ComposerOverlay {
     if (this.selectedTags.length === 0) {
       return '选择标签';
     }
-    return '管理标签 (' + this.selectedTags.length.toString() + '/5)';
+    return '管理标签 (' + this.selectedTags.length.toString() + '/' + this.tagMax.toString() + ')';
   }
 
   private parsedRecipients(): string[] {
@@ -807,7 +1025,7 @@ export struct ComposerOverlay {
   }
 
   private canSubmit(): boolean {
-    if (this.submitting || this.loadingInitial || this.uploadingImage) {
+    if (this.cloudConflict !== null || this.submitting || this.loadingInitial || this.uploadingImage || hasUnfinishedUploadPlaceholder(this.rawText)) {
       return false;
     }
     if (this.mode === 'edit') {
@@ -888,6 +1106,18 @@ export struct ComposerOverlay {
       !this.rawText.endsWith('\n') &&
       !this.rawText.endsWith(' ');
     this.applyRawWithHistory(this.rawText + (needLeadingSpace ? ' ' : '') + text);
+  }
+
+  private insertTemplate(snippet: string): void {
+    if (this.selectionStart < 0 || this.selectionStart > this.rawText.length ||
+      this.selectionEnd < this.selectionStart || this.selectionEnd > this.rawText.length) {
+      this.appendBlockSnippet(snippet);
+      return;
+    }
+    const next = this.rawText.slice(0, this.selectionStart) + snippet + this.rawText.slice(this.selectionEnd);
+    this.applyRawWithHistory(next);
+    this.selectionStart += snippet.length;
+    this.selectionEnd = this.selectionStart;
   }
 
   private appendBlockSnippet(snippet: string): void {
@@ -1039,6 +1269,10 @@ export struct ComposerOverlay {
   }
 
   private scheduleTagSearch(q: string): void {
+    this.tagSearchSeq += 1;
+    this.tagLoading = true;
+    this.tagRules = null;
+    this.tagSuggestions = [];
     if (this.tagSearchTimerId >= 0) {
       clearTimeout(this.tagSearchTimerId);
       this.tagSearchTimerId = -1;
@@ -1058,16 +1292,40 @@ export struct ComposerOverlay {
     }
     const reqSeq: number = ++this.tagSearchSeq;
     this.tagLoading = true;
-    const list: string[] = await DiscourseClient.searchTags(q.trim(), this.selectedCategoryId, this.selectedTags);
-    if (this.disposed || reqSeq !== this.tagSearchSeq) {
+    const choices = await DiscourseClient.searchTags(q.trim(), this.selectedCategoryId, this.selectedTags);
+    if (this.disposed || reqSeq !== this.tagSearchSeq || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
       return;
     }
+    this.canCreateTag = false;
     this.tagLoading = false;
-    this.tagSuggestions = list;
+    this.tagRules = choices;
+    this.tagHint = choices ? choices.ruleHint() : '暂时无法获取标签，请稍后重试';
+    this.tagSuggestions = choices ? choices.tags : [];
+    if (choices) {
+      this.tagMax = choices.maxTags;
+      const term = q.trim().replace(/^#/, '').trim().toLowerCase();
+      if (term.length > 0 && choices.ruleHint().length === 0 && this.selectedTags.length < choices.maxTags &&
+        !choices.tags.some((tag: string) => tag.toLowerCase() === term)) {
+        const allowed = await DiscourseClient.canCreateTag();
+        if (!this.disposed && reqSeq === this.tagSearchSeq && this.editorGeneration === ArkWebApiBridge.shared().getSessionGen()) {
+          this.canCreateTag = allowed;
+        }
+      }
+    }
   }
 
   private toggleTagSelection(tag: string): void {
     const idx: number = this.selectedTags.indexOf(tag);
+    if (idx < 0 && (!this.tagRules || this.tagLoading)) {
+      return;
+    }
+    if (idx < 0 && this.tagRules !== null) {
+      const disabledIndex = this.tagRules.disabled.indexOf(tag);
+      if (disabledIndex >= 0 || this.tagRules.forbiddenMessage.length > 0) {
+        this.onToast(disabledIndex >= 0 ? this.tagRules.disabledReasons[disabledIndex] : this.tagRules.forbiddenMessage);
+        return;
+      }
+    }
     if (idx >= 0) {
       const next: string[] = [];
       for (let i = 0; i < this.selectedTags.length; i++) {
@@ -1076,12 +1334,17 @@ export struct ComposerOverlay {
         }
       }
       this.selectedTags = next;
-    } else if (this.selectedTags.length < 5) {
+    } else if (this.selectedTags.length < this.tagMax) {
       const next: string[] = this.selectedTags.slice();
       next.push(tag);
       this.selectedTags = next;
     } else {
-      this.onToast('最多选择 5 个标签');
+      this.onToast('最多选择 ' + this.tagMax.toString() + ' 个标签');
+      return;
+    }
+    this.tagHint = '';
+    if (this.showTagSheet) {
+      this.scheduleTagSearch(this.tagSearchText);
     }
     this.scheduleSaveDraft();
   }
@@ -1105,6 +1368,7 @@ export struct ComposerOverlay {
       return;
     }
     try {
+      const epochSnap: number = this.uploadController.currentEpoch();
       const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
       const opts: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
       opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
@@ -1114,11 +1378,19 @@ export struct ComposerOverlay {
       if (uris.length === 0) {
         return;
       }
+      if (this.disposed || this.uploadController.currentEpoch() !== epochSnap ||
+        this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
+        return;
+      }
       this.uploadingImage = true;
       let uploadedCount: number = 0;
       for (let i = 0; i < uris.length; i++) {
+        if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() || this.uploadController.currentEpoch() !== epochSnap) {
+          return;
+        }
         const uri: string = uris[i];
         let opened: fileIo.File | null = null;
+        let insertedPlaceholder: string = '';
         try {
           opened = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
           const stat: fileIo.Stat = fileIo.statSync(opened.fd);
@@ -1137,7 +1409,13 @@ export struct ComposerOverlay {
           }
           const bytes: Uint8Array = new Uint8Array(buf.slice(0, readLen));
           const meta: string[] = this.inferImageMeta(uri, i + 1);
-          const upRes: ApiResult<UploadMediaResult> = await DiscourseClient.uploadMediaBytes(meta[0], meta[1], bytes);
+          insertedPlaceholder = '![正在上传 ' + meta[0] + '...](uploading-' + epochSnap.toString() + '-' + i.toString() + ')';
+          const prefixBefore: string = (this.rawText.length > 0 && !this.rawText.endsWith('\n')) ? '\n' : '';
+          this.rawText = this.rawText + prefixBefore + insertedPlaceholder + '\n';
+          const upRes: ApiResult<UploadMediaResult> = await DiscourseClient.uploadMediaBytes(meta[0], meta[1], bytes, 'composer', this.uploadController);
+          if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() || this.uploadController.currentEpoch() !== epochSnap) {
+            return;
+          }
           if (upRes.ok && upRes.data !== null) {
             const targetUrl: string = upRes.data.shortUrl.length > 0 ? upRes.data.shortUrl : upRes.data.url;
             const alt: string = upRes.data.originalFilename.length > 0 ? upRes.data.originalFilename : 'image';
@@ -1150,14 +1428,28 @@ export struct ComposerOverlay {
               100
             );
             this.uploadedImages = this.uploadedImages.concat([entry]);
-            const prefix: string = (this.rawText.length > 0 && !this.rawText.endsWith('\n')) ? '\n' : '';
-            this.applyRawWithHistory(this.rawText + prefix + entry.buildMarkdownTag() + '\n');
+            const finalTag: string = entry.buildMarkdownTag();
+            let replacedRaw: string;
+            if (this.rawText.includes(insertedPlaceholder)) {
+              replacedRaw = this.rawText.replace(insertedPlaceholder, finalTag);
+            } else {
+              const prefix: string = (this.rawText.length > 0 && !this.rawText.endsWith('\n')) ? '\n' : '';
+              replacedRaw = this.rawText + prefix + finalTag + '\n';
+            }
+            this.applyRawWithHistory(replacedRaw);
             uploadedCount += 1;
-          } else if (upRes.challengeRequired) {
-            this.uploadingImage = false;
-            this.onChallengeRequired();
-            return;
           } else {
+            if (insertedPlaceholder.length > 0 && this.rawText.includes(insertedPlaceholder)) {
+              this.rawText = this.rawText
+                .replace('\n' + insertedPlaceholder + '\n', '\n')
+                .replace(insertedPlaceholder + '\n', '')
+                .replace(insertedPlaceholder, '');
+            }
+            if (upRes.challengeRequired) {
+              this.uploadingImage = false;
+              this.onChallengeRequired();
+              return;
+            }
             this.onToast(upRes.errorMessage.length > 0 ? upRes.errorMessage : '图片上传失败');
           }
         } catch (err) {
@@ -1168,13 +1460,21 @@ export struct ComposerOverlay {
               // ignore
             }
           }
+          if (insertedPlaceholder.length > 0 && this.rawText.includes(insertedPlaceholder)) {
+            this.rawText = this.rawText
+              .replace('\n' + insertedPlaceholder + '\n', '\n')
+              .replace(insertedPlaceholder + '\n', '')
+              .replace(insertedPlaceholder, '');
+          }
           DiagnosticLogger.warn('SYSTEM', 'Composer', 'Image read/upload error: ' + JSON.stringify(err));
         }
       }
-      this.uploadingImage = false;
-      if (uploadedCount > 0) {
-        this.scheduleSaveDraft();
-        this.onToast('已插入 ' + uploadedCount.toString() + ' 张图片');
+      if (!this.disposed && this.uploadController.currentEpoch() === epochSnap) {
+        this.uploadingImage = false;
+        if (uploadedCount > 0) {
+          this.scheduleSaveDraft();
+          this.onToast('已插入 ' + uploadedCount.toString() + ' 张图片');
+        }
       }
     } catch (err) {
       this.uploadingImage = false;
@@ -1196,11 +1496,15 @@ export struct ComposerOverlay {
     if (!this.hasUnsavedEdits()) {
       return '';
     }
-    return this.mode === 'edit' ? '有未保存修改' : '草稿已暂存';
+    return this.mode === 'edit' ? '有未保存修改' : (this.cloudStatus || '草稿已暂存');
   }
 
   private requestSubmitComposer(): void {
-    if (this.submitting || this.loadingInitial || this.uploadingImage) {
+    if (this.submitting || this.loadingInitial) {
+      return;
+    }
+    if (this.uploadingImage || hasUnfinishedUploadPlaceholder(this.rawText)) {
+      this.errorBanner = UPLOAD_IN_PROGRESS_SUBMIT_BLOCK_HINT;
       return;
     }
     this.submitAttempted = true;
@@ -1258,8 +1562,20 @@ export struct ComposerOverlay {
     this.submitComposerConfirmed();
   }
 
+  private staleSubmit(): boolean {
+    if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
+      this.submitting = false;
+      return true;
+    }
+    return false;
+  }
+
   private async submitComposerConfirmed(): Promise<void> {
-    if (this.submitting) {
+    if (this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
+      this.errorBanner = '账号已切换，请回到原账号继续编辑';
+      return;
+    }
+    if (this.submitting || this.cloudConflict !== null) {
       return;
     }
     this.dismissKeyboard();
@@ -1267,7 +1583,45 @@ export struct ComposerOverlay {
     const trimmedRaw: string = this.rawText.trim();
     const trimmedTitle: string = this.titleText.trim();
 
+    this.writeDraftNow();
     this.submitting = true;
+    if (this.cloudSaveInFlight !== null) {
+      const pending = this.cloudSaveInFlight;
+      const saved = await pending.catch(() => null);
+      if (this.staleSubmit()) {
+        return;
+      }
+      if (saved !== null && saved.status === 409) {
+        this.submitting = false;
+        this.errorBanner = '云端版本已变化，请核对草稿后再提交';
+        this.scheduleCloudSync(0);
+        return;
+      }
+    }
+    const editedTags: boolean = this.mode === 'edit' && this.isEditingTopicOpHeader() &&
+      this.initialCategoryId > 0 && (this.selectedCategoryId !== this.baselineCategoryId ||
+        JSON.stringify(this.selectedTags) !== JSON.stringify(this.baselineTags));
+    if (this.mode === 'new_topic' || editedTags) {
+      const category = this.selectedCategoryId;
+      const tags = this.selectedTags.slice();
+      const choices = await DiscourseClient.searchTags('', category, tags);
+      if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
+        this.cloudConflict !== null || this.selectedCategoryId !== category ||
+        JSON.stringify(tags) !== JSON.stringify(this.selectedTags) || this.rawText.trim() !== trimmedRaw ||
+        this.titleText.trim() !== trimmedTitle) {
+        this.submitting = false;
+        this.errorBanner = '内容或账号已变更，请重新确认';
+        return;
+      }
+      const hint = choices === null ? '暂时无法核对分类标签，草稿已保留，请稍后重试' :
+        (tags.length > choices.maxTags ? '此分类最多可选 ' + choices.maxTags.toString() + ' 个标签' : choices.ruleHint());
+      if (hint.length > 0) {
+        this.errorBanner = hint;
+        this.submitting = false;
+        this.previewMode = false;
+        return;
+      }
+    }
     if (this.mode === 'new_topic') {
       const res: ApiResult<number> = await DiscourseClient.createTopic(
         trimmedTitle,
@@ -1275,10 +1629,12 @@ export struct ComposerOverlay {
         this.selectedCategoryId,
         this.selectedTags
       );
+      if (this.staleSubmit()) {
+        return;
+      }
       this.submitting = false;
       if (res.ok && res.data !== null && res.data >= 0) {
-        this.cancelPendingDraftWrite(true);
-        this.deleteActiveDrafts();
+        this.finishSubmittedDraft();
         this.dismissKeyboard();
         this.onSubmittedTopic(res.data);
       } else if (res.challengeRequired) {
@@ -1292,10 +1648,12 @@ export struct ComposerOverlay {
     if (this.mode === 'new_pm') {
       const recipients: string[] = this.parsedRecipients();
       const res: ApiResult<number> = await DiscourseClient.createPrivateMessage(trimmedTitle, trimmedRaw, recipients);
+      if (this.staleSubmit()) {
+        return;
+      }
       this.submitting = false;
       if (res.ok && res.data !== null && res.data >= 0) {
-        this.cancelPendingDraftWrite(true);
-        this.deleteActiveDrafts();
+        this.finishSubmittedDraft();
         this.dismissKeyboard();
         if (res.data === 0) {
           this.onToast('私信已提交审核，通过后将发送');
@@ -1324,6 +1682,9 @@ export struct ComposerOverlay {
           isRegularTopic ? this.selectedCategoryId : 0,
           isRegularTopic ? this.selectedTags : []
         );
+        if (this.staleSubmit()) {
+          return;
+        }
         if (!metaRes.ok) {
           this.submitting = false;
           if (metaRes.challengeRequired) {
@@ -1345,6 +1706,9 @@ export struct ComposerOverlay {
           trimmedRaw,
           this.editReason.trim()
         );
+        if (this.staleSubmit()) {
+          return;
+        }
         this.submitting = false;
         if (!res.ok) {
           if (res.challengeRequired) {
@@ -1375,10 +1739,12 @@ export struct ComposerOverlay {
       trimmedRaw,
       this.replyToPostNumber
     );
+    if (this.staleSubmit()) {
+      return;
+    }
     this.submitting = false;
     if (res.ok) {
-      this.cancelPendingDraftWrite(true);
-      this.deleteActiveDrafts();
+      this.finishSubmittedDraft();
       this.dismissKeyboard();
       if (res.data === null || (res.data.id <= 0 && res.data.postNumber <= 0)) {
         this.onToast('回复已提交审核，通过后将自动显示');
@@ -1399,12 +1765,13 @@ export struct ComposerOverlay {
       Column() {
         Column() {
         // 50vp 极简顶栏（v1.1.58 Plan A：主操作下沉至贴键盘底栏，右上角展示草稿/未保存状态与字数）
-        Row({ space: 6 }) {
+        Row() {
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
           }
-          .width(42)
-          .height(42)
+          .width(48)
+          .height(48)
+          .enabled(!this.submitting)
           .onClick(() => {
             this.handleBackTap();
           })
@@ -1442,12 +1809,31 @@ export struct ComposerOverlay {
         }
         .width('100%')
         .height(50 + this.topAvoidVp)
-        .padding({ left: 6, right: 14, top: this.topAvoidVp })
+        .padding({ left: 0, right: 14, top: this.topAvoidVp })
         .backgroundColor(this.palette.cardSurface)
         .alignItems(VerticalAlign.Center)
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
+        if (this.cloudConflict !== null) {
+          Column({ space: 6 }) {
+            Text('云端有不同版本 · ' + (this.cloudConflict.title || this.cloudConflict.raw))
+              .fontColor(this.palette.inkPrimary).fontSize(13).maxLines(2)
+            Row({ space: 12 }) {
+              if (this.mode !== 'reply' || this.cloudConflict.replyToPostNumber === this.replyToPostNumber) {
+                Button('使用云端版本').fontSize(13).onClick(() => this.resolveCloudConflict(true))
+                Button('保留本地并同步').fontSize(13).onClick(() => this.resolveCloudConflict(false))
+              } else {
+                Button('保留其他楼层的云草稿，本次仅存本地').fontSize(13).onClick(() => {
+                  this.cloudLocalOnly = true;
+                  this.cloudConflict = null;
+                  this.cloudStatus = '本次仅存本地';
+                  this.writeDraftNow();
+                })
+              }
+            }
+          }.padding(8).width('100%')
+        }
         if (this.errorBanner.length > 0) {
           Row({ space: 8 }) {
             LinDoIcon({ name: 'AlertTriangle', sizeVp: 15, color: this.palette.dangerText })
@@ -1859,6 +2245,10 @@ export struct ComposerOverlay {
               .placeholderColor(this.submitAttempted && this.bodyValidationHint().length > 0 ? this.palette.dangerText : this.palette.inkTertiary)
               .backgroundColor(Color.Transparent)
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .onTextSelectionChange((start: number, end: number) => {
+                this.selectionStart = start;
+                this.selectionEnd = end;
+              })
               .onChange((val: string) => {
                 this.applyRawWithHistory(val);
               })
@@ -2366,6 +2756,7 @@ export struct ComposerOverlay {
         }
         .width('100%')
         .constraintSize({ maxWidth: 820 })
+        .enabled(!this.submitting)
         .height('100%')
       }
       .width('100%')
@@ -2385,6 +2776,9 @@ export struct ComposerOverlay {
               this.selectedCategoryId = categoryId;
               this.selectedTags = [];
               this.tagSuggestions = [];
+              this.tagRules = null;
+              this.tagHint = '';
+              this.tagMax = 5;
               this.submitAttempted = false;
               this.applyCategoryTemplateIfEligible(categoryId);
               this.scheduleSaveDraft();
@@ -2399,6 +2793,11 @@ export struct ComposerOverlay {
       if (this.showTagSheet) {
         ComposerTagPickerSheet({
           selectedTags: this.selectedTags,
+          ruleHint: this.tagHint,
+          maxTags: this.tagMax,
+          disabledTags: this.tagRules ? this.tagRules.disabled : [],
+          allowCreate: this.canCreateTag && this.tagRules !== null && !this.tagHint && !this.tagLoading,
+          fontScale: this.fontScale,
           tagSearchText: this.tagSearchText,
           suggestions: this.tagSuggestions,
           loading: this.tagLoading,
@@ -2462,8 +2861,29 @@ export struct ComposerOverlay {
         })
       }
 
+      if (this.showTemplates) {
+        ChatToolSheet({
+          mode: 'template', palette: this.palette, bottomAvoidVp: this.bottomAvoidVp,
+          enableAnimations: this.animEnabled(), forumTopicId: this.topicId,
+          channelTitle: this.titleText || this.initialTitle, replyUsername: this.replyToUsername,
+          currentUsername: this.currentUsername,
+          onInsertText: (snippet: string) => {
+            this.insertTemplate(snippet);
+            this.showTemplates = false;
+          },
+          onDismiss: () => { this.showTemplates = false; },
+          onChangeMode: () => { this.showTemplates = false; },
+          onChallengeRequired: () => { this.onChallengeRequired(); }
+        })
+      }
+
       if (this.showToolsSheet) {
         ComposerToolsSheet({
+          canUseTemplates: this.canUseTemplates,
+          onOpenTemplates: () => {
+            this.showToolsSheet = false;
+            this.showTemplates = true;
+          },
           palette: this.palette,
           bottomAvoidVp: this.bottomAvoidVp,
           canQuoteOp: this.mode === 'reply' && this.opCookedHtml.trim().length > 0,
@@ -2505,6 +2925,78 @@ export struct ComposerOverlay {
             this.showToolsSheet = false;
           }
         })
+      }
+
+      if (this.showUploadAbortDialog) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .transition(this.scrimTransition())
+            .onClick(() => {
+              this.showUploadAbortDialog = false;
+            })
+
+          Column({ space: 12 }) {
+            Text(UPLOAD_ABORT_CONFIRM_TITLE)
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .width('100%')
+            Text(UPLOAD_ABORT_CONFIRM_DETAIL)
+              .fontSize(13.5)
+              .lineHeight(19)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+
+            Row({ space: 10 }) {
+              Button(UPLOAD_ABORT_WAIT_BUTTON)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.subtleSurface)
+                .fontColor(this.palette.inkPrimary)
+                .fontSize(13.5)
+                .onClick(() => {
+                  this.showUploadAbortDialog = false;
+                })
+
+              Button(UPLOAD_ABORT_CONFIRM_BUTTON)
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(this.palette.dangerBg)
+                .fontColor(this.palette.dangerText)
+                .fontSize(13.5)
+                .fontWeight(600)
+                .onClick(() => {
+                  this.showUploadAbortDialog = false;
+                  this.dismissKeyboard();
+                  this.uploadController.abortAll();
+                  if (this.mode !== 'edit') {
+                    const cleanRaw: string = stripUnfinishedUploadPlaceholders(this.rawText);
+                    if (cleanRaw.trim().length > 0 || this.titleText.trim().length > 0 || (this.mode === 'new_pm' && this.recipientsText.trim().length > 0)) {
+                      this.writeDraftNow();
+                    } else {
+                      this.deleteActiveDrafts();
+                    }
+                  }
+                  this.closeComposerRespectingPartialEdit();
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .constraintSize({ maxWidth: 370 })
+          .padding(18)
+          .borderRadius(20)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .transition(this.dialogCardTransition())
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.scrimTransition())
       }
 
       if (this.showSaveDraftDialog) {

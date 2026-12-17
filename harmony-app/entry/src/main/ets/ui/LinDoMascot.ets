@@ -1,5 +1,5 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from './components/LinDoIcons';
 import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 
@@ -10,6 +10,7 @@ export type LinDoMascotState = 'loading' | 'refreshing' | 'empty' | 'error' | 'e
  */
 @Component
 export struct LinDoMascot {
+  @StorageProp(LIGHTWEIGHT_STYLE_KEY) @Watch('onMotionPropsChanged') lightweight: boolean = false;
   @Prop @Watch('onMotionPropsChanged') state: LinDoMascotState = 'loading';
   @Prop sizeVp: number = 56;
   @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
@@ -50,7 +51,7 @@ export struct LinDoMascot {
   }
 
   private shouldAnimate(): boolean {
-    return this.enableAnimations && this.animate && (this.isActivelyLoading() || this.state === 'empty');
+    return !this.lightweight && this.enableAnimations && this.animate && (this.isActivelyLoading() || this.state === 'empty');
   }
 
   private stateImageResource(): Resource {
@@ -152,7 +153,9 @@ export struct LinDoMascot {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.shouldUseCustomArtwork()) {
+        if (this.lightweight) {
+          LinDoIconArtworkView({ artwork: 'official', sizeVp: this.sizeVp })
+        } else if (this.shouldUseCustomArtwork()) {
           LinDoIconArtworkView({
             artwork: this.appIconArtwork,
             sizeVp: this.sizeVp

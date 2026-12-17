@@ -31,7 +31,7 @@ export class ExternalUrlAssessment {
   }
 }
 
-export type InternalRouteKind = 'topic' | 'post' | 'user' | 'category' | 'tag' | 'search';
+export type InternalRouteKind = 'topic' | 'post' | 'user' | 'category' | 'tag' | 'search' | 'chat' | 'badges';
 
 export type ForumSpecialEmbedKind = 'red_envelope' | 'cdk' | 'mini_app';
 
@@ -70,6 +70,8 @@ export class LinuxDoInternalRoute {
   categorySlug: string;
   tag: string;
   searchQuery: string;
+  chatChannelId: number;
+  chatMessageId: number;
 
   constructor(
     kind: InternalRouteKind,
@@ -80,7 +82,9 @@ export class LinuxDoInternalRoute {
     categoryId: number = 0,
     categorySlug: string = '',
     tag: string = '',
-    searchQuery: string = ''
+    searchQuery: string = '',
+    chatChannelId: number = 0,
+    chatMessageId: number = 0
   ) {
     this.kind = kind;
     this.topicId = topicId;
@@ -91,6 +95,8 @@ export class LinuxDoInternalRoute {
     this.categorySlug = categorySlug;
     this.tag = tag;
     this.searchQuery = searchQuery;
+    this.chatChannelId = chatChannelId;
+    this.chatMessageId = chatMessageId;
   }
 }
 
@@ -327,6 +333,42 @@ export class LinuxDoSiteRules {
     }
   }
 
+  // Share text may contain Markdown, a Chinese slug, an anchor or no scheme.
+  // Only an exact forum authority and complete topic/post path can trigger navigation.
+  static pastedTopicLink(text: string): LinuxDoInternalRoute | null {
+    if (!text.toLowerCase().includes('linux.do/')) {
+      return null;
+    }
+    const token: RegExp = /(?:^|[^a-z0-9_@./:-])((?:https?:\/\/|\/\/)?(?:www\.)?linux\.do(?::(?:443|80))?\/(?:t|p)\/[^\s<>"'()\[\]{}，。！？；：、）》】」』”’]+)/ig;
+    let match: RegExpExecArray | null = token.exec(text);
+    while (match !== null) {
+      const url: string = match[1].replace(/[.,;:!?]+$/, '').replace(/^(?:https?:)?\/\//i, '');
+      const path: string = url.slice(url.indexOf('/'));
+      const route: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseTopicPath(path);
+      if (route !== null) {
+        return route;
+      }
+      match = token.exec(text);
+    }
+    return null;
+  }
+
+  private static parseTopicPath(path: string): LinuxDoInternalRoute | null {
+    const clean: string = path.split(/[?#]/)[0].replace(/\/{2,}/g, '/');
+    const post: RegExpExecArray | null = /^\/p\/(\d+)\/?$/i.exec(clean);
+    if (post !== null && Number(post[1]) > 0 && Number(post[1]) <= 2147483647) {
+      return new LinuxDoInternalRoute('post', 0, 0, Number(post[1]));
+    }
+    const topic: RegExpExecArray | null = /^\/t\/(?:(?!\d+(?:\/|$))[^/]+\/)?(\d+)(?:\/(\d+|last))?\/?$/i.exec(clean);
+    if (topic === null || Number(topic[1]) < 1 || Number(topic[1]) > 2147483647) {
+      return null;
+    }
+    const anchor: RegExpExecArray | null = /#post_(\d+)$/i.exec(path);
+    const segment: string = topic[2] ?? '';
+    const floor: number = segment.toLowerCase() === 'last' ? 999999 : Number(segment || (anchor === null ? '0' : anchor[1]));
+    return new LinuxDoInternalRoute('topic', Number(topic[1]), floor <= 2147483647 ? floor : 0);
+  }
+
   static parseInternalRoute(rawUrl: string): LinuxDoInternalRoute | null {
     const resolved: string = LinuxDoSiteRules.resolveUrl(rawUrl);
     if (resolved.length === 0) {
@@ -342,6 +384,10 @@ export class LinuxDoSiteRules {
     const pathAndQuery: string = slashIdx >= 0 ? afterHost.slice(slashIdx) : '/';
     const cleanPath: string = pathAndQuery.split('?')[0].split('#')[0];
 
+    const direct: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseTopicPath(pathAndQuery);
+    if (direct !== null) {
+      return direct;
+    }
     // /p/{postId} or /posts/{postId}
     const pMatch: RegExpExecArray | null = /^\/(?:p|posts)\/(\d+)(?:\/.*)?$/i.exec(cleanPath);
     if (pMatch !== null) {
@@ -352,7 +398,7 @@ export class LinuxDoSiteRules {
     }
 
     // /t/{slug}/{topicId}/{postNumber?} or /t/{topicId}/{postNumber?}
-    const tSlugMatch: RegExpExecArray | null = /^\/t\/[^/]+\/(\d+)(?:\/(\d+))?(?:\/.*)?$/i.exec(cleanPath);
+    const tSlugMatch: RegExpExecArray | null = /^\/t\/(?!\d+\/)[^/]+\/(\d+)(?:\/(\d+))?(?:\/.*)?$/i.exec(cleanPath);
     if (tSlugMatch !== null) {
       const tid: number = Number(tSlugMatch[1] ?? '');
       const floor: number = (tSlugMatch[2] ?? '').length > 0 ? Number(tSlugMatch[2] ?? '0') : 0;
@@ -390,6 +436,24 @@ export class LinuxDoSiteRules {
         return new LinuxDoInternalRoute('category', 0, 0, 0, '', cid, '');
       }
     }
+    const cSlugOnlyMatch: RegExpExecArray | null = /^\/c\/([^/?#]+)(?:\/([^/?#]+))?\/?$/i.exec(cleanPath);
+    if (cSlugOnlyMatch !== null) {
+      const seg1: string = LinuxDoSiteRules.safeDecodeUri(cSlugOnlyMatch[1] ?? '').trim();
+      const seg2: string = LinuxDoSiteRules.safeDecodeUri(cSlugOnlyMatch[2] ?? '').trim();
+      const targetSlug: string = (seg2.length > 0 && !/^\d+$/.test(seg2) && seg2.toLowerCase() !== 'l')
+        ? seg2
+        : seg1;
+      if (targetSlug.length > 0) {
+        return new LinuxDoInternalRoute('category', 0, 0, 0, '', 0, targetSlug);
+      }
+    }
+
+    // /badges or /badges/{id}/{slug?}
+    const badgesMatch: RegExpExecArray | null = /^\/badges(?:\/(\d+)(?:\/[^/?#]+)?)?\/?$/i.exec(cleanPath);
+    if (badgesMatch !== null) {
+      const badgeId: number = (badgesMatch[1] ?? '').length > 0 ? (Number(badgesMatch[1] ?? '0') || 0) : 0;
+      return new LinuxDoInternalRoute('badges', 0, 0, badgeId);
+    }
 
     // /tag/{tag}, /tag/{tag}/l/{sort}, /tags/c/{...}/{tag}(/l/{sort})
     const tagMatch: RegExpExecArray | null = /^\/tags?(?:\/c(?:\/[^/?#]+)+)?\/([^/?#]+?)(?:\/l\/[^/?#]+)?\/?$/i.exec(cleanPath);
@@ -416,6 +480,14 @@ export class LinuxDoSiteRules {
         }
       }
       return new LinuxDoInternalRoute('search', 0, 0, 0, '', 0, '', '', queryVal);
+    }
+
+    // /chat or /chat/c/{slug}/{channelId}(/{messageId})
+    const chatMatch: RegExpExecArray | null = /^\/chat(?:\/c\/[^/]+\/(\d+)(?:\/(\d+))?)?\/?$/i.exec(cleanPath);
+    if (chatMatch !== null) {
+      const chId: number = (chatMatch[1] ?? '').length > 0 ? (Number(chatMatch[1] ?? '0') || 0) : 0;
+      const msgId: number = (chatMatch[2] ?? '').length > 0 ? (Number(chatMatch[2] ?? '0') || 0) : 0;
+      return new LinuxDoInternalRoute('chat', 0, 0, 0, '', 0, '', '', '', chId, msgId);
     }
 
     return null;
@@ -579,6 +651,10 @@ export class LinuxDoSiteRules {
       );
     }
 
+    // Only individual tools belong in the compact sheet. The catalog needs a full page.
+    if (host === 'linux.do' && (lowerPath === '/apps' || lowerPath === '/apps/')) {
+      return null;
+    }
     const isForumAppHost: boolean = host === 'linux.do' || host === 'mapp.linux.do' || host === 'app.linux.do';
     const isMiniAppPath: boolean = FORUM_MINI_APP_PATH_RE.test(lowerPath);
     const isNonAppAsset: boolean = FORUM_NON_APP_ASSET_PATH_RE.test(lowerPath);

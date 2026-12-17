@@ -16,6 +16,7 @@ export struct HiddenApiWebHost {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
   private bootstrapHttpChallenged: boolean = false;
+  private pageEpoch: number = 0;
 
   aboutToAppear(): void {
     try {
@@ -44,8 +45,40 @@ export struct HiddenApiWebHost {
   }
 
   aboutToDisappear(): void {
+    this.pageEpoch += 1;
     this.bridge.setLifecycleHooks(null, null);
     this.bridge.detachController(this.controller);
+  }
+
+  private async probeOrigin(url: string): Promise<void> {
+    const epoch: number = this.pageEpoch;
+    const forceNeutralize: string = this.bootstrapHttpChallenged ? 'true' : 'false';
+    try {
+      const res: string = await this.controller.runJavaScript(
+        '(function(){try{if(!window.location||window.location.origin!=="https://linux.do")return "bad_origin";' +
+          'var t=(document.title||"").trim();' +
+          'var ch=' + forceNeutralize + '||Boolean(document.querySelector("#challenge-running,#challenge-stage,#challenge-form,.cf-turnstile,iframe[src*=\'challenges.cloudflare.com\']"))||' +
+          '/^(Just a moment|请稍候|Attention Required|Security Check)/i.test(t);' +
+          'if(ch){if(document&&document.documentElement){document.documentElement.innerHTML="<head><title>LinDo Bridge</title></head><body></body>";}' +
+          'window.__lindoCsrf=null;window.__lindoCsrfPromise=null;return "challenge";}' +
+          'return "ok";}catch(_){return "bad_origin";}})()'
+      );
+      if (epoch !== this.pageEpoch) {
+        return;
+      }
+      if (res.includes('challenge')) {
+        this.bridge.markOriginChallenge();
+      } else if (res.includes('ok')) {
+        this.bridge.markOriginCommitted(url);
+      } else {
+        this.bridge.markOriginFailed('origin_mismatch_after_page_end');
+      }
+    } catch (_err) {
+      if (epoch !== this.pageEpoch) {
+        return;
+      }
+      this.bridge.markOriginFailed('eval_origin_failed');
+    }
   }
 
   build() {
@@ -87,6 +120,7 @@ export struct HiddenApiWebHost {
           return null;
         })
         .onPageBegin(() => {
+          this.pageEpoch += 1;
           this.bootstrapHttpChallenged = false;
         })
         .onHttpErrorReceive((event) => {
@@ -112,26 +146,7 @@ export struct HiddenApiWebHost {
           if (!WebBridgeContract.isValidLinuxDoDocumentUrl(url)) {
             return;
           }
-          const forceNeutralize: string = this.bootstrapHttpChallenged ? 'true' : 'false';
-          this.controller.runJavaScript(
-            '(function(){try{if(!window.location||window.location.origin!=="https://linux.do")return "bad_origin";' +
-              'var t=(document.title||"").trim();' +
-              'var ch=' + forceNeutralize + '||Boolean(document.querySelector("#challenge-running,#challenge-stage,#challenge-form,.cf-turnstile,iframe[src*=\'challenges.cloudflare.com\']"))||' +
-              '/^(Just a moment|请稍候|Attention Required|Security Check)/i.test(t);' +
-              'if(ch){if(document&&document.documentElement){document.documentElement.innerHTML="<head><title>LinDo Bridge</title></head><body></body>";}' +
-              'window.__lindoCsrf=null;window.__lindoCsrfPromise=null;return "challenge";}' +
-              'return "ok";}catch(_){return "bad_origin";}})()'
-          ).then((res: string) => {
-            if (res.includes('challenge')) {
-              this.bridge.markOriginChallenge();
-            } else if (res.includes('ok')) {
-              this.bridge.markOriginCommitted(url);
-            } else {
-              this.bridge.markOriginFailed('origin_mismatch_after_page_end');
-            }
-          }).catch(() => {
-            this.bridge.markOriginFailed('eval_origin_failed');
-          });
+          this.probeOrigin(url);
         })
         .onErrorReceive((event) => {
           if (event !== undefined && event.request.isMainFrame()) {
@@ -145,13 +160,18 @@ export struct HiddenApiWebHost {
           if (EchGatewayBridge.verifyGatewaySslCert(targetUrl, chain)) {
             event.handler.handleConfirm();
           } else {
+            DiagnosticLogger.warn(
+              'NETWORK',
+              'ApiBridge',
+              'Rejected non-ECH SSL error host=' + EchGatewayBridge.extractHostFromUrl(targetUrl)
+            );
             event.handler.handleCancel();
           }
         })
         .onRenderExited(() => {
           DiagnosticLogger.warn('NETWORK', 'ApiBridge', 'Hidden ArkWeb render process exited; aborting pending & reloading origin');
-          this.bridge.abortAllPending('render_exited');
-          this.bridge.reloadOriginDocument(true);
+          this.pageEpoch += 1;
+          this.bridge.onRendererExit(this.controller);
         })
     }
     .width(1)
