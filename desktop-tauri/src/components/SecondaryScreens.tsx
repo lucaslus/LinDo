@@ -5948,6 +5948,15 @@ export const ProfileSettingsView: React.FC<{
               onChange={(pendingFeedNewTopicsOnly) =>
                 onUpdatePreferences({ ...preferences, pendingFeedNewTopicsOnly })
               }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.BookOpen size={19} />}
+              title="增强阅读"
+              info="开启后在列表页点击话题将以居中大弹窗速览整帖，支持树形楼中楼、按需补载中间楼层、点赞回复与阅读进度同步。"
+              checked={preferences.enhanceReading === true}
+              onChange={(enhanceReading) =>
+                onUpdatePreferences({ ...preferences, enhanceReading })
+              }
               hideDivider
             />
           </div>
@@ -9080,8 +9089,10 @@ export const AuthModal: React.FC<{
     }
   };
 
+  // data-lindo-* 标记供增强阅读弹窗判断上层浮层优先级，避免 Esc 越级关闭增强阅读弹窗。
   return (
     <div
+      data-lindo-auth-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/62"
       onClick={onClose}
     >
@@ -9609,8 +9620,10 @@ export const QrLoginModal: React.FC<{
     }
   };
 
+  // 标记二维码登录浮层，供增强阅读弹窗在按 Esc 时优先让本浮层关闭。
   return (
     <div
+      data-lindo-qr-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/62"
       onClick={onClose}
     >
@@ -10073,7 +10086,9 @@ export const GuestLoginGuideModal: React.FC<{
   onOpenSavedAccounts,
   onDismiss,
 }) => (
+  // 标记游客登录引导浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   <div
+    data-lindo-guest-login="true"
     className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
     onClick={onDismiss}
   >
@@ -11899,8 +11914,10 @@ export const PublicUserCardModal: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastVerifiedAtMs, followError, loadError, profile, activeTab, badgesError, loadMoreError, activeHasMore]);
 
+  // 标记公开用户名片浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   return (
     <div
+      data-lindo-public-user-card="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/56 p-4"
       onClick={onClose}
     >
@@ -12814,8 +12831,10 @@ export const ImageLightboxModal: React.FC<{
     }
   };
 
+  // 标记图片灯箱浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   return (
     <div
+      data-lindo-lightbox="true"
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-6 select-none"
       onClick={onClose}
       onWheel={(e) => {

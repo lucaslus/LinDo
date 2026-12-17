@@ -139,6 +139,7 @@ interface TopicReaderPaneProps {
   resumeScrollTop?: number;
   onViewportFloor?: (topicId: number, floor: number, regular: boolean) => void;
   pauseLiveUpdates?: boolean;
+  pauseReaderTracking?: boolean;
   summary: TopicSummary | null;
   detail: TopicDetailModel | null;
   isLoading: boolean;
@@ -997,6 +998,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onViewportScroll,
   resumeScrollTop,
   pauseLiveUpdates = false,
+  pauseReaderTracking = false,
   summary,
   detail,
   isLoading,
@@ -2942,7 +2944,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   // Real 1s dwell-time ScreenTrack lifecycle (`P1-2`): pauses timer when hidden, pauses dwell on idle (>3m), flushes on leave/hide
   useEffect(() => {
     const topicId = detail?.id;
-    if (!isAuthorized || !topicId) return;
+    // 增强阅读弹窗展示时首页阅读器处于被遮挡状态，不再启动或保持阅读计时。
+    if (!isAuthorized || !topicId || pauseReaderTracking) return;
     const initialFloor = targetFloor && targetFloor > 0 ? targetFloor : detail?.posts[0]?.postNumber ?? 1;
     desktopScreenTrack.onTopicEntered(
       topicId,
@@ -2994,7 +2997,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       void desktopScreenTrack.onTopicExited(topicId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.id, isAuthorized]);
+  }, [detail?.id, isAuthorized, pauseReaderTracking]);
 
   // Passive, zero-interference text selection quote (`引用并回复`): never runs while pointer is dragging!
   useEffect(() => {
@@ -7167,7 +7170,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <span>{loadingOpEdit ? "加载…" : "主贴"}</span>
           </button>
         )}
-
         {/* 一体化三段式楼层导航胶囊（对齐移动端 TopicFloorCounterButton：[ ⤒ 回顶 | 当前 / 总楼 | ⤓ 回底 ]） */}
         <div
           data-floor-navigation=""
