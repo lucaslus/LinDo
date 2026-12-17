@@ -86,6 +86,7 @@ export class SiteError extends Error {
   readonly isCancelled: boolean;
   readonly isLocalCooldown: boolean;
   readonly localCooldownMs: number;
+  readonly wasChallengedResponse: boolean;
   readonly status: number;
   readonly retryAfterMs: number;
 
@@ -98,6 +99,7 @@ export class SiteError extends Error {
       isCancelled?: boolean;
       isLocalCooldown?: boolean;
       localCooldownMs?: number;
+      wasChallengedResponse?: boolean;
       status?: number;
       retryAfterMs?: number;
     } = {}
@@ -110,6 +112,9 @@ export class SiteError extends Error {
     this.isCancelled = Boolean(opts.isCancelled);
     this.isLocalCooldown = Boolean(opts.isLocalCooldown);
     this.localCooldownMs = opts.localCooldownMs ?? 0;
+    this.wasChallengedResponse = Boolean(
+      opts.wasChallengedResponse || opts.isVerification || opts.isChallenge429
+    );
     this.status = opts.status ?? 0;
     this.retryAfterMs = opts.retryAfterMs ?? 0;
   }
@@ -955,6 +960,7 @@ export function normalizePinnedTopicList(raw: PinnedTopicRecord[]): PinnedTopicR
     const categoryRestricted = Boolean(item.categoryRestricted);
     const authorUsername = sanitizePinnedText(item.authorUsername, 64);
     const authorAvatarTemplate = sanitizePinnedText(item.authorAvatarTemplate, 300);
+    const opVerified = Boolean(item.opVerified && authorUsername);
     const tags: string[] = [];
     if (Array.isArray(item.tags)) {
       const seenTags = new Set<string>();
@@ -979,6 +985,7 @@ export function normalizePinnedTopicList(raw: PinnedTopicRecord[]): PinnedTopicR
       ...(tags.length > 0 ? { tags } : {}),
       ...(authorUsername ? { authorUsername } : {}),
       ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
+      ...(opVerified ? { opVerified: true } : {}),
       pinnedAt,
     });
     if (out.length >= MAX_PINNED_TOPICS) break;
@@ -1014,6 +1021,78 @@ export function parsePinnedTopicInput(raw: string): { topicId: number; slug?: st
 
 export async function savePinnedTopicsInRust(topics: PinnedTopicRecord[]): Promise<void> {
   await invoke("save_pinned_topics", { topics: normalizePinnedTopicList(topics) });
+}
+
+export interface PinnedTopicOpMetadata {
+  topicId: number;
+  title?: string;
+  categoryId?: number;
+  categoryName?: string;
+  categoryColorHex?: string;
+  tags?: string[];
+  opUsername: string;
+  opAvatarTemplate: string;
+}
+
+/**
+ * Lightweight background lookup (`Discourse-Background: true`, `track_visit` omitted)
+ * that resolves the authoritative Original Poster (`details.created_by` or `#1`) for
+ * a legacy/unverified pinned topic so previously corrupted mid-thread commenter avatars
+ * self-heal silently without triggering foreground Cloudflare verification.
+ */
+export async function fetchPinnedTopicOpMetadata(
+  topicId: number
+): Promise<PinnedTopicOpMetadata | null> {
+  if (!(topicId > 0)) return null;
+  const cached = getCachedTopicDetail(topicId);
+  if (cached?.opUsername && cached?.opAvatarTemplate) {
+    return {
+      topicId,
+      title: cached.title || undefined,
+      categoryId: cached.categoryId,
+      categoryName: cached.categoryName,
+      categoryColorHex: cached.categoryColorHex,
+      tags: cached.tags,
+      opUsername: cached.opUsername,
+      opAvatarTemplate: cached.opAvatarTemplate,
+    };
+  }
+  try {
+    const data = await getJsonOrThrow(`https://linux.do/t/${topicId}.json`, true);
+    const createdByObj = data?.details?.created_by;
+    const rawPosts: any[] = Array.isArray(data?.post_stream?.posts)
+      ? data.post_stream.posts
+      : [];
+    const opPost =
+      rawPosts.find((p) => Number(p?.post_number) === 1) ??
+      rawPosts.find((p) => Boolean(p?.topic_owner));
+    const opUsername = String(createdByObj?.username || opPost?.username || "").trim();
+    const opAvatarTemplate = String(
+      createdByObj?.avatar_template || opPost?.avatar_template || ""
+    ).trim();
+    if (!opUsername) return null;
+    const catId = data?.category_id ? Number(data.category_id) : undefined;
+    const catMeta = findCategoryMeta(catId);
+    const tags: string[] = Array.isArray(data?.tags)
+      ? data.tags
+          .map((tg: any) => (typeof tg === "string" ? tg : String(tg?.name || "")))
+          .filter(Boolean)
+          .slice(0, 5)
+      : [];
+    return {
+      topicId,
+      title: String(data?.title || "").trim() || undefined,
+      categoryId: catId,
+      categoryName:
+        catMeta?.displayName || (catId ? CANONICAL_NAME_BY_ID.get(catId) : undefined),
+      categoryColorHex: catMeta?.colorHex,
+      tags: tags.length > 0 ? tags : undefined,
+      opUsername,
+      opAvatarTemplate,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function setChatBadgeInRust(chatOwner: string, chatCount: number): Promise<void> {
@@ -1286,6 +1365,7 @@ function siteRateLimitError(res: SiteHttpResponse): SiteError {
     isChallenge429,
     isLocalCooldown: isPureLocalCooldown,
     localCooldownMs: localWaitMs,
+    wasChallengedResponse: Boolean(res.isChallenge || res.diag?.isChallenge429),
   });
 }
 
@@ -3142,7 +3222,10 @@ export async function fetchTopicDetail(
     }
   }
   const createdByObj = data?.details?.created_by;
-  const opFloorPost = posts.find((p) => p.postNumber === 1);
+  const rawOwnerPost = rawPosts.find((p) => Boolean(p?.topic_owner));
+  const opFloorPost =
+    posts.find((p) => p.postNumber === 1) ??
+    (rawOwnerPost ? posts.find((p) => p.id === Number(rawOwnerPost.id)) : undefined);
   if (!topicLevelBm && opFloorPost?.bookmarked && opFloorPost.bookmarkId) {
     topicLevelBm = {
       id: opFloorPost.bookmarkId,
@@ -3152,7 +3235,7 @@ export async function fetchTopicDetail(
       bookmarkableType: "Post",
     };
   }
-  const opUsername = String(createdByObj?.username || opFloorPost?.username || posts[0]?.username || "");
+  const opUsername = String(createdByObj?.username || opFloorPost?.username || "");
   const opDisplayName = String(
     createdByObj?.name || opFloorPost?.displayName || opUsername || ""
   ).trim() || undefined;

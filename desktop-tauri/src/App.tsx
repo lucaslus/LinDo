@@ -63,6 +63,7 @@ import {
   fetchSiteCategories,
   fetchTopicDetail,
   fetchTopicFeed,
+  fetchPinnedTopicOpMetadata,
   flushTopicTimingsNow,
   getCachedCategories,
   getCachedTopicDetail,
@@ -346,6 +347,7 @@ export const App: React.FC = () => {
   const [pinnedTopics, setPinnedTopics] = useState<PinnedTopicRecord[]>([]);
   const pinnedTopicsRef = useRef<PinnedTopicRecord[]>([]);
   pinnedTopicsRef.current = pinnedTopics;
+  const attemptedPinOpHealIdsRef = useRef<Set<number>>(new Set());
   const pinnedTopicIdSet = useMemo(
     () => new Set(pinnedTopics.map((item) => item.topicId)),
     [pinnedTopics]
@@ -996,6 +998,7 @@ export const App: React.FC = () => {
       ++msgReqSeqRef.current;
       setHomeReadyAccount(undefined);
       initialSessionSyncedAccountRef.current = null;
+      attemptedPinOpHealIdsRef.current.clear();
       setTopics([]);
       baselineMaxTopicIdRef.current = 0;
       setBaselineMaxTopicId(0);
@@ -1068,7 +1071,70 @@ export const App: React.FC = () => {
     setPreferences(normalizeUserPreferences(boot.state.preferences));
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
-    setPinnedTopics(normalizePinnedTopicList(boot.state.pinnedTopics ?? []));
+    const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
+    pinnedTopicsRef.current = normalizedPins;
+    setPinnedTopics(normalizedPins);
+    const unverifiedPinIds = normalizedPins
+      .filter((item) => !item.opVerified && !attemptedPinOpHealIdsRef.current.has(item.topicId))
+      .map((item) => item.topicId);
+    if (unverifiedPinIds.length > 0) {
+      for (const tid of unverifiedPinIds) {
+        attemptedPinOpHealIdsRef.current.add(tid);
+      }
+      void Promise.all(unverifiedPinIds.map((tid) => fetchPinnedTopicOpMetadata(tid))).then(
+        (resolvedList) => {
+          if (serial !== bootSerial.current) return;
+          const byId = new Map<number, NonNullable<(typeof resolvedList)[number]>>();
+          for (const meta of resolvedList) {
+            if (meta?.opUsername) byId.set(meta.topicId, meta);
+          }
+          if (byId.size === 0 || pinnedTopicsRef.current.length === 0) return;
+          let changed = false;
+          const healed = pinnedTopicsRef.current.map((item) => {
+            const meta = byId.get(item.topicId);
+            if (!meta) return item;
+            const nextTitle = item.title && !item.title.startsWith("话题 #") ? item.title : meta.title || item.title;
+            const nextCat = item.categoryName || meta.categoryName || "";
+            const nextColor = item.categoryColorHex || meta.categoryColorHex || "";
+            const nextTags = item.tags && item.tags.length > 0 ? item.tags : meta.tags;
+            const nextAuthor = meta.opUsername;
+            const nextAvatar = meta.opAvatarTemplate || (
+              item.authorUsername && item.authorUsername.toLowerCase() === nextAuthor.toLowerCase()
+                ? item.authorAvatarTemplate || ""
+                : ""
+            );
+            const nextOpVerified = Boolean(nextAuthor && nextAvatar);
+            if (
+              nextTitle === item.title &&
+              nextCat === (item.categoryName || "") &&
+              nextColor === (item.categoryColorHex || "") &&
+              nextAuthor === (item.authorUsername || "") &&
+              nextAvatar === (item.authorAvatarTemplate || "") &&
+              nextOpVerified === Boolean(item.opVerified)
+            ) {
+              return item;
+            }
+            changed = true;
+            return {
+              ...item,
+              title: nextTitle,
+              ...(nextCat ? { categoryName: nextCat } : {}),
+              ...(nextColor ? { categoryColorHex: nextColor } : {}),
+              ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
+              authorUsername: nextAuthor,
+              ...(nextAvatar ? { authorAvatarTemplate: nextAvatar } : { authorAvatarTemplate: undefined }),
+              ...(nextOpVerified ? { opVerified: true } : {}),
+            };
+          });
+          if (changed) {
+            const normalizedHealed = normalizePinnedTopicList(healed);
+            pinnedTopicsRef.current = normalizedHealed;
+            setPinnedTopics(normalizedHealed);
+            savePinnedTopicsInRust(normalizedHealed).catch(() => {});
+          }
+        }
+      );
+    }
     setUnreadCount(boot.state.unreadNotifications ?? 0);
     setBootstrapped(true);
     return boot;
@@ -2308,11 +2374,43 @@ export const App: React.FC = () => {
           : summary.tags && summary.tags.length > 0
             ? summary.tags
             : [];
-      const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? detail?.posts?.[0];
-      const authorUsername =
-        firstPost?.username || detail?.opUsername || summary.originalPoster?.username || "";
-      const authorAvatarTemplate =
-        firstPost?.avatarTemplate || summary.originalPoster?.avatarTemplate || "";
+      const firstPost = detail?.posts?.find((p) => p.postNumber === 1);
+      const detailOpUsername = (detail?.opUsername || firstPost?.username || "").trim();
+      const firstPostMatchesDetailOp =
+        !detailOpUsername ||
+        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
+      const detailOpAvatar = (
+        detail?.opAvatarTemplate ||
+        (firstPostMatchesDetailOp ? firstPost?.avatarTemplate : "") ||
+        ""
+      ).trim();
+      const feedTopic =
+        currentSort !== "follow" ? topics.find((t) => t.id === summary.id) : undefined;
+      const feedOpUsername =
+        feedTopic?.originalPoster?.username && feedTopic.originalPoster.username !== "linuxdo"
+          ? feedTopic.originalPoster.username.trim()
+          : "";
+      const feedOpAvatar = feedOpUsername
+        ? (feedTopic?.originalPoster?.avatarTemplate || "").trim()
+        : "";
+      const summaryOpUsername =
+        summary.originalPoster?.username && summary.originalPoster.username !== "linuxdo"
+          ? summary.originalPoster.username.trim()
+          : "";
+      const summaryOpAvatar = summaryOpUsername
+        ? (summary.originalPoster?.avatarTemplate || "").trim()
+        : "";
+      const authorUsername = detailOpUsername || feedOpUsername || summaryOpUsername || "";
+      const authorAvatarTemplate = detailOpUsername
+        ? detailOpAvatar ||
+          (feedOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? feedOpAvatar : "") ||
+          (summaryOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? summaryOpAvatar : "")
+        : feedOpUsername
+          ? feedOpAvatar
+          : summaryOpAvatar;
+      const opVerified = Boolean(
+        (detailOpUsername && authorAvatarTemplate) || (feedOpUsername && feedOpAvatar)
+      );
       const record: PinnedTopicRecord = {
         topicId: summary.id,
         title: (detail?.title || summary.title || "").trim() || `话题 #${summary.id}`,
@@ -2323,15 +2421,16 @@ export const App: React.FC = () => {
         ...(tags.length > 0 ? { tags } : {}),
         ...(authorUsername ? { authorUsername } : {}),
         ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
+        ...(opVerified ? { opVerified: true } : {}),
         pinnedAt: Date.now(),
       };
       persistPinnedTopics([record, ...current]);
       setGlobalNotice("已固定到侧边栏");
     },
-    [categories, persistPinnedTopics]
+    [categories, currentSort, persistPinnedTopics, topics]
   );
 
-  // Backfill rich metadata (avatar, category color, tags) onto already-pinned legacy entries when their detail loads
+  // Backfill & heal authoritative OP metadata onto already-pinned entries when their detail or Home Feed loads
   useEffect(() => {
     const details = [activeDetail, msgDetail].filter((d): d is TopicDetailModel => Boolean(d?.id));
     if (details.length === 0 || pinnedTopicsRef.current.length === 0) return;
@@ -2342,14 +2441,32 @@ export const App: React.FC = () => {
       const matchedCat =
         categories.find((c) => c.id === detail.categoryId) ??
         categories.find((c) => c.name === detail.categoryName || c.displayName === detail.categoryName);
-      const firstPost = detail.posts.find((p) => p.postNumber === 1) ?? detail.posts[0];
+      const firstPost = detail.posts.find((p) => p.postNumber === 1);
+      const detailOpUsername = (detail.opUsername || firstPost?.username || "").trim();
+      const firstPostMatchesOp =
+        !detailOpUsername ||
+        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
+      const detailOpAvatar = (
+        detail.opAvatarTemplate ||
+        (firstPostMatchesOp ? firstPost?.avatarTemplate : "") ||
+        ""
+      ).trim();
       const nextTitle = detail.title?.trim() || item.title;
       const nextCat = detail.categoryName || item.categoryName || matchedCat?.name || "";
       const nextColor = detail.categoryColorHex || item.categoryColorHex || matchedCat?.colorHex || "";
       const nextRestricted = Boolean(item.categoryRestricted || matchedCat?.readRestricted);
       const nextTags = detail.tags && detail.tags.length > 0 ? detail.tags.slice(0, 5) : item.tags;
-      const nextAuthor = firstPost?.username || detail.opUsername || item.authorUsername || "";
-      const nextAvatar = firstPost?.avatarTemplate || item.authorAvatarTemplate || "";
+      const prevAuthor = item.authorUsername || "";
+      const nextAuthor = detailOpUsername || prevAuthor;
+      const authorChanged =
+        Boolean(detailOpUsername) &&
+        Boolean(prevAuthor) &&
+        detailOpUsername.toLowerCase() !== prevAuthor.toLowerCase();
+      const nextAvatar =
+        detailOpAvatar || (authorChanged ? "" : item.authorAvatarTemplate || "");
+      const nextOpVerified = Boolean(
+        (detailOpUsername && nextAvatar) || (!authorChanged && item.opVerified)
+      );
       const tagsSame =
         (nextTags?.length ?? 0) === (item.tags?.length ?? 0) &&
         (nextTags ?? []).every((t, i) => t === item.tags?.[i]);
@@ -2360,7 +2477,8 @@ export const App: React.FC = () => {
         nextRestricted === Boolean(item.categoryRestricted) &&
         tagsSame &&
         nextAuthor === (item.authorUsername || "") &&
-        nextAvatar === (item.authorAvatarTemplate || "")
+        nextAvatar === (item.authorAvatarTemplate || "") &&
+        nextOpVerified === Boolean(item.opVerified)
       ) {
         return item;
       }
@@ -2373,13 +2491,45 @@ export const App: React.FC = () => {
         ...(nextRestricted ? { categoryRestricted: true } : {}),
         ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
         ...(nextAuthor ? { authorUsername: nextAuthor } : {}),
-        ...(nextAvatar ? { authorAvatarTemplate: nextAvatar } : {}),
+        authorAvatarTemplate: nextAvatar || undefined,
+        opVerified: nextOpVerified ? true : undefined,
       };
     });
     if (changed) {
       persistPinnedTopics(next);
     }
   }, [activeDetail, msgDetail, categories, persistPinnedTopics]);
+
+  useEffect(() => {
+    if (currentSort === "follow" || topics.length === 0 || pinnedTopicsRef.current.length === 0) {
+      return;
+    }
+    let changed = false;
+    const next = pinnedTopicsRef.current.map((item) => {
+      if (item.opVerified) return item;
+      const live = topics.find((t) => t.id === item.topicId);
+      const liveOpUser = live?.originalPoster?.username?.trim() || "";
+      const liveOpAvatar = live?.originalPoster?.avatarTemplate?.trim() || "";
+      if (!live || !liveOpUser || liveOpUser === "linuxdo" || !liveOpAvatar) return item;
+      if (
+        item.authorUsername === liveOpUser &&
+        item.authorAvatarTemplate === liveOpAvatar &&
+        item.opVerified
+      ) {
+        return item;
+      }
+      changed = true;
+      return {
+        ...item,
+        authorUsername: liveOpUser,
+        authorAvatarTemplate: liveOpAvatar,
+        opVerified: true,
+      };
+    });
+    if (changed) {
+      persistPinnedTopics(next);
+    }
+  }, [topics, currentSort, persistPinnedTopics]);
 
   const getPinnedDrawerAnchorRect = useCallback(() => {
     if (typeof window === "undefined") return null;
@@ -4745,7 +4895,7 @@ export const App: React.FC = () => {
             connectionPending={connectionPending}
             verifyActive={verifyActive}
             pinnedTopics={pinnedTopics}
-            knownTopics={topics}
+            knownTopics={currentSort === "follow" ? undefined : topics}
             categories={categories}
             getPinnedDrawerAnchorRect={getPinnedDrawerAnchorRect}
             onOpenPinnedTopic={(item) => {

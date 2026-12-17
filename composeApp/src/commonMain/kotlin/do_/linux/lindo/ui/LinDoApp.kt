@@ -2372,6 +2372,64 @@ internal fun LinDoApp(
     val discoverList = remember(listSession, searchOwner) { DiscoverList() }
     val profileList = remember(listSession, searchOwner) { LazyListState() }
     val homePinnedExpanded = remember(listSession, searchOwner) { mutableStateOf(false) }
+    val attemptedPinnedOpHealIds = remember(listSession, searchOwner) { HashSet<Int>() }
+    LaunchedEffect(topics, currentSort, PinnedTopicsStore.entries) {
+        if (currentSort == FeedSortFilter.FOLLOW || topics.isEmpty() || PinnedTopicsStore.entries.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val byId = topics.associateBy { it.id }
+        for (entry in PinnedTopicsStore.entries) {
+            if (entry.opVerified) continue
+            val live = byId[entry.topicId] ?: continue
+            val opUser = live.originalPoster.username.trim()
+            val opAvatar = live.originalPoster.avatarTemplate.trim()
+            if (opUser.isNotEmpty() && opUser != "linuxdo" && opAvatar.isNotEmpty()) {
+                PinnedTopicsStore.updateMetadataIfPinned(
+                    topicId = entry.topicId,
+                    title = live.title,
+                    categoryName = live.categoryName,
+                    categoryColorHex = live.categoryColorHex,
+                    tags = live.tags,
+                    authorUsername = opUser,
+                    authorAvatarTemplate = opAvatar,
+                    opVerified = true
+                )
+            }
+        }
+    }
+    LaunchedEffect(listSession, searchOwner, PinnedTopicsStore.entries) {
+        val pending = PinnedTopicsStore.entries.filter {
+            !it.opVerified && attemptedPinnedOpHealIds.add(it.topicId)
+        }
+        for (entry in pending) {
+            val detail = runCatching {
+                LinuxDoRepository.fetchTopicDetail(
+                    topicId = entry.topicId,
+                    trackVisit = false,
+                    background = true
+                )
+            }.getOrNull() ?: continue
+            val opPost = detail.posts.firstOrNull { it.postNumber == 1 }
+                ?: detail.posts.firstOrNull { it.isTopicOwner }
+            val opUser = detail.originalPosterUsername?.trim()?.takeIf { it.isNotEmpty() }
+                ?: opPost?.username?.trim()?.takeIf { it.isNotEmpty() }
+                ?: continue
+            val opAvatar = detail.originalPosterAvatarTemplate?.trim()?.takeIf { it.isNotEmpty() }
+                ?: opPost?.avatarTemplate?.trim()?.takeIf {
+                    it.isNotEmpty() && opPost.username.equals(opUser, ignoreCase = true)
+                }.orEmpty()
+            PinnedTopicsStore.updateMetadataIfPinned(
+                topicId = entry.topicId,
+                title = detail.title,
+                categoryName = detail.categoryName,
+                categoryColorHex = detail.categoryColorHex,
+                tags = detail.tags,
+                authorUsername = opUser,
+                authorAvatarTemplate = opAvatar,
+                opVerified = opAvatar.isNotEmpty()
+            )
+        }
+    }
     val scope = rememberCoroutineScope()
     val rootKeyboardController = LocalSoftwareKeyboardController.current
     val rootFocusManager = LocalFocusManager.current
@@ -6590,7 +6648,7 @@ internal fun LinDoApp(
                         macTitleBarInset = macTitleBarInset,
                         splitFraction = splitFraction,
                         isReaderPaneCollapsed = isReaderPaneCollapsed,
-                        knownTopics = topics
+                        knownTopics = if (currentSort == FeedSortFilter.FOLLOW) emptyList() else topics
                     )
                 }
 
@@ -7919,30 +7977,32 @@ internal fun DesktopSideRail(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (pinnedCount > 0) LinDoIcons.PinFilled else LinDoIcons.Pin,
+                                imageVector = LinDoIcons.Pin,
                                 contentDescription = "固定帖子",
-                                modifier = Modifier.size(18.dp),
-                                tint = if (pinnedCount > 0) palette.brandGold else palette.inkSecondary
+                                modifier = Modifier.size(17.5.dp),
+                                tint = if (pinnedCount > 0) palette.inkSecondary else palette.inkTertiary
                             )
                         }
                         if (pinnedCount > 0) {
                             val badgeText = pinnedCount.toString()
                             val isSingleDigit = badgeText.length == 1
+                            val badgeShape = if (palette.isLightweight) RectangleShape else CircleShape
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .offset(x = if (isSingleDigit) 2.dp else 4.dp, y = 0.dp)
+                                    .offset(x = if (isSingleDigit) 1.5.dp else 3.5.dp, y = 0.5.dp)
                                     .then(
                                         if (isSingleDigit) {
-                                            Modifier.size(14.dp)
+                                            Modifier.size(13.5.dp)
                                         } else {
                                             Modifier
-                                                .height(14.dp)
-                                                .widthIn(min = 17.dp)
+                                                .height(13.5.dp)
+                                                .widthIn(min = 16.5.dp)
                                         }
                                     )
-                                    .clip(if (palette.isLightweight) RectangleShape else CircleShape)
-                                    .background(palette.brandGold)
+                                    .clip(badgeShape)
+                                    .background(androidx.compose.ui.graphics.lerp(palette.cardSurface, palette.inkSecondary, 0.15f))
+                                    .border(0.5.dp, palette.hairline, badgeShape)
                                     .padding(horizontal = if (isSingleDigit) 0.dp else 3.dp)
                                     .testTag("side_rail_pin_badge"),
                                 contentAlignment = Alignment.Center
@@ -7951,8 +8011,8 @@ internal fun DesktopSideRail(
                                     text = badgeText,
                                     fontSize = 8.5.sp,
                                     lineHeight = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.onAccent,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkSecondary,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -9043,21 +9103,25 @@ private fun HomeTopPinnedTopicsButton(onClick: () -> Unit) {
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (hasPinned) LinDoIcons.PinFilled else LinDoIcons.Pin,
+                imageVector = LinDoIcons.Pin,
                 contentDescription = "固定帖子",
-                modifier = Modifier.size(18.dp),
-                tint = if (hasPinned) palette.brandGold else palette.inkPrimary
+                modifier = Modifier.size(17.5.dp),
+                tint = if (hasPinned) {
+                    androidx.compose.ui.graphics.lerp(palette.inkSecondary, palette.brandGold, 0.34f)
+                } else {
+                    palette.inkSecondary
+                }
             )
         }
         if (hasPinned) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 5.dp, end = 5.dp)
-                    .size(6.5.dp)
+                    .padding(top = 6.dp, end = 5.5.dp)
+                    .size(5.dp)
                     .testTag("home_top_pinned_topics_dot")
                     .clip(CircleShape)
-                    .background(palette.brandGold)
+                    .background(androidx.compose.ui.graphics.lerp(palette.inkTertiary, palette.brandGold, 0.42f))
             )
         }
     }
@@ -12367,9 +12431,28 @@ internal fun CommunityTopicReaderPane(
     val resolvedTitle = detail?.title ?: summary.title
     val resolvedCategoryName = detail?.categoryName ?: summary.categoryName
     val pinMetadata = remember(summary, detail, resolvedTitle, resolvedCategoryName, allTopicTags) {
-        val opPost = detail?.posts?.firstOrNull { it.postNumber == 1 } ?: detail?.posts?.firstOrNull()
+        val opPost = detail?.posts?.firstOrNull { it.postNumber == 1 }
+            ?: detail?.posts?.firstOrNull { it.isTopicOwner }
+        val detailOpUsername = detail?.originalPosterUsername?.trim()?.takeIf { it.isNotEmpty() }
+            ?: opPost?.username?.trim()?.takeIf { it.isNotEmpty() }
+        val detailOpAvatar = detail?.originalPosterAvatarTemplate?.trim()?.takeIf { it.isNotEmpty() }
+            ?: opPost?.avatarTemplate?.trim()?.takeIf {
+                it.isNotEmpty() && (detailOpUsername == null || opPost.username.equals(detailOpUsername, ignoreCase = true))
+            }
+        val summaryOpUsername = summary.originalPoster.username.trim()
+            .takeIf { it.isNotEmpty() && it != "linuxdo" }
+        val summaryOpAvatar = summary.originalPoster.avatarTemplate.trim()
+            .takeIf { it.isNotEmpty() && summaryOpUsername != null }
         val matchedCat = LinuxDoRepository.categories.firstOrNull {
             it.id == summary.categoryId || it.name == resolvedCategoryName || it.displayName == resolvedCategoryName
+        }
+        val resolvedPinAuthor = detailOpUsername ?: summaryOpUsername.orEmpty()
+        val resolvedPinAvatar = if (detailOpUsername != null) {
+            detailOpAvatar
+                ?: summaryOpAvatar?.takeIf { summaryOpUsername.equals(detailOpUsername, ignoreCase = true) }
+                .orEmpty()
+        } else {
+            summaryOpAvatar.orEmpty()
         }
         PinnedTopicEntry(
             topicId = summary.id,
@@ -12380,12 +12463,9 @@ internal fun CommunityTopicReaderPane(
                 ?: matchedCat?.colorHex.orEmpty(),
             categoryRestricted = matchedCat?.readRestricted == true,
             tags = allTopicTags.take(5),
-            authorUsername = opPost?.username?.takeIf { it.isNotBlank() }
-                ?: detail?.originalPosterUsername?.takeIf { it.isNotBlank() }
-                ?: summary.originalPoster.username.takeIf { it.isNotBlank() && it != "linuxdo" }.orEmpty(),
-            authorAvatarTemplate = opPost?.avatarTemplate?.takeIf { it.isNotBlank() }
-                ?: detail?.originalPosterAvatarTemplate?.takeIf { it.isNotBlank() }
-                ?: summary.originalPoster.avatarTemplate.orEmpty()
+            authorUsername = resolvedPinAuthor,
+            authorAvatarTemplate = resolvedPinAvatar,
+            opVerified = !detailOpUsername.isNullOrEmpty() && resolvedPinAvatar.isNotEmpty()
         )
     }
 
@@ -15060,7 +15140,8 @@ private fun ReaderPinTopicButton(
                 categoryRestricted = metadata.categoryRestricted,
                 tags = metadata.tags,
                 authorUsername = metadata.authorUsername,
-                authorAvatarTemplate = metadata.authorAvatarTemplate
+                authorAvatarTemplate = metadata.authorAvatarTemplate,
+                opVerified = metadata.opVerified
             )
         }
     }
@@ -15078,7 +15159,8 @@ private fun ReaderPinTopicButton(
                 categoryRestricted = metadata.categoryRestricted,
                 tags = metadata.tags,
                 authorUsername = metadata.authorUsername,
-                authorAvatarTemplate = metadata.authorAvatarTemplate
+                authorAvatarTemplate = metadata.authorAvatarTemplate,
+                opVerified = metadata.opVerified
             )
         }
     )

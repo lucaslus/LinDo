@@ -51,6 +51,8 @@ pub struct PinnedTopicRecord {
     pub author_username: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author_avatar_template: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub op_verified: bool,
     #[serde(default)]
     pub pinned_at: i64,
 }
@@ -117,6 +119,7 @@ pub fn normalize_pinned_topics(raw: Vec<PinnedTopicRecord>) -> Vec<PinnedTopicRe
                 break;
             }
         }
+        let op_verified = item.op_verified && !author_username.is_empty();
         out.push(PinnedTopicRecord {
             topic_id: item.topic_id,
             title,
@@ -127,6 +130,7 @@ pub fn normalize_pinned_topics(raw: Vec<PinnedTopicRecord>) -> Vec<PinnedTopicRe
             tags,
             author_username,
             author_avatar_template,
+            op_verified,
             pinned_at: item.pinned_at.max(0),
         });
         if out.len() >= MAX_PINNED_TOPICS {
@@ -1238,6 +1242,7 @@ mod tests {
                 ],
                 author_username: " trader ".to_string(),
                 author_avatar_template: "/user_avatar/linux.do/trader/{size}/1.png".to_string(),
+                op_verified: true,
                 pinned_at: -10,
             },
             sample_pinned(101, "Duplicate 101 must be ignored"),

@@ -121,6 +121,7 @@ export interface PinnedTopicRecord {
   tags?: string[];
   authorUsername?: string;
   authorAvatarTemplate?: string;
+  opVerified?: boolean;
   pinnedAt: number;
 }
 

@@ -249,6 +249,80 @@ class PinnedTopicsAndFeedbackUiTest {
         }
 
     @Test
+    fun midThreadWindowWithoutFirstFloorNeverOverwritesPinnedTopicOpAvatarWithReplyCommenter() =
+        runDesktopComposeUiTest(width = 760, height = 820) {
+            // Simulate a legacy pinned topic that was previously corrupted by a floor-480 commenter
+            PinnedTopicsStore.pin(
+                topicId = 990011,
+                title = "【开源推广 Lindo】",
+                categoryName = "资源荟萃",
+                authorUsername = "doraemon_replier",
+                authorAvatarTemplate = "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                opVerified = false
+            )
+
+            // Open the topic at mid-thread floor #480 (e.g. from Messages notification):
+            // posts[] only contains floor #480 (NOT #1), while originalPosterUsername/Avatar come from details.created_by!
+            val notificationPlaceholderSummary = TopicSummary(
+                id = 990011,
+                title = "【开源推广 Lindo】",
+                categoryName = "资源荟萃",
+                originalPoster = TopicUser(0, "linuxdo")
+            )
+            val midThreadDetail = TopicDetailModel(
+                id = 990011,
+                title = "【开源推广 Lindo】",
+                categoryName = "资源荟萃",
+                originalPosterUsername = "jedilus",
+                originalPosterDisplayName = "Lucas",
+                originalPosterAvatarTemplate = "/user_avatar/linux.do/jedilus/{size}/777.png",
+                postsCount = 500,
+                posts = listOf(
+                    PostItemModel(
+                        id = 50480,
+                        postNumber = 480,
+                        userId = 88,
+                        username = "doraemon_replier",
+                        displayName = "Doraemon",
+                        avatarTemplate = "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                        cookedHtml = "<p>第 480 楼普通评论</p>",
+                        isTopicOwner = false
+                    )
+                ),
+                streamIds = listOf(50480)
+            )
+
+            setContent {
+                TestTheme {
+                    CommunityTopicReaderPane(
+                        summary = notificationPlaceholderSummary,
+                        detail = midThreadDetail,
+                        isLoading = false,
+                        enableAnimations = false,
+                        isAuthorized = false,
+                        showBackButton = true,
+                        onBack = {},
+                        onUnavailable = {},
+                        onRefresh = {},
+                        onDetailUpdated = {},
+                        onInspectBadge = {},
+                        onInspectUser = {},
+                        onSelectTag = {},
+                        onRequestLogin = {}
+                    )
+                }
+            }
+
+            waitForTag("reader_pin_btn")
+            waitForIdle()
+
+            val pinned = PinnedTopicsStore.entries.single()
+            assertEquals("jedilus", pinned.authorUsername, "Must resolve true OP from details.created_by, never posts[0] commenter")
+            assertEquals("/user_avatar/linux.do/jedilus/{size}/777.png", pinned.authorAvatarTemplate)
+            assertTrue(pinned.opVerified)
+        }
+
+    @Test
     fun desktopSideRailShowsLivePinBadgeAndOpensSheet() =
         runDesktopComposeUiTest(width = 120, height = 640) {
             val openCount = AtomicInteger(0)
