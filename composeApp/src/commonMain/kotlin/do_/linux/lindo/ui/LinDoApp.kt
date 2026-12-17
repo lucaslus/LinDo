@@ -443,7 +443,8 @@ data class LinDoThemePalette(
     val publishBtnContent: Color,
     val successContainer: Color,
     val onSuccessContainer: Color,
-    val visualStyle: LinDoVisualStyle = LinDoVisualStyle.STANDARD
+    val visualStyle: LinDoVisualStyle = LinDoVisualStyle.STANDARD,
+    val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT
 ) {
     /** Foreground for selected controls filled with the accessible accent tone. */
     val onAccent: Color get() = if (isDark) canvas else Color.White
@@ -453,10 +454,11 @@ data class LinDoThemePalette(
 internal fun buildLinDoPalette(
     isDark: Boolean,
     option: BrandThemeOption = BrandThemeOption.WARM_ORANGE,
-    visualStyle: LinDoVisualStyle = LinDoVisualStyle.STANDARD
+    visualStyle: LinDoVisualStyle = LinDoVisualStyle.STANDARD,
+    colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT
 ): LinDoThemePalette {
-    if (visualStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-        return if (!isDark) {
+    val base = if (visualStyle == LinDoVisualStyle.LIGHTWEIGHT) {
+        if (!isDark) {
             LinDoThemePalette(
                 isDark = false,
                 themeOption = option,
@@ -484,7 +486,8 @@ internal fun buildLinDoPalette(
                 publishBtnContent = Color(0xFFFFFFFF),
                 successContainer = Color(0xFFE6F5ED),
                 onSuccessContainer = Color(0xFF166343),
-                visualStyle = LinDoVisualStyle.LIGHTWEIGHT
+                visualStyle = LinDoVisualStyle.LIGHTWEIGHT,
+                colorSchemePreset = colorSchemePreset
             )
         } else {
             LinDoThemePalette(
@@ -514,11 +517,11 @@ internal fun buildLinDoPalette(
                 publishBtnContent = Color(0xFF111214),
                 successContainer = Color(0xFF15352D),
                 onSuccessContainer = Color(0xFF77DAB1),
-                visualStyle = LinDoVisualStyle.LIGHTWEIGHT
+                visualStyle = LinDoVisualStyle.LIGHTWEIGHT,
+                colorSchemePreset = colorSchemePreset
             )
         }
-    }
-    return if (!isDark) {
+    } else if (!isDark) {
         LinDoThemePalette(
             isDark = false,
             themeOption = option,
@@ -545,7 +548,8 @@ internal fun buildLinDoPalette(
             publishBtnBg = if (option == BrandThemeOption.OFFICIAL_GOLD) option.swatchColor else option.lightChipText,
             publishBtnContent = if (option == BrandThemeOption.OFFICIAL_GOLD) Color(0xFF111827) else Color.White,
             successContainer = Color(0xFFDCFCE7),
-            onSuccessContainer = Color(0xFF166534)
+            onSuccessContainer = Color(0xFF166534),
+            colorSchemePreset = colorSchemePreset
         )
     } else {
         LinDoThemePalette(
@@ -574,8 +578,83 @@ internal fun buildLinDoPalette(
             publishBtnBg = option.darkChipText,
             publishBtnContent = Color(0xFF111827),
             successContainer = Color(0xFF143327),
-            onSuccessContainer = Color(0xFF86EFAC)
+            onSuccessContainer = Color(0xFF86EFAC),
+            colorSchemePreset = colorSchemePreset
         )
+    }
+
+    return when (colorSchemePreset) {
+        LinDoColorSchemePreset.LINDO_DEFAULT -> base
+        LinDoColorSchemePreset.LINUXDO_WEB -> if (isDark) {
+            base.copy(
+                canvas = Color(0xFF222222),
+                groupedCanvas = Color(0xFF1E1E1E),
+                cardSurface = if (base.isLightweight) Color(0xFF222222) else Color(0xFF2A2A2A),
+                feedSurface = Color(0xFF222222),
+                elevatedCardSurface = Color(0xFF303030),
+                subtleSurface = Color(0xFF1C1C1C),
+                navBarSurface = Color(0xFF1C1C1C),
+                tonalPill = Color(0xFF363636),
+                onTonalPill = Color(0xFFDDDDDD),
+                inkPrimary = Color(0xFFDDDDDD),
+                inkBody = Color(0xFFD2D2D2),
+                inkSecondary = Color(0xFF9A9A9A),
+                inkTertiary = Color(0xFF7E7E7E),
+                hairline = Color(0xFF383838)
+            )
+        } else {
+            base.copy(
+                canvas = Color(0xFFFFFFFF),
+                groupedCanvas = Color(0xFFF5F6F7),
+                cardSurface = Color(0xFFFFFFFF),
+                feedSurface = Color(0xFFF5F6F7),
+                elevatedCardSurface = Color(0xFFFFFFFF),
+                subtleSurface = Color(0xFFF5F6F7),
+                navBarSurface = Color(0xFFFFFFFF),
+                tonalPill = Color(0xFFEAECEF),
+                onTonalPill = Color(0xFF222222),
+                inkPrimary = Color(0xFF222222),
+                inkBody = Color(0xFF222222),
+                inkSecondary = Color(0xFF646464),
+                inkTertiary = Color(0xFF7A7A7A),
+                hairline = Color(0xFFE5E7EB)
+            )
+        }
+        LinDoColorSchemePreset.SOFT_CHARCOAL -> if (isDark) {
+            base.copy(
+                canvas = Color(0xFF1C2128),
+                groupedCanvas = Color(0xFF191E24),
+                cardSurface = if (base.isLightweight) Color(0xFF1C2128) else Color(0xFF22272E),
+                feedSurface = Color(0xFF1C2128),
+                elevatedCardSurface = Color(0xFF272D36),
+                subtleSurface = Color(0xFF272D36),
+                navBarSurface = Color(0xFF171B21),
+                tonalPill = Color(0xFF2D333B),
+                onTonalPill = Color(0xFFDCE3EA),
+                inkPrimary = Color(0xFFDCE3EA),
+                inkBody = Color(0xFFCDD5DF),
+                inkSecondary = Color(0xFF909DAB),
+                inkTertiary = Color(0xFF768390),
+                hairline = Color(0xFF373E47)
+            )
+        } else {
+            base.copy(
+                canvas = Color(0xFFF2F4F7),
+                groupedCanvas = Color(0xFFEAECEF),
+                cardSurface = Color(0xFFF7F8FA),
+                feedSurface = Color(0xFFEAECEF),
+                elevatedCardSurface = Color(0xFFFFFFFF),
+                subtleSurface = Color(0xFFE4E7EC),
+                navBarSurface = Color(0xFFE9ECF1),
+                tonalPill = Color(0xFFDCE0E6),
+                onTonalPill = Color(0xFF1D242E),
+                inkPrimary = Color(0xFF1D242E),
+                inkBody = Color(0xFF2A323F),
+                inkSecondary = Color(0xFF545E6D),
+                inkTertiary = Color(0xFF6B7585),
+                hairline = Color(0xFFD5DAE2)
+            )
+        }
     }
 }
 
@@ -780,6 +859,7 @@ internal fun resolvePinnedBadgeVisualStyle(palette: LinDoThemePalette): PinnedBa
 
 internal enum class FeedSortFilter(val label: String, val apiPath: String) {
     LATEST(LinDoFeedCopy.SORT_LATEST.text, "latest.json"),
+    HOT(LinDoFeedCopy.SORT_HOT.text, "hot.json"),
     TOP(LinDoFeedCopy.SORT_TOP.text, "top.json"),
     NEW(LinDoFeedCopy.SORT_NEW.text, "new.json"),
     UNREAD(LinDoFeedCopy.SORT_UNREAD.text, "unread.json"),
@@ -2149,8 +2229,14 @@ internal fun LinDoApp(
     var themeStyle by remember { mutableStateOf(LinDoVisualStyle.fromKey(UserApiKeyAuthManager.uiThemeStyle)) }
     var isCompactFeed by remember { mutableStateOf(UserApiKeyAuthManager.uiCompactFeed) }
     var defaultSearchExpanded by remember { mutableStateOf(UserApiKeyAuthManager.uiHomeSearchExpanded) }
-    val palette = remember(isDarkTheme, themeOption, themeStyle) {
-        buildLinDoPalette(isDark = isDarkTheme, option = themeOption, visualStyle = themeStyle)
+    val colorSchemePreset = CommunityCustomization.preferences.colorSchemePreset
+    val palette = remember(isDarkTheme, themeOption, themeStyle, colorSchemePreset) {
+        buildLinDoPalette(
+            isDark = isDarkTheme,
+            option = themeOption,
+            visualStyle = themeStyle,
+            colorSchemePreset = colorSchemePreset
+        )
     }
     val effectiveHideMascot = CommunityCustomization.preferences.hideMascot || palette.isLightweight
 
@@ -4160,7 +4246,7 @@ internal fun LinDoApp(
             wasAuthorized = false
             lastAuthenticatedUsername = null
             resetSessionUiState()
-            if (currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.TOP)) {
+            if (currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
                 currentSort = FeedSortFilter.LATEST
             }
             if (expiredUser != null) {
@@ -4207,7 +4293,7 @@ internal fun LinDoApp(
                 fullUserProfile = fetched
                 liveUnreadNotificationCount = fetched.unreadNotifications
             }
-            if (!nowAuth && currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.TOP)) {
+            if (!nowAuth && currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
                 currentSort = FeedSortFilter.LATEST
             }
             if (nowAuth && lastUnreadSyncedAtMs == 0L) {
@@ -4855,7 +4941,7 @@ internal fun LinDoApp(
     suspend fun checkPendingNewTopicsOnce() {
         if (!do_.linux.lindo.core.connect.UserPresenceService.isForeground) return
         if (currentTab != MainTab.HOME || (mobileShowingDetail && !isWideLayout)) return
-        if (currentSort == FeedSortFilter.TOP || currentSort == FeedSortFilter.FOLLOW) return
+        if (currentSort == FeedSortFilter.HOT || currentSort == FeedSortFilter.TOP || currentSort == FeedSortFilter.FOLLOW) return
         if (activeWebLoginUrl != null ||
             feedError.isVerificationRecoverableError(feedErrorIsChallenge429) ||
             LinuxDoRepository.isChallengeCooldownActive() ||
@@ -7508,15 +7594,19 @@ internal const val FOLDABLE_COMPACT_MIN_LEFT_PANE_WIDTH_DP = 248f
 internal const val FOLDABLE_COMPACT_MIN_RIGHT_PANE_WIDTH_DP = 284f
 internal const val DUAL_FOLD_INNER_MIN_WIDTH_DP = 640f
 internal const val DUAL_FOLD_INNER_MIN_HEIGHT_DP = 480f
+internal const val DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO = 1.42f
 
 /**
  * 安卓直板机 + 安卓双折叠屏自适应布局判定：
- * 1. 直板机竖屏（~360–440dp）与双折叠闭合外屏（~344–430dp）：单栏沉浸式移动布局；
- * 2. 双折叠展开内屏（竖屏 ~670–760dp × 765–860dp、横屏 ~765–880dp × 670–760dp）与宽屏横屏（>= 840dp）：主从双栏可调宽布局；
+ * 1. 直板机竖屏（~360–440dp）、16:10 阔折叠竖屏（如 Pura X 高宽比 ~1.60）与双折叠闭合外屏（~344–430dp）：单栏沉浸式移动布局；
+ * 2. 双折叠展开内屏（近方形竖屏 ~670–760dp × 765–860dp，高宽比 <= 1.32；横屏 ~765–880dp × 670–760dp）与宽屏平板（>= 840dp）：主从双栏可调宽布局；
  * 3. 双折叠分屏多任务半屏（< 640dp）：自动平滑切回单栏移动布局。
  */
 internal fun shouldUseWideSplitLayout(widthDp: Float, heightDp: Float): Boolean {
-    return widthDp >= 840f || (widthDp >= DUAL_FOLD_INNER_MIN_WIDTH_DP && heightDp >= DUAL_FOLD_INNER_MIN_HEIGHT_DP)
+    if (widthDp >= 840f) return true
+    if (widthDp < DUAL_FOLD_INNER_MIN_WIDTH_DP || heightDp < DUAL_FOLD_INNER_MIN_HEIGHT_DP) return false
+    val aspect = if (widthDp > 0f) heightDp / widthDp else Float.MAX_VALUE
+    return aspect < DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO
 }
 
 /**
@@ -15325,7 +15415,6 @@ internal fun CommunityPostFloor(
 
     var showReactionPopover by remember(post.id) { mutableStateOf(false) }
     var showBoostComposer by remember(post.id) { mutableStateOf(false) }
-    var showFloorMoreMenu by remember(post.id) { mutableStateOf(false) }
     var showInlineReplies by rememberSaveable(post.id, initiallyExpandInlineReplies) {
         mutableStateOf(initiallyExpandInlineReplies || forceExpandInlineReplies)
     }
@@ -15334,7 +15423,6 @@ internal fun CommunityPostFloor(
             showInlineReplies = true
         }
     }
-    var copiedFloorLink by remember(post.id) { mutableStateOf(false) }
 
     BackNavigationBridge.Handler(
         enabled = showBoostEmojiPicker || showBoostComposer || showReactionPopover
@@ -16144,7 +16232,7 @@ internal fun CommunityPostFloor(
             onAppendEmoji = { appendEmojiToBoostInput(it) }
         )
 
-        // 3. 楼层底部控制栏（对齐官方移动 Web：左侧无框表态计数 + `N ⌄` 子回复展开；右侧纯矢量图标组 `♡` `🚀` `⋯` `↩`）
+        // 3. 楼层底部控制栏（独立抽离至 PostFloorFooterBar.kt，保障 360.dp 窄屏 + 多表情下「N 条回复」永不裁剪且远低于 60KB 字节码红线）
         val isReactionBlocked = isPostReactionBlocked(
             post = post,
             accountId = accountId,
@@ -16153,505 +16241,44 @@ internal fun CommunityPostFloor(
             isTopicArchived = isTopicArchived,
             hasMyReaction = myReactionId != null
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 左侧：无边框清爽表态计数 + `N ⌄` 展开本楼回复
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                localReactions.forEach { rItem ->
-                    val isMine = myReactionId == rItem.id
-                    Row(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .testTag("post_reaction_chip_${post.postNumber}_${rItem.id}")
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(
-                                if (isMine) palette.activeChipBg.copy(alpha = 0.65f)
-                                else Color.Transparent
-                            )
-                            .then(if (!isReactionBlocked) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-                            .clickable(enabled = !isReactionBlocked) { toggleReaction(rItem.id, rItem.emoji) }
-                            .padding(horizontal = if (isMine) 8.dp else 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        PostReactionGlyph(
-                            reactionId = rItem.id,
-                            emojiFallback = rItem.emoji,
-                            isSelected = isMine,
-                            size = 18.dp
-                        )
-                        Text(
-                            text = "${rItem.count}",
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isMine) FontWeight.Bold else FontWeight.Medium,
-                            color = when {
-                                isMine -> palette.brandGold
-                                isReactionBlocked -> palette.inkSecondary.copy(alpha = 0.72f)
-                                else -> palette.inkSecondary
-                            }
-                        )
-                    }
-                }
-
-                val effectiveChildReplyCount = if (includeRemoteReplies) maxOf(childReplies.size, post.replyCount) else childReplies.size
-                if (effectiveChildReplyCount > 0) {
-                    if (localReactions.isNotEmpty()) {
-                        Text(
-                            text = "·",
-                            fontSize = 13.sp,
-                            color = palette.inkTertiary.copy(alpha = 0.65f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .testTag("post_child_replies_toggle_${post.postNumber}")
-                            .clip(RoundedCornerShape(15.dp))
-                            .clickable { showInlineReplies = !showInlineReplies }
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-                    ) {
-                        Text(
-                            text = LinDoReaderCopy.CHILD_REPLIES_COUNT.format(effectiveChildReplyCount),
-                            fontSize = 12.8.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (showInlineReplies) palette.brandGold else palette.inkSecondary
-                        )
-                        Icon(
-                            imageVector = if (showInlineReplies) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                            contentDescription = if (showInlineReplies) LinDoReaderCopy.COLLAPSE_REPLIES.text else null,
-                            modifier = Modifier.size(13.5.dp),
-                            tint = if (showInlineReplies) palette.brandGold else palette.inkTertiary
-                        )
-                    }
-                }
-            }
-
-            // 右侧：4 项高频动作（♡ 点赞/长按表情表态 · 🚀 小火箭 Boost · ⋯ 更多 · ↩ 回复）
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                // 1. 点赞 / 表情表态（单击红心点赞或取消当前表态，长按展开单行表情表态栏；本人/不可表态楼层直接置灰拦截）
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("post_like_btn_${post.postNumber}")
-                        .clip(CircleShape)
-                        .then(if (!isReactionBlocked) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-                        .combinedClickable(
-                            enabled = !isReactionBlocked,
-                            onClick = {
-                                if (isReactionBlocked) return@combinedClickable
-                                if (showReactionPopover) {
-                                    showReactionPopover = false
-                                } else {
-                                    val targetId = myReactionId ?: "heart"
-                                    val targetEmoji = localReactions.firstOrNull { it.id == targetId }?.emoji ?: "❤️"
-                                    toggleReaction(targetId, targetEmoji)
-                                }
-                            },
-                            onDoubleClick = {
-                                if (isReactionBlocked) return@combinedClickable
-                            },
-                            onLongClick = {
-                                if (isReactionBlocked) return@combinedClickable
-                                if (!UserApiKeyAuthManager.isAuthorized()) {
-                                    requestGuestLogin?.invoke(
-                                        GuestGateScenario.REACTION.titleCopy.text,
-                                        GuestGateScenario.REACTION.subtitleCopy.text
-                                    ) ?: onRequestLogin()
-                                } else {
-                                    showReactionPopover = !showReactionPopover
-                                    if (showReactionPopover) showBoostComposer = false
-                                }
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val activeReactionId = myReactionId
-                    if (activeReactionId != null && activeReactionId != "heart") {
-                        PostReactionGlyph(
-                            reactionId = activeReactionId,
-                            emojiFallback = localReactions.firstOrNull { it.id == activeReactionId }?.emoji ?: "❤️",
-                            isSelected = true,
-                            size = 18.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (activeReactionId != null) LinDoIcons.HeartFilled else LinDoIcons.Heart,
-                            contentDescription = if (isOwnPost) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else LinDoReaderCopy.LIKE_LONG_PRESS_DESC.text,
-                            modifier = Modifier.size(19.dp),
-                            tint = when {
-                                isReactionBlocked -> palette.inkTertiary.copy(alpha = 0.36f)
-                                activeReactionId != null -> Color(0xFFE11D48)
-                                showReactionPopover -> palette.brandGold
-                                else -> palette.inkSecondary
-                            }
-                        )
-                    }
-                }
-
-                if (canComposeBoost) {
-                    IconButton(onClick = {
-                        showBoostComposer = !showBoostComposer
-                        if (showBoostComposer) showReactionPopover = false
-                        else showBoostEmojiPicker = false
-                    }) {
-                        Icon(
-                            LinDoIcons.BoostRocket,
-                            LinDoReaderCopy.ROCKET_BOOST_DESC.text,
-                            Modifier.size(20.dp),
-                            tint = if (showBoostComposer) palette.accent else palette.inkSecondary
-                        )
-                    }
-                }
-
-                if (post.bookmarkedByMe && post.postNumber > 1 && onOpenBookmarkReminder != null) {
-                    IconButton(onClick = { onOpenBookmarkReminder(post) }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = LinDoIcons.BookmarkFilled,
-                            contentDescription = "编辑书签",
-                            modifier = Modifier.size(16.dp),
-                            tint = palette.brandGold
-                        )
-                    }
-                }
-
-                // 3. 更多操作按钮 (`⋯`)：收纳表情表态、引用、复制链接、编辑、删除等操作
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { showFloorMoreMenu = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (copiedFloorLink) LinDoIcons.Check else LinDoIcons.MoreHoriz,
-                            contentDescription = LinDoReaderCopy.MORE_FLOOR_ACTIONS_DESC.text,
-                            modifier = Modifier.size(19.dp),
-                            tint = if (showFloorMoreMenu || copiedFloorLink) palette.brandGold else palette.inkSecondary
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showFloorMoreMenu,
-                        onDismissRequest = { showFloorMoreMenu = false },
-                        modifier = Modifier.background(palette.cardSurface)
-                    ) {
-                        LinDoScaledPopupContent {
-                        Column {
-                        if (!isReactionBlocked) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = LinDoReaderCopy.EMOJI_REACTION_MENU.text,
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Smile,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    if (!UserApiKeyAuthManager.isAuthorized()) {
-                                        requestGuestLogin?.invoke(
-                                            GuestGateScenario.REACTION.titleCopy.text,
-                                            GuestGateScenario.REACTION.subtitleCopy.text
-                                        ) ?: onRequestLogin()
-                                    } else {
-                                        showReactionPopover = true
-                                        showBoostComposer = false
-                                    }
-                                }
-                            )
-                        }
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = LinDoReaderCopy.QUOTE_THIS_FLOOR_MENU.text,
-                                    fontSize = 13.5.sp,
-                                    color = palette.inkPrimary
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = LinDoIcons.Quote,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = palette.inkSecondary
-                                )
-                            },
-                            onClick = {
-                                showFloorMoreMenu = false
-                                val selection = selectedQuote
-                                selectedQuote = null
-                                onQuoteFloor(post, selection)
-                            }
-                        )
-
-                        if (onOpenBookmarkReminder != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (post.bookmarkedByMe) "编辑书签" else "收藏本楼",
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (post.bookmarkedByMe) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (post.bookmarkedByMe) palette.brandGold else palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onOpenBookmarkReminder(post)
-                                }
-                            )
-                        }
-
-                        if (onInspectReactionUsers != null && (post.reactions.isNotEmpty() || post.likeCount > 0)) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "查看表态成员",
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Users,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onInspectReactionUsers(post.id)
-                                }
-                            )
-                        }
-
-                        if (onInspectRevisions != null && (post.version > 1 || post.canViewEditHistory)) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "编辑历史 (v${post.version})",
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.FileText,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onInspectRevisions(post.id)
-                                }
-                            )
-                        }
-
-                        if (!originalUrl.isNullOrBlank()) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = LinDoReaderCopy.COPY_FLOOR_LINK_MENU.text,
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Link,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    clipboardManager.setText(AnnotatedString(originalUrl))
-                                    copiedFloorLink = true
-                                    scope.launch {
-                                        delay(1500L)
-                                        copiedFloorLink = false
-                                    }
-                                }
-                            )
-                        }
-
-                        if (!isDeletedPost && post.postNumber > 1 && post.canAcceptAnswer && onToggleAcceptAnswer != null) {
-                            val solvedTint = if (palette.isDark) Color(0xFF34D399) else Color(0xFF059669)
-                            DropdownMenuItem(
-                                enabled = !solutionBusy,
-                                text = {
-                                    Text(
-                                        text = if (post.acceptedAnswer) "取消采纳解答" else "采纳最佳解答",
-                                        fontSize = 13.5.sp,
-                                        color = if (post.acceptedAnswer) palette.inkPrimary else solvedTint,
-                                        fontWeight = if (post.acceptedAnswer) FontWeight.Normal else FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = solvedTint
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onToggleAcceptAnswer(post, !post.acceptedAnswer)
-                                }
-                            )
-                        }
-
-                        if (isOwnPost && post.canEdit) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (post.postNumber == 1) {
-                                            LinDoReaderCopy.EDIT_TOPIC_MENU.text
-                                        } else {
-                                            LinDoReaderCopy.EDIT_COMMENT_MENU.text
-                                        },
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onEditPost(post)
-                                }
-                            )
-                        }
-
-                        if (!isOwnPost && !isDeletedPost) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = LinDoReaderCopy.FLAG_FLOOR_MENU.text,
-                                        fontSize = 13.5.sp,
-                                        color = palette.inkPrimary
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Flag,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    if (!UserApiKeyAuthManager.isAuthorized()) {
-                                        requestGuestLogin?.invoke(
-                                            "登录后举报违规发言",
-                                            "登录后可向社区版主反馈垃圾广告或不当内容"
-                                        ) ?: onRequestLogin()
-                                    } else {
-                                        showFlagDialog = true
-                                    }
-                                }
-                            )
-                        }
-
-                        if (canDeleteThisPost) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = LinDoReaderCopy.DELETE_COMMENT_MENU.text,
-                                        fontSize = 13.5.sp,
-                                        color = Color(0xFFEF4444)
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = LinDoIcons.Trash,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = Color(0xFFEF4444)
-                                    )
-                                },
-                                onClick = {
-                                    showFloorMoreMenu = false
-                                    onDeletePost(post)
-                                }
-                            )
-                        }
-                        }
-                        }
-                    }
-                }
-
-                // 4. 回复本楼 (`↩` 纯图标)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("post_reply_btn_${post.postNumber}")
-                        .clip(CircleShape)
-                        .clickable {
-                            val selection = selectedQuote
-                            if (selection == null) {
-                                onReplyFloor(post)
-                            } else {
-                                selectedQuote = null
-                                onQuoteFloor(post, selection)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = LinDoIcons.Reply,
-                        contentDescription = if (selectedQuote == null) {
-                            LinDoReaderCopy.REPLY_THIS_FLOOR_DESC.text
-                        } else {
-                            LinDoReaderCopy.QUOTE_SELECTED_AND_REPLY.text
-                        },
-                        modifier = Modifier.size(18.5.dp),
-                        tint = palette.inkSecondary
-                    )
-                }
-            }
+        val effectiveChildReplyCount = if (includeRemoteReplies) {
+            maxOf(childReplies.size, post.replyCount)
+        } else {
+            childReplies.size
         }
+        PostFloorFooterBar(
+            post = post,
+            localReactions = localReactions,
+            myReactionId = myReactionId,
+            effectiveChildReplyCount = effectiveChildReplyCount,
+            showInlineReplies = showInlineReplies,
+            onToggleInlineReplies = { showInlineReplies = !showInlineReplies },
+            isReactionBlocked = isReactionBlocked,
+            isOwnPost = isOwnPost,
+            isDeletedPost = isDeletedPost,
+            canComposeBoost = canComposeBoost,
+            canDeleteThisPost = canDeleteThisPost,
+            solutionBusy = solutionBusy,
+            showReactionPopover = showReactionPopover,
+            onSetShowReactionPopover = { showReactionPopover = it },
+            showBoostComposer = showBoostComposer,
+            onSetShowBoostComposer = { showBoostComposer = it },
+            onDismissBoostEmojiPicker = { showBoostEmojiPicker = false },
+            selectedQuote = selectedQuote,
+            onClearSelectedQuote = { selectedQuote = null },
+            originalUrl = originalUrl,
+            onToggleReaction = ::toggleReaction,
+            onRequestLogin = onRequestLogin,
+            onOpenFlagDialog = { showFlagDialog = true },
+            onReplyFloor = onReplyFloor,
+            onQuoteFloor = onQuoteFloor,
+            onEditPost = onEditPost,
+            onDeletePost = onDeletePost,
+            onOpenBookmarkReminder = onOpenBookmarkReminder,
+            onInspectReactionUsers = onInspectReactionUsers,
+            onInspectRevisions = onInspectRevisions,
+            onToggleAcceptAnswer = onToggleAcceptAnswer
+        )
 
         // 4. 点击左下角展开的本楼下属回复线程（已抽取至 PostFloorViews.kt，支持 Map 态点赞/取消点赞 + 远端补拉；平铺阅读模式下强制默认折叠，可按需原地展开）
         PostInlineChildRepliesSection(
@@ -19151,6 +18778,49 @@ internal fun CommunityProfileScreen(
                                 } else {
                                     "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"
                                 },
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = palette.inkTertiary
+                            )
+                        }
+                    }
+                    val currentPreset = CommunityCustomization.preferences.colorSchemePreset
+                    ExpandableSetting(
+                        LinDoIcons.Sliders,
+                        "配色预设",
+                        currentPreset.label,
+                        valueVisual = {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDarkTheme) currentPreset.darkSwatch else currentPreset.lightSwatch)
+                                    .border(0.5.dp, palette.hairline, CircleShape)
+                            )
+                        }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsChoices(
+                                options = LinDoColorSchemePreset.entries,
+                                selected = currentPreset,
+                                label = { it.label },
+                                optionVisual = { preset, _ ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isDarkTheme) preset.darkSwatch else preset.lightSwatch)
+                                            .border(0.5.dp, palette.hairline, CircleShape)
+                                    )
+                                },
+                                onSelect = { nextPreset ->
+                                    CommunityCustomization.update(
+                                        CommunityCustomization.preferences.copy(colorSchemePreset = nextPreset)
+                                    )
+                                }
+                            )
+                            Text(
+                                text = currentPreset.description,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 color = palette.inkTertiary
@@ -27264,6 +26934,26 @@ private fun UserReadHistorySheet(
     var cloudSearchResults by browse.results
     var isSearchingCloud by remember { mutableStateOf(false) }
 
+    val serverRateLimitUntil by LinuxDoRepository.serverRateLimitUntilMs.collectAsState()
+    val historyRateLimitUntil by LinuxDoRepository.readHistoryRateLimitUntilMs.collectAsState()
+    val combinedRateLimitUntil = maxOf(serverRateLimitUntil, historyRateLimitUntil)
+    var rateLimitRemainSecs by remember(combinedRateLimitUntil) {
+        mutableIntStateOf(
+            ((combinedRateLimitUntil - System.currentTimeMillis()).coerceAtLeast(0L) + 999L)
+                .div(1_000L)
+                .toInt()
+        )
+    }
+    LaunchedEffect(combinedRateLimitUntil) {
+        while (true) {
+            val remainMs = (combinedRateLimitUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+            rateLimitRemainSecs = ((remainMs + 999L) / 1_000L).toInt()
+            if (remainMs <= 0L) break
+            delay(minOf(remainMs + 30L, 1_000L))
+        }
+    }
+    val retryLockedByCooldown = rateLimitRemainSecs > 0
+
     val trimmedQuery = committedSearchQuery.trim()
     val filteredEntries = remember(items, cloudSearchResults, trimmedQuery) {
         do_.linux.lindo.core.site.ReadingHistorySearch.filterAndMerge(
@@ -27320,13 +27010,13 @@ private fun UserReadHistorySheet(
     }
 
     fun loadMoreHistory() {
-        if (isLoading || isLoadingMore || !hasMore) return
+        if (isLoading || isLoadingMore || !hasMore || rateLimitRemainSecs > 0) return
         val retryingAfterError = loadMoreError
         isLoadingMore = true
         loadMoreError = false
         scope.launch {
             try {
-                if (retryingAfterError) {
+                if (retryingAfterError && LinuxDoRepository.getReadHistoryRateLimitRemainingMs() <= 0L) {
                     LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val nextPage = historyPage + 1
@@ -27349,14 +27039,18 @@ private fun UserReadHistorySheet(
     LaunchedEffect(browse, reloadToken) {
         if (browse.topics.loaded && reloadToken == 0) return@LaunchedEffect
         val shouldPrepareRecovery = manualRecoveryRequested
+        val forceFreshPage0 = reloadToken > 0
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
         try {
-            if (shouldPrepareRecovery) {
-                LinuxDoRepository.prepareForManualRecovery()
+            if (shouldPrepareRecovery && LinuxDoRepository.getReadHistoryRateLimitRemainingMs() <= 0L) {
+                LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
             }
-            val loaded = LinuxDoRepository.fetchReadHistoryTopics(page = 0)
+            val loaded = LinuxDoRepository.fetchReadHistoryTopics(
+                page = 0,
+                forceRefresh = forceFreshPage0
+            )
             items = loaded
             historyPage = 0
             hasMore = loaded.size >= 20
@@ -27393,11 +27087,21 @@ private fun UserReadHistorySheet(
             title = LinDoMessagesCopy.READ_HISTORY_TITLE.text,
             onBack = onDismiss,
             trailingContent = {
-                IconButton(onClick = {
-                    manualRecoveryRequested = true
-                    reloadToken++
-                }) {
-                    Icon(LinDoIcons.Refresh, LinDoCommonCopy.REFRESH.text, Modifier.size(19.dp), tint = palette.inkSecondary)
+                IconButton(
+                    enabled = !isLoading && !retryLockedByCooldown,
+                    modifier = Modifier.testTag("read_history_refresh_btn"),
+                    onClick = {
+                        if (LinuxDoRepository.getReadHistoryRateLimitRemainingMs() > 0L) return@IconButton
+                        manualRecoveryRequested = true
+                        reloadToken++
+                    }
+                ) {
+                    Icon(
+                        LinDoIcons.Refresh,
+                        LinDoCommonCopy.REFRESH.text,
+                        Modifier.size(19.dp),
+                        tint = if (retryLockedByCooldown) palette.inkTertiary else palette.inkSecondary
+                    )
                 }
             }
         )
@@ -27498,11 +27202,54 @@ private fun UserReadHistorySheet(
             ) {
                 if (loadError != null && trimmedQuery.isEmpty()) {
                     item(key = "error") {
-                        Box(Modifier.padding(horizontal = 16.dp)) {
-                            LinDoLoadFailure(loadError!!, onRetry = {
-                                manualRecoveryRequested = true
-                                reloadToken++
-                            })
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            if (retryLockedByCooldown) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.subtleSurface)
+                                        .border(0.5.dp, palette.hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("read_history_rate_limit_card"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LinDoMascot(
+                                        LinDoMascotState.NetworkError,
+                                        size = 20.dp,
+                                        compact = true,
+                                        animate = false
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "请求较频繁，请在 ${rateLimitRemainSecs} 秒后重试",
+                                        modifier = Modifier.weight(1f),
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        color = palette.inkSecondary
+                                    )
+                                    TextButton(
+                                        onClick = {},
+                                        enabled = false,
+                                        modifier = Modifier.testTag("read_history_retry_btn"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "重试 (${rateLimitRemainSecs}s)",
+                                            fontSize = 11.8.sp,
+                                            color = palette.inkTertiary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else {
+                                LinDoLoadFailure(loadError!!, onRetry = {
+                                    if (LinuxDoRepository.getReadHistoryRateLimitRemainingMs() > 0L) return@LinDoLoadFailure
+                                    manualRecoveryRequested = true
+                                    reloadToken++
+                                })
+                            }
                         }
                     }
                 }

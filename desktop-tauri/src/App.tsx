@@ -101,7 +101,11 @@ import {
   switchSavedAccount,
   triggerInteractiveVerifyOnce,
 } from "./lib/api";
-import { applyPaletteToDocument, performSmoothThemeSwitch } from "./lib/palette";
+import {
+  applyPaletteToDocument,
+  normalizeColorSchemePreset,
+  performSmoothThemeSwitch,
+} from "./lib/palette";
 import {
   DEFAULT_GUEST_LOGIN_PROMPT,
   MESSAGES_GUEST_LOGIN_PROMPT,
@@ -183,6 +187,7 @@ const DEFAULT_PREFS: UserPreferences = {
   appearance: "dark",
   themeOption: "WARM_ORANGE",
   themeStyle: "standard",
+  colorSchemePreset: "lindo_default",
   fontScale: 1.0,
   splitFraction: 0.42,
   compactFeed: true,
@@ -234,6 +239,7 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.enhanceReading = Boolean(merged.enhanceReading);
+  merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
   merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
   merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
@@ -778,6 +784,7 @@ export const App: React.FC = () => {
       const split = Number.isFinite(p.splitFraction) ? p.splitFraction.toFixed(2) : "0.39";
       return [
         `themeStyle=${p.themeStyle || "standard"}`,
+        `colorScheme=${normalizeColorSchemePreset(p.colorSchemePreset)}`,
         `darkMode=${isDarkRef.current}`,
         `hideMascot=${Boolean(p.hideMascot)}`,
         `enableAnimations=${p.enableAnimations !== false}`,
@@ -913,10 +920,18 @@ export const App: React.FC = () => {
       isDark,
       preferences.themeOption,
       preferences.fontScale,
-      uiVisualMode.themeStyle
+      uiVisualMode.themeStyle,
+      preferences.colorSchemePreset
     );
     document.documentElement.classList.toggle("lindo-hide-mascot", uiVisualMode.hideMascot);
-  }, [isDark, preferences.themeOption, preferences.fontScale, uiVisualMode.themeStyle, uiVisualMode.hideMascot]);
+  }, [
+    isDark,
+    preferences.themeOption,
+    preferences.fontScale,
+    preferences.colorSchemePreset,
+    uiVisualMode.themeStyle,
+    uiVisualMode.hideMascot,
+  ]);
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("lindo-reduce-motion", !effectiveAnimations);
@@ -4163,9 +4178,12 @@ export const App: React.FC = () => {
       const themeChanged =
         next.appearance !== preferences.appearance ||
         next.themeOption !== preferences.themeOption ||
-        normalizeThemeStyle(next.themeStyle) !== normalizeThemeStyle(preferences.themeStyle);
+        normalizeThemeStyle(next.themeStyle) !== normalizeThemeStyle(preferences.themeStyle) ||
+        normalizeColorSchemePreset(next.colorSchemePreset) !==
+          normalizeColorSchemePreset(preferences.colorSchemePreset);
       if (themeChanged) {
         const nextStyle = normalizeThemeStyle(next.themeStyle);
+        const nextPreset = normalizeColorSchemePreset(next.colorSchemePreset);
         const allowThemeAnim = next.enableAnimations && nextStyle !== "lightweight";
         performSmoothThemeSwitch(() => {
           const nextDark =
@@ -4174,7 +4192,7 @@ export const App: React.FC = () => {
               : next.appearance === "dark"
                 ? true
                 : systemPrefersDark;
-          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle);
+          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle, nextPreset);
           document.documentElement.classList.toggle(
             "lindo-hide-mascot",
             Boolean(next.hideMascot) || nextStyle === "lightweight"

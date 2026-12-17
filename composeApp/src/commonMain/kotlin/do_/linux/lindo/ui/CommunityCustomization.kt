@@ -111,6 +111,44 @@ internal fun normalizeReaderWidthMode(raw: String?): String = when (raw?.trim()?
     else -> "standard"
 }
 
+enum class LinDoColorSchemePreset(
+    val key: String,
+    val label: String,
+    val description: String,
+    val lightSwatch: Color,
+    val darkSwatch: Color
+) {
+    LINDO_DEFAULT(
+        key = "lindo_default",
+        label = "Lindo 默认",
+        description = "温润白瓷浅色与沉静深蓝黑夜色（默认）",
+        lightSwatch = Color(0xFFF4F6F8),
+        darkSwatch = Color(0xFF101217)
+    ),
+    LINUXDO_WEB(
+        key = "linuxdo_web",
+        label = "官方网页版",
+        description = "严格对标 Linux.do 官网亮白与柔和炭灰阶（不死黑、不刺眼）",
+        lightSwatch = Color(0xFFFFFFFF),
+        darkSwatch = Color(0xFF222222)
+    ),
+    SOFT_CHARCOAL(
+        key = "soft_charcoal",
+        label = "柔和深灰",
+        description = "低眩光温和蓝灰层级（对标 GitHub Dark Dimmed 长时间护眼阅读）",
+        lightSwatch = Color(0xFFF2F4F7),
+        darkSwatch = Color(0xFF1C2128)
+    );
+
+    companion object {
+        fun fromKey(raw: String?): LinDoColorSchemePreset = when (raw?.trim()?.lowercase()) {
+            "linuxdo_web" -> LINUXDO_WEB
+            "soft_charcoal" -> SOFT_CHARCOAL
+            else -> LINDO_DEFAULT
+        }
+    }
+}
+
 internal fun normalizeReaderPaperMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
     "light" -> "light"
     "sepia" -> "sepia"
@@ -142,7 +180,8 @@ internal data class CustomizationPreferences(
     val readerPaperMode: String = "theme",
     val openExternalLinksInAppTab: Boolean = true,
     val lockPhonePortrait: Boolean = false,
-    val pendingFeedNewTopicsOnly: Boolean = false
+    val pendingFeedNewTopicsOnly: Boolean = false,
+    val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT
 )
 
 internal object CommunityCustomization {
@@ -174,7 +213,8 @@ internal object CommunityCustomization {
         readerPaperMode: String = "theme",
         openExternalLinksInAppTab: Boolean = true,
         lockPhonePortrait: Boolean = false,
-        pendingFeedNewTopicsOnly: Boolean = false
+        pendingFeedNewTopicsOnly: Boolean = false,
+        colorSchemePreset: String? = null
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -200,7 +240,8 @@ internal object CommunityCustomization {
             readerPaperMode = normalizeReaderPaperMode(readerPaperMode),
             openExternalLinksInAppTab = openExternalLinksInAppTab,
             lockPhonePortrait = lockPhonePortrait,
-            pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly
+            pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly,
+            colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset)
         )
     }
 

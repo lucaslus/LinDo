@@ -32,6 +32,7 @@
   --selected-card-bg: #1c212e;
   --selected-card-border: rgba(252, 211, 77, 0.22);
   --subtle-surface: #1b202b;
+  --code-bg: #1b202b;
   --nav-bar-surface: #0c0e13;
   --tonal-pill: #212735;
   --on-tonal-pill: #dadbdf;
@@ -1417,7 +1418,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   text-autospace: no-autospace;
   padding: 0.14em 0.4em;
   border-radius: 5px;
-  background: var(--subtle-surface);
+  background: var(--code-bg, var(--subtle-surface));
   border: 0.5px solid var(--hairline);
 }
 
@@ -1426,7 +1427,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   margin: 0.8em 0;
   padding: 0.9em 1.05em;
   border-radius: 10px;
-  background: var(--subtle-surface);
+  background: var(--code-bg, var(--subtle-surface));
   border: 0.5px solid var(--hairline);
   letter-spacing: 0;
   text-autospace: no-autospace;

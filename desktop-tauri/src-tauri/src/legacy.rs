@@ -168,6 +168,9 @@ pub struct UserPreferences {
     /// "standard" | "lightweight"
     #[serde(default = "default_theme_style")]
     pub theme_style: String,
+    /// "lindo_default" | "linuxdo_web" | "soft_charcoal"
+    #[serde(default = "default_color_scheme_preset")]
+    pub color_scheme_preset: String,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default = "default_split_fraction")]
@@ -311,6 +314,9 @@ fn default_reader_width_mode() -> String {
 fn default_reader_paper_mode() -> String {
     "theme".to_string()
 }
+fn default_color_scheme_preset() -> String {
+    "lindo_default".to_string()
+}
 
 impl Default for UserPreferences {
     fn default() -> Self {
@@ -318,6 +324,7 @@ impl Default for UserPreferences {
             appearance: default_appearance(),
             theme_option: default_theme_option(),
             theme_style: default_theme_style(),
+            color_scheme_preset: default_color_scheme_preset(),
             font_scale: default_font_scale(),
             split_fraction: default_split_fraction(),
             compact_feed: true,
@@ -1162,8 +1169,9 @@ mod tests {
     fn floating_refresh_preferences_default_off_and_roundtrip() {
         let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert!(!legacy_prefs.floating_refresh_button);
-        // 旧版状态文件没有 enhanceReading 字段时，必须默认关闭。
+        // 旧版状态文件没有 enhanceReading / colorSchemePreset 字段时，必须回退默认。
         assert!(!legacy_prefs.enhance_reading);
+        assert_eq!(legacy_prefs.color_scheme_preset, "lindo_default");
         assert!(!legacy_prefs.show_exact_post_time);
         assert!(!legacy_prefs.expand_floor_replies_by_default);
         assert!(legacy_prefs.compact_adjacent_reply_quote);

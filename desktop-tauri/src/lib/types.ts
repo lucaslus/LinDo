@@ -2,7 +2,7 @@ export type MainTab = "HOME" | "DISCOVER" | "MESSAGES" | "PROFILE";
 
 export type DiscoverSectionId = "hot-topics" | "categories" | "tags" | "ecosystem";
 
-export type FeedSort = "latest" | "top" | "new" | "unread" | "follow";
+export type FeedSort = "latest" | "hot" | "top" | "new" | "unread" | "follow";
 export type TopPeriod = "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "all";
 export type CustomTopOrder = "likes" | "views" | "posts";
 
@@ -41,6 +41,7 @@ export type EchRoutingModePref =
   | "system_default";
 
 export type ThemeStylePref = "standard" | "lightweight";
+export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";
 
 export type FloatingRefreshEdge = "left" | "right";
 
@@ -48,6 +49,7 @@ export interface UserPreferences {
   appearance: "system" | "light" | "dark";
   themeOption: string;
   themeStyle?: ThemeStylePref;
+  colorSchemePreset?: ColorSchemePreset;
   fontScale: number;
   splitFraction: number;
   compactFeed: boolean;

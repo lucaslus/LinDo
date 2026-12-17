@@ -2941,6 +2941,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2994,6 +2995,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -3780,7 +3782,7 @@ object LinuxDoRepository {
         }
         return upperMethod == "GET" && (
             cleanPath in setOf(
-                "latest.json", "new.json", "unread.json", "top.json",
+                "latest.json", "hot.json", "new.json", "unread.json", "top.json", "read.json",
                 "session/current.json", "notifications.json", "chat/api/me/channels"
             ) || (cleanPath.startsWith("t/") && cleanPath.endsWith("/posts.json"))
         )
@@ -4366,6 +4368,8 @@ object LinuxDoRepository {
 
     private val serverWaitDeadline = MutableStateFlow(0L)
     internal val serverRateLimitUntilMs: StateFlow<Long> = serverWaitDeadline
+    private val readHistoryWaitDeadline = MutableStateFlow(0L)
+    internal val readHistoryRateLimitUntilMs: StateFlow<Long> = readHistoryWaitDeadline
     private val rateLimitedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val rateLimitEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val challengeBlockedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -4801,6 +4805,7 @@ object LinuxDoRepository {
         rateLimitEpoch.incrementAndGet()
         rateLimitedUntilMs.set(0L)
         serverWaitDeadline.value = 0L
+        readHistoryWaitDeadline.value = 0L
         challenge429Streak.set(0)
         readRateLimitRecovery.reset()
         NetworkPolicyEngine.slidingWindowPacer.reset()
@@ -5395,7 +5400,18 @@ object LinuxDoRepository {
                     if (!UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                         if (candidate?.first == 429) {
                             NetworkPolicyEngine.apiTokenBucket.onTrue429()
-                            if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) noteRateLimitHit()
+                            if (!candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                                val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                                if (explicitWaitMs != null &&
+                                    shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                                ) {
+                                    recordServerRateLimit(null, candidate.second)
+                                } else if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) {
+                                    noteRateLimitHit()
+                                }
+                            } else if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) {
+                                noteRateLimitHit()
+                            }
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
                             if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
@@ -5404,17 +5420,27 @@ object LinuxDoRepository {
                                 noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
                             }
                         }
-                    } else if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
-                        if (!isForegroundRequest) {
-                            noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
-                        } else if (candidate.first != 429 &&
-                            NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
-                        ) {
-                            val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                            if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
-                                CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                    } else {
+                        if (candidate?.first == 429 && !candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                            val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                            if (explicitWaitMs != null &&
+                                shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                            ) {
+                                recordServerRateLimit(null, candidate.second)
                             }
-                            ScreenTrackEngine.pauseAndDropForSiteVerification()
+                        }
+                        if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
+                            if (!isForegroundRequest) {
+                                noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
+                            } else if (candidate.first != 429 &&
+                                NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
+                            ) {
+                                val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                                if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
+                                    CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                                }
+                                ScreenTrackEngine.pauseAndDropForSiteVerification()
+                            }
                         }
                     }
                     if (candidate != null && isExpectedResponse(candidate.first, candidate.second)) {
@@ -7763,11 +7789,97 @@ object LinuxDoRepository {
         }
     }
 
+    internal const val READ_HISTORY_PAGE0_CACHE_TTL_MS = 60_000L
+    private val readHistoryCacheLock = Any()
+    private val readHistoryPage0Mutex = Mutex()
+    private data class ReadHistoryPage0Snapshot(
+        val sessionGeneration: Long,
+        val fetchedAtMs: Long,
+        val topics: List<TopicSummary>
+    )
+    private var readHistoryPage0Snapshot: ReadHistoryPage0Snapshot? = null
+
+    internal fun clearReadHistoryPage0Cache() {
+        synchronized(readHistoryCacheLock) {
+            readHistoryPage0Snapshot = null
+        }
+        readHistoryWaitDeadline.value = 0L
+    }
+
+    internal fun getReadHistoryRateLimitRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val until = maxOf(
+            readHistoryWaitDeadline.value,
+            serverWaitDeadline.value,
+            rateLimitedUntilMs.get()
+        )
+        return (until - nowMs).coerceAtLeast(0L)
+    }
+
     /**
-     * 拉取用户最近已读话题历史 (`/read.json`)
+     * 拉取用户最近已读话题历史 (`/read.json`)：
+     * - 首屏 (`page == 0`) 具备 60s 短时内存缓存与单飞去重 (`readHistoryPage0Mutex`)，避免反复进出历史页重复打 `/read.json`；
+     * - 手动刷新传 `forceRefresh = true` 穿透缓存；
+     * - 遭遇 HTTP 429 时记录退避截止时间，供历史页错误卡片展示倒计时并拦截连点重试。
      */
-    suspend fun fetchReadHistoryTopics(page: Int = 0): List<TopicSummary> = withContext(Dispatchers.IO) {
-        fetchTopics(path = "read.json", page = page)
+    suspend fun fetchReadHistoryTopics(
+        page: Int = 0,
+        forceRefresh: Boolean = false
+    ): List<TopicSummary> = withContext(Dispatchers.IO) {
+        val cleanPage = page.coerceAtLeast(0)
+        val gen = UserApiKeyAuthManager.sessionGeneration
+        if (cleanPage == 0 && !forceRefresh) {
+            val now = System.currentTimeMillis()
+            synchronized(readHistoryCacheLock) {
+                val snap = readHistoryPage0Snapshot
+                if (snap != null && snap.sessionGeneration == gen && now - snap.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS) {
+                    return@withContext snap.topics
+                }
+            }
+        }
+        suspend fun loadRaw(): List<TopicSummary> {
+            return try {
+                val topics = fetchTopics(path = "read.json", page = cleanPage)
+                readHistoryWaitDeadline.value = 0L
+                if (cleanPage == 0) {
+                    val now = System.currentTimeMillis()
+                    synchronized(readHistoryCacheLock) {
+                        if (gen == UserApiKeyAuthManager.sessionGeneration) {
+                            readHistoryPage0Snapshot = ReadHistoryPage0Snapshot(gen, now, topics)
+                        }
+                    }
+                }
+                topics
+            } catch (error: ApiReadException) {
+                if (error.kind == ApiFailureKind.RateLimited) {
+                    val now = System.currentTimeMillis()
+                    val parsedWait = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = error.message, nowMs = now)
+                    val activeWait = maxOf(
+                        (serverWaitDeadline.value - now).coerceAtLeast(0L),
+                        getTransientRateLimitRemainingMs(),
+                        parsedWait ?: 0L,
+                        6_000L
+                    )
+                    readHistoryWaitDeadline.update { maxOf(it, now + activeWait) }
+                }
+                throw error
+            }
+        }
+        if (cleanPage == 0) {
+            readHistoryPage0Mutex.withLock {
+                if (!forceRefresh) {
+                    val now = System.currentTimeMillis()
+                    val cached = synchronized(readHistoryCacheLock) {
+                        readHistoryPage0Snapshot?.takeIf {
+                            it.sessionGeneration == gen && now - it.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS
+                        }?.topics
+                    }
+                    if (cached != null) return@withLock cached
+                }
+                loadRaw()
+            }
+        } else {
+            loadRaw()
+        }
     }
 
     /**

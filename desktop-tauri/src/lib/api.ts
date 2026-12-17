@@ -2300,8 +2300,8 @@ export async function fetchTopicFeed(params: {
   // A 200 error envelope is not a successful empty ranking. Keep the previous
   // list available for manual retry, but accept a real empty topics array.
   const receivedTopics = data?.topic_list?.topics ?? data?.topics;
-  if (sort === "top" && !Array.isArray(receivedTopics)) {
-    throw new SiteError("热门话题响应不完整，请稍后重试");
+  if ((sort === "top" || sort === "hot") && !Array.isArray(receivedTopics)) {
+    throw new SiteError(sort === "top" ? "排行榜响应不完整，请稍后重试" : "热门话题响应不完整，请稍后重试");
   }
   const rawTopics: any[] = receivedTopics ?? [];
   const topics = rawTopics.map((t) => mapTopicListEntry(t, usersMap));

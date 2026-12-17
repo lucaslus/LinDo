@@ -175,10 +175,12 @@ import {
 import {
   badgeTierMeta,
   BRAND_THEMES,
+  COLOR_SCHEME_PRESETS,
   formatCompactCount,
   formatRelativeTime,
   isHolographicTitle,
   isSquareAvatar,
+  normalizeColorSchemePreset,
   parseLetterAvatarMeta,
   resolveAvatarGlowClass,
   resolveAvatarUrl,
@@ -5006,7 +5008,7 @@ export const ProfileSettingsView: React.FC<{
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "theme" | "density" | "font" | "shortcuts" | null
+    "appearance" | "themeStyle" | "colorScheme" | "theme" | "density" | "font" | "shortcuts" | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -5744,6 +5746,70 @@ export const ProfileSettingsView: React.FC<{
                 </p>
               </div>
             </ExpandableSetting>
+
+            {(() => {
+              const currentPresetKey = normalizeColorSchemePreset(preferences.colorSchemePreset);
+              const currentPresetSpec =
+                COLOR_SCHEME_PRESETS.find((item) => item.key === currentPresetKey) ??
+                COLOR_SCHEME_PRESETS[0];
+              return (
+                <ExpandableSetting
+                  icon={<LinDoIcons.Sliders size={19} />}
+                  title="配色预设"
+                  value={currentPresetSpec.label}
+                  valueVisual={
+                    <span className="inline-flex items-center -space-x-1">
+                      <span
+                        className="h-[14px] w-[14px] rounded-full"
+                        style={{
+                          backgroundColor: currentPresetSpec.lightCanvas,
+                          border: "0.5px solid var(--hairline)",
+                        }}
+                      />
+                      <span
+                        className="h-[14px] w-[14px] rounded-full"
+                        style={{
+                          backgroundColor: currentPresetSpec.darkCanvas,
+                          border: "0.5px solid var(--hairline)",
+                        }}
+                      />
+                    </span>
+                  }
+                  expanded={expandedRow === "colorScheme"}
+                  onToggle={() =>
+                    setExpandedRow(expandedRow === "colorScheme" ? null : "colorScheme")
+                  }
+                >
+                  <div className="space-y-2">
+                    <SettingsSegmentedChoices
+                      options={COLOR_SCHEME_PRESETS.map((preset) => ({
+                        key: preset.key,
+                        label: preset.label,
+                        visual: (
+                          <span
+                            className="inline-block h-3 w-3 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: isDark ? preset.darkCanvas : preset.lightCanvas,
+                              border: "0.5px solid var(--hairline)",
+                            }}
+                          />
+                        ),
+                      }))}
+                      selected={currentPresetKey}
+                      onSelect={(colorSchemePreset) =>
+                        onUpdatePreferences({ ...preferences, colorSchemePreset })
+                      }
+                    />
+                    <p
+                      className="text-[11.5px] leading-relaxed"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      {currentPresetSpec.description}
+                    </p>
+                  </div>
+                </ExpandableSetting>
+              );
+            })()}
 
             <ExpandableSetting
               icon={<LinDoIcons.Palette size={19} />}

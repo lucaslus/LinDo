@@ -290,6 +290,7 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_open_external_links_in_app_tab", custom.openExternalLinksInAppTab)
         .putBoolean("ui_lock_phone_portrait", custom.lockPhonePortrait)
         .putBoolean("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly)
+        .putString("ui_color_scheme_preset", custom.colorSchemePreset.key)
         .apply()
 }
 
@@ -318,7 +319,8 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         readerPaperMode = prefs.getString("ui_reader_paper_mode", "theme") ?: "theme",
         openExternalLinksInAppTab = prefs.getBoolean("ui_open_external_links_in_app_tab", true),
         lockPhonePortrait = prefs.getBoolean("ui_lock_phone_portrait", false),
-        pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false)
+        pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false),
+        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null)
     )
 }
 
@@ -3443,29 +3445,51 @@ class MainActivity : ComponentActivity() {
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
         )
 
-    private fun resolveExternalBrowserPackageExcludingSelf(preferCustomTabs: Boolean = false): String? = runCatching {
+    private fun resolveCustomTabsBrowserPackage(): String? = runCatching {
         val selfPkg = packageName
         val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
             .addCategory(Intent.CATEGORY_BROWSABLE)
         val candidates = packageManager.queryIntentActivities(probeIntent, android.content.pm.PackageManager.MATCH_ALL)
             .mapNotNull { it.activityInfo?.packageName }
-            .filter { it.isNotBlank() && it != selfPkg }
-            .distinct()
-        if (candidates.isEmpty()) return@runCatching null
-
         val defaultResolved = packageManager.resolveActivity(
             probeIntent,
             android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
         )?.activityInfo?.packageName
-        if (!defaultResolved.isNullOrBlank() && defaultResolved != selfPkg && defaultResolved in candidates) {
-            if (!preferCustomTabs || supportsCustomTabsService(defaultResolved)) {
-                return@runCatching defaultResolved
-            }
+        do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
+            selfPkg = selfPkg,
+            defaultResolved = defaultResolved,
+            candidates = candidates,
+            supportsCustomTabs = ::supportsCustomTabsService
+        )
+    }.getOrNull()
+
+    private fun resolveExternalBrowserPackageForUri(targetUri: Uri): String? = runCatching {
+        val selfPkg = packageName
+        val isLinuxDo = do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.isLinuxDoHost(targetUri.host)
+        val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val defaultResolved = packageManager.resolveActivity(
+            probeIntent,
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+        val browserSelector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+        val browserCategoryCandidates = packageManager.queryIntentActivities(
+            browserSelector,
+            android.content.pm.PackageManager.MATCH_ALL
+        ).mapNotNull { it.activityInfo?.packageName }
+        val allBrowsableCandidates = if (isLinuxDo) {
+            packageManager.queryIntentActivities(probeIntent, android.content.pm.PackageManager.MATCH_ALL)
+                .mapNotNull { it.activityInfo?.packageName }
+        } else {
+            emptyList()
         }
-        if (preferCustomTabs) {
-            candidates.firstOrNull { supportsCustomTabsService(it) }?.let { return@runCatching it }
-        }
-        candidates.first()
+        do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
+            selfPkg = selfPkg,
+            defaultResolved = defaultResolved,
+            browserCategoryCandidates = browserCategoryCandidates,
+            allBrowsableCandidates = allBrowsableCandidates,
+            isLinuxDoTarget = isLinuxDo
+        )
     }.getOrNull()
 
     private fun supportsCustomTabsService(pkg: String): Boolean = runCatching {
@@ -3477,7 +3501,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val scheme = targetUri.scheme?.lowercase()
             val externalPkg = if (scheme == "http" || scheme == "https") {
-                resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = false)
+                resolveExternalBrowserPackageForUri(targetUri)
             } else null
             val browserIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3497,31 +3521,31 @@ class MainActivity : ComponentActivity() {
         val targetUri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         val scheme = targetUri.scheme?.lowercase()
         val isHttp = scheme == "http" || scheme == "https"
-        val host = targetUri.host?.lowercase().orEmpty()
-        val isExternalHost = host != "linux.do" && host != "www.linux.do"
+        val isExternalHost = !do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.isLinuxDoHost(targetUri.host)
         if (isHttp && isExternalHost && CommunityCustomization.preferences.openExternalLinksInAppTab) {
-            val launchedTab = runCatching {
-                val isDark = isCurrentThemeDark()
-                val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
-                val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
-                val colorParams = CustomTabColorSchemeParams.Builder()
-                    .setToolbarColor(barColor)
-                    .setNavigationBarColor(barColor)
-                    .build()
-                val customTabsIntent = CustomTabsIntent.Builder()
-                    .setColorScheme(colorScheme)
-                    .setDefaultColorSchemeParams(colorParams)
-                    .setShowTitle(true)
-                    .setUrlBarHidingEnabled(true)
-                    .setShareState(CustomTabsIntent.SHARE_STATE_DEFAULT)
-                    .build()
-                resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = true)?.let { pkg ->
-                    customTabsIntent.intent.setPackage(pkg)
-                }
-                customTabsIntent.launchUrl(this, targetUri)
-                true
-            }.getOrDefault(false)
-            if (launchedTab) return
+            val customTabsPkg = resolveCustomTabsBrowserPackage()
+            if (customTabsPkg != null) {
+                val launchedTab = runCatching {
+                    val isDark = isCurrentThemeDark()
+                    val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
+                    val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
+                    val colorParams = CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(barColor)
+                        .setNavigationBarColor(barColor)
+                        .build()
+                    val customTabsIntent = CustomTabsIntent.Builder()
+                        .setColorScheme(colorScheme)
+                        .setDefaultColorSchemeParams(colorParams)
+                        .setShowTitle(true)
+                        .setUrlBarHidingEnabled(true)
+                        .setShareState(CustomTabsIntent.SHARE_STATE_DEFAULT)
+                        .build()
+                    customTabsIntent.intent.setPackage(customTabsPkg)
+                    customTabsIntent.launchUrl(this, targetUri)
+                    true
+                }.getOrDefault(false)
+                if (launchedTab) return
+            }
         }
         launchExternalBrowserViewIntentExcludingSelf(targetUri)
     }
@@ -3680,26 +3704,29 @@ class MainActivity : ComponentActivity() {
 
     private fun launchBrowserAuthCustomTab(url: String) {
         val targetUri = Uri.parse(url)
-        val launched = runCatching {
-            val isDark = isCurrentThemeDark()
-            val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
-            val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
-            val colorParams = CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(barColor)
-                .setNavigationBarColor(barColor)
-                .build()
-            val customTabsIntent = CustomTabsIntent.Builder()
-                .setColorScheme(colorScheme)
-                .setDefaultColorSchemeParams(colorParams)
-                .setShowTitle(true)
-                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
-                .build()
-            resolveExternalBrowserPackageExcludingSelf(preferCustomTabs = true)?.let { pkg ->
-                customTabsIntent.intent.setPackage(pkg)
-            }
-            customTabsIntent.launchUrl(this, targetUri)
-            true
-        }.getOrDefault(false)
+        val customTabsPkg = resolveCustomTabsBrowserPackage()
+        val launched = if (customTabsPkg != null) {
+            runCatching {
+                val isDark = isCurrentThemeDark()
+                val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
+                val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
+                val colorParams = CustomTabColorSchemeParams.Builder()
+                    .setToolbarColor(barColor)
+                    .setNavigationBarColor(barColor)
+                    .build()
+                val customTabsIntent = CustomTabsIntent.Builder()
+                    .setColorScheme(colorScheme)
+                    .setDefaultColorSchemeParams(colorParams)
+                    .setShowTitle(true)
+                    .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                    .build()
+                customTabsIntent.intent.setPackage(customTabsPkg)
+                customTabsIntent.launchUrl(this, targetUri)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         if (!launched) launchExternalBrowserViewIntentExcludingSelf(targetUri)
     }
 
