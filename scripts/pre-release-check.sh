@@ -294,15 +294,64 @@ for f in substantive:
     if f.startswith(desktop_ui_prefix) and f.endswith("Test.kt") and (root / f).is_file():
         changed_ui.add(kt_path_to_fqn(desktop_ui_prefix, f))
 
-# Also map modified production Kotlin stems (e.g. PostSignatureView.kt -> *PostSignature*Test.kt)
+# Also map modified production Kotlin stems, touched testTags, and touched custom Composable symbols
 prod_stems = set()
+touched_tags = set()
+touched_composables = set()
+COMMON_COMPOSE_CALLS = {
+    "AnimatedContent", "AnimatedVisibility", "BasicTextField", "Box", "BoxWithConstraints",
+    "Button", "Card", "Checkbox", "CircularProgressIndicator", "Column", "CompositionLocalProvider",
+    "Crossfade", "Dialog", "Divider", "DropdownMenu", "DropdownMenuItem", "FilterChip",
+    "FlowRow", "HorizontalDivider", "Icon", "IconButton", "Image", "LaunchedEffect",
+    "LazyColumn", "LazyRow", "LinearProgressIndicator", "MaterialTheme", "ModalBottomSheet",
+    "OutlinedButton", "OutlinedTextField", "Popup", "RadioButton", "Row", "Scaffold",
+    "SelectionContainer", "Slider", "Spacer", "Surface", "Switch", "Tab", "TabRow",
+    "Text", "TextButton", "TextField", "TooltipBox", "VerticalDivider",
+}
+
+def collect_kt_diff_signals(rel_path: str):
+    p = subprocess.run(
+        ["git", "-C", str(root), "diff", "-U0", base_ref, "--", rel_path] if base_ref else ["git", "-C", str(root), "diff", "-U0", "--", rel_path],
+        capture_output=True, text=True,
+    )
+    diff_txt = p.stdout if p.returncode == 0 else ""
+    for extra_args in (["diff", "-U0", "--", rel_path], ["diff", "--cached", "-U0", "--", rel_path]):
+        p2 = subprocess.run(["git", "-C", str(root), *extra_args], capture_output=True, text=True)
+        if p2.returncode == 0 and p2.stdout:
+            diff_txt += "\n" + p2.stdout
+    for line in diff_txt.splitlines():
+        if not line.startswith(("+", "-")) or line.startswith(("+++", "---")):
+            continue
+        for m in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', line):
+            touched_tags.add(m.group(1))
+        for m in re.finditer(r'\b([A-Z][A-Za-z0-9_]{5,})\s*\(', line):
+            sym = m.group(1)
+            if sym not in COMMON_COMPOSE_CALLS and not sym.endswith(("Exception", "Error")):
+                touched_composables.add(sym)
+
 for f in substantive:
     if f.startswith("composeApp/src/") and "/kotlin/" in f and f.endswith(".kt") and "Test.kt" not in f:
         stem = pathlib.Path(f).stem.split(".")[0]
         if len(stem) >= 4 and stem not in ("Main", "MainActivity", "LinDoApp", "LinDoNetworkStack", "LinDoDiagnosticLogger"):
             prod_stems.add(stem.lower())
+        collect_kt_diff_signals(f)
 
-if prod_stems:
+# Resolve indirect testTags defined inside touched custom Composable functions (e.g. LindoReaderMiniTimelinePill -> reader_mini_timeline)
+if touched_composables:
+    common_ui_dir = root / "composeApp/src/commonMain/kotlin"
+    if common_ui_dir.is_dir():
+        sym_pat = re.compile(r'\bfun\s+(' + "|".join(re.escape(s) for s in sorted(touched_composables)) + r')\b')
+        for kp in common_ui_dir.rglob("*.kt"):
+            try:
+                txt = kp.read_text(errors="ignore")
+            except OSError:
+                continue
+            for m in sym_pat.finditer(txt):
+                window = txt[m.start():m.start() + 2400]
+                for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', window):
+                    touched_tags.add(tm.group(1))
+
+if prod_stems or touched_tags or touched_composables:
     for up in unit_prefixes:
         base_dir = root / up
         if base_dir.is_dir():
@@ -312,10 +361,21 @@ if prod_stems:
                     changed_unit.add(kt_path_to_fqn(up, str(p.relative_to(root)).replace(os.sep, "/")))
     ui_dir = root / desktop_ui_prefix
     if ui_dir.is_dir():
+        tag_literals = [f'"{t}"' for t in sorted(touched_tags)]
+        comp_tokens = sorted(touched_composables)
         for p in ui_dir.rglob("*Test.kt"):
+            rel_fqn = kt_path_to_fqn(desktop_ui_prefix, str(p.relative_to(root)).replace(os.sep, "/"))
             name_low = p.stem.lower()
             if any(s in name_low for s in prod_stems):
-                changed_ui.add(kt_path_to_fqn(desktop_ui_prefix, str(p.relative_to(root)).replace(os.sep, "/")))
+                changed_ui.add(rel_fqn)
+                continue
+            if tag_literals or comp_tokens:
+                try:
+                    test_txt = p.read_text(errors="ignore")
+                except OSError:
+                    continue
+                if any(lit in test_txt for lit in tag_literals) or any(sym in test_txt for sym in comp_tokens):
+                    changed_ui.add(rel_fqn)
 
 print(f"DESKTOP_TS_CHANGED={'true' if desktop_ts else 'false'}")
 print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
