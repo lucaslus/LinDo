@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChild
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,6 +29,7 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
+import do_.linux.lindo.core.model.UserActivityItem
 import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
@@ -475,7 +477,7 @@ class PinnedTopicsAndFeedbackUiTest {
                 onNodeWithTag("feedback_row_community_topic").assertIsDisplayed()
                 onNodeWithTag("feedback_row_pm_author").assertIsDisplayed()
                 onNodeWithTag("feedback_row_github_issues").assertIsDisplayed()
-                onNodeWithText("关闭").assertIsDisplayed().performClick()
+                onNodeWithContentDescription("关闭").assertIsDisplayed().performClick()
             }
             waitForIdle()
             assertEquals(1, dismissed)
@@ -541,5 +543,56 @@ class PinnedTopicsAndFeedbackUiTest {
             edt {
                 assertTrue(onAllNodesWithTag("home_top_pinned_topics_btn").fetchSemanticsNodes().isEmpty())
             }
+        }
+
+    @Test
+    fun userMyTopicsSheetLoadsUserCreatedTopicsAndRoutesSelection() =
+        runDesktopComposeUiTest(width = 430, height = 760) {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/user_actions.json") && url.contains("filter=4")) {
+                    200 to """
+                        {
+                          "user_actions": [
+                            {
+                              "action_type": 4,
+                              "topic_id": 88991,
+                              "title": "我发布的第一篇测试主题",
+                              "excerpt": "直达主贴列表摘要",
+                              "post_number": 1,
+                              "created_at": "2026-12-16T10:00:00Z",
+                              "username": "alice"
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                } else {
+                    200 to "{}"
+                }
+            }
+
+            var selectedTopic: Pair<Int, String>? = null
+            var dismissed = false
+            setContent {
+                TestTheme {
+                    UserMyTopicsSheet(
+                        username = "alice",
+                        browse = MobilePage<UserActivityItem>(),
+                        onDismiss = { dismissed = true },
+                        onSelectTopic = { id, title -> selectedTopic = id to title }
+                    )
+                }
+            }
+
+            waitForText("我发布的第一篇测试主题")
+            edt {
+                onNodeWithText("我的帖子").assertIsDisplayed()
+                onNodeWithText("我发布的第一篇测试主题").performClick()
+            }
+            assertEquals(88991 to "我发布的第一篇测试主题", selectedTopic)
+            edt {
+                onNodeWithContentDescription("返回").performClick()
+            }
+            assertTrue(dismissed)
         }
 }

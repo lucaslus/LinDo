@@ -299,7 +299,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         keepTopics = prefs.getBoolean("ui_keep_open_topics", false),
         order = prefs.getString("ui_nav_order", null),
         autoOpenFirstTopic = prefs.getBoolean("ui_auto_open_first_topic", false),
-        rememberReadingFloor = prefs.getBoolean("ui_remember_reading_floor", true),
+        rememberReadingFloor = true,
         discoverSectionOrder = prefs.getString("ui_discover_section_order", null),
         hideMascot = prefs.getBoolean("ui_hide_mascot", false),
         floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),
@@ -307,7 +307,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO),
         expandFloorRepliesByDefault = prefs.getBoolean("ui_expand_floor_replies_by_default", false),
         showExactPostTime = prefs.getBoolean("ui_show_exact_post_time", false),
-        compactAdjacentReplyQuote = prefs.getBoolean("ui_compact_adjacent_reply_quote", true),
+        compactAdjacentReplyQuote = true,
         flatPostStreamLayout = prefs.getBoolean("ui_flat_post_stream_layout", false),
         quickSilentBookmark = prefs.getBoolean("ui_quick_silent_bookmark", false),
         showPostSignatures = prefs.getBoolean("ui_show_post_signatures", true),
@@ -4138,6 +4138,9 @@ class MainActivity : ComponentActivity() {
             if (loggedOutHint) {
                 callerDiagSink?.loggedOutHeader = true
             }
+            val respStatusAtFinish = response?.first ?: 0
+            val respChallengeAtFinish = pendingHttpEdgeMeta[reqId]?.challengeHeader == true ||
+                (response != null && do_.linux.lindo.core.network.looksLikeCloudflareChallenge(response.second))
             val mustAwaitCookieSync = !isRead || url.contains("/session/", ignoreCase = true)
             val syncResponseCookies = {
                 // 若在途请求返回后发生了登出或切号，严禁把旧会话的 CookieManager 快照回灌进 CookieSentinel 或 SavedAccounts。
@@ -4146,33 +4149,53 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val cm = runCatching { MainActivity.currentWebViewCookieManager() }.getOrNull()
                     val latestCookies = runCatching { cm?.getCookie("https://linux.do") }
-                        .onSuccess { if (cm != null) observeRuntimeCookie(cm, it, "after $traceRequest status=${response?.first ?: 0}") }
+                        .onSuccess { if (cm != null) observeRuntimeCookie(cm, it, "after $traceRequest status=$respStatusAtFinish") }
                         .getOrNull().orEmpty()
                     if (requestAccount == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
                         val isAuthNow = UserApiKeyAuthManager.isAuthorized()
                         if (latestCookies.isNotBlank() && !NetworkRecoveryPolicy.androidSigningIn) {
+                            var effectiveCookies = latestCookies
+                            var postTVal = getCookieValue(effectiveCookies, "_t")?.takeUnless { it == "demo_session_token" }
+                            if (!loggedOutHint && isAuthNow && !dispatchedT.isNullOrBlank() &&
+                                postTVal == null && respStatusAtFinish in 200..299 && !respChallengeAtFinish
+                            ) {
+                                // Guard against a transient 1-frame Chromium SQLite empty _t read before scheduling a passive probe.
+                                runCatching { Thread.sleep(80L) }
+                                val reread = runCatching { cm?.getCookie("https://linux.do") }.getOrNull().orEmpty()
+                                if (reread.isNotBlank()) {
+                                    effectiveCookies = reread
+                                    postTVal = getCookieValue(effectiveCookies, "_t")?.takeUnless { it == "demo_session_token" }
+                                }
+                            }
                             CookieSentinel.syncFromAuthoritativeBrowserCookieString(
-                                latestCookies,
+                                effectiveCookies,
                                 allowAuthCookies = isAuthNow
                             )
-                            val postTVal = getCookieValue(latestCookies, "_t")?.takeUnless { it == "demo_session_token" }
-                            if (loggedOutHint && isAuthNow && !dispatchedT.isNullOrBlank() &&
-                                dispatchedT == postTVal &&
-                                requestAccount == UserApiKeyAuthManager.sessionGeneration) {
+                            if (requestAccount == UserApiKeyAuthManager.sessionGeneration &&
+                                AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                                    loggedOutHint = loggedOutHint,
+                                    isAuthorized = isAuthNow,
+                                    dispatchedT = dispatchedT,
+                                    postTVal = postTVal,
+                                    statusCode = respStatusAtFinish,
+                                    isChallengeMitigated = respChallengeAtFinish,
+                                    latestCookiesNonBlank = effectiveCookies.isNotBlank()
+                                )
+                            ) {
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.AUTH,
                                     "LoggedOutHeader",
-                                    "Observed Discourse-Logged-Out header on ${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)} " +
-                                        "(status=${response?.first ?: 0}, t=${LinDoDiagnosticLogger.secretTag("t", dispatchedT)}, " +
-                                        "rt=${hasCookieNamed(latestCookies, "_rt")}, bg=$isBackground)"
+                                    "Observed ${if (loggedOutHint) "Discourse-Logged-Out header" else "server _t clear"} on ${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)} " +
+                                        "(status=$respStatusAtFinish, t=${LinDoDiagnosticLogger.secretTag("t", dispatchedT)}, " +
+                                        "tCleared=${postTVal == null}, rt=${hasCookieNamed(effectiveCookies, "_rt")}, bg=$isBackground)"
                                 )
                                 LinuxDoRepository.scheduleAuthVerificationIfNeeded(passive = true)
                             }
                             val now = System.currentTimeMillis()
-                            val sessionRotated = isAuthNow && hasCookieNamed(latestCookies, "_t") &&
-                                getCookieValue(latestCookies, "_t") != getCookieValue(lastObservedCookieSnapshot, "_t")
-                            if (sessionRotated || !isRead || (latestCookies != lastObservedCookieSnapshot && now - lastCookieFlushEpochMs > 5_000L)) {
-                                lastObservedCookieSnapshot = latestCookies
+                            val sessionRotated = isAuthNow && hasCookieNamed(effectiveCookies, "_t") &&
+                                getCookieValue(effectiveCookies, "_t") != getCookieValue(lastObservedCookieSnapshot, "_t")
+                            if (sessionRotated || !isRead || (effectiveCookies != lastObservedCookieSnapshot && now - lastCookieFlushEpochMs > 5_000L)) {
+                                lastObservedCookieSnapshot = effectiveCookies
                                 lastCookieFlushEpochMs = now
                                 runCatching { cm?.flush() }
                             }
@@ -6759,8 +6782,10 @@ internal fun AndroidWebLoginModal(
                         val domainAttr = fields["domain"]?.takeIf { it.isNotBlank() } ?: "hostOnly"
                         val sameSiteAttr = fields["samesite"]?.takeIf { it.isNotBlank() } ?: "default"
                         val maxAgeAttr = fields["max-age"]?.toLongOrNull()?.toString() ?: "none"
-                        val hasExpires = fields["expires"]?.isNotBlank() == true
-                        "d=$domainAttr,ss=$sameSiteAttr,maxAge=$maxAgeAttr,hasExp=$hasExpires"
+                        val rawExp = fields["expires"]
+                        val hasExpires = rawExp?.isNotBlank() == true
+                        val expTtl = AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag(rawExp)
+                        "d=$domainAttr,ss=$sameSiteAttr,maxAge=$maxAgeAttr,hasExp=$hasExpires,exp=$expTtl"
                     }
                     .ifEmpty { "none" }
             }

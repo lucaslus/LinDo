@@ -751,6 +751,7 @@ internal enum class MainTab(
 internal sealed interface MobileDetailReturnSheet {
     data object GlobalSearch : MobileDetailReturnSheet
     data object Notifications : MobileDetailReturnSheet
+    data object MyTopics : MobileDetailReturnSheet
     data object Activities : MobileDetailReturnSheet
     data object Bookmarks : MobileDetailReturnSheet
     data object PinnedTopics : MobileDetailReturnSheet
@@ -2213,6 +2214,7 @@ internal fun LinDoApp(
         }
     }
     var isWideLayout by remember { mutableStateOf(false) }
+    var compactWideRail by remember { mutableStateOf(false) }
     var wideSplitEnabled by remember { mutableStateOf(UserApiKeyAuthManager.uiWideSplitEnabled) }
     var windowSupportsWide by remember { mutableStateOf(false) }
 
@@ -2291,6 +2293,7 @@ internal fun LinDoApp(
     var showCreateTopicSheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showActivitiesSheet by remember { mutableStateOf(false) }
+    var showMyTopicsSheet by remember { mutableStateOf(false) }
     var activitiesInitialTab by remember { mutableStateOf(UserActionFilterTab.ALL) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showPinnedTopicsSheet by remember { mutableStateOf(false) }
@@ -2418,6 +2421,7 @@ internal fun LinDoApp(
                 qrLoginSheetMode != null ||
                 showSiteVerifySheet ||
                 showNotificationsSheet ||
+                showMyTopicsSheet ||
                 showActivitiesSheet ||
                 showBookmarksSheet ||
                 showPinnedTopicsSheet ||
@@ -2738,6 +2742,7 @@ internal fun LinDoApp(
         showGlobalSearchSheet = false
         returnToGlobalSearchAfterInspect = false
         showNotificationsSheet = false
+        showMyTopicsSheet = false
         showActivitiesSheet = false
         showBookmarksSheet = false
         showPinnedTopicsSheet = false
@@ -2747,6 +2752,8 @@ internal fun LinDoApp(
         showAboutSheet = false
         showDebugDiagnosticsSheet = false
         showBadgesCenterSheet = false
+        badgesCenterUsername = null
+        showAppIconPage = false
         showPrivateMessagesSheet = false
         pmStart = null
         qrLoginSheetMode = null
@@ -2768,6 +2775,7 @@ internal fun LinDoApp(
         when (returnTarget) {
             MobileDetailReturnSheet.GlobalSearch -> showGlobalSearchSheet = true
             MobileDetailReturnSheet.Notifications -> showNotificationsSheet = true
+            MobileDetailReturnSheet.MyTopics -> showMyTopicsSheet = true
             MobileDetailReturnSheet.Activities -> showActivitiesSheet = true
             MobileDetailReturnSheet.Bookmarks -> showBookmarksSheet = true
             MobileDetailReturnSheet.PinnedTopics -> showPinnedTopicsSheet = true
@@ -2888,6 +2896,7 @@ internal fun LinDoApp(
         showBookmarksSheet = false
         showPinnedTopicsSheet = false
         showCloudDraftsSheet = false
+        showMyTopicsSheet = false
         showActivitiesSheet = false
         showNotificationsSheet = false
         showReadHistorySheet = false
@@ -3579,14 +3588,31 @@ internal fun LinDoApp(
     }
 
     fun switchMainTabSafely(targetTab: MainTab, fromNavigation: Boolean = true) {
+        val hadCoveringProfileSubPage =
+            showMyTopicsSheet ||
+                showActivitiesSheet ||
+                showBookmarksSheet ||
+                showReadHistorySheet ||
+                showCloudDraftsSheet ||
+                showFollowSheet ||
+                showAboutSheet ||
+                showDebugDiagnosticsSheet ||
+                showBadgesCenterSheet ||
+                showAppIconPage
+        if (fromNavigation && hadCoveringProfileSubPage) {
+            dismissCoveringSheets()
+        }
         if (fromNavigation && targetTab != currentTab) {
+            if (currentTab == MainTab.MESSAGES) {
+                messageLists.markLeftMessagesTab()
+            }
             mobileDetailReturnSheet = null
             returnOriginTab = null
         }
-        if (fromNavigation && messageLists.taps.record(targetTab) && isAuthorized &&
+        if (fromNavigation && isAuthorized && targetTab == MainTab.MESSAGES &&
             currentTab == MainTab.MESSAGES && (isWideLayout || !mobileShowingDetail)
         ) {
-            messageLists.jumpRequested = true
+            messageLists.reselectNonce++
         }
         if (currentTab == targetTab) {
             if (!isWideLayout && mobileShowingDetail) {
@@ -3597,7 +3623,11 @@ internal fun LinDoApp(
             }
             mobileDetailReturnSheet = null
             if (isFeedPaneCollapsed) isFeedPaneCollapsed = false
-            if (targetTab == MainTab.HOME) {
+            if (targetTab == MainTab.PROFILE && !hadCoveringProfileSubPage) {
+                if (profileList.firstVisibleItemIndex > 0 || profileList.firstVisibleItemScrollOffset > 0) {
+                    scope.launch { runCatching { profileList.animateScrollToItem(0) } }
+                }
+            } else if (targetTab == MainTab.HOME) {
                 val nowMs = System.currentTimeMillis()
                 val isDoubleTap = lastHomeTabTapAtMs > 0L &&
                     (nowMs - lastHomeTabTapAtMs) <= MAIN_TAB_DOUBLE_TAP_WINDOW_MS &&
@@ -4839,6 +4869,7 @@ internal fun LinDoApp(
         showGlobalSearchSheet ||
         showCreateTopicSheet ||
         showNotificationsSheet ||
+        showMyTopicsSheet ||
         showActivitiesSheet ||
         showBookmarksSheet ||
         showPinnedTopicsSheet ||
@@ -4917,6 +4948,10 @@ internal fun LinDoApp(
                 }
                 showNotificationsSheet -> {
                     showNotificationsSheet = false
+                    true
+                }
+                showMyTopicsSheet -> {
+                    showMyTopicsSheet = false
                     true
                 }
                 showActivitiesSheet -> {
@@ -5443,6 +5478,7 @@ internal fun LinDoApp(
                         MainTab.MESSAGES -> key(messageLists) {
                             CommunityMessagesScreen(
                                 chatUnread = chatUnreadCount > 0,
+                                chatUnreadCount = chatUnreadCount,
                                 isAuthorized = isAuthorized,
                                 username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
                                 globalUnreadCount = effectiveUnreadCount,
@@ -5525,6 +5561,7 @@ internal fun LinDoApp(
                                     UserApiKeyAuthManager.updateHomeSearchExpanded(it)
                                 },
                                 onOpenNotifications = { currentTab = MainTab.MESSAGES },
+                                onOpenMyTopics = { showMyTopicsSheet = true },
                                 onOpenActivities = {
                                     activitiesInitialTab = UserActionFilterTab.ALL
                                     showActivitiesSheet = true
@@ -5603,6 +5640,7 @@ internal fun LinDoApp(
                     val isCompactWideRail = maxWidth < 760.dp
                     SideEffect {
                         isWideLayout = useWideLayout
+                        compactWideRail = isCompactWideRail
                         windowSupportsWide = canUseWideLayout
                     }
                     LaunchedEffect(useWideLayout) {
@@ -6472,32 +6510,63 @@ internal fun LinDoApp(
                     )
                 }
 
+                val desktopProfileSubSheetStartPad = if (isWideLayout && !isAndroidRuntime) {
+                    when {
+                        macTitleBarInset > 0.dp -> 76.dp
+                        compactWideRail -> 64.dp
+                        else -> 72.dp
+                    }
+                } else {
+                    0.dp
+                }
+
+                if (showMyTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.MyTopics) {
+                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+                    val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
+                    if (showMyTopicsSheet) {
+                        UserMyTopicsSheet(
+                            username = uname,
+                            browse = browse,
+                            onDismiss = { showMyTopicsSheet = false },
+                            onSelectTopic = { tid, title ->
+                                showMyTopicsSheet = false
+                                openTopicById(tid, title, 1, returnSheet = MobileDetailReturnSheet.MyTopics)
+                            },
+                            modifier = Modifier.padding(start = desktopProfileSubSheetStartPad)
+                        )
+                    }
+                }
+
                 if (showActivitiesSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Activities) {
                     val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
                     val browse = remember(listSession, searchOwner, uname) { ActivityList(activitiesInitialTab) }
-                    if (showActivitiesSheet) UserActivitiesSheet(
-                        browse = browse,
-                        username = uname,
-                        onDismiss = { showActivitiesSheet = false },
-                        onSelectActivity = { tid, title, postNum ->
-                            showActivitiesSheet = false
-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Activities)
-                        }
-                    )
+                    if (showActivitiesSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+                        UserActivitiesSheet(
+                            browse = browse,
+                            username = uname,
+                            onDismiss = { showActivitiesSheet = false },
+                            onSelectActivity = { tid, title, postNum ->
+                                showActivitiesSheet = false
+                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Activities)
+                            }
+                        )
+                    }
                 }
 
                 if (showBookmarksSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Bookmarks) {
                     val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
                     val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
-                    if (showBookmarksSheet) UserBookmarksSheet(
-                        browse = browse,
-                        username = uname,
-                        onDismiss = { showBookmarksSheet = false },
-                        onSelectBookmark = { tid, title, postNum ->
-                            showBookmarksSheet = false
-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Bookmarks)
-                        }
-                    )
+                    if (showBookmarksSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+                        UserBookmarksSheet(
+                            browse = browse,
+                            username = uname,
+                            onDismiss = { showBookmarksSheet = false },
+                            onSelectBookmark = { tid, title, postNum ->
+                                showBookmarksSheet = false
+                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Bookmarks)
+                            }
+                        )
+                    }
                 }
 
                 if (showPinnedTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.PinnedTopics) {
@@ -6527,32 +6596,35 @@ internal fun LinDoApp(
 
                 if (showReadHistorySheet || mobileDetailReturnSheet == MobileDetailReturnSheet.ReadHistory) {
                     val browse = remember(listSession, searchOwner) { HistoryList() }
-                    if (showReadHistorySheet) UserReadHistorySheet(
-                        browse = browse,
-                        onDismiss = { showReadHistorySheet = false },
-                        onSelectTopic = { topic ->
-                            showReadHistorySheet = false
-                            openTopic(topic, returnSheet = MobileDetailReturnSheet.ReadHistory)
-                        }
-                    )
+                    if (showReadHistorySheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+                        UserReadHistorySheet(
+                            browse = browse,
+                            onDismiss = { showReadHistorySheet = false },
+                            onSelectTopic = { topic ->
+                                showReadHistorySheet = false
+                                openTopic(topic, returnSheet = MobileDetailReturnSheet.ReadHistory)
+                            }
+                        )
+                    }
                 }
 
                 if (showCloudDraftsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.CloudDrafts) {
                     val browse = remember(listSession, searchOwner) { LazyListState() }
-                    if (showCloudDraftsSheet) UserCloudDraftsSheet(
-                        listState = browse,
-                        onDismiss = { showCloudDraftsSheet = false },
-                        onOpenDraftTopic = { draft ->
-                            showCloudDraftsSheet = false
-                            when (CloudDraftKind.resolve(draft.action.trim(), draft.draftKey.trim())) {
-                                CloudDraftKind.PRIVATE_MESSAGE -> {
-                                    pmInitialRecipient = draft.recipients.takeIf { it.isNotBlank() }
-                                    pmInitialDraft = draft
-                                    showPrivateMessagesSheet = true
-                                }
-                                CloudDraftKind.EDIT_POST -> {
-                                    pendingEditDraft = draft
-                                }
+                    if (showCloudDraftsSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+                        UserCloudDraftsSheet(
+                            listState = browse,
+                            onDismiss = { showCloudDraftsSheet = false },
+                            onOpenDraftTopic = { draft ->
+                                showCloudDraftsSheet = false
+                                when (CloudDraftKind.resolve(draft.action.trim(), draft.draftKey.trim())) {
+                                    CloudDraftKind.PRIVATE_MESSAGE -> {
+                                        pmInitialRecipient = draft.recipients.takeIf { it.isNotBlank() }
+                                        pmInitialDraft = draft
+                                        showPrivateMessagesSheet = true
+                                    }
+                                    CloudDraftKind.EDIT_POST -> {
+                                        pendingEditDraft = draft
+                                    }
                                 CloudDraftKind.NEW_TOPIC -> {
                                     pendingNewTopicDraft = draft
                                     showCreateTopicSheet = true
@@ -6574,6 +6646,7 @@ internal fun LinDoApp(
                             }
                         }
                     )
+                    }
                 }
 
                 CommunityPanel(community, ::openWebPage)
@@ -6596,16 +6669,18 @@ internal fun LinDoApp(
                 if (showFollowSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Follow) {
                     val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
                     val browse = remember(listSession, searchOwner, uname) { FollowList() }
-                    if (showFollowSheet) UserFollowNetworkSheet(
-                        browse = browse,
-                        username = uname,
-                        onDismiss = { showFollowSheet = false },
-                        onInspectUser = { targetUser -> inspectedUsername = targetUser },
-                        onSelectActivity = { tid, title, postNum ->
-                            showFollowSheet = false
-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Follow)
-                        }
-                    )
+                    if (showFollowSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+                        UserFollowNetworkSheet(
+                            browse = browse,
+                            username = uname,
+                            onDismiss = { showFollowSheet = false },
+                            onInspectUser = { targetUser -> inspectedUsername = targetUser },
+                            onSelectActivity = { tid, title, postNum ->
+                                showFollowSheet = false
+                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Follow)
+                            }
+                        )
+                    }
                 }
 
 
@@ -9745,6 +9820,12 @@ internal fun CommunityHomeFeedPane(
             .background(paneSurfaceBg)
             .then(if (floatingGlassHeader) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
     ) {
+        // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
+        remember {
+            do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            CommunityCustomization.preferences
+            AppUpdateManager.checking
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!floatingGlassHeader) {
                 renderHomeTopHeader(inGlassBar = false)
@@ -10479,16 +10560,6 @@ internal fun messageBadgeTotal(forum: Int, chat: Int): Int =
     (forum.coerceAtLeast(0).toLong() + chat.coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
 internal val MessageBadgeRed = Color(0xFFD92D3F)
-private val ChatUnreadDotSize = 8.dp
-
-@Composable
-private fun ChatUnreadDot(modifier: Modifier = Modifier) {
-    val palette = LocalPalette.current
-    val dotColor = if (palette.isLightweight) Color(0xFFE05A56) else Color(0xFFEF4444)
-    Box(modifier.size(ChatUnreadDotSize).background(dotColor, CircleShape)
-        .semantics { contentDescription = "有未读聊天" })
-}
-
 @Composable
 internal fun LinDoSectionTabs(
     labels: List<String>,
@@ -10496,21 +10567,28 @@ internal fun LinDoSectionTabs(
     fontSize: TextUnit = 15.sp,
     unreadTabIndex: Int? = null,
     showUnreadDot: Boolean = false,
+    unreadBadgeCount: Int = 0,
     spacing: Dp = 18.dp,
     onSelect: (Int) -> Unit
 ) {
     val palette = LocalPalette.current
+    val density = LocalDensity.current
+    val effectiveBadgeCount = when {
+        unreadBadgeCount > 0 -> unreadBadgeCount
+        showUnreadDot -> 1
+        else -> 0
+    }
+    val reservedBadgeSlotWidth = with(density) { (29f * fontScale).dp }
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(spacing)
     ) {
         labels.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            // Reserve space inside the scroll viewport even after the dot clears.
-            val badgeSpace = if (index == unreadTabIndex) ChatUnreadDotSize + 2.dp else 0.dp
+            val hasBadgeSlot = index == unreadTabIndex
             val interactionSource = remember { MutableInteractionSource() }
             val hovered by interactionSource.collectIsHoveredAsState()
-            Box(
+            Row(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -10522,27 +10600,46 @@ internal fun LinDoSectionTabs(
                         onClick = { onSelect(index) }
                     )
                     .padding(horizontal = 3.dp),
-                contentAlignment = Alignment.Center
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = label,
-                    modifier = Modifier.padding(end = badgeSpace),
-                    fontSize = fontSize,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = when {
-                        selected -> palette.inkPrimary
-                        hovered -> palette.inkPrimary.copy(alpha = 0.88f)
-                        else -> palette.inkSecondary
-                    },
-                    maxLines = 1,
-                    softWrap = false
-                )
-                if (index == unreadTabIndex && showUnreadDot) {
-                    ChatUnreadDot(Modifier.align(Alignment.TopEnd).padding(top = 8.dp))
+                Box(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = fontSize,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            selected -> palette.inkPrimary
+                            hovered -> palette.inkPrimary.copy(alpha = 0.88f)
+                            else -> palette.inkSecondary
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (selected) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .width(14.dp)
+                                .height(3.dp)
+                                .background(palette.tabIndicatorColor, CircleShape)
+                        )
+                    }
                 }
-                if (selected) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(end = badgeSpace).width(14.dp).height(3.dp)
-                        .background(palette.tabIndicatorColor, CircleShape))
+                if (hasBadgeSlot) {
+                    // Reserve fixed trailing slot width so clearing the badge never shifts the tab label horizontally.
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .widthIn(min = reservedBadgeSlotWidth),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (effectiveBadgeCount > 0) {
+                            ChatUnreadCountBadge(count = effectiveBadgeCount)
+                        }
+                    }
                 }
             }
         }
@@ -12738,17 +12835,6 @@ internal fun CommunityTopicReaderPane(
         floorJumpState.replyReturnFloor == null &&
         resumedFloorBanner == null &&
         (posts.any { it.postNumber > 1 } || postCount >= 2)
-    val showMiniTimeline = windowWidthDp >= 820.dp &&
-        customPrefs.flatPostStreamLayout &&
-        !immersiveStyle.active &&
-        posts.isNotEmpty()
-    val timelineCreatedAt = detail?.topicMap?.createdAt?.takeIf { it.isNotBlank() }
-        ?: opFloorPost?.createdAtIso?.takeIf { it.isNotBlank() }
-        ?: summary.createdAtIso.ifBlank { opFloorPost?.createdAtText.orEmpty() }
-    val timelineLastAt = detail?.topicMap?.lastPostedAt?.takeIf { it.isNotBlank() }
-        ?: posts.lastOrNull()?.createdAtIso?.takeIf { it.isNotBlank() }
-        ?: summary.lastPostedAtIso.ifBlank { summary.lastPostedAt }
-
     val floorCounter: @Composable (Modifier) -> Unit = { modifier ->
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -12762,16 +12848,6 @@ internal fun CommunityTopicReaderPane(
                         resumedFloorBanner = null
                         jumpToFloor(firstReplyFloor, returnTo = 1)
                     }
-                )
-            }
-            if (showMiniTimeline) {
-                LindoReaderMiniTimelinePill(
-                    createdAtText = timelineCreatedAt,
-                    currentFloor = visibleFloorState.value,
-                    totalFloorCount = totalFloorCount,
-                    lastPostedAtText = timelineLastAt,
-                    inFloatingGlass = floatingActions,
-                    onClick = { showFloorNavigator = true }
                 )
             }
             TopicFloorCounterButton(
@@ -13856,9 +13932,9 @@ internal fun CommunityTopicReaderPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(LinDoIcons.Edit, null, Modifier.size(14.dp), tint = palette.brandGold)
+                        Icon(LinDoIcons.Edit, contentDescription = "编辑主贴", modifier = Modifier.size(14.dp), tint = palette.brandGold)
                         Text(
-                            text = if (loadingOpEdit) "加载主贴…" else "编辑主贴",
+                            text = if (loadingOpEdit) "加载…" else "主贴",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary,
@@ -14700,7 +14776,7 @@ private fun TopicReaderFloatingBottomActions(
                         tint = palette.brandGold
                     )
                     Text(
-                        text = if (loadingOpEdit) "加载…" else "编辑主贴",
+                        text = if (loadingOpEdit) "加载…" else "主贴",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.inkPrimary,
@@ -17038,6 +17114,12 @@ internal fun CommunityDiscoverScreen(
             .background(if (discoverFloatingGlass) palette.cardSurface else palette.canvas)
             .then(if (discoverFloatingGlass) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
     ) {
+        // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
+        remember {
+            do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            CommunityCustomization.preferences
+            AppUpdateManager.checking
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!discoverFloatingGlass) {
                 renderDiscoverHeader()
@@ -17655,6 +17737,7 @@ internal fun CommunityMessagesScreen(
     isAuthorized: Boolean,
     username: String,
     chatUnread: Boolean = false,
+    chatUnreadCount: Int = 0,
     globalUnreadCount: Int = 0,
     selectedSubTab: MessagesSubTab? = null,
     onSelectSubTab: ((MessagesSubTab) -> Unit)? = null,
@@ -17726,9 +17809,16 @@ internal fun CommunityMessagesScreen(
     var lastHandledExternalRefresh by remember { mutableIntStateOf(externalRefreshNonce) }
     var manualRecoveryRequested by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var hasPendingNewNotifications by remember(lists) { mutableStateOf(false) }
+    val triggerRefreshCurrentSubTab: () -> Unit = {
+        hasPendingNewNotifications = false
+        manualRecoveryRequested = true
+        reloadToken++
+    }
     LaunchedEffect(externalRefreshNonce, isAuthorized, subTab) {
         if (externalRefreshNonce != lastHandledExternalRefresh && isAuthorized && subTab != MessagesSubTab.CHAT) {
             lastHandledExternalRefresh = externalRefreshNonce
+            hasPendingNewNotifications = false
             reloadToken++
         }
     }
@@ -17739,7 +17829,15 @@ internal fun CommunityMessagesScreen(
         val visibleUnread = notifications.count { !it.read }
         if (globalUnreadCount > visibleUnread && lastAutoReloadUnread != globalUnreadCount) {
             lastAutoReloadUnread = globalUnreadCount
-            reloadToken++
+            if (notifListState.isAtStart()) {
+                hasPendingNewNotifications = false
+                reloadToken++
+            } else {
+                // User is reading deeper notifications: never yank scroll to 0 or wipe page 2; show floating pill instead.
+                hasPendingNewNotifications = true
+            }
+        } else if (globalUnreadCount <= visibleUnread) {
+            hasPendingNewNotifications = false
         }
     }
     LaunchedEffect(isLoading, loadError) {
@@ -17817,9 +17915,17 @@ internal fun CommunityMessagesScreen(
         loadMoreNotifError = false
         loadMorePmError = false
         if (!isAuthorized) return@LaunchedEffect
+        if (subTab == MessagesSubTab.CHAT) return@LaunchedEffect
+        val (fromCrossTab, crossTabStale) = lists.consumeCrossTabEntry(
+            isPrivateMessages = subTab == MessagesSubTab.PRIVATE_MESSAGES
+        )
         val canResume = when (subTab) {
-            MessagesSubTab.NOTIFICATIONS -> lists.notifications.canResumeNotifications(globalUnreadCount)
-            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages()
+            MessagesSubTab.NOTIFICATIONS -> lists.notifications.canResumeNotifications(
+                globalUnreadCount = globalUnreadCount,
+                fromCrossTab = fromCrossTab,
+                crossTabStale = crossTabStale
+            )
+            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages(crossTabStale = crossTabStale)
             MessagesSubTab.CHAT -> return@LaunchedEffect
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
@@ -17828,6 +17934,7 @@ internal fun CommunityMessagesScreen(
         }
         val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
+        hasPendingNewNotifications = false
         isLoading = true
         loadError = null
         try {
@@ -17847,7 +17954,7 @@ internal fun CommunityMessagesScreen(
                         pageSizeLimit = 60
                     )
                 )
-                if (reloadToken != 0 && !notifListState.isAtStart()) {
+                if (!notifListState.isAtStart()) {
                     notifListState.requestScrollToItem(0)
                 }
             } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES) {
@@ -17860,7 +17967,7 @@ internal fun CommunityMessagesScreen(
                     privateMessages = loadedPm
                     pmPage = 0
                     hasMorePm = loadedPm.size >= 20
-                    if (reloadToken != 0 && !pmListState.isAtStart()) {
+                    if (!pmListState.isAtStart()) {
                         pmListState.requestScrollToItem(0)
                     }
                 }
@@ -17913,33 +18020,25 @@ internal fun CommunityMessagesScreen(
         }
     }
 
-    // Only consume an explicit jump once. New rows must never drag a reader out of history.
     val activeListState = if (subTab == MessagesSubTab.PRIVATE_MESSAGES) pmListState else notifListState
-    val unreadIndex = when (subTab) {
-        MessagesSubTab.NOTIFICATIONS -> remember(filteredNotifications) { filteredNotifications.indexOfFirst { !it.read } }
-        MessagesSubTab.PRIVATE_MESSAGES -> remember(privateMessages) {
-            derivedStateOf {
-                ScreenTrackEngine.localReadVersion
-                LinuxDoRepository.readTopicsVersion
-                privateMessages.indexOfFirst(::isTopicUnreadInFeed)
+    val animationsEnabled = LocalLinDoAnimations.current
+    var lastHandledReselectNonce by remember(lists) { mutableIntStateOf(lists.reselectNonce) }
+    var lastScrollToTopAtMs by remember(lists) { mutableStateOf(0L) }
+    LaunchedEffect(lists.reselectNonce) {
+        if (lists.reselectNonce != lastHandledReselectNonce) {
+            lastHandledReselectNonce = lists.reselectNonce
+            if (isAuthorized && !isLoading && subTab != MessagesSubTab.CHAT) {
+                if (!activeListState.isAtStart()) {
+                    lastScrollToTopAtMs = System.currentTimeMillis()
+                    if (animationsEnabled) {
+                        runCatching { activeListState.animateScrollToItem(0) }
+                    } else {
+                        activeListState.scrollToItem(0)
+                    }
+                } else if (System.currentTimeMillis() - lastScrollToTopAtMs >= 420L) {
+                    triggerRefreshCurrentSubTab()
+                }
             }
-        }.value
-        MessagesSubTab.CHAT -> -1
-    }
-    val errorRow = subTab == MessagesSubTab.NOTIFICATIONS && loadError != null && notifications.isNotEmpty()
-    val jumpIndex = if (unreadIndex < 0) 0 else unreadIndex + if (errorRow) 1 else 0
-    val showMessageJump by remember(activeListState, jumpIndex) {
-        derivedStateOf {
-            activeListState.firstVisibleItemIndex != jumpIndex || activeListState.firstVisibleItemScrollOffset > 0
-        }
-    }
-    DisposableEffect(lists, subTab, categoryFilter) {
-        onDispose { lists.jumpRequested = false }
-    }
-    LaunchedEffect(lists.jumpRequested, isLoading) {
-        if (lists.jumpRequested && !isLoading) {
-            lists.jumpRequested = false
-            if (isAuthorized && subTab != MessagesSubTab.CHAT) activeListState.requestScrollToItem(jumpIndex)
         }
     }
 
@@ -18011,16 +18110,6 @@ internal fun CommunityMessagesScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    if (isAuthorized && subTab != MessagesSubTab.CHAT && showMessageJump) {
-                        TextButton(onClick = { lists.jumpRequested = true }) {
-                            Text(
-                                text = if (unreadIndex >= 0) LinDoMessagesCopy.LATEST_UNREAD.text else LinDoMessagesCopy.BACK_TO_TOP.text,
-                                color = palette.inkSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
                     when {
                         !isAuthorized -> TextButton(onClick = onRequestLogin) {
                             Text(LinDoCommonCopy.LOGIN.text, color = palette.activeChipText)
@@ -18031,10 +18120,7 @@ internal fun CommunityMessagesScreen(
                             isRefreshing = isLoading,
                             failed = loadError != null,
                             onMarkAll = { showMarkAllConfirm = true },
-                            onRefresh = {
-                                manualRecoveryRequested = true
-                                reloadToken++
-                            }
+                            onRefresh = triggerRefreshCurrentSubTab
                         )
                         else -> PrivateMessageActions(
                             onWrite = { onManagePrivateMessages(PrivateMailboxStart(username, mode = PrivateMessagesViewMode.COMPOSER)) },
@@ -18055,8 +18141,18 @@ internal fun CommunityMessagesScreen(
                 }
                 if (isAuthorized) {
                     val subTabs = MessagesSubTab.entries
-                    LinDoSectionTabs(subTabs.map { it.labelCopy.text }, subTabs.indexOf(subTab),
-                        unreadTabIndex = subTabs.indexOf(MessagesSubTab.CHAT), showUnreadDot = chatUnread) { idx ->
+                    val resolvedChatBadgeCount = when {
+                        chatUnreadCount > 0 -> chatUnreadCount
+                        chatUnread -> 1
+                        else -> 0
+                    }
+                    LinDoSectionTabs(
+                        labels = subTabs.map { it.labelCopy.text },
+                        selectedIndex = subTabs.indexOf(subTab),
+                        unreadTabIndex = subTabs.indexOf(MessagesSubTab.CHAT),
+                        showUnreadDot = resolvedChatBadgeCount > 0,
+                        unreadBadgeCount = resolvedChatBadgeCount
+                    ) { idx ->
                         val target = subTabs.getOrElse(idx) { MessagesSubTab.NOTIFICATIONS }
                         if (target == MessagesSubTab.CHAT) {
                             onOpenWebUrl("https://linux.do/chat")
@@ -18140,6 +18236,14 @@ internal fun CommunityMessagesScreen(
                     LinearShimmerTopicSkeletonList()
                 }
             } else {
+                MessagesPullRefreshBox(
+                    listState = pmListState,
+                    isEmpty = rows.isEmpty(),
+                    isRefreshing = isLoading,
+                    topClearance = messagesTopClearance,
+                    floatingGlassHeader = messagesFloatingGlass,
+                    onRefresh = triggerRefreshCurrentSubTab
+                ) {
                 LazyColumn(
                     state = pmListState,
                     modifier = Modifier
@@ -18198,6 +18302,7 @@ internal fun CommunityMessagesScreen(
                         }
                     }
                 }
+                }
             }
         } else {
             // Keep the skeleton outside LazyColumn. Its previous provider must not drop
@@ -18210,6 +18315,16 @@ internal fun CommunityMessagesScreen(
                     LinearShimmerTopicSkeletonList()
                 }
             } else {
+                MessagesPullRefreshBox(
+                    listState = notifListState,
+                    isEmpty = filteredNotifications.isEmpty(),
+                    isRefreshing = isLoading,
+                    topClearance = messagesTopClearance,
+                    floatingGlassHeader = messagesFloatingGlass,
+                    onRefresh = triggerRefreshCurrentSubTab,
+                    showPendingNewPill = hasPendingNewNotifications && !notifListState.isAtStart(),
+                    onClickPendingNewPill = triggerRefreshCurrentSubTab
+                ) {
                 LazyColumn(
                     state = notifListState,
                     modifier = Modifier
@@ -18372,6 +18487,7 @@ internal fun CommunityMessagesScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -18462,6 +18578,7 @@ internal fun CommunityProfileScreen(
     onChangeFontScale: (Float) -> Unit,
     onToggleAnimations: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenMyTopics: () -> Unit = {},
     onOpenActivities: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenReadHistory: () -> Unit = {},
@@ -18558,6 +18675,12 @@ internal fun CommunityProfileScreen(
             .background(if (profileFloatingGlass) palette.cardSurface else palette.canvas)
             .then(if (profileFloatingGlass) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
     ) {
+        // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
+        remember {
+            do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            CommunityCustomization.preferences
+            AppUpdateManager.checking
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!profileFloatingGlass) {
                 // 顶栏：我的 + 昼夜主题切换（小太阳/月亮），圆形悬停热区对齐 34dp
@@ -18593,9 +18716,9 @@ internal fun CommunityProfileScreen(
                 ) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val fontScale = LocalDensity.current.fontScale
-                        val shortcutWidth = 304.dp * fontScale
-                        val inlineShortcuts = isAuthorized && maxWidth >= 576.dp * fontScale
-                        val stackShortcutLabels = !inlineShortcuts && maxWidth < shortcutWidth
+                        val shortcutWidth = 384.dp * fontScale
+                        val inlineShortcuts = isAuthorized && maxWidth >= 640.dp * fontScale
+                        val stackShortcutLabels = !inlineShortcuts && maxWidth < 432.dp * fontScale
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             maxItemsInEachRow = if (inlineShortcuts) 2 else 1,
@@ -18734,6 +18857,10 @@ internal fun CommunityProfileScreen(
                             }
 
                             val topActions = listOf(
+                                Triple("我的帖子", LinDoIcons.BookOpen) {
+                                    if (isAuthorized) onOpenMyTopics()
+                                    else promptGuest(GuestGateScenario.ACTIVITIES)
+                                },
                                 Triple(LinDoMessagesCopy.QUICK_BOOKMARKS.text, LinDoIcons.Bookmark) {
                                     if (isAuthorized) onOpenBookmarks()
                                     else promptGuest(GuestGateScenario.BOOKMARKS_CENTER)
@@ -18768,9 +18895,11 @@ internal fun CommunityProfileScreen(
                                         Icon(iconVec, null, Modifier.size(18.dp), tint = palette.inkPrimary)
                                         Text(
                                             text = label,
-                                            fontSize = 13.sp,
+                                            fontSize = if (stackShortcutLabels) 12.sp else 12.8.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = palette.inkSecondary
+                                            color = palette.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     if (stackShortcutLabels) {
@@ -18909,7 +19038,7 @@ internal fun CommunityProfileScreen(
             item {
                 val fontScalePreset = ReaderFontScalePreset.fromScale(fontScale)
                 Column(Modifier.fillMaxWidth().background(palette.cardSurface)) {
-                    LinDoGroupHeader(text = LinDoMessagesCopy.SECTION_APPEARANCE.text)
+                    LinDoGroupHeader(text = "外观与动效")
                     ExpandableSetting(LinDoIcons.Sun, "外观", appearanceLabel(AppAppearance.appearance),
                         valueVisual = { SettingsAppearanceVisual(AppAppearance.appearance, palette.inkSecondary) }) {
                         AppearanceChoices(AppAppearance.appearance, AppAppearance::selectAppearance)
@@ -18936,9 +19065,9 @@ internal fun CommunityProfileScreen(
                             )
                             Text(
                                 text = if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                    "保留主题色，关闭装饰动效并隐藏零度娘"
+                                    "保留主题色，自动关闭装饰动效并隐藏看板娘形象"
                                 } else {
-                                    "标准主题（默认）：保留毛玻璃质感、品牌主题色与完整社区视觉特效"
+                                    "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"
                                 },
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
@@ -18959,7 +19088,7 @@ internal fun CommunityProfileScreen(
                         LinDoSettingRow(
                             icon = LinDoIcons.AppsGrid,
                             title = LinDoMessagesCopy.ROW_APP_ICON.text,
-                            showDivider = false,
+                            showDivider = true,
                             onClick = onOpenAppIcon,
                             trailing = {
                                 val hideMascotNow = LocalLinDoHideMascot.current
@@ -18975,8 +19104,14 @@ internal fun CommunityProfileScreen(
                             }
                         )
                     }
+                    AppearanceMotionSwitchesSection(
+                        enableAnimations = enableAnimations,
+                        onToggleAnimations = onToggleAnimations,
+                        showBottomDivider = false
+                    )
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "阅读")
+
+                    LinDoGroupHeader(text = "阅读与排版")
                     ExpandableSetting(
                         if (isCompactFeed) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
                         LinDoMessagesCopy.ROW_HOME_FEED_VIEW.text,
@@ -19002,24 +19137,16 @@ internal fun CommunityProfileScreen(
                         valueVisual = { SettingsFontPreview(fontScalePreset.scale, palette.inkSecondary) }) {
                         SettingsFontSlider(fontScalePreset) { onChangeFontScale(it.scale) }
                     }
-                    PostTimeSetting()
+                    ReadingPreferencesSwitchesSection()
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "定制")
-                    CustomizationSetting()
+
+                    LinDoGroupHeader(text = "导航与交互")
+                    NavigationInteractionSettingsSection()
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "通用")
+
+                    LinDoGroupHeader(text = "网络与系统")
                     if (!isAuthorized) GuestPreferenceRow()
                     NetworkRoutingSetting()
-
-                    SettingsToggleRow(
-                        icon = LinDoIcons.Sparkles,
-                        title = LinDoMessagesCopy.ROW_ANIMATIONS.text,
-                        checked = if (palette.isLightweight) false else enableAnimations,
-                        hint = if (palette.isLightweight) "轻量主题已自动关闭" else null,
-                        enabled = !palette.isLightweight
-                    ) {
-                        if (it != enableAnimations) onToggleAnimations()
-                    }
 
                     // 3.5 清理本地缓存（支持仅清缓存或一并清理诊断日志）
                     var showClearCacheDialog by remember { mutableStateOf(false) }
@@ -23151,6 +23278,8 @@ internal fun GlobalSearchModalSheet(
     var loadMoreJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var completedQuery by remember { mutableStateOf(savedState?.takeIf { it.completed }?.effectiveQuery) }
     var skipInitialRestoredFetch by remember { mutableStateOf(savedState?.completed == true) }
+    var resolvingDirectLink by remember { mutableStateOf(false) }
+    val recognizedLink = remember(query) { do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink(query) }
     val searchScopeCoroutine = rememberCoroutineScope()
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = savedState?.firstVisibleItemIndex ?: 0,
@@ -23233,6 +23362,36 @@ internal fun GlobalSearchModalSheet(
     DisposableEffect(Unit) { onDispose { saveOnExit() } }
 
 
+    fun openDirectLink(target: do_.linux.lindo.core.site.PastedLinuxDoLinkTarget) {
+        authorSuggestVisible = false
+        keyboardController?.hide()
+        when (target) {
+            is do_.linux.lindo.core.site.PastedLinuxDoLinkTarget.Topic -> {
+                onSelectResult(
+                    target.topicId,
+                    LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(target.topicId),
+                    target.postNumber
+                )
+            }
+            is do_.linux.lindo.core.site.PastedLinuxDoLinkTarget.Post -> {
+                if (resolvingDirectLink) return
+                resolvingDirectLink = true
+                loadError = null
+                searchScopeCoroutine.launch {
+                    try {
+                        resolvePastedSearchPostPermalink(
+                            postId = target.postId,
+                            onResolved = onSelectResult,
+                            onFailed = { msg -> loadError = msg }
+                        )
+                    } finally {
+                        resolvingDirectLink = false
+                    }
+                }
+            }
+        }
+    }
+
     fun performSearch(
         targetQuery: String = query,
         isManualRetry: Boolean = false,
@@ -23240,8 +23399,14 @@ internal fun GlobalSearchModalSheet(
         targetOrder: SearchSortOrder = sortOrder
     ) {
         if (!isManualRetry) {
+            if (inputComposing) return
+            val directTarget = do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink(targetQuery)
+            if (directTarget != null) {
+                openDirectLink(directTarget)
+                return
+            }
             val nextEffective = effectiveSubmittedSearchQuery(targetQuery, targetScope)
-            if (inputComposing || nextEffective.isBlank()) return
+            if (nextEffective.isBlank()) return
             if (targetQuery.trim().isNotEmpty()) {
                 RecentSearches.record(historyOwner, targetQuery)
             }
@@ -23609,6 +23774,7 @@ internal fun GlobalSearchModalSheet(
                                 searchFieldValue = TextFieldValue("")
                                 submittedQuery = ""
                                 appliedQuery = ""
+                                loadError = null
                                 loadMoreJob?.cancel()
                                 focusRequester.requestFocus()
                             }) {
@@ -23622,14 +23788,19 @@ internal fun GlobalSearchModalSheet(
                         }
                     }
 
-                    val canSubmitSearch = !inputComposing && effectiveSubmittedSearchQuery(query, searchScope).isNotBlank()
+                    val canSubmitSearch = !inputComposing && !resolvingDirectLink &&
+                        (recognizedLink != null || effectiveSubmittedSearchQuery(query, searchScope).isNotBlank())
                     TextButton(
                         enabled = canSubmitSearch,
                         onClick = { performSearch() },
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = LinDoCommonCopy.SEARCH.text,
+                            text = if (recognizedLink != null) {
+                                if (resolvingDirectLink) "解析中" else "直达"
+                            } else {
+                                LinDoCommonCopy.SEARCH.text
+                            },
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (canSubmitSearch) palette.activeChipText else palette.inkTertiary
@@ -23931,6 +24102,16 @@ internal fun GlobalSearchModalSheet(
             contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
         ) {
             val recentTerms = RecentSearches.entries(historyOwner)
+            if (recognizedLink != null) {
+                item(key = "direct_topic_link") {
+                    SearchDirectTopicLinkCard(
+                        target = recognizedLink,
+                        resolving = resolvingDirectLink,
+                        onClick = { openDirectLink(recognizedLink) },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
             if (query.isBlank() && recentTerms.isNotEmpty()) {
                 item(key = "search_history_header") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -23948,7 +24129,7 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             }
-            if (draftChanged) {
+            if (draftChanged && recognizedLink == null) {
                 item { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
                 return@LazyColumn
             }
@@ -24039,7 +24220,7 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             }
-            if (appliedQuery.isBlank() && results.isEmpty() && userHits.isEmpty() && !isSearching && loadError == null) {
+            if (appliedQuery.isBlank() && results.isEmpty() && userHits.isEmpty() && !isSearching && loadError == null && recognizedLink == null) {
                 if (searchScope == GlobalSearchScope.USERS) {
                     item {
                         Box(
@@ -25308,69 +25489,51 @@ internal fun FeedbackGuideDialog(
     onMessageAuthor: () -> Unit,
     onOpenGitHubIssues: () -> Unit
 ) {
-    val palette = LocalPalette.current
     if (do_.linux.lindo.ui.components.LocalIsWebModalActive.current) return
     LaunchedEffect(Unit) {
         LinDoDiagnosticLogger.recordBreadcrumb("UI", "dialog=Feedback")
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.cardSurface,
-        shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(20.dp),
-        title = { LinDoScaledPopupContent { LinDoDialogTitle("问题与建议反馈") } },
-        text = {
-            LinDoScaledPopupContent {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "选择常用渠道查看更新说明、私信交流或提交反馈：",
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = palette.inkSecondary
-                    )
-                    FeedbackGuideOptionRow(
-                        icon = LinDoIcons.Megaphone,
-                        title = "社区主贴与更新日志",
-                        subtitle = "应用内直接打开 Lindo 官方主贴，查看说明与留言反馈",
-                        testTag = "feedback_row_community_topic",
-                        onClick = {
-                            onDismiss()
-                            onOpenFeedbackTopic()
-                        }
-                    )
-                    FeedbackGuideOptionRow(
-                        icon = LinDoIcons.MessageCircle,
-                        title = "私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
-                        subtitle = "通过站内原生私信直接沟通问题与功能建议",
-                        testTag = "feedback_row_pm_author",
-                        onClick = {
-                            onDismiss()
-                            onMessageAuthor()
-                        }
-                    )
-                    FeedbackGuideOptionRow(
-                        icon = LinDoIcons.ExternalLink,
-                        title = "前往 GitHub Issues",
-                        subtitle = "提交 Bug 复现步骤、日志或开源功能建议",
-                        testTag = "feedback_row_github_issues",
-                        onClick = {
-                            onDismiss()
-                            onOpenGitHubIssues()
-                        }
-                    )
+    SettingsPanel(
+        title = "问题与建议反馈",
+        onDismiss = onDismiss,
+        showCloseIcon = true
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            FeedbackGuideOptionRow(
+                icon = LinDoIcons.BookOpen,
+                title = "社区主贴与更新日志",
+                subtitle = "应用内打开官方主贴，查看版本说明与留言交流",
+                testTag = "feedback_row_community_topic",
+                showDivider = true,
+                onClick = {
+                    onDismiss()
+                    onOpenFeedbackTopic()
                 }
-            }
-        },
-        confirmButton = {
-            LinDoScaledPopupContent {
-                TextButton(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.textButtonColors(contentColor = palette.inkSecondary)
-                ) {
-                    Text("关闭")
+            )
+            FeedbackGuideOptionRow(
+                icon = LinDoIcons.MessageCircle,
+                title = "私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
+                subtitle = "通过站内私信直接沟通问题与建议",
+                testTag = "feedback_row_pm_author",
+                showDivider = true,
+                onClick = {
+                    onDismiss()
+                    onMessageAuthor()
                 }
-            }
+            )
+            FeedbackGuideOptionRow(
+                icon = LinDoIcons.ExternalLink,
+                title = "前往 GitHub Issues",
+                subtitle = "提交 Bug 复现步骤或功能提案",
+                testTag = "feedback_row_github_issues",
+                showDivider = false,
+                onClick = {
+                    onDismiss()
+                    onOpenGitHubIssues()
+                }
+            )
         }
-    )
+    }
 }
 
 @Composable
@@ -25379,65 +25542,58 @@ private fun FeedbackGuideOptionRow(
     title: String,
     subtitle: String,
     testTag: String,
+    showDivider: Boolean,
     onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
-    val rowShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(12.dp)
-    val badgeShape = if (palette.isLightweight) RectangleShape else CircleShape
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag)
-            .clip(rowShape)
-            .background(palette.subtleSurface)
-            .border(0.5.dp, palette.hairline, rowShape)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
+    Column(Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .size(34.dp)
-                .clip(badgeShape)
-                .background(palette.tonalPill),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .testTag(testTag)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .rowClickable(onClick = onClick)
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                modifier = Modifier.size(17.dp),
-                tint = palette.brandGold
+                modifier = Modifier.size(18.dp),
+                tint = palette.inkSecondary
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 14.2.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 16.5.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = palette.inkTertiary
             )
         }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                color = palette.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         }
-        Icon(
-            imageVector = LinDoIcons.ChevronRight,
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = palette.inkTertiary
-        )
     }
 }
 
@@ -26227,88 +26383,7 @@ internal fun PublicUserCardSheet(
 
         LinDoPageTopBar(
             title = LinDoMessagesCopy.PUBLIC_USER_PROFILE_TITLE.text,
-            onBack = onDismiss,
-            trailingContent = {
-                if (!isViewingSelf) {
-                    TextButton(
-                        enabled = !isTogglingFollow,
-                        onClick = {
-                            if (!UserApiKeyAuthManager.isAuthorized()) {
-                                requestGuestLogin?.invoke(
-                                    LinDoAuthCopy.GUEST_FOLLOW_USER_TITLE.text,
-                                    LinDoAuthCopy.GUEST_FOLLOW_USER_SUBTITLE.format(username)
-                                )
-                                return@TextButton
-                            }
-                            if (isTogglingFollow) return@TextButton
-                            val prevFollow = isFollowingUser
-                            val targetFollow = !prevFollow
-                            followActionError = null
-                            isFollowingUser = targetFollow
-                            isTogglingFollow = true
-                            scope.launch {
-                                try {
-                                    val ok = LinuxDoRepository.toggleFollowUser(username, follow = targetFollow)
-                                    if (!ok) {
-                                        isFollowingUser = prevFollow
-                                        followActionError = LinuxDoRepository.lastMutationErrorOr(
-                                            if (targetFollow) {
-                                                LinDoMessagesCopy.FOLLOW_FAILED_RETRY.text
-                                            } else {
-                                                LinDoMessagesCopy.UNFOLLOW_FAILED_RETRY.text
-                                            }
-                                        )
-                                    }
-                                } finally {
-                                    isTogglingFollow = false
-                                }
-                            }
-                        }
-                    ) {
-                        Text(
-                            text = if (isFollowingUser) {
-                                LinDoMessagesCopy.FOLLOWING_BTN.text
-                            } else {
-                                LinDoMessagesCopy.FOLLOW_PLUS_BTN.text
-                            },
-                            color = when {
-                                isTogglingFollow -> palette.inkTertiary
-                                isFollowingUser -> palette.inkSecondary
-                                else -> palette.brandGold
-                            },
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    TextButton(onClick = { onSendPrivateMessage(username) }) {
-                        Text(LinDoMessagesCopy.SEND_PM_SHORT.text, color = palette.inkPrimary)
-                    }
-                    if (onStartDirectChat != null && cardProfile?.canChatUser != false) {
-                        var isStartingChat by remember(username) { mutableStateOf(false) }
-                        TextButton(
-                            enabled = !isStartingChat,
-                            onClick = {
-                                if (isStartingChat) return@TextButton
-                                followActionError = null
-                                isStartingChat = true
-                                scope.launch {
-                                    try {
-                                        onStartDirectChat(username).onFailure { err ->
-                                            followActionError = err.message ?: "无法向该用户发起聊天"
-                                        }
-                                    } finally {
-                                        isStartingChat = false
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(
-                                text = "发起聊天",
-                                color = if (isStartingChat) palette.inkTertiary else palette.inkPrimary
-                            )
-                        }
-                    }
-                }
-            }
+            onBack = onDismiss
         )
         followActionError?.let { msg ->
             LinDoFeedbackRow(
@@ -26325,9 +26400,11 @@ internal fun PublicUserCardSheet(
             item(key = "profile_identity") {
                 val displayName = p?.displayName?.ifBlank { username } ?: username
                 val distinctHandle = !displayName.equals(username, ignoreCase = true)
+                var isStartingChat by remember(username) { mutableStateOf(false) }
+
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     GoogleAccountRingAvatar(
@@ -26337,8 +26414,8 @@ internal fun PublicUserCardSheet(
                         animatedAvatar = p?.animatedAvatar,
                         primaryGroupName = p?.primaryGroupName,
                         flair = p?.flair,
-                        avatarSize = 58.dp,
-                        strokeWidth = 2.2.dp
+                        avatarSize = 54.dp,
+                        strokeWidth = 2.dp
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
@@ -26346,7 +26423,7 @@ internal fun PublicUserCardSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                displayName, fontSize = 20.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = palette.inkPrimary,
+                                displayName, fontSize = 18.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, color = palette.inkPrimary,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                             )
                             if (p?.moderator == true) {
@@ -26361,17 +26438,15 @@ internal fun PublicUserCardSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (distinctHandle) {
-                                    Text(
-                                        LinDoCommonCopy.AT_USERNAME.format(username),
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 15.5.sp,
-                                        color = palette.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                }
+                                Text(
+                                    LinDoCommonCopy.AT_USERNAME.format(username),
+                                    fontSize = 12.2.sp,
+                                    lineHeight = 15.5.sp,
+                                    color = palette.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
                                 p?.takeIf { it.trustLevel != null }?.let { profile ->
                                     Text(
                                         text = profile.trustLevelName,
@@ -26392,19 +26467,143 @@ internal fun PublicUserCardSheet(
                         }
                         p?.title?.takeIf { it.isNotBlank() }?.let { UserTitleTag(title = it) }
                     }
+
+                    if (!isViewingSelf) {
+                        if (isLoading && p == null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(58.dp)
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.subtleSurface)
+                                )
+                                Box(
+                                    Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.subtleSurface)
+                                )
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val actionShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(actionShape)
+                                        .background(if (isFollowingUser) palette.subtleSurface else palette.publishBtnBg)
+                                        .clickable(enabled = !isTogglingFollow, role = Role.Button) {
+                                            if (!UserApiKeyAuthManager.isAuthorized()) {
+                                                requestGuestLogin?.invoke(
+                                                    LinDoAuthCopy.GUEST_FOLLOW_USER_TITLE.text,
+                                                    LinDoAuthCopy.GUEST_FOLLOW_USER_SUBTITLE.format(username)
+                                                )
+                                                return@clickable
+                                            }
+                                            if (isTogglingFollow) return@clickable
+                                            val prevFollow = isFollowingUser
+                                            val targetFollow = !prevFollow
+                                            followActionError = null
+                                            isFollowingUser = targetFollow
+                                            isTogglingFollow = true
+                                            scope.launch {
+                                                try {
+                                                    val ok = LinuxDoRepository.toggleFollowUser(username, follow = targetFollow)
+                                                    if (!ok) {
+                                                        isFollowingUser = prevFollow
+                                                        followActionError = LinuxDoRepository.lastMutationErrorOr(
+                                                            if (targetFollow) {
+                                                                LinDoMessagesCopy.FOLLOW_FAILED_RETRY.text
+                                                            } else {
+                                                                LinDoMessagesCopy.UNFOLLOW_FAILED_RETRY.text
+                                                            }
+                                                        )
+                                                    }
+                                                } finally {
+                                                    isTogglingFollow = false
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isFollowingUser) {
+                                            LinDoMessagesCopy.FOLLOWING_BTN.text
+                                        } else {
+                                            LinDoMessagesCopy.FOLLOW_PLUS_BTN.text
+                                        },
+                                        fontSize = 12.2.sp,
+                                        color = when {
+                                            isTogglingFollow -> palette.inkTertiary
+                                            isFollowingUser -> palette.inkSecondary
+                                            else -> palette.publishBtnContent
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(actionShape)
+                                        .background(palette.subtleSurface)
+                                        .clickable(role = Role.Button) { onSendPrivateMessage(username) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = LinDoIcons.Inbox,
+                                        contentDescription = LinDoMessagesCopy.SEND_PM_SHORT.text,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = palette.inkPrimary
+                                    )
+                                }
+
+                                if (onStartDirectChat != null && cardProfile?.canChatUser != false) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(actionShape)
+                                            .background(palette.subtleSurface)
+                                            .clickable(enabled = !isStartingChat, role = Role.Button) {
+                                                if (isStartingChat) return@clickable
+                                                followActionError = null
+                                                isStartingChat = true
+                                                scope.launch {
+                                                    try {
+                                                        onStartDirectChat(username).onFailure { err ->
+                                                            followActionError = err.message ?: "无法向该用户发起聊天"
+                                                        }
+                                                    } finally {
+                                                        isStartingChat = false
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = LinDoIcons.MessageCircle,
+                                            contentDescription = "发起聊天",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = if (isStartingChat) palette.inkTertiary else palette.inkPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (isLoading && cardProfile == null) {
-                item(key = "loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 36.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LinDoLoadingIndicator(label = LinDoCommonCopy.LOADING.text)
-                    }
-                }
+                publicUserProfileInPlaceSkeletonItems()
             } else if (loadError != null && cardProfile == null) {
                 item(key = "error") {
                     LinDoLoadFailure(loadError!!, onRetry = {
@@ -26566,35 +26765,18 @@ internal fun PublicUserCardSheet(
                 }
 
                 item(key = "profile_stats") {
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        ProfileMetric(formatCompactNumber(p.likesReceived), LinDoMessagesCopy.STAT_LIKES_RECEIVED.text, Modifier.weight(1f))
-                        ProfileMetric("${p.daysVisited}", LinDoMessagesCopy.STAT_DAYS_VISITED.text, Modifier.weight(1f))
-                        ProfileMetric(formatReadTime(p.timeReadSeconds), LinDoMessagesCopy.STAT_READ_TIME.text, Modifier.weight(1f))
-                    }
-                    TextButton(onClick = { showProfileStats = !showProfileStats }) {
-                        Text(
-                            if (showProfileStats) LinDoMessagesCopy.COLLAPSE_COMMUNITY_DATA.text else LinDoMessagesCopy.COMMUNITY_DATA_BTN.text,
-                            color = palette.inkSecondary
-                        )
-                        Icon(
-                            if (showProfileStats) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                            null, Modifier.size(15.dp), tint = palette.inkSecondary
-                        )
-                    }
-                    if (showProfileStats) {
-                        Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(Modifier.fillMaxWidth()) {
-                                ProfileMetric(formatCompactNumber(p.topicsEntered), LinDoMessagesCopy.STAT_TOPICS_ENTERED.text, Modifier.weight(1f))
-                                ProfileMetric(formatCompactNumber(p.postsReadCount), LinDoMessagesCopy.STAT_POSTS_READ.text, Modifier.weight(1f))
-                                ProfileMetric(formatCompactNumber(p.likesGiven), LinDoMessagesCopy.STAT_LIKES_GIVEN.text, Modifier.weight(1f))
-                            }
-                            Row(Modifier.fillMaxWidth()) {
-                                ProfileMetric(formatCompactNumber(p.topicCount), LinDoMessagesCopy.STAT_TOPICS_CREATED.text, Modifier.weight(1f))
-                                ProfileMetric(formatCompactNumber(p.postCount), LinDoMessagesCopy.STAT_POSTS_CREATED.text, Modifier.weight(1f))
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
+                    PublicUserInlineMetricsSection(
+                        likesReceived = formatCompactNumber(p.likesReceived),
+                        daysVisited = "${p.daysVisited}",
+                        readTime = formatReadTime(p.timeReadSeconds),
+                        topicsEntered = formatCompactNumber(p.topicsEntered),
+                        postsRead = formatCompactNumber(p.postsReadCount),
+                        likesGiven = formatCompactNumber(p.likesGiven),
+                        topicsCreated = formatCompactNumber(p.topicCount),
+                        postsCreated = formatCompactNumber(p.postCount),
+                        expanded = showProfileStats,
+                        onToggleExpanded = { showProfileStats = !showProfileStats }
+                    )
                 }
 
                 stickyHeader(key = "activity_tabs") {

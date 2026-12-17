@@ -165,7 +165,14 @@ class AndroidCommunityCustomizationPersistenceTest {
         CommunityCustomization.restore(false, false, null, false, true, null, false)
         restoreAndroidCommunityCustomization(prefs)
 
-        assertEquals(persistedInput.copy(keepOpenTopics = false), CommunityCustomization.preferences)
+        assertEquals(
+            persistedInput.copy(
+                keepOpenTopics = false,
+                rememberReadingFloor = true,
+                compactAdjacentReplyQuote = true
+            ),
+            CommunityCustomization.preferences
+        )
     }
 
     @Test

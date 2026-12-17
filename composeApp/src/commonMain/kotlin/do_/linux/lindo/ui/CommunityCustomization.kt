@@ -218,220 +218,345 @@ internal object CommunityCustomization {
 }
 
 @Composable
-internal fun PostTimeSetting() {
+internal fun PostTimeSetting(showDivider: Boolean = true) {
     SettingsToggleRow(
         icon = LinDoIcons.Calendar,
-        title = "显示完整回复时间",
+        title = "显示具体发帖时间",
         checked = CommunityCustomization.preferences.showExactPostTime,
-        hint = "按本地时间显示，精确到分钟"
+        info = "将「3 小时前」这类相对时间改为本地具体日期与分钟（如 12-17 03:20），方便核对精确时间线。",
+        showDivider = showDivider
     ) { enabled ->
         CommunityCustomization.update(CommunityCustomization.preferences.copy(showExactPostTime = enabled))
     }
 }
 
 @Composable
-internal fun CustomizationSetting() {
+internal fun AppearanceMotionSwitchesSection(
+    enableAnimations: Boolean,
+    onToggleAnimations: () -> Unit,
+    showBottomDivider: Boolean = false
+) {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
-    ExpandableSetting(LinDoIcons.Wrench, "佬友定制", "", fullWidth = true) {
-        Column(Modifier.fillMaxWidth().padding(start = 34.dp)) {
-            SettingsToggleRow(null, "显示首页标语", prefs.showHomeMotto) {
-                CommunityCustomization.update(prefs.copy(showHomeMotto = it))
-            }
-            SettingsToggleRow(null, "自动打开首页第一帖", prefs.autoOpenFirstTopic) {
-                CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
-            }
-            SettingsToggleRow(null, "记住上次查看楼层", prefs.rememberReadingFloor) {
-                CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "原站顺序（平铺阅读）",
-                checked = prefs.flatPostStreamLayout,
-                hint = "按 #1 → #N 线性展示，可按需原地展开父楼与子回复"
-            ) {
-                CommunityCustomization.update(prefs.copy(flatPostStreamLayout = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "默认展开楼层关联回复",
-                checked = prefs.expandFloorRepliesByDefault && !prefs.flatPostStreamLayout,
-                hint = if (prefs.flatPostStreamLayout) "平铺阅读模式下默认收起关联回复，避免重复阅读" else null,
-                enabled = !prefs.flatPostStreamLayout
-            ) {
-                CommunityCustomization.update(prefs.copy(expandFloorRepliesByDefault = it))
-            }
-            SettingsToggleRow(null, "精简紧邻上一楼引用", prefs.compactAdjacentReplyQuote) {
-                CommunityCustomization.update(prefs.copy(compactAdjacentReplyQuote = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "单击静默收藏",
-                checked = prefs.quickSilentBookmark,
-                hint = "开启后点击收藏直接添加书签；关闭时点击直出备注与提醒编辑"
-            ) {
-                CommunityCustomization.update(prefs.copy(quickSilentBookmark = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "显示帖子与回复个人签名",
-                checked = prefs.showPostSignatures,
-                hint = "展示楼层底部的小尾巴签名"
-            ) {
-                CommunityCustomization.update(prefs.copy(showPostSignatures = it))
-            }
-            if (prefs.showPostSignatures) {
-                val forceStaticSig = palette.isLightweight
-                SettingsToggleRow(
-                    icon = null,
-                    title = "播放动态签名",
-                    checked = prefs.playAnimatedSignatures && !forceStaticSig,
-                    hint = if (forceStaticSig) "轻量主题已自动静态展示" else "视口停滚后按需 GPU 加速播放（离屏自动暂停）",
-                    enabled = !forceStaticSig
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Sparkles,
+        title = "界面过渡与头像动效",
+        checked = if (palette.isLightweight) false else enableAnimations,
+        statusNote = if (palette.isLightweight) "轻量主题下已关闭" else null,
+        info = "开启页面切换过渡动画，并在浏览停留时展示动态头像与等级光环；轻量主题下会自动关闭以减少资源消耗。",
+        enabled = !palette.isLightweight
+    ) {
+        if (it != enableAnimations) onToggleAnimations()
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.User,
+        title = "隐藏看板娘形象",
+        checked = prefs.hideMascot || palette.isLightweight,
+        statusNote = if (palette.isLightweight) "轻量主题已联动" else null,
+        info = "隐藏导航栏、空白页与加载提示中的零度娘插画，让界面保持简洁素净，适合办公等低调场景。",
+        enabled = !palette.isLightweight
+    ) {
+        CommunityCustomization.update(prefs.copy(hideMascot = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Quote,
+        title = "首页顶部标语",
+        checked = prefs.showHomeMotto,
+        info = "在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。",
+        showDivider = showBottomDivider
+    ) {
+        CommunityCustomization.update(prefs.copy(showHomeMotto = it))
+    }
+}
+
+@Composable
+internal fun ReadingPreferencesSwitchesSection() {
+    val prefs = CommunityCustomization.preferences
+    val palette = LocalPalette.current
+
+    SettingsToggleRow(
+        icon = LinDoIcons.LayoutCompact,
+        title = "按楼层顺序平铺阅读",
+        checked = prefs.flatPostStreamLayout,
+        info = "严格按 #1 到末楼的发帖先后顺序线性排布，不再把子回复折叠在父楼下方；需要看原楼时点按引用条即可原地展开。"
+    ) {
+        CommunityCustomization.update(prefs.copy(flatPostStreamLayout = it))
+    }
+
+    if (!prefs.flatPostStreamLayout) {
+        SettingsToggleRow(
+            icon = LinDoIcons.MessageCircle,
+            title = "默认展开楼中楼回复",
+            checked = prefs.expandFloorRepliesByDefault,
+            info = "打开帖子时自动展开每层楼下方的关联回复串，无需逐层手动点击展开。"
+        ) {
+            CommunityCustomization.update(prefs.copy(expandFloorRepliesByDefault = it))
+        }
+    }
+
+    PostTimeSetting(showDivider = true)
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Edit,
+        title = "显示楼层个人签名",
+        checked = prefs.showPostSignatures,
+        info = "展示作者在帖子与回复正文底部设置的个性化签名档与图片小尾巴。"
+    ) {
+        CommunityCustomization.update(prefs.copy(showPostSignatures = it))
+    }
+
+    if (prefs.showPostSignatures) {
+        val forceStaticSig = palette.isLightweight
+        SettingsToggleRow(
+            icon = LinDoIcons.Sparkles,
+            title = "自动播放动态签名",
+            checked = prefs.playAnimatedSignatures && !forceStaticSig,
+            statusNote = if (forceStaticSig) "轻量主题下静态显示" else null,
+            info = "停留在当前屏幕阅读时按需播放签名区的动图；快速滚动或离开屏幕时自动暂停以节省电量。",
+            enabled = !forceStaticSig
+        ) {
+            CommunityCustomization.update(prefs.copy(playAnimatedSignatures = it))
+        }
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Bell,
+        title = "仅提醒新发布的话题",
+        checked = prefs.pendingFeedNewTopicsOnly,
+        info = "首页「动态」流顶部的新帖提示条只统计刚发布的新话题，忽略老帖子因为新增回复而被顶起的变动。",
+        showDivider = false
+    ) {
+        CommunityCustomization.update(prefs.copy(pendingFeedNewTopicsOnly = it))
+    }
+}
+
+@Composable
+internal fun NavigationInteractionSettingsSection() {
+    val prefs = CommunityCustomization.preferences
+    val palette = LocalPalette.current
+
+    SettingsToggleRow(
+        icon = LinDoIcons.BookOpen,
+        title = "启动后自动打开首帖",
+        checked = prefs.autoOpenFirstTopic,
+        info = "在平板或桌面宽屏双栏模式下进入首页时，自动在右侧阅读区加载列表第一篇话题，免去空白等待。"
+    ) {
+        CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Bookmark,
+        title = "一键快速收藏",
+        checked = prefs.quickSilentBookmark,
+        info = "点击收藏图标时立即加入书签，不再每次弹出备注与定时提醒设置窗；收藏后仍可在收藏列表中补充备注。"
+    ) {
+        CommunityCustomization.update(prefs.copy(quickSilentBookmark = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Refresh,
+        title = "悬浮刷新按钮",
+        checked = prefs.floatingRefreshButton,
+        info = "在屏幕边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，单手浏览或长帖阅读时刷新更顺手。"
+    ) {
+        CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
+    }
+
+    if (isAndroidRuntime) {
+        SettingsToggleRow(
+            icon = LinDoIcons.Globe,
+            title = "内置浏览器打开外链",
+            checked = prefs.openExternalLinksInAppTab,
+            info = "点击外部网页链接时使用系统安全内置标签页打开，无需跳出应用，也不会共享客户端登录凭据。"
+        ) {
+            CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
+        }
+        SettingsToggleRow(
+            icon = LinDoIcons.Lock,
+            title = "锁定手机竖屏浏览",
+            checked = prefs.lockPhonePortrait,
+            info = "侧躺刷帖时保持竖屏显示不自动旋转；平板与折叠屏展开状态下自动豁免。"
+        ) {
+            CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
+        }
+        if (PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting) {
+            val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+            var appLinkInfoOpen by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("customization_default_open_links_row")
+                        .clickable(role = Role.Button) {
+                            PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
+                        }
+                        .heightIn(min = LinDoTokens.SettingRowHeight)
+                        .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CommunityCustomization.update(prefs.copy(playAnimatedSignatures = it))
-                }
-            }
-            SettingsToggleRow(null, "悬浮刷新按钮", prefs.floatingRefreshButton) {
-                CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "隐藏零度娘元素",
-                checked = prefs.hideMascot || palette.isLightweight,
-                hint = if (palette.isLightweight) "轻量主题已自动联动" else null,
-                enabled = !palette.isLightweight
-            ) {
-                CommunityCustomization.update(prefs.copy(hideMascot = it))
-            }
-            SettingsToggleRow(
-                icon = null,
-                title = "仅提示新建主题",
-                checked = prefs.pendingFeedNewTopicsOnly,
-                hint = "首页「动态」流仅在出现全新话题时提示，忽略旧帖回帖顶起"
-            ) {
-                CommunityCustomization.update(prefs.copy(pendingFeedNewTopicsOnly = it))
-            }
-            if (isAndroidRuntime) {
-                SettingsToggleRow(
-                    icon = null,
-                    title = "应用内打开外部链接",
-                    checked = prefs.openExternalLinksInAppTab,
-                    hint = "使用系统安全隔离标签页打开外链，不共享客户端登录凭据"
-                ) {
-                    CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
-                }
-                SettingsToggleRow(
-                    icon = null,
-                    title = "手机端锁定竖屏",
-                    checked = prefs.lockPhonePortrait,
-                    hint = "避免侧躺刷帖时自动横屏；平板与折叠屏展开态自动豁免"
-                ) {
-                    CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
-                }
-                if (PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting) {
-                    val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+                    Icon(LinDoIcons.Link, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+                    Spacer(Modifier.width(6.dp))
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("customization_default_open_links_row")
-                            .clickable(role = Role.Button) {
-                                PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
-                            }
-                            .heightIn(min = 48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("默认打开站内链接", fontSize = 15.sp, color = palette.inkPrimary)
-                            Text(
-                                "在系统设置中勾选 linux.do 域名，点击分享链接直接进入 Lindo",
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                                color = palette.inkTertiary
+                        Text("默认打开站内链接", fontSize = 15.sp, color = palette.inkPrimary)
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (appLinkInfoOpen) palette.activeChipBg else Color.Transparent)
+                                .clickable(role = Role.Button) { appLinkInfoOpen = !appLinkInfoOpen }
+                                .semantics { contentDescription = "查看「默认打开站内链接」说明" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                LinDoIcons.InfoCircle,
+                                null,
+                                Modifier.size(14.dp),
+                                tint = if (appLinkInfoOpen) palette.activeChipText else palette.inkTertiary
                             )
                         }
-                        Text(
-                            text = if (defaultOpenEnabled) "已开启" else "去系统设置开启",
-                            fontSize = 13.sp,
-                            fontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText
-                        )
-                        Icon(
-                            LinDoIcons.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = palette.inkSecondary
-                        )
                     }
-                    androidx.compose.material3.HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = palette.hairline
+                    Text(
+                        text = if (defaultOpenEnabled) "已开启" else "去开启",
+                        fontSize = 13.sp,
+                        fontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText
+                    )
+                    Icon(
+                        LinDoIcons.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = palette.inkTertiary
                     )
                 }
-            }
-            var editingOrder by remember { mutableStateOf(false) }
-            Row(
-                Modifier.fillMaxWidth()
-                    .semantics { stateDescription = if (editingOrder) "已展开" else "已收起" }
-                    .clickable(role = Role.Button) { editingOrder = !editingOrder }
-                    .heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("导航顺序", fontSize = 15.sp, color = palette.inkPrimary)
-                Text(
-                    if (editingOrder) "拖动排序" else prefs.navOrder.joinToString(" · ") { it.label },
-                    Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
-                    overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
-                )
-                Icon(if (editingOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                    null, Modifier.size(14.dp), tint = palette.inkSecondary)
-            }
-            if (editingOrder) {
-                ReorderableListEditor(
-                    order = prefs.navOrder,
-                    defaultOrder = NavigationItem.entries.toList(),
-                    labelOf = { it.label },
-                    iconOf = { it.tab?.unselectedIcon ?: LinDoIcons.Plus },
-                    resetTag = "nav_order_reset_btn",
-                    onOrderChanged = { next ->
-                        CommunityCustomization.update(prefs.copy(navOrder = next))
-                    }
-                )
-            }
-            var editingDiscoverOrder by remember { mutableStateOf(false) }
-            Row(
-                Modifier.fillMaxWidth()
-                    .testTag("customization_discover_order_toggle")
-                    .semantics { stateDescription = if (editingDiscoverOrder) "已展开" else "已收起" }
-                    .clickable(role = Role.Button) { editingDiscoverOrder = !editingDiscoverOrder }
-                    .heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("发现页板块顺序", fontSize = 15.sp, color = palette.inkPrimary)
-                Text(
-                    if (editingDiscoverOrder) "拖动排序" else prefs.discoverSectionOrder.joinToString(" · ") { it.label },
-                    Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
-                    overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
-                )
-                Icon(if (editingDiscoverOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                    null, Modifier.size(14.dp), tint = palette.inkSecondary)
-            }
-            if (editingDiscoverOrder) {
-                ReorderableListEditor(
-                    order = prefs.discoverSectionOrder,
-                    defaultOrder = DiscoverSection.entries.toList(),
-                    labelOf = { it.label },
-                    iconOf = { it.icon },
-                    resetTag = "discover_order_reset_btn",
-                    onOrderChanged = { next ->
-                        CommunityCustomization.update(prefs.copy(discoverSectionOrder = next))
-                    }
+                if (appLinkInfoOpen) {
+                    Text(
+                        text = "在系统设置中勾选关联 linux.do 域名后，点击外部聊天或浏览器里的分享链接即可直接拉起 Lindo。",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = palette.inkSecondary,
+                        modifier = Modifier.padding(
+                            start = 50.dp,
+                            end = LinDoTokens.PageHorizontalPadding,
+                            bottom = 10.dp
+                        )
+                    )
+                }
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                    thickness = 0.5.dp,
+                    color = palette.hairline
                 )
             }
         }
+    }
+
+    var editingOrder by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth()
+            .semantics { stateDescription = if (editingOrder) "已展开" else "已收起" }
+            .clickable(role = Role.Button) { editingOrder = !editingOrder }
+            .heightIn(min = LinDoTokens.SettingRowHeight)
+            .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(LinDoIcons.Layers, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+        Spacer(Modifier.width(6.dp))
+        Text("主导航栏排序", fontSize = 15.sp, color = palette.inkPrimary)
+        Text(
+            if (editingOrder) "拖动排序" else prefs.navOrder.joinToString(" · ") { it.label },
+            Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+            overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
+        )
+        Icon(if (editingOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+            null, Modifier.size(14.dp), tint = palette.inkTertiary)
+    }
+    if (editingOrder) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp)
+        ) {
+            ReorderableListEditor(
+                order = prefs.navOrder,
+                defaultOrder = NavigationItem.entries.toList(),
+                labelOf = { it.label },
+                iconOf = { it.tab?.unselectedIcon ?: LinDoIcons.Plus },
+                resetTag = "nav_order_reset_btn",
+                onOrderChanged = { next ->
+                    CommunityCustomization.update(prefs.copy(navOrder = next))
+                }
+            )
+        }
+    }
+    androidx.compose.material3.HorizontalDivider(
+        modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+        thickness = 0.5.dp,
+        color = palette.hairline
+    )
+
+    var editingDiscoverOrder by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag("customization_discover_order_toggle")
+            .semantics { stateDescription = if (editingDiscoverOrder) "已展开" else "已收起" }
+            .clickable(role = Role.Button) { editingDiscoverOrder = !editingDiscoverOrder }
+            .heightIn(min = LinDoTokens.SettingRowHeight)
+            .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(LinDoIcons.Compass, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+        Spacer(Modifier.width(6.dp))
+        Text("发现页板块排序", fontSize = 15.sp, color = palette.inkPrimary)
+        Text(
+            if (editingDiscoverOrder) "拖动排序" else prefs.discoverSectionOrder.joinToString(" · ") { it.label },
+            Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+            overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
+        )
+        Icon(if (editingDiscoverOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+            null, Modifier.size(14.dp), tint = palette.inkTertiary)
+    }
+    if (editingDiscoverOrder) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp)
+        ) {
+            ReorderableListEditor(
+                order = prefs.discoverSectionOrder,
+                defaultOrder = DiscoverSection.entries.toList(),
+                labelOf = { it.label },
+                iconOf = { it.icon },
+                resetTag = "discover_order_reset_btn",
+                onOrderChanged = { next ->
+                    CommunityCustomization.update(prefs.copy(discoverSectionOrder = next))
+                }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CustomizationSetting() {
+    var localAnimations by remember { mutableStateOf(true) }
+    Column(Modifier.fillMaxWidth()) {
+        AppearanceMotionSwitchesSection(
+            enableAnimations = localAnimations,
+            onToggleAnimations = { localAnimations = !localAnimations },
+            showBottomDivider = true
+        )
+        ReadingPreferencesSwitchesSection()
+        androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = LocalPalette.current.hairline)
+        NavigationInteractionSettingsSection()
     }
 }
 

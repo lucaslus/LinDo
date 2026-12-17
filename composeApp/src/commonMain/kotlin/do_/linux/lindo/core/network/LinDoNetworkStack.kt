@@ -1353,6 +1353,73 @@ internal object AndroidVerificationEnginePolicy {
             msg.contains("page-looping", ignoreCase = true)
     }
 
+    /**
+     * Decides whether an origin response received on Android `apiWebView` warrants a single-flight
+     * passive `/session/current.json` check (`scheduleAuthVerificationIfNeeded(passive = true)`):
+     * - Never triggers when `_t` rotated to a brand-new non-empty token (`postTVal != dispatchedT`);
+     * - Triggers when Discourse sent `Discourse-Logged-Out: true`, INCLUDING when the same response's
+     *   `Set-Cookie: _t=; Max-Age=0` already cleared `_t` (`postTVal == null`);
+     * - Triggers when a non-challenge `2xx` response cleared a previously-dispatched `_t` while
+     *   other origin cookies remain readable (`latestCookiesNonBlank`), without pre-poisoning
+     *   `SessionReseedGuard` so `/session/current.json` still tests `savedT` once before deciding.
+     */
+    fun shouldSchedulePassiveAuthCheckAfterResponse(
+        loggedOutHint: Boolean,
+        isAuthorized: Boolean,
+        dispatchedT: String?,
+        postTVal: String?,
+        statusCode: Int,
+        isChallengeMitigated: Boolean,
+        latestCookiesNonBlank: Boolean
+    ): Boolean {
+        val sentT = dispatchedT?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" } ?: return false
+        if (!isAuthorized) return false
+        val cleanPostT = postTVal?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" }
+        if (cleanPostT != null && cleanPostT != sentT) {
+            return false
+        }
+        if (loggedOutHint) {
+            return true
+        }
+        return cleanPostT == null &&
+            statusCode in 200..299 &&
+            !isChallengeMitigated &&
+            latestCookiesNonBlank
+    }
+
+    private val cookieExpiresFormatters: List<java.time.format.DateTimeFormatter> by lazy {
+        listOf(
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yy HH:mm:ss zzz", java.util.Locale.US)
+        )
+    }
+
+    /**
+     * Converts an HTTP Cookie `Expires` attribute into a secret-free relative TTL tag (e.g. `"5183998s"` or `"expired"`).
+     */
+    fun formatCookieExpiresTtlTag(
+        rawExpires: String?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val clean = rawExpires?.trim()?.trim('"').orEmpty()
+        if (clean.isEmpty()) return "none"
+        for (fmt in cookieExpiresFormatters) {
+            val epochMs = runCatching {
+                java.time.ZonedDateTime.parse(clean, fmt).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (epochMs != null) {
+                val deltaSec = (epochMs - nowEpochMs) / 1_000L
+                return if (deltaSec <= 0L) "expired" else "${deltaSec}s"
+            }
+        }
+        return "unparsed"
+    }
+
     fun canOfferSmartAutoRecovery(
         snapshot: EchRuntimeSnapshot,
         currentMode: EchRoutingMode = snapshot.mode

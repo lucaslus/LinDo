@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { resolveFeature, guestBoot, readGuestChoice, writeGuestChoice, type Destination, type GuestTarget } from "./lib/guestAndLinks";
-import { DiagnosticEntry, FeatureFrame } from "./components/FeatureControls";
+import { DiagnosticExportModal, FeatureFrame } from "./components/FeatureControls";
 import { ShortcutGuide } from "./components/ShortcutGuide";
 import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
@@ -188,6 +188,7 @@ const DEFAULT_PREFS: UserPreferences = {
   enableAnimations: false,
   showHomeMotto: false,
   autoOpenFirstTopic: false,
+  rememberReadingFloor: true,
   hideMascot: false,
   expandFloorRepliesByDefault: false,
   showExactPostTime: false,
@@ -225,6 +226,8 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
     merged.fontScale = DEFAULT_PREFS.fontScale;
   }
+  merged.rememberReadingFloor = true;
+  merged.compactAdjacentReplyQuote = true;
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
@@ -562,6 +565,7 @@ export const App: React.FC = () => {
     setHomeTopHeaderCollapsed((v) => !v);
   }, []);
   const [profileWorkbench, setProfileWorkbench] = useState<ProfileWorkbenchSection | null>(null);
+  const [profileResetNonce, setProfileResetNonce] = useState(0);
   const [profileWorkbenchActivityFilter, setProfileWorkbenchActivityFilter] =
     useState<ActivitySubFilter | undefined>(undefined);
   const [profileWorkbenchActivityNonce, setProfileWorkbenchActivityNonce] = useState(0);
@@ -4768,6 +4772,16 @@ export const App: React.FC = () => {
                   triggerPaneAnim("feed");
                   setFeedCollapsed(false);
                 }
+                if (tab === "PROFILE") {
+                  if (profileWorkbench !== null) {
+                    setProfileWorkbench(null);
+                    setProfilePreviewDraft(null);
+                    setNarrowShowingReader(false);
+                  } else {
+                    setProfileResetNonce((n) => n + 1);
+                  }
+                  return;
+                }
                 if (tab === "MESSAGES") {
                   setMessagesTabTapNonce((n) => n + 1);
                 }
@@ -4931,6 +4945,7 @@ export const App: React.FC = () => {
                 }}
                 openSheetRequest={profileOpenRequest}
                 onConsumeOpenSheetRequest={() => setProfileOpenRequest(null)}
+                resetNonce={profileResetNonce}
                 lastVerifiedAtMs={lastVerifiedAtMs}
                 onTriggerVerify={handleReactiveVerify}
               />
@@ -5043,6 +5058,7 @@ export const App: React.FC = () => {
                       selectedTopicId={viewingChat ? null : msgSummary?.id ?? null}
                       unreadCount={unreadCount}
                       chatUnread={chatUnread}
+                      chatUnreadCount={chatUnreadCount}
                       pmRefreshNonce={pmRefreshNonce}
                       notifRefreshNonce={notifRefreshNonce}
                       tabActivateNonce={messagesTabTapNonce}
@@ -5484,6 +5500,7 @@ export const App: React.FC = () => {
                 selectedTopicId={null}
                 unreadCount={unreadCount}
                 chatUnread={chatUnread}
+                chatUnreadCount={chatUnreadCount}
                 pmRefreshNonce={pmRefreshNonce}
                 notifRefreshNonce={notifRefreshNonce}
                 tabActivateNonce={messagesTabTapNonce}
@@ -6159,13 +6176,23 @@ export const App: React.FC = () => {
       {feature?.id === "beta" && createPortal(
         <BetaUpdateConfirmModal onCancel={()=>setFeature(undefined)}
           onConfirm={()=>{setFeature(undefined);void handleConfirmBetaUpdate();}} />,document.body)}
-      {feature && feature.id !== "beta" && <FeatureFrame id={feature.id} title={feature.path} close={()=>setFeature(undefined)}>
+      {feature?.id === "diagnostics" && (
+        <DiagnosticExportModal
+          authorized={isAuthorized}
+          user={currentUser?.username}
+          version={updateInfo?.currentVersion}
+          onChat={(channel) => {
+            setFeature(undefined);
+            openChat(channel);
+          }}
+          onClose={() => setFeature(undefined)}
+        />
+      )}
+      {feature && feature.id !== "beta" && feature.id !== "diagnostics" && <FeatureFrame id={feature.id} title={feature.path} close={()=>setFeature(undefined)}>
         {feature.id === "network" && <NetworkRoutingSetting initiallyOpen mode={preferences.echRoutingMode}
           onSelect={echRoutingMode=>updatePreferences({...preferences,echRoutingMode})}/>}
         {feature.id === "appearance" && <VisualStyleChoices value={preferences.themeStyle}
           onSelect={themeStyle => updatePreferences({...preferences, themeStyle})} />}
-        {feature.id === "diagnostics" && <DiagnosticEntry authorized={isAuthorized} user={currentUser?.username}
-          onChat={channel => { setFeature(undefined); openChat(channel); }}/>}
         {feature.id === "shortcuts" && (
           <ShortcutGuide
             platform={platform === "macos" ? "macOS" : platform === "windows" ? "Windows" : "Linux"}

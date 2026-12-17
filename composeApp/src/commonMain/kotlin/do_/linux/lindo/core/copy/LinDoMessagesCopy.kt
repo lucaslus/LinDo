@@ -292,7 +292,7 @@ enum class LinDoMessagesCopy(override val text: String) : LinDoCopyEntry {
     CLEAR_ONLY_CACHE_OPTION("仅清理图片与数据缓存"),
     CLEAR_ONLY_CACHE_SUB("释放图片内存/磁盘缓存与离线解析缓存，保留诊断日志"),
     CLEAR_CACHE_AND_LOGS_OPTION("同时清理缓存与诊断日志"),
-    DIAGNOSTICS_SHEET_TITLE("诊断与崩溃日志"),
+    DIAGNOSTICS_SHEET_TITLE("导出诊断日志"),
     CLEARED_ALL_DIAGNOSTIC_LOGS("已清空全部本地诊断与崩溃日志"),
     CLEAR_LOGS_ACTION("清空日志"),
     DIAGNOSTICS_HEADER_SUMMARY("{0} · 共 {1} 条记录 · 本地占用 {2}"),

@@ -16,7 +16,7 @@ export type ReaderFontFamily = "sans" | "serif" | "mono";
 export type ReaderWidthMode = "narrow" | "standard" | "wide" | "full";
 export type ReaderPaperMode = "theme" | "light" | "sepia" | "dark";
 
-export type ProfileWorkbenchSection = "bookmarks" | "history" | "drafts" | "activity";
+export type ProfileWorkbenchSection = "topics" | "bookmarks" | "history" | "drafts" | "activity";
 
 export interface UserProfile {
   userId: number;

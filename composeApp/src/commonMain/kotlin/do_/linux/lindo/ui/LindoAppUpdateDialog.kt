@@ -94,8 +94,11 @@ internal fun LindoAppUpdateDialog(
         return "${tenths / 10}.${tenths % 10} MB"
     }
 
+    val fallbackUrl = info.apkUrl.ifBlank { AppUpdateManager.DOWNLOAD_PAGE_URL }
+    val dialogShape = if (palette.isLightweight) LinDoTokens.ShapeXS else RoundedCornerShape(14.dp)
+
     Dialog(
-        onDismissRequest = { AppUpdateManager.dismissDialog() },
+        onDismissRequest = { if (!downloading) AppUpdateManager.dismissDialog() },
         properties = DialogProperties(
             dismissOnBackPress = !downloading,
             dismissOnClickOutside = !downloading,
@@ -104,233 +107,247 @@ internal fun LindoAppUpdateDialog(
     ) {
         Surface(
             modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 340.dp)
-                .fillMaxWidth()
-                .border(0.5.dp, palette.hairline, RoundedCornerShape(18.dp)),
-            shape = RoundedCornerShape(18.dp),
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 364.dp)
+                .fillMaxWidth(),
+            shape = dialogShape,
             color = palette.cardSurface,
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, palette.hairline),
             tonalElevation = 0.dp,
             shadowElevation = 14.dp
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = if (info.isPrerelease) {
-                        "Beta 测试版 v${info.latestVersionName}"
-                    } else {
-                        "发现新版本 v${info.latestVersionName}"
-                    },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append("当前 v${info.currentVersionName}")
-                        if (readyToInstall) {
-                            append(" · 安装包已就绪")
-                        } else if (info.sizeBytes > 0L) {
-                            append(" · ${formatMb(info.sizeBytes)}")
-                        }
-                    },
-                    fontSize = 12.5.sp,
-                    color = palette.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (info.notes.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(palette.hairline)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 156.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                        .padding(start = 16.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        info.notes.forEach { line ->
-                            Row(verticalAlignment = Alignment.Top) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 7.dp)
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.inkTertiary)
-                                )
-                                Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (info.isPrerelease) {
+                                "Beta 测试版 v${info.latestVersionName}"
+                            } else {
+                                "发现新版本 v${info.latestVersionName}"
+                            },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (info.isPrerelease) {
+                            Text(
+                                text = "BETA",
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.activeChipText,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.activeChipBg)
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onOpenExternalUrl(fallbackUrl) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.ExternalLink,
+                            contentDescription = "在浏览器查看发布页",
+                            modifier = Modifier.size(15.dp),
+                            tint = palette.inkSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (!downloading) AppUpdateManager.dismissDialog() },
+                        enabled = !downloading,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.Close,
+                            contentDescription = "关闭",
+                            modifier = Modifier.size(16.dp),
+                            tint = palette.inkSecondary
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(
+                        text = buildString {
+                            append("当前版本 v${info.currentVersionName}")
+                            if (readyToInstall) {
+                                append(" · 安装包已就绪")
+                            } else if (info.sizeBytes > 0L) {
+                                append(" · ${formatMb(info.sizeBytes)}")
+                            }
+                        },
+                        fontSize = 12.sp,
+                        color = palette.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (info.notes.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline.copy(alpha = 0.6f))
+                        Spacer(Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            info.notes.forEach { line ->
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 7.dp)
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.inkTertiary)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = line,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        color = palette.inkSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (downloading) {
+                        val pct = (progress?.percent ?: 2).coerceIn(2, 100)
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (pct >= 97) "正在校验安装包…" else "正在下载更新…",
+                                fontSize = 12.sp,
+                                color = palette.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "$pct%",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { pct / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape),
+                            color = palette.brandGold,
+                            trackColor = palette.subtleSurface
+                        )
+                    }
+
+                    if (!error.isNullOrBlank()) {
+                        val clipboardManager = LocalClipboardManager.current
+                        var linkCopied by remember(error) { mutableStateOf(false) }
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x14EF4444))
+                                .padding(horizontal = 11.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = error,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = Color(0xFFEF4444)
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = line,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    color = palette.inkSecondary
+                                    text = "使用浏览器下载安装包",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.brandGold,
+                                    modifier = Modifier.clickable {
+                                        onOpenExternalUrl(fallbackUrl)
+                                    }
+                                )
+                                Text(
+                                    text = if (linkCopied) "已复制下载链接" else "复制下载链接",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkSecondary,
+                                    modifier = Modifier.clickable {
+                                        clipboardManager.setText(AnnotatedString(fallbackUrl))
+                                        linkCopied = true
+                                    }
                                 )
                             }
                         }
                     }
-                }
 
-                if (downloading) {
-                    val pct = (progress?.percent ?: 2).coerceIn(2, 100)
                     Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (pct >= 97) "正在校验安装包..." else "正在下载更新...",
-                            fontSize = 12.sp,
-                            color = palette.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "$pct%",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.inkPrimary
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { pct / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                        color = palette.brandGold,
-                        trackColor = palette.subtleSurface
-                    )
-                }
-
-                if (!error.isNullOrBlank()) {
-                    val clipboardManager = LocalClipboardManager.current
-                    var linkCopied by remember(error) { mutableStateOf(false) }
-                    val fallbackUrl = info.apkUrl.ifBlank { AppUpdateManager.DOWNLOAD_PAGE_URL }
-                    Spacer(Modifier.height(14.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x14EF4444))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = error,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = Color(0xFFEF4444)
-                        )
-                        Spacer(Modifier.height(6.dp))
+                    if (downloading) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            SettingsAction(
+                                label = "更新中...",
+                                onClick = {},
+                                enabled = false
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "使用浏览器下载安装包",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.brandGold,
-                                modifier = Modifier.clickable {
-                                    onOpenExternalUrl(fallbackUrl)
-                                }
+                            SettingsAction(
+                                label = "稍后",
+                                onClick = { AppUpdateManager.dismissDialog() }
                             )
-                            Text(
-                                text = if (linkCopied) "已复制下载链接" else "复制下载链接",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.inkSecondary,
-                                modifier = Modifier.clickable {
-                                    clipboardManager.setText(AnnotatedString(fallbackUrl))
-                                    linkCopied = true
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-                if (downloading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.subtleSurface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "更新中...",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.inkTertiary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.subtleSurface)
-                                .clickable { AppUpdateManager.dismissDialog() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "稍后",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.inkSecondary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.publishBtnBg)
-                                .clickable {
+                            SettingsAction(
+                                label = when {
+                                    readyToInstall -> "立即安装"
+                                    info.isPrerelease && !error.isNullOrBlank() -> "重试下载"
+                                    else -> "下载更新"
+                                },
+                                primary = true,
+                                onClick = {
                                     scope.launch {
                                         AppUpdateManager.downloadAndInstall(
                                             info = info,
                                             onFallbackOpenBrowser = onOpenExternalUrl
                                         )
                                     }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = when {
-                                    readyToInstall -> "立即安装"
-                                    info.isPrerelease && !error.isNullOrBlank() -> "重试下载"
-                                    else -> "下载更新"
-                                },
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.publishBtnContent,
-                                maxLines = 1,
-                                softWrap = false
+                                }
                             )
                         }
                     }
