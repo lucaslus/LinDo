@@ -1,3 +1,4 @@
+import { image } from '@kit.ImageKit';
 import { immersiveMaterial, useImmersiveGlass } from '../core/theme/ImmersiveGlass';
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -14,6 +15,7 @@ import {
   stripHtmlToPlainText
 } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
+import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
 import { buildDiscourseQuote, postPreviewText } from '../core/render/PostPreviewText';
 import {
@@ -23,7 +25,7 @@ import {
   LinuxDoEmojiItem
 } from '../core/site/LinuxDoEmojiCatalog';
 import { LinuxDoInternalRoute } from '../core/site/LinuxDoSiteRules';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, isSquareAvatarUser, LinDoPalette, resolveAvatarUrl, withHexAlpha } from '../core/theme/LinDoPalette';
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/components/SmartAvatarAndBadges';
@@ -168,6 +170,147 @@ function tokenizeBoostRaw(raw: string): BoostTextToken[] {
     tokens.push(new BoostTextToken(false, raw.slice(cursor)));
   }
   return tokens;
+}
+
+class MemoizedBoostTokens {
+  readonly tokens: BoostTextToken[];
+  readonly hasImage: boolean;
+  readonly plainText: string;
+
+  constructor(tokens: BoostTextToken[], hasImage: boolean, plainText: string) {
+    this.tokens = tokens;
+    this.hasImage = hasImage;
+    this.plainText = plainText;
+  }
+}
+
+class BoostTokenMemoCache {
+  private static readonly MAX_ENTRIES: number = 256;
+  private static readonly cache: Map<string, MemoizedBoostTokens> = new Map<string, MemoizedBoostTokens>();
+
+  static get(raw: string, catalogVersion: number): MemoizedBoostTokens {
+    const trimmed: string = raw.trim();
+    const key: string = catalogVersion.toString() + '|' + trimmed;
+    const hit: MemoizedBoostTokens | undefined = BoostTokenMemoCache.cache.get(key);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const tokens: BoostTextToken[] = tokenizeBoostRaw(trimmed);
+    let hasImage: boolean = false;
+    let plainText: string = '';
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i].isImage) {
+        hasImage = true;
+        break;
+      }
+      plainText += tokens[i].text;
+    }
+    const entry: MemoizedBoostTokens = new MemoizedBoostTokens(tokens, hasImage, hasImage ? '' : plainText);
+    if (BoostTokenMemoCache.cache.size >= BoostTokenMemoCache.MAX_ENTRIES) {
+      const oldest: string | undefined = BoostTokenMemoCache.cache.keys().next().value;
+      if (oldest !== undefined) {
+        BoostTokenMemoCache.cache.delete(oldest);
+      }
+    }
+    BoostTokenMemoCache.cache.set(key, entry);
+    return entry;
+  }
+}
+
+@Component
+struct BoostChipAvatar {
+  @Prop @Watch('loadAvatar') avatarTemplate: string = '';
+  @Prop @Watch('loadAvatar') username: string = '';
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+
+  @State private pixelOrUri: image.PixelMap | string = '';
+  @State private decoded: boolean = false;
+  private req: ImageRequest | undefined = undefined;
+  private reqSeq: number = 0;
+
+  aboutToAppear(): void {
+    this.loadAvatar();
+  }
+
+  aboutToDisappear(): void {
+    this.reqSeq += 1;
+    this.req?.cancel();
+    this.req = undefined;
+  }
+
+  private resolvedUrl(): string {
+    const tpl: string = this.avatarTemplate.trim() || DiscourseClient.getCachedUserAvatar(this.username);
+    return resolveAvatarUrl(tpl, 144);
+  }
+
+  private avatarRadius(): number {
+    return isSquareAvatarUser(this.username) ? 2 : 8.25;
+  }
+
+  private initialChar(): string {
+    const clean: string = this.username.trim();
+    return clean.length > 0 ? clean.slice(0, 1).toUpperCase() : '?';
+  }
+
+  private loadAvatar(): void {
+    const seq: number = ++this.reqSeq;
+    this.req?.cancel();
+    this.req = undefined;
+    const url: string = this.resolvedUrl();
+    if (url.length === 0) {
+      this.pixelOrUri = '';
+      this.decoded = false;
+      return;
+    }
+    const hot = EchImageCache.peekAvatar(url);
+    if (hot !== undefined && hot.uri.length > 0) {
+      this.pixelOrUri = hot.pixels !== undefined ? hot.pixels : hot.uri;
+      this.decoded = true;
+      return;
+    }
+    this.decoded = false;
+    this.pixelOrUri = '';
+    const ticket = EchImageCache.request(url, true);
+    this.req = ticket;
+    ticket.result.then((outcome: ImageLoadOutcome) => {
+      if (seq !== this.reqSeq || this.req !== ticket) {
+        return;
+      }
+      this.req = undefined;
+      if (outcome.uri.length > 0) {
+        this.pixelOrUri = outcome.pixels !== undefined ? outcome.pixels : outcome.uri;
+        this.decoded = true;
+      }
+    }).catch(() => {
+      if (seq === this.reqSeq && this.req === ticket) {
+        this.req = undefined;
+      }
+    });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (!this.decoded) {
+        Text(this.initialChar())
+          .fontSize(9)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.inkSecondary)
+          .maxLines(1)
+      }
+      if (this.pixelOrUri !== '') {
+        Image(this.pixelOrUri)
+          .width(16.5)
+          .height(16.5)
+          .borderRadius(this.avatarRadius())
+          .objectFit(ImageFit.Cover)
+      }
+    }
+    .width(16.5)
+    .height(16.5)
+    .borderRadius(this.avatarRadius())
+    .backgroundColor(this.palette.isDark ? '#242A36' : '#E7ECF2')
+    .clip(true)
+  }
 }
 
 /**
@@ -529,6 +672,18 @@ export struct PostFloorCard {
 
   private isUnreadFloor(): boolean {
     return this.isLoggedIn && !this.post.isRead && this.post.postNumber > Math.max(0, this.lastReadPostNumber);
+  }
+
+  private boostHasImage(raw: string): boolean {
+    return BoostTokenMemoCache.get(raw, this.emojiCatalogVersion).hasImage;
+  }
+
+  private boostPlainText(raw: string): string {
+    return BoostTokenMemoCache.get(raw, this.emojiCatalogVersion).plainText;
+  }
+
+  private boostTokensList(raw: string): BoostTextToken[] {
+    return BoostTokenMemoCache.get(raw, this.emojiCatalogVersion).tokens;
   }
 
   private smallActionIcon(): string {
@@ -1441,29 +1596,35 @@ export struct PostFloorCard {
             Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
               ForEach(this.post.boosts, (chip: PostBoostChip) => {
                 Row({ space: 5 }) {
-                  SmartAvatar({
+                  BoostChipAvatar({
                     avatarTemplate: chip.avatarTemplate,
                     username: chip.username,
-                    sizeVp: 16.5,
                     palette: this.palette
                   })
-                  ForEach(tokenizeBoostRaw(chip.raw), (tk: BoostTextToken, ti: number) => {
-                    if (tk.isImage) {
-                      EchImage({
-                        url: tk.imageUrl,
-                        imgWidth: 15,
-                        imgHeight: 15,
-                        radiusVp: 2,
-                        fit: ImageFit.Contain,
-                        placeholderBg: '#00000000'
-                      })
-                    } else {
-                      Text(tk.text)
-                        .fontSize(12.4)
-                        .fontColor(this.isOwnBoost(chip) ? this.palette.activeChipText : this.palette.inkPrimary)
-                        .maxLines(1)
-                    }
-                  }, (_tk: BoostTextToken, ti: number) => 'btk_' + chip.id.toString() + '_' + ti.toString() + '_' + this.emojiCatalogVersion.toString())
+                  if (this.boostHasImage(chip.raw)) {
+                    ForEach(this.boostTokensList(chip.raw), (tk: BoostTextToken, ti: number) => {
+                      if (tk.isImage) {
+                        EchImage({
+                          url: tk.imageUrl,
+                          imgWidth: 15,
+                          imgHeight: 15,
+                          radiusVp: 2,
+                          fit: ImageFit.Contain,
+                          placeholderBg: '#00000000'
+                        })
+                      } else {
+                        Text(tk.text)
+                          .fontSize(12.4)
+                          .fontColor(this.isOwnBoost(chip) ? this.palette.activeChipText : this.palette.inkPrimary)
+                          .maxLines(1)
+                      }
+                    }, (_tk: BoostTextToken, ti: number) => 'btk_' + chip.id.toString() + '_' + ti.toString() + '_' + this.emojiCatalogVersion.toString())
+                  } else {
+                    Text(this.boostPlainText(chip.raw))
+                      .fontSize(12.4)
+                      .fontColor(this.isOwnBoost(chip) ? this.palette.activeChipText : this.palette.inkPrimary)
+                      .maxLines(1)
+                  }
                 }
                 .height(28)
                 .padding({ left: 8.5, right: 8.5 })

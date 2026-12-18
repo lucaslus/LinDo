@@ -92,6 +92,7 @@ export struct SmartAvatar {
   @State private decodedStatic: string = '';
   @State private failedStatic: string = '';
   @State private decodedMotion: string = '';
+  @State private resolvedTemplate: string = '';
   @Prop @Watch('resetThumbnail') username: string = '';
   @Prop primaryGroupName: string = '';
   @Prop flairUrl: string = '';
@@ -99,14 +100,60 @@ export struct SmartAvatar {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onTap: () => void = () => {};
 
+  aboutToAppear(): void {
+    this.disposed = false;
+    this.syncResolvedAvatar();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.lookupSeq += 1;
+  }
+
   private avatarUrl(): string {
-    const template: string = this.avatarTemplate.trim() || DiscourseClient.getCachedUserAvatar(this.username);
+    const resolved: string = this.resolvedTemplate ? this.resolvedTemplate.trim() : '';
+    const template: string = this.avatarTemplate.trim() || resolved || DiscourseClient.getCachedUserAvatar(this.username);
     return resolveAvatarUrl(template, this.sizeVp <= 60 ? 144 : 288);
+  }
+
+  private lookupSeq: number = 0;
+  private disposed: boolean = false;
+
+  private syncResolvedAvatar(): void {
+    if (this.avatarTemplate.trim().length > 0) {
+      if (this.resolvedTemplate) {
+        this.resolvedTemplate = '';
+      }
+      return;
+    }
+    const cached: string = DiscourseClient.getCachedUserAvatar(this.username);
+    if (cached.length > 0) {
+      if (this.resolvedTemplate !== cached) {
+        this.resolvedTemplate = cached;
+      }
+      return;
+    }
+    if (this.resolvedTemplate) {
+      this.resolvedTemplate = '';
+    }
+    const clean: string = this.username.trim().replace(/^@+/, '').trim();
+    const lower: string = clean.toLowerCase();
+    if (clean.length === 0 || lower === 'system' || lower === 'linuxdo' || lower === 'linux_do' ||
+      lower === 'discobot' || lower === 'l' || lower === '楼层' || lower.startsWith('user_')) {
+      return;
+    }
+    const seq: number = ++this.lookupSeq;
+    DiscourseClient.resolveUserAvatarTemplate(clean).then((tpl: string) => {
+      if (!this.disposed && seq === this.lookupSeq && tpl.trim().length > 0) {
+        this.resolvedTemplate = tpl.trim();
+      }
+    }).catch(() => {});
   }
 
   private resetThumbnail(): void {
     this.failedStatic = '';
     this.resetMotion();
+    this.syncResolvedAvatar();
     if (this.decodedStatic !== this.avatarUrl()) {
       this.decodedStatic = '';
     }
@@ -134,12 +181,12 @@ export struct SmartAvatar {
   }
 
   private isSystemBotAccount(): boolean {
-    const lower: string = this.username.trim().toLowerCase();
+    const lower: string = this.username.trim().replace(/^@+/, '').trim().toLowerCase();
     return lower.length === 0 || lower === 'system' || lower === 'linuxdo' || lower === 'linux_do' || lower === 'discobot';
   }
 
   private fallbackInitial(): string {
-    const clean: string = this.username.trim();
+    const clean: string = this.username.trim().replace(/^@+/, '').trim();
     if (clean.length === 0) {
       return 'L';
     }

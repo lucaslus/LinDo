@@ -43,6 +43,7 @@ import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, FeedPageResult, NotificationPageResult } from '../core/network/DiscourseClient';
 import { ChatRuntimeStore, messageBadgeTotal } from '../core/network/DirectChatUnread';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
+import { EchImageCache } from '../core/network/EchImageCache';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
 import {
@@ -1112,6 +1113,9 @@ struct Index {
     if (this.activeTab === 'profile' && BackNavigationBridge.tryDispatchAtLayer(10)) {
       return true;
     }
+    if (this.activeTab === 'home' && BackNavigationBridge.tryDispatchAtLayer(9)) {
+      return true;
+    }
     if (this.isWideSplitLayout()) {
       if (this.feedCollapsed) {
         this.feedCollapsed = false;
@@ -1556,6 +1560,7 @@ struct Index {
   private async bootstrapApp(startupSeq: number): Promise<void> {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await SessionStore.init(ctx);
+    EchImageCache.initIfNeeded(ctx);
     await SessionStore.whenReady();
     if (startupSeq !== this.accountSessionSeq) {
       return;
@@ -1699,7 +1704,7 @@ struct Index {
         this.refreshDirectChatUnread();
       }
     });
-    this.scheduleWarmupStep(6000, sessSeq, () => {
+    this.scheduleWarmupStep(800, sessSeq, () => {
       DiscourseClient.fetchSiteEmojis();
     });
   }
@@ -2784,141 +2789,149 @@ struct Index {
       return;
     }
     this.feedLoading = true;
-    const targetPage: number = reset ? 0 : this.feedPage;
-    const catId: number = this.selectedCategory !== null ? this.selectedCategory.id : 0;
-    const catSlug: string = this.selectedCategory !== null ? this.selectedCategory.slug : '';
+    try {
+      const targetPage: number = reset ? 0 : this.feedPage;
+      const catId: number = this.selectedCategory !== null ? this.selectedCategory.id : 0;
+      const catSlug: string = this.selectedCategory !== null ? this.selectedCategory.slug : '';
 
-    const activeCustomRange: CustomTopRangeConfig | null =
-      (this.feedSort === 'top' && this.topPeriod === 'custom') ? this.customTopRangeConfig : null;
-    const coldStart = this.coldFeedRecoveryAvailable && reset && !isManualRefresh && !isFilterSwitch &&
-      this.pendingHomeSessionSeq === sessSeq && activeCustomRange === null && this.topics.length === 0;
-    const initialGeneration = ArkWebApiBridge.shared().getSessionGen();
-    let res: ApiResult<FeedPageResult> = activeCustomRange !== null
-      ? await this.waitForFeedRequest(DiscourseClient.fetchCustomRangeTopTopics(
-          activeCustomRange.afterDate,
-          activeCustomRange.beforeDate,
-          activeCustomRange.orderBy,
-          catId,
-          catSlug,
-          this.selectedTag,
-          reset ? 1 : Math.max(2, this.feedPage),
-          isManualRefresh
-        ))
-      : await this.fetchTopicFeedWithTimeout(
-          this.feedSort,
-          this.topPeriod,
-          catId,
-          catSlug,
-          targetPage,
-          this.selectedTag,
-          this.currentUser !== null ? this.currentUser.username : '',
-          coldStart
-        );
-
-    if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
-      return;
-    }
-
-    // Only the first idempotent home GET can recover once. Keep auth changes, CF and 429 gates intact.
-    if (coldStart) {
-      this.coldFeedRecoveryAvailable = false;
-      if (!res.ok && !res.challengeRequired &&
-        (res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504)) {
-        const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
-        DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Initial GET interrupted status=' + res.status.toString());
-        await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 400); });
-        if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
-          return;
-        }
-        if (bridge.getSessionGen() === initialGeneration && bridge.isAppInForeground() && !bridge.isSigningIn() && !bridge.isVerifying() &&
-          !bridge.isBackgroundChallengeCooldownActive() && DiscourseClient.getCfBlockUntilMs() <= Date.now() &&
-          DiscourseClient.getServerRateLimitUntilMs() <= Date.now()) {
-          bridge.ensureOriginLoaded();
-          res = await this.fetchTopicFeedWithTimeout(
-            this.feedSort, this.topPeriod, catId, catSlug, targetPage, this.selectedTag,
-            this.currentUser !== null ? this.currentUser.username : '', true
+      const activeCustomRange: CustomTopRangeConfig | null =
+        (this.feedSort === 'top' && this.topPeriod === 'custom') ? this.customTopRangeConfig : null;
+      const coldStart = this.coldFeedRecoveryAvailable && reset && !isManualRefresh && !isFilterSwitch &&
+        this.pendingHomeSessionSeq === sessSeq && activeCustomRange === null && this.topics.length === 0;
+      const initialGeneration = ArkWebApiBridge.shared().getSessionGen();
+      let res: ApiResult<FeedPageResult> = activeCustomRange !== null
+        ? await this.waitForFeedRequest(DiscourseClient.fetchCustomRangeTopTopics(
+            activeCustomRange.afterDate,
+            activeCustomRange.beforeDate,
+            activeCustomRange.orderBy,
+            catId,
+            catSlug,
+            this.selectedTag,
+            reset ? 1 : Math.max(2, this.feedPage),
+            isManualRefresh
+          ))
+        : await this.fetchTopicFeedWithTimeout(
+            this.feedSort,
+            this.topPeriod,
+            catId,
+            catSlug,
+            targetPage,
+            this.selectedTag,
+            this.currentUser !== null ? this.currentUser.username : '',
+            coldStart
           );
+
+      if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+        return;
+      }
+
+      // Only the first idempotent home GET can recover once. Keep auth changes, CF and 429 gates intact.
+      if (coldStart) {
+        this.coldFeedRecoveryAvailable = false;
+        if (!res.ok && !res.challengeRequired &&
+          (res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504)) {
+          const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
+          DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Initial GET interrupted status=' + res.status.toString());
+          await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 400); });
           if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
             return;
           }
-          DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Single recovery result status=' + res.status.toString());
+          if (bridge.getSessionGen() === initialGeneration && bridge.isAppInForeground() && !bridge.isSigningIn() && !bridge.isVerifying() &&
+            !bridge.isBackgroundChallengeCooldownActive() && DiscourseClient.getCfBlockUntilMs() <= Date.now() &&
+            DiscourseClient.getServerRateLimitUntilMs() <= Date.now()) {
+            bridge.ensureOriginLoaded();
+            res = await this.fetchTopicFeedWithTimeout(
+              this.feedSort, this.topPeriod, catId, catSlug, targetPage, this.selectedTag,
+              this.currentUser !== null ? this.currentUser.username : '', true
+            );
+            if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+              return;
+            }
+            DiagnosticLogger.info('NETWORK', 'ColdFeed', 'Single recovery result status=' + res.status.toString());
+          }
         }
       }
-    }
 
-    this.feedLoading = false;
-    this.feedRefreshing = false;
-    this.feedInitialized = true;
-    this.rateLimitUntilMs = DiscourseClient.getServerRateLimitUntilMs();
+      this.feedLoading = false;
+      this.feedRefreshing = false;
+      this.feedInitialized = true;
+      this.rateLimitUntilMs = DiscourseClient.getServerRateLimitUntilMs();
 
-    if (res.ok && res.data !== null) {
-      this.lastFeedSyncedAtMs = Date.now();
-      const becameHomeReady: boolean = !this.homeReadyForSession;
-      this.homeReadyForSession = true;
-      if (becameHomeReady && this.pendingHomeSessionSeq !== sessSeq && this.warmupTimerIds.length === 0) {
-        this.schedulePostHomeWarmup(sessSeq);
-      }
-      const incoming: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
-      if (reset) {
-        this.topics = incoming;
-        this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(incoming);
-        if (isManualRefresh && prevTopRegular !== null) {
-          const nextTopRegular: TopicSummary | null = this.findFirstNonPinnedTopic(incoming);
-          if (
-            nextTopRegular !== null &&
-            nextTopRegular.id === prevTopRegular.id &&
-            nextTopRegular.postsCount <= prevTopRegular.postsCount
-          ) {
-            this.triggerRefreshUpToDateNotice();
+      if (res.ok && res.data !== null) {
+        this.lastFeedSyncedAtMs = Date.now();
+        const becameHomeReady: boolean = !this.homeReadyForSession;
+        this.homeReadyForSession = true;
+        if (becameHomeReady && this.pendingHomeSessionSeq !== sessSeq && this.warmupTimerIds.length === 0) {
+          this.schedulePostHomeWarmup(sessSeq);
+        }
+        const incoming: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
+        if (reset) {
+          this.topics = incoming;
+          this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(incoming);
+          if (isManualRefresh && prevTopRegular !== null) {
+            const nextTopRegular: TopicSummary | null = this.findFirstNonPinnedTopic(incoming);
+            if (
+              nextTopRegular !== null &&
+              nextTopRegular.id === prevTopRegular.id &&
+              nextTopRegular.postsCount <= prevTopRegular.postsCount
+            ) {
+              this.triggerRefreshUpToDateNotice();
+            }
           }
+        } else {
+          const merged: TopicSummary[] = this.topics.slice();
+          const existingIds: Set<number> = new Set<number>();
+          for (let i = 0; i < merged.length; i++) {
+            existingIds.add(merged[i].id);
+          }
+          for (let i = 0; i < incoming.length; i++) {
+            if (!existingIds.has(incoming[i].id)) {
+              merged.push(incoming[i]);
+            }
+          }
+          this.topics = merged;
+        }
+        this.feedHasMore = res.data.hasMore;
+        this.feedPage = res.data.nextPage;
+        this.feedError = '';
+        this.feedChallenge = false;
+        this.loadMoreError = false;
+        this.loadMoreErrorMessage = '';
+        if (this.pendingHomeSessionSeq === sessSeq) {
+          this.pendingHomeSessionSeq = -1;
+          await this.finishInitialSession(sessSeq, false);
+          if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
+            return;
+          }
+        }
+        if (reset) {
+          this.tryAutoOpenFirstTopicIfEligible();
+        }
+      } else if (!reset && this.topics.length > 0) {
+        this.loadMoreError = true;
+        this.loadMoreErrorMessage = res.errorMessage.length > 0 ? res.errorMessage : '加载更多失败，请重试';
+        if (res.challengeRequired) {
+          this.feedChallenge = true;
+        }
+      } else if (this.topics.length > 0) {
+        this.feedError = res.errorMessage;
+        this.feedChallenge = res.challengeRequired;
+        if (isManualRefresh && !res.challengeRequired) {
+          this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '刷新失败，请稍后重试');
         }
       } else {
-        const merged: TopicSummary[] = this.topics.slice();
-        const existingIds: Set<number> = new Set<number>();
-        for (let i = 0; i < merged.length; i++) {
-          existingIds.add(merged[i].id);
-        }
-        for (let i = 0; i < incoming.length; i++) {
-          if (!existingIds.has(incoming[i].id)) {
-            merged.push(incoming[i]);
-          }
-        }
-        this.topics = merged;
+        this.topics = [];
+        this.feedPage = 0;
+        this.feedHasMore = false;
+        this.feedError = res.errorMessage;
+        this.feedChallenge = res.challengeRequired;
       }
-      this.feedHasMore = res.data.hasMore;
-      this.feedPage = res.data.nextPage;
-      this.feedError = '';
-      this.feedChallenge = false;
-      this.loadMoreError = false;
-      this.loadMoreErrorMessage = '';
-      if (this.pendingHomeSessionSeq === sessSeq) {
-        this.pendingHomeSessionSeq = -1;
-        await this.finishInitialSession(sessSeq, false);
-        if (reqSeq !== this.feedRequestSeq || sessSeq !== this.accountSessionSeq) {
-          return;
-        }
+    } finally {
+      if (reqSeq === this.feedRequestSeq && sessSeq === this.accountSessionSeq) {
+        this.feedLoading = false;
+        this.feedRefreshing = false;
+        this.feedInitialized = true;
       }
-      if (reset) {
-        this.tryAutoOpenFirstTopicIfEligible();
-      }
-    } else if (!reset && this.topics.length > 0) {
-      this.loadMoreError = true;
-      this.loadMoreErrorMessage = res.errorMessage.length > 0 ? res.errorMessage : '加载更多失败，请重试';
-      if (res.challengeRequired) {
-        this.feedChallenge = true;
-      }
-    } else if (this.topics.length > 0) {
-      this.feedError = res.errorMessage;
-      this.feedChallenge = res.challengeRequired;
-      if (isManualRefresh && !res.challengeRequired) {
-        this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '刷新失败，请稍后重试');
-      }
-    } else {
-      this.topics = [];
-      this.feedPage = 0;
-      this.feedHasMore = false;
-      this.feedError = res.errorMessage;
-      this.feedChallenge = res.challengeRequired;
     }
   }
 
@@ -3459,6 +3472,7 @@ struct Index {
       return;
     }
     DiagnosticLogger.recordBreadcrumb('Reader', 'openTopic#' + topicId.toString() + ' floor=' + targetFloor.toString());
+    DiscourseClient.fetchSiteEmojis();
     if (!fromAutoOpen) {
       this.closeBrowseTags();
       this.mobileShowingDetail = true;
@@ -5379,7 +5393,10 @@ struct Index {
           networkTestResult: this.networkTestResult,
           isWideSplit: this.isWideSplitLayout(),
           isTabActive: this.activeTab === 'profile',
-          windowSupportsWide: this.windowSupportsWideLayout(),
+          windowSupportsWide: shouldUseWideSplitLayout(
+            Math.max(this.windowWidthVp, this.windowHeightVp),
+            Math.min(this.windowWidthVp, this.windowHeightVp)
+          ),
           windowWidthVp: this.windowWidthVp,
           hasUpdate: this.hasAppUpdate,
           latestVersion: this.updateInfo !== null && !this.updateDialogIsBeta ? this.updateInfo.latestVersion : '',
@@ -6132,7 +6149,8 @@ struct Index {
                 }
                 .width('100%')
                 .constraintSize({
-                  maxWidth: (this.isWideSplitLayout() && this.feedCollapsed) || (!this.isWideSplitLayout() && this.windowSupportsWideLayout())
+                  maxWidth: (this.isWideSplitLayout() && this.feedCollapsed) ||
+                    (!this.isWideSplitLayout() && (this.windowSupportsWideLayout() || this.usableContentWidthVp() > CENTERED_READER_MAX_WIDTH_VP))
                     ? CENTERED_READER_MAX_WIDTH_VP
                     : 10000
                 })

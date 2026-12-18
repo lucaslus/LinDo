@@ -17,6 +17,7 @@ import {
 } from '../core/theme/LinDoPalette';
 import {
   APP_STORAGE_FEED_SCROLLING,
+  BackNavigationBridge,
   HARMONY_LIST_CACHED_COUNT,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION,
@@ -176,6 +177,7 @@ export struct FeedTabView {
   @State private paneHeight: number = 800;
   private rateLimitTimerId: number = -1;
   private localRefreshFallbackTimerId: number = -1;
+  private backInterceptorId: number = 0;
   private pinnedTopicsCache: TopicSummary[] = [];
   private bodyTopicsCache: TopicSummary[] = [];
   private visitedSetCache: Set<number> = new Set<number>();
@@ -186,9 +188,18 @@ export struct FeedTabView {
     this.localRefreshing = this.refreshing;
     this.rebuildFeedCaches();
     this.syncRateLimitTimer();
+    this.backInterceptorId = BackNavigationBridge.register((): boolean => {
+      if (this.categoryBarExpanded || this.tagBarExpanded) {
+        this.dismissFilters();
+        return true;
+      }
+      return false;
+    }, 9);
   }
 
   aboutToDisappear(): void {
+    BackNavigationBridge.unregister(this.backInterceptorId);
+    this.backInterceptorId = 0;
     this.setFeedScrolling(false);
     this.clearRateLimitTimer();
     this.clearLocalRefreshFallback();

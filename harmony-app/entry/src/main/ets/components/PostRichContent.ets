@@ -15,7 +15,7 @@ import {
   RichInlineSpan,
   RichInlineSpanKind
 } from '../core/render/DiscourseRichParser';
-import { LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
+import { APP_STORAGE_EMOJI_CATALOG_VERSION, LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import { ForumSpecialEmbedSpec, LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import {
@@ -136,6 +136,45 @@ class CachedImageDims {
   constructor(widthVp: number, heightVp: number) {
     this.widthVp = widthVp;
     this.heightVp = heightVp;
+  }
+}
+
+class CachedParsedRichEntry {
+  readonly blocks: RichBlockNode[];
+  readonly galleryImages: RichImageItem[];
+  readonly footnotes: Map<string, FootnoteDefinition>;
+
+  constructor(blocks: RichBlockNode[], galleryImages: RichImageItem[], footnotes: Map<string, FootnoteDefinition>) {
+    this.blocks = blocks;
+    this.galleryImages = galleryImages;
+    this.footnotes = footnotes;
+  }
+}
+
+/**
+ * 跨 LazyForEach 回收重建的富文本解析 LRU 缓存，消除长帖回滑重构 AST 与画廊的高频卡顿。
+ */
+class ParsedRichContentCache {
+  private static readonly MAX_ENTRIES: number = 96;
+  private static readonly cache: Map<string, CachedParsedRichEntry> = new Map<string, CachedParsedRichEntry>();
+
+  static get(key: string): CachedParsedRichEntry | undefined {
+    const hit: CachedParsedRichEntry | undefined = ParsedRichContentCache.cache.get(key);
+    if (hit !== undefined) {
+      ParsedRichContentCache.cache.delete(key);
+      ParsedRichContentCache.cache.set(key, hit);
+    }
+    return hit;
+  }
+
+  static put(key: string, entry: CachedParsedRichEntry): void {
+    if (ParsedRichContentCache.cache.size >= ParsedRichContentCache.MAX_ENTRIES) {
+      const oldest: string | undefined = ParsedRichContentCache.cache.keys().next().value;
+      if (oldest !== undefined) {
+        ParsedRichContentCache.cache.delete(oldest);
+      }
+    }
+    ParsedRichContentCache.cache.set(key, entry);
   }
 }
 
@@ -935,6 +974,7 @@ export struct PostRichContent {
   @State private academicPreviewCode: string = '';
   @State private activeFootnote: FootnoteDefinition | null = null;
   @State private emojiRefreshTick: number = 0;
+  @StorageProp(APP_STORAGE_EMOJI_CATALOG_VERSION) @Watch('onEmojiCatalogVersionChanged') private emojiCatalogVersion: number = 0;
 
   private cachedEmojiUris: Map<string, string> = new Map<string, string>();
   private resumeEmojis: boolean = false;
@@ -973,6 +1013,11 @@ export struct PostRichContent {
   private quoteGalleryImages(qKey: string): RichImageItem[] {
     const imgs: RichImageItem[] | undefined = this.expandedQuoteGalleries.get(qKey);
     return imgs !== undefined ? imgs : [];
+  }
+
+  private onEmojiCatalogVersionChanged(): void {
+    this.emojiRefreshTick += 1;
+    this.prefetchEmojisFromCurrentBlocks();
   }
 
   private onRichSourceChange(): void {
@@ -2385,9 +2430,22 @@ export struct PostRichContent {
   }
 
   private computeRichBlocks(): RichBlockNode[] {
-    const key: string = this.cookedHtml + '\u0000' + this.markdownRaw;
-    if (key === this.memoSourceKey && (this.memoBlocks.length > 0 || key === '\u0000')) {
+    const rawSource: string = this.cookedHtml.length > 0 ? this.cookedHtml : this.markdownRaw;
+    const cacheKey: string = this.emojiCatalogVersion.toString() + '|' +
+      this.postId.toString() + '|' +
+      this.cookedHtml.length.toString() + '|' +
+      this.markdownRaw.length.toString() + '|' +
+      this.fastContentHash(rawSource).toString(36);
+    if (cacheKey === this.memoSourceKey && (this.memoBlocks.length > 0 || (this.cookedHtml.length === 0 && this.markdownRaw.length === 0))) {
       return this.memoBlocks;
+    }
+    const cached: CachedParsedRichEntry | undefined = ParsedRichContentCache.get(cacheKey);
+    if (cached !== undefined) {
+      this.memoSourceKey = cacheKey;
+      this.memoBlocks = cached.blocks;
+      this.memoGalleryImages = cached.galleryImages;
+      this.memoFootnotes = cached.footnotes;
+      return cached.blocks;
     }
     let parsed: RichBlockNode[] = [];
     try {
@@ -2406,12 +2464,17 @@ export struct PostRichContent {
         parsed = [fbNode];
       }
     }
-    this.memoSourceKey = key;
-    this.memoBlocks = parsed;
-    this.memoGalleryImages = extractAllGalleryImages(parsed);
-    this.memoFootnotes = this.cookedHtml.trim().length > 0
+    const gallery: RichImageItem[] = extractAllGalleryImages(parsed);
+    const footnotes: Map<string, FootnoteDefinition> = this.cookedHtml.trim().length > 0
       ? extractFootnotesFromHtml(this.cookedHtml)
       : new Map<string, FootnoteDefinition>();
+    this.memoSourceKey = cacheKey;
+    this.memoBlocks = parsed;
+    this.memoGalleryImages = gallery;
+    this.memoFootnotes = footnotes;
+    if (rawSource.length > 0) {
+      ParsedRichContentCache.put(cacheKey, new CachedParsedRichEntry(parsed, gallery, footnotes));
+    }
     return parsed;
   }
 
@@ -2447,7 +2510,8 @@ export struct PostRichContent {
 
   private contentKeyDigest(): string {
     const raw: string = this.cookedHtml.length > 0 ? this.cookedHtml : this.markdownRaw;
-    return this.postId.toString() + '_' + this.cookedHtml.length.toString() + '_' +
+    return this.postId.toString() + '_' + this.emojiCatalogVersion.toString() + '_' +
+      this.cookedHtml.length.toString() + '_' +
       this.markdownRaw.length.toString() + '_' + this.fastContentHash(raw).toString(36) + '_' +
       (this.palette.isDark ? 'd' : 'l') + '_' + this.palette.brandGold + '_' +
       this.fontScale.toFixed(2);

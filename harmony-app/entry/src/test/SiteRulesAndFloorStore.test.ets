@@ -125,12 +125,33 @@ export default function siteRulesAndFloorStoreTest(): void {
     });
 
     it('splitLayoutMatchesAndroidOnPhonesFoldablesAndTablets', 0, () => {
-      expect(shouldUseWideSplitLayout(390, 844)).assertFalse();
+      // Portrait windows stay single-pane to prevent cramped 320-420vp split columns (LD-101)
+      expect(shouldUseWideSplitLayout(326, 326)).assertFalse(); // Pura X outer 1:1 square
+      expect(shouldUseWideSplitLayout(390, 844)).assertFalse(); // Straight phone portrait
+      expect(shouldUseWideSplitLayout(440, 704)).assertFalse(); // Pura X 16:10 inner unfolded portrait
       expect(shouldUseWideSplitLayout(459, 672)).assertFalse();
+      expect(shouldUseWideSplitLayout(640, 900)).assertFalse();
+      expect(shouldUseWideSplitLayout(609, 861)).assertFalse(); // Pura X Max 7.7" inner portrait (default DPI)
       expect(shouldUseWideSplitLayout(680, 990)).assertFalse();
-      expect(shouldUseWideSplitLayout(664, 939)).assertTrue();
+      expect(shouldUseWideSplitLayout(700, 850)).assertFalse();
+      expect(shouldUseWideSplitLayout(720, 1040)).assertFalse();
+      expect(shouldUseWideSplitLayout(738, 807)).assertFalse(); // Mate X7 unfolded portrait
+      expect(shouldUseWideSplitLayout(840, 1190)).assertFalse(); // Pura X Max portrait at compact zoom
+      expect(shouldUseWideSplitLayout(840, 1300)).assertFalse();
+      expect(shouldUseWideSplitLayout(664, 939)).assertFalse();
+      expect(shouldUseWideSplitLayout(711, 798)).assertFalse();
+      // Compact/short-wide ("矮胖") landscape & phone landscape stay single-pane
+      expect(shouldUseWideSplitLayout(590, 404)).assertFalse(); // Pura X Max 5.4" outer landscape
+      expect(shouldUseWideSplitLayout(675, 422)).assertFalse(); // Pura X 6.3" inner compact landscape
+      expect(shouldUseWideSplitLayout(844, 390)).assertFalse(); // Straight phone landscape
+      expect(shouldUseWideSplitLayout(915, 412)).assertFalse(); // Tall straight phone landscape
+      // Landscape and square unfolded windows >= 700x480 engage dual-pane split
+      expect(shouldUseWideSplitLayout(720, 720)).assertTrue();
+      expect(shouldUseWideSplitLayout(798, 711)).assertTrue();
+      expect(shouldUseWideSplitLayout(807, 738)).assertTrue(); // Mate X7 unfolded landscape
+      expect(shouldUseWideSplitLayout(861, 609)).assertTrue(); // Pura X Max 7.7" inner landscape
+      expect(shouldUseWideSplitLayout(880, 760)).assertTrue();
       expect(shouldUseWideSplitLayout(939, 664)).assertTrue();
-      expect(shouldUseWideSplitLayout(711, 798)).assertTrue();
       expect(shouldUseWideSplitLayout(990, 680)).assertTrue();
     });
 

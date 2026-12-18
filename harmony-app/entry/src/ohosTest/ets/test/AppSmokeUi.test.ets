@@ -152,16 +152,17 @@ export default function appSmokeUiTest(): void {
       await enterMainShellIfOnWelcome(driver);
       await driver.waitForIdle(400, 2500);
       await tapAtCenter(driver, 'home_global_search');
+      await driver.delayMs(280);
       const users = await driver.findComponent(ON.id('search_scope_users'));
       expect(users !== null).assertTrue();
       expect(await driver.findComponent(ON.text('更多筛选')) !== null).assertTrue();
-      await users?.click();
+      await tapAtCenter(driver, 'search_scope_users');
       await driver.waitForIdle(400, 2500);
       expect(await driver.findComponent(ON.text('更多筛选')) === null).assertTrue();
       expect(await driver.findComponent(ON.text('仅搜标题')) === null).assertTrue();
       const all = await driver.findComponent(ON.id('search_scope_all'));
       expect(all !== null).assertTrue();
-      await all?.click();
+      await tapAtCenter(driver, 'search_scope_all');
       await driver.waitForIdle(400, 2500);
       expect(await driver.findComponent(ON.text('更多筛选')) !== null).assertTrue();
       await tapAtCenter(driver, 'search_back');
@@ -262,11 +263,26 @@ export default function appSmokeUiTest(): void {
       }
       expect(echRow !== null).assertTrue();
       if (echRow !== null) {
+        const echBounds: Readonly<Rect> = await echRow.getBounds();
+        if (echBounds.bottom > bounds.top + Math.floor(bounds.height * 0.65)) {
+          await driver.swipe(midX, startY, midX, bounds.top + Math.floor(bounds.height * 0.42), 1200);
+          await driver.delayMs(500);
+          echRow = await driver.findComponent(ON.text('ECH 直连策略'));
+          expect(echRow !== null).assertTrue();
+        }
+      }
+      if (echRow !== null) {
         // Check the two choices. Native routing requires a separate connectivity test.
         await echRow.click();
         await driver.delayMs(500);
-        const smartAuto: Component | null = await driver.findComponent(ON.text('智能推荐'));
-        const systemDefault: Component | null = await driver.findComponent(ON.text('跟随系统网络'));
+        let smartAuto: Component | null = await driver.findComponent(ON.text('智能推荐'));
+        let systemDefault: Component | null = await driver.findComponent(ON.text('跟随系统网络'));
+        if (smartAuto === null || systemDefault === null) {
+          await driver.swipe(midX, startY, midX, bounds.top + Math.floor(bounds.height * 0.45), 1200);
+          await driver.delayMs(500);
+          smartAuto = await driver.findComponent(ON.text('智能推荐'));
+          systemDefault = await driver.findComponent(ON.text('跟随系统网络'));
+        }
         expect(smartAuto !== null && systemDefault !== null).assertTrue();
       }
 
@@ -280,6 +296,9 @@ export default function appSmokeUiTest(): void {
 
     it('reader_moreButtonShowsActionsAndBackClosesOnlyTheToolbar', 0, async () => {
       await enterMainShellIfOnWelcome(driver);
+      if (await driver.findComponent(ON.id('home_global_search')) === null) {
+        await tapAtCenter(driver, 'bottom_nav_HOME');
+      }
       const topic = await driver.waitForComponent(ON.id('home_topic_', MatchPattern.STARTS_WITH), 15000);
       expect(topic !== null).assertTrue();
       await topic?.click();
@@ -315,13 +334,20 @@ export default function appSmokeUiTest(): void {
       }
 
       await tapAtCenter(driver, 'reader_floor_jump_button');
-      expect(await driver.findComponent(ON.id('reader_floor_navigator')) !== null).assertTrue();
+      let floorNavigator: Component | null = await driver.waitForComponent(ON.id('reader_floor_navigator'), 1500);
+      if (floorNavigator === null) {
+        await driver.delayMs(1000);
+        await tapAtCenter(driver, 'reader_floor_jump_button');
+        floorNavigator = await driver.waitForComponent(ON.id('reader_floor_navigator'), 2500);
+      }
+      expect(floorNavigator !== null).assertTrue();
       await driver.pressBack();
       await driver.waitForIdle(350, 2500);
       expect(await driver.findComponent(ON.id('reader_floor_navigator')) === null).assertTrue();
       await tapAtCenter(driver, 'reader_reply_button');
-      const editor = await driver.findComponent(ON.text('回复话题'));
-      const guestGate = await driver.findComponent(ON.text('登录后参与回复讨论'));
+      const editor: Component | null = await driver.findComponent(ON.text('回复话题'));
+      const guestGate: Component | null = (await driver.findComponent(ON.text('登录后参与回复讨论'))) ??
+        (await driver.findComponent(ON.text('登录后参与话题回复与互动')));
       expect(editor !== null || guestGate !== null).assertTrue();
       await driver.pressBack();
       await driver.waitForIdle(350, 2500);

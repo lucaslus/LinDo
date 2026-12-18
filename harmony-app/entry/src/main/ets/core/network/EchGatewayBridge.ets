@@ -615,21 +615,33 @@ export class EchGatewayBridge {
     let routeFlipped: boolean = false;
 
     if (decision.wantEchDirect) {
-      const ca: CaMaterial = EchGatewayBridge.ensureCaMaterial(ctx);
-      if (ca.certPem.length === 0 || ca.keyPem.length === 0) {
-        EchGatewayBridge.snapshot.lastError = 'CA generation failed';
-        DiagnosticLogger.error('NETWORK', 'EchBridge', 'Failed to generate/load ECH CA PEM');
-        return;
-      }
-
       if (!EchGatewayBridge.started || EchGatewayBridge.nativeListenPort <= 0) {
-        const port: number = echNative.startGatewayWithMode(
+        const ca: CaMaterial = EchGatewayBridge.ensureCaMaterial(ctx);
+        if (ca.certPem.length === 0 || ca.keyPem.length === 0) {
+          EchGatewayBridge.snapshot.lastError = 'CA generation failed';
+          DiagnosticLogger.error('NETWORK', 'EchBridge', 'Failed to generate/load ECH CA PEM');
+          return;
+        }
+        let port: number = echNative.startGatewayWithMode(
           ca.certPem,
           ca.keyPem,
           EchGatewayBridge.ROUTE_MODE_ECH_DIRECT,
           '',
           0
         );
+        if (port <= 0) {
+          EchGatewayBridge.invalidateCachedCaFiles(ctx);
+          const retryCa: CaMaterial = EchGatewayBridge.ensureCaMaterial(ctx);
+          if (retryCa.certPem.length > 0 && retryCa.keyPem.length > 0) {
+            port = echNative.startGatewayWithMode(
+              retryCa.certPem,
+              retryCa.keyPem,
+              EchGatewayBridge.ROUTE_MODE_ECH_DIRECT,
+              '',
+              0
+            );
+          }
+        }
         if (port <= 0) {
           EchGatewayBridge.refreshNativeStatus();
           DiagnosticLogger.error(
@@ -651,6 +663,9 @@ export class EchGatewayBridge {
           echNative.updateNetwork(0, false);
           EchGatewayBridge.nativeRouteMode = 'ech_direct';
           EchGatewayBridge.lastBridgeProxyKey = '';
+          if (EchGatewayBridge.caCertPath.length === 0) {
+            EchGatewayBridge.caCertPath = ctx.filesDir + '/ech_ca/ca_cert.pem';
+          }
           routeFlipped = true;
           DiagnosticLogger.info(
             'NETWORK',
@@ -660,6 +675,15 @@ export class EchGatewayBridge {
         } else {
           // 切换失败则重启到 EchDirect
           echNative.stopGateway();
+          const ca: CaMaterial = EchGatewayBridge.ensureCaMaterial(ctx);
+          if (ca.certPem.length === 0 || ca.keyPem.length === 0) {
+            EchGatewayBridge.started = false;
+            EchGatewayBridge.nativeListenPort = 0;
+            EchGatewayBridge.nativeRouteMode = 'stopped';
+            EchGatewayBridge.snapshot.lastError = 'CA generation failed';
+            DiagnosticLogger.error('NETWORK', 'EchBridge', 'Failed to generate/load ECH CA PEM');
+            return;
+          }
           const port: number = echNative.startGatewayWithMode(
             ca.certPem,
             ca.keyPem,
@@ -681,6 +705,9 @@ export class EchGatewayBridge {
           routeFlipped = true;
         }
       } else if (prevNetSig.length > 0 && prevNetSig !== netSig) {
+        if (EchGatewayBridge.caCertPath.length === 0) {
+          EchGatewayBridge.caCertPath = ctx.filesDir + '/ech_ca/ca_cert.pem';
+        }
         echNative.notifyNetworkChanged();
         routeFlipped = true;
       }
@@ -1098,12 +1125,35 @@ export class EchGatewayBridge {
     }
   }
 
+  private static isValidRealPemPair(certPem: string, keyPem: string): boolean {
+    return certPem.length >= 256 &&
+      keyPem.length >= 160 &&
+      certPem.includes('BEGIN CERTIFICATE') &&
+      keyPem.includes('PRIVATE KEY') &&
+      !certPem.includes('MOCK') &&
+      !keyPem.includes('MOCK');
+  }
+
+  private static invalidateCachedCaFiles(context: common.Context): void {
+    EchGatewayBridge.cachedCa = null;
+    const caDir: string = context.filesDir + '/ech_ca';
+    for (const filePath of [caDir + '/ca_cert.pem', caDir + '/ca_key.pem']) {
+      try {
+        if (fileIo.accessSync(filePath)) {
+          fileIo.unlinkSync(filePath);
+        }
+      } catch (_err) {
+        // ignore unlink error
+      }
+    }
+  }
+
   private static ensureCaMaterial(context: common.Context): CaMaterial {
     if (EchGatewayBridge.cachedCa !== null &&
-      EchGatewayBridge.cachedCa.certPem.length > 0 &&
-      EchGatewayBridge.cachedCa.keyPem.length > 0) {
+      EchGatewayBridge.isValidRealPemPair(EchGatewayBridge.cachedCa.certPem, EchGatewayBridge.cachedCa.keyPem)) {
       return EchGatewayBridge.cachedCa;
     }
+    EchGatewayBridge.cachedCa = null;
     const caDir: string = context.filesDir + '/ech_ca';
     const certPath: string = caDir + '/ca_cert.pem';
     const keyPath: string = caDir + '/ca_key.pem';
@@ -1124,11 +1174,12 @@ export class EchGatewayBridge {
       if (fileIo.accessSync(certPath) && fileIo.accessSync(keyPath)) {
         const existingCert: string = fileIo.readTextSync(certPath);
         const existingKey: string = fileIo.readTextSync(keyPath);
-        if (existingCert.includes('BEGIN CERTIFICATE') && existingKey.includes('PRIVATE KEY')) {
+        if (EchGatewayBridge.isValidRealPemPair(existingCert, existingKey)) {
           EchGatewayBridge.caCertPath = certPath;
           EchGatewayBridge.cachedCa = new CaMaterial(existingCert, existingKey);
           return EchGatewayBridge.cachedCa;
         }
+        DiagnosticLogger.warn('NETWORK', 'EchBridge', 'Discarding invalid or mocked cached CA material; regenerating');
       }
     } catch (_err) {
       // regenerate below

@@ -1,6 +1,7 @@
 import { MarkdownUploadController } from '../compose/ComposerUploadGuard';
+import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
-import { connection } from '@kit.NetworkKit';
+import { connection, http } from '@kit.NetworkKit';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { SessionStore } from '../storage/SessionStore';
 import { EchGatewayBridge } from './EchGatewayBridge';
@@ -1205,7 +1206,25 @@ export class ArkWebApiBridge {
     } catch (_err) {
       // ignore before controller initialization
     }
+    this.markOriginNavigationStarted();
     DiagnosticLogger.info('NETWORK', 'ApiBridge', 'Attached hidden ArkWeb controller');
+  }
+
+  markOriginNavigationStarted(): void {
+    if (this.originReady) {
+      return;
+    }
+    this.originReloadInFlight = true;
+    if (this.originReloadSafetyTimerId < 0) {
+      this.originReloadSafetyTimerId = setTimeout(() => {
+        this.originReloadSafetyTimerId = -1;
+        this.originReloadInFlight = false;
+      }, 8000);
+    }
+  }
+
+  isOriginReloadInFlight(): boolean {
+    return this.originReloadInFlight;
   }
 
   async prepareStartupBrowser(): Promise<void> {
@@ -2622,7 +2641,8 @@ export class ArkWebApiBridge {
       if (
         dispatchedSessionGen === this.sessionGen &&
         !this.isSigningIn() && !url.includes('/session/current.json') &&
-        this.csrfOwnerTag !== 'guest'
+        this.csrfOwnerTag !== 'guest' &&
+        response.loggedOutHeader.toLowerCase() !== 'true'
       ) {
         const postT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
         if (
@@ -2647,7 +2667,8 @@ export class ArkWebApiBridge {
           }
         }
       }
-    } else if (!url.includes('/session/current.json') && !isChallenged) {
+    }
+    if (!url.includes('/session/current.json') && !isChallenged && response.status !== 429) {
       const loggedOutHdr: boolean = response.loggedOutHeader.toLowerCase() === 'true';
       const jsonNotLoggedIn: boolean = response.status === 403 && response.body.includes('not_logged_in');
       const unauthWrite401: boolean = !isRead && response.status === 401;
@@ -3040,11 +3061,102 @@ export class ArkWebApiBridge {
     return this.binaryMediaSemaphore;
   }
 
+  private async fetchBinaryViaNativeHttpAnonymous(
+    url: string,
+    abandoned?: () => boolean
+  ): Promise<BinaryFetchResult | null> {
+    if (!url.startsWith('https://') || abandoned?.() || this.shouldPauseBinaryFetch()) {
+      return null;
+    }
+    const hostMatch: RegExpMatchArray | null = url.match(/^https:\/\/([^\/:?#]+)/i);
+    const host: string = hostMatch !== null ? hostMatch[1].toLowerCase() : '';
+    const hdr: Record<string, string> = {
+      'Accept': 'image/*,*/*;q=0.8'
+    };
+    const ua: string = this.cachedUserAgent.trim();
+    if (ua.length > 0) {
+      hdr['User-Agent'] = ua;
+    }
+    let req: http.HttpRequest | null = null;
+    const startMs: number = Date.now();
+    try {
+      req = http.createHttp();
+      const opts: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: hdr,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        maxLimit: 25 * 1024 * 1024,
+        connectTimeout: 8000,
+        readTimeout: 10000
+      };
+      if (host.length > 0 && EchGatewayBridge.isGatewayActive() &&
+        EchGatewayBridge.shouldMitmHost(host) && EchGatewayBridge.getListenPort() > 0) {
+        const proxySpec: connection.HttpProxy = {
+          host: '127.0.0.1',
+          port: EchGatewayBridge.getListenPort(),
+          exclusionList: []
+        };
+        opts.usingProxy = proxySpec;
+        const caPath: string = EchGatewayBridge.getCaCertPath();
+        if (caPath.length > 0) {
+          opts.caPath = caPath;
+        }
+      }
+      const res: http.HttpResponse = await req.request(url, opts);
+      const elapsedMs: number = Math.max(0, Date.now() - startMs);
+      const status: number = res.responseCode;
+      DiagnosticLogger.recordMediaObservation(status, elapsedMs, 'native_http_bin');
+      const headerRec: Record<string, Object> | undefined =
+        (res.header !== undefined && res.header !== null && typeof res.header === 'object')
+          ? (res.header as Record<string, Object>)
+          : undefined;
+      let contentType: string = '';
+      if (headerRec !== undefined) {
+        const keys: string[] = Object.keys(headerRec);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === 'content-type') {
+            contentType = String(headerRec[keys[i]]).toLowerCase();
+            break;
+          }
+        }
+      }
+      if (contentType.includes('text/html') || status < 200 || status >= 300) {
+        return null;
+      }
+      if (res.result instanceof ArrayBuffer && res.result.byteLength > 0 && res.result.byteLength <= 25 * 1024 * 1024) {
+        const helper: util.Base64Helper = new util.Base64Helper();
+        const b64: string = helper.encodeToStringSync(new Uint8Array(res.result));
+        if (b64.length > 0) {
+          NetworkPolicyEngine.onMediaSuccess2xx();
+          return new BinaryFetchResult(true, b64, status, false, false, 0, false, '');
+        }
+      }
+      return null;
+    } catch (_err) {
+      return null;
+    } finally {
+      if (req !== null) {
+        try {
+          req.destroy();
+        } catch (_destroyErr) {
+          // ignore
+        }
+      }
+    }
+  }
+
   async fetchBinaryBase64Detailed(url: string, abandoned?: () => boolean,
     onAttempt?: (elapsedMs: number) => void): Promise<BinaryFetchResult> {
     const generation = this.sessionGen;
     const startedAt = Date.now();
     const first = await this.fetchBinaryOnce(url, abandoned, onAttempt);
+    if (!first.ok && first.errorCode.startsWith('net_err:') && url.startsWith('https://') &&
+      generation === this.sessionGen && !abandoned?.() && !this.shouldPauseBinaryFetch()) {
+      const nativeRes: BinaryFetchResult | null = await this.fetchBinaryViaNativeHttpAnonymous(url, abandoned);
+      if (nativeRes !== null && nativeRes.ok) {
+        return nativeRes;
+      }
+    }
     const retryable = first.errorCode.startsWith('net_err:') || (first.errorCode.startsWith('http_') &&
       (first.status === 502 || first.status === 503 || first.status === 504));
     if (!retryable || first.retryAfterMs > 0 || first.errorCode.includes(':ra=') || first.cfChallenge ||

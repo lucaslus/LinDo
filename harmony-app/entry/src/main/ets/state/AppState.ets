@@ -5,10 +5,10 @@ export type WebModalMode = 'none' | 'login' | 'verify' | 'browse';
  * - ArkUI API 12+ 默认 friction=0.75、flingSpeedLimit=9000 vp/s，在 120Hz 旗舰屏上显得极滑过快；
  * - 统一收紧阻尼与初速上限，并在所有垂直列表/滚动容器启用 `{ alwaysEnabled: true }` 弹簧边效。
  */
-export const HARMONY_LIST_FRICTION: number = 1.8;
-export const HARMONY_LIST_FLING_SPEED_LIMIT: number = 4600;
+export const HARMONY_LIST_FRICTION: number = 0.85;
+export const HARMONY_LIST_FLING_SPEED_LIMIT: number = 7200;
 export const HARMONY_LIST_CACHED_COUNT: number = 6;
-export const HARMONY_READER_CACHED_COUNT: number = 4;
+export const HARMONY_READER_CACHED_COUNT: number = 6;
 export const HARMONY_REFRESH_PULL_DOWN_RATIO: number = 0.55;
 export const HARMONY_REFRESH_OFFSET_VP: number = 64;
 export const APP_STORAGE_KEYBOARD_HEIGHT_VP: string = 'lindoKeyboardHeightVp';
@@ -32,7 +32,7 @@ export const MIN_LEFT_PANE_WIDTH_VP: number = 280;
 export const MIN_RIGHT_PANE_WIDTH_VP: number = 320;
 export const FOLDABLE_COMPACT_MIN_LEFT_PANE_WIDTH_VP: number = 248;
 export const FOLDABLE_COMPACT_MIN_RIGHT_PANE_WIDTH_VP: number = 284;
-export const DUAL_FOLD_INNER_MIN_WIDTH_VP: number = 640;
+export const DUAL_FOLD_INNER_MIN_WIDTH_VP: number = 700;
 export const DUAL_FOLD_INNER_MIN_HEIGHT_VP: number = 480;
 export const WIDE_LANDSCAPE_MIN_WIDTH_VP: number = 840;
 export const DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO: number = 1.42;
@@ -85,10 +85,12 @@ export function shouldUseWideSplitLayout(widthVp: number, heightVp: number): boo
   if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp) || widthVp <= 0 || heightVp <= 0) {
     return false;
   }
-  return widthVp >= WIDE_LANDSCAPE_MIN_WIDTH_VP ||
-    (widthVp >= DUAL_FOLD_INNER_MIN_WIDTH_VP &&
-      heightVp >= DUAL_FOLD_INNER_MIN_HEIGHT_VP &&
-      heightVp / widthVp < DUAL_FOLD_MAX_PORTRAIT_ASPECT_RATIO);
+  // 1) 所有竖屏状态（heightVp > widthVp，含 Pura X / Pura X Max 阔折叠展开竖屏、Mate X5/X6/X7 展开竖屏、平板竖屏）一律保持直板单栏展示；
+  // 2) 横屏或方屏状态必须同时满足宽度 >= 700vp（确保左右双栏每栏 >= ~350vp）且高度 >= 480vp（排除直板机横屏 844x390 及 6.3" 小阔折叠矮胖横屏 ~675x425）。
+  if (heightVp > widthVp) {
+    return false;
+  }
+  return widthVp >= DUAL_FOLD_INNER_MIN_WIDTH_VP && heightVp >= DUAL_FOLD_INNER_MIN_HEIGHT_VP;
 }
 
 export function clampSplitPaneFraction(raw: number): number {

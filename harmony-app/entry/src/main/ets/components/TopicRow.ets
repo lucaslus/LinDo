@@ -264,12 +264,12 @@ export struct TopicRow {
   }
 
   @Builder
-  private renderCategoryLabel() {
+  private renderCategoryLabelWithSpec(vis: CategoryVisualSpec) {
     Row({ space: 4 }) {
       LinDoIcon({
-        name: this.categoryVisual().iconName,
+        name: vis.iconName,
         sizeVp: 13,
-        color: this.categoryVisual().colorHex
+        color: vis.colorHex
       })
       if (this.isCategoryRestricted()) {
         LinDoIcon({
@@ -289,6 +289,11 @@ export struct TopicRow {
     .height(22)
     .flexShrink(0)
     .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private renderCategoryLabel() {
+    this.renderCategoryLabelWithSpec(this.categoryVisual())
   }
 
   @Builder

@@ -17,7 +17,7 @@ const lib = {
 function load(name, src=read(name)) {
   const code=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
   let exports={}
-  new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true})
+  new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true,setOrCreate:noop})
   Object.assign(lib,exports)
   return exports
 }
@@ -559,11 +559,11 @@ function verifyFoldedReaderActions() {
     part(index,'  private isWideHomeDualPaneVisible()', '  private onWindowGeometryChanged()')+'}')
   const cases=[
     {width:390,height:844,narrow:true},
-    {width:738,height:807,stacked:true},
-    {width:850,height:927,shared:true},
+    {width:807,height:738,stacked:true},
+    {width:927,height:850,shared:true},
     {width:1280,height:804,shared:true,foldedList:true},
-    {width:738,height:807,stacked:true,lite:true},
-    {width:738,height:807,stacked:true,ime:true}
+    {width:807,height:738,stacked:true,lite:true},
+    {width:807,height:738,stacked:true,ime:true}
   ]
   for(const scene of cases) {
     const shell=Object.assign(new ReaderDock(),{windowWidthVp:scene.width,windowHeightVp:scene.height,
@@ -834,7 +834,7 @@ async function verifyPreviewUpdates() {
 
 async function verifyAndroidParity() {
   const index=read('pages/Index')
-  const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, DiagnosticLogger} from "api"; export class Bootstrap {'+
+  const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, EchImageCache, DiagnosticLogger} from "api"; export class Bootstrap {'+
     part(index,'  private async bootstrapApp(', '  private restoreOrClearFloorsForUsername(')+'}')
   const saved={...lib}
   try {
@@ -850,6 +850,7 @@ async function verifyAndroidParity() {
         loadSavedAccounts:async()=>[],loadPendingAddAccountBackupCookies:async()=>'',isSessionRestoreIncomplete:()=>deferred}
       lib.TopicLastViewedFloorStore={restore:noop}
       lib.EchGatewayBridge={initializeAndApply:async()=>{}}
+      lib.EchImageCache={initIfNeeded:noop}
       lib.ArkWebApiBridge={shared:()=>({prepareStartupBrowser:async()=>{},hasAuthCookie:()=>available,
         restoreAuthCookiesFromStore:async()=>available})}
       await boot.bootstrapApp(1)
@@ -1937,7 +1938,7 @@ async function repro(){
   const select=part(index,'      onSelectTab: (tab: MainTabKey) => {','        this.activeTab = tab;')
   const {Ui}=load('index excerpt', 'import { shouldUseWideSplitLayout } from "AppState"; export class Ui {\n'+methods+
     '\nselect(tab:string){\n'+select.slice(select.indexOf('{')+1)+'this.activeTab=tab;\n}\n}')
-  const ui=Object.assign(new Ui(),{activeTab:'home',mobileShowingDetail:true,wideSplitEnabled:true,prevWideSplitState:true,windowWidthVp:720,windowHeightVp:800,activeTopicId:1,readerCollapsed:false})
+  const ui=Object.assign(new Ui(),{activeTab:'home',mobileShowingDetail:true,wideSplitEnabled:true,prevWideSplitState:true,windowWidthVp:800,windowHeightVp:720,activeTopicId:1,readerCollapsed:false})
   ui.select('profile')
   ui.windowWidthVp=390;ui.onWindowGeometryChanged()
   Report('fold_after_tab_switch',{selected:ui.activeTab,reader:ui.isReaderPaneVisible(),tabContent:ui.isPrimaryTabPaneVisible()})
@@ -1945,7 +1946,7 @@ async function repro(){
   for (const w of [320,360,390,430,599,600,639,640,641,670,699,700,720,768,820,839,840,841,960,1024,1280,1440]){
     for(const h of [400,479,480,481,600,800,1024]){
       checks++
-      if(state.shouldUseWideSplitLayout(w,h)!==(w>=840||w>=640&&h>=480&&h/w<1.42))mismatches++
+      if(state.shouldUseWideSplitLayout(w,h)!==(w>=h&&w>=700&&h>=480))mismatches++
       for(const f of [0,.28,.35,.5,.62,1]){
         const left=Math.min(w<700?248:280,(w-1)*.45)
         const right=Math.max(left,w-1-(w<700?284:320))
@@ -2165,6 +2166,34 @@ async function repro(){
   b.resetNetworkMemoryState()
   assert.equal(b.isClearanceChallenged('bad_tok'), false)
   assert.equal(b.recordChallengeRejection('tok_4'), 'none')
+  // LD-118: registered custom emoji shortcode in rich HTML body while protecting code & URLs
+  load('core/site/LinuxDoSiteRules')
+  load('core/theme/LinDoPalette')
+  lib.LinuxDoEmojiCatalog.registerSingleEmojiUrl('lark_008', 'https://linux.do/images/emoji/lark_008.png')
+  const { parseDiscourseCooked } = load('core/render/DiscourseRichParser')
+  const emojiBlocks = parseDiscourseCooked(
+    '<p>Hi :smiling_face_with_three_hearts: :lark_008: :unknown_emoji:</p>' +
+    '<p><code>:lark_008:</code> <a href="https://example.com/:lark_008:">https://example.com:8080/:lark_008:</a></p>'
+  )
+  assert.equal(emojiBlocks[0].spans.some(s => s.kind === 'emoji' && s.text === ':lark_008:' && s.url === 'https://linux.do/images/emoji/lark_008.png'), true)
+  assert.equal(emojiBlocks[1].spans.some(s => s.kind === 'emoji'), false)
+  // LD-101: portrait + compact/short-wide landscape single-pane guard & large landscape dual-pane
+  for (const [pw, ph] of [
+    [326, 326], [440, 704], [640, 900], [609, 861], [700, 850], [720, 1040], [738, 807], [840, 1300],
+    [590, 404], [675, 422], [844, 390], [915, 412]
+  ]) {
+    assert.equal(state.shouldUseWideSplitLayout(pw, ph), false, `viewport ${pw}x${ph} must stay single-pane`)
+  }
+  assert.equal(state.shouldUseWideSplitLayout(807, 738), true)
+  assert.equal(state.shouldUseWideSplitLayout(861, 609), true)
+  assert.equal(state.shouldUseWideSplitLayout(880, 760), true)
+  // LD-114: cold-start hidden ArkWeb attach marks navigation in flight cleanly
+  const coldBridge = new B()
+  coldBridge.attachController({ getUserAgent: () => 'UA' })
+  assert.equal(coldBridge.isOriginReloadInFlight(), true)
+  coldBridge.markOriginCommitted('https://linux.do/__lindo_bridge__')
+  assert.equal(coldBridge.isOriginReloadInFlight(), false)
+  assert.equal(coldBridge.originReady, true)
   console.log('PASS Harmony offline regression checks')
 }
 let completed=false

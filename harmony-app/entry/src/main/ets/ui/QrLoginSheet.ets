@@ -569,26 +569,33 @@ export struct QrLoginSheet {
                       })
 
                     Column({ space: 10 }) {
-                      Button() {
-                        Row({ space: 7 }) {
-                          LinDoIcon({ name: 'Link', sizeVp: 16, color: this.palette.inkPrimary })
-                          Text('粘贴口令')
-                            .fontSize(14)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.inkPrimary)
-                        }
-                        .alignItems(VerticalAlign.Center)
+                      if (!this.qrBusy) {
+                        PasteButton({
+                          icon: PasteIconStyle.LINES,
+                          text: PasteDescription.PASTE,
+                          buttonType: ButtonType.Normal
+                        })
+                          .width('100%')
+                          .height(46)
+                          .borderRadius(12)
+                          .backgroundColor(this.palette.cardSurface)
+                          .borderStyle(BorderStyle.Solid)
+                          .borderWidth(1)
+                          .borderColor(this.palette.hairline)
+                          .fontSize(14)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.inkPrimary)
+                          .iconSize(16)
+                          .iconColor(this.palette.inkPrimary)
+                          .textIconSpace(7)
+                          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+                            if (result === PasteButtonOnClickResult.SUCCESS) {
+                              this.pasteFromClipboard();
+                            } else {
+                              this.localHintMsg = '未获得剪贴板授权，请在输入框长按粘贴';
+                            }
+                          })
                       }
-                      .type(ButtonType.Normal)
-                      .width('100%')
-                      .height(46)
-                      .borderRadius(12)
-                      .backgroundColor(this.palette.cardSurface)
-                      .border({ width: 1, color: this.palette.hairline })
-                      .enabled(!this.qrBusy)
-                      .onClick(() => {
-                        this.pasteFromClipboard();
-                      })
 
                       Button(this.qrBusy ? '正在登录...' : '确认登录')
                         .type(ButtonType.Normal)

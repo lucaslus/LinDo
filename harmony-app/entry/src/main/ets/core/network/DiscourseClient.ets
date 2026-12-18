@@ -364,8 +364,13 @@ export class DiscourseClient {
     return DiscourseClient.singlePostByFloorCache.get(topicId.toString() + ':' + postNumber.toString()) ?? null;
   }
 
+  private static cleanAvatarUsername(username: string): string {
+    const trimmed: string = username.trim();
+    return trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed;
+  }
+
   static cacheUserAvatar(username: string, avatarTemplate: string): void {
-    const key: string = username.trim().toLowerCase();
+    const key: string = DiscourseClient.cleanAvatarUsername(username).toLowerCase();
     const tpl: string = avatarTemplate.trim();
     if (key.length === 0 || tpl.length === 0 || key === 'system' || key === 'linux do') {
       return;
@@ -382,7 +387,7 @@ export class DiscourseClient {
   }
 
   static getCachedUserAvatar(username: string): string {
-    const key: string = username.trim().toLowerCase();
+    const key: string = DiscourseClient.cleanAvatarUsername(username).toLowerCase();
     if (key.length === 0) {
       return '';
     }
@@ -441,9 +446,11 @@ export class DiscourseClient {
   }
 
   static async resolveUserAvatarTemplate(username: string): Promise<string> {
-    const clean: string = username.trim();
+    const clean: string = DiscourseClient.cleanAvatarUsername(username);
     const key: string = clean.toLowerCase();
-    if (clean.length === 0 || key === 'linuxdo_user' || key === 'system' || key === 'linux do') {
+    if (clean.length === 0 || key === 'l' || key === '楼层' || key === 'linuxdo' || key === 'linux_do' ||
+      key === 'discobot' || key === 'linuxdo_user' || key === 'system' || key === 'linux do' ||
+      key.startsWith('user_')) {
       return '';
     }
     const cached: string = DiscourseClient.getCachedUserAvatar(clean);

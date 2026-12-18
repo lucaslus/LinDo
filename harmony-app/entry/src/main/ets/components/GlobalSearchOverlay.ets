@@ -748,6 +748,7 @@ export struct GlobalSearchOverlay {
       .fontColor(this.userScope === users ? this.palette.activeChipText : this.palette.inkSecondary)
       .padding({ left: 10, right: 10, top: 3, bottom: 3 }).borderRadius(12)
       .backgroundColor(this.userScope === users ? this.palette.activeChipBg : Color.Transparent)
+      .responseRegion({ x: 0, y: -8, width: '100%', height: 38 })
       .onClick(() => { this.switchScope(users); })
   }
 

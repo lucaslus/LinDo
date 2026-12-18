@@ -548,7 +548,37 @@ process.once('beforeExit',()=>{
   await scenario('scroll','image',24,false,'cold',true)
   await mixed()
   await checks()
-  if(!legacy){await checkInline();await verifyAvatarRaces()}
+  if(!legacy){
+    await checkInline()
+    await verifyAvatarRaces()
+    // @username normalization in DiscourseClient avatar cache
+    C.cacheUserAvatar('@Alice', '/user_avatar/linux.do/alice/{size}/1_2.png')
+    assert.equal(C.getCachedUserAvatar('alice'), '/user_avatar/linux.do/alice/{size}/1_2.png')
+    assert.equal(C.getCachedUserAvatar('@alice'), '/user_avatar/linux.do/alice/{size}/1_2.png')
+    // Transient status=0 failure with zero cooldown auto-retries at 900ms and recovers
+    reset()
+    const origHttp=lib.http.createHttp
+    let attempts=0
+    try{
+      const retryUrl=urls('avatar',1)[0]
+      lib.http.createHttp=()=>({destroy:noop,request:async(u)=>{
+        attempts++
+        await mockReq(u)
+        if(attempts<=2)throw new Error('transient_socket_reset')
+        return {responseCode:200,result:data.buffer,header:{'content-type':'image/png'}}
+      }})
+      const retryCell=Object.assign(new Cell(),{url:retryUrl,fallbackUrl:'',localUri:'',loadSeq:0,showLoadingIcon:false,
+        staticAvatar:true,fadeTimerId:-1,shimmerTimerId:-1,recoveryTimerId:-1,visible:true,appInForeground:true,
+        allowRecoveryAutoResume:true,autoResumeCountForUrl:0,onLoadFailed:noop,onLoadFailureDetailed:noop})
+      retryCell.startLoad(true)
+      await drain()
+      assert.equal(attempts,3)
+      assert.ok(retryCell.avatarPixels && !retryCell.failed)
+      settled()
+    }finally{
+      lib.http.createHttp=origHttp
+    }
+  }
   completed=true
   console.log('PASS avatar replay')
 })().catch(e=>{console.error(e.stack);process.exitCode=1})

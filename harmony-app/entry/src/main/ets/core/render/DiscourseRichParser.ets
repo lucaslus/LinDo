@@ -458,6 +458,50 @@ function pushStyledSpan(out: RichInlineSpan[], rawText: string, style: InlineSty
   out.push(sp);
 }
 
+function pushStyledTextWithEmojis(out: RichInlineSpan[], rawText: string, style: InlineStyleState): void {
+  if (rawText.length === 0) {
+    return;
+  }
+  if (style.code || style.isFootnote || style.isMention || !rawText.includes(':')) {
+    pushStyledSpan(out, rawText, style);
+    return;
+  }
+  const tokenRe: RegExp = /(?:https?:\/\/|lindo:\/\/|mailto:)[^\s<>()]+|:([a-zA-Z0-9_+-]{1,64}(?::t[2-6])?):/g;
+  let cursor: number = 0;
+  let plain: string = '';
+  let match: RegExpExecArray | null = tokenRe.exec(rawText);
+  while (match !== null) {
+    plain += rawText.slice(cursor, match.index);
+    const code: string = match[1] ?? '';
+    if (code.length === 0) {
+      plain += match[0];
+    } else {
+      const customUrl: string = style.href.length === 0 ? LinuxDoEmojiCatalog.registeredImageUrl(code) : '';
+      const unicode: string = LinuxDoEmojiCatalog.shortcodeToUnicode(code);
+      if (customUrl.startsWith('https://') || customUrl.startsWith('http://')) {
+        if (plain.length > 0) {
+          pushStyledSpan(out, plain, style);
+          plain = '';
+        }
+        out.push(new RichInlineSpan('emoji', match[0], customUrl));
+      } else if (unicode.length > 0) {
+        plain += unicode;
+      } else {
+        plain += match[0];
+      }
+    }
+    cursor = match.index + match[0].length;
+    if (tokenRe.lastIndex === match.index) {
+      tokenRe.lastIndex += 1;
+    }
+    match = tokenRe.exec(rawText);
+  }
+  plain += rawText.slice(cursor);
+  if (plain.length > 0) {
+    pushStyledSpan(out, plain, style);
+  }
+}
+
 function trimEdgeSpacesFromSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
   const filtered: RichInlineSpan[] = [];
   for (let i = 0; i < spans.length; i++) {
@@ -511,8 +555,7 @@ export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
     if (m.index > cursor) {
       const rawText: string = decodeHtmlEntities(rawHtml.slice(cursor, m.index));
       const curStyle: InlineStyleState = styleStack[styleStack.length - 1];
-      const textWithEmoji: string = curStyle.code ? rawText : LinuxDoEmojiCatalog.replaceShortcodesInText(rawText);
-      pushStyledSpan(spans, textWithEmoji, curStyle);
+      pushStyledTextWithEmojis(spans, rawText, curStyle);
     }
 
     const fullTag: string = m[0];
@@ -680,8 +723,7 @@ export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
   if (cursor < rawHtml.length) {
     const tailRaw: string = decodeHtmlEntities(rawHtml.slice(cursor));
     const curStyle: InlineStyleState = styleStack[styleStack.length - 1];
-    const tailText: string = curStyle.code ? tailRaw : LinuxDoEmojiCatalog.replaceShortcodesInText(tailRaw);
-    pushStyledSpan(spans, tailText, curStyle);
+    pushStyledTextWithEmojis(spans, tailRaw, curStyle);
   }
 
   // Upgrade @username links to mentions if class wasn't explicitly set
@@ -694,7 +736,26 @@ export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
     }
   }
 
-  return trimEdgeSpacesFromSpans(spans);
+  const trimmed: RichInlineSpan[] = trimEdgeSpacesFromSpans(spans);
+  let emojiCount: number = 0;
+  let onlyEmojis: boolean = true;
+  for (let i = 0; i < trimmed.length; i++) {
+    const sp: RichInlineSpan = trimmed[i];
+    if (sp.kind === 'emoji') {
+      emojiCount += 1;
+    } else if (sp.text.trim().length > 0) {
+      onlyEmojis = false;
+      break;
+    }
+  }
+  if (onlyEmojis && emojiCount >= 1 && emojiCount <= 3) {
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i].kind === 'emoji') {
+        trimmed[i].largeEmoji = true;
+      }
+    }
+  }
+  return trimmed;
 }
 
 function parseDimsFromDiscourseImageUrl(urlOrSrcset: string): number[] {
@@ -1721,16 +1782,20 @@ function parseInlineMarkdown(input: string): RichInlineSpan[] {
       spans.push(new RichInlineSpan('link', rawUrl, bareUrl));
     } else if (m[15] !== undefined) {
       const code: string = m[15] ?? '';
+      const customUrl: string = LinuxDoEmojiCatalog.registeredImageUrl(code);
       const hasUni: boolean = LinuxDoEmojiCatalog.shortcodeToUnicode(code).length > 0;
       const isCustom: boolean = LinuxDoEmojiCatalog.isCustomImageEmoji(code);
-      if (hasUni || isCustom) {
-        spans.push(
-          new RichInlineSpan(
-            'emoji',
-            ':' + code + ':',
-            LinuxDoEmojiCatalog.resolveReactionImageUrl(code)
-          )
-        );
+      if (customUrl.startsWith('https://') || customUrl.startsWith('http://')) {
+        spans.push(new RichInlineSpan('emoji', ':' + code + ':', customUrl));
+      } else if (hasUni || isCustom) {
+        const resolvedUrl: string = LinuxDoEmojiCatalog.resolveReactionImageUrl(code);
+        if (resolvedUrl.length > 0) {
+          spans.push(new RichInlineSpan('emoji', ':' + code + ':', resolvedUrl));
+        } else if (hasUni) {
+          spans.push(new RichInlineSpan('text', LinuxDoEmojiCatalog.shortcodeToUnicode(code)));
+        } else {
+          spans.push(new RichInlineSpan('text', m[0]));
+        }
       } else {
         spans.push(new RichInlineSpan('text', m[0]));
       }

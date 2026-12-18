@@ -38,7 +38,6 @@ export struct EchImage {
   onLoadFailureDetailed: (transientFailure: boolean) => void = () => {};
 
   @State private avatarPixels: image.PixelMap | undefined = undefined;
-  @State private animatedPoster: image.PixelMap | null = null;
   private request: ImageRequest | undefined = undefined;
   private reloadWhenVisible: boolean = false;
   private startedAt: number = 0;
@@ -58,7 +57,6 @@ export struct EchImage {
   @State private shimmerOffsetPct: number = -100;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('onForegroundChanged') private appInForeground: boolean = true;
   @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onMediaRecoveryEpochChanged') private mediaRecoveryEpoch: number = 0;
-  @StorageProp(APP_STORAGE_READER_SCROLLING) @Watch('onReaderScrollChanged') private readerScrolling: boolean = false;
   private loadSeq: number = 0;
   private boundSeq: number = 0;
   private triedFallback: boolean = false;
@@ -80,7 +78,7 @@ export struct EchImage {
     this.shimmerMounted = false;
     this.loadSeq += 1;
     this.cancelRequest();
-    this.stopShimmerMotion();
+    this.stopShimmerMotion(true);
     this.clearFadeTimer();
   }
 
@@ -98,43 +96,28 @@ export struct EchImage {
     }
   }
 
-  private stopShimmerMotion(): void {
+  private stopShimmerMotion(fromTeardown: boolean = false): void {
     this.clearShimmerTimer();
-    try {
-      this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
-        this.shimmerOffsetPct = -100;
-      });
-    } catch (_err) {
-      this.shimmerOffsetPct = -100;
-    }
-  }
-
-  private onReaderScrollChanged(): void {
-    if (this.freezeAnimationWhileScrolling && this.readerScrolling && this.animatedPoster === null &&
-      this.localUri.length > 0 && !this.staticAvatar) {
-      this.warmAnimatedPosterIfNeeded(this.localUri, this.loadSeq);
-    }
-  }
-
-  private warmAnimatedPosterIfNeeded(uri: string, seq: number): void {
-    if (!this.freezeAnimationWhileScrolling || this.staticAvatar || this.avatarPixels !== undefined || uri.length === 0) {
+    if (this.shimmerOffsetPct === -100 || fromTeardown) {
       return;
     }
-    EchImageCache.resolveAnimatedPosterIfMultiFrame(uri, 720).then((poster: image.PixelMap | null) => {
-      if (poster !== null && seq === this.loadSeq && this.localUri === uri) {
-        this.animatedPoster = poster;
-      }
-    }).catch(() => {
-      // ignore poster warm error
-    });
+    this.shimmerOffsetPct = -100;
+  }
+
+  private warmAnimatedPosterIfNeeded(_uri: string, _seq: number): void {
+    // 滚动冻结仅在 ScrollFrozenImageView（GIF/WebP 动图）按需订阅 APP_STORAGE_READER_SCROLLING
+  }
+
+  private isScrollFrozenAnimatedCandidate(): boolean {
+    return this.freezeAnimationWhileScrolling &&
+      !this.staticAvatar &&
+      this.avatarPixels === undefined &&
+      /\.(gif|webp)(?:$|[?#])/i.test(this.activeTargetUrl);
   }
 
   private resolveImageSource(): image.PixelMap | string {
     if (this.avatarPixels !== undefined) {
       return this.avatarPixels;
-    }
-    if (this.freezeAnimationWhileScrolling && (this.readerScrolling || !this.enableAnimations) && this.animatedPoster !== null) {
-      return this.animatedPoster;
     }
     return this.localUri;
   }
@@ -192,9 +175,10 @@ export struct EchImage {
   }
 
   private onMediaRecoveryEpochChanged(): void {
+    const maxRetries: number = this.staticAvatar ? 3 : 1;
     if (this.visible === false || this.loadGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
       !this.appInForeground || !this.allowRecoveryAutoResume || !this.failed || !this.lastFailureTransient ||
-      this.autoResumeCountForUrl >= 1) {
+      this.autoResumeCountForUrl >= maxRetries) {
       return;
     }
     if (!ArkWebApiBridge.shared().canResumePostImage()) {
@@ -215,19 +199,18 @@ export struct EchImage {
   private scheduleRecovery(): void {
     this.clearRecoveryTimer();
     if (!this.staticAvatar || this.visible === false || !this.appInForeground || !this.allowRecoveryAutoResume ||
-      !this.lastFailureTransient || this.autoResumeCountForUrl >= 1) {
+      !this.lastFailureTransient || this.autoResumeCountForUrl >= 3) {
       return;
     }
-    const waitMs = ArkWebApiBridge.shared().mediaRecoveryDelayMs();
-    if (waitMs > 0) {
-      const seq = this.loadSeq;
-      this.recoveryTimerId = setTimeout(() => {
-        this.recoveryTimerId = -1;
-        if (seq === this.loadSeq) {
-          this.onMediaRecoveryEpochChanged();
-        }
-      }, waitMs + 50);
-    }
+    const waitMs: number = ArkWebApiBridge.shared().mediaRecoveryDelayMs();
+    const delayMs: number = waitMs > 0 ? (waitMs + 50) : (900 * (this.autoResumeCountForUrl + 1));
+    const seq: number = this.loadSeq;
+    this.recoveryTimerId = setTimeout(() => {
+      this.recoveryTimerId = -1;
+      if (seq === this.loadSeq) {
+        this.onMediaRecoveryEpochChanged();
+      }
+    }, delayMs);
   }
 
   private cancelRequest(): void {
@@ -276,7 +259,6 @@ export struct EchImage {
     this.startedAt = this.staticAvatar ? Date.now() : 0;
     this.boundAt = 0;
     this.avatarPixels = undefined;
-    this.animatedPoster = null;
     this.activeTargetUrl = target;
     this.activeFallbackUrl = fb;
     const seq: number = ++this.loadSeq;
@@ -367,7 +349,6 @@ export struct EchImage {
     const failedUrl: string = this.triedFallback ? this.activeFallbackUrl : this.activeTargetUrl;
     const failed = this.boundImage;
     this.avatarPixels = undefined;
-    this.animatedPoster = null;
     if (this.staticAvatar && !this.retriedBadCache && failed?.fromCache && this.visible !== false &&
       this.loadGeneration === ArkWebApiBridge.shared().getSessionGen()) {
       this.retriedBadCache = true;
@@ -490,7 +471,7 @@ export struct EchImage {
           })
           .onDisAppear(() => {
             this.shimmerMounted = false;
-            this.stopShimmerMotion();
+            this.stopShimmerMotion(true);
           })
         } else {
           Stack({ alignContent: Alignment.Start }) {
@@ -521,7 +502,7 @@ export struct EchImage {
           })
           .onDisAppear(() => {
             this.shimmerMounted = false;
-            this.stopShimmerMotion();
+            this.stopShimmerMotion(true);
           })
         }
       }
@@ -535,7 +516,38 @@ export struct EchImage {
 
       if (this.localUri.length > 0) {
         ForEach([this.boundSeq.toString() + '|' + this.localUri], (_keyStr: string) => {
-          if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
+          if (this.isScrollFrozenAnimatedCandidate()) {
+            ScrollFrozenImageView({
+              uri: this.localUri,
+              imgWidth: this.imgWidth,
+              imgHeight: this.imgHeight,
+              maxImgHeight: this.maxImgHeight,
+              radiusVp: this.radiusVp,
+              fit: this.fit,
+              aspectRatioValue: this.aspectRatioValue,
+              allowDownsample: this.allowDownsample,
+              enableAnimations: this.enableAnimations,
+              imageOpacity: this.imageOpacity,
+              keyStr: _keyStr,
+              onDecoded: (wPx: number, hPx: number) => {
+                if (_keyStr === this.loadSeq.toString() + '|' + this.localUri && !this.decoded) {
+                  this.handleDecoded(wPx, hPx);
+                }
+              },
+              onFallbackReveal: () => {
+                if (_keyStr === this.loadSeq.toString() + '|' + this.localUri && !this.decoded) {
+                  this.revealDecodedImage();
+                  this.onLoadSuccess();
+                }
+              },
+              onImgError: () => {
+                const sepIdx: number = _keyStr.indexOf('|');
+                const capSeq: number = sepIdx > 0 ? Number(_keyStr.slice(0, sepIdx)) : this.boundSeq;
+                const capUri: string = sepIdx >= 0 ? _keyStr.slice(sepIdx + 1) : this.localUri;
+                this.handleDecodeError(capUri, capSeq);
+              }
+            })
+          } else if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
             Image(this.resolveImageSource())
               .width(this.imgWidth)
               .aspectRatio(this.aspectRatioValue)
@@ -598,5 +610,121 @@ export struct EchImage {
     .borderRadius(this.radiusVp)
     .clip(this.radiusVp > 0)
     .onVisibleAreaChange([0], (visible: boolean) => this.changeVisibility(visible))
+  }
+}
+
+/**
+ * 仅对 GIF / WebP 动图启用滚动期首帧冻结，静态图与头像零 APP_STORAGE_READER_SCROLLING 订阅。
+ */
+@Component
+struct ScrollFrozenImageView {
+  @Prop uri: string = '';
+  @Prop imgWidth: Length = '100%';
+  @Prop imgHeight: Length = 'auto';
+  @Prop maxImgHeight: number = 0;
+  @Prop radiusVp: number = 0;
+  @Prop fit: ImageFit = ImageFit.Cover;
+  @Prop aspectRatioValue: number = 0;
+  @Prop allowDownsample: boolean = true;
+  @Prop enableAnimations: boolean = true;
+  @Prop imageOpacity: number = 1.0;
+  @Prop keyStr: string = '';
+  onDecoded: (widthPx: number, heightPx: number) => void = () => {};
+  onFallbackReveal: () => void = () => {};
+  onImgError: () => void = () => {};
+
+  @StorageProp(APP_STORAGE_READER_SCROLLING) @Watch('onScrollStateChanged') private readerScrolling: boolean = false;
+  @State private animatedPoster: image.PixelMap | null = null;
+  private warmedForUri: string = '';
+  private disposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    if (this.readerScrolling || !this.enableAnimations) {
+      this.warmPoster();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.animatedPoster = null;
+  }
+
+  private onScrollStateChanged(): void {
+    if ((this.readerScrolling || !this.enableAnimations) && this.animatedPoster === null) {
+      this.warmPoster();
+    }
+  }
+
+  private warmPoster(): void {
+    const target: string = this.uri;
+    if (target.length === 0 || this.warmedForUri === target) {
+      return;
+    }
+    this.warmedForUri = target;
+    EchImageCache.resolveAnimatedPosterIfMultiFrame(target, 720).then((poster: image.PixelMap | null) => {
+      if (!this.disposed && poster !== null && this.uri === target) {
+        this.animatedPoster = poster;
+      }
+    }).catch(() => {
+      // ignore poster warm error
+    });
+  }
+
+  private currentSource(): image.PixelMap | string {
+    if ((this.readerScrolling || !this.enableAnimations) && this.animatedPoster !== null) {
+      return this.animatedPoster;
+    }
+    return this.uri;
+  }
+
+  build() {
+    if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
+      Image(this.currentSource())
+        .width(this.imgWidth)
+        .aspectRatio(this.aspectRatioValue)
+        .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
+        .borderRadius(this.radiusVp)
+        .objectFit(this.fit)
+        .autoResize(this.allowDownsample)
+        .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
+        .opacity(this.imageOpacity)
+        .onComplete((ev) => {
+          if (ev !== undefined && ev.loadingStatus === 0) {
+            return;
+          }
+          if (ev !== undefined && ev.width > 0 && ev.height > 0) {
+            this.onDecoded(ev.width, ev.height);
+          } else {
+            this.onFallbackReveal();
+          }
+        })
+        .onError(() => {
+          this.onImgError();
+        })
+    } else {
+      Image(this.currentSource())
+        .width(this.imgWidth)
+        .height(this.imgHeight)
+        .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
+        .borderRadius(this.radiusVp)
+        .objectFit(this.fit)
+        .autoResize(this.allowDownsample)
+        .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
+        .opacity(this.imageOpacity)
+        .onComplete((ev) => {
+          if (ev !== undefined && ev.loadingStatus === 0) {
+            return;
+          }
+          if (ev !== undefined && ev.width > 0 && ev.height > 0) {
+            this.onDecoded(ev.width, ev.height);
+          } else {
+            this.onFallbackReveal();
+          }
+        })
+        .onError(() => {
+          this.onImgError();
+        })
+    }
   }
 }

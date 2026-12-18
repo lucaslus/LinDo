@@ -1,2 +1,5 @@
 {
+  "liblindo_ech_napi.so": {
+    "source": "src/mock/LibLindoEchMock.ets"
+  }
 }

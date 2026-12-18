@@ -62,11 +62,16 @@ export default class OpenHarmonyTestRunner implements TestRunner {
     const args: abilityDelegatorRegistry.AbilityDelegatorArgs = abilityDelegatorRegistry.getArguments();
     const delegator: abilityDelegatorRegistry.AbilityDelegator = abilityDelegatorRegistry.getAbilityDelegator();
     const moduleName: string = args.parameters['-m'] ?? 'entry_test';
-    try {
-      const moduleCtx = delegator.getAppContext().getApplicationContext().createModuleContext(moduleName);
-      await applyMockConfigIfPresent(delegator, moduleCtx.resourceManager);
-    } catch (err) {
-      hilog.warn(0x0000, TAG, 'createModuleContext skipped');
+    const useMock: boolean = (args.parameters['-s useMock'] ?? args.parameters['useMock'] ?? '') === 'true';
+    if (useMock) {
+      try {
+        const moduleCtx = delegator.getAppContext().getApplicationContext().createModuleContext(moduleName);
+        await applyMockConfigIfPresent(delegator, moduleCtx.resourceManager);
+      } catch (err) {
+        hilog.warn(0x0000, TAG, 'createModuleContext skipped');
+      }
+    } else {
+      hilog.info(0x0000, TAG, 'Using real native NAPI modules for ohosTest');
     }
 
     const bundleName: string = args.bundleName;

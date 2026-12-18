@@ -550,7 +550,9 @@ export struct TopicDetailView {
   onToast: (msg: string) => void = () => {};
 
   private listScroller: Scroller = new Scroller();
-  @State private firstVisibleIdx: number = 0;
+  private firstVisibleIdx: number = 0;
+  @State private displayReadingFloor: number = 1;
+  @State private scrolledPastHeader: boolean = false;
   @State private expandTopBarTitle: boolean = false;
   @State private readerTitlePillHeightVp: number = 42;
   @State private showSecondaryStrip: boolean = false;
@@ -621,7 +623,7 @@ export struct TopicDetailView {
   private resolveDetailStreamIds: () => number[] = (): number[] => (this.detail !== null ? this.detail.streamIds : []);
   @State private pendingNewReplyCount: number = 0;
   @State private pendingNewReplyFirstFloor: number = 0;
-  @State private visibleBottomFloor: number = 1;
+  private visibleBottomFloor: number = 1;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) @Watch('onKeyboardHeightChanged') private keyboardHeightVp: number = 0;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('onAppForegroundChanged') private appInForeground: boolean = true;
 
@@ -1282,7 +1284,7 @@ export struct TopicDetailView {
   private shouldShowJumpToFirstComment(): boolean {
     return !this.loading &&
       this.detail !== null &&
-      this.currentReadingFloor() === 1 &&
+      this.displayReadingFloor === 1 &&
       this.returnFloorNumber <= 0 &&
       !this.showResumedBanner &&
       this.totalFloorCount() >= 2;
@@ -1767,6 +1769,7 @@ export struct TopicDetailView {
       this.visibleBottomFloor = this.detail !== null && this.detail.posts.length > 0
         ? this.detail.posts[0].postNumber
         : 1;
+      this.syncDisplayReadingFloor();
       this.suppressAutoLoadEarlierUntilMs = 0;
       if (this.scrollToPostSeq > 0 && this.scrollToPostSeq !== this.lastHandledScrollSeq &&
         (this.scrollToPostNumber > 0 || this.scrollToPostAlignTail)) {
@@ -3750,8 +3753,19 @@ export struct TopicDetailView {
     }
   }
 
+  private syncDisplayReadingFloor(): void {
+    const nextFloor: number = this.currentReadingFloor();
+    if (nextFloor !== this.displayReadingFloor) {
+      this.displayReadingFloor = nextFloor;
+    }
+    const pastHeader: boolean = this.firstVisibleIdx > 0;
+    if (pastHeader !== this.scrolledPastHeader) {
+      this.scrolledPastHeader = pastHeader;
+    }
+  }
+
   private isShowTitleInBar(): boolean {
-    return this.detail !== null && this.firstVisibleIdx > 0;
+    return this.detail !== null && this.scrolledPastHeader;
   }
 
   private suggestedTopicsList(): TopicSummary[] {
@@ -3833,6 +3847,53 @@ export struct TopicDetailView {
   }
 
   @Builder
+  private suggestedTopicRowItem(st: TopicSummary, isLast: boolean) {
+    Column() {
+      Row({ space: 10 }) {
+        SmartAvatar({
+          avatarTemplate: st.originalPoster.avatarTemplate,
+          animatedAvatar: st.originalPoster.animatedAvatar,
+          motionEnabled: this.enableAnimations,
+          scrollScope: 'reader',
+          username: st.originalPoster.username,
+          sizeVp: 28,
+          palette: this.palette
+        })
+        Column({ space: 3 }) {
+          Text(LinuxDoEmojiCatalog.replaceShortcodesInText(st.title))
+            .fontSize(14 * this.fontScale)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkPrimary)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          Text(this.suggestedCategoryLabel(st) + ' · ' + Math.max(0, st.postsCount - 1).toString() + ' 回复')
+            .fontSize(11.5)
+            .fontColor(this.palette.inkTertiary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor(withHexAlpha(this.palette.subtleSurface, '8C'))
+      .border({ width: 0.5, color: this.palette.hairline })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.onOpenTopicFloor(st.id, 1);
+      })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, bottom: isLast ? 14 : 8 })
+  }
+
+  @Builder
   private suggestedTopicsFooterSection() {
     Column({ space: 8 }) {
       Text('相关推荐话题')
@@ -3842,46 +3903,8 @@ export struct TopicDetailView {
         .width('100%')
         .padding({ left: 4, top: 6 })
 
-      ForEach(this.suggestedTopicsList(), (st: TopicSummary) => {
-        Row({ space: 10 }) {
-          SmartAvatar({
-            avatarTemplate: st.originalPoster.avatarTemplate,
-            animatedAvatar: st.originalPoster.animatedAvatar,
-            motionEnabled: this.enableAnimations,
-            scrollScope: 'reader',
-            username: st.originalPoster.username,
-            sizeVp: 28,
-            palette: this.palette
-          })
-          Column({ space: 3 }) {
-            Text(LinuxDoEmojiCatalog.replaceShortcodesInText(st.title))
-              .fontSize(14 * this.fontScale)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.inkPrimary)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-
-            Text(this.suggestedCategoryLabel(st) + ' · ' + Math.max(0, st.postsCount - 1).toString() + ' 回复')
-              .fontSize(11.5)
-              .fontColor(this.palette.inkTertiary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor(withHexAlpha(this.palette.subtleSurface, '8C'))
-        .border({ width: 0.5, color: this.palette.hairline })
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          this.onOpenTopicFloor(st.id, 1);
-        })
+      ForEach(this.suggestedTopicsList(), (st: TopicSummary, sIdx: number) => {
+        this.suggestedTopicRowItem(st, sIdx === this.suggestedTopicsList().length - 1)
       }, (st: TopicSummary) => 'sug_' + st.id.toString())
     }
     .width('100%')
@@ -4065,13 +4088,9 @@ export struct TopicDetailView {
       .padding(this.hasZeroRepliesEmptyState()
         ? { left: 24, right: 24, top: 34, bottom: 24 }
         : { top: 18 })
-
-      if (!this.loading && this.laterUnloadedIds().length === 0 && this.suggestedTopicsList().length > 0) {
-        this.suggestedTopicsFooterSection()
-      }
     }
     .width('100%')
-    .padding({ bottom: 14 })
+    .padding({ bottom: (!this.loading && this.laterUnloadedIds().length === 0 && this.suggestedTopicsList().length > 0) ? 0 : 14 })
   }
 
   @Builder
@@ -4116,7 +4135,7 @@ export struct TopicDetailView {
       LindoReaderMiniTimelinePill({
         palette: this.readerPalette(),
         createdAtText: this.timelineCreatedAtText(),
-        currentFloor: this.currentReadingFloor(),
+        currentFloor: this.displayReadingFloor,
         totalFloorCount: this.totalFloorCount(),
         lastPostedAtText: this.timelineLastPostedAtText(),
         onTap: () => {
@@ -4437,6 +4456,23 @@ export struct TopicDetailView {
               ListItem() {
                 this.endOfListFooterSection()
               }
+
+              if (!this.loading && this.laterUnloadedIds().length === 0 && this.suggestedTopicsList().length > 0) {
+                ListItem() {
+                  Text('相关推荐话题')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.inkSecondary)
+                    .width('100%')
+                    .padding({ left: 20, right: 16, top: 14, bottom: 8 })
+                }
+
+                ForEach(this.suggestedTopicsList(), (st: TopicSummary, sIdx: number) => {
+                  ListItem() {
+                    this.suggestedTopicRowItem(st, sIdx === this.suggestedTopicsList().length - 1)
+                  }
+                }, (st: TopicSummary) => 'sug_' + st.id.toString())
+              }
             }
             .width('100%')
             .height('100%')
@@ -4459,9 +4495,6 @@ export struct TopicDetailView {
               this.setReaderScrolling(true);
             })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
-              if (Math.abs(offset) > 0.5) {
-                this.setReaderScrolling(true);
-              }
               return { offsetRemain: offset };
             })
             .onScrollIndex((firstIdx: number, lastIdx: number) => {
@@ -4482,15 +4515,16 @@ export struct TopicDetailView {
               ) {
                 this.loadEarlierBatch();
               }
-              const curPosts: PostItem[] = this.filteredDisplayPosts();
               const visible: number[] = [];
+              const headerOffset: number = curEarlierLen > 0 ? 2 : 1;
+              const dataCount: number = this.postDataSource.totalCount();
               for (let li = firstIdx; li <= lastIdx; li++) {
-                const pIdx: number = li - (curEarlierLen > 0 ? 2 : 1);
-                if (pIdx >= 0 && pIdx < curPosts.length) {
-                  visible.push(curPosts[pIdx].postNumber);
+                const pIdx: number = li - headerOffset;
+                if (pIdx >= 0 && pIdx < dataCount) {
+                  visible.push(this.postDataSource.getData(pIdx).post.postNumber);
                 }
               }
-              if (this.appInForeground && this.paneActive && this.isLoggedIn && this.timingTopicId > 0) {
+              if (!this.listScrolling && this.appInForeground && this.paneActive && this.isLoggedIn && this.timingTopicId > 0) {
                 this.accrueVisibleReading(Date.now());
               }
               this.visibleFloors = visible;
@@ -4507,10 +4541,15 @@ export struct TopicDetailView {
                   this.pendingNewReplyFirstFloor = 0;
                 }
               }
+              this.syncDisplayReadingFloor();
             })
             .onScrollStop(() => {
               this.setReaderScrolling(false);
+              if (this.appInForeground && this.paneActive && this.isLoggedIn && this.timingTopicId > 0) {
+                this.accrueVisibleReading(Date.now());
+              }
               this.markUserScrolled();
+              this.syncDisplayReadingFloor();
               this.emitOpenTopicStateNow();
             })
             .onReachEnd(() => {
@@ -4934,7 +4973,21 @@ export struct TopicDetailView {
             .justifyContent(FlexAlign.Center)
             .margin({ left: 12, right: 12, top: 6 })
             .borderRadius(18)
-            .attributeModifier(this.titleCapsule())
+            .backgroundColor(
+              this.palette.isLightweight
+                ? this.palette.elevatedCardSurface
+                : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
+            )
+            .backgroundBlurStyle(
+              this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin,
+              { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }
+            )
+            .border({ width: 0.65, color: this.palette.hairline })
+            .shadow(
+              this.palette.isLightweight
+                ? undefined
+                : { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }
+            )
             .id('reader_secondary_actions')
             .transition(this.stripTransition())
           }
@@ -4991,7 +5044,21 @@ export struct TopicDetailView {
               .height(38)
               .padding({ left: 12, right: 8 })
               .borderRadius(18)
-              .attributeModifier(this.titleCapsule())
+              .backgroundColor(
+                this.palette.isLightweight
+                  ? this.palette.elevatedCardSurface
+                  : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD')
+              )
+              .backgroundBlurStyle(
+                this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin,
+                { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }
+              )
+              .border({ width: 0.65, color: this.palette.hairline })
+              .shadow(
+                this.palette.isLightweight
+                  ? undefined
+                  : { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }
+              )
               .alignItems(VerticalAlign.Center)
             }
             .width('100%')
@@ -5151,7 +5218,7 @@ export struct TopicDetailView {
                 palette: this.readerPalette(),
                 capsuleEnabled: this.detail.posts.length > 0 && !this.filterSwitching && !this.fetchingJumpWindow,
                 fetchingJumpWindow: this.fetchingJumpWindow,
-                currentFloor: this.currentReadingFloor(),
+                currentFloor: this.displayReadingFloor,
                 totalFloorCount: this.totalFloorCount(),
                 onOpenNavigator: () => {
                   this.showFloorNavigator = true;

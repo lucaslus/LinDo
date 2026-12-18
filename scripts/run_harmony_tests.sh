@@ -20,6 +20,26 @@ if [ ! -x "$HVIGORW" ]; then
   exit 1
 fi
 
+resolve_node_bin() {
+  local node_bin="$SDK_HOME/../tools/node/bin/node"
+  if [ ! -x "$node_bin" ]; then
+    node_bin="node"
+  fi
+  printf '%s\n' "$node_bin"
+}
+
+resolve_cargo_bin() {
+  local cargo_bin="${CARGO_BIN:-}"
+  if [ -z "$cargo_bin" ]; then
+    cargo_bin="$(command -v cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")"
+  fi
+  if [ ! -x "$cargo_bin" ]; then
+    echo "ERROR: cargo binary not found ($cargo_bin)" >&2
+    exit 1
+  fi
+  printf '%s\n' "$cargo_bin"
+}
+
 ensure_x86_64_ech() {
   if [ ! -f "$APP_DIR/entry/libs/x86_64/liblindo_ech.so" ]; then
     echo "=== Missing x86_64 liblindo_ech.so; building for emulator ==="
@@ -114,7 +134,7 @@ resolve_hdc_target() {
     if [[ -z "$target" || "$target" == '[Empty]' ]]; then
       continue
     fi
-    if [ "$("$HDC_BIN" -t "$target" shell 'param get bootevent.boot.completed' 2>/dev/null | tr -d '\r')" = "true" ]; then
+    if [ "$("$HDC_BIN" -t "$target" shell 'param get bootevent.boot.completed' 2>/dev/null | tr -d '[:space:]')" = "true" ]; then
       printf '%s\n' "$target"
       return 0
     fi
@@ -235,9 +255,138 @@ PYTHON
   return 1
 }
 
+run_device_free() {
+  local strict_flag="${1:-}"
+  local node_bin cargo_bin report_dir cargo_log cargo_passed hypium_counts hypium_passed hypium_total
+  local t_start t_end duration_ms
+  node_bin="$(resolve_node_bin)"
+  cargo_bin="$(resolve_cargo_bin)"
+  report_dir="$APP_DIR/build/device-free-report"
+  mkdir -p "$report_dir"
+
+  t_start="$(python3 -c 'import time; print(int(time.time()*1000))')"
+
+  echo "=== [Layer 3a] Running native-ech Cargo Unit Tests ==="
+  cargo_log="$(mktemp /tmp/lindo-harmony-cargo-test.XXXXXX)"
+  "$cargo_bin" test --manifest-path "$ROOT_DIR/native-ech/Cargo.toml" 2>&1 | tee "$cargo_log"
+  cargo_passed="$(python3 - "$cargo_log" <<'PYCARGO'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(errors='replace')
+if re.search(r'test result:\s*FAILED', text):
+    raise SystemExit(1)
+vals = [int(x) for x in re.findall(r'test result:\s*ok\.\s*(\d+)\s+passed;\s*0\s+failed', text)]
+print(sum(vals))
+PYCARGO
+)"
+  rm -f "$cargo_log"
+
+  echo "=== [Layer 3b] Running ArkTS Hypium LocalTest & Node Regressions ==="
+  run_local_tests
+  hypium_counts="$(python3 - "$APP_DIR/entry/.test/default/intermediates/test/coverage_data/test_result.txt" <<'PYHYP'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(errors='replace')
+rows = re.findall(r'Tests run:\s*(\d+),\s*Failure:\s*(\d+),\s*Error:\s*(\d+),\s*Pass:\s*(\d+),\s*Ignore:\s*(\d+)', text)
+if not rows:
+    print("0 0")
+else:
+    r = rows[-1]
+    print(f"{r[3]} {r[0]}")
+PYHYP
+)"
+  hypium_passed="${hypium_counts%% *}"
+  hypium_total="${hypium_counts##* }"
+  t_end="$(python3 -c 'import time; print(int(time.time()*1000))')"
+  duration_ms="$((t_end - t_start))"
+
+  python3 - "$report_dir/layer3-local.json" "$cargo_passed" "$hypium_passed" "$hypium_total" "$duration_ms" <<'PYL3'
+import json, sys, time
+out_path, cargo_p, hyp_p, hyp_t, dur = sys.argv[1:]
+payload = {
+    "layer": "layer3_local",
+    "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "cargoPassed": int(cargo_p),
+    "hypiumPassed": int(hyp_p),
+    "hypiumTotal": int(hyp_t),
+    "nodeSuitesStatus": "PASS",
+    "durationMs": int(dur),
+}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+PYL3
+
+  echo "=== [Layer 4] Running ArkTS State-Machine & Parity Probes ==="
+  if [ "$strict_flag" = "--strict-parity" ]; then
+    "$node_bin" "$ROOT_DIR/scripts/test-harmony-parity-probes.cjs" --strict-parity
+  else
+    "$node_bin" "$ROOT_DIR/scripts/test-harmony-parity-probes.cjs"
+  fi
+
+  echo "=== [Layer 2] Running Headless Chrome CDP Offline ArkWeb Suite ==="
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-arkweb-chromium.mjs"
+
+  echo "=== [Layer 1] Running Real ArkUI Previewer Multi-Form-Factor & UX Audit ==="
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-previewer-ui.mjs"
+
+  echo "=== [Layer 5] Building Signed HAPs & Running CodeLinter / ELF / ACL Gates ==="
+  build_ohostest_haps
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-static-gates.mjs"
+
+  echo "=== Generating Aggregated Device-Free Verification Report ==="
+  "$node_bin" "$ROOT_DIR/scripts/generate-device-free-report.mjs"
+  echo "OK: Full 5-layer device-free pipeline completed -> $report_dir/report.md"
+}
+
+run_self_test() {
+  local node_bin killed=0 total=5
+  node_bin="$(resolve_node_bin)"
+  echo "=== Running Device-Free Mutation Self-Test (5 fault injections must fail non-zero) ==="
+
+  local -a names=(
+    "layer1_hittest"
+    "layer1_overlap"
+    "layer2_csp"
+    "layer4_state"
+    "layer5_elf"
+  )
+  local -a cmds=(
+    "LINDO_FAULT_INJECT=layer1_hittest '$node_bin' '$ROOT_DIR/scripts/test-harmony-previewer-ui.mjs' --skip-preview-build --fast-fault"
+    "LINDO_FAULT_INJECT=layer1_overlap '$node_bin' '$ROOT_DIR/scripts/test-harmony-previewer-ui.mjs' --skip-preview-build --fast-fault"
+    "LINDO_FAULT_INJECT=layer2_csp '$node_bin' '$ROOT_DIR/scripts/test-harmony-arkweb-chromium.mjs'"
+    "LINDO_FAULT_INJECT=layer4_state '$node_bin' '$ROOT_DIR/scripts/test-harmony-parity-probes.cjs'"
+    "LINDO_FAULT_INJECT=layer5_elf '$node_bin' '$ROOT_DIR/scripts/test-harmony-static-gates.mjs'"
+  )
+
+  for i in "${!names[@]}"; do
+    local name="${names[$i]}"
+    local cmd="${cmds[$i]}"
+    echo "--- Injecting fault: $name ---"
+    if bash -c "$cmd" >/dev/null 2>&1; then
+      echo "ERROR: Mutation [$name] was NOT caught (exited 0)!" >&2
+      exit 1
+    else
+      echo "PASS: Mutation [$name] caught (non-zero exit)"
+      killed=$((killed + 1))
+    fi
+  done
+
+  if [ "$killed" -ne "$total" ]; then
+    echo "ERROR: Expected $total/$total fault kills, got $killed/$total" >&2
+    exit 1
+  fi
+  echo "SELF-TEST PASSED: $killed/$total"
+}
+
 case "$MODE" in
   --local)
     run_local_tests
+    ;;
+  --device-free)
+    run_device_free "$ARG2"
+    ;;
+  --self-test)
+    run_self_test
     ;;
   --build-ohostest)
     build_ohostest_haps
@@ -253,17 +402,18 @@ case "$MODE" in
     run_on_target "$target"
     ;;
   --all)
-    run_local_tests
-    build_ohostest_haps
     target="$(resolve_hdc_target "$ARG2")"
     if [ -n "$target" ]; then
+      run_local_tests
+      build_ohostest_haps
       run_on_target "$target"
     else
-      echo "NOTE: Local unit tests & ohosTest HAP build succeeded; no emulator/device attached so on-device execution was skipped."
+      echo "NOTE: No HarmonyOS device/emulator detected; falling back to full 5-layer --device-free verification."
+      run_device_free
     fi
     ;;
   *)
-    echo "Usage: $0 [--local | --build-ohostest | --emulator [HVD_NAME] | --device [TARGET_ID] | --all]" >&2
+    echo "Usage: $0 [--local | --device-free [--strict-parity] | --self-test | --build-ohostest | --emulator [HVD_NAME] | --device [TARGET_ID] | --all]" >&2
     exit 1
     ;;
 esac

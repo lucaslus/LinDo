@@ -122,6 +122,7 @@ export struct HiddenApiWebHost {
         .onPageBegin(() => {
           this.pageEpoch += 1;
           this.bootstrapHttpChallenged = false;
+          this.bridge.markOriginNavigationStarted();
         })
         .onHttpErrorReceive((event) => {
           if (event === undefined || !event.request.isMainFrame()) {
@@ -150,7 +151,11 @@ export struct HiddenApiWebHost {
         })
         .onErrorReceive((event) => {
           if (event !== undefined && event.request.isMainFrame()) {
+            const errCode: number = event.error.getErrorCode();
             const errInfo: string = event.error.getErrorInfo();
+            if ((errCode === -3 || errInfo.includes('ERR_ABORTED')) && this.bridge.isOriginReloadInFlight()) {
+              return;
+            }
             this.bridge.markOriginFailed('main_frame_error:' + errInfo);
           }
         })

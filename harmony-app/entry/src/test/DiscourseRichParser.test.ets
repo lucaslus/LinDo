@@ -1,5 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { stripHtmlToPlainText } from '../main/ets/core/model/LinuxDoModels';
+import { LinuxDoEmojiCatalog } from '../main/ets/core/site/LinuxDoEmojiCatalog';
 import {
   RichBlockNode,
   RichImageItem,
@@ -137,6 +138,24 @@ export default function discourseRichParserTest(): void {
       );
       expect(plain.includes('正文')).assertTrue();
       expect(plain.includes('hero.png') || plain.includes('840 KB') || plain.includes('1280×720')).assertFalse();
+    });
+
+    it('rendersRegisteredCustomEmojiShortcodesInHtmlWhileProtectingCodeLinksAndUnknown', 0, () => {
+      LinuxDoEmojiCatalog.registerSingleEmojiUrl('lark_008', 'https://linux.do/images/emoji/lark_008.png');
+      const html: string =
+        '<p>Hi :smiling_face_with_three_hearts: :lark_008: :unknown_x:</p>' +
+        '<p><code>:lark_008:</code> <a href="https://example.com/:lark_008:">https://example.com:8080/:lark_008:</a></p>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      expect(blocks.length).assertEqual(2);
+      const p0: RichBlockNode = blocks[0];
+      expect(p0.spans.some((s) => s.kind === 'emoji' && s.text === ':lark_008:' && s.url === 'https://linux.do/images/emoji/lark_008.png')).assertTrue();
+      const p0Text: string = p0.spans.filter((s) => s.kind !== 'emoji').map((s) => s.text).join('');
+      expect(p0Text.includes('🥰')).assertTrue();
+      expect(p0Text.includes(':unknown_x:')).assertTrue();
+      const p1: RichBlockNode = blocks[1];
+      expect(p1.spans.some((s) => s.kind === 'emoji')).assertFalse();
+      expect(p1.spans.some((s) => s.kind === 'code' && s.text === ':lark_008:')).assertTrue();
+      expect(p1.spans.some((s) => s.kind === 'link' && s.text.includes(':lark_008:'))).assertTrue();
     });
   });
 }

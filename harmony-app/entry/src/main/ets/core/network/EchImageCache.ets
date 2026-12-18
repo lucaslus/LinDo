@@ -153,6 +153,12 @@ export class EchImageCache {
     EchImageCache.sweepOrphanTempFiles();
   }
 
+  static initIfNeeded(context: common.Context): void {
+    if (EchImageCache.cacheDir.length === 0) {
+      EchImageCache.init(context);
+    }
+  }
+
   private static sweepOrphanTempFiles(): void {
     if (EchImageCache.cacheDir.length === 0) {
       return;
@@ -1099,6 +1105,18 @@ export class EchImageCache {
         return retryAttempt;
       }
       lastAttempt = retryAttempt;
+    }
+
+    // Direct NetStack fallback for non-first-party static CDN hosts (e.g. cdn.ldstatic.com) when local ECH proxy fails with status=0
+    if (useEch && !EchImageCache.isFirstPartyOriginHost(host) && lastAttempt.bytes === null &&
+      lastAttempt.status === 0 && !lastAttempt.cfChallenge && !abandoned() &&
+      !ArkWebApiBridge.shared().shouldPauseBinaryFetch()) {
+      DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Local ECH proxy status=0 for CDN host=' + host + ', falling back to direct NetStack once');
+      const directAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, false, timing, abandoned);
+      if (directAttempt.bytes !== null) {
+        return directAttempt;
+      }
+      lastAttempt = directAttempt;
     }
 
     // Fallback via Hidden ArkWeb fetch for other first-party *.linux.do subdomains (unless already cfChallenge/429/404)
