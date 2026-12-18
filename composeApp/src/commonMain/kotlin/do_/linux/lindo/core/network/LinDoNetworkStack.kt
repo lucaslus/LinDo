@@ -588,6 +588,10 @@ internal fun ingestSetCookieHeader(rawSetCookie: String, domain: String = "linux
  * - Navigation-epoch completion gate: track main-frame HTTP/challenge errors by epoch rather than brittle exact URL equality.
  */
 internal object AndroidVerificationEnginePolicy {
+    const val UNKNOWN_PAGE_WAIT_MS = 6_000L
+    fun shouldExpandVerification(elapsedMs: Long, challenged: Boolean, settling: Boolean): Boolean =
+        !settling && elapsedMs >= if (challenged) 1_200L else UNKNOWN_PAGE_WAIT_MS
+
     const val DEFAULT_FORUM_URL: String = "https://linux.do/"
     const val CHALLENGE_FALLBACK_URL: String = "https://linux.do/challenge"
     const val POST_CHALLENGE_SETTLE_WINDOW_MS: Long = 1_250L
@@ -2733,6 +2737,8 @@ object LinuxDoRepository {
 
     @Volatile
     private var recentNotificationsNextPageUrl: String? = null
+    private var recentNotificationsHeadSize = 0
+    @Volatile private var markAllNotificationsVersion = 0L
 
     data class NotificationFeedPage(
         val items: List<UserNotificationItem>,
@@ -2859,27 +2865,37 @@ object LinuxDoRepository {
         username: String?,
         items: List<UserNotificationItem>,
         nextPageUrl: String? = null
-    ): List<UserNotificationItem> {
-        if (!UserApiKeyAuthManager.isAuthorized()) return items
+    ): NotificationFeedPage {
+        if (!UserApiKeyAuthManager.isAuthorized()) return NotificationFeedPage(items, nextPageUrl)
         val resolvedOwner = username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
-            ?: return items
+            ?: return NotificationFeedPage(items, nextPageUrl)
         val overlayed = resolveOverlayedNotifications(
             username = resolvedOwner,
             items = items,
             fromAuthoritativeServerPayload = true,
-            isAuthoritativePageZero = true
+            isAuthoritativePageZero = nextPageUrl == null
         )
         val pageProof = AuthCheck(authCheckKey())
-        var changed = false
-        synchronized(recentNotificationsLock) {
-            changed = !recentNotificationsOwner.equals(resolvedOwner, ignoreCase = true) ||
-                recentNotificationsItems != overlayed
+        val changed: Boolean
+        val page = synchronized(recentNotificationsLock) {
+            // A poll can prepend new rows while the user is on page two. Keep a
+            // previously fetched suffix only if the fresh head still joins it.
+            val sameOwner = recentNotificationsOwner.equals(resolvedOwner, ignoreCase = true)
+            val old = recentNotificationsItems
+            val anchor = if (sameOwner && nextPageUrl != null && overlayed.isNotEmpty() && old.size > recentNotificationsHeadSize) {
+                old.indexOfFirst { it.id == overlayed.last().id }
+            } else -1
+            val keepTail = anchor >= 0 && anchor < old.lastIndex
+            val merged = if (keepTail) (overlayed + old.drop(anchor + 1)).distinctBy { it.id } else overlayed
+            changed = !sameOwner || old != merged
             recentNotificationsOwner = resolvedOwner
             lastNotificationsPage = pageProof
-            recentNotificationsItems = overlayed
-            recentNotificationsNextPageUrl = nextPageUrl
-            forumUnread.page(overlayed, UserApiKeyAuthManager.cachedUnreadNotificationCount)
+            recentNotificationsHeadSize = overlayed.size
+            recentNotificationsItems = merged
+            if (!keepTail) recentNotificationsNextPageUrl = nextPageUrl
+            forumUnread.page(merged, UserApiKeyAuthManager.cachedUnreadNotificationCount)
+            NotificationFeedPage(merged, recentNotificationsNextPageUrl)
         }
         if (changed) {
             bumpNotificationsStateVersion()
@@ -2887,7 +2903,22 @@ object LinuxDoRepository {
         if (NotificationReadCoordinator.snapshotPendingIds().isNotEmpty()) {
             drainPendingNotificationReadsAsync()
         }
-        return overlayed
+        return page
+    }
+
+    private fun appendNotificationPage(
+        username: String?, cursor: String, fetched: NotificationFeedPage, readAllAtDispatch: Long
+    ): NotificationFeedPage = synchronized(recentNotificationsLock) {
+        // A late history response must not re-light badges after a successful mark-all.
+        val page = if (readAllAtDispatch == markAllNotificationsVersion) fetched
+            else fetched.copy(items = fetched.items.map { it.copy(read = true) })
+        if (username.isNullOrBlank() || !recentNotificationsOwner.equals(username, ignoreCase = true) ||
+            cursor != recentNotificationsNextPageUrl) return@synchronized page
+        val merged = (recentNotificationsItems + page.items).distinctBy { it.id }
+        recentNotificationsNextPageUrl = page.nextPageUrl.takeIf { merged.size > recentNotificationsItems.size }
+        recentNotificationsItems = merged
+        forumUnread.page(merged, UserApiKeyAuthManager.cachedUnreadNotificationCount)
+        page
     }
 
     fun getCachedRecentNotificationsPage(
@@ -3100,6 +3131,7 @@ object LinuxDoRepository {
             lastNotificationsPage = null
             recentNotificationsOwner = ""
             recentNotificationsItems = emptyList()
+            recentNotificationsHeadSize = 0
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
@@ -3155,6 +3187,7 @@ object LinuxDoRepository {
             lastNotificationsPage = null
             recentNotificationsOwner = ""
             recentNotificationsItems = emptyList()
+            recentNotificationsHeadSize = 0
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
@@ -4631,6 +4664,14 @@ object LinuxDoRepository {
         if (challenge) noteChallengeRateLimitHit(retry) else recordServerRateLimit(retry, body)
     }
 
+    private val timingBackoff = ReadingTimingBackoff()
+
+    internal fun deferReadingTimings(source: String) {
+        val ms = timingBackoff.record(UserApiKeyAuthManager.sessionGeneration, System.currentTimeMillis())
+        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "BackgroundPause",
+            "operation=timings reason=$source remainingMs=$ms foregroundBlocked=false")
+    }
+
     internal fun recordBackgroundReadRateLimit(retryAfter: String?, body: String?) {
         val now = System.currentTimeMillis()
         // Even if a non-challenge 429 omits Retry-After / wait_seconds, arm a short 4s background
@@ -4671,6 +4712,8 @@ object LinuxDoRepository {
             NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)) return null
         val now = System.currentTimeMillis()
         val reason = when {
+            method == "POST" && url.substringBefore('?') == "https://linux.do/topics/timings" &&
+                timingBackoff.remaining(UserApiKeyAuthManager.sessionGeneration, now) > 0L -> "timings_backoff"
             isBackgroundReadWaiting(now) -> "server_wait"
             isBackgroundChallengeCooldownActive(now) -> "challenge"
             isPostVerifyBackgroundQuietActive(now) &&
@@ -4685,7 +4728,7 @@ object LinuxDoRepository {
             "local=true sent=false reason=$reason operation=$method ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)}")
         return when (reason) {
             "challenge" -> 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
-            "server_wait", "post_verify_quiet" -> localRateLimitResponse()
+            "server_wait", "post_verify_quiet", "timings_backoff" -> localRateLimitResponse()
             else -> localSessionCheck
         }
     }
@@ -4747,9 +4790,9 @@ object LinuxDoRepository {
     }
 
     @Synchronized
-    internal fun recordServerRateLimit(retryAfter: String?, body: String? = null) {
+    internal fun recordServerRateLimit(retryAfter: String?, body: String? = null, reset: String? = null) {
         val now = System.currentTimeMillis()
-        val waitMs = NetworkPolicyEngine.serverRetryAfterMillis(retryAfter, bodyText = body, nowMs = now)
+        val waitMs = NetworkPolicyEngine.serverRetryAfterMillis(retryAfter, reset, bodyText = body, nowMs = now)
         if (waitMs == null) {
             // Bare non-challenge 429 without Retry-After/wait_seconds: arm a short local cooldown
             // to stop 0ms retry storms without fabricating a long server countdown banner.
@@ -5032,6 +5075,7 @@ object LinuxDoRepository {
         serverWaitDeadline.value > nowMs
 
     internal fun noteForegroundChallenge429Cooldown(cooldownMs: Long) {
+        deferReadingTimings("foreground_challenge_429")
         challenge429Streak.incrementAndGet()
         noteRateLimitHit(cooldownMs.coerceIn(0L, 60_000L))
     }
@@ -5056,6 +5100,7 @@ object LinuxDoRepository {
 
     @Synchronized
     internal fun clearTransientRateLimit() {
+        timingBackoff.reset()
         backgroundReadWaitUntilMs.set(0L)
         backgroundChallengeUntilMs.set(0L)
         postVerifyBackgroundQuietUntilMs.set(0L)
@@ -8026,11 +8071,13 @@ object LinuxDoRepository {
         topicId: Int,
         title: String,
         categoryId: Int?,
-        tags: List<String> = emptyList()
+        tags: List<String> = emptyList(),
+        includeCategoryAndTags: Boolean = true
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val params = buildMap {
             put("title", title.trim())
+            if (!includeCategoryAndTags) return@buildMap
             if (categoryId != null && categoryId > 0) {
                 put("category_id", categoryId.toString())
             }
@@ -8614,7 +8661,7 @@ object LinuxDoRepository {
         return if (UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == expectedGeneration) {
             if (!notePrivateRead(read)) return null
             if (dispatched != forumUnread.version) return getCachedRecentNotifications(expectedUsername)
-            storeRecentNotificationsCache(expectedUsername, parsedItems, nextPageUrl)
+            storeRecentNotificationsCache(expectedUsername, parsedItems, nextPageUrl).items
         } else null
     }
 
@@ -8846,6 +8893,7 @@ object LinuxDoRepository {
         val expectedUsername = UserApiKeyAuthManager.currentUser?.username
         val read = AuthCheck(authCheckKey())
         val isFirstPage = nextPageUrl.isNullOrBlank()
+        val readAllAtDispatch = markAllNotificationsVersion
         val targetUrl = if (isFirstPage) {
             "https://linux.do/notifications.json?limit=60&silent=true"
         } else {
@@ -8862,13 +8910,15 @@ object LinuxDoRepository {
                 root["load_more_notifications"]?.jsonPrimitive?.contentOrNull
             )?.takeUnless { it == targetUrl }
             if (UserApiKeyAuthManager.sessionGeneration != startGen) throw ApiReadException(ApiFailureKind.Authentication)
-            val overlayedItems = if (isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
+            if (isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
                 if (!notePrivateRead(read)) throw ApiReadException(ApiFailureKind.Authentication)
                 storeRecentNotificationsCache(expectedUsername, parsedItems, resolvedNextUrl)
             } else {
-                resolveOverlayedNotifications(expectedUsername, parsedItems)
+                val page = NotificationFeedPage(resolveOverlayedNotifications(expectedUsername, parsedItems), resolvedNextUrl)
+                if (!isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
+                    appendNotificationPage(expectedUsername, targetUrl, page, readAllAtDispatch)
+                } else page
             }
-            NotificationFeedPage(items = overlayedItems, nextPageUrl = resolvedNextUrl)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: ApiReadException) {
@@ -9656,6 +9706,7 @@ object LinuxDoRepository {
             NotificationReadCoordinator.acknowledgeAllRead(knownIds)
             var cacheChanged = false
             synchronized(recentNotificationsLock) {
+                markAllNotificationsVersion++
                 if (recentNotificationsItems.isNotEmpty()) {
                     val updated = recentNotificationsItems.map { item ->
                         if (item.read) {
@@ -12214,6 +12265,7 @@ object LinuxDoRepository {
             NetworkRecoveryPolicy.androidSigningIn || shouldPauseBackgroundSideTraffic() ||
             isBackgroundReadWaiting(nowMs) || isBackgroundChallengeCooldownActive(nowMs) ||
             isPostVerifyBackgroundQuietActive(nowMs) ||
+            timingBackoff.remaining(UserApiKeyAuthManager.sessionGeneration, nowMs) > 0L ||
             hasActiveServerRateLimitWait(nowMs) || getTransientRateLimitRemainingMs(nowMs) > 0L
         ) return null
         return ScreenTrackEngine.popNextSendableBatch(
@@ -12269,6 +12321,7 @@ object LinuxDoRepository {
         } catch (_: ApiMutationException) {
             return@withContext null
         }
+        if (res === localCooldownResponse) return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         if (res != null && looksLikeCloudflareChallenge(res.second)) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，executeHttp 已触发零 UI 预热；
             // 绝不 noteChallengeHit()，否则会把用户接下来 12s 内的所有前台请求短路成「需要完成站点验证」。

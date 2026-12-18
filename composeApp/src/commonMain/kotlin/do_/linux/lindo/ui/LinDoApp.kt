@@ -7509,6 +7509,7 @@ private fun LinDoPendingEditDraftOverlay(
         initialCategoryId = draft.categoryId ?: matchingDetail?.categoryId ?: matchingSummary?.categoryId ?: 4,
         initialTags = draft.tags.ifEmpty { matchingDetail?.tags ?: matchingSummary?.tags.orEmpty() },
         canEditTopicMeta = isFirstFloorEdit,
+        isPrivateMessage = matchingDetail?.archetype == "private_message",
         initialDraft = draft,
         onDismiss = onDismiss,
         onPublished = { result ->
@@ -23005,6 +23006,162 @@ internal data class GlobalSearchSessionState(
 )
 
 /**
+ * 全站搜索结果行（普通搜索命中与粘贴帖子链接预览共用，保证两者视觉完全一致）。
+ */
+@Composable
+internal fun GlobalSearchResultRow(
+    item: CommunitySearchResult,
+    opened: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    avatarOverride: (@Composable () -> Unit)? = null,
+    blurbOverride: (@Composable () -> Unit)? = null
+) {
+    val palette = LocalPalette.current
+    val catDotColor = remember(item.categoryName, item.categoryColorHex, palette.isDark) {
+        if (item.categoryName.isNotBlank()) {
+            resolveMorandiCategoryColors(item.categoryName, palette.isDark).second
+        } else {
+            LinuxDoSiteRules.parseHexColor(item.categoryColorHex)
+        }
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.cardSurface)
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 13.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (avatarOverride != null) {
+                    avatarOverride()
+                } else {
+                    SmartAvatar(
+                        username = item.username.ifBlank { "L" },
+                        avatarTemplate = item.avatarTemplate,
+                        animatedAvatar = null,
+                        primaryGroupName = null,
+                        flair = null,
+                        size = 26.dp,
+                        enableAnimations = false
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (item.username.isNotBlank()) {
+                    Text(
+                        text = item.username,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkSecondary,
+                        maxLines = 1
+                    )
+                }
+                val resultMeta = listOfNotNull(
+                    item.postNumber.takeIf { it > 1 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
+                    item.createdAtText.takeIf { it.isNotBlank() }
+                )
+                if (resultMeta.isNotEmpty()) Text(
+                    text = resultMeta.joinToString(" · ", prefix = if (item.username.isNotBlank()) " · " else ""),
+                    fontSize = 11.2.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                ) else Spacer(Modifier.weight(1f))
+                if (item.categoryName.isNotBlank()) {
+                    LinDoCategoryLabel(
+                        name = item.categoryName,
+                        dotColor = catDotColor,
+                        dotSize = 12.dp
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = item.title,
+                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
+                fontSize = 15.2.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (opened) palette.inkSecondary else palette.inkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (blurbOverride != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                blurbOverride()
+            } else if (item.blurb.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = item.blurb,
+                    fontSize = 12.6.sp,
+                    color = palette.inkSecondary,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (item.likeCount > 0 || item.postsCount > 1) {
+                Spacer(modifier = Modifier.height(7.dp))
+                GlobalSearchResultStats(likeCount = item.likeCount, postsCount = item.postsCount)
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            thickness = 0.5.dp,
+            color = palette.hairline
+        )
+    }
+}
+
+@Composable
+private fun GlobalSearchResultStats(likeCount: Int, postsCount: Int) {
+    val palette = LocalPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (likeCount > 0) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = LinDoIcons.Heart,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                    tint = palette.inkTertiary
+                )
+                Text(
+                    text = "$likeCount",
+                    fontSize = 11.2.sp,
+                    color = palette.inkTertiary
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = LinDoIcons.MessageCircle,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = palette.inkTertiary
+            )
+            Text(
+                text = LinDoFeedCopy.SEARCH_DISCUSSIONS_COUNT.format(postsCount),
+                fontSize = 11.2.sp,
+                color = palette.inkTertiary
+            )
+        }
+    }
+}
+
+/**
  * 全站搜索。仅显式提交后查询，输入草稿和已提交查询分别保存。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -23928,8 +24085,7 @@ internal fun GlobalSearchModalSheet(
                     SearchDirectTopicLinkCard(
                         target = frozenRecognizedLink,
                         resolving = frozenResolvingDirectLink,
-                        onClick = { openDirectLink(frozenRecognizedLink) },
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        onClick = { openDirectLink(frozenRecognizedLink) }
                     )
                 }
             }
@@ -24279,131 +24435,13 @@ internal fun GlobalSearchModalSheet(
                 itemsIndexed(frozenResults, key = { idx, item -> "${item.topicId}_${item.postNumber}_$idx" }, contentType = { _, _ -> "search-result" }) { _, item ->
                     val resultKey = item.topicId to item.postNumber
                     val opened = resultKey in openedResults || item.visited || ScreenTrackEngine.isTopicVisitedLocally(item.topicId)
-                    val catDotColor = remember(item.categoryName, item.categoryColorHex, palette.isDark) {
-                        if (item.categoryName.isNotBlank()) {
-                            resolveMorandiCategoryColors(item.categoryName, palette.isDark).second
-                        } else {
-                            LinuxDoSiteRules.parseHexColor(item.categoryColorHex)
+                    GlobalSearchResultRow(
+                        item = item,
+                        opened = opened,
+                        onClick = {
+                            openedResults = openedResults + resultKey
+                            onSelectResult(item.topicId, item.title, item.postNumber)
                         }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(palette.cardSurface)
-                            .clickable {
-                                openedResults = openedResults + resultKey
-                                onSelectResult(item.topicId, item.title, item.postNumber)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 13.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SmartAvatar(
-                                username = item.username.ifBlank { "L" },
-                                avatarTemplate = item.avatarTemplate,
-                                animatedAvatar = null,
-                                primaryGroupName = null,
-                                flair = null,
-                                size = 26.dp,
-                                enableAnimations = false
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = item.username,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.inkSecondary,
-                                maxLines = 1
-                            )
-                            val resultMeta = listOfNotNull(
-                                item.postNumber.takeIf { it > 1 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
-                                item.createdAtText.takeIf { it.isNotBlank() }
-                            )
-                            if (resultMeta.isNotEmpty()) Text(
-                                text = resultMeta.joinToString(" · ", prefix = " · "),
-                                fontSize = 11.2.sp,
-                                color = palette.inkTertiary,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            ) else Spacer(Modifier.weight(1f))
-                            if (item.categoryName.isNotBlank()) {
-                                LinDoCategoryLabel(
-                                    name = item.categoryName,
-                                    dotColor = catDotColor,
-                                    dotSize = 12.dp
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(7.dp))
-                        Text(
-                            text = item.title,
-                            modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
-                            fontSize = 15.2.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (opened) palette.inkSecondary else palette.inkPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (item.blurb.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = item.blurb,
-                                fontSize = 12.6.sp,
-                                color = palette.inkSecondary,
-                                lineHeight = 18.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (item.likeCount > 0 || item.postsCount > 1) {
-                            Spacer(modifier = Modifier.height(7.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (item.likeCount > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = LinDoIcons.Heart,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = palette.inkTertiary
-                                        )
-                                        Text(
-                                            text = "${item.likeCount}",
-                                            fontSize = 11.2.sp,
-                                            color = palette.inkTertiary
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = LinDoIcons.MessageCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = palette.inkTertiary
-                                    )
-                                    Text(
-                                        text = LinDoFeedCopy.SEARCH_DISCUSSIONS_COUNT.format(item.postsCount),
-                                        fontSize = 11.2.sp,
-                                        color = palette.inkTertiary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.5.dp,
-                        color = palette.hairline
                     )
                 }
 

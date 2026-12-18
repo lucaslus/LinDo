@@ -2,6 +2,9 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.compose.toCloudItem
 import do_.linux.lindo.core.network.AdaptiveTokenBucket
+import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.network.ReadingTimingBackoff
+import do_.linux.lindo.core.network.bridgeConnectionFailurePhase
 import do_.linux.lindo.core.network.AttemptBudget
 import do_.linux.lindo.core.network.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
@@ -250,6 +253,51 @@ class NetworkPolicyEngineTddTest {
         assertEquals(120L, snap.cfClearanceAgeSecs)
         assertEquals(1, snap.api429Total)
         assertTrue(snap.toDiagnosticLine().contains("profile=lindo_net_1"))
+    }
+
+    @Test
+    fun fetchRecoveryDistinguishesBodyAndSharedFailuresAndExpiresStaleEvidence() {
+        val detector = TimeoutBlackholeDetector(rotateCooldownMs = 60_000L)
+        fun fail(tag: String, phase: String, ms: Long): Boolean {
+            val parsed = bridgeConnectionFailurePhase("[BRIDGE_DIAG:$tag] phase=$phase jsMs=7500") ?: return false
+            return detector.recordConnectTimeout(parsed, ms)
+        }
+        assertFalse(fail("csrf_timeout", "csrf_fetch_body", 1_000))
+        assertFalse(fail("csrf_net_err", "csrf_shared", 6_000))
+        assertFalse(fail("csrf_cooldown", "csrf_fetch", 11_000))
+        assertEquals(0, detector.waveCount())
+        assertFalse(fail("js_timeout", "http_fetch", 12_000))
+        assertFalse(fail("js_fetch_err", "http_fetch", 12_050))
+        assertTrue(fail("csrf_timeout", "csrf_fetch", 21_000))
+        assertFalse(detector.shouldRotateProfile(81_001))
+        assertFalse(fail("js_timeout", "http_fetch", 82_000))
+        detector.noteHealthyResponse()
+        assertFalse(fail("js_timeout", "http_fetch", 92_000))
+    }
+
+    @Test
+    fun timingsBackoffCoalescesAdjacentChallengesAndDecaysPerSession() {
+        val wait = ReadingTimingBackoff()
+        assertEquals(120_000L, wait.record(1, 10_000))
+        assertEquals(118_500L, wait.record(1, 11_500))
+        assertEquals(0L, wait.remaining(2, 20_000))
+        assertEquals(30_000L, wait.remaining(1, 100_000))
+        assertEquals(240_000L, wait.record(1, 100_000))
+        assertEquals(300_000L, wait.record(1, 180_000))
+        assertEquals(0L, wait.remaining(1, 480_000))
+        assertEquals(120_000L, wait.record(1, 800_000))
+        wait.reset()
+        assertEquals(0L, wait.remaining(1, 800_001))
+    }
+
+    @Test
+    fun verificationAllowsHealthyPageToSettleButExposesChallengesPromptly() {
+        with(AndroidVerificationEnginePolicy) {
+            assertFalse(shouldExpandVerification(5_500, challenged = false, settling = false))
+            assertTrue(shouldExpandVerification(1_200, challenged = true, settling = false))
+            assertTrue(shouldExpandVerification(6_000, challenged = false, settling = false))
+            assertFalse(shouldExpandVerification(6_000, challenged = true, settling = true))
+        }
     }
 
     @Test

@@ -37,6 +37,12 @@ import {
   type ExternalUrlAssessment,
   type PastedLinuxDoLinkTarget,
 } from "../lib/cooked";
+import {
+  fetchSearchDirectLinkPreview,
+  formatSearchDirectLinkFallbackTitle,
+  getCachedSearchDirectLinkPreview,
+  searchDirectLinkPreviewKey,
+} from "../lib/searchDirectLinkPreview";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import {
   fetchForumMediaBlobUrl,
@@ -10293,6 +10299,63 @@ export const HOT_SEARCH_KEYWORDS = [
   "教程",
 ] as const;
 
+/** 全站搜索结果行内容（普通搜索命中与粘贴帖子链接预览共用，保证两者视觉完全一致） */
+const SearchHitRowBody: React.FC<{ hit: CommunitySearchHit; opened: boolean }> = ({ hit: h, opened }) => {
+  const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
+  return (
+    <>
+      <AvatarWithFlair
+        username={h.username}
+        avatarTemplate={h.avatarTemplate}
+        sizePx={32}
+        className="mt-0.5"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="min-w-0">
+          <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
+            style={{ color: opened ? "var(--ink-secondary)" : "var(--ink-primary)" }}>
+            {h.title}
+            {h.postNumber > 1 && (
+              <span
+                className="ml-1.5 text-[11.5px]"
+                style={{ color: "var(--brand-gold)" }}
+              >
+                #{h.postNumber} 楼
+              </span>
+            )}
+          </div>
+        </div>
+        {h.blurb && (
+          <p
+            className="mt-0.5 line-clamp-2 text-[12px]"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            {h.blurb}
+          </p>
+        )}
+        <div
+          className="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          {h.categoryName && (
+            <LinDoCategoryBadge
+              name={h.categoryName}
+              fallbackColor={cv.dotColor}
+              iconSize={10.5}
+              className="text-[11px]"
+            />
+          )}
+          {h.username && <span>@{h.username}</span>}
+          {h.username && h.createdAt && <span>·</span>}
+          {h.createdAt && <span>{formatRelativeTime(h.createdAt)}</span>}
+          {h.postsCount > 0 && <span>· {h.postsCount} 帖</span>}
+          {h.likeCount > 0 && <span>· {h.likeCount} 赞</span>}
+        </div>
+      </div>
+    </>
+  );
+};
+
 export const GlobalSearchModal: React.FC<{
   visible?: boolean;
   historyOwner?: string;
@@ -10367,6 +10430,39 @@ export const GlobalSearchModal: React.FC<{
   const lastImmediateNonceRef = useRef(0);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs ?? null);
   const recognizedLink = useMemo(() => extractPastedLinuxDoTopicLink(query), [query]);
+  const previewOwner = historyOwner || "guest";
+  const recognizedLinkKey = recognizedLink ? searchDirectLinkPreviewKey(recognizedLink, previewOwner) : "";
+  const [directPreview, setDirectPreview] = useState<{
+    key: string;
+    hit: CommunitySearchHit | null;
+    loading: boolean;
+  }>({ key: "", hit: null, loading: false });
+  useEffect(() => {
+    if (!recognizedLink) {
+      setDirectPreview({ key: "", hit: null, loading: false });
+      return;
+    }
+    const key = recognizedLinkKey;
+    const cached = getCachedSearchDirectLinkPreview(recognizedLink, previewOwner);
+    if (cached || recognizedLink.kind !== "topic") {
+      setDirectPreview({ key, hit: cached, loading: false });
+      return;
+    }
+    setDirectPreview({ key, hit: null, loading: true });
+    let cancelled = false;
+    // 粘贴/输入过程中短暂去抖，避免逐字符触发请求
+    const timer = setTimeout(() => {
+      void fetchSearchDirectLinkPreview(recognizedLink, previewOwner).then((hit) => {
+        if (!cancelled) setDirectPreview({ key, hit, loading: false });
+      });
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recognizedLinkKey]);
+  const activeDirectPreview = directPreview.key === recognizedLinkKey ? directPreview : null;
 
   function openRecognizedLink(
     target: PastedLinuxDoLinkTarget,
@@ -11077,78 +11173,59 @@ export const GlobalSearchModal: React.FC<{
 
         <div className="lindo-scroll flex-1 divide-y">
           {recognizedLink && (
-            <div className="px-4 py-3">
-              <button
-                type="button"
-                data-testid="search-direct-topic-link"
-                disabled={resolvingDirectLink}
-                onMouseDown={(e) => {
-                  if (e.button === 1 && keepOpenTopics) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    openRecognizedLink(recognizedLink, { newTab: true });
-                  }
-                }}
-                onClick={(e) => {
-                  openRecognizedLink(
-                    recognizedLink,
-                    e.metaKey || e.ctrlKey ? { newTab: true } : undefined
-                  );
-                }}
-                className="lindo-interactive flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <div
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                    style={{
-                      backgroundColor: "var(--active-chip-bg)",
-                      color: "var(--active-chip-text)",
-                    }}
-                  >
-                    <LinDoIcons.Link size={15} />
-                  </div>
+            <button
+              type="button"
+              data-testid="search-direct-topic-link"
+              disabled={resolvingDirectLink}
+              onMouseDown={(e) => {
+                if (e.button === 1 && keepOpenTopics) e.preventDefault();
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openRecognizedLink(recognizedLink, { newTab: true });
+                }
+              }}
+              onClick={(e) => {
+                openRecognizedLink(
+                  recognizedLink,
+                  e.metaKey || e.ctrlKey ? { newTab: true } : undefined
+                );
+              }}
+              className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left disabled:opacity-60"
+            >
+              {activeDirectPreview?.hit ? (
+                <SearchHitRowBody hit={activeDirectPreview.hit} opened={activeDirectPreview.hit.visited === true} />
+              ) : (
+                <>
+                  {activeDirectPreview?.loading ? (
+                    <div className="lindo-shimmer mt-0.5 h-8 w-8 shrink-0 rounded-full" />
+                  ) : (
+                    <div
+                      className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                      style={{ backgroundColor: "var(--subtle-surface)", color: "var(--ink-tertiary)" }}
+                    >
+                      <LinDoIcons.Link size={14} />
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1">
-                    <div
-                      className="truncate text-[13.5px] font-semibold"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {recognizedLink.kind === "topic"
-                        ? `直达帖子 #${recognizedLink.topicId}${
-                            recognizedLink.postNumber === 999_999
-                              ? " · 末楼"
-                              : recognizedLink.postNumber && recognizedLink.postNumber > 1
-                                ? ` · 第 ${recognizedLink.postNumber} 楼`
-                                : ""
-                          }`
-                        : `直达楼层短链 #${recognizedLink.postId}`}
+                    <div className="text-[13.8px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                      {formatSearchDirectLinkFallbackTitle(recognizedLink)}
                     </div>
-                    <div
-                      className="truncate text-[11.5px]"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      {recognizedLink.matchedUrl}
-                    </div>
+                    {activeDirectPreview?.loading ? (
+                      <div className="mt-1.5 space-y-1.5">
+                        <div className="lindo-shimmer h-3 w-full rounded" />
+                        <div className="lindo-shimmer h-3 w-1/3 rounded" />
+                      </div>
+                    ) : (
+                      <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--ink-tertiary)" }}>
+                        {recognizedLink.matchedUrl}
+                      </p>
+                    )}
                   </div>
-                </div>
-                <span
-                  className="inline-flex w-max shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                  style={{
-                    backgroundColor: "var(--card-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--active-chip-text)",
-                  }}
-                >
-                  <span>{resolvingDirectLink ? "解析中…" : "回车直达"}</span>
-                  <LinDoIcons.ChevronRight size={11.5} />
-                </span>
-              </button>
-            </div>
+                </>
+              )}
+            </button>
           )}
           {!query.trim() && recent.length > 0 && (
             <section aria-label="搜索记录" className="space-y-2 px-6 pt-4 pb-3">
@@ -11445,7 +11522,6 @@ export const GlobalSearchModal: React.FC<{
               )}
 
               {hits.map((h) => {
-                const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
                 const resultKey = `${h.topicId}:${h.postNumber}`;
                 const opened = openedResults.has(resultKey) || (readFloors[String(h.topicId)] ?? 0) > 0 || h.visited === true;
                 return (
@@ -11478,54 +11554,7 @@ export const GlobalSearchModal: React.FC<{
                     }}
                     className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left"
                   >
-                    <AvatarWithFlair
-                      username={h.username}
-                      avatarTemplate={h.avatarTemplate}
-                      sizePx={32}
-                      className="mt-0.5"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="min-w-0">
-                        <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
-                          style={{ color: opened ? "var(--ink-secondary)" : "var(--ink-primary)" }}>
-                          {h.title}
-                          {h.postNumber > 1 && (
-                            <span
-                              className="ml-1.5 text-[11.5px]"
-                              style={{ color: "var(--brand-gold)" }}
-                            >
-                              #{h.postNumber} 楼
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {h.blurb && (
-                        <p
-                          className="mt-0.5 line-clamp-2 text-[12px]"
-                          style={{ color: "var(--ink-secondary)" }}
-                        >
-                          {h.blurb}
-                        </p>
-                      )}
-                      <div
-                        className="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        {h.categoryName && (
-                          <LinDoCategoryBadge
-                            name={h.categoryName}
-                            fallbackColor={cv.dotColor}
-                            iconSize={10.5}
-                            className="text-[11px]"
-                          />
-                        )}
-                        <span>@{h.username}</span>
-                        <span>·</span>
-                        <span>{formatRelativeTime(h.createdAt)}</span>
-                        {h.postsCount > 0 && <span>· {h.postsCount} 帖</span>}
-                        {h.likeCount > 0 && <span>· {h.likeCount} 赞</span>}
-                      </div>
-                    </div>
+                    <SearchHitRowBody hit={h} opened={opened} />
                   </button>
                 );
               })}

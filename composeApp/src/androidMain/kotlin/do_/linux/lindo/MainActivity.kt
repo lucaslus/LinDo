@@ -791,7 +791,11 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var apiWebViewNavBarrier: CompletableDeferred<Boolean>? = null
     private val consecutiveBridgeFailures = java.util.concurrent.atomic.AtomicInteger(0)
-    private val consecutiveTimeoutBlackholeCount = java.util.concurrent.atomic.AtomicInteger(0)
+    // A JS callback with status 0 proves only that the renderer is alive.
+    // Confine failure accounting and the last idle check to the main thread.
+    private val fetchFailures = do_.linux.lindo.core.network.TimeoutBlackholeDetector(rotateCooldownMs = 60_000L)
+    private var failureAccount = -1L
+    private var recoveryStartedMs: Long? = null
     @Volatile
     private var lastApiWebViewRebuildAtMs: Long = 0L
     @Volatile
@@ -2768,6 +2772,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private suspend fun recoverFetchTimeoutIfNeeded() {
+        if (fetchFailures.shouldRotateProfile(android.os.SystemClock.elapsedRealtime())) {
+            rebuildApiWebView("fetch_timeout", force = true, expectedGeneration = apiWebViewGeneration)
+        }
+    }
+
     private suspend fun rebuildApiWebView(
         reason: String,
         force: Boolean = false,
@@ -2803,18 +2813,42 @@ class MainActivity : ComponentActivity() {
             if (!force && apiWebView != null && apiWebViewReady.isCompleted && now - lastApiWebViewRebuildAtMs < 2_500L) {
                 return@withLock true
             }
-            lastApiWebViewRebuildAtMs = now
-            lastApiWebViewRouteSignature = routeSigNow
-            pendingTransportRecycleOnNextUse = false
-            consecutiveBridgeFailures.set(0)
-            val pendingHttpCount = pendingHttpCallbacks.size
-            android.util.Log.i("LinDoNetwork", "Rebuilding persistent API WebView ($reason)")
-            LinDoDiagnosticLogger.warn(
-                DiagnosticCategory.NETWORK,
-                "WebViewBridge",
-                "Rebuild apiWebView (reason=$reason, gen=$apiWebViewGeneration, abortedHttp=$pendingHttpCount, proxyOverride=${do_.linux.lindo.ech.EchGatewayManager.proxyOverrideDiagnosticTag()}, net=${activeTransportSignature.ifBlank { "none" }})"
-            )
-            withContext(Dispatchers.Main) {
+            val rebuilt = withContext(Dispatchers.Main) {
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                if (reason == "fetch_timeout") {
+                    if (expectedGeneration != apiWebViewGeneration || failureAccount != UserApiKeyAuthManager.sessionGeneration ||
+                        !fetchFailures.shouldRotateProfile(elapsed) || pendingTransportRecycleOnNextUse
+                    ) return@withContext false
+                    val defer = when {
+                        !UserPresenceService.isForeground -> "background"
+                        NetworkRecoveryPolicy.androidVerifying || NetworkRecoveryPolicy.androidSigningIn ||
+                            SavedAccounts.busy || apiWebViewNavBarrier != null -> "session"
+                        LinuxDoRepository.hasActiveServerRateLimitWait() || LinuxDoRepository.isRateLimitedNow() ||
+                            LinuxDoRepository.isBackgroundChallengeCooldownActive() -> "cooldown"
+                        pendingHttpCallbacks.isNotEmpty() || pendingBinaryCallbacks.isNotEmpty() ||
+                            pendingBootstrapCallbacks.isNotEmpty() -> "in_flight"
+                        else -> null
+                    }
+                    if (defer != null) {
+                        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "TransportRecovery",
+                            "deferred=$defer gen=$apiWebViewGeneration pendingHttp=${pendingHttpCallbacks.size}")
+                        return@withContext false
+                    }
+                    // Keep the current profile and cookies. Never replay the failed request.
+                    fetchFailures.markProfileRotated(elapsed)
+                }
+                recoveryStartedMs = elapsed
+                lastApiWebViewRebuildAtMs = now
+                lastApiWebViewRouteSignature = routeSigNow
+                pendingTransportRecycleOnNextUse = false
+                consecutiveBridgeFailures.set(0)
+                val pendingHttpCount = pendingHttpCallbacks.size
+                android.util.Log.i("LinDoNetwork", "Rebuilding persistent API WebView ($reason)")
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.NETWORK,
+                    "WebViewBridge",
+                    "Rebuild apiWebView (reason=$reason, gen=$apiWebViewGeneration, abortedHttp=$pendingHttpCount, proxyOverride=${do_.linux.lindo.ech.EchGatewayManager.proxyOverrideDiagnosticTag()}, net=${activeTransportSignature.ifBlank { "none" }})"
+                )
                 runCatching {
                     val cm = MainActivity.currentWebViewCookieManager()
                     cm.flush()
@@ -2839,7 +2873,9 @@ class MainActivity : ComponentActivity() {
                 }
                 apiWebViewReady = CompletableDeferred()
                 initPersistentApiWebView()
+                true
             }
+            if (!rebuilt) return@withLock false
             withTimeoutOrNull(8_000L) { apiWebViewReady.await() } == true
         }
     }
@@ -2908,7 +2944,6 @@ class MainActivity : ComponentActivity() {
                     lastApiWebViewRouteSignature = currentApiWebViewRouteSignature()
                     pendingTransportRecycleOnNextUse = false
                     consecutiveBridgeFailures.set(0)
-                    consecutiveTimeoutBlackholeCount.set(0)
                     do_.linux.lindo.core.network.NetworkPolicyEngine.timeoutBlackholeDetector.markProfileRotated(now)
 
                     val old = apiWebView
@@ -2950,6 +2985,7 @@ class MainActivity : ComponentActivity() {
             it.await()
             return
         }
+        recoverFetchTimeoutIfNeeded()
         if (apiWebView != null && !pendingTransportRecycleOnNextUse && !apiWebViewReady.isCompleted) {
             withTimeoutOrNull(8_000L) { apiWebViewReady.await() }
         }
@@ -3357,6 +3393,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             apiWebView = wv
+            fetchFailures.noteHealthyResponse()
             apiWebViewGeneration = nextWebViewGeneration
             lastApiWebViewRouteSignature = currentApiWebViewRouteSignature()
             attachApiWebViewInTinyHost(wv)
@@ -3846,6 +3883,16 @@ class MainActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return false
         if (PlatformSessionRecovery.forumConnection.stage == ForumConnectionStage.Checking) return false
         val manual = presentation == VerifyPresentation.MANUAL
+        val serverWait = LinuxDoRepository.getServerWaitRemainingMs()
+        if (serverWait > 0 && !NetworkPolicyEngine.verifyCoordinator.isActive()) {
+            LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
+                "Paused before opening reason=server_wait remainingMs=$serverWait manual=$manual")
+            if (manual) withContext(Dispatchers.Main.immediate) {
+                android.widget.Toast.makeText(applicationContext,
+                    "请求过于频繁，请在 ${(serverWait + 999) / 1000} 秒后重试。", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return false
+        }
         if (manual) {
             PlatformSessionRecovery.forumConnection.clearIfNotChecking()
             NetworkPolicyEngine.clearUserDismissedVerify()
@@ -3972,6 +4019,7 @@ class MainActivity : ComponentActivity() {
         if (!UserPresenceService.isForeground && isBackground && !isPauseFlushAllowed) {
             return 0 to "[BRIDGE_DIAG:app_paused] skippedInBg=true bg=true fg=false gen=$apiWebViewGeneration net=${activeTransportSignature.ifBlank { "none" }}"
         }
+        if (!isBackground) recoverFetchTimeoutIfNeeded()
         if (pendingTransportRecycleOnNextUse && !isFinishing && !isDestroyed) {
             val recycleGen = apiWebViewGeneration
             val recycleReason = pendingTransportRecycleReason
@@ -4221,6 +4269,8 @@ class MainActivity : ComponentActivity() {
                 )
             }
             val dispatchFailure = withContext(Dispatchers.Main) {
+                // A navigation may have drained this registration while the request was preparing.
+                if (pendingHttpCallbacks[reqId] !== deferred) return@withContext "rebuild_aborted"
                 if (NetworkRecoveryPolicy.androidVerifying) return@withContext "silent_blocked_during_verify"
                 if (NetworkRecoveryPolicy.androidSigningIn || requestAccount != UserApiKeyAuthManager.sessionGeneration) {
                     return@withContext "session_changed"
@@ -4459,7 +4509,23 @@ class MainActivity : ComponentActivity() {
             )
         } else if (bridgeResult != null && bridgeResult!!.first > 0) {
             consecutiveBridgeFailures.set(0)
-            consecutiveTimeoutBlackholeCount.set(0)
+            withContext(Dispatchers.Main.immediate) {
+                if (requestAccount != UserApiKeyAuthManager.sessionGeneration ||
+                    dispatchedWv !== apiWebView || observedGen != apiWebViewGeneration
+                ) return@withContext
+                fetchFailures.noteHealthyResponse()
+                val status = bridgeResult!!.first
+                if (status == 429 && isBackground && url.substringBefore('?') == "https://linux.do/topics/timings") {
+                    LinuxDoRepository.deferReadingTimings(if (isChallengeResponse(bridgeResult)) "timings_challenge_429" else "timings_429")
+                }
+                if (status in 200..299 && !isChallengeResponse(bridgeResult)) {
+                    recoveryStartedMs?.let { start ->
+                        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "TransportRecovery",
+                            "firstHttpSuccess status=$status gen=$observedGen elapsedMs=${android.os.SystemClock.elapsedRealtime() - start} bg=$isBackground")
+                        recoveryStartedMs = null
+                    }
+                }
+            }
             if (bridgeResult!!.first in 200..299 && !isChallengeResponse(bridgeResult)) {
                 unconfirmedRestoredTempCf = null
             }
@@ -4502,6 +4568,22 @@ class MainActivity : ComponentActivity() {
                             allowOriginLostRetry = false
                         )
                     }
+                }
+            }
+            val failurePhase = do_.linux.lindo.core.network.bridgeConnectionFailurePhase(rawZero)
+            if (failurePhase != null && !isBackground && edgeMeta?.csrfSource != "shared") {
+                withContext(Dispatchers.Main.immediate) {
+                    if (observedGen != apiWebViewGeneration || dispatchedWv !== apiWebView ||
+                        requestAccount != UserApiKeyAuthManager.sessionGeneration || pendingTransportRecycleOnNextUse ||
+                        routeTicket != do_.linux.lindo.ech.EchGatewayManager.routeTicket()
+                    ) return@withContext
+                    if (failureAccount != requestAccount) fetchFailures.noteHealthyResponse()
+                    failureAccount = requestAccount
+                    val armed = fetchFailures.recordConnectTimeout(failurePhase, android.os.SystemClock.elapsedRealtime())
+                    LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "TransportRecovery",
+                        "request=${reqId.take(8)} gen=$observedGen phase=$failurePhase targetDispatched=${edgeMeta?.targetDispatched} " +
+                            "waves=${fetchFailures.waveCount()} armed=$armed pendingHttp=${pendingHttpCallbacks.size}")
+                    if (armed) activityScope.launch { recoverFetchTimeoutIfNeeded() }
                 }
             }
             val isRealNetTimeoutOrDrop = rawZero.startsWith("[BRIDGE_DIAG:js_timeout]") ||
@@ -6769,6 +6851,8 @@ private suspend fun harvestAuthenticatedDomCsrfFromWebView(view: WebView) {
 private suspend fun probeOriginApiHealthInVerifyWebView(
     view: WebView, afterVpnChange: Boolean
 ): VerifyOriginApiProbeResult {
+    val owner = UserApiKeyAuthManager.sessionGeneration
+    val started = android.os.SystemClock.elapsedRealtime()
     val slotId = java.util.UUID.randomUUID().toString().replace("-", "")
     val launchRes = evaluateJsSuspendOnMain(
         view,
@@ -6798,7 +6882,12 @@ private suspend fun probeOriginApiHealthInVerifyWebView(
                         var bodyChl = /cf-turnstile|challenges\.cloudflare\.com|_cf_chl_opt|Just a moment/i.test(txt || '');
                         slot.status = r.status || 0;
                         // After a route change, a generic HTML error is insufficient to invalidate the ticket.
-                        var challengeBody = bodyChl || (!$afterVpnChange && ct.indexOf('text/html') >= 0);
+                        var challengeBody = bodyChl || (r.status !== 429 && !$afterVpnChange && ct.indexOf('text/html') >= 0);
+                        if (r.status === 429) {
+                            slot.retryAfter = r.headers.get('retry-after') || '';
+                            slot.reset = r.headers.get('x-ratelimit-reset') || r.headers.get('ratelimit-reset') || r.headers.get('x-rate-limit-reset') || '';
+                            if (txt.trim().startsWith('{')) slot.waitBody = txt.slice(0, 4096);
+                        }
                         slot.challenged = cf.indexOf('challenge') >= 0 || ((r.status === 403 || r.status === 429 || r.status === 503) && challengeBody);
                         slot.csrf = (!slot.challenged && r.status >= 200 && r.status < 300) ? csrf : '';
                         slot.done = true;
@@ -6838,13 +6927,26 @@ private suspend fun probeOriginApiHealthInVerifyWebView(
         if (raw == "err") break
         return runCatching {
             val obj = JSONObject(raw)
+            val status = obj.optInt("status", 0)
+            val challenged = obj.optBoolean("challenged", false)
+            val retry = obj.optString("retryAfter")
+            val reset = obj.optString("reset")
+            val waitBody = obj.optString("waitBody")
+            val waitMs = if (status == 429) NetworkPolicyEngine.serverRetryAfterMillis(retry, reset, waitBody) else null
+            if (owner == UserApiKeyAuthManager.sessionGeneration && status == 429 && (!challenged || waitMs != null)) {
+                LinuxDoRepository.recordServerRateLimit(retry, waitBody, reset)
+            }
+            LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
+                "Origin probe status=$status challenged=$challenged waitMs=$waitMs elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
             VerifyOriginApiProbeResult(
-                status = obj.optInt("status", 0),
-                challenged = obj.optBoolean("challenged", false),
+                status = status,
+                challenged = challenged && waitMs == null,
                 csrf = obj.optString("csrf", "")
             )
         }.getOrDefault(VerifyOriginApiProbeResult(0, false, ""))
     }
+    LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "SiteVerify",
+        "Origin probe missing callback elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
     return VerifyOriginApiProbeResult(0, false, "")
 }
 
@@ -6952,23 +7054,23 @@ internal fun AndroidWebLoginModal(
     // This is presentation only, after an explicit request. No extra navigation
     // or probe. Authentication and browsing are always visible immediately.
     var presentCard by remember(initialUrl) { mutableStateOf(!verifying) }
-    LaunchedEffect(initialUrl) {
-        if (verifying) {
-            delay(1_200L)
-            if (!completed && !dismissed && !settlingToComplete) presentCard = true
-        }
-    }
-    LaunchedEffect(presentCard, pageError, settlingToComplete, challengeWidgetBlocked) {
-        if (!verifying || completed || dismissed) return@LaunchedEffect
-        if (!presentCard && (pageError != null || challengeWidgetBlocked ||
-                (!settlingToComplete && android.os.SystemClock.elapsedRealtime() - openedAtMs >= 1_200L))) {
+    LaunchedEffect(initialUrl, presentCard, pageError, sawChallenge, settlingToComplete, challengeWidgetBlocked) {
+        if (!verifying || presentCard || completed || dismissed) return@LaunchedEffect
+        if (pageError != null || challengeWidgetBlocked) {
             presentCard = true
+            return@LaunchedEffect
         }
+        if (settlingToComplete) return@LaunchedEffect
+        val waitMs = if (sawChallenge) 1_200L else AndroidVerificationEnginePolicy.UNKNOWN_PAGE_WAIT_MS
+        delay((waitMs - (android.os.SystemClock.elapsedRealtime() - openedAtMs)).coerceAtLeast(0L))
+        if (!completed && !dismissed && AndroidVerificationEnginePolicy.shouldExpandVerification(
+                android.os.SystemClock.elapsedRealtime() - openedAtMs, sawChallenge, settlingToComplete
+            )) presentCard = true
     }
     LaunchedEffect(presentCard) {
         if (verifying && presentCard) {
             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify",
-                "Verification card presented (sinceOpenMs=${android.os.SystemClock.elapsedRealtime() - openedAtMs})")
+                "Verification card presented (challenge=$sawChallenge widget=$turnstileWidgetObserved error=${pageError != null} sinceOpenMs=${android.os.SystemClock.elapsedRealtime() - openedAtMs})")
         }
     }
     var activeSettleToken by remember(initialUrl) { mutableLongStateOf(0L) }
@@ -6982,7 +7084,8 @@ internal fun AndroidWebLoginModal(
         isLoading = false
         progress = 100
         runCatching { view?.stopLoading() }
-        pageError = "当前页面没有可完成的安全验证。请返回原页面，手动重试刚才的操作。"
+        pageError = if (LinuxDoRepository.isRateLimitedNow()) "站点要求等待，请稍后再试。"
+            else "当前页面没有可完成的安全验证。请返回原页面，手动重试刚才的操作。"
         LinDoDiagnosticLogger.warn(
             DiagnosticCategory.NETWORK,
             "SiteVerify",

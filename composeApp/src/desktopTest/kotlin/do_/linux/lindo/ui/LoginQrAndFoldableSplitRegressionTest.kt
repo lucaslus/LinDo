@@ -1117,6 +1117,12 @@ class LoginQrAndFoldableSplitRegressionTest {
         fun position() = edt { onNodeWithText(anchor).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y }
         val y = position()
         val unseen = SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "未读")
+        fun assertBadge(count: Int) = edt {
+            onNodeWithContentDescription("有未读$label", useUnmergedTree = true).assert(
+                SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "$count 条未读")
+            )
+        }
+        if (!allRead) assertBadge(if (unread) 40 else 38)
         if (privateMail) edt { onNodeWithTag("pm_open_901").assert(unseen) }
         val scenario = if (allRead) "全部已读" else if (unread) "未读" else label
         savePreview("deep-$scenario-before")
@@ -1135,6 +1141,8 @@ class LoginQrAndFoldableSplitRegressionTest {
         waitForIdle()
         savePreview("deep-$scenario-after")
         assertReturnY("deep-$scenario", y, position())
+        // The ordinary notification case also prepends one new reply while reading.
+        if (!allRead) assertBadge(if (privateMail) 37 else if (unread) 39 else 38)
         if (privateMail) edt {
             onNodeWithTag("pm_open_901").assert(!unseen)
             onNodeWithTag("pm_open_1027").assert(unseen)

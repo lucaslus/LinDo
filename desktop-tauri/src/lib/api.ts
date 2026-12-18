@@ -312,7 +312,7 @@ export async function siteRequest(
         const trail = formatLast10sApiTraffic();
         return trail ? `${baseDetail}\nlast10s_requests: ${trail}` : baseDetail;
       };
-      if (res.isChallenge) {
+      if (res.isChallenge && !(res.status === 429 && (res.rateLimitedMs ?? 0) > 0)) {
         if (reportFailure && !localPause) {
           diagLog(
             "WARN",
@@ -2772,8 +2772,9 @@ let lastTopicTrackVisitAtMs = 0;
 
 const SHORT_LIST_CACHE_TTL_MS = 12000;
 const shortFeedCache = new Map<string, { ts: number; data: { topics: TopicSummary[]; hasMore: boolean } }>();
-let shortNotifCache: { ts: number; items: NotificationItem[]; nextPageUrl: string | null } | null = null;
+let shortNotifCache: (NotificationPageResult & { ts: number; headSize: number }) | null = null;
 let notifCacheEpoch = 0;
+let markAllNotificationsVersion = 0;
 
 const MAX_TRACKED_NOTIF_IDS = 1000;
 const MAX_PENDING_MARK_READ_IDS = 500;
@@ -4220,6 +4221,13 @@ export async function sendTopicTimingsBatch(
     if (res.status >= 200 && res.status < 300 && !res.isChallenge && !res.isUnauthenticated) {
       return "ok";
     }
+    // A local gate never sent this batch. A plain 429 explicitly rejected it.
+    // Leave uncertain writes and challenge pages on their existing paths.
+    const local = isLocalResponse(res);
+    if (!res.isUnauthenticated && ((local && res.status === 403) ||
+        (res.status === 429 && (local || !res.isChallenge || (res.rateLimitedMs ?? 0) > 0)))) {
+      return { deferMs: Math.max(1_000, res.rateLimitedMs ?? 5_000), local };
+    }
     if (res.isChallenge || res.isUnauthenticated || res.status === 401 || res.status === 403 || res.status === 404) {
       return "drop";
     }
@@ -4496,6 +4504,7 @@ export async function fetchNotificationsPage(
   const requestEpoch = notifCacheEpoch;
   const requestOwner = forum;
   const version = forum.pageVersion;
+  const readAllAtDispatch = markAllNotificationsVersion;
   const data = await getJsonOrThrow(requestUrl, Boolean(backgroundCheck));
   if (requestOwner !== forum || requestEpoch !== notifCacheEpoch ||
       (backgroundCheck && (!backgroundCheck() || version !== forum.pageVersion))) {
@@ -4645,16 +4654,40 @@ export async function fetchNotificationsPage(
     };
   });
 
-  const overlayed = overlayNotificationsWithLocalState(parsed);
+  // A historical page already in flight when mark-all succeeded is read too.
+  const overlayed = !isFirstPage && readAllAtDispatch !== markAllNotificationsVersion
+    ? parsed.map(item => ({ ...item, read: true }))
+    : overlayNotificationsWithLocalState(parsed);
 
-  if (isFirstPage && Array.isArray(data?.notifications)) {
-    shortNotifCache = { ts: Date.now(), items: overlayed, nextPageUrl: resolvedNextUrl };
-    forum.list(overlayed, forumTotal(forum.badges));
-    if (!backgroundCheck) publishForumBadges("list");
-    if (pendingMarkReadNotifIds.size > 0) void drainPendingMarkReads();
-  }
-
-  return { items: overlayed, nextPageUrl: resolvedNextUrl };
+  const page = { items: overlayed, nextPageUrl: resolvedNextUrl };
+  if (!Array.isArray(data?.notifications)) return page;
+  const cached = shortNotifCache;
+  if (isFirstPage) {
+    // Keep the loaded suffix only when the fresh head still joins it. An
+    // unrelated head or a terminal response replaces the window completely.
+    const anchor = cached && resolvedNextUrl && overlayed.length && cached.items.length > cached.headSize
+      ? cached.items.findIndex(item => item.id === overlayed[overlayed.length - 1].id)
+      : -1;
+    if (cached && anchor >= 0 && anchor < cached.items.length - 1) {
+      const ids = new Set(overlayed.map(item => item.id));
+      page.items = [...overlayed, ...cached.items.slice(anchor + 1).filter(item => !ids.has(item.id))];
+      page.nextPageUrl = cached.nextPageUrl;
+    }
+    shortNotifCache = { ...page, ts: Date.now(), headSize: overlayed.length };
+  } else if (cached && cached.nextPageUrl === requestUrl) {
+    const seen = new Set(cached.items.map(item => item.id));
+    const items = cached.items.slice();
+    for (const item of overlayed) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    shortNotifCache = { ...cached, items, nextPageUrl: items.length > cached.items.length ? resolvedNextUrl : null };
+  } else return page;
+  forum.list(shortNotifCache.items, forumTotal(forum.badges));
+  if (!backgroundCheck) publishForumBadges(isFirstPage ? "list" : "older");
+  if (pendingMarkReadNotifIds.size > 0) void drainPendingMarkReads();
+  return page;
 }
 
 export async function fetchNotifications(
@@ -4727,6 +4760,7 @@ export async function markAllNotificationsRead(): Promise<void> {
   const owner = forum;
   await mutateJsonOrThrow("https://linux.do/notifications/mark-read.json", "PUT");
   if (owner !== forum) return;
+  markAllNotificationsVersion++;
   if (shortNotifCache) {
     for (const item of shortNotifCache.items) {
       addBoundedSetId(locallyReadNotifIds, item.id, MAX_TRACKED_NOTIF_IDS);

@@ -753,6 +753,8 @@ export interface ComposerLaunchRequest {
   initialRaw?: string;
   replyQuote?: string;
   initialTags?: string[];
+  /** 编辑私信 1 楼：没有版块/标签，只允许改标题与正文。 */
+  isPrivateMessage?: boolean;
   draftKeyOverride?: string;
   replyCost?: number;
   isLotteryTopic?: boolean;

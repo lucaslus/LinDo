@@ -1189,7 +1189,8 @@ data class NetworkHealthSnapshot(
 class TimeoutBlackholeDetector(
     private val waveWindowMs: Long = 4_000L,
     private val requiredWaves: Int = 2,
-    private val rotateCooldownMs: Long = 300_000L
+    private val rotateCooldownMs: Long = 300_000L,
+    private val maxGapMs: Long = 60_000L
 ) {
     private var waves: Int = 0
     private var lastWaveAtMs: Long = 0L
@@ -1213,7 +1214,7 @@ class TimeoutBlackholeDetector(
 
     @Synchronized
     fun shouldRotateProfile(nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (waves < requiredWaves) return false
+        if (waves < requiredWaves || nowMs - lastWaveAtMs !in 0..maxGapMs) return false
         return lastRotatedAtMs <= 0L || (nowMs - lastRotatedAtMs) >= rotateCooldownMs
     }
 
@@ -1224,7 +1225,8 @@ class TimeoutBlackholeDetector(
         if (cleanPhase.endsWith("_body")) {
             return false
         }
-        if (lastWaveAtMs <= 0L || (nowMs - lastWaveAtMs) >= waveWindowMs) {
+        if (nowMs - lastWaveAtMs !in 0..maxGapMs) noteHealthyResponse()
+        if (waves == 0 || nowMs - lastWaveAtMs >= waveWindowMs) {
             waves += 1
             lastWaveAtMs = nowMs
         }
@@ -1237,6 +1239,49 @@ class TimeoutBlackholeDetector(
         lastWaveAtMs = 0L
         lastRotatedAtMs = 0L
     }
+}
+
+/** Only a failed fetch before headers is evidence. Shared CSRF waiters, body timeouts
+ * and synthetic pauses must never turn into independent failures. */
+internal fun bridgeConnectionFailurePhase(diag: String): String? {
+    val phase = diag.substringAfter("] phase=", "").substringBefore(' ')
+    return when (diag.substringBefore("]")) {
+        "[BRIDGE_DIAG:js_timeout", "[BRIDGE_DIAG:js_fetch_err" -> phase.takeIf { it == "http_fetch" }
+        "[BRIDGE_DIAG:csrf_timeout", "[BRIDGE_DIAG:csrf_net_err" -> phase.takeIf { it == "csrf_fetch" }
+        else -> null
+    }
+}
+
+/** Per-session, timings-only pressure. A foreground success or verification can
+ * resume the UI immediately without restarting the poll that was just rejected. */
+internal class ReadingTimingBackoff {
+    private var owner = -1L
+    private var until = 0L
+    private var duration = 0L
+    private var last = 0L
+
+    @Synchronized
+    fun record(account: Long, now: Long): Long {
+        if (duration == 0L || owner != account || now - last !in 0L..600_000L) duration = 0L
+        else if (now - last < 4_000L) return remaining(account, now)
+        owner = account
+        last = now
+        duration = (duration * 2).coerceIn(120_000L, 300_000L)
+        until = now + duration
+        return duration
+    }
+
+    @Synchronized
+    fun reset() {
+        owner = -1L
+        last = 0L
+        until = 0L
+        duration = 0L
+    }
+
+    @Synchronized
+    fun remaining(account: Long, now: Long): Long =
+        if (owner == account && now >= last) (until - now).coerceAtLeast(0L) else 0L
 }
 
 /**
