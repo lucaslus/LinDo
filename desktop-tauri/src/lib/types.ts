@@ -38,7 +38,17 @@ export interface SavedAccountEntry {
 
 export type EchRoutingModePref =
   | "smart_auto"
+  | "ech_force_direct"
   | "system_default";
+
+export interface SiteWindowRescueEvent {
+  visible: boolean;
+  mode?: "verification" | "login" | "browser_callback" | "account";
+  canForceDirect?: boolean;
+  vpnYielded?: boolean;
+  proxyOrVpnActive?: boolean;
+  tunActive?: boolean;
+}
 
 export type ThemeStylePref = "standard" | "lightweight";
 export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";
@@ -590,6 +600,7 @@ export interface ConnectTrustLevelReport {
 export interface NotificationItem {
   id: number;
   notificationType: number;
+  isPrivateMessage?: boolean;
   read: boolean;
   createdAt: string;
   topicId?: number;
@@ -752,6 +763,8 @@ export interface ComposerLaunchRequest {
   initialRaw?: string;
   replyQuote?: string;
   initialTags?: string[];
+  /** 编辑私信 1 楼：没有版块/标签，只允许改标题与正文。 */
+  isPrivateMessage?: boolean;
   draftKeyOverride?: string;
   replyCost?: number;
   isLotteryTopic?: boolean;

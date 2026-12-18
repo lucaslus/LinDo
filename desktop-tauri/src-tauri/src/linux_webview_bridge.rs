@@ -1598,6 +1598,7 @@ pub async fn native_call(
             delete_forum_cookies_best_effort(&wv, method, to_delete).await?;
             Ok(json!({}))
         }
+        "setRescueButton" => Ok(json!({})),
         "setVerifyMask" => Ok(json!({})),
         _ => Err(format!("Unsupported bridge command: {method}")),
     }
