@@ -1,3 +1,6 @@
+import { asRecord, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../network/LindoCoreSyncDispatcher';
+
 /**
  * 1:1 复刻 Android v1.1.58 `TopicLastViewedFloorStore.kt`：
  * - 500 条访问顺序 LRU，按话题 ID 记录用户最后停留在的楼层号（`>= 1`）；
@@ -22,6 +25,15 @@ export class TopicLastViewedFloorStore {
   static onPersist: ((encoded: string) => void) | null = null;
 
   static record(topicId: number, floor: number): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_floor_record',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + HarmonyRustSync.encodeInt(topicId) +
+          ',"floor":' + HarmonyRustSync.encodeInt(floor) +
+          ',"touchOnSame":true}'
+      );
+    }
     if (topicId <= 0 || floor < 1) {
       return false;
     }
@@ -49,6 +61,13 @@ export class TopicLastViewedFloorStore {
   }
 
   static get(topicId: number): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const val: number | null = HarmonyRustSync.callNullableNum(
+        'ug_floor_get',
+        HarmonyRustSync.scopedPrefix() + ',"topicId":' + HarmonyRustSync.encodeInt(topicId) + '}'
+      );
+      return val !== null ? Math.floor(val) : 0;
+    }
     if (topicId <= 0) {
       return 0;
     }
@@ -63,6 +82,19 @@ export class TopicLastViewedFloorStore {
   }
 
   static remove(topicId: number, persistNow: boolean = false): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_floor_remove',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + HarmonyRustSync.encodeInt(topicId) +
+          ',"persistNow":' + (persistNow ? 'true' : 'false') + '}'
+      );
+      const persisted: string | null = HarmonyRustSync.readOptStr(res, 'persisted');
+      if (persisted !== null && TopicLastViewedFloorStore.onPersist !== null) {
+        TopicLastViewedFloorStore.onPersist(persisted);
+      }
+      return;
+    }
     if (topicId <= 0) {
       return;
     }
@@ -75,6 +107,21 @@ export class TopicLastViewedFloorStore {
   }
 
   static clear(persist: boolean = true): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_floor_clear',
+        HarmonyRustSync.scopedPrefix() + ',"persist":' + (persist ? 'true' : 'false') + '}'
+      );
+      const persisted: string | null = HarmonyRustSync.readOptStr(res, 'persisted');
+      if (TopicLastViewedFloorStore.onPersist !== null) {
+        if (persisted !== null) {
+          TopicLastViewedFloorStore.onPersist(persisted);
+        } else if (persist) {
+          TopicLastViewedFloorStore.onPersist('');
+        }
+      }
+      return;
+    }
     const hadEntries: boolean = TopicLastViewedFloorStore.entries.size > 0;
     TopicLastViewedFloorStore.entries.clear();
     if (hadEntries || TopicLastViewedFloorStore.dirty) {
@@ -88,6 +135,12 @@ export class TopicLastViewedFloorStore {
   }
 
   static exportEncoded(): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callStr(
+        'ug_floor_export',
+        HarmonyRustSync.scopedPrefix() + '}'
+      );
+    }
     if (TopicLastViewedFloorStore.entries.size === 0) {
       return '';
     }
@@ -101,6 +154,13 @@ export class TopicLastViewedFloorStore {
   }
 
   static restore(encoded: string): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_floor_restore',
+        HarmonyRustSync.scopedPrefix() + ',"encoded":' + HarmonyRustSync.encodeStr(encoded) + '}'
+      );
+      return;
+    }
     TopicLastViewedFloorStore.entries.clear();
     TopicLastViewedFloorStore.dirty = false;
     const trimmed: string = encoded.trim();
@@ -138,6 +198,17 @@ export class TopicLastViewedFloorStore {
   }
 
   static flushPendingPersist(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_floor_flush_persist',
+        HarmonyRustSync.scopedPrefix() + '}'
+      );
+      const persisted: string | null = HarmonyRustSync.readOptStr(res, 'persisted');
+      if (persisted !== null && TopicLastViewedFloorStore.onPersist !== null) {
+        TopicLastViewedFloorStore.onPersist(persisted);
+      }
+      return;
+    }
     if (!TopicLastViewedFloorStore.dirty) {
       return;
     }
@@ -168,6 +239,26 @@ export class TopicLastViewedFloorStore {
     serverLastReadFloor: number,
     highestPostNumber: number
   ): TopicOpenFloorResolution {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_floor_resolve_open',
+        HarmonyRustSync.scopedPrefix() +
+          ',"explicitTargetFloor":' + HarmonyRustSync.encodeNullableNum(explicitTargetFloor > 0 ? explicitTargetFloor : null) +
+          ',"isManualRetry":' + (isManualRetry ? 'true' : 'false') +
+          ',"bypassCache":' + (bypassCache ? 'true' : 'false') +
+          ',"openTabFloor":' + HarmonyRustSync.encodeNullableNum(openTabFloor > 1 ? openTabFloor : null) +
+          ',"rememberReadingFloor":' + (rememberReadingFloor ? 'true' : 'false') +
+          ',"localLastViewedFloor":' + HarmonyRustSync.encodeNullableNum(localLastViewedFloor > 0 ? localLastViewedFloor : null) +
+          ',"serverLastReadFloor":' + HarmonyRustSync.encodeNullableNum(serverLastReadFloor > 1 ? serverLastReadFloor : null) +
+          ',"topicHighestPostNumber":' + HarmonyRustSync.encodeInt(highestPostNumber) + '}'
+      );
+      if (res !== null) {
+        const targetRaw: number | null = HarmonyRustSync.readOptNum(res, 'targetFloor');
+        const targetFloor: number = targetRaw !== null ? Math.floor(targetRaw) : 0;
+        const resumed: boolean = res['resumedFromHistory'] === true;
+        return new TopicOpenFloorResolution(targetFloor, resumed);
+      }
+    }
     // 1. 显式楼层跳转（通知、站内链接、引用、回主楼）始终最高优先级
     if (explicitTargetFloor > 0) {
       return new TopicOpenFloorResolution(Math.floor(explicitTargetFloor), false);

@@ -1,96 +1,144 @@
 package do_.linux.lindo.core.network
 
-import java.security.MessageDigest
-import java.security.SecureRandom
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
-/** The platform serializes access and writes the blob atomically to device-only storage. */
-internal class NetworkHistory(raw: String?, now: Long, private val appBuild: Int, private val persist: (String) -> Unit) {
+/** Thin Kotlin wrapper over `crates/lindo-core` salted 24h `NetworkHistoryState` + platform atomic persistence. */
+internal class NetworkHistory(
+    raw: String?,
+    now: Long,
+    private val appBuild: Int,
+    private val persist: (String) -> Unit
+) {
     companion object {
-        // A Wi-Fi AP identifier is used only when already available to LinDo. Android
-        // may redact it. A network handle alone can be reused after a device reboot.
         fun identity(
-            wifi: String?, boot: Int?, handle: Long, iface: String?, gateways: List<String>,
-            dns: List<String>, privateDns: Boolean, privateServer: String?
-        ): String? {
-            if (dns.isEmpty() || iface.isNullOrBlank()) return null
-            val anchor = when {
-                !wifi.isNullOrBlank() -> "wifi:$wifi"
-                boot != null && boot >= 0 && handle != 0L -> "connection:$boot:$handle"
-                else -> return null
+            wifi: String?,
+            boot: Int?,
+            handle: Long,
+            iface: String?,
+            gateways: List<String>,
+            dns: List<String>,
+            privateDns: Boolean,
+            privateServer: String?
+        ): String? = NativeLindoCoreBridge.callSyncNullableString(
+            "ug_nethist_identity_android",
+            buildJsonObject {
+                put("wifi", wifi?.let(::JsonPrimitive) ?: JsonNull)
+                put("boot", boot?.let(::JsonPrimitive) ?: JsonNull)
+                put("handleId", handle)
+                put("iface", iface?.let(::JsonPrimitive) ?: JsonNull)
+                put("gateways", buildJsonArray { gateways.forEach { add(JsonPrimitive(it)) } })
+                put("dns", buildJsonArray { dns.forEach { add(JsonPrimitive(it)) } })
+                put("privateDns", privateDns)
+                put("privateServer", privateServer?.let(::JsonPrimitive) ?: JsonNull)
             }
-            return "$anchor|$iface|${gateways.sorted()}|$dns|$privateDns|$privateServer"
+        )
+    }
+
+    private val handleId: Long = NativeLindoCoreBridge.callSyncLong(
+        "ug_nethist_create",
+        buildJsonObject {
+            put("raw", raw?.let(::JsonPrimitive) ?: JsonNull)
+            put("nowMs", now)
+            put("appBuild", appBuild)
+        }
+    )
+
+    fun key(identity: String): String = NativeLindoCoreBridge.callSyncString(
+        "ug_nethist_key",
+        buildJsonObject {
+            put("handle", handleId)
+            put("identity", identity)
+        }
+    )
+
+    fun hint(key: String, at: Long): Boolean = NativeLindoCoreBridge.callSyncBool(
+        "ug_nethist_hint",
+        buildJsonObject {
+            put("handle", handleId)
+            put("key", key)
+            put("nowMs", at)
+        }
+    )
+
+    fun lastSuccess(key: String): Boolean? {
+        val el = NativeLindoCoreBridge.requireCallSync(
+            "ug_nethist_last_success",
+            buildJsonObject {
+                put("handle", handleId)
+                put("key", key)
+            }
+        )
+        return if (el is JsonNull) null else el.jsonPrimitive.booleanOrNull
+    }
+
+    fun record(key: String, fake: Boolean, at: Long) {
+        val res = NativeLindoCoreBridge.callSyncObject(
+            "ug_nethist_record",
+            buildJsonObject {
+                put("handle", handleId)
+                put("key", key)
+                put("fake", fake)
+                put("nowMs", at)
+            }
+        )
+        val persisted = res["persisted"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        if (persisted != null) {
+            runCatching { persist(persisted) }
         }
     }
 
-    @Serializable private data class Record(val key: String, val fake: Boolean, val observed: Long, val echSuccess: Boolean? = null) {
-        fun fresh(at: Long) = observed > 0 && at >= observed && at - observed < 86_400_000L
-    }
-    // Required: legacy files and hints from a different build cannot steer startup.
-    @Serializable private data class Store(val appBuild: Int, val salt: String, val entries: List<Record>)
-
-    private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-    private fun emptyStore() = Store(appBuild, ByteArray(32).also { SecureRandom().nextBytes(it) }.hex(), emptyList())
-    private val hashPattern = Regex("[0-9a-f]{64}")
-    private var store = raw?.takeIf { it.length < 16_384 }?.let {
-        runCatching { Json.decodeFromString<Store>(it) }.getOrNull()
-    }?.takeIf { it.appBuild == appBuild && hashPattern.matches(it.salt) && it.entries.size <= 16 }?.let { state ->
-        state.copy(entries = state.entries.filter { hashPattern.matches(it.key) && it.fresh(now) })
-    } ?: emptyStore()
-
-    fun key(identity: String): String = MessageDigest.getInstance("SHA-256")
-        .digest((store.salt + identity).toByteArray(Charsets.UTF_8)).hex()
-
-    fun hint(key: String, at: Long) = store.entries.any { it.key == key && it.fake && it.fresh(at) }
-    fun lastSuccess(key: String) = store.entries.firstOrNull { it.key == key }?.echSuccess
-
-    fun record(key: String, fake: Boolean, at: Long) {
-        val previous = store.entries.firstOrNull { it.key == key && it.fake == fake && it.fresh(at) }
-        if (previous != null && at - previous.observed < 60_000L) return
-        val rest = store.entries.filter { it.key != key && it.fresh(at) }.take(15)
-        save(store.copy(entries = listOf(Record(key, fake, at, previous?.echSuccess)) + rest))
-    }
-
     fun success(key: String, ech: Boolean, at: Long) {
-        val entry = store.entries.firstOrNull { it.key == key && it.fresh(at) } ?: return
-        if (entry.echSuccess == ech) return
-        // HTTP success must not prolong an old DNS observation.
-        save(store.copy(entries = store.entries.map { if (it == entry) it.copy(echSuccess = ech) else it }))
-    }
-
-    private fun save(next: Store) {
-        store = next
-        runCatching { persist(Json.encodeToString(next)) }
+        val res = NativeLindoCoreBridge.callSyncObject(
+            "ug_nethist_success",
+            buildJsonObject {
+                put("handle", handleId)
+                put("key", key)
+                put("ech", ech)
+                put("nowMs", at)
+            }
+        )
+        val persisted = res["persisted"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        if (persisted != null) {
+            runCatching { persist(persisted) }
+        }
     }
 
     fun clear() {
-        store = emptyStore()
+        NativeLindoCoreBridge.requireCallSync(
+            "ug_nethist_clear",
+            buildJsonObject { put("handle", handleId) }
+        )
         persist("")
     }
 }
 
 internal object ForumProxy {
-    fun applies(host: String, http: Boolean, socks: Boolean, pac: Boolean, bypass: String): Boolean {
-        if (!http && !socks && !pac) return false
-        val target = host.lowercase().trimEnd('.')
-        return bypass.split('|', ',').none { raw ->
-            val pattern = raw.trim().lowercase()
-            when {
-                pattern.isBlank() -> false
-                pattern == "*" -> true
-                pattern.startsWith("*.") -> target.endsWith(pattern.drop(1)) || target == pattern.drop(2)
-                pattern.startsWith("*") -> target.endsWith(pattern.drop(1))
-                pattern.endsWith("*") -> target.startsWith(pattern.dropLast(1))
-                else -> target == pattern
+    fun applies(host: String, http: Boolean, socks: Boolean, pac: Boolean, bypass: String): Boolean =
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_forum_proxy_applies",
+            buildJsonObject {
+                put("host", host)
+                put("http", http)
+                put("socks", socks)
+                put("pac", pac)
+                put("bypassEntries", buildJsonArray { add(JsonPrimitive(bypass)) })
             }
-        }
-    }
+        )
 
     fun configured(host: String, platformHttp: Boolean = false, pac: Boolean = false, exclusions: String = ""): Boolean =
-        applies(host,
+        applies(
+            host,
             platformHttp || !System.getProperty("https.proxyHost").isNullOrBlank() || !System.getProperty("http.proxyHost").isNullOrBlank(),
-            !System.getProperty("socksProxyHost").isNullOrBlank(), pac,
-            listOfNotNull(exclusions, System.getProperty("http.nonProxyHosts"), System.getProperty("https.nonProxyHosts")).joinToString("|"))
+            !System.getProperty("socksProxyHost").isNullOrBlank(),
+            pac,
+            listOfNotNull(exclusions, System.getProperty("http.nonProxyHosts"), System.getProperty("https.nonProxyHosts")).joinToString("|")
+        )
 }

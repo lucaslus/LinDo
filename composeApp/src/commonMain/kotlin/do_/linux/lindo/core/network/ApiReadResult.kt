@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import kotlinx.serialization.json.*
 import java.io.IOException
@@ -30,21 +31,6 @@ internal enum class DiscourseErrorType(val wireCode: String) {
             }
         }
     }
-}
-
-internal enum class CloudflareChallengeMarker(val token: String) {
-    CHL_OPT("_cf_chl_opt"),
-    CHL_TK("__cf_chl_tk"),
-    CHL_BYPASS("cf-chl-bypass"),
-    CHALLENGE_PLATFORM("cdn-cgi/challenge-platform"),
-    CHALLENGES_HOST("challenges.cloudflare.com"),
-    CHALLENGE_RUNNING_ID("id=\"challenge-running\""),
-    CHALLENGE_STAGE_ID("id=\"challenge-stage\""),
-    TURNSTILE_CLASS("class=\"cf-turnstile\""),
-    TITLE_JUST_A_MOMENT("<title>just a moment"),
-    TITLE_PLEASE_WAIT_ZH("<title>请稍候"),
-    TITLE_ATTENTION_REQUIRED("<title>attention required"),
-    ENABLE_JS_AND_COOKIES("enable javascript and cookies to continue")
 }
 
 internal var onAuthenticationInvalidated: (() -> Unit)? = {
@@ -110,12 +96,10 @@ internal fun tagWebViewChallengeBody(status: Int, body: String, cfMitigated: Str
 
 internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {
     if (rawBody.isNullOrBlank()) return false
-    if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
-    val trimmed = rawBody.trimStart()
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false
-    val lower = trimmed.take(4096).lowercase()
-    return CloudflareChallengeMarker.entries.any { lower.contains(it.token) } ||
-        (lower.contains("请稍候") && lower.contains("cloudflare"))
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_looks_like_cf_challenge",
+        buildJsonObject { put("rawBody", rawBody) }
+    )
 }
 
 class ApiReadException(
@@ -172,58 +156,26 @@ private fun normalizeAuthenticationMessage(serverMsg: String?): String? {
     return if (isGenericLoginRequired) LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text else trimmed
 }
 
-private val LOCAL_GATEWAY_502_PREFIXES = listOf(
-    "DoH unavailable and OS DNS failed for ",
-    "DoH unavailable under bypass_vpn for ",
-    "OS DNS yielded no clean public addresses for ",
-    "upstream boringssl connect ",
-    "upstream boringssl ECH rejected for ",
-    "upstream tcp connect ",
-    "upstream tls handshake timeout for ",
-    "upstream ECH connect exhausted retries for ",
-    "pooled h2 send ",
-    "h2 coalesced send ",
-    "h2 handshake: ",
-    "h2 sender ready: ",
-    "h2 send",
-    "http1 handshake: ",
-    "http1 ready: ",
-    "http1 send",
-    "system bridge ",
-    "system h2 ",
-    "system http1 "
-)
-
-private val LOCAL_GATEWAY_502_NEEDS_EXTERNAL_ROTATE_PREFIXES = listOf(
-    "DoH unavailable and OS DNS failed for ",
-    "DoH unavailable under bypass_vpn for ",
-    "OS DNS yielded no clean public addresses for ",
-    "pooled h2 send ",
-    "h2 coalesced send ",
-    "h2 send timeout",
-    "http1 send timeout"
-)
-
-/**
- * Returns true when an HTTP 502 response was synthesized locally by the in-app ECH / TLS gateway
- * before reaching `linux.do` (plain-text error prefix, never HTML or Discourse JSON).
- */
 internal fun isLocalGatewayTransportFailure502(status: Int, rawBody: String?): Boolean {
     if (status != 502 || rawBody.isNullOrBlank()) return false
-    val trimmed = rawBody.trimStart()
-    if (trimmed.startsWith("<") || trimmed.startsWith("{") || trimmed.startsWith("[")) return false
-    return LOCAL_GATEWAY_502_PREFIXES.any { trimmed.startsWith(it) }
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_is_local_gateway_502",
+        buildJsonObject {
+            put("status", status)
+            put("rawBody", rawBody)
+        }
+    )
 }
 
-/**
- * Returns true only for local 502 errors where `native-ech` has NOT already rotated off the exact
- * failing Cloudflare edge IP inside `establish_tls_ech()`. Avoids double-rotating onto and
- * blacklisting an innocent next candidate IP or thrashing H2 pools under concurrent 502 bursts.
- */
 internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: String?): Boolean {
-    if (!isLocalGatewayTransportFailure502(status, rawBody)) return false
-    val trimmed = rawBody!!.trimStart()
-    return LOCAL_GATEWAY_502_NEEDS_EXTERNAL_ROTATE_PREFIXES.any { trimmed.startsWith(it) }
+    if (status != 502 || rawBody.isNullOrBlank()) return false
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_requires_external_sticky_rotate_502",
+        buildJsonObject {
+            put("status", status)
+            put("rawBody", rawBody)
+        }
+    )
 }
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {

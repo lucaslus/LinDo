@@ -11,6 +11,7 @@ pub mod legacy;
 pub mod net_policy;
 pub mod network_memory;
 pub mod platform_bridge;
+pub mod unified_net_guard;
 
 pub use lindo_ech;
 

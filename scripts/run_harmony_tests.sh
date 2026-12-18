@@ -68,6 +68,7 @@ run_local_tests() {
   if [ ! -x "$node_bin" ]; then
     node_bin=node
   fi
+  bash "$ROOT_DIR/scripts/build_host_core_napi.sh" "$node_bin"
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-regressions.cjs"
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-avatar.cjs"
   echo "OK: All Local ArkTS Unit Tests passed."

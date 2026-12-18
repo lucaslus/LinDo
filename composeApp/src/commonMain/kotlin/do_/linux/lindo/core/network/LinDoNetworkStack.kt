@@ -603,9 +603,9 @@ internal object AndroidVerificationEnginePolicy {
      */
     class ClearanceSettleTracker(
         initialClearances: Set<String>,
-        private val startedAtMs: Long,
-        private val settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
-        private val maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+        startedAtMs: Long,
+        settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
+        maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
     ) {
         constructor(
             initialClearance: String?,
@@ -619,12 +619,15 @@ internal object AndroidVerificationEnginePolicy {
             maxBudgetMs = maxBudgetMs
         )
 
-        private val initialCleanSet: Set<String> = initialClearances
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-        private var lastObserved: String? = null
-        private var stableSinceMs: Long = startedAtMs
+        private val handleId: Long = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
+            "ug_settle_create",
+            buildJsonObject {
+                put("initialClearances", buildJsonArray { initialClearances.forEach { add(JsonPrimitive(it)) } })
+                put("startedAtMs", startedAtMs)
+                put("settleWindowMs", settleWindowMs)
+                put("maxBudgetMs", maxBudgetMs)
+            }
+        )
         var settledClearance: String? = null
             private set
 
@@ -632,20 +635,16 @@ internal object AndroidVerificationEnginePolicy {
             evaluateAll(listOfNotNull(observedClearance), nowMs)
 
         fun evaluateAll(observedClearances: List<String>, nowMs: Long): Boolean {
-            settledClearance = null
-            val expired = (nowMs - startedAtMs) >= maxBudgetMs
-            val cleaned = observedClearances.map { it.trim() }.filter { it.isNotEmpty() }
-            // Prefer any fresh clearance value that was NOT present prior to verification
-            // (handles undeletable stale CHIPS cookie lingering after a fresh clearance in getCookie()).
-            val fresh = cleaned.lastOrNull { it !in initialCleanSet }
-            if (fresh == null || fresh != lastObserved) {
-                lastObserved = fresh
-                stableSinceMs = nowMs
-            } else if (nowMs - stableSinceMs >= settleWindowMs) {
-                settledClearance = fresh
-            }
-            // Expiry stops polling. It does not prove the last observed value was stable.
-            return expired || settledClearance != null
+            val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
+                "ug_settle_evaluate",
+                buildJsonObject {
+                    put("handle", handleId)
+                    put("observedClearances", buildJsonArray { observedClearances.forEach { add(JsonPrimitive(it)) } })
+                    put("nowMs", nowMs)
+                }
+            )
+            settledClearance = res["settledClearance"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            return res["done"]?.jsonPrimitive?.booleanOrNull ?: false
         }
     }
 
@@ -1393,12 +1392,11 @@ internal object AndroidVerificationEnginePolicy {
         return true
     }
 
-    fun isChallengeFramePageLoopingConsoleMessage(message: String?): Boolean {
-        val msg = message?.trim().orEmpty()
-        if (msg.isEmpty()) return false
-        return msg.contains("/cdn-cgi/challenge-platform/", ignoreCase = true) &&
-            msg.contains("page-looping", ignoreCase = true)
-    }
+    fun isChallengeFramePageLoopingConsoleMessage(message: String?): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_challenge_frame_looping_console",
+            buildJsonObject { put("message", message.orEmpty()) }
+        )
 
     /**
      * Decides whether an origin response received on Android `apiWebView` warrants a single-flight
@@ -1470,13 +1468,17 @@ internal object AndroidVerificationEnginePolicy {
     fun canOfferSmartAutoRecovery(
         snapshot: EchRuntimeSnapshot,
         currentMode: EchRoutingMode = snapshot.mode
-    ): Boolean = currentMode == EchRoutingMode.SYSTEM_DEFAULT &&
-        snapshot.supported &&
-        !snapshot.active &&
-        !snapshot.vpnActive &&
-        !snapshot.upstreamFakeIpDetected &&
-        snapshot.hasIpv4Route &&
-        !snapshot.lastError.contains("native library", ignoreCase = true)
+    ): Boolean = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+        "ug_can_offer_smart_auto_recovery",
+        buildJsonObject {
+            put("currentMode", currentMode.prefValue)
+            put("echSupported", snapshot.supported)
+            put("echActive", snapshot.active)
+            put("vpnOrProxyActive", snapshot.vpnActive || snapshot.upstreamFakeIpDetected)
+            put("hasIpv4Route", snapshot.hasIpv4Route)
+            put("lastError", snapshot.lastError)
+        }
+    )
 
     fun describeChallengeWidgetSubresourceBlocked(
         vpnOrProxyActive: Boolean,
@@ -1501,83 +1503,67 @@ internal object AndroidVerificationEnginePolicy {
      * - Identical or absent tickets do NOT increment the counter; reaching the forum or manual reload resets state.
      */
     class ClearanceRejectionTracker(
-        private val rejectionsBeforeAction: Int = 2
+        rejectionsBeforeAction: Int = 2
     ) {
-        private var lastObservedClearanceTag: String? = null
-        private var freshRejectionsInPhase: Int = 0
-        private var circuitBroken: Boolean = false
+        private val handleId: Long = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
+            "ug_rejection_create",
+            buildJsonObject { put("rejectionsBeforeAction", rejectionsBeforeAction) }
+        )
 
-        @Synchronized
         fun seedInitialClearance(tag: String?) {
-            lastObservedClearanceTag = tag?.takeIf { it.isNotBlank() && it != "none" }
+            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
+                "ug_rejection_seed",
+                buildJsonObject {
+                    put("handle", handleId)
+                    put("tag", tag?.let(::JsonPrimitive) ?: JsonNull)
+                }
+            )
         }
 
-        @Synchronized
         fun onChallengedMainFrame(
             observedClearanceTag: String?,
             inAutoResetCooldown: Boolean = false
         ): ClearanceRejectionOutcome {
-            val cleanTag = observedClearanceTag?.takeIf { it.isNotBlank() && it != "none" }
-            if (circuitBroken) {
-                return ClearanceRejectionOutcome(
-                    action = ClearanceRejectionAction.CIRCUIT_BREAK,
-                    rejectedFreshTicket = false,
-                    freshRejectionsInPhase = freshRejectionsInPhase,
-                    resetAlreadyPerformed = inAutoResetCooldown,
-                    observedClearanceTag = cleanTag
-                )
-            }
-            if (cleanTag == null) {
-                lastObservedClearanceTag = null
-                return ClearanceRejectionOutcome(
-                    action = ClearanceRejectionAction.NONE,
-                    rejectedFreshTicket = false,
-                    freshRejectionsInPhase = freshRejectionsInPhase,
-                    resetAlreadyPerformed = inAutoResetCooldown,
-                    observedClearanceTag = null
-                )
-            }
-            if (cleanTag == lastObservedClearanceTag) {
-                return ClearanceRejectionOutcome(
-                    action = ClearanceRejectionAction.NONE,
-                    rejectedFreshTicket = false,
-                    freshRejectionsInPhase = freshRejectionsInPhase,
-                    resetAlreadyPerformed = inAutoResetCooldown,
-                    observedClearanceTag = cleanTag
-                )
-            }
-            lastObservedClearanceTag = cleanTag
-            freshRejectionsInPhase += 1
-            val action = if (freshRejectionsInPhase >= rejectionsBeforeAction) {
-                circuitBroken = true
-                ClearanceRejectionAction.CIRCUIT_BREAK
-            } else {
-                ClearanceRejectionAction.NONE
-            }
+            val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
+                "ug_rejection_on_challenged",
+                buildJsonObject {
+                    put("handle", handleId)
+                    put("observedClearanceTag", observedClearanceTag?.let(::JsonPrimitive) ?: JsonNull)
+                    put("inAutoResetCooldown", inAutoResetCooldown)
+                }
+            )
             return ClearanceRejectionOutcome(
-                action = action,
-                rejectedFreshTicket = true,
-                freshRejectionsInPhase = freshRejectionsInPhase,
-                resetAlreadyPerformed = inAutoResetCooldown,
-                observedClearanceTag = cleanTag
+                action = if (res["action"]?.jsonPrimitive?.contentOrNull == "circuit_break") {
+                    ClearanceRejectionAction.CIRCUIT_BREAK
+                } else {
+                    ClearanceRejectionAction.NONE
+                },
+                rejectedFreshTicket = res["rejectedFreshTicket"]?.jsonPrimitive?.booleanOrNull ?: false,
+                freshRejectionsInPhase = res["freshRejectionsInPhase"]?.jsonPrimitive?.intOrNull ?: 0,
+                resetAlreadyPerformed = res["resetAlreadyPerformed"]?.jsonPrimitive?.booleanOrNull ?: inAutoResetCooldown,
+                observedClearanceTag = res["observedClearanceTag"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
             )
         }
 
-        @Synchronized
         fun onForumReached() {
-            lastObservedClearanceTag = null
-            freshRejectionsInPhase = 0
-            circuitBroken = false
+            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
+                "ug_rejection_on_forum_reached",
+                buildJsonObject { put("handle", handleId) }
+            )
         }
 
-        @Synchronized
         fun onManualReload() {
-            circuitBroken = false
-            freshRejectionsInPhase = 0
+            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
+                "ug_rejection_on_manual_reload",
+                buildJsonObject { put("handle", handleId) }
+            )
         }
 
-        @Synchronized
-        fun isCircuitBroken(): Boolean = circuitBroken
+        fun isCircuitBroken(): Boolean =
+            do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+                "ug_rejection_is_broken",
+                buildJsonObject { put("handle", handleId) }
+            )
     }
 }
 
@@ -3850,19 +3836,14 @@ object LinuxDoRepository {
     internal fun isPostVerifyBackgroundQuietActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         nowMs < postVerifyBackgroundQuietUntilMs.get()
 
-    internal fun isPassiveBackgroundPollUrl(method: String, url: String): Boolean {
-        val cleanPath = url.removePrefix("https://linux.do/").substringBefore('?').substringBefore('#')
-        val upperMethod = method.uppercase()
-        if (upperMethod == "POST") {
-            return cleanPath == "topics/timings" || cleanPath == "drafts.json" || cleanPath.startsWith("message-bus/")
-        }
-        return upperMethod == "GET" && (
-            cleanPath in setOf(
-                "latest.json", "hot.json", "new.json", "unread.json", "top.json", "read.json",
-                "session/current.json", "notifications.json", "chat/api/me/channels"
-            ) || (cleanPath.startsWith("t/") && cleanPath.endsWith("/posts.json"))
+    internal fun isPassiveBackgroundPollUrl(method: String, url: String): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_passive_background_poll_url",
+            buildJsonObject {
+                put("method", method)
+                put("url", url)
+            }
         )
-    }
 
     // Jobs waiting for the foreground quiet period can wake in the same frame.
     // Space optional background reads and Android reading reports before acquiring a permit.

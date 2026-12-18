@@ -238,6 +238,8 @@ check_android_unit() {
 
 check_compose_ui_tests() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   local args=()
   local parts=()
   local pattern

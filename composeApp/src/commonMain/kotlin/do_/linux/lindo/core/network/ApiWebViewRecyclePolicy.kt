@@ -1,12 +1,11 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
 /**
- * Pure coalescing policy for Android persistent `apiWebView` transport recycles.
- * Prevents the 3x cascade observed during VPN switch + long-sleep resume where:
- *  1) `routeChangedListener` rebuilds `apiWebView` (`gen=1 -> 2`)
- *  2) `onResume(pausedMs >= 300s)` arrives ~270ms later and blindly arms a 2nd rebuild (`gen=2 -> 3`)
- *  3) `trailingNetworkRestoreJob` fires ~2.1s later with `force = true` and tears down an already-fresh
- *     `apiWebView` (`gen=3 -> 4`) even though the ECH proxy port & network signature did not change.
+ * Pure coalescing policy for Android persistent `apiWebView` transport recycles, delegated to `crates/lindo-core`.
  */
 internal object ApiWebViewRecyclePolicy {
     const val LONG_PAUSE_RECYCLE_THRESHOLD_MS: Long = 300_000L
@@ -17,21 +16,30 @@ internal object ApiWebViewRecyclePolicy {
         echListenPort: Int,
         echBridgePort: Int,
         networkSignature: String
-    ): String = "ech=$echActive:port=$echListenPort:bridge=$echBridgePort:net=${networkSignature.trim()}"
+    ): String = NativeLindoCoreBridge.callSyncString(
+        "ug_recycle_build_route_sig",
+        buildJsonObject {
+            put("echActive", echActive)
+            put("echListenPort", echListenPort)
+            put("echBridgePort", echBridgePort)
+            put("networkSignature", networkSignature)
+        }
+    )
 
     fun shouldArmLongResumeRecycle(
         pausedAtMs: Long,
         pausedMs: Long,
         lastRebuildAtMs: Long,
         nowMs: Long
-    ): Boolean {
-        if (pausedMs < LONG_PAUSE_RECYCLE_THRESHOLD_MS) return false
-        if (lastRebuildAtMs > 0L) {
-            if (pausedAtMs > 0L && lastRebuildAtMs >= pausedAtMs) return false
-            if (nowMs - lastRebuildAtMs < SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS) return false
+    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+        "ug_recycle_should_arm_long_resume",
+        buildJsonObject {
+            put("pausedAtMs", pausedAtMs)
+            put("pausedMs", pausedMs)
+            put("lastRebuildAtMs", lastRebuildAtMs)
+            put("nowMs", nowMs)
         }
-        return true
-    }
+    )
 
     fun shouldSkipRedundantNetworkRecycle(
         reason: String,
@@ -40,10 +48,15 @@ internal object ApiWebViewRecyclePolicy {
         lastBuiltRouteSignature: String,
         lastRebuildAtMs: Long,
         nowMs: Long
-    ): Boolean {
-        if (reason != "network_changed_recycle" && reason != "long_resume_recycle") return false
-        if (!hasReadyHealthyWebView) return false
-        if (currentRouteSignature.isBlank() || currentRouteSignature != lastBuiltRouteSignature) return false
-        return lastRebuildAtMs > 0L && (nowMs - lastRebuildAtMs) < SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS
-    }
+    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+        "ug_recycle_should_skip_redundant",
+        buildJsonObject {
+            put("reason", reason)
+            put("hasReadyHealthyWebView", hasReadyHealthyWebView)
+            put("currentRouteSignature", currentRouteSignature)
+            put("lastBuiltRouteSignature", lastBuiltRouteSignature)
+            put("lastRebuildAtMs", lastRebuildAtMs)
+            put("nowMs", nowMs)
+        }
+    )
 }

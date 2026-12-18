@@ -1,5 +1,6 @@
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
-import { asRecord, readNum } from '../model/LinuxDoModels';
+import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
 import { sha256Hex } from './NetworkHistory';
 import { BridgeHttpResponse } from './WebBridgeContract';
 
@@ -45,15 +46,54 @@ export class ForegroundChallenge429Result {
 export class SlidingWindowPacer {
   private readonly maxPerWindow: number;
   private readonly windowMs: number;
+  private readonly useScopeSingleton: boolean;
+  private rustHandle: number = -1;
   private departuresMs: number[] = [];
   private nextQueuedSlotMs: number = 0;
 
-  constructor(maxPerWindow: number = 6, windowMs: number = 3000) {
+  constructor(maxPerWindow: number = 6, windowMs: number = 3000, useScopeSingleton: boolean = false) {
     this.maxPerWindow = maxPerWindow;
     this.windowMs = windowMs;
+    this.useScopeSingleton = useScopeSingleton;
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_pacer_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"maxPerWindow":' + HarmonyRustSync.encodeInt(this.maxPerWindow) +
+          ',"windowMs":' + HarmonyRustSync.encodeInt(this.windowMs) + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
+  private targetArgs(nowMs?: number): string {
+    let base: string = HarmonyRustSync.scopedPrefix();
+    if (!this.useScopeSingleton) {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        base += ',"handle":' + h.toString();
+      }
+    }
+    if (nowMs !== undefined) {
+      base += ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs);
+    }
+    return base + '}';
   }
 
   reserveDelayMs(nowMs: number = Date.now()): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum('ug_pacer_reserve_delay_ms', this.targetArgs(nowMs), 0)));
+    }
     const cutoff: number = nowMs - this.windowMs;
     while (this.departuresMs.length > 0 && this.departuresMs[0] <= cutoff) {
       this.departuresMs.shift();
@@ -69,6 +109,9 @@ export class SlidingWindowPacer {
   }
 
   reset(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      HarmonyRustSync.callBool('ug_pacer_reset', this.targetArgs());
+    }
     this.departuresMs = [];
     this.nextQueuedSlotMs = 0;
   }
@@ -85,21 +128,54 @@ export class EchDirectMicroPacer {
   private readonly windowMs: number;
   private readonly stepSpacingMs: number;
   private readonly maxWaitMs: number;
+  private readonly useScopeSingleton: boolean;
+  private rustHandle: number = -1;
   private scheduledDeparturesMs: number[] = [];
 
   constructor(
     freeBurst: number = 3,
     windowMs: number = 6000,
     stepSpacingMs: number = 280,
-    maxWaitMs: number = 1400
+    maxWaitMs: number = 1400,
+    useScopeSingleton: boolean = false
   ) {
     this.freeBurst = freeBurst;
     this.windowMs = windowMs;
     this.stepSpacingMs = stepSpacingMs;
     this.maxWaitMs = maxWaitMs;
+    this.useScopeSingleton = useScopeSingleton;
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_ech_pacer_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"freeBurst":' + HarmonyRustSync.encodeInt(this.freeBurst) +
+          ',"windowMs":' + HarmonyRustSync.encodeInt(this.windowMs) +
+          ',"stepSpacingMs":' + HarmonyRustSync.encodeInt(this.stepSpacingMs) +
+          ',"maxWaitMs":' + HarmonyRustSync.encodeInt(this.maxWaitMs) + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
   }
 
   reserveDelayMs(echActive: boolean, nowMs: number = Date.now()): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      let args: string = HarmonyRustSync.scopedPrefix();
+      if (!this.useScopeSingleton) {
+        args += ',"handle":' + this.rustHandle.toString();
+      }
+      args += ',"echActive":' + (echActive ? 'true' : 'false') + ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}';
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum('ug_ech_pacer_reserve_delay_ms', args, 0)));
+    }
     if (!echActive) {
       return 0;
     }
@@ -120,6 +196,13 @@ export class EchDirectMicroPacer {
   }
 
   reset(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      let args: string = HarmonyRustSync.scopedPrefix();
+      if (!this.useScopeSingleton) {
+        args += ',"handle":' + this.rustHandle.toString();
+      }
+      HarmonyRustSync.callBool('ug_ech_pacer_reset', args + '}');
+    }
     this.scheduledDeparturesMs = [];
   }
 }
@@ -155,6 +238,8 @@ export class BackgroundChallengeTracker {
   private static readonly WINDOW_MS: number = 180_000;
   private static readonly READ_WAVE_COOLDOWN_MS: number = 25_000;
 
+  private readonly useScopeSingleton: boolean;
+  private rustHandle: number = -1;
   private readWaves: number = 0;
   private lastReadWaveAtMs: number = 0;
   private consecutiveWriteHits: number = 0;
@@ -162,12 +247,54 @@ export class BackgroundChallengeTracker {
   private consecutiveTelemetryHits: number = 0;
   private lastHitAtMs: number = 0;
 
+  constructor(useScopeSingleton: boolean = false) {
+    this.useScopeSingleton = useScopeSingleton;
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_bg_tracker_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"staleResetWindowMs":180000,"readWaveWindowMs":25000,"writeBypassesHealthyClearance":true}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
   onBackgroundChallenge(
     isWrite: boolean,
     hasHealthyClearance: boolean,
     nowMs: number = Date.now(),
     isTelemetryPoll: boolean = false
   ): BackgroundChallengeDecision {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      let args: string = HarmonyRustSync.scopedPrefix();
+      if (!this.useScopeSingleton) {
+        args += ',"handle":' + this.rustHandle.toString();
+      }
+      args += ',"isWrite":' + (isWrite ? 'true' : 'false') +
+        ',"hasHealthyClearance":' + (hasHealthyClearance ? 'true' : 'false') +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+        ',"isTelemetryPoll":' + (isTelemetryPoll ? 'true' : 'false') + '}';
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bg_tracker_on_challenge', args);
+      if (res !== null) {
+        return new BackgroundChallengeDecision(
+          readBool(res, 'invalidateClearance', false),
+          readBool(res, 'requestPrewarm', false),
+          Math.floor(readNum(res, 'streak', 0)),
+          Math.floor(readNum(res, 'writeStreak', 0)),
+          readBool(res, 'rotateEchStickyIp', false)
+        );
+      }
+    }
     if (this.lastHitAtMs > 0 && (nowMs - this.lastHitAtMs) > BackgroundChallengeTracker.WINDOW_MS) {
       this.readWaves = 0;
       this.lastReadWaveAtMs = 0;
@@ -220,6 +347,17 @@ export class BackgroundChallengeTracker {
   }
 
   noteHealthyResponse(isWrite: boolean): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      let args: string = HarmonyRustSync.scopedPrefix();
+      if (!this.useScopeSingleton) {
+        args += ',"handle":' + this.rustHandle.toString();
+      }
+      HarmonyRustSync.callBool(
+        'ug_bg_tracker_note_healthy',
+        args + ',"isWrite":' + (isWrite ? 'true' : 'false') + '}'
+      );
+      return;
+    }
     if (isWrite) {
       this.readWaves = 0;
       this.lastReadWaveAtMs = 0;
@@ -236,6 +374,13 @@ export class BackgroundChallengeTracker {
   }
 
   reset(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      let args: string = HarmonyRustSync.scopedPrefix();
+      if (!this.useScopeSingleton) {
+        args += ',"handle":' + this.rustHandle.toString();
+      }
+      HarmonyRustSync.callBool('ug_bg_tracker_reset', args + '}');
+    }
     this.readWaves = 0;
     this.lastReadWaveAtMs = 0;
     this.consecutiveWriteHits = 0;
@@ -254,11 +399,48 @@ export class ChallengeLoopDetector {
   static readonly SHORT_POST_PASS_ROTATE_WINDOW_MS: number = 5 * 60_000;
   static readonly STICKY_ROTATE_COOLDOWN_MS: number = 60_000;
 
+  private readonly useScopeSingleton: boolean;
+  private rustHandle: number = -1;
   private passTimesMs: number[] = [];
   private challenge429TimesMs: number[] = [];
   private lastPassAtMs: number = 0;
   private lastStickyRotateAtMs: number = 0;
   private loopActive: boolean = false;
+
+  constructor(useScopeSingleton: boolean = false) {
+    this.useScopeSingleton = useScopeSingleton;
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_loop_detector_create',
+        HarmonyRustSync.scopedPrefix() + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
+  private loopArgs(nowMs?: number): string {
+    let args: string = HarmonyRustSync.scopedPrefix();
+    if (!this.useScopeSingleton) {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        args += ',"handle":' + h.toString();
+      }
+    }
+    if (nowMs !== undefined) {
+      args += ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs);
+    }
+    return args;
+  }
 
   private prune(nowMs: number): void {
     const passCutoff: number = nowMs - ChallengeLoopDetector.PASS_WINDOW_MS;
@@ -275,12 +457,19 @@ export class ChallengeLoopDetector {
   }
 
   noteVerifyPassed(nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      HarmonyRustSync.callBool('ug_loop_note_verify_passed', this.loopArgs(nowMs) + '}');
+      return;
+    }
     this.prune(nowMs);
     this.passTimesMs.push(nowMs);
     this.lastPassAtMs = nowMs;
   }
 
   noteChallenge429(nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool('ug_loop_note_challenge_429', this.loopArgs(nowMs) + ',"background":false}');
+    }
     this.prune(nowMs);
     this.challenge429TimesMs.push(nowMs);
     if (
@@ -294,11 +483,18 @@ export class ChallengeLoopDetector {
   }
 
   isLoopDetected(nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool('ug_loop_is_detected', this.loopArgs(nowMs) + '}');
+    }
     this.prune(nowMs);
     return this.loopActive;
   }
 
   lastPassAgeSecs(nowMs: number = Date.now()): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const status: Record<string, Object> | null = HarmonyRustSync.callObj('ug_loop_status', this.loopArgs(nowMs) + '}');
+      return status !== null ? Math.floor(readNum(status, 'lastPassAgeSecs', -1)) : -1;
+    }
     if (this.lastPassAtMs <= 0) {
       return -1;
     }
@@ -306,6 +502,10 @@ export class ChallengeLoopDetector {
   }
 
   recentChallenge429Count(nowMs: number = Date.now()): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const status: Record<string, Object> | null = HarmonyRustSync.callObj('ug_loop_status', this.loopArgs(nowMs) + '}');
+      return status !== null ? Math.floor(readNum(status, 'recentChallenge429Count', 0)) : 0;
+    }
     this.prune(nowMs);
     return this.challenge429TimesMs.length;
   }
@@ -315,6 +515,14 @@ export class ChallengeLoopDetector {
     verifying: boolean,
     nowMs: number = Date.now()
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool(
+        'ug_loop_should_rotate_sticky_ip',
+        this.loopArgs(nowMs) +
+          ',"echActive":' + (echActive ? 'true' : 'false') +
+          ',"verifying":' + (verifying ? 'true' : 'false') + '}'
+      );
+    }
     if (!echActive || verifying) {
       return false;
     }
@@ -343,6 +551,14 @@ export class ChallengeLoopDetector {
     verifying: boolean,
     nowMs: number = Date.now()
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool(
+        'ug_loop_try_acquire_bg_sticky_rotate',
+        this.loopArgs(nowMs) +
+          ',"echActive":' + (echActive ? 'true' : 'false') +
+          ',"verifying":' + (verifying ? 'true' : 'false') + '}'
+      );
+    }
     if (!echActive || verifying) {
       return false;
     }
@@ -358,6 +574,9 @@ export class ChallengeLoopDetector {
   }
 
   reset(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      HarmonyRustSync.callBool('ug_loop_reset', this.loopArgs() + ',"clearDismiss":false}');
+    }
     this.passTimesMs = [];
     this.challenge429TimesMs = [];
     this.lastPassAtMs = 0;
@@ -367,6 +586,12 @@ export class ChallengeLoopDetector {
 }
 
 export function isPassiveBackgroundPollUrl(method: string, url: string): boolean {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return HarmonyRustSync.callBool(
+      'ug_is_passive_background_poll_url',
+      '{"method":' + HarmonyRustSync.encodeStr(method) + ',"url":' + HarmonyRustSync.encodeStr(url) + '}'
+    );
+  }
   const trimmed: string = url.trim();
   const withoutOrigin: string = trimmed.startsWith('https://linux.do/')
     ? trimmed.slice('https://linux.do/'.length)
@@ -408,6 +633,9 @@ export class AdaptiveTokenBucket {
   private readonly minRate: number;
   private readonly maxRate: number;
   private readonly maxBurst: number;
+  private readonly useScopeSingleton: boolean;
+  private readonly scopeBucketName: string;
+  private rustHandle: number = -1;
   private rate: number;
   private tokens: number;
   private lastRefillMs: number;
@@ -417,22 +645,76 @@ export class AdaptiveTokenBucket {
     initialRate: number = 2.0,
     minRate: number = 0.5,
     maxRate: number = 4.2,
-    maxBurst: number = 4.5
+    maxBurst: number = 4.5,
+    useScopeSingleton: boolean = false,
+    scopeBucketName: string = 'api'
   ) {
     this.initialRate = initialRate;
     this.minRate = minRate;
     this.maxRate = maxRate;
     this.maxBurst = maxBurst;
+    this.useScopeSingleton = useScopeSingleton;
+    this.scopeBucketName = scopeBucketName;
     this.rate = Math.max(minRate, Math.min(maxRate, initialRate));
     this.tokens = maxBurst;
     this.lastRefillMs = Date.now();
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_bucket_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"initialRate":' + HarmonyRustSync.encodeFloat(this.initialRate) +
+          ',"minRate":' + HarmonyRustSync.encodeFloat(this.minRate) +
+          ',"maxRate":' + HarmonyRustSync.encodeFloat(this.maxRate) +
+          ',"maxBurst":' + HarmonyRustSync.encodeFloat(this.maxBurst) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(this.lastRefillMs) + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
+  private bucketArgs(nowMs?: number): string {
+    let args: string = HarmonyRustSync.scopedPrefix();
+    if (this.useScopeSingleton) {
+      args += ',"bucket":' + HarmonyRustSync.encodeStr(this.scopeBucketName);
+    } else {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        args += ',"handle":' + h.toString();
+      }
+    }
+    if (nowMs !== undefined) {
+      args += ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs);
+    }
+    return args;
   }
 
   currentRate(): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bucket_status', this.bucketArgs() + '}');
+      if (st !== null) {
+        return readNum(st, 'rate', this.rate);
+      }
+    }
     return this.rate;
   }
 
   total429s(): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bucket_status', this.bucketArgs() + '}');
+      if (st !== null) {
+        return Math.floor(readNum(st, 'total429s', this.total429Count));
+      }
+    }
     return this.total429Count;
   }
 
@@ -445,10 +727,23 @@ export class AdaptiveTokenBucket {
   }
 
   currentMaxBurst(): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bucket_status', this.bucketArgs() + '}');
+      if (st !== null) {
+        return readNum(st, 'maxBurst', this.maxBurst);
+      }
+    }
     return this.effectiveBurst();
   }
 
   reserveDelayMs(nowMs: number = Date.now(), cost: number = 1.0): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+        'ug_bucket_reserve_delay_ms',
+        this.bucketArgs(nowMs) + ',"cost":' + HarmonyRustSync.encodeFloat(cost) + '}',
+        0
+      )));
+    }
     const elapsedSec: number = Math.max(0, nowMs - this.lastRefillMs) / 1000.0;
     this.tokens = Math.min(this.effectiveBurst(), this.tokens + elapsedSec * this.rate);
     this.lastRefillMs = nowMs;
@@ -462,6 +757,10 @@ export class AdaptiveTokenBucket {
   }
 
   onTrue429(nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      HarmonyRustSync.callBool('ug_bucket_on_true_429', this.bucketArgs(nowMs) + '}');
+      return;
+    }
     this.total429Count += 1;
     this.rate = Math.max(this.minRate, this.rate * 0.55);
     this.tokens = Math.min(this.tokens, 0);
@@ -469,10 +768,17 @@ export class AdaptiveTokenBucket {
   }
 
   onSuccess2xx(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      HarmonyRustSync.callBool('ug_bucket_on_success_2xx', this.bucketArgs() + '}');
+      return;
+    }
     this.rate = Math.min(this.maxRate, this.rate + 0.12);
   }
 
   reset(nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      HarmonyRustSync.callBool('ug_bucket_reset', this.bucketArgs(nowMs) + '}');
+    }
     this.rate = Math.max(this.minRate, Math.min(this.maxRate, this.initialRate));
     this.tokens = this.maxBurst;
     this.lastRefillMs = nowMs;
@@ -612,6 +918,14 @@ export class PriorityGate {
 }
 
 export function challengeReadKey(generation: number, method: string, url: string): string {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return HarmonyRustSync.callStr(
+      'ug_challenge_read_key',
+      '{"generation":' + HarmonyRustSync.encodeInt(generation) +
+        ',"method":' + HarmonyRustSync.encodeStr(method) +
+        ',"url":' + HarmonyRustSync.encodeStr(url) + '}'
+    );
+  }
   let target: string = url;
   if (url.startsWith('https://linux.do/t/') && url.includes('track_visit=')) {
     const qIdx: number = url.indexOf('?');
@@ -641,6 +955,8 @@ export class Cf429AdaptiveClassifier {
   static readonly REPEAT_BACKOFF_MS: number = 60_000;
   static readonly MANUAL_RETRY_WINDOW_MS: number = 5_000;
 
+  private readonly useScopeSingleton: boolean;
+  private rustHandle: number = -1;
   private consecutiveHits: number = 0;
   private sessionHits: number = 0;
   private backoffUntilMs: number = 0;
@@ -648,13 +964,58 @@ export class Cf429AdaptiveClassifier {
   private manualUntilMs: number = 0;
   private earlyRetryUsed: boolean = false;
 
+  constructor(useScopeSingleton: boolean = false) {
+    this.useScopeSingleton = useScopeSingleton;
+    if (!useScopeSingleton) {
+      this.ensureHandle();
+    }
+  }
+
+  private ensureHandle(): number {
+    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_cf429_create',
+        HarmonyRustSync.scopedPrefix() + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
+  private cfArgs(nowMs?: number): string {
+    let args: string = HarmonyRustSync.scopedPrefix();
+    if (!this.useScopeSingleton) {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        args += ',"handle":' + h.toString();
+      }
+    }
+    if (nowMs !== undefined) {
+      args += ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs);
+    }
+    return args;
+  }
+
   markManualRetry(nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      HarmonyRustSync.callBool('ug_cf429_mark_manual_retry', this.cfArgs(nowMs) + '}');
+      return;
+    }
     if (this.operation !== null) {
       this.manualUntilMs = nowMs + Cf429AdaptiveClassifier.MANUAL_RETRY_WINDOW_MS;
     }
   }
 
   consumeRetry(target: string | null, nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool(
+        'ug_cf429_consume_retry',
+        this.cfArgs(nowMs) + ',"target":' + HarmonyRustSync.encodeNullableStr(target) + '}'
+      );
+    }
     if (target === null || target !== this.operation || nowMs >= this.manualUntilMs) {
       return false;
     }
@@ -667,6 +1028,15 @@ export class Cf429AdaptiveClassifier {
   }
 
   challengeBackoff(nowMs: number, target: string | null = 'default', manual: boolean = true): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+        'ug_cf429_challenge_backoff',
+        this.cfArgs(nowMs) +
+          ',"target":' + HarmonyRustSync.encodeNullableStr(target) +
+          ',"manual":' + (manual ? 'true' : 'false') + '}',
+        0
+      )));
+    }
     this.sessionHits += 1;
     if (nowMs >= this.backoffUntilMs) {
       const repeat: boolean = manual && target !== null && target === this.operation;
@@ -686,22 +1056,54 @@ export class Cf429AdaptiveClassifier {
   }
 
   currentConsecutiveHits(): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_cf429_status', this.cfArgs(Date.now()) + '}');
+      if (st !== null) {
+        return Math.floor(readNum(st, 'consecutiveHits', 0));
+      }
+    }
     return this.consecutiveHits;
   }
 
   totalHitsSinceReset(): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_cf429_status', this.cfArgs(Date.now()) + '}');
+      if (st !== null) {
+        return Math.floor(readNum(st, 'sessionHits', 0));
+      }
+    }
     return this.sessionHits;
   }
 
   backoffRemainingMs(nowMs: number = Date.now()): number {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_cf429_status', this.cfArgs(nowMs) + '}');
+      if (st !== null) {
+        return Math.max(0, Math.floor(readNum(st, 'backoffRemainingMs', 0)));
+      }
+    }
     return Math.max(0, this.backoffUntilMs - nowMs);
   }
 
   isBackingOff(nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_cf429_status', this.cfArgs(nowMs) + '}');
+      if (st !== null) {
+        return readBool(st, 'isBackingOff', false);
+      }
+    }
     return nowMs < this.backoffUntilMs;
   }
 
   confirm(target: string | null, nowMs: number = Date.now(), manualRetry: boolean = false): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      return HarmonyRustSync.callBool(
+        'ug_cf429_confirm',
+        this.cfArgs(nowMs) +
+          ',"target":' + HarmonyRustSync.encodeNullableStr(target) +
+          ',"manualRetry":' + (manualRetry ? 'true' : 'false') + '}'
+      );
+    }
     if (this.operation !== null && target !== this.operation) {
       return false;
     }
@@ -713,14 +1115,32 @@ export class Cf429AdaptiveClassifier {
   }
 
   hasPendingRead(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_cf429_status', this.cfArgs(Date.now()) + '}');
+      if (st !== null) {
+        return readBool(st, 'hasPendingRead', false);
+      }
+    }
     return this.operation !== null;
   }
 
   isPausedRead(target: string, nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      const st: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_cf429_status',
+        this.cfArgs(nowMs) + ',"target":' + HarmonyRustSync.encodeStr(target) + '}'
+      );
+      if (st !== null) {
+        return readBool(st, 'isPausedRead', false);
+      }
+    }
     return this.operation === target && nowMs < this.backoffUntilMs;
   }
 
   reset(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
+      HarmonyRustSync.callBool('ug_cf429_reset', this.cfArgs() + '}');
+    }
     this.operation = null;
     this.manualUntilMs = 0;
     this.earlyRetryUsed = false;
@@ -736,20 +1156,59 @@ export class Cf429AdaptiveClassifier {
  */
 export class AttemptBudget {
   readonly isIdempotent: boolean;
+  private readonly method: string;
   private readonly maxTransientRetries: number;
   private transientUsed: number = 0;
+  private rustHandle: number = -1;
 
   constructor(method: string, maxTransientRetries: number = 1) {
+    this.method = method;
     const upper: string = method.toUpperCase();
     this.isIdempotent = upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
     this.maxTransientRetries = maxTransientRetries;
+    this.ensureHandle();
+  }
+
+  private ensureHandle(): number {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_budget_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"method":' + HarmonyRustSync.encodeStr(this.method) +
+          ',"maxTransientRetries":' + HarmonyRustSync.encodeInt(this.maxTransientRetries) +
+          ',"maxCfReplays":1}',
+        0
+      ));
+    }
+    return this.rustHandle;
   }
 
   canRetryTransient(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        return HarmonyRustSync.callBool(
+          'ug_budget_can_retry_transient',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + h.toString() + '}'
+        );
+      }
+    }
     return this.isIdempotent && this.transientUsed < this.maxTransientRetries;
   }
 
   consumeTransient(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const h: number = this.ensureHandle();
+      if (h > 0) {
+        return HarmonyRustSync.callBool(
+          'ug_budget_consume_transient',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + h.toString() + '}'
+        );
+      }
+    }
     if (!this.canRetryTransient()) {
       return false;
     }
@@ -798,13 +1257,13 @@ export class NetworkPolicyEngine {
   private static readonly EN_WAIT_RE: RegExp =
     /(?:wait|try again in|retry in|again in)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)/i;
 
-  private static readonly pacer: SlidingWindowPacer = new SlidingWindowPacer(6, 3000);
-  private static readonly echDirectMicroPacer: EchDirectMicroPacer = new EchDirectMicroPacer();
-  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.2, 6.0);
-  private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0);
+  private static readonly pacer: SlidingWindowPacer = new SlidingWindowPacer(6, 3000, true);
+  private static readonly echDirectMicroPacer: EchDirectMicroPacer = new EchDirectMicroPacer(3, 6000, 280, 1400, true);
+  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.2, 6.0, true, 'api');
+  private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0, true, 'media');
   private static readonly priorityGate: PriorityGate = new PriorityGate(3, 1, 4000);
-  private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier();
-  static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector();
+  private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier(true);
+  static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector(true);
   private static readonly readCoalescer: ReadCoalescer<BridgeHttpResponse> = new ReadCoalescer<BridgeHttpResponse>();
 
   private static serverRateLimitUntilMs: number = 0;
@@ -823,11 +1282,36 @@ export class NetworkPolicyEngine {
   private static canaryTimerId: number = -1;
   private static networkChangeEpoch: number = 0;
 
+  private static queryStatus(
+    nowMs: number = Date.now(),
+    isVerifying: boolean = false,
+    bgChallengeCooldownUntilMs: number = 0
+  ): Record<string, Object> | null {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return null;
+    }
+    return HarmonyRustSync.callObj(
+      'ug_net_query_status',
+      HarmonyRustSync.scopedPrefix() +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+        ',"isVerifying":' + (isVerifying ? 'true' : 'false') +
+        ',"bgChallengeCooldownUntilMs":' + HarmonyRustSync.encodeInt(bgChallengeCooldownUntilMs) + '}'
+    );
+  }
+
   static getNetworkChangeEpoch(): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
+    if (st !== null) {
+      return Math.floor(readNum(st, 'networkChangeEpoch', 0));
+    }
     return NetworkPolicyEngine.networkChangeEpoch;
   }
 
   static getRateLimitEpoch(): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
+    if (st !== null) {
+      return Math.floor(readNum(st, 'rateLimitEpoch', 0));
+    }
     return NetworkPolicyEngine.rateLimitEpoch;
   }
 
@@ -837,6 +1321,20 @@ export class NetworkPolicyEngine {
 
   static async paceOutgoingRequest(isBackground: boolean, echDirectActive: boolean = false): Promise<void> {
     const now: number = Date.now();
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const delayMs: number = Math.max(0, Math.floor(HarmonyRustSync.callNum(
+        'ug_net_pace_outgoing_delay_ms',
+        HarmonyRustSync.scopedPrefix() +
+          ',"isBackground":' + (isBackground ? 'true' : 'false') +
+          ',"echDirectActive":' + (echDirectActive ? 'true' : 'false') +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(now) + '}',
+        0
+      )));
+      if (delayMs > 0) {
+        await NetworkPolicyEngine.sleepMs(delayMs);
+      }
+      return;
+    }
     const pacerWait: number = NetworkPolicyEngine.pacer.reserveDelayMs(now);
     const bucketCost: number = isBackground ? 1.0 : 0.85;
     const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
@@ -863,12 +1361,20 @@ export class NetworkPolicyEngine {
   }
 
   static mediaRecoveryDelayMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'mediaRecoveryDelayMs', 0)));
+    }
     return Math.max(0, NetworkPolicyEngine.mediaCooldownUntilMs - nowMs,
       NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs), NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs),
       NetworkPolicyEngine.getCfBlockUntilMs(nowMs) - nowMs, NetworkPolicyEngine.getCf429BackoffRemainingMs(nowMs));
   }
 
   static isMediaInCooldown(nowMs: number = Date.now()): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return readBool(st, 'mediaInCooldown', false);
+    }
     return nowMs < NetworkPolicyEngine.mediaCooldownUntilMs;
   }
 
@@ -877,6 +1383,16 @@ export class NetworkPolicyEngine {
     retryAfterHeader: string = '',
     nowMs: number = Date.now()
   ): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+        'ug_net_note_media_rate_limit',
+        HarmonyRustSync.scopedPrefix() +
+          ',"isChallenge":' + (isChallenge ? 'true' : 'false') +
+          ',"retryAfterHeader":' + HarmonyRustSync.encodeStr(retryAfterHeader) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}',
+        isChallenge ? 8000 : 4000
+      )));
+    }
     NetworkPolicyEngine.mediaTokenBucket.onTrue429(nowMs);
     const defaultMs: number = isChallenge ? 8000 : 4000;
     const rawHintMs: number = NetworkPolicyEngine.serverRetryAfterMs(retryAfterHeader, '', '', nowMs);
@@ -887,6 +1403,9 @@ export class NetworkPolicyEngine {
   }
 
   static clearMediaCooldown(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool('ug_net_clear_media_cooldown', HarmonyRustSync.scopedPrefix() + '}');
+    }
     NetworkPolicyEngine.mediaCooldownUntilMs = 0;
   }
 
@@ -904,9 +1423,19 @@ export class NetworkPolicyEngine {
     dispatchedRateLimitEpoch: number = -1,
     nowMs: number = Date.now()
   ): boolean {
-    NetworkPolicyEngine.tokenBucket.onSuccess2xx();
-    NetworkPolicyEngine.fgProbeExhausted = false;
     NetworkPolicyEngine.resetReadRecoveryCanary();
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_net_on_healthy_2xx',
+        HarmonyRustSync.scopedPrefix() +
+          ',"confirmedReadKey":' + HarmonyRustSync.encodeNullableStr(confirmedReadKey) +
+          ',"wasManualRetry":' + (wasManualRetry ? 'true' : 'false') +
+          ',"dispatchedRateLimitEpoch":' + HarmonyRustSync.encodeInt(dispatchedRateLimitEpoch) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      return readBool(res, 'confirmedChallenge', false);
+    }
+    NetworkPolicyEngine.tokenBucket.onSuccess2xx();
     const confirmedChallenge: boolean = confirmedReadKey !== null
       ? NetworkPolicyEngine.cf429Classifier.confirm(confirmedReadKey, nowMs, wasManualRetry)
       : (!NetworkPolicyEngine.cf429Classifier.hasPendingRead());
@@ -927,6 +1456,14 @@ export class NetworkPolicyEngine {
   }
 
   static recordServerRateLimit(waitMs: number, nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const safeArg: string = Number.isFinite(waitMs) ? HarmonyRustSync.encodeInt(waitMs) : 'null';
+      HarmonyRustSync.callBool(
+        'ug_net_record_server_rate_limit',
+        HarmonyRustSync.scopedPrefix() + ',"waitMs":' + safeArg + ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      return;
+    }
     const safeMs: number = Number.isFinite(waitMs)
       ? Math.max(1000, Math.min(NetworkPolicyEngine.MAX_RETRY_AFTER_MS, Math.floor(waitMs)))
       : 2000;
@@ -939,6 +1476,14 @@ export class NetworkPolicyEngine {
   }
 
   static recordBackgroundRateLimit(waitMs: number, nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const safeArg: string = Number.isFinite(waitMs) ? HarmonyRustSync.encodeInt(waitMs) : 'null';
+      HarmonyRustSync.callBool(
+        'ug_net_record_bg_rate_limit',
+        HarmonyRustSync.scopedPrefix() + ',"waitMs":' + safeArg + ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      return;
+    }
     const safeMs: number = Number.isFinite(waitMs)
       ? Math.max(2000, Math.min(NetworkPolicyEngine.MAX_RETRY_AFTER_MS, Math.floor(waitMs)))
       : 10_000;
@@ -950,6 +1495,10 @@ export class NetworkPolicyEngine {
   }
 
   static getBackgroundReadWaitUntilMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'backgroundReadWaitUntilMs', 0)));
+    }
     if (NetworkPolicyEngine.backgroundReadWaitUntilMs > 0 && nowMs >= NetworkPolicyEngine.backgroundReadWaitUntilMs) {
       NetworkPolicyEngine.backgroundReadWaitUntilMs = 0;
     }
@@ -957,11 +1506,19 @@ export class NetworkPolicyEngine {
   }
 
   static getBackgroundReadWaitRemainingMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'backgroundReadWaitRemainingMs', 0)));
+    }
     const until: number = NetworkPolicyEngine.getBackgroundReadWaitUntilMs(nowMs);
     return until > nowMs ? (until - nowMs) : 0;
   }
 
   static getServerRateLimitUntilMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'serverRateLimitUntilMs', 0)));
+    }
     if (NetworkPolicyEngine.serverRateLimitUntilMs > 0 && nowMs >= NetworkPolicyEngine.serverRateLimitUntilMs) {
       NetworkPolicyEngine.serverRateLimitUntilMs = 0;
       NetworkPolicyEngine.fgProbeExhausted = false;
@@ -970,11 +1527,19 @@ export class NetworkPolicyEngine {
   }
 
   static getServerRateLimitRemainingMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'serverRateLimitRemainingMs', 0)));
+    }
     const until: number = NetworkPolicyEngine.getServerRateLimitUntilMs(nowMs);
     return until > nowMs ? (until - nowMs) : 0;
   }
 
   static shouldBlockBackgroundForRateLimit(nowMs: number = Date.now()): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return readBool(st, 'shouldBlockBackgroundForRateLimit', false);
+    }
     return NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
       NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs) > 0 ||
       NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs) ||
@@ -999,10 +1564,20 @@ export class NetworkPolicyEngine {
   }
 
   static isVerifyAttentionNeeded(): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
+    if (st !== null) {
+      return readBool(st, 'verifyAttentionNeeded', false);
+    }
     return NetworkPolicyEngine.verifyAttentionNeeded;
   }
 
   static setVerifyAttentionNeeded(needed: boolean): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_set_verify_attention',
+        HarmonyRustSync.scopedPrefix() + ',"needed":' + (needed ? 'true' : 'false') + '}'
+      );
+    }
     NetworkPolicyEngine.verifyAttentionNeeded = needed;
   }
 
@@ -1019,6 +1594,9 @@ export class NetworkPolicyEngine {
   }
 
   static clearChallenge429BackoffOnVerifyPass(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool('ug_net_clear_429_on_verify_pass', HarmonyRustSync.scopedPrefix() + '}');
+    }
     NetworkPolicyEngine.cf429Classifier.reset();
     NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
     NetworkPolicyEngine.cfBlockUntilMs = 0;
@@ -1031,6 +1609,10 @@ export class NetworkPolicyEngine {
     isVerifying: boolean = false,
     bgChallengeCooldownUntilMs: number = 0
   ): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs, isVerifying, bgChallengeCooldownUntilMs);
+    if (st !== null) {
+      return readBool(st, 'canResumePostImage', false);
+    }
     if (isVerifying) {
       return false;
     }
@@ -1056,6 +1638,14 @@ export class NetworkPolicyEngine {
   }
 
   static tryAcquireForegroundRateLimitProbe(nowMs: number = Date.now()): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_net_try_acquire_fg_probe',
+        HarmonyRustSync.scopedPrefix() +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+          ',"maxAutoWaitMs":' + HarmonyRustSync.encodeInt(NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS) + '}'
+      );
+    }
     const remaining: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs);
     if (remaining <= 0) {
       NetworkPolicyEngine.fgProbeExhausted = false;
@@ -1072,6 +1662,12 @@ export class NetworkPolicyEngine {
   }
 
   static releaseForegroundRateLimitProbe(probeFailedWith429: boolean = false): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_release_fg_probe',
+        HarmonyRustSync.scopedPrefix() + ',"probeFailedWith429":' + (probeFailedWith429 ? 'true' : 'false') + '}'
+      );
+    }
     if (probeFailedWith429) {
       NetworkPolicyEngine.fgProbeExhausted = true;
     }
@@ -1091,21 +1687,18 @@ export class NetworkPolicyEngine {
    * - 若剩余冷却 > 10s 或前一次探针仍返回 429，直接返回 `false` 避免 UI 无限转圈。
    */
   static async acquireForegroundRateLimitWindow(): Promise<boolean> {
-    while (NetworkPolicyEngine.fgProbeInFlight) {
+    while (NetworkPolicyEngine.isForegroundRateLimitProbeActive()) {
       await new Promise<void>((resolve: () => void) => {
         NetworkPolicyEngine.fgProbeWaiters.push(resolve);
       });
     }
     const now: number = Date.now();
-    const remaining: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(now);
-    if (remaining <= 0) {
-      NetworkPolicyEngine.fgProbeExhausted = false;
-      return true;
-    }
-    if (NetworkPolicyEngine.fgProbeExhausted || remaining > NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS) {
+    if (!NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe(now)) {
       return false;
     }
-    NetworkPolicyEngine.fgProbeInFlight = true;
+    if (NetworkPolicyEngine.getServerRateLimitRemainingMs(now) <= 0) {
+      return true;
+    }
     const startedMs: number = now;
     while (true) {
       const curNow: number = Date.now();
@@ -1122,6 +1715,10 @@ export class NetworkPolicyEngine {
   }
 
   static isForegroundRateLimitProbeActive(): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
+    if (st !== null) {
+      return readBool(st, 'fgProbeInFlight', false);
+    }
     return NetworkPolicyEngine.fgProbeInFlight;
   }
 
@@ -1155,6 +1752,15 @@ export class NetworkPolicyEngine {
     sessionHits: number,
     missingClearanceColdChallenge: boolean
   ): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+        'ug_effective_global_challenge_429_cooldown_ms',
+        '{"classifierRemainingMs":' + HarmonyRustSync.encodeInt(classifierRemainingMs) +
+          ',"sessionHits":' + HarmonyRustSync.encodeInt(sessionHits) +
+          ',"missingClearanceColdChallenge":' + (missingClearanceColdChallenge ? 'true' : 'false') + '}',
+        0
+      )));
+    }
     const safeRemain: number = Math.max(0, classifierRemainingMs);
     if (sessionHits <= 1 && !missingClearanceColdChallenge) {
       return Math.min(safeRemain, NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS);
@@ -1163,6 +1769,15 @@ export class NetworkPolicyEngine {
   }
 
   static noteForegroundChallenge429CrossOpCooldown(cooldownMs: number, nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_note_fg_429_cross_op',
+        HarmonyRustSync.scopedPrefix() +
+          ',"cooldownMs":' + HarmonyRustSync.encodeInt(cooldownMs) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      return;
+    }
     const clamped: number = Math.max(0, Math.floor(cooldownMs));
     if (clamped <= 0) {
       NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
@@ -1175,6 +1790,10 @@ export class NetworkPolicyEngine {
   }
 
   static getForegroundChallenge429CrossOpRemainingMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'fgChallenge429CrossOpRemainingMs', 0)));
+    }
     if (NetworkPolicyEngine.fgChallenge429CooldownUntilMs > 0 && nowMs >= NetworkPolicyEngine.fgChallenge429CooldownUntilMs) {
       NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
     }
@@ -1191,6 +1810,33 @@ export class NetworkPolicyEngine {
     nowMs: number = Date.now(),
     targetKey: string = 'default'
   ): ForegroundChallenge429Result {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const op: string = targetKey.length > 0 ? targetKey : 'default';
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_net_fg_handle_challenge_429',
+        HarmonyRustSync.scopedPrefix() +
+          ',"status":' + HarmonyRustSync.encodeInt(status) +
+          ',"rawBody":' + HarmonyRustSync.encodeStr(rawBody) +
+          ',"retryAfterHeader":' + HarmonyRustSync.encodeStr(retryAfterHeader) +
+          ',"rateLimitResetHeader":""' +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+          ',"operation":' + HarmonyRustSync.encodeStr(op) +
+          ',"manualRetry":' + (hasHealthyIncumbentOrManual ? 'true' : 'false') +
+          ',"requireChallengeHtml":false}'
+      );
+      if (res !== null) {
+        const rawKind: string = readStr(res, 'kind', 'ignore');
+        const mappedKind: ForegroundChallenge429Kind = rawKind === 'short_cooldown'
+          ? 'short_cooldown'
+          : (rawKind === 'escalate_passive_attention' ? 'escalate_passive_attention' : 'ignore');
+        return new ForegroundChallenge429Result(
+          mappedKind,
+          Math.max(0, Math.floor(readNum(res, 'cooldownMs', 0))),
+          Math.max(0, Math.floor(readNum(res, 'consecutiveHits', 0))),
+          Math.max(0, Math.floor(readNum(res, 'sessionHits', 0)))
+        );
+      }
+    }
     if (status !== 429) {
       return new ForegroundChallenge429Result('ignore', 0, 0);
     }
@@ -1221,6 +1867,15 @@ export class NetworkPolicyEngine {
   }
 
   static noteCfChallenge(nowMs: number = Date.now(), durationMs: number = NetworkPolicyEngine.DEFAULT_CF_BLOCK_MS): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_note_cf_challenge',
+        HarmonyRustSync.scopedPrefix() +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+          ',"durationMs":' + HarmonyRustSync.encodeInt(durationMs) + '}'
+      );
+      return;
+    }
     const safeDuration: number = Math.max(5000, durationMs);
     const nextUntil: number = nowMs + safeDuration;
     if (nextUntil > NetworkPolicyEngine.cfBlockUntilMs) {
@@ -1229,6 +1884,10 @@ export class NetworkPolicyEngine {
   }
 
   static getCfBlockUntilMs(nowMs: number = Date.now()): number {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
+    if (st !== null) {
+      return Math.max(0, Math.floor(readNum(st, 'cfBlockUntilMs', 0)));
+    }
     if (NetworkPolicyEngine.cfBlockUntilMs > 0 && nowMs >= NetworkPolicyEngine.cfBlockUntilMs) {
       NetworkPolicyEngine.cfBlockUntilMs = 0;
     }
@@ -1236,6 +1895,9 @@ export class NetworkPolicyEngine {
   }
 
   static clearCfBlock(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool('ug_net_clear_cf_block', HarmonyRustSync.scopedPrefix() + '}');
+    }
     NetworkPolicyEngine.cfBlockUntilMs = 0;
   }
 
@@ -1245,12 +1907,22 @@ export class NetworkPolicyEngine {
    * - 严禁清零滑动窗口 pacer、ECH micro-pacer 或绕过活跃 `serverRateLimitUntilMs` / 跨操作冷却。
    */
   static prepareForManualRecovery(nowMs: number = Date.now(), explicitRetry: boolean = true): void {
-    if (explicitRetry) {
-      NetworkPolicyEngine.cf429Classifier.markManualRetry(nowMs);
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_prepare_manual_recovery',
+        HarmonyRustSync.scopedPrefix() +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+          ',"explicitRetry":' + (explicitRetry ? 'true' : 'false') + '}'
+      );
+      NetworkPolicyEngine.resetReadRecoveryCanary();
+    } else {
+      if (explicitRetry) {
+        NetworkPolicyEngine.cf429Classifier.markManualRetry(nowMs);
+      }
+      NetworkPolicyEngine.fgProbeExhausted = false;
+      NetworkPolicyEngine.clearMediaCooldown();
+      NetworkPolicyEngine.resetReadRecoveryCanary();
     }
-    NetworkPolicyEngine.fgProbeExhausted = false;
-    NetworkPolicyEngine.clearMediaCooldown();
-    NetworkPolicyEngine.resetReadRecoveryCanary();
     DiagnosticLogger.info(
       'NETWORK',
       'PolicyEngine',
@@ -1259,6 +1931,12 @@ export class NetworkPolicyEngine {
   }
 
   static resetForTest(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool(
+        'ug_net_reset_for_testing',
+        HarmonyRustSync.scopedPrefix() + ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
+      );
+    }
     NetworkPolicyEngine.serverRateLimitUntilMs = 0;
     NetworkPolicyEngine.backgroundReadWaitUntilMs = 0;
     NetworkPolicyEngine.mediaCooldownUntilMs = 0;
@@ -1278,18 +1956,30 @@ export class NetworkPolicyEngine {
   }
 
   static resetOnNetworkChange(): void {
-    NetworkPolicyEngine.networkChangeEpoch += 1;
-    NetworkPolicyEngine.pacer.reset();
-    NetworkPolicyEngine.echDirectMicroPacer.reset();
-    NetworkPolicyEngine.tokenBucket.reset();
-    NetworkPolicyEngine.clearMediaCooldown();
-    NetworkPolicyEngine.challengeLoopDetector.reset();
-    NetworkPolicyEngine.fgProbeExhausted = false;
+    let epochLog: number = 0;
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_net_reset_on_network_change',
+        HarmonyRustSync.scopedPrefix() +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) +
+          ',"keepRateLimit":true,"resetCfAuth":false}'
+      );
+      epochLog = Math.floor(readNum(res, 'networkChangeEpoch', 1));
+    } else {
+      NetworkPolicyEngine.networkChangeEpoch += 1;
+      NetworkPolicyEngine.pacer.reset();
+      NetworkPolicyEngine.echDirectMicroPacer.reset();
+      NetworkPolicyEngine.tokenBucket.reset();
+      NetworkPolicyEngine.clearMediaCooldown();
+      NetworkPolicyEngine.challengeLoopDetector.reset();
+      NetworkPolicyEngine.fgProbeExhausted = false;
+      epochLog = NetworkPolicyEngine.networkChangeEpoch;
+    }
     NetworkPolicyEngine.resetReadRecoveryCanary();
     DiagnosticLogger.info(
       'NETWORK',
       'PolicyEngine',
-      'Reset network pacer on route/network change (epoch=' + NetworkPolicyEngine.networkChangeEpoch.toString() + ')'
+      'Reset network pacer on route/network change (epoch=' + epochLog.toString() + ')'
     );
     NetworkPolicyEngine.notifyReadRecoveryListeners();
   }
@@ -1369,6 +2059,16 @@ export class NetworkPolicyEngine {
     body: string = '',
     nowMs: number = Date.now()
   ): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return Math.max(1000, Math.floor(HarmonyRustSync.callNum(
+        'ug_parse_retry_after_ms',
+        '{"retryAfterHeader":' + HarmonyRustSync.encodeStr(retryAfterHeader) +
+          ',"rateLimitResetHeader":' + HarmonyRustSync.encodeStr(rateLimitResetHeader) +
+          ',"bodyText":' + HarmonyRustSync.encodeStr(body) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}',
+        2000
+      )));
+    }
     const parsed: number = NetworkPolicyEngine.serverRetryAfterMs(retryAfterHeader, rateLimitResetHeader, body, nowMs);
     return parsed > 0 ? parsed : 2000;
   }
@@ -1379,6 +2079,15 @@ export class NetworkPolicyEngine {
     rateLimitResetHeader: string = '',
     nowMs: number = Date.now()
   ): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callStr(
+        'ug_effective_retry_after',
+        '{"status":' + HarmonyRustSync.encodeInt(status) +
+          ',"retryAfter":' + HarmonyRustSync.encodeStr(retryAfterHeader) +
+          ',"rateLimitReset":' + HarmonyRustSync.encodeStr(rateLimitResetHeader) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+    }
     if (status !== 429) {
       return retryAfterHeader;
     }
@@ -1395,6 +2104,16 @@ export class NetworkPolicyEngine {
     body: string = '',
     nowMs: number = Date.now()
   ): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const parsed: number | null = HarmonyRustSync.callNullableNum(
+        'ug_server_retry_after_ms',
+        '{"retryAfterHeader":' + HarmonyRustSync.encodeStr(retryAfterHeader) +
+          ',"rateLimitResetHeader":' + HarmonyRustSync.encodeStr(rateLimitResetHeader) +
+          ',"bodyText":' + HarmonyRustSync.encodeStr(body) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      return parsed !== null && parsed > 0 ? Math.floor(parsed) : 0;
+    }
     const nowSec: number = Math.floor(nowMs / 1000);
 
     // 1. Retry-After header (whole-second clock matching Rust/Android; zero or expired hints must NOT mask reset/body)
@@ -1498,6 +2217,13 @@ export class NetworkPolicyEngine {
   }
 
   static isTransientTransportFailure(status: number, body: string): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_is_transient_transport_failure',
+        '{"status":' + HarmonyRustSync.encodeInt(status) +
+          ',"body":' + HarmonyRustSync.encodeStr(body) + '}'
+      );
+    }
     if (status === 502 || status === 503 || status === 504) {
       return true;
     }

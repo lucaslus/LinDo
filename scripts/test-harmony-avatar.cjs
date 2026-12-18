@@ -26,6 +26,14 @@ function load(name, src=read(name)) {
 }
 load('core/site/LinuxDoEmojiCatalog')
 load('core/model/LinuxDoModels')
+if (fs.existsSync(root + 'core/network/LindoCoreSyncDispatcher.ets')) {
+  const { LindoCoreSyncDispatcher: HostCoreSync } = load('core/network/LindoCoreSyncDispatcher')
+  const hostAddonPath = path.resolve(__dirname, '../crates/lindo-core/target/host-napi/lindo_core_host.node')
+  if (fs.existsSync(hostAddonPath)) {
+    const hostAddon = require(hostAddonPath)
+    HostCoreSync.registerInvoker((cmd, argsJson) => hostAddon.callCoreSync(cmd, argsJson))
+  }
+}
 load('core/network/WebBridgeContract')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')

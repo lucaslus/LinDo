@@ -2,8 +2,10 @@ import { MarkdownUploadController } from '../compose/ComposerUploadGuard';
 import { webview } from '@kit.ArkWeb';
 import { connection } from '@kit.NetworkKit';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
+import { readBool, readStr } from '../model/LinuxDoModels';
 import { SessionStore } from '../storage/SessionStore';
 import { EchGatewayBridge } from './EchGatewayBridge';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
 import {
   AttemptBudget,
   BackgroundChallengeDecision,
@@ -426,6 +428,7 @@ export class ArkWebApiBridge {
   private rejectionFreshCount: number = 0;
   private rejectionResetAttempted: boolean = false;
   private rejectionCircuitBroken: boolean = false;
+  private rejectionRustHandle: number = -1;
 
   // AccountSessionGate RW-barrier (对齐 Android SavedAccounts.kt AccountSessionGate，仅最外层账号操作进入写队列)
   private accountGateReaders: number = 0;
@@ -618,9 +621,44 @@ export class ArkWebApiBridge {
     return 'cf:' + hex;
   }
 
+  private ensureRejectionHandle(): number {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rejectionRustHandle <= 0) {
+      this.rejectionRustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_rejection_create',
+        HarmonyRustSync.scopedPrefix() + ',"rejectionsBeforeAction":2}',
+        0
+      ));
+    }
+    return this.rejectionRustHandle;
+  }
+
+  private clearChallengedClearances(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callBool('ug_cf_reset', HarmonyRustSync.scopedPrefix() + '}');
+    }
+    this.challengedClearances.clear();
+    this.hardChallengedClearances.clear();
+  }
+
   seedChallengeRejectionInitialTag(tag: string = ''): void {
     const effective: string = tag.trim().length > 0 ? tag.trim() : this.getCurrentClearanceTag();
-    this.rejectionLastClearanceTag = effective === 'none' ? '' : effective;
+    const cleaned: string = effective === 'none' ? '' : effective;
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRejectionHandle();
+      if (handle > 0) {
+        HarmonyRustSync.callBool(
+          'ug_rejection_seed',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"tag":' + HarmonyRustSync.encodeNullableStr(cleaned.length > 0 ? cleaned : null) + '}'
+        );
+        return;
+      }
+    }
+    this.rejectionLastClearanceTag = cleaned;
   }
 
   canRunCrossModalAutoReset(nowMs: number = Date.now()): boolean {
@@ -634,6 +672,15 @@ export class ArkWebApiBridge {
   markCrossModalAutoReset(nowMs: number = Date.now()): void {
     this.lastAutoResetAtMs = nowMs;
     this.rejectionResetAttempted = true;
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRejectionHandle();
+      if (handle > 0) {
+        HarmonyRustSync.callBool(
+          'ug_rejection_on_forum_reached',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+      }
+    }
     this.rejectionFreshCount = 0;
     this.rejectionLastClearanceTag = '';
   }
@@ -648,6 +695,20 @@ export class ArkWebApiBridge {
    * - 连续 2 张新票据被拒 -> 直接返回 `'circuit_break'` 熔断止损，绝不自动清空 `__cf_bm` / `_cfuvid` / Turnstile `WebStorage` 信任连续性。
    */
   recordChallengeRejection(clearanceTag: string): ChallengeRejectionAction {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRejectionHandle();
+      if (handle > 0) {
+        const cleanArg: string = clearanceTag.trim();
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_rejection_on_challenged',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"observedClearanceTag":' + HarmonyRustSync.encodeNullableStr(cleanArg.length > 0 ? cleanArg : null) +
+            ',"inAutoResetCooldown":false}'
+        );
+        return readStr(res, 'action', 'none') === 'circuit_break' ? 'circuit_break' : 'none';
+      }
+    }
     if (this.rejectionCircuitBroken) {
       return 'circuit_break';
     }
@@ -669,6 +730,15 @@ export class ArkWebApiBridge {
   }
 
   clearChallengeRejectionTracker(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRejectionHandle();
+      if (handle > 0) {
+        HarmonyRustSync.callBool(
+          'ug_rejection_on_forum_reached',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+      }
+    }
     this.rejectionLastClearanceTag = '';
     this.rejectionFreshCount = 0;
     this.rejectionResetAttempted = false;
@@ -695,8 +765,7 @@ export class ArkWebApiBridge {
     this.unresolvedWriteChallenge = false;
     this.writeChallengeStreak = 0;
     this.lastCsrfClearAtMs = 0;
-    this.challengedClearances.clear();
-    this.hardChallengedClearances.clear();
+    this.clearChallengedClearances();
     this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.resetOnNetworkChange();
@@ -869,14 +938,35 @@ export class ArkWebApiBridge {
   }
 
   noteChallengedClearance(token: string = '', soft429: boolean = false): void {
-    this.addChallengedClearanceCapped(token, soft429);
     const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const trimmed: string = token.trim();
+      HarmonyRustSync.callBool(
+        'ug_cf_note_challenged',
+        HarmonyRustSync.scopedPrefix() +
+          ',"carriedValue":' + HarmonyRustSync.encodeNullableStr(trimmed.length > 0 ? trimmed : null) +
+          ',"cookieValues":' + HarmonyRustSync.encodeStrArr(vals) +
+          ',"soft429":' + (soft429 ? 'true' : 'false') + '}'
+      );
+      return;
+    }
+    this.addChallengedClearanceCapped(token, soft429);
     for (let i = 0; i < vals.length; i++) {
       this.addChallengedClearanceCapped(vals[i], soft429);
     }
   }
 
   rehabilitateSoft429IfConfirmed(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const removedAny: boolean = HarmonyRustSync.callBool(
+        'ug_cf_rehabilitate_soft_429',
+        HarmonyRustSync.scopedPrefix() +
+          ',"healthyValue":null' +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
+      );
+      NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+      return removedAny;
+    }
     if (this.hardChallengedClearances.size > 0) {
       return false;
     }
@@ -922,6 +1012,13 @@ export class ArkWebApiBridge {
 
   getChallengedClearance(): string {
     const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_cf_inspect_values',
+        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
+      );
+      return readStr(res, 'firstChallenged', '');
+    }
     for (let i = 0; i < vals.length; i++) {
       if (this.challengedClearances.has(vals[i])) {
         return vals[i];
@@ -931,12 +1028,25 @@ export class ArkWebApiBridge {
   }
 
   isClearanceChallenged(val: string): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_cf_is_challenged',
+        HarmonyRustSync.scopedPrefix() + ',"value":' + HarmonyRustSync.encodeStr(val) + '}'
+      );
+    }
     const clean: string = val.trim();
     return clean.length > 0 && this.challengedClearances.has(clean);
   }
 
   hasHealthyUnchallengedClearance(): boolean {
     const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_cf_inspect_values',
+        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
+      );
+      return readBool(res, 'hasHealthy', false);
+    }
     for (let i = 0; i < vals.length; i++) {
       const v: string = vals[i].trim();
       if (v.length > 0 && !this.challengedClearances.has(v)) {
@@ -948,6 +1058,13 @@ export class ArkWebApiBridge {
 
   areAllClearancesChallenged(): boolean {
     const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_cf_inspect_values',
+        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
+      );
+      return readBool(res, 'allChallenged', false);
+    }
     return vals.length > 0 && !this.hasHealthyUnchallengedClearance();
   }
 
@@ -981,7 +1098,7 @@ export class ArkWebApiBridge {
     let hasChallenged: boolean = false;
     let allChallenged: boolean = combined.length > 0;
     for (let i = 0; i < combined.length; i++) {
-      if (this.challengedClearances.has(combined[i])) {
+      if (this.isClearanceChallenged(combined[i])) {
         hasChallenged = true;
       } else {
         allChallenged = false;
@@ -1128,8 +1245,7 @@ export class ArkWebApiBridge {
   async noteVerifyPassed(challengeObserved: boolean): Promise<void> {
     this.clearBackgroundChallengeCooldown(true);
     this.lastCsrfClearAtMs = 0;
-    this.challengedClearances.clear();
-    this.hardChallengedClearances.clear();
+    this.clearChallengedClearances();
     this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
@@ -1147,8 +1263,7 @@ export class ArkWebApiBridge {
     this.postVerifyBgQuietUntilMs = 0;
     this.lastCsrfClearAtMs = 0;
     this.cachedCsrf = '';
-    this.challengedClearances.clear();
-    this.hardChallengedClearances.clear();
+    this.clearChallengedClearances();
     this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     this.passiveMissKey = '';
@@ -1414,8 +1529,7 @@ export class ArkWebApiBridge {
       this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
-      this.challengedClearances.clear();
-      this.hardChallengedClearances.clear();
+      this.clearChallengedClearances();
       this.clearChallengeRejectionTracker();
       this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();
@@ -1800,8 +1914,7 @@ export class ArkWebApiBridge {
 
     this.abortAllPending('browser_env_reset');
     this.cachedCsrf = '';
-    this.challengedClearances.clear();
-    this.hardChallengedClearances.clear();
+    this.clearChallengedClearances();
 
     try {
       webview.WebCookieManager.clearAllCookiesSync();
@@ -1853,8 +1966,7 @@ export class ArkWebApiBridge {
       this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
-      this.challengedClearances.clear();
-      this.hardChallengedClearances.clear();
+      this.clearChallengedClearances();
       this.clearChallengeRejectionTracker();
       this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();

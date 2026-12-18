@@ -578,6 +578,8 @@ check_android_unit() {
 
 check_compose_ui_e2e() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
   local ui_classes=()

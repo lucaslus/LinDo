@@ -1,3 +1,6 @@
+import { readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
+
 /**
  * 1:1 复刻 Android 端 `AndroidWebViewBridgeContract.kt`：
  * - 单一数学公式推导分阶段超时与原生兜底死线（保证 `nativeTimeoutMs >= jsHardCapMs + 5000`）；
@@ -115,6 +118,14 @@ export class BridgeHttpResponse {
   }
 
   isCloudflareChallenge(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_is_bridge_cf_challenge',
+        '{"status":' + HarmonyRustSync.encodeInt(this.status) +
+          ',"body":' + HarmonyRustSync.encodeStr(this.body) +
+          ',"cfMitigated":' + HarmonyRustSync.encodeStr(this.cfMitigated) + '}'
+      );
+    }
     const trimmedBody: string = this.body.trim();
     const startsWithJson: boolean = trimmedBody.startsWith('{') || trimmedBody.startsWith('[');
     if (startsWithJson && !this.cfMitigated.toLowerCase().includes('challenge')) {
@@ -168,11 +179,13 @@ export const FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS: number = 2500;
  */
 export class ClearanceSettleTracker {
   private initialCleanSet: Set<string> = new Set<string>();
+  private readonly initialClearancesArg: string[];
   private startedAtMs: number;
   private settleWindowMs: number;
   private maxBudgetMs: number;
   private lastObserved: string = '';
   private stableSinceMs: number;
+  private rustHandle: number = -1;
   settledClearance: string = '';
 
   constructor(
@@ -181,19 +194,54 @@ export class ClearanceSettleTracker {
     settleWindowMs: number = POST_CHALLENGE_SETTLE_WINDOW_MS,
     maxBudgetMs: number = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
   ) {
+    this.initialClearancesArg = [];
     for (let i = 0; i < initialClearances.length; i++) {
       const cleaned: string = initialClearances[i].trim();
       if (cleaned.length > 0) {
         this.initialCleanSet.add(cleaned);
+        this.initialClearancesArg.push(cleaned);
       }
     }
     this.startedAtMs = startedAtMs;
     this.settleWindowMs = settleWindowMs;
     this.maxBudgetMs = maxBudgetMs;
     this.stableSinceMs = startedAtMs;
+    this.ensureRustHandle();
+  }
+
+  private ensureRustHandle(): number {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_settle_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"initialClearances":' + HarmonyRustSync.encodeStrArr(this.initialClearancesArg) +
+          ',"startedAtMs":' + HarmonyRustSync.encodeInt(this.startedAtMs) +
+          ',"settleWindowMs":' + HarmonyRustSync.encodeInt(this.settleWindowMs) +
+          ',"maxBudgetMs":' + HarmonyRustSync.encodeInt(this.maxBudgetMs) + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
   }
 
   evaluateAll(observedClearances: string[], nowMs: number): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_settle_evaluate',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"observedClearances":' + HarmonyRustSync.encodeStrArr(observedClearances) +
+            ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+        );
+        this.settledClearance = HarmonyRustSync.readOptStr(res, 'settledClearance') ?? '';
+        return readBool(res, 'done', false);
+      }
+    }
     this.settledClearance = '';
     const expired: boolean = (nowMs - this.startedAtMs) >= this.maxBudgetMs;
     const cleaned: string[] = [];
@@ -238,6 +286,14 @@ export function isCriticalChallengeWidgetSubresourceFailure(
   description: string = '',
   errorCode: number = 0
 ): boolean {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return HarmonyRustSync.callBool(
+      'ug_is_critical_challenge_widget_failure',
+      '{"host":' + HarmonyRustSync.encodeStr(host) +
+        ',"description":' + HarmonyRustSync.encodeStr(description) +
+        ',"errorCode":' + HarmonyRustSync.encodeInt(errorCode) + '}'
+    );
+  }
   const cleanHost: string = host.trim().toLowerCase().replace(/\.+$/, '');
   if (cleanHost.length === 0) {
     return false;
@@ -254,6 +310,12 @@ export function isCriticalChallengeWidgetSubresourceFailure(
 }
 
 export function isChallengeFramePageLoopingConsoleMessage(message: string): boolean {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return HarmonyRustSync.callBool(
+      'ug_is_challenge_frame_looping_console',
+      '{"message":' + HarmonyRustSync.encodeStr(message) + '}'
+    );
+  }
   const lower: string = message.trim().toLowerCase();
   if (lower.length === 0) {
     return false;
@@ -269,6 +331,17 @@ export function canOfferSmartAutoRecovery(
   hasIpv4Route: boolean = true,
   lastError: string = ''
 ): boolean {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return HarmonyRustSync.callBool(
+      'ug_can_offer_smart_auto_recovery',
+      '{"currentMode":' + HarmonyRustSync.encodeStr(currentMode) +
+        ',"echSupported":' + (echSupported ? 'true' : 'false') +
+        ',"echActive":' + (echActive ? 'true' : 'false') +
+        ',"vpnOrProxyActive":' + (vpnOrProxyActive ? 'true' : 'false') +
+        ',"hasIpv4Route":' + (hasIpv4Route ? 'true' : 'false') +
+        ',"lastError":' + HarmonyRustSync.encodeStr(lastError) + '}'
+    );
+  }
   return currentMode === 'system_default' &&
     echSupported &&
     !echActive &&
@@ -341,6 +414,13 @@ export class WebBridgeContract {
     '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="origin"><title>LinDo Bridge</title></head><body></body></html>';
 
   static isLocalGatewayTransportFailure502(status: number, rawBody: string): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_is_local_gateway_502',
+        '{"status":' + HarmonyRustSync.encodeInt(status) +
+          ',"rawBody":' + HarmonyRustSync.encodeStr(rawBody) + '}'
+      );
+    }
     if (status !== 502) {
       return false;
     }
@@ -357,6 +437,13 @@ export class WebBridgeContract {
   }
 
   static requiresExternalStickyRotateForLocal502(status: number, rawBody: string): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_requires_external_sticky_rotate_502',
+        '{"status":' + HarmonyRustSync.encodeInt(status) +
+          ',"rawBody":' + HarmonyRustSync.encodeStr(rawBody) + '}'
+      );
+    }
     if (!WebBridgeContract.isLocalGatewayTransportFailure502(status, rawBody)) {
       return false;
     }
@@ -370,11 +457,35 @@ export class WebBridgeContract {
   }
 
   static isValidLinuxDoDocumentUrl(url: string): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_is_valid_linux_do_doc_url',
+        '{"url":' + HarmonyRustSync.encodeStr(url) + '}'
+      );
+    }
     const clean: string = url.trim().toLowerCase();
     return clean === 'https://linux.do' || clean.startsWith('https://linux.do/');
   }
 
   static computeTimeouts(isRead: boolean, isBackground: boolean): BridgeTimeoutBudget {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_bridge_compute_timeouts',
+        '{"isRead":' + (isRead ? 'true' : 'false') +
+          ',"isBackground":' + (isBackground ? 'true' : 'false') + '}'
+      );
+      if (res !== null) {
+        return new BridgeTimeoutBudget(
+          Math.floor(readNum(res, 'csrfHeaderTimeoutMs', 0)),
+          Math.floor(readNum(res, 'csrfBodyTimeoutMs', 0)),
+          Math.floor(readNum(res, 'csrfMaxAttempts', 0)),
+          Math.floor(readNum(res, 'headerTimeoutMs', 10000)),
+          Math.floor(readNum(res, 'bodyTimeoutMs', 12000)),
+          Math.floor(readNum(res, 'jsHardCapMs', 22500)),
+          Math.floor(readNum(res, 'nativeTimeoutMs', 28500))
+        );
+      }
+    }
     if (isBackground && isRead) {
       return new BridgeTimeoutBudget(0, 0, 0, 7500, 5000, 13000, 19000);
     }
@@ -388,6 +499,30 @@ export class WebBridgeContract {
   }
 
   static sanitizeJsHeaders(rawHeaders: Map<string, string>, hasSessionCookie: boolean): Record<string, string> {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const pairs: string[] = [];
+      rawHeaders.forEach((value: string, key: string) => {
+        pairs.push(JSON.stringify(key) + ':' + JSON.stringify(value));
+      });
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_bridge_sanitize_headers',
+        '{"headers":{' + pairs.join(',') + '}' +
+          ',"hasSessionCookie":' + (hasSessionCookie ? 'true' : 'false') +
+          ',"stripDiscoursePresent":true}'
+      );
+      if (res !== null) {
+        const cleanSynced: Record<string, string> = {};
+        const keys: string[] = Object.keys(res);
+        for (let i = 0; i < keys.length; i++) {
+          const k: string = keys[i];
+          const v: Object | undefined = res[k];
+          if (typeof v === 'string') {
+            cleanSynced[k] = v as string;
+          }
+        }
+        return cleanSynced;
+      }
+    }
     const clean: Record<string, string> = {};
     rawHeaders.forEach((value: string, key: string) => {
       const lower: string = key.trim().toLowerCase();
@@ -409,6 +544,37 @@ export class WebBridgeContract {
   // A foreground XHR only counts as a visit during the Android 60-second presence window.
   static applyPresenceHeaders(headers: Record<string, string>, authenticated: boolean, background: boolean,
     foreground: boolean, lastActivityMs: number, nowMs: number): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const existingKeys: string[] = Object.keys(headers);
+      const pairs: string[] = [];
+      for (let i = 0; i < existingKeys.length; i++) {
+        const k: string = existingKeys[i];
+        const v: string | undefined = headers[k];
+        if (typeof v === 'string') {
+          pairs.push(JSON.stringify(k) + ':' + JSON.stringify(v));
+        }
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_bridge_apply_presence_headers',
+        '{"headers":{' + pairs.join(',') + '}' +
+          ',"authenticated":' + (authenticated ? 'true' : 'false') +
+          ',"background":' + (background ? 'true' : 'false') +
+          ',"foreground":' + (foreground ? 'true' : 'false') +
+          ',"lastActivityMs":' + HarmonyRustSync.encodeInt(lastActivityMs) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+      );
+      if (res !== null) {
+        const nextKeys: string[] = Object.keys(res);
+        for (let i = 0; i < nextKeys.length; i++) {
+          const k: string = nextKeys[i];
+          const v: Object | undefined = res[k];
+          if (typeof v === 'string') {
+            headers[k] = v as string;
+          }
+        }
+        return;
+      }
+    }
     const silent: boolean = background || headers['Discourse-Background'] === 'true' ||
       headers['discourse-background'] === 'true';
     if (authenticated) {

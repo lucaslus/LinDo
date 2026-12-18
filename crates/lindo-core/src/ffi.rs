@@ -1034,7 +1034,13 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             let exported = persist.then(String::new);
             json!({ "ok": true, "value": { "cleared": true, "exported": exported } })
         }
-        _ => json!({ "ok": false, "error": format!("unknown sync command: {cmd}") }),
+        _ => {
+            if let Some(val) = crate::unified_net_guard::dispatch_sync_command(cmd, &args) {
+                json!({ "ok": true, "value": val })
+            } else {
+                json!({ "ok": false, "error": format!("unknown sync command: {cmd}") })
+            }
+        }
     };
 
     serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string())

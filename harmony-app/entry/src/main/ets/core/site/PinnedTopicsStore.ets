@@ -1,4 +1,5 @@
 import { asArray, asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../network/LindoCoreSyncDispatcher';
 
 export class PinnedTopicEntry {
   topicId: number;
@@ -248,7 +249,27 @@ export class PinnedTopicsStore {
     }
   }
 
+  private static applySyncedEntries(res: Record<string, Object> | null): void {
+    const rawArr: Object[] = res !== null ? asArray(res['entries']) : [];
+    const parsed: PinnedTopicEntry[] = [];
+    for (let i = 0; i < rawArr.length; i++) {
+      const entry: PinnedTopicEntry | null = PinnedTopicEntry.fromJsonRecord(asRecord(rawArr[i]));
+      if (entry !== null) {
+        parsed.push(entry);
+      }
+    }
+    PinnedTopicsStore.entriesList = parsed;
+    PinnedTopicsStore.notifyChanged();
+  }
+
   static parseTopicIdFromInput(raw: string): number {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const parsed: number | null = HarmonyRustSync.callNullableNum(
+        'ug_pinned_parse_topic_id',
+        HarmonyRustSync.scopedPrefix() + ',"raw":' + HarmonyRustSync.encodeStr(raw) + '}'
+      );
+      return parsed !== null && parsed > 0 ? Math.floor(parsed) : 0;
+    }
     const trimmed: string = raw.trim();
     if (trimmed.length === 0) {
       return 0;
@@ -266,6 +287,12 @@ export class PinnedTopicsStore {
   }
 
   static isPinned(topicId: number): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_pinned_is_pinned',
+        HarmonyRustSync.scopedPrefix() + ',"topicId":' + HarmonyRustSync.encodeInt(topicId) + '}'
+      );
+    }
     if (topicId <= 0) {
       return false;
     }
@@ -288,6 +315,29 @@ export class PinnedTopicsStore {
     authorUsername: string = '',
     authorAvatarTemplate: string = ''
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const tidInt: number = Math.floor(topicId);
+      if (tidInt <= 0) {
+        return false;
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_toggle',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + tidInt.toString() +
+          ',"title":' + HarmonyRustSync.encodeStr(title) +
+          ',"categoryName":' + HarmonyRustSync.encodeStr(categoryName) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(Math.max(0, nowMs)) +
+          ',"categoryColorHex":' + HarmonyRustSync.encodeStr(categoryColorHex) +
+          ',"categoryRestricted":' + (categoryRestricted ? 'true' : 'false') +
+          ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
+          ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
+          ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
+          ',"opVerified":false}'
+      );
+      PinnedTopicsStore.applySyncedEntries(res);
+      PinnedTopicsStore.persistSafe(readStr(res, 'encoded', ''));
+      return readBool(res, 'nowPinned', false);
+    }
     const tid: number = Math.floor(topicId);
     if (tid <= 0) {
       return false;
@@ -337,6 +387,33 @@ export class PinnedTopicsStore {
     authorUsername: string = '',
     authorAvatarTemplate: string = ''
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const tidInt: number = Math.floor(topicId);
+      if (tidInt <= 0) {
+        return false;
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_pin',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + tidInt.toString() +
+          ',"title":' + HarmonyRustSync.encodeStr(title) +
+          ',"categoryName":' + HarmonyRustSync.encodeStr(categoryName) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(Math.max(0, nowMs)) +
+          ',"categoryColorHex":' + HarmonyRustSync.encodeStr(categoryColorHex) +
+          ',"categoryRestricted":' + (categoryRestricted ? 'true' : 'false') +
+          ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
+          ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
+          ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
+          ',"opVerified":false}'
+      );
+      PinnedTopicsStore.applySyncedEntries(res);
+      const encoded: string | null = HarmonyRustSync.readOptStr(res, 'encoded');
+      if (encoded === null) {
+        return false;
+      }
+      PinnedTopicsStore.persistSafe(encoded);
+      return true;
+    }
     const tid: number = Math.floor(topicId);
     if (tid <= 0) {
       return false;
@@ -402,6 +479,31 @@ export class PinnedTopicsStore {
     authorUsername: string = '',
     authorAvatarTemplate: string = ''
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const tidInt: number = Math.floor(topicId);
+      if (tidInt <= 0) {
+        return false;
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_update_meta',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + tidInt.toString() +
+          ',"title":' + HarmonyRustSync.encodeStr(title) +
+          ',"categoryName":' + HarmonyRustSync.encodeStr(categoryName) +
+          ',"categoryColorHex":' + HarmonyRustSync.encodeStr(categoryColorHex) +
+          ',"categoryRestricted":' + (categoryRestricted ? 'true' : 'false') +
+          ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
+          ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
+          ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
+          ',"opVerified":false}'
+      );
+      if (!readBool(res, 'updated', false)) {
+        return false;
+      }
+      PinnedTopicsStore.applySyncedEntries(res);
+      PinnedTopicsStore.persistSafe(readStr(res, 'encoded', ''));
+      return true;
+    }
     const tid: number = Math.floor(topicId);
     if (tid <= 0) {
       return false;
@@ -462,6 +564,22 @@ export class PinnedTopicsStore {
   }
 
   static unpin(topicId: number): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const tidInt: number = Math.floor(topicId);
+      if (tidInt <= 0) {
+        return false;
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_unpin',
+        HarmonyRustSync.scopedPrefix() + ',"topicId":' + tidInt.toString() + '}'
+      );
+      if (!readBool(res, 'removed', false)) {
+        return false;
+      }
+      PinnedTopicsStore.applySyncedEntries(res);
+      PinnedTopicsStore.persistSafe(readStr(res, 'encoded', ''));
+      return true;
+    }
     const tid: number = Math.floor(topicId);
     if (tid <= 0 || !PinnedTopicsStore.isPinned(tid)) {
       return false;
@@ -480,6 +598,24 @@ export class PinnedTopicsStore {
   }
 
   static move(topicId: number, moveUp: boolean): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const tidInt: number = Math.floor(topicId);
+      if (tidInt <= 0) {
+        return false;
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_move',
+        HarmonyRustSync.scopedPrefix() +
+          ',"topicId":' + tidInt.toString() +
+          ',"moveUp":' + (moveUp ? 'true' : 'false') + '}'
+      );
+      if (!readBool(res, 'moved', false)) {
+        return false;
+      }
+      PinnedTopicsStore.applySyncedEntries(res);
+      PinnedTopicsStore.persistSafe(readStr(res, 'encoded', ''));
+      return true;
+    }
     const tid: number = Math.floor(topicId);
     if (tid <= 0) {
       return false;
@@ -509,10 +645,24 @@ export class PinnedTopicsStore {
   }
 
   static exportEncoded(): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callStr(
+        'ug_pinned_export',
+        HarmonyRustSync.scopedPrefix() + '}'
+      );
+    }
     return PinnedTopicsStore.encodeList(PinnedTopicsStore.entriesList);
   }
 
   static restore(encoded: string): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_restore',
+        HarmonyRustSync.scopedPrefix() + ',"encoded":' + HarmonyRustSync.encodeStr(encoded) + '}'
+      );
+      PinnedTopicsStore.applySyncedEntries(res);
+      return;
+    }
     const raw: string = encoded.trim();
     if (raw.length === 0) {
       PinnedTopicsStore.entriesList = [];
@@ -536,6 +686,18 @@ export class PinnedTopicsStore {
   }
 
   static clear(persist: boolean = true): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_pinned_clear',
+        HarmonyRustSync.scopedPrefix() + ',"persist":' + (persist ? 'true' : 'false') + '}'
+      );
+      PinnedTopicsStore.entriesList = [];
+      PinnedTopicsStore.notifyChanged();
+      if (readBool(res, 'shouldPersist', false)) {
+        PinnedTopicsStore.persistSafe('');
+      }
+      return;
+    }
     const hadData: boolean = PinnedTopicsStore.entriesList.length > 0;
     PinnedTopicsStore.entriesList = [];
     PinnedTopicsStore.notifyChanged();
@@ -545,6 +707,12 @@ export class PinnedTopicsStore {
   }
 
   static resetForTest(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      HarmonyRustSync.callObj(
+        'ug_pinned_clear',
+        HarmonyRustSync.scopedPrefix() + ',"persist":false}'
+      );
+    }
     PinnedTopicsStore.entriesList = [];
     PinnedTopicsStore.onPersist = null;
     PinnedTopicsStore.onChanged = null;

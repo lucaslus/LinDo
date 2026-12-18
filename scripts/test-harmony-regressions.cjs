@@ -14,15 +14,31 @@ const lib = {
   NotificationItem:class {}, sha256Hex:s=>crypto.createHash('sha256').update(s).digest('hex'),
   asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
 }
+const singletonModules = new Set(['core/network/LindoCoreSyncDispatcher'])
+const singletonModuleCache = new Map()
 function load(name, src=read(name)) {
+  if (singletonModules.has(name) && singletonModuleCache.has(name)) {
+    return singletonModuleCache.get(name)
+  }
   const code=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
   let exports={}
   new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true})
   Object.assign(lib,exports)
+  if (singletonModules.has(name)) {
+    singletonModuleCache.set(name, exports)
+  }
   return exports
+}
+const hostLindoCoreAddon = require('../crates/lindo-core/target/host-napi/lindo_core_host.node')
+let liveRustSyncCalls = 0
+const hostRustInvoker = (cmd, argsJson) => {
+  liveRustSyncCalls += 1
+  return hostLindoCoreAddon.callCoreSync(cmd, argsJson)
 }
 load('core/site/LinuxDoEmojiCatalog')
 load('core/model/LinuxDoModels')
+const { LindoCoreSyncDispatcher: HostCoreSync } = load('core/network/LindoCoreSyncDispatcher')
+HostCoreSync.registerInvoker(hostRustInvoker)
 load('core/network/WebBridgeContract')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
@@ -2363,8 +2379,9 @@ async function repro(){
     assert.ok(recordedCalls.some(c => c.cmd === 'chat_read_reconcile_channels' && c.args.channels[0].lastId === 5001))
     assert.ok(recordedCalls.some(c => c.cmd === 'notif_read_overlay' && c.args.items[0].confirmedTopicFloor === 3))
   } finally {
-    CoreSync.registerInvoker(null)
+    CoreSync.registerInvoker(hostRustInvoker)
   }
+  assert.ok(liveRustSyncCalls > 100, `Expected >100 live Rust lindo-core sync calls, got ${liveRustSyncCalls}`)
 
   console.log('PASS Harmony offline regression checks')
 }

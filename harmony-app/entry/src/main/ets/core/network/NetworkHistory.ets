@@ -1,4 +1,6 @@
+import { asRecord, readBool, readStr } from '../model/LinuxDoModels';
 import { LinDoCopy } from '../copy/LinDoCopy';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
 
 /**
  * 1:1 复刻 Android v1.1.61 `NetworkHistory.kt` + `ForumProxy` + `SystemDnsClassification` + `FakeIpProbeHistory`。
@@ -208,6 +210,16 @@ function parseIpv6FirstHextets(raw: string): number[] | null {
  * - 其余情况（空结果、内网地址、非公网保留段、无法解析）均返回 `UNKNOWN`。
  */
 export function classifySystemDnsAddresses(addresses: string[]): SystemDnsClassification {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    const res: string = HarmonyRustSync.callStr(
+      'ug_classify_system_dns',
+      '{"addresses":' + HarmonyRustSync.encodeStrArr(addresses) + '}',
+      'UNKNOWN'
+    );
+    if (res === 'FAKE_IP' || res === 'PUBLIC' || res === 'UNKNOWN') {
+      return res;
+    }
+  }
   if (!addresses || addresses.length === 0) {
     return 'UNKNOWN';
   }
@@ -268,25 +280,94 @@ export class FakeIpProbeHistory {
   private provisional: boolean;
   private detectedState: boolean;
   private consecutivePublic: number = 0;
+  private readonly initialProvisional: boolean;
+  private rustHandle: number = -1;
 
   constructor(provisional: boolean = false) {
+    this.initialProvisional = provisional;
     this.provisional = provisional;
     this.detectedState = provisional;
+    this.ensureRustHandle();
+  }
+
+  private ensureRustHandle(): number {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_fakeip_create',
+        HarmonyRustSync.scopedPrefix() + ',"provisional":' + (this.initialProvisional ? 'true' : 'false') + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
+  }
+
+  private applyRustSnapshot(snap: Record<string, Object> | null): void {
+    if (snap === null) {
+      return;
+    }
+    this.detectedState = readBool(snap, 'detected', this.detectedState);
+    const confirmed: boolean = readBool(snap, 'confirmed', !this.provisional);
+    this.provisional = !confirmed;
+    const awaiting: boolean = readBool(snap, 'awaitingSecondPublic', false);
+    this.consecutivePublic = awaiting ? 1 : 0;
   }
 
   get detected(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_fakeip_snapshot',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+        this.applyRustSnapshot(snap);
+      }
+    }
     return this.detectedState;
   }
 
   get confirmed(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_fakeip_snapshot',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+        this.applyRustSnapshot(snap);
+      }
+    }
     return !this.provisional;
   }
 
   get awaitingSecondPublic(): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_fakeip_snapshot',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+        this.applyRustSnapshot(snap);
+      }
+    }
     return this.consecutivePublic > 0;
   }
 
   discardHint(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        this.applyRustSnapshot(HarmonyRustSync.callObj(
+          'ug_fakeip_discard',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        ));
+        return;
+      }
+    }
     if (this.provisional) {
       this.detectedState = false;
     }
@@ -294,6 +375,18 @@ export class FakeIpProbeHistory {
   }
 
   observe(result: SystemDnsClassification): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        this.applyRustSnapshot(HarmonyRustSync.callObj(
+          'ug_fakeip_observe',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"result":' + HarmonyRustSync.encodeStr(result) + '}'
+        ));
+        return;
+      }
+    }
     if (result !== 'UNKNOWN') {
       this.discardHint();
     }
@@ -326,6 +419,16 @@ export class ForumProxyMatcher {
     hasPac: boolean,
     exclusions: string[]
   ): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callBool(
+        'ug_forum_proxy_applies',
+        '{"host":' + HarmonyRustSync.encodeStr(host) +
+          ',"http":' + (hasHttpProxy ? 'true' : 'false') +
+          ',"socks":' + (hasSocksProxy ? 'true' : 'false') +
+          ',"pac":' + (hasPac ? 'true' : 'false') +
+          ',"bypassEntries":' + HarmonyRustSync.encodeStrArr(exclusions) + '}'
+      );
+    }
     if (!hasHttpProxy && !hasSocksProxy && !hasPac) {
       return false;
     }
@@ -403,10 +506,35 @@ export class NetworkHistory {
 
   private store: NetworkHistoryStoreData;
   private persistFn: (raw: string) => void;
+  private readonly initialRaw: string | null;
+  private readonly initialNowMs: number;
+  private rustHandle: number = -1;
 
   constructor(raw: string | null, nowMs: number, persist: (raw: string) => void) {
     this.persistFn = persist;
-    this.store = this.parseInitialStore(raw, nowMs);
+    this.initialRaw = raw;
+    this.initialNowMs = nowMs;
+    this.store = LindoCoreSyncDispatcher.hasInvoker()
+      ? this.emptyStore()
+      : this.parseInitialStore(raw, nowMs);
+    this.ensureRustHandle();
+  }
+
+  private ensureRustHandle(): number {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return -1;
+    }
+    if (this.rustHandle <= 0) {
+      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
+        'ug_nethist_create',
+        HarmonyRustSync.scopedPrefix() +
+          ',"raw":' + HarmonyRustSync.encodeNullableStr(this.initialRaw) +
+          ',"nowMs":' + HarmonyRustSync.encodeInt(this.initialNowMs) +
+          ',"appBuild":' + HarmonyRustSync.encodeInt(LinDoCopy.BUILD_NUMBER) + '}',
+        0
+      ));
+    }
+    return this.rustHandle;
   }
 
   static buildIdentity(
@@ -416,6 +544,16 @@ export class NetworkHistory {
     dnses: string[],
     domains: string
   ): string | null {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return HarmonyRustSync.callNullableStr(
+        'ug_nethist_identity_harmony',
+        '{"netId":' + HarmonyRustSync.encodeInt(netId) +
+          ',"iface":' + HarmonyRustSync.encodeStr(iface) +
+          ',"gateways":' + HarmonyRustSync.encodeStrArr(gateways) +
+          ',"dnses":' + HarmonyRustSync.encodeStrArr(dnses) +
+          ',"domains":' + HarmonyRustSync.encodeStr(domains) + '}'
+      );
+    }
     const cleanIface: string = iface.trim();
     if (cleanIface.length === 0 || dnses.length === 0) {
       return null;
@@ -468,10 +606,33 @@ export class NetworkHistory {
   }
 
   key(identity: string): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        return HarmonyRustSync.callStr(
+          'ug_nethist_key',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"identity":' + HarmonyRustSync.encodeStr(identity) + '}'
+        );
+      }
+    }
     return sha256Hex(this.store.salt + identity);
   }
 
   hint(key: string, atMs: number): boolean {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        return HarmonyRustSync.callBool(
+          'ug_nethist_hint',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"key":' + HarmonyRustSync.encodeStr(key) +
+            ',"nowMs":' + HarmonyRustSync.encodeInt(atMs) + '}'
+        );
+      }
+    }
     for (let i: number = 0; i < this.store.entries.length; i++) {
       const e: NetworkHistoryRecord = this.store.entries[i];
       if (e.key === key && e.fake && e.fresh(atMs)) {
@@ -482,6 +643,21 @@ export class NetworkHistory {
   }
 
   lastSuccess(key: string): boolean | null {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const rec: Record<string, Object> | null = HarmonyRustSync.callRawOk(
+          'ug_nethist_last_success',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"key":' + HarmonyRustSync.encodeStr(key) + '}'
+        );
+        if (rec !== null) {
+          const val: Object | undefined = rec['value'];
+          return typeof val === 'boolean' ? (val as boolean) : null;
+        }
+      }
+    }
     for (let i: number = 0; i < this.store.entries.length; i++) {
       if (this.store.entries[i].key === key) {
         return this.store.entries[i].echSuccess;
@@ -491,6 +667,28 @@ export class NetworkHistory {
   }
 
   record(key: string, fake: boolean, atMs: number): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_nethist_record',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"key":' + HarmonyRustSync.encodeStr(key) +
+            ',"fake":' + (fake ? 'true' : 'false') +
+            ',"nowMs":' + HarmonyRustSync.encodeInt(atMs) + '}'
+        );
+        const persisted: string | null = HarmonyRustSync.readOptStr(res, 'persisted');
+        if (persisted !== null) {
+          try {
+            this.persistFn(persisted);
+          } catch (_err) {
+            // ignore
+          }
+        }
+        return;
+      }
+    }
     let previous: NetworkHistoryRecord | null = null;
     for (let i: number = 0; i < this.store.entries.length; i++) {
       const e: NetworkHistoryRecord = this.store.entries[i];
@@ -515,6 +713,28 @@ export class NetworkHistory {
   }
 
   success(key: string, ech: boolean, atMs: number): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_nethist_success',
+          HarmonyRustSync.scopedPrefix() +
+            ',"handle":' + handle.toString() +
+            ',"key":' + HarmonyRustSync.encodeStr(key) +
+            ',"ech":' + (ech ? 'true' : 'false') +
+            ',"nowMs":' + HarmonyRustSync.encodeInt(atMs) + '}'
+        );
+        const persisted: string | null = HarmonyRustSync.readOptStr(res, 'persisted');
+        if (persisted !== null) {
+          try {
+            this.persistFn(persisted);
+          } catch (_err) {
+            // ignore
+          }
+        }
+        return;
+      }
+    }
     let matchedIdx: number = -1;
     for (let i: number = 0; i < this.store.entries.length; i++) {
       const e: NetworkHistoryRecord = this.store.entries[i];
@@ -542,6 +762,21 @@ export class NetworkHistory {
   }
 
   clear(): void {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.ensureRustHandle();
+      if (handle > 0) {
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_nethist_clear',
+          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+        );
+        try {
+          this.persistFn(readStr(res, 'persisted', ''));
+        } catch (_err) {
+          // ignore
+        }
+        return;
+      }
+    }
     this.store = this.emptyStore();
     try {
       this.persistFn('');
