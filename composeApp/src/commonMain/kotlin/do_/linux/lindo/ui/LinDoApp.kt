@@ -18350,14 +18350,14 @@ internal fun CommunityProfileScreen(
     val displayUsername = fullProfile?.username?.takeIf { it.isNotBlank() }
         ?: currentUser?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
         ?: ""
-    val displayName = fullProfile?.displayName?.takeIf { it.isNotBlank() }
-        ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
+    val displayName = LinuxDoSiteRules.sanitizeNullableJsonText(fullProfile?.displayName)
+        ?: LinuxDoSiteRules.sanitizeNullableJsonText(currentUser?.displayName)
         ?: displayUsername.ifBlank { LinDoMessagesCopy.SYNCING_PROFILE.text }
     val avatarUrl = fullProfile?.avatarTemplate?.takeIf { it.isNotBlank() }
         ?: currentUser?.avatarTemplate
     val trustLevel = fullProfile?.trustLevel ?: currentUser?.trustLevel
-    val userTitle = fullProfile?.title?.takeIf { it.isNotBlank() }
-        ?: currentUser?.userTitle?.takeIf { it.isNotBlank() }
+    val userTitle = LinuxDoSiteRules.sanitizeNullableJsonText(fullProfile?.title)
+        ?: LinuxDoSiteRules.sanitizeNullableJsonText(currentUser?.userTitle)
     fun promptGuest(scenario: GuestGateScenario) =
         onRequestGuestLogin(scenario.titleCopy.text, scenario.subtitleCopy.text)
 

@@ -886,6 +886,10 @@ export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
 }
 
+export async function switchToForceDirectAndRetrySiteWindow(): Promise<EchDesktopSnapshot> {
+  return invoke<EchDesktopSnapshot>("switch_to_force_direct_and_retry_site_window");
+}
+
 export async function dismissChallengeLoopHint(): Promise<void> {
   return invoke("dismiss_challenge_loop_hint");
 }

@@ -38,7 +38,17 @@ export interface SavedAccountEntry {
 
 export type EchRoutingModePref =
   | "smart_auto"
+  | "ech_force_direct"
   | "system_default";
+
+export interface SiteWindowRescueEvent {
+  visible: boolean;
+  mode?: "verification" | "login" | "browser_callback" | "account";
+  canForceDirect?: boolean;
+  vpnYielded?: boolean;
+  proxyOrVpnActive?: boolean;
+  tunActive?: boolean;
+}
 
 export type ThemeStylePref = "standard" | "lightweight";
 export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";

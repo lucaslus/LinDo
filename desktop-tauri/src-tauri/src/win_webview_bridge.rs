@@ -1532,6 +1532,25 @@ pub async fn native_call(
             .await?;
             Ok(json!({}))
         }
+        "setRescueButton" => {
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let title = if visible {
+                    if login {
+                        "登录 LINUX DO · 验证码加载受阻"
+                    } else {
+                        "安全确认 · 验证码加载受阻"
+                    }
+                } else if login {
+                    "登录 LINUX DO"
+                } else {
+                    "安全确认"
+                };
+                let _ = wv.set_title(title);
+            }
+            Ok(json!({}))
+        }
         "setVerifyMask" => {
             // Never inject overlay DOM nodes into Cloudflare `/challenge` documents on Windows WebView2:
             // keep the Turnstile document 100% authentic and untouched.

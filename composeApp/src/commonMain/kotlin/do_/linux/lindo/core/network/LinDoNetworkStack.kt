@@ -1354,14 +1354,8 @@ internal object AndroidVerificationEnginePolicy {
         val observedClearanceTag: String?
     )
 
-    fun describeCircuitBreakerRecovery(echActive: Boolean, vpnActive: Boolean): String = when {
-        echActive ->
-            "验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。"
-        vpnActive ->
-            "验证结果连续未生效，当前网络出口可能不稳定，建议切换网络节点后点击重新加载。"
-        else ->
-            "验证结果连续未生效，请切换网络环境后点击重新加载，或稍后再试。"
-    }
+    fun describeCircuitBreakerRecovery(echActive: Boolean = false, vpnActive: Boolean = false): String =
+        "验证未生效，请重试"
 
     fun isCriticalChallengeWidgetSubresourceFailure(
         host: String?,
@@ -1385,16 +1379,18 @@ internal object AndroidVerificationEnginePolicy {
             return false
         }
         val cleanPath = path?.trim()?.lowercase().orEmpty()
-        // Cloudflare Turnstile's internal flow-orchestrator (/fo/) and PAT (/pat/) sub-probes routinely
-        // cancel/supersede in-flight XHRs with Chromium ERROR_UNKNOWN (-1) / net::ERR_FAILED during
-        // normal multi-step challenges while Turnstile continues and succeeds.
+        // Cloudflare Turnstile's internal flow-orchestrator (/fo/), PAT (/pat/), and beacon (/rcv/, /b/)
+        // sub-probes routinely cancel/supersede in-flight XHRs with Chromium ERROR_UNKNOWN (-1) / net::ERR_FAILED
+        // during normal multi-step challenges while Turnstile continues and succeeds.
         if (cleanPath.contains("/cdn-cgi/challenge-platform/") &&
             (cleanPath.contains("/fo/") || cleanPath.contains("/pat/"))
         ) {
             return false
         }
         if ((errorCode == null || errorCode == -1) && desc.equals("net::ERR_FAILED", ignoreCase = true)) {
-            return false
+            if (!cleanPath.contains("/turnstile/")) {
+                return false
+            }
         }
         return true
     }
@@ -1477,31 +1473,26 @@ internal object AndroidVerificationEnginePolicy {
         return "unparsed"
     }
 
-    fun canOfferSmartAutoRecovery(
+    fun canOfferForceDirectRecovery(
         snapshot: EchRuntimeSnapshot,
         currentMode: EchRoutingMode = snapshot.mode
-    ): Boolean = currentMode == EchRoutingMode.SYSTEM_DEFAULT &&
-        snapshot.supported &&
+    ): Boolean = snapshot.supported &&
         !snapshot.active &&
-        !snapshot.vpnActive &&
-        !snapshot.upstreamFakeIpDetected &&
         snapshot.hasIpv4Route &&
+        !snapshot.vpnLockdownYielded &&
+        currentMode != EchRoutingMode.FORCE_DIRECT &&
         !snapshot.lastError.contains("native library", ignoreCase = true)
 
     fun describeChallengeWidgetSubresourceBlocked(
         vpnOrProxyActive: Boolean,
-        canEnableSmartEch: Boolean
-    ): String = when {
-        canEnableSmartEch ->
-            "验证组件加载受阻，当前内置智能直连已关闭，可开启「智能推荐」后重试。"
-        vpnOrProxyActive ->
-            "验证组件连接异常，请点击重新加载，或切换网络节点后重试。"
-        else ->
-            "验证组件连接中断，请检查网络或点击重新加载。"
+        canEnableSmartEch: Boolean = false,
+        canForceDirectEch: Boolean = false,
+        vpnLockdownYielded: Boolean = false
+    ): String = if (vpnLockdownYielded) {
+        "验证码加载受阻，可切换代理为全局模式重试"
+    } else {
+        "验证码加载受阻"
     }
-
-    fun describeDirectFailedWithEchDisabled(): String =
-        "无法连接到站点。当前未检测到 VPN/代理，且内置智能直连已关闭（跟随系统网络），可开启「智能推荐」直连后重试。"
 
     /**
      * Tracks newly minted `cf_clearance` cookies that are immediately rejected by subsequent challenged
@@ -1604,7 +1595,29 @@ data class AuthenticatedUserProfile(
     val trustLevel: Int = 1,
     val userTitle: String? = null,
     val canUseTemplates: Boolean? = null
-)
+) {
+    /**
+     * 自愈清洗历史版本因 `JSONObject.optString` 在 `JSONObject.NULL` 上落盘的 `"null"` 昵称、头衔与 `"/null"` 动画头像。
+     */
+    fun sanitized(): AuthenticatedUserProfile {
+        val cleanUsername = username.trim()
+        val cleanDisplay = LinuxDoSiteRules.sanitizeNullableJsonText(displayName)
+            ?.takeIf { it.isNotBlank() }
+            ?: cleanUsername
+        val cleanAvatar = LinuxDoSiteRules.sanitizeNullableJsonText(avatarTemplate)
+            ?.takeUnless { it.endsWith("/null", ignoreCase = true) || it.endsWith("/undefined", ignoreCase = true) }
+            .orEmpty()
+        val cleanAnimated = LinuxDoSiteRules.resolveAnimatedAvatarUrl(animatedAvatar)
+        val cleanTitle = LinuxDoSiteRules.sanitizeNullableJsonText(userTitle)
+        return copy(
+            username = cleanUsername,
+            displayName = cleanDisplay,
+            avatarTemplate = cleanAvatar,
+            animatedAvatar = cleanAnimated,
+            userTitle = cleanTitle
+        )
+    }
+}
 
 /**
  * 双引擎登录与会话认证管理器 (`UserApiKeyAuthManager`)：
@@ -1943,6 +1956,7 @@ object UserApiKeyAuthManager {
         profile: AuthenticatedUserProfile,
         rawCookies: String? = null
     ) {
+        val cleanProfile = profile.sanitized()
         expiredSessionUsername = null
         lastAuthenticatedAtEpochMs = System.currentTimeMillis()
         val prevUsername = currentUser?.username
@@ -1953,8 +1967,8 @@ object UserApiKeyAuthManager {
         // new session even for the same account and the same observed cookie.
         sessionGeneration++
         val previousId = currentUser?.userId ?: 0
-        val accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(profile.username, ignoreCase = true) ||
-            (previousId > 0 && profile.userId > 0 && previousId != profile.userId)
+        val accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(cleanProfile.username, ignoreCase = true) ||
+            (previousId > 0 && cleanProfile.userId > 0 && previousId != cleanProfile.userId)
         if (accountChanged) {
             fullProfileCache = null
             cachedUnreadNotificationCount = 0
@@ -1964,10 +1978,10 @@ object UserApiKeyAuthManager {
         if (hasValidWebSessionCookie()) {
             activeUserApiKey = null
         }
-        currentUser = profile
-        if (profile.userId > 0 && hasValidWebSessionCookie()) LinuxDoRepository.noteConfirmedLogin(explicit = true)
-        SavedAccounts.restoreExpiredDrafts(profile)
-        onPersistSession?.invoke(profile, activeUserApiKey)
+        currentUser = cleanProfile
+        if (cleanProfile.userId > 0 && hasValidWebSessionCookie()) LinuxDoRepository.noteConfirmedLogin(explicit = true)
+        SavedAccounts.restoreExpiredDrafts(cleanProfile)
+        onPersistSession?.invoke(cleanProfile, activeUserApiKey)
         SavedAccounts.captureCurrent()
         onAuthStateChanged?.invoke()
         bumpAuthStateTick()
@@ -2009,7 +2023,7 @@ object UserApiKeyAuthManager {
             trustLevel = trustLevel,
             userTitle = userTitle,
             canUseTemplates = canUseTemplates ?: currentUser?.takeUnless { accountChanged }?.canUseTemplates
-        )
+        ).sanitized()
         currentUser = updated
         onPersistSession?.invoke(updated, activeUserApiKey)
         SavedAccounts.captureCurrent()
@@ -2032,7 +2046,7 @@ object UserApiKeyAuthManager {
         activeUserApiKey = if (hasWebCookie) null else apiKey?.trim()?.takeIf { it.isNotEmpty() }
         // Android may still have the display name after losing both encrypted secrets.
         // Keep the saved account available for re-login, but do not authorize from a name.
-        currentUser = profile?.takeIf {
+        currentUser = profile?.sanitized()?.takeIf {
             it.username != "linuxdo_user" && (!NetworkRecoveryPolicy.androidEnabled || hasWebCookie || activeUserApiKey != null)
         }
         onAuthStateChanged?.invoke()
@@ -2065,8 +2079,9 @@ object UserApiKeyAuthManager {
         do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
         CookieSentinel.clearAuthCookiesOnly()
         if (!cookies.isNullOrBlank()) CookieSentinel.ingestRawCookieString(cookies, domain = "linux.do", hostOnly = true)
+        val cleanProfile = profile?.sanitized()
         activeUserApiKey = apiKey
-        currentUser = profile
+        currentUser = cleanProfile
         LinuxDoRepository.restoreReadTopics(reads)
         onPersistReadTopics?.invoke(reads.orEmpty())
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors)
@@ -2079,7 +2094,7 @@ object UserApiKeyAuthManager {
         runCatching { ChatReadCoordinator.onPersist?.invoke(chatReads.orEmpty()) }
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
-        onPersistSession?.invoke(profile, activeUserApiKey)
+        onPersistSession?.invoke(cleanProfile, activeUserApiKey)
         onUnreadCountChanged?.invoke(0)
         onAuthStateChanged?.invoke()
         bumpAuthStateTick()
@@ -4878,12 +4893,16 @@ object LinuxDoRepository {
             nowMs = now,
             isTelemetryPoll = isTelemetryPoll
         )
-        noteBackgroundChallengeCooldown(
-            isWrite = isWrite,
-            writeStreak = decision.writeStreak,
-            escalated = decision.invalidateClearance || decision.requestPrewarm,
-            nowMs = now
-        )
+        // Passive reading-time telemetry (`POST /topics/timings`) suspends `ScreenTrackEngine` itself for 90s;
+        // do NOT arm the global 30s `backgroundChallengeUntilMs` that starves normal background GETs.
+        if (!url.contains("/topics/timings", ignoreCase = true)) {
+            noteBackgroundChallengeCooldown(
+                isWrite = isWrite,
+                writeStreak = decision.writeStreak,
+                escalated = decision.invalidateClearance || decision.requestPrewarm,
+                nowMs = now
+            )
+        }
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
         }
@@ -5113,6 +5132,7 @@ object LinuxDoRepository {
         readRateLimitRecovery.reset()
         NetworkPolicyEngine.slidingWindowPacer.reset()
         NetworkPolicyEngine.echDirectMicroPacer.reset()
+        NetworkPolicyEngine.backgroundPacer.reset()
         NetworkPolicyEngine.apiTokenBucket.reset()
         NetworkPolicyEngine.mediaTokenBucket.reset()
         NetworkPolicyEngine.clearMediaCooldown()
@@ -5356,15 +5376,40 @@ object LinuxDoRepository {
         var attemptNumber = 1
         var lastPaceWaitMs = 0L
 
+        fun isExemptDirectLinkPreviewUrl(rawUrl: String): Boolean {
+            val base = rawUrl.substringBefore('?')
+            val rest = base.removePrefix("https://linux.do/t/")
+            if (rest == base || !rest.endsWith(".json")) return false
+            val idPart = rest.removeSuffix(".json")
+            return idPart.isNotEmpty() && idPart.all(Char::isDigit)
+        }
+
         suspend fun waitForApiSlot(): Boolean {
             val nowMs = System.currentTimeMillis()
+            if (NetworkRecoveryPolicy.enabled && isForegroundRequest && isReadMethod && !connectionProbe) {
+                NetworkPolicyEngine.backgroundPacer.noteForegroundNavigation(nowMs)
+            }
             val window = NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(nowMs)
             val bucket = NetworkPolicyEngine.apiTokenBucket.reserveDelayMs(nowMs = nowMs, cost = 1.0)
             val echMicro = NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(
                 echActive = EchRoutingPolicy.snapshot.active,
                 nowMs = nowMs
             )
-            val waitMs = maxOf(window, bucket, echMicro)
+            val bgLane = if (NetworkRecoveryPolicy.enabled &&
+                !isForegroundRequest &&
+                (isReadMethod || isSilentTiming) &&
+                !explicitAuthExchange &&
+                !isLogoutExempt &&
+                !isActiveSessionInvalidationProbe(sessionCheck)
+            ) {
+                NetworkPolicyEngine.backgroundPacer.reserveDelayMs(
+                    nowMs = nowMs,
+                    isExemptInteractiveBg = isExemptDirectLinkPreviewUrl(url)
+                )
+            } else {
+                0L
+            }
+            val waitMs = maxOf(window, bucket, echMicro, bgLane)
             if (waitMs >= deadline.remainingMs()) return false
             val before = System.nanoTime()
             if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
@@ -6184,27 +6229,36 @@ object LinuxDoRepository {
             ?: sameProfile?.id
             ?: (if (sameCachedUser) cachedAccount?.userId else null)
             ?: 0
-        val displayName = cu["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: sameProfile?.displayName?.takeIf { it.isNotBlank() }
-            ?: (if (sameCachedUser) cachedAccount?.displayName else null)
-            ?: uname
-        val rawSessionTpl = cu["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val displayName = if ("name" in cu) {
+            LinuxDoSiteRules.sanitizeNullableJsonText(cu["name"]?.jsonPrimitive?.contentOrNull) ?: uname
+        } else {
+            LinuxDoSiteRules.sanitizeNullableJsonText(sameProfile?.displayName)
+                ?: (if (sameCachedUser) LinuxDoSiteRules.sanitizeNullableJsonText(cachedAccount?.displayName) else null)
+                ?: uname
+        }
+        val rawSessionTpl = LinuxDoSiteRules.sanitizeNullableJsonText(cu["avatar_template"]?.jsonPrimitive?.contentOrNull).orEmpty()
         val avatarUrl = when {
             rawSessionTpl.isNotBlank() -> LinuxDoSiteRules.resolveUrl(rawSessionTpl)
             !sameProfile?.avatarTemplate.isNullOrBlank() -> sameProfile?.avatarTemplate.orEmpty()
             sameCachedUser -> cachedAccount?.avatarTemplate.orEmpty()
             else -> ""
         }
-        val animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(
-            cu["animated_avatar"]?.jsonPrimitive?.contentOrNull
-        ) ?: sameProfile?.animatedAvatar ?: if (sameCachedUser) cachedAccount?.animatedAvatar else null
+        val animatedAvatar = if ("animated_avatar" in cu) {
+            LinuxDoSiteRules.resolveAnimatedAvatarUrl(cu["animated_avatar"]?.jsonPrimitive?.contentOrNull)
+        } else {
+            LinuxDoSiteRules.resolveAnimatedAvatarUrl(sameProfile?.animatedAvatar)
+                ?: if (sameCachedUser) LinuxDoSiteRules.resolveAnimatedAvatarUrl(cachedAccount?.animatedAvatar) else null
+        }
         val trustLevel = cu["trust_level"]?.jsonPrimitive?.intOrNull
             ?: sameProfile?.trustLevel
             ?: (if (sameCachedUser) cachedAccount?.trustLevel else null)
             ?: 1
-        val title = cu["title"]?.jsonPrimitive?.contentOrNull
-            ?: sameProfile?.title
-            ?: (if (sameCachedUser) cachedAccount?.userTitle else null).orEmpty()
+        val title = if ("title" in cu) {
+            LinuxDoSiteRules.sanitizeNullableJsonText(cu["title"]?.jsonPrimitive?.contentOrNull).orEmpty()
+        } else {
+            LinuxDoSiteRules.sanitizeNullableJsonText(sameProfile?.title)
+                ?: (if (sameCachedUser) LinuxDoSiteRules.sanitizeNullableJsonText(cachedAccount?.userTitle) else null).orEmpty()
+        }
         synchronized(sessionReseedGuard) {
             if (!proof.current() || (manualImport && proof.key != authCheckKey())) return@withContext null
             noteConfirmedLogin(explicit = true)
@@ -7668,10 +7722,13 @@ object LinuxDoRepository {
         }
         onConfirmation(true)
         traceCheck("confirmed received=$confirmedAccount fallback=${checkedToken != initialToken}", sessionRes)
-        var displayName = cu["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: (if (sameCachedUser) cachedAccount?.displayName else null)
-            ?: currentUsername
-        val rawSessionTpl = cu["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        var displayName = if ("name" in cu) {
+            LinuxDoSiteRules.sanitizeNullableJsonText(cu["name"]?.jsonPrimitive?.contentOrNull) ?: currentUsername
+        } else {
+            (if (sameCachedUser) LinuxDoSiteRules.sanitizeNullableJsonText(cachedAccount?.displayName) else null)
+                ?: currentUsername
+        }
+        val rawSessionTpl = LinuxDoSiteRules.sanitizeNullableJsonText(cu["avatar_template"]?.jsonPrimitive?.contentOrNull).orEmpty()
         var avatarUrl = if (rawSessionTpl.isNotBlank()) {
             LinuxDoSiteRules.resolveUrl(rawSessionTpl)
         } else if (sameCachedUser) {
@@ -7679,14 +7736,19 @@ object LinuxDoRepository {
         } else {
             ""
         }
-        var animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(
-            cu["animated_avatar"]?.jsonPrimitive?.contentOrNull
-        ) ?: if (sameCachedUser) cachedAccount?.animatedAvatar else null
+        var animatedAvatar = if ("animated_avatar" in cu) {
+            LinuxDoSiteRules.resolveAnimatedAvatarUrl(cu["animated_avatar"]?.jsonPrimitive?.contentOrNull)
+        } else if (sameCachedUser) {
+            LinuxDoSiteRules.resolveAnimatedAvatarUrl(cachedAccount?.animatedAvatar)
+        } else null
         var trustLevel = cu["trust_level"]?.jsonPrimitive?.intOrNull
             ?: (if (sameCachedUser) cachedAccount?.trustLevel else null)
             ?: 1
-        var title = cu["title"]?.jsonPrimitive?.contentOrNull
-            ?: (if (sameCachedUser) cachedAccount?.userTitle else null).orEmpty()
+        var title = if ("title" in cu) {
+            LinuxDoSiteRules.sanitizeNullableJsonText(cu["title"]?.jsonPrimitive?.contentOrNull).orEmpty()
+        } else {
+            (if (sameCachedUser) LinuxDoSiteRules.sanitizeNullableJsonText(cachedAccount?.userTitle) else null).orEmpty()
+        }
         if (!sameSession()) return@withContext null
         NotificationReadCoordinator.ensureOwner(currentUsername)
         if (!includeProfile) {
@@ -7757,16 +7819,25 @@ object LinuxDoRepository {
                 if (uObj != null) {
                     communityScore = (uObj["gamification_score"] as? JsonPrimitive)?.longOrNull
                     if (userId <= 0) userId = uObj["id"]?.jsonPrimitive?.intOrNull ?: userId
-                    displayName = uObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { uname }
-                    val rawTpl = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull ?: ""
+                    if ("name" in uObj) {
+                        displayName = LinuxDoSiteRules.sanitizeNullableJsonText(uObj["name"]?.jsonPrimitive?.contentOrNull) ?: uname
+                    } else {
+                        displayName = displayName.ifBlank { uname }
+                    }
+                    val rawTpl = LinuxDoSiteRules.sanitizeNullableJsonText(uObj["avatar_template"]?.jsonPrimitive?.contentOrNull).orEmpty()
                     if (rawTpl.isNotBlank()) {
                         avatarUrl = LinuxDoSiteRules.resolveUrl(rawTpl)
                     }
-                    animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(
-                        uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull) ?: animatedAvatar
+                    if ("animated_avatar" in uObj) {
+                        animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(
+                            uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull
+                        )
+                    }
                     trustLevel = uObj["trust_level"]?.jsonPrimitive?.intOrNull ?: trustLevel
                     canChatUser = uObj["can_chat_user"]?.jsonPrimitive?.booleanOrNull ?: true
-                    title = uObj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: title
+                    if ("title" in uObj) {
+                        title = LinuxDoSiteRules.sanitizeNullableJsonText(uObj["title"]?.jsonPrimitive?.contentOrNull).orEmpty()
+                    }
                     bioExcerpt = uObj["bio_excerpt"]?.jsonPrimitive?.contentOrNull
                         ?.let { decodeDiscourseHtmlSnippet(it) }
                         ?.takeIf { it.isNotEmpty() }

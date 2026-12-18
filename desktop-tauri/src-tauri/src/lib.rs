@@ -438,6 +438,14 @@ async fn open_in_app_forum_panel(
 }
 
 #[tauri::command]
+async fn switch_to_force_direct_and_retry_site_window(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<ech_desktop::EchDesktopSnapshot, String> {
+    Ok(engine.switch_site_window_to_force_direct(&app).await)
+}
+
+#[tauri::command]
 async fn save_preferences(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
@@ -4956,6 +4964,7 @@ pub fn run() {
             save_binary_file,
             print_main_webview,
             save_preferences,
+            switch_to_force_direct_and_retry_site_window,
             record_read_floor,
             clear_read_history,
             clear_local_caches,

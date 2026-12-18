@@ -8,7 +8,8 @@ use crate::net_policy::{
     compute_bridge_timeouts, is_logout_exempt_from_session_recovery, is_transient_retryable_status, parse_retry_after_secs,
     transient_backoff_ms, AdaptiveTokenBucket, AttemptBudget, BackgroundChallengeTracker,
     BridgeTimeoutSpec, CallDeadline, Cf429AdaptiveClassifier, CfClearanceAuthority,
-    ChallengeLoopDetector, EchDirectMicroPacer, PriorityGate, RequestPriority, SlidingWindowPacer,
+    BackgroundRequestPacer, ChallengeLoopDetector, EchDirectMicroPacer, PriorityGate,
+    RequestPriority, SlidingWindowPacer,
     VerificationTimeline, VerifyCoordinator, VerifyPresentation, VERIFY_TYPING_QUIET_GUARD_MS,
 };
 use crate::forum_recovery::{ForumReadTarget, ReadResult};
@@ -906,6 +907,19 @@ extern "C" fn on_native_bridge_reply(request: i64, raw: *const c_char) {
                     }
                 });
             }
+        } else if parsed
+            .get("value")
+            .and_then(|v| v.get("forceEchDirect"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            if let Some(app) = GLOBAL_APP_HANDLE.get().cloned() {
+                tauri::async_runtime::spawn(async move {
+                    if let Some(engine) = app.try_state::<Arc<BridgeEngine>>() {
+                        let _ = engine.switch_site_window_to_force_direct(&app).await;
+                    }
+                });
+            }
         } else if let Some(net_sig) = parsed
             .get("value")
             .and_then(|v| v.get("networkChanged"))
@@ -1288,6 +1302,60 @@ impl VerificationTransport {
             && status["loading"] == false && status["documentPending"] != true
             && status["userReloading"] != true && status["cancelled"] != true
     }
+
+    /// Fast broken-challenge detector (3.2s+) active across ALL SiteWindow kinds (Verification,
+    /// Login, and OTP callback) so users stuck behind a split-routed proxy immediately get a
+    /// one-click "切换内置直连并重试" rescue instead of staring at a blank spinner for 300s.
+    fn broken_tunnel_fast(
+        &mut self,
+        status: &Value,
+        tunnel: Option<(Duration, &str)>,
+        age: Duration,
+        saw_challenge: bool,
+    ) -> bool {
+        self.interaction |= status["interactiveRequired"] == true;
+        if self.interaction || status["cancelled"] == true || status["userReloading"] == true {
+            return false;
+        }
+        let Some((_, stage)) = tunnel else { return false };
+        if stage == "exchanged" {
+            return false;
+        }
+        if !matches!(
+            stage,
+            "closed_before_reply"
+                | "connect_failed"
+                | "connect_timeout"
+                | "connect_rejected"
+                | "io_error"
+        ) {
+            return false;
+        }
+        age >= Duration::from_millis(3_200)
+            && (status["mainFrameChallenge"] == true || saw_challenge)
+    }
+}
+
+struct SiteWindowRescueGuard<'a> {
+    app: &'a AppHandle,
+}
+
+impl Drop for SiteWindowRescueGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.app.emit("lindo://site-window-rescue", json!({ "visible": false }));
+    }
+}
+
+fn is_exempt_interactive_bg_url(url: &str) -> bool {
+    let base = url.split('?').next().unwrap_or(url);
+    if let Some(rest) = base.strip_prefix("https://linux.do/t/") {
+        if let Some(id_part) = rest.strip_suffix(".json") {
+            if !id_part.is_empty() && id_part.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 struct ConfirmedGuestSession {
@@ -1478,6 +1546,7 @@ pub struct BridgeEngine {
     media_sem: Semaphore,
     sliding_pacer: StdMutex<SlidingWindowPacer>,
     ech_micro_pacer: StdMutex<EchDirectMicroPacer>,
+    bg_pacer: StdMutex<BackgroundRequestPacer>,
     api_pacer: StdMutex<AdaptiveTokenBucket>,
     media_pacer: StdMutex<AdaptiveTokenBucket>,
     active_fg_requests: AtomicUsize,
@@ -1496,6 +1565,7 @@ pub struct BridgeEngine {
     media_cache: StdMutex<MediaCacheState>,
     media_inflight: StdMutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Result<ForumMediaPayload, String>>>>>>,
     verify_event_notify: Notify,
+    site_window_force_direct_reload: AtomicU64,
 }
 
 struct FgRequestGuard<'a>(&'a AtomicUsize);
@@ -2579,6 +2649,7 @@ impl BridgeEngine {
             media_sem: Semaphore::new(2),
             sliding_pacer: StdMutex::new(SlidingWindowPacer::new(6, Duration::from_secs(3))),
             ech_micro_pacer: StdMutex::new(EchDirectMicroPacer::default()),
+            bg_pacer: StdMutex::new(BackgroundRequestPacer::default()),
             api_pacer: StdMutex::new(AdaptiveTokenBucket::new(6.0, 2.0, 0.8, 2.0)),
             media_pacer: StdMutex::new(AdaptiveTokenBucket::new(3.0, 2.0, 0.8, 2.5)),
             active_fg_requests: AtomicUsize::new(0),
@@ -2638,7 +2709,32 @@ impl BridgeEngine {
             media_cache: StdMutex::new(MediaCacheState::default()),
             media_inflight: StdMutex::new(HashMap::new()),
             verify_event_notify: Notify::new(),
+            site_window_force_direct_reload: AtomicU64::new(0),
         })
+    }
+
+    pub async fn switch_site_window_to_force_direct(
+        &self,
+        app: &AppHandle,
+    ) -> crate::ech_desktop::EchDesktopSnapshot {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.preferences.ech_routing_mode != "ech_force_direct" {
+                st.preferences.ech_routing_mode = "ech_force_direct".to_string();
+                save_state(&st);
+            }
+        }
+        self.on_ech_mode_switched(app).await;
+        self.site_window_force_direct_reload.fetch_add(1, Ordering::AcqRel);
+        self.verify_event_notify.notify_waiters();
+        let snap = crate::ech_desktop::current_snapshot();
+        if snap.vpn_yielded {
+            let _ = app.emit(
+                "lindo://auth-notice",
+                "当前全局 TUN 拦截了物理直连，请将代理临时切为全局模式（Global）后重试。",
+            );
+        }
+        snap
     }
 
     pub fn notify_verify_event(&self) {
@@ -2873,41 +2969,18 @@ impl BridgeEngine {
         (sig, env_str, ech_mode)
     }
 
-    fn emit_challenge_loop_hint_if_changed(&self, app: &AppHandle) {
-        let (sig, env_str, ech_mode) = self.current_loop_hint_context();
-        let visible = self
-            .challenge_loop_detector
-            .lock()
-            .unwrap()
-            .should_show_hint(&sig, now_epoch_ms());
-        let prev = self.last_loop_hint_visible.swap(visible, Ordering::AcqRel);
-        if visible || prev {
-            let _ = app.emit(
-                "lindo://challenge-loop-hint",
-                json!({
-                    "visible": visible,
-                    "env": env_str,
-                    "echMode": ech_mode,
-                }),
-            );
-        }
+    fn emit_challenge_loop_hint_if_changed(&self, _app: &AppHandle) {
+        // Keep challenge_loop_detector telemetry for diagnostic reports without popping UI guidance.
+        self.last_loop_hint_visible.store(false, Ordering::Release);
     }
 
-    pub fn dismiss_challenge_loop_hint(&self, app: &AppHandle) {
-        let (sig, env_str, ech_mode) = self.current_loop_hint_context();
+    pub fn dismiss_challenge_loop_hint(&self, _app: &AppHandle) {
+        let (sig, _, _) = self.current_loop_hint_context();
         self.challenge_loop_detector
             .lock()
             .unwrap()
             .dismiss_hint(&sig, now_epoch_ms());
         self.last_loop_hint_visible.store(false, Ordering::Release);
-        let _ = app.emit(
-            "lindo://challenge-loop-hint",
-            json!({
-                "visible": false,
-                "env": env_str,
-                "echMode": ech_mode,
-            }),
-        );
     }
 
     /// 切网 / VPN / 系统代理切换实时自愈（由 macOS NWPathMonitor 或 Windows 代理监听驱动）：
@@ -4769,6 +4842,9 @@ impl BridgeEngine {
                     rate_limit_epoch_at_dispatch = rt.rate_limit_epoch;
                 }
                 let now_pace = Instant::now();
+                if !is_background && !connection_probe {
+                    self.bg_pacer.lock().unwrap().note_foreground(now_pace);
+                }
                 let min_floor = if is_background || is_timings_req { 1.6 } else { 0.0 };
                 let window_wait = self.sliding_pacer.lock().unwrap().reserve(now_pace);
                 let bucket_wait = self.api_pacer.lock().unwrap().reserve(now_pace, min_floor);
@@ -4777,6 +4853,14 @@ impl BridgeEngine {
                     .lock()
                     .unwrap()
                     .reserve(crate::ech_desktop::current_snapshot().active, now_pace);
+                let bg_lane_wait = if is_background && (!is_write || is_timings_req) {
+                    self.bg_pacer
+                        .lock()
+                        .unwrap()
+                        .reserve(now_pace, is_exempt_interactive_bg_url(url))
+                } else {
+                    Duration::ZERO
+                };
                 // The low-priority gate serializes background dispatch, but
                 // fast replies can still bunch up on resume. Overlap all waits.
                 let poll_wait = if passive_poll {
@@ -4784,10 +4868,20 @@ impl BridgeEngine {
                 } else {
                     Duration::ZERO
                 };
-                let pace_wait = window_wait.max(bucket_wait).max(ech_micro_wait).max(poll_wait);
+                let pace_wait = window_wait
+                    .max(bucket_wait)
+                    .max(ech_micro_wait)
+                    .max(bg_lane_wait)
+                    .max(poll_wait);
                 if !pace_wait.is_zero() {
                     pace_wait_ms += pace_wait.as_millis() as u64;
                     tokio::time::sleep(pace_wait).await;
+                    if is_background {
+                        let rt = self.inner.lock().unwrap();
+                        if let Some(response) = dispatch_backoff(&rt) {
+                            return Ok(response);
+                        }
+                    }
                 }
                 let pending = self.verify_coord.lock().unwrap().pending_forum_read();
                 if let Some(pending) = pending {
@@ -6956,8 +7050,7 @@ impl BridgeEngine {
                     rt.pause_background(Instant::now() + Duration::from_secs(30));
                 }
                 let _ = app.emit("lindo://cf-attention-needed", true);
-                let _ = app.emit("lindo://auth-notice",
-                    "验证组件多次连接失败，已暂停本次验证。请检查网络及系统代理设置，连接恢复后再试。");
+                let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
                 return Ok(false);
             }
             Ok(SiteWindowResult::OriginReachedWithoutChallenge) => {
@@ -7121,27 +7214,6 @@ impl BridgeEngine {
         }
     }
 
-    fn site_window_stall_guidance(
-        changed_route: bool,
-        challenge_tunnel_stage: Option<&str>,
-        snap: &crate::ech_desktop::EchDesktopSnapshot,
-    ) -> &'static str {
-        if changed_route {
-            "验证期间网络发生变化。请待网络稳定后重试，或关闭窗口重新发起验证。"
-        } else if matches!(
-            challenge_tunnel_stage,
-            Some("connect_failed" | "connect_timeout" | "connect_rejected" | "closed_before_reply")
-        ) {
-            "验证组件（challenges.cloudflare.com）连接失败。若开启了代理或 TUN，请确保 challenges.cloudflare.com 与 linux.do 走同一可用节点；也可在设置中切换网络连接模式后重试。"
-        } else if snap.proxy_or_vpn_active || snap.tun_active || !snap.http_proxy.is_empty() {
-            "验证反复刷新无法通过：检测到系统代理或 TUN 已开启。请确认代理规则中 linux.do 与 challenges.cloudflare.com 走同一固定节点（勿直连分流或负载均衡），或暂时关闭代理/TUN 改用内置直连重试。"
-        } else if snap.active {
-            "验证长时间无响应。请检查网络连接后重试，也可在「设置 → 网络连接模式」选择「跟随系统网络」。"
-        } else {
-            "站点仍在验证。若验证框长时间未加载或反复刷新，请检查代理分流规则或切换网络后重试。"
-        }
-    }
-
     fn should_skip_verify_evaluate(status: &Value, needs_user: bool) -> bool {
         status["documentPending"] == true || (!needs_user && Self::main_frame_status_blocks_verification(status))
     }
@@ -7289,8 +7361,12 @@ impl BridgeEngine {
         let mut leaving = self.next_nav_nonce();
         let window_id = self.nav_nonce_seq.load(Ordering::Acquire);
         self.stamp_leaving_nonce(&leaving).await;
-        let opened = Instant::now();
+        let _rescue_guard = SiteWindowRescueGuard { app };
+        let opened_offset_ms = AtomicU64::new(started.elapsed().as_millis() as u64);
+        let opened_instant = || started + Duration::from_millis(opened_offset_ms.load(Ordering::Acquire));
         let mut transport = VerificationTransport::default();
+        let mut seen_reload_seq = self.site_window_force_direct_reload.load(Ordering::Acquire);
+        let mut rescue_emitted = false;
         native_call("navigate", json!({ "url": target }), 10).await?;
         let show = || native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8);
         let mut shown = Self::present_site_window(needs_user, false, false, Duration::ZERO);
@@ -7325,13 +7401,14 @@ impl BridgeEngine {
             SiteWindow::ImportedAccount(_) => "account",
             SiteWindow::Verification => "verification",
         };
-        let initial_route = self.bootstrap_route_generation.load(Ordering::Acquire);
+        let initial_route = AtomicU64::new(self.bootstrap_route_generation.load(Ordering::Acquire));
         let mut last_observation = None;
         let mut challenge_stall_start: Option<Instant> = None;
         let mut warned = false;
         let mut report_observation = |reason: &'static str, status: &Value, probe: &Value| {
             let route = self.bootstrap_route_generation.load(Ordering::Acquire);
-            let tunnel = lindo_ech::proxy::challenge_tunnel_since(opened);
+            let opened_at = opened_instant();
+            let tunnel = lindo_ech::proxy::challenge_tunnel_since(opened_at);
             let observation = (reason, status["mainFrameStatus"].as_u64(), route, tunnel,
                 status["subframeBlocked"].as_u64().unwrap_or(0) > 0,
                 status["subframeAllowed"].as_u64().unwrap_or(0) > 0);
@@ -7341,7 +7418,7 @@ impl BridgeEngine {
             } else if matches!(reason, "forum" | "ready" | "login" | "forum_with_idle_widget") {
                 challenge_stall_start = None;
             }
-            let changed_route = route != initial_route;
+            let changed_route = route != initial_route.load(Ordering::Acquire);
             let stalled = !warned && status["cancelled"] != true
                 && in_challenge_stall
                 && challenge_stall_start.is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
@@ -7353,18 +7430,16 @@ impl BridgeEngine {
                 evidence["window"] = json!(window_id);
                 evidence["mode"] = json!(kind);
                 evidence["state"] = json!(reason);
-                evidence["sinceOpenMs"] = json!(opened.elapsed().as_millis());
+                evidence["sinceOpenMs"] = json!(opened_at.elapsed().as_millis());
                 evidence["routeChanged"] = json!(changed_route);
                 evidence["challengeTunnel"] = json!(challenge_stage);
                 evidence["tunnelStartMs"] = json!(tunnel.map(|(t, _)| t.as_millis()));
-                evidence["tunnelAgeMs"] = json!(tunnel.map(|(t, _)| opened.elapsed().saturating_sub(t).as_millis()));
+                evidence["tunnelAgeMs"] = json!(tunnel.map(|(t, _)| opened_at.elapsed().saturating_sub(t).as_millis()));
                 evidence["echActive"] = json!(ech_snap.active);
                 evidence["tun"] = json!(ech_snap.tun_active);
                 evidence["proxyOrVpn"] = json!(ech_snap.proxy_or_vpn_active);
                 if stalled {
                     warned = true;
-                    let hint = Self::site_window_stall_guidance(changed_route, challenge_stage, &ech_snap);
-                    let _ = app.emit("lindo://auth-notice", hint);
                 }
                 emit_diag(app, if stalled { "WARN" } else { "INFO" }, "AUTH", "SiteWindow",
                     if stalled { "站点确认停留超过 18 秒" } else { "安全确认窗口页面状态" },
@@ -7372,12 +7447,44 @@ impl BridgeEngine {
             }
         };
         emit_diag(app, "INFO", "AUTH", "SiteWindow", "已开始加载站点页面",
-            Some(&format!("mode={kind} window={window_id} openMs={}", opened.duration_since(started).as_millis())));
+            Some(&format!("mode={kind} window={window_id} openMs={}", opened_instant().duration_since(started).as_millis())));
         let deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             tokio::select! {
                 _ = self.verify_event_notify.notified() => {}
                 _ = tokio::time::sleep(next_poll_delay) => {}
+            }
+            let cur_reload_seq = self.site_window_force_direct_reload.load(Ordering::Acquire);
+            if cur_reload_seq != seen_reload_seq {
+                seen_reload_seq = cur_reload_seq;
+                initial_route.store(self.bootstrap_route_generation.load(Ordering::Acquire), Ordering::Release);
+                opened_offset_ms.store(started.elapsed().as_millis() as u64, Ordering::Release);
+                transport = VerificationTransport::default();
+                rescue_emitted = false;
+                saw_challenge = false;
+                challenge_active = false;
+                settled_subpath_non_forum_ticks = 0;
+                let _ = app.emit("lindo://site-window-rescue", json!({ "visible": false }));
+                let _ = native_call(
+                    "setRescueButton",
+                    json!({ "visible": false, "login": needs_user }),
+                    2,
+                )
+                .await;
+                leaving = self.next_nav_nonce();
+                self.stamp_leaving_nonce(&leaving).await;
+                check = make_login_check(&leaving);
+                emit_diag(
+                    app,
+                    "INFO",
+                    "AUTH",
+                    "SiteWindow",
+                    "已切换至强制内置直连并原地重载站点页面",
+                    Some(&format!("mode={kind}")),
+                );
+                native_call("navigate", json!({ "url": target }), 10).await?;
+                next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                continue;
             }
             let status = native_call("status", json!({}), 5).await?;
             let closed = status["cancelled"] == true;
@@ -7420,19 +7527,66 @@ impl BridgeEngine {
                 next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
                 continue;
             }
-            if !needs_user && initial_route == self.bootstrap_route_generation.load(Ordering::Acquire)
-                && transport.stalled(&status, lindo_ech::proxy::challenge_tunnel_since(opened), opened.elapsed())
+            let opened_at = opened_instant();
+            let cur_tunnel = lindo_ech::proxy::challenge_tunnel_since(opened_at);
+            let route_stable = initial_route.load(Ordering::Acquire) == self.bootstrap_route_generation.load(Ordering::Acquire);
+            if !closed
+                && !rescue_emitted
+                && route_stable
+                && transport.broken_tunnel_fast(&status, cur_tunnel, opened_at.elapsed(), saw_challenge)
+            {
+                let ech_snap = crate::ech_desktop::current_snapshot();
+                let can_force_direct = ech_snap.supported
+                    && !ech_snap.active
+                    && !ech_snap.vpn_yielded
+                    && ech_snap.mode != "ech_force_direct";
+                if !shown {
+                    show().await?;
+                    shown = true;
+                }
+                rescue_emitted = true;
+                let _ = app.emit(
+                    "lindo://site-window-rescue",
+                    json!({
+                        "visible": true,
+                        "mode": kind,
+                        "canForceDirect": can_force_direct,
+                        "vpnYielded": ech_snap.vpn_yielded,
+                        "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
+                        "tunActive": ech_snap.tun_active,
+                    }),
+                );
+                let _ = native_call(
+                    "setRescueButton",
+                    json!({ "visible": can_force_direct, "login": needs_user }),
+                    2,
+                )
+                .await;
+                emit_diag(
+                    app,
+                    "WARN",
+                    "AUTH",
+                    "SiteWindow",
+                    "检测到验证码组件连接被阻断，已展示一键切换直连救援",
+                    Some(&format!(
+                        "mode={kind} canForceDirect={can_force_direct} stage={:?}",
+                        cur_tunnel.map(|(_, s)| s)
+                    )),
+                );
+            }
+            if !needs_user && route_stable
+                && transport.stalled(&status, cur_tunnel, opened_at.elapsed())
             {
                 report_observation("transport_stalled", &status, &Value::Null);
                 return Ok(SiteWindowResult::TransportStalled);
             }
             if !closed && !shown && Self::present_site_window(false, status["interactiveRequired"] == true,
-                status["mainFrameChallenge"] == true || challenge_active, opened.elapsed()) {
+                status["mainFrameChallenge"] == true || challenge_active, opened_at.elapsed()) {
                 show().await?;
                 shown = true;
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
                     Some(&format!("elapsedMs={} challenge={saw_challenge} interactive={}",
-                        opened.elapsed().as_millis(), status["interactiveRequired"] == true)));
+                        opened_at.elapsed().as_millis(), status["interactiveRequired"] == true)));
             }
             // Until the new document commits, WebKit can still return the previous
             // forum's DOM. Do not treat it as a completed login or verification.
@@ -7669,13 +7823,13 @@ impl BridgeEngine {
                     show().await?;
                     shown = true;
                     emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
-                        Some(&format!("elapsedMs={} challenge={saw_challenge} widget=true", opened.elapsed().as_millis())));
+                        Some(&format!("elapsedMs={} challenge={saw_challenge} widget=true", opened_instant().elapsed().as_millis())));
                 }
                 if connection_result == Some(true) {
                     // The manual interaction is finished. A separate account check can take seconds.
                     native_call("hide", json!({}), 5).await?;
                     emit_diag(app, "INFO", "AUTH", "SiteWindow", "站点已返回论坛页面",
-                        Some(&format!("panelShown={shown} elapsedMs={}", opened.elapsed().as_millis())));
+                        Some(&format!("panelShown={shown} elapsedMs={}", opened_instant().elapsed().as_millis())));
                 }
                 // Only probe guest-session expiry AFTER verification reached a real forum document
                 // (never block the verification loop up to 40s while a Turnstile widget is still active).
@@ -7766,7 +7920,7 @@ impl BridgeEngine {
             return Ok(SiteWindowResult::Completed);
         }
         emit_diag(app, "WARN", "AUTH", "SiteWindow", "站点窗口等待超时",
-            Some(&format!("mode={kind} elapsedMs={}", opened.elapsed().as_millis())));
+            Some(&format!("mode={kind} elapsedMs={}", opened_instant().elapsed().as_millis())));
         if identity_ready_since.is_some() {
             return Err("站点已识别账号，但浏览器尚未保存登录会话，请重新打开登录".into());
         }
@@ -9660,6 +9814,51 @@ mod tests {
             assert!(needs_window(status, false).is_err());
         }
     }
+
+    #[test]
+    fn verification_transport_broken_tunnel_fast_triggers_for_login_and_otp_after_3200ms() {
+        let mut transport = VerificationTransport::default();
+        let blocked_status = json!({
+            "mainFrameChallenge": true,
+            "interactiveRequired": false,
+            "cancelled": false,
+            "userReloading": false
+        });
+        assert!(!transport.broken_tunnel_fast(
+            &blocked_status,
+            Some((Duration::from_millis(400), "closed_before_reply")),
+            Duration::from_millis(2_500),
+            true
+        ));
+        assert!(transport.broken_tunnel_fast(
+            &blocked_status,
+            Some((Duration::from_millis(400), "closed_before_reply")),
+            Duration::from_millis(3_200),
+            true
+        ));
+        assert!(!transport.broken_tunnel_fast(
+            &blocked_status,
+            Some((Duration::from_millis(400), "exchanged")),
+            Duration::from_millis(5_000),
+            true
+        ));
+        let interactive_status = json!({
+            "mainFrameChallenge": true,
+            "interactiveRequired": true,
+            "cancelled": false,
+            "userReloading": false
+        });
+        assert!(!transport.broken_tunnel_fast(
+            &interactive_status,
+            Some((Duration::from_millis(400), "closed_before_reply")),
+            Duration::from_millis(5_000),
+            true
+        ));
+        assert!(is_exempt_interactive_bg_url("https://linux.do/t/3379845.json"));
+        assert!(is_exempt_interactive_bg_url("https://linux.do/t/3379845.json?foo=1"));
+        assert!(!is_exempt_interactive_bg_url("https://linux.do/notifications.json"));
+        assert!(!is_exempt_interactive_bg_url("https://linux.do/topics/timings"));
+    }
     use super::*;
 
     #[tokio::test]
@@ -10545,21 +10744,6 @@ mod tests {
             BridgeEngine::verify_poll_interval_for_state(true, false, false, true),
             Duration::from_millis(100)
         );
-
-        // Stall guidance distinguishes route changes, Turnstile tunnel failures, TUN/proxy split-routing, and EchDirect.
-        let mut snap = crate::ech_desktop::EchDesktopSnapshot::default();
-        assert!(BridgeEngine::site_window_stall_guidance(true, None, &snap).contains("网络发生变化"));
-        assert!(BridgeEngine::site_window_stall_guidance(false, Some("closed_before_reply"), &snap).contains("challenges.cloudflare.com"));
-        assert!(BridgeEngine::site_window_stall_guidance(false, Some("connect_timeout"), &snap).contains("连接失败"));
-        snap.proxy_or_vpn_active = true;
-        snap.tun_active = true;
-        assert!(BridgeEngine::site_window_stall_guidance(false, Some("exchanged"), &snap).contains("系统代理或 TUN"));
-        snap.proxy_or_vpn_active = false;
-        snap.tun_active = false;
-        snap.active = true;
-        assert!(BridgeEngine::site_window_stall_guidance(false, None, &snap).contains("跟随系统网络"));
-        snap.active = false;
-        assert!(BridgeEngine::site_window_stall_guidance(false, None, &snap).contains("站点仍在验证"));
 
         // Sub-path non-challenge 403/404/410 redirects once to forum root without weakening root or challenge gates.
         assert!(BridgeEngine::should_fallback_verify_subpath_to_root(

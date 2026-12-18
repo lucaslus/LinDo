@@ -356,6 +356,31 @@ class NetworkPolicyEngineTddTest {
         assertNotEquals(wifiVpn, directWifi)
         assertNotEquals(wifiVpn, changedDnsVpn)
 
+        // Router RA IPv6 link-local DNS additions/removals & DNS order jitter must normalize identically
+        val withLinkLocal = NetworkPolicyEngine.normalizeEffectiveNetworkSignature(
+            "wifi|wlan0|10.10.10.1,114.114.114.114,fe80::face:21ff:fe5a:b20b%wlan0"
+        )
+        val withoutLinkLocalReordered = NetworkPolicyEngine.normalizeEffectiveNetworkSignature(
+            "wifi|wlan0|114.114.114.114,10.10.10.1"
+        )
+        assertEquals(withLinkLocal, withoutLinkLocalReordered)
+        assertEquals("wifi|wlan0|10.10.10.1,114.114.114.114", withLinkLocal)
+        assertEquals(
+            "wifi|wlan0|linklocal",
+            NetworkPolicyEngine.normalizeEffectiveNetworkSignature("wifi|wlan0|fe80::1%wlan0")
+        )
+
+        // Background lane pacer spaces passive bursts by 1500ms, yields 2000ms after foreground nav, and exempts interactive previews
+        val bgPacer = do_.linux.lindo.core.network.BackgroundRequestPacer()
+        assertEquals(0L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
+        assertEquals(1_500L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
+        assertEquals(3_000L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
+        assertEquals(4_500L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
+        assertEquals(0L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = true))
+        bgPacer.reset()
+        bgPacer.noteForegroundNavigation(nowMs = 20_000L)
+        assertEquals(2_000L, bgPacer.reserveDelayMs(nowMs = 20_000L, isExemptInteractiveBg = false))
+
         // Compact verification card height must fit full native Turnstile /challenge without clipping
         val compactH = do_.linux.lindo.ui.computeVerificationCardHeightDp(maxHeightDp = 820f, expanded = false)
         assertTrue(compactH >= 380f, "Compact card height ($compactH) must accommodate native CF /challenge page")

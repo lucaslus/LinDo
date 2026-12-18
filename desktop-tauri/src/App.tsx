@@ -22,7 +22,6 @@ import { LinDoIcons } from "./components/LinDoIcons";
 import { ensureGlobalImeTracking, isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "./lib/imeGuard";
 import type {
   CategoryMeta,
-  ChallengeLoopHintEvent,
   ComposerLaunchRequest,
   CustomTopDateRange,
   DesktopUpdateInfo,
@@ -37,6 +36,7 @@ import type {
   ReaderPaperMode,
   ReaderWidthMode,
   SavedAccountEntry,
+  SiteWindowRescueEvent,
   TopPeriod,
   TopicDetailModel,
   TopicSummary,
@@ -51,7 +51,6 @@ import {
   clearExpiredNoticeInRust,
   deleteCloudDraft,
   deleteLocalDraftInRust,
-  dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
   currentRecoveryEpoch,
@@ -100,6 +99,7 @@ import {
   type InteractiveVerifyOptions,
   startBrowserOneClickAuth,
   switchSavedAccount,
+  switchToForceDirectAndRetrySiteWindow,
   triggerInteractiveVerifyOnce,
 } from "./lib/api";
 import {
@@ -735,7 +735,8 @@ export const App: React.FC = () => {
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
   }, [communityOwner, chatUnreadCount, switchingBusy]);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
-  const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
+  const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
+  const [rescueSwitching, setRescueSwitching] = useState(false);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
@@ -2898,13 +2899,15 @@ export const App: React.FC = () => {
           if (needed) setCfAttentionDismissed(false);
         }),
         listen("lindo://cf-origin-without-challenge", () => {
-          setGlobalNotice("已连接到站点，本轮没有可完成的安全验证");
+          setGlobalNotice("已连接到站点");
         }),
-        listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
+        listen<SiteWindowRescueEvent>("lindo://site-window-rescue", (ev) => {
           if (ev.payload?.visible) {
-            setChallengeLoopHint(ev.payload);
+            setSiteWindowRescue(ev.payload);
+            setRescueSwitching(false);
           } else {
-            setChallengeLoopHint(null);
+            setSiteWindowRescue(null);
+            setRescueSwitching(false);
           }
         }),
         listen<VerifyPillEvent>("lindo://verify-pill", ({ payload }) => {
@@ -6614,76 +6617,76 @@ export const App: React.FC = () => {
           </div>
         )}
 
-      {/* 代理出口频繁触发验证的轻量一次性引导卡（按网络签名 24h 可关闭，不打断浏览） */}
-      {challengeLoopHint?.visible && !authCompleting && !switchingBusy && (
-        <div
-          data-testid="challenge-loop-guidance"
-          className="fixed bottom-16 right-5 z-[46] w-[336px] max-w-[calc(100vw-2.5rem)] rounded-2xl p-3.5 shadow-xl"
-          style={{
-            backgroundColor: "color-mix(in srgb, var(--card-surface) 96%, transparent)",
-            backdropFilter: "blur(14px)",
-            WebkitBackdropFilter: "blur(14px)",
-            border: "0.5px solid var(--hairline)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          <div className="flex items-start gap-2.5">
+      {/* 验证/登录/OTP 窗口检测到验证码连接被阻断时的极简救援条 */}
+      {siteWindowRescue?.visible &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-testid="site-window-rescue-card"
+            className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-full py-2 pl-3.5 pr-2 shadow-2xl"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--card-surface) 97%, transparent)",
+              backdropFilter: "blur(16px)",
+              WebkitBackdropFilter: "blur(16px)",
+              border: "0.5px solid var(--hairline)",
+              color: "var(--ink-primary)",
+            }}
+          >
             <LinDoIcons.ShieldCheck
               size={15}
-              className="mt-0.5 shrink-0"
+              className="shrink-0"
               style={{ color: "var(--brand-gold)" }}
             />
-            <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] font-semibold leading-snug">
-                近期多次触发站点验证
-              </div>
-              <p
-                className="mt-1 text-[11.8px] leading-relaxed"
-                style={{ color: "var(--ink-secondary)" }}
+            <span className="min-w-0 text-[12.2px] font-medium leading-snug">
+              {siteWindowRescue.vpnYielded
+                ? "验证码加载受阻，可切换代理为全局模式重试"
+                : "验证码加载受阻"}
+            </span>
+            {siteWindowRescue.canForceDirect && (
+              <button
+                type="button"
+                data-testid="site-window-rescue-force-direct-btn"
+                disabled={rescueSwitching}
+                onClick={() => {
+                  setRescueSwitching(true);
+                  void switchToForceDirectAndRetrySiteWindow()
+                    .then((snap) => {
+                      setPreferences((prev) => ({ ...prev, echRoutingMode: "ech_force_direct" }));
+                      if (!snap?.vpnYielded) {
+                        setSiteWindowRescue(null);
+                        setGlobalNotice("已切换内置直连");
+                      } else {
+                        setSiteWindowRescue((prev) =>
+                          prev ? { ...prev, canForceDirect: false, vpnYielded: true } : prev
+                        );
+                      }
+                    })
+                    .catch((err) => {
+                      setGlobalNotice(extractTauriErrorMessage(err, "切换内置直连失败，请重试"));
+                    })
+                    .finally(() => setRescueSwitching(false));
+                }}
+                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-semibold cursor-pointer disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  color: "var(--on-accent, #111318)",
+                }}
               >
-                {challengeLoopHint.env === "fake_ip"
-                  ? "检测到透明代理（Fake-IP），当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
-                  : challengeLoopHint.env === "tun"
-                    ? "当前使用 TUN / 全局代理，网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
-                    : challengeLoopHint.env === "system_proxy"
-                      ? "当前使用系统代理，网络出口可能波动，建议切换更稳定的代理节点或稍后再试。"
-                      : challengeLoopHint.echMode !== "system_default"
-                        ? "当前为直连/ECH 通道（已自动为您切换边缘节点）；若路由器已开启透明代理（Redir-Host），建议在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志以便排查。"
-                        : "建议稍缓连续刷新或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。"}
-              </p>
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void openUrl(
-                      "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
-                    ).catch(() => {});
-                  }}
-                  className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--subtle-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--ink-primary)",
-                  }}
-                >
-                  查看排查方法
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChallengeLoopHint(null);
-                    void dismissChallengeLoopHint().catch(() => {});
-                  }}
-                  className="ml-auto rounded-lg px-2 py-1 text-[11.5px] cursor-pointer"
-                  style={{ color: "var(--ink-tertiary)" }}
-                >
-                  不再提示
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                {rescueSwitching ? "切换中…" : "切换内置直连"}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setSiteWindowRescue(null)}
+              className="lindo-interactive flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              <LinDoIcons.Close size={13} />
+            </button>
+          </div>,
+          document.body
+        )}
 
       {/* 全局通知 Toast */}
       {globalNotice && (

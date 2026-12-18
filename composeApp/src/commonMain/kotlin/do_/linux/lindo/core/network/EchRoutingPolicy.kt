@@ -16,6 +16,11 @@ enum class EchRoutingMode(
         labelZh = "智能推荐",
         descZh = "无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启"
     ),
+    FORCE_DIRECT(
+        prefValue = "ech_force_direct",
+        labelZh = "强制直连",
+        descZh = "开启代理或 VPN 时仍强制启用内置 DoH + ECH 物理直连，绕过异常代理分流；切换实时生效，无需重启"
+    ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
         labelZh = "跟随系统网络",
@@ -25,6 +30,7 @@ enum class EchRoutingMode(
     companion object {
         // Old direct-only preferences inherit the same proxy/VPN safeguards as smart mode.
         fun fromPref(raw: String?): EchRoutingMode = when (raw?.trim()?.lowercase()) {
+            "ech_force_direct", "force_direct" -> FORCE_DIRECT
             "system_default" -> SYSTEM_DEFAULT
             "ech_priority", "direct_only", "smart_bypass", "smart_auto" -> SMART_AUTO
             else -> SMART_AUTO
@@ -145,19 +151,39 @@ fun isFakeOrTunIpv4String(ip: String?): Boolean {
     return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
 }
 
-/** Only smart mode on an unproxied IPv4 route may start the direct ECH gateway. */
+/**
+ * Pure routing decision for the native BoringSSL ECH gateway:
+ * - `SYSTEM_DEFAULT`: always off.
+ * - `SMART_AUTO`: starts direct ECH on an unproxied IPv4 route, yielding cleanly to any proxy/VPN/Fake-IP.
+ * - `FORCE_DIRECT`: forces direct ECH + DoH over IPv4 even with proxy/Fake-IP; when an active VPN is
+ *   present, binds all sockets (`linux.do` + `challenges.cloudflare.com`) to the physical NIC only when
+ *   `canBindPhys == true`, yielding cleanly (`yielded = true`) on system VPN lockdown instead of splitting exits.
+ */
 fun decideEchGatewayRoute(
     mode: EchRoutingMode,
     vpnNow: Boolean,
     hasSysProxy: Boolean,
     upstreamFakeIpDetected: Boolean = false,
-    hasIpv4Route: Boolean = true
-): EchRouteDecision = EchRouteDecision(
-    shouldRun = mode == EchRoutingMode.SMART_AUTO && hasIpv4Route &&
-        !vpnNow && !hasSysProxy && !upstreamFakeIpDetected,
-    bypassVpn = false,
-    yielded = false
-)
+    hasIpv4Route: Boolean = true,
+    canBindPhys: Boolean = false
+): EchRouteDecision = when (mode) {
+    EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(
+        shouldRun = false,
+        bypassVpn = false,
+        yielded = false
+    )
+    EchRoutingMode.SMART_AUTO -> EchRouteDecision(
+        shouldRun = hasIpv4Route && !vpnNow && !hasSysProxy && !upstreamFakeIpDetected,
+        bypassVpn = false,
+        yielded = false
+    )
+    EchRoutingMode.FORCE_DIRECT -> when {
+        !hasIpv4Route -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
+        !vpnNow -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false)
+        canBindPhys -> EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false)
+        else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
+    }
+}
 
 object EchRoutingPolicy {
     var mode by mutableStateOf(EchRoutingMode.SMART_AUTO)
@@ -249,13 +275,18 @@ object EchRoutingPolicy {
         if (snap.mode == EchRoutingMode.SYSTEM_DEFAULT) {
             return "已关闭 · 使用系统默认网络"
         }
+        if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
+            return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
+        }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
             !snap.active
         ) {
             return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
         }
-        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
+        if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
+            !snap.hasIpv4Route && !snap.active
+        ) {
             return "当前没有 IPv4 出站路由 · 跟随系统网络"
         }
         if (!snap.active) {

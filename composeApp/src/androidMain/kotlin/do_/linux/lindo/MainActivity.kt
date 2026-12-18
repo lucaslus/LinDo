@@ -1770,15 +1770,15 @@ class MainActivity : ComponentActivity() {
             }
             runCatching {
                 val u = JSONObject(userJson)
-                val cleanUsername = u.optString("username").trim()
+                val cleanUsername = u.optCleanString("username").trim()
                 if (cleanUsername.isNotBlank() && cleanUsername != "linuxdo_user") {
                     val userId = u.optInt("id", 0)
-                    val displayName = u.optString("name").ifBlank { cleanUsername }
-                    val rawTpl = u.optString("avatar_template")
+                    val displayName = u.optCleanString("name").trim().ifBlank { cleanUsername }
+                    val rawTpl = u.optCleanString("avatar_template")
                     val avatarUrl = LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120)
-                    val rawAnimatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(u.optString("animated_avatar"))
+                    val rawAnimatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(u.optCleanString("animated_avatar"))
                     val trustLevel = u.optInt("trust_level", 1)
-                    val title = u.optString("title", "")
+                    val title = u.optCleanString("title").trim()
                     activityScope.launch {
                         if (boundWebViewGeneration != apiWebViewGeneration ||
                             capturedGeneration != UserApiKeyAuthManager.sessionGeneration ||
@@ -5641,7 +5641,7 @@ class MainActivity : ComponentActivity() {
             userTitle = userTitle,
             canUseTemplates = if (prefs.contains("can_use_templates")) prefs.getBoolean("can_use_templates", false) else null,
             trustLevel = trustLevel
-        )
+        ).sanitized()
     } ?: AuthenticatedUserProfile(userId = 0, username = username, displayName = username)
 
     private fun restoreSessionFromDisk() {
@@ -6083,10 +6083,10 @@ class MainActivity : ComponentActivity() {
             val accepted = mutableListOf<String>()
             for (index in 0 until entries.length()) {
                 val cookie = entries.getJSONObject(index)
-                if (cookie.optString("domain").removePrefix(".") != "linux.do") continue
+                if (cookie.optCleanString("domain").removePrefix(".") != "linux.do") continue
                 if (cookie.has("expirationDate") && cookie.optDouble("expirationDate") * 1000 < System.currentTimeMillis()) continue
-                val name = cookie.optString("name")
-                val value = cookie.optString("value")
+                val name = cookie.optCleanString("name")
+                val value = cookie.optCleanString("value")
                 if (name.isBlank() || value.isBlank() || name.any { it in "\r\n;=" } || value.any { it in "\r\n;" }) continue
                 set("$name=; Max-Age=0; Path=/; Secure")
                 set("$name=; Max-Age=0; Domain=.linux.do; Path=/; Secure")
@@ -6123,7 +6123,17 @@ class MainActivity : ComponentActivity() {
         }.joinToString(",")
         val lp = runCatching { cm.getLinkProperties(network) }.getOrNull()
         val iface = lp?.interfaceName.orEmpty()
-        val dns = lp?.dnsServers?.joinToString(",") { it.hostAddress.orEmpty() }.orEmpty()
+        val rawDnsServers = lp?.dnsServers.orEmpty()
+        val stableDns = rawDnsServers
+            .filterNot { it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress?.substringBefore('%')?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+        val dns = when {
+            stableDns.isNotEmpty() -> stableDns.joinToString(",")
+            rawDnsServers.isNotEmpty() -> "linklocal"
+            else -> ""
+        }
         return "$transports|$iface|$dns"
     }
 
@@ -6783,9 +6793,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERIFICATION_HELP_DELAY_MS = 15_000L
-private const val SHOW_HELP_AFTER_CHALLENGES = 3
-
 private fun applyModalWebViewTheme(view: WebView, backgroundArgb: Int, isDark: Boolean) {
     runCatching { view.setBackgroundColor(backgroundArgb) }
     runCatching {
@@ -6929,9 +6936,9 @@ private suspend fun probeOriginApiHealthInVerifyWebView(
             val obj = JSONObject(raw)
             val status = obj.optInt("status", 0)
             val challenged = obj.optBoolean("challenged", false)
-            val retry = obj.optString("retryAfter")
-            val reset = obj.optString("reset")
-            val waitBody = obj.optString("waitBody")
+            val retry = obj.optCleanString("retryAfter")
+            val reset = obj.optCleanString("reset")
+            val waitBody = obj.optCleanString("waitBody")
             val waitMs = if (status == 429) NetworkPolicyEngine.serverRetryAfterMillis(retry, reset, waitBody) else null
             if (owner == UserApiKeyAuthManager.sessionGeneration && status == 429 && (!challenged || waitMs != null)) {
                 LinuxDoRepository.recordServerRateLimit(retry, waitBody, reset)
@@ -6941,7 +6948,7 @@ private suspend fun probeOriginApiHealthInVerifyWebView(
             VerifyOriginApiProbeResult(
                 status = status,
                 challenged = challenged && waitMs == null,
-                csrf = obj.optString("csrf", "")
+                csrf = obj.optCleanString("csrf")
             )
         }.getOrDefault(VerifyOriginApiProbeResult(0, false, ""))
     }
@@ -6989,9 +6996,6 @@ internal fun AndroidWebLoginModal(
     var webViewRecreationKey by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
     var loadTrigger by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
     var challengeResponses by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
-    var attempt by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
-    var slow by remember(initialUrl) { mutableStateOf(false) }
-    val showRecovery = slow || challengeResponses >= SHOW_HELP_AFTER_CHALLENGES
     var sawChallenge by remember(initialUrl) { mutableStateOf(false) }
     val verifyAccount = remember(initialUrl) { UserApiKeyAuthManager.sessionGeneration }
     var reloadedAfterChallenge by remember(initialUrl) { mutableStateOf(false) }
@@ -7013,7 +7017,6 @@ internal fun AndroidWebLoginModal(
         }.getOrNull() else null
     }
     var fitLoginPage by remember(initialUrl) { mutableStateOf(false) }
-    var loginPageSlow by remember(initialUrl) { mutableStateOf(false) }
     // Monotonic durations only. Never include the login URL, account, OTP or cookie.
     val loginOwner = remember(initialUrl) { Any() }
     val loginNavigation = remember(initialUrl) { java.util.concurrent.atomic.AtomicLong() }
@@ -7024,6 +7027,7 @@ internal fun AndroidWebLoginModal(
     var loginHint by remember(initialUrl) { mutableStateOf<String?>(null) }
     var challengeWidgetBlocked by remember(initialUrl) { mutableStateOf(false) }
     var turnstileWidgetObserved by remember(initialUrl) { mutableStateOf(false) }
+    var challengeWidgetSlow by remember(initialUrl) { mutableStateOf(false) }
     val criticalWidgetSubresFailCount = remember(initialUrl) { java.util.concurrent.atomic.AtomicInteger(0) }
     var downloadListener by remember(initialUrl) { mutableStateOf<android.webkit.DownloadListener?>(null) }
 
@@ -7078,19 +7082,25 @@ internal fun AndroidWebLoginModal(
     val onSuccess by androidx.compose.runtime.rememberUpdatedState(onLoginSuccess)
     val onNoChallenge by androidx.compose.runtime.rememberUpdatedState(onOriginReachedWithoutChallenge)
 
+    fun dismissNow() {
+        if (completed || dismissed) return
+        dismissed = true
+        if (verifying) NetworkRecoveryPolicy.androidVerifying = false
+        if (noChallengePrompted) onNoChallenge(webViewRef) else onClose(webViewRef)
+    }
+
     fun showNoChallengePrompt(view: WebView?, urlForLog: String) {
         if (completed || dismissed || circuitBroken) return
         noChallengePrompted = true
         isLoading = false
         progress = 100
         runCatching { view?.stopLoading() }
-        pageError = if (LinuxDoRepository.isRateLimitedNow()) "站点要求等待，请稍后再试。"
-            else "当前页面没有可完成的安全验证。请返回原页面，手动重试刚才的操作。"
         LinDoDiagnosticLogger.warn(
             DiagnosticCategory.NETWORK,
             "SiteVerify",
-            "Verification reached origin without a completed challenge (url=${LinDoDiagnosticLogger.sanitizeUrl(urlForLog)})"
+            "Verification reached origin without a completed challenge; closing automatically (url=${LinDoDiagnosticLogger.sanitizeUrl(urlForLog)})"
         )
+        dismissNow()
     }
 
     fun reportPageState(state: String, view: WebView?) {
@@ -7124,14 +7134,14 @@ internal fun AndroidWebLoginModal(
 
     fun completeWithUserObject(u: JSONObject) {
         if (completed || dismissed) return
-        val username = u.optString("username").trim()
+        val username = u.optCleanString("username").trim()
         if (username.isBlank() || username == "linuxdo_user") return
         val userId = u.optInt("id", 0)
         if (userId <= 0) return
-        val displayName = u.optString("name").ifBlank { username }
-        val rawTpl = u.optString("avatar_template").ifBlank { u.optString("avatar") }
+        val displayName = u.optCleanString("name").trim().ifBlank { username }
+        val rawTpl = u.optCleanString("avatar_template").ifBlank { u.optCleanString("avatar") }
         val avatarUrl = LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 144)
-        val title = u.optString("title", "")
+        val title = u.optCleanString("title").trim()
         val trust = if (u.has("trust_level")) u.optInt("trust_level", 1) else u.optInt("trust", 1)
 
         val cookieManager = MainActivity.currentWebViewCookieManager()
@@ -7185,8 +7195,8 @@ internal fun AndroidWebLoginModal(
                 username = username,
                 displayName = displayName,
                 avatarTemplate = avatarUrl,
-                animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(u.optString("animated_avatar")),
-                userTitle = title,
+                animatedAvatar = LinuxDoSiteRules.resolveAnimatedAvatarUrl(u.optCleanString("animated_avatar")),
+                userTitle = title.ifBlank { null },
                 trustLevel = trust
             ),
             rawCookies = rawCookies
@@ -7350,13 +7360,6 @@ internal fun AndroidWebLoginModal(
 
     var closingSalvageCheck by remember(initialUrl) { mutableStateOf(false) }
 
-    fun dismissNow() {
-        if (completed || dismissed) return
-        dismissed = true
-        if (verifying) NetworkRecoveryPolicy.androidVerifying = false
-        if (noChallengePrompted) onNoChallenge(webViewRef) else onClose(webViewRef)
-    }
-
     fun closePage() {
         if (completed || dismissed || closingSalvageCheck) return
         val canTrySalvage = verifying &&
@@ -7412,8 +7415,7 @@ internal fun AndroidWebLoginModal(
     fun triggerReload() {
         if (noChallengePrompted || settlingToComplete) return
         val wasCircuitBroken = circuitBroken
-        slow = false
-        attempt++
+        challengeWidgetSlow = false
         challengeResponses = 0
         circuitBroken = false
         activeSettleToken++
@@ -7447,7 +7449,12 @@ internal fun AndroidWebLoginModal(
             loadTrigger++
         } else {
             val reloaded = runCatching {
-                if (live.url.isNullOrBlank()) live.loadUrl(startUrl) else live.reload()
+                val activeUrl = live.url?.trim().orEmpty()
+                if (activeUrl.isBlank() || activeUrl.equals("about:blank", ignoreCase = true)) {
+                    live.loadUrl(startUrl)
+                } else {
+                    live.reload()
+                }
                 true
             }.getOrDefault(false)
             if (!reloaded) {
@@ -7522,18 +7529,13 @@ internal fun AndroidWebLoginModal(
         }
     }
 
-    LaunchedEffect(login, isLoading, loadTrigger) {
-        loginPageSlow = false
-        if (login && isLoading) {
-            delay(4_000)
-            loginPageSlow = true
-        }
-    }
-
-    LaunchedEffect(verifying, attempt) {
-        if (verifying) {
-            delay(VERIFICATION_HELP_DELAY_MS)
-            slow = true
+    LaunchedEffect(verifying, login, sawChallenge, turnstileWidgetObserved, loadTrigger) {
+        challengeWidgetSlow = false
+        if ((verifying || login) && sawChallenge && !turnstileWidgetObserved) {
+            delay(4_000L)
+            if (!turnstileWidgetObserved) {
+                challengeWidgetSlow = true
+            }
         }
     }
 
@@ -7618,78 +7620,40 @@ internal fun AndroidWebLoginModal(
         }
     }
 
+    var showFaqSheet by remember(initialUrl) { mutableStateOf(false) }
     val toolbarTitle = if (verifying) "安全确认" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
     val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
     val hasSystemTunnel = echSnap.vpnActive || echSnap.upstreamFakeIpDetected
-    val canOfferSystemSwitch = echSnap.active && hasSystemTunnel
-    val canOfferSmartEchSwitch = AndroidVerificationEnginePolicy.canOfferSmartAutoRecovery(
+    val proxyOrVpnPresent = hasSystemTunnel || do_.linux.lindo.ech.EchGatewayManager.isSystemHttpProxySet()
+    val canOfferForceDirectSwitch = AndroidVerificationEnginePolicy.canOfferForceDirectRecovery(
         echSnap,
         do_.linux.lindo.core.network.EchRoutingPolicy.mode
     )
-    fun switchToSystemNetworkAndReload() {
-        // Wait for EchGatewayManager to finish ProxyController.clearProxyOverride() asynchronously
-        // before reloading the WebView so the fresh navigation never hits the dying loopback port.
+    fun switchToForceDirectAndReload() {
+        // Wait for EchGatewayManager to finish updating ProxyController asynchronously
+        // before reloading the WebView so the fresh navigation never hits the old route.
         modalScope.launch {
             do_.linux.lindo.core.network.EchRoutingPolicy.selectMode(
-                do_.linux.lindo.core.network.EchRoutingMode.SYSTEM_DEFAULT
+                do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT
             )
             do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
             sawChallenge = false
             reloadedAfterChallenge = false
             challengeWidgetBlocked = false
             turnstileWidgetObserved = false
+            challengeWidgetSlow = false
             criticalWidgetSubresFailCount.set(0)
             triggerReload()
         }
-    }
-    fun switchToSmartAutoAndReload() {
-        modalScope.launch {
-            do_.linux.lindo.core.network.EchRoutingPolicy.selectMode(
-                do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO
-            )
-            do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
-            sawChallenge = false
-            reloadedAfterChallenge = false
-            challengeWidgetBlocked = false
-            turnstileWidgetObserved = false
-            criticalWidgetSubresFailCount.set(0)
-            triggerReload()
-        }
-    }
-    val offerSmartEchOnError = !noChallengePrompted && !circuitBroken && (verifying || login) &&
-        pageError != null && canOfferSmartEchSwitch
-    val effectivePageError = if (offerSmartEchOnError && pageError == LinDoNetworkCopy.CONNECTION_FAILED.text) {
-        AndroidVerificationEnginePolicy.describeDirectFailedWithEchDisabled()
-    } else {
-        pageError
     }
     val effectiveErrorPrimaryLabel = when {
-        noChallengePrompted -> "返回原页面"
-        circuitBroken && canOfferSystemSwitch -> "切换为跟随系统网络并重试"
         circuitBroken -> "重新加载"
-        offerSmartEchOnError -> "开启智能推荐并重试"
         pageError == LinDoNetworkCopy.CONNECTION_FAILED.text -> LinDoCommonCopy.RETRY.text
         else -> "重新加载"
     }
-    val effectiveErrorPrimaryAction: (() -> Unit)? = when {
-        noChallengePrompted -> ::closePage
-        circuitBroken && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
-        circuitBroken -> ::triggerReload
-        offerSmartEchOnError -> ::switchToSmartAutoAndReload
-        else -> null
-    }
-    val effectiveErrorSecondaryLabel = when {
-        circuitBroken -> "关闭"
-        offerSmartEchOnError -> LinDoCommonCopy.RETRY.text
-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> "切换为跟随系统网络"
-        else -> null
-    }
-    val effectiveErrorSecondaryAction: (() -> Unit)? = when {
-        circuitBroken -> ::closePage
-        offerSmartEchOnError -> ::triggerReload
-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
-        else -> null
-    }
+    val effectiveErrorPrimaryAction: (() -> Unit)? = if (circuitBroken) ::triggerReload else null
+    val effectiveErrorSecondaryLabel = if (circuitBroken) "关闭" else null
+    val effectiveErrorSecondaryAction: (() -> Unit)? = if (circuitBroken) ::closePage else null
 
     VerificationModalScaffold(
         purpose = purpose,
@@ -7710,11 +7674,8 @@ internal fun AndroidWebLoginModal(
             UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(target)
         }) else null,
         expandPending = if (verifying && !presentCard && pageError == null) ({ presentCard = true }) else null,
-        showRecoveryHint = verifying && showRecovery && !circuitBroken && !noChallengePrompted && !settlingToComplete,
-        echDirectActive = verifying && echSnap.active,
-        vpnActive = verifying && hasSystemTunnel,
-        onSwitchToSystemNetwork = if (verifying && canOfferSystemSwitch) ::switchToSystemNetworkAndReload else null,
-        errorMessage = effectivePageError,
+        onOpenFaq = if (verifying || login) ({ showFaqSheet = true }) else null,
+        errorMessage = pageError,
         errorPrimaryLabel = effectiveErrorPrimaryLabel,
         onErrorPrimaryAction = effectiveErrorPrimaryAction,
         errorSecondaryLabel = effectiveErrorSecondaryLabel,
@@ -7758,24 +7719,23 @@ internal fun AndroidWebLoginModal(
             }
         } else null,
         headerExtraContent = {
-            if (verifying && do_.linux.lindo.core.network.NetworkPolicyEngine.challengeLoopHintVisible) {
-                do_.linux.lindo.ui.ChallengeLoopGuidanceNotice(compact = true)
-            }
-            val widgetBlockedHint = if ((login || verifying) && challengeWidgetBlocked &&
+            val slowProxyChallengeStuck = (login || verifying) &&
+                sawChallenge && !turnstileWidgetObserved && challengeWidgetSlow &&
+                proxyOrVpnPresent && !echSnap.active
+            val widgetBlockedHint = if ((login || verifying) && (challengeWidgetBlocked || slowProxyChallengeStuck) &&
                 pageError == null && !circuitBroken && !noChallengePrompted
             ) {
                 AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
-                    vpnOrProxyActive = hasSystemTunnel,
-                    canEnableSmartEch = canOfferSmartEchSwitch
+                    vpnOrProxyActive = proxyOrVpnPresent,
+                    canForceDirectEch = canOfferForceDirectSwitch,
+                    vpnLockdownYielded = echSnap.vpnLockdownYielded
                 )
             } else null
-            val loadingHint = if (loginPageSlow && isLoading && pageError == null && !imeVisible && !fitLoginPage)
-                "正在加载登录页。也可以返回选择扫码登录。" else null
-            (widgetBlockedHint ?: loginHint ?: loadingHint)?.let { hint ->
-                val useSmartSwitch = widgetBlockedHint != null && canOfferSmartEchSwitch
-                val useReload = widgetBlockedHint != null && !canOfferSmartEchSwitch
+            (widgetBlockedHint ?: loginHint)?.let { hint ->
+                val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
+                val useReload = widgetBlockedHint != null && !useForceDirect
                 val bannerAction: (() -> Unit)? = when {
-                    useSmartSwitch -> ::switchToSmartAutoAndReload
+                    useForceDirect -> ::switchToForceDirectAndReload
                     useReload -> ::triggerReload
                     canRetryLookup -> ({
                         canRetryLookup = false
@@ -7787,7 +7747,7 @@ internal fun AndroidWebLoginModal(
                 WebModalInlineBanner(
                     message = hint,
                     actionLabel = when {
-                        useSmartSwitch -> "开启智能推荐"
+                        useForceDirect -> "切换内置直连"
                         useReload -> "重新加载"
                         canRetryLookup -> "重新确认登录"
                         else -> null
@@ -8731,15 +8691,15 @@ internal fun AndroidWebLoginModal(
                 }
                 val obj = decodeJsStringResult(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
                 if (obj != null && challengeWidgetBlocked) {
-                    val observedState = obj.optString("state")
+                    val observedState = obj.optCleanString("state")
                     if ((observedState == "login" && !obj.optBoolean("challengePage", true)) ||
                         observedState in setOf("settling", "ready", "guest")
                     ) {
                         challengeWidgetBlocked = false
                     }
                 }
-                if (obj != null && (!localOnly || obj.optString("state") == "ready")) {
-                    val state = obj.optString("state")
+                if (obj != null && (!localOnly || obj.optCleanString("state") == "ready")) {
+                    val state = obj.optCleanString("state")
                     canRetryLookup = state in setOf("guest", "lookupChallenge", "denied") || (state == "error" && !obj.has("rateLimitAttempt"))
                     loginHint = when (state) {
                         "guest" -> "站点尚未确认登录账号，完成网页登录后可重新确认。"
@@ -8766,6 +8726,9 @@ internal fun AndroidWebLoginModal(
                 if (remaining > 0 && withTimeoutOrNull(remaining) { probeEvents.receiveCatching().isClosed } == true) break
             }
         }
+    }
+    if (showFaqSheet) {
+        do_.linux.lindo.ui.VerificationFaqSheetDialog(onDismiss = { showFaqSheet = false })
     }
 }
 
@@ -8796,9 +8759,17 @@ private fun logModalSubresourceNetworkError(
     )
 }
 
+/**
+ * Safe replacement for Android `org.json.JSONObject.optString`: returns [fallback] instead of literal `"null"`
+ * whenever [key] is absent or mapped to `JSONObject.NULL`.
+ */
+internal fun JSONObject.optCleanString(key: String, fallback: String = ""): String =
+    if (!has(key) || isNull(key)) fallback else optString(key, fallback)
+
 private fun decodeJsStringResult(raw: String?): String? {
     if (raw.isNullOrBlank() || raw == "null") return null
     return runCatching {
-        JSONObject("{\"v\":$raw}").optString("v")
+        val obj = JSONObject("{\"v\":$raw}")
+        if (obj.isNull("v")) null else obj.optString("v")
     }.getOrNull()
 }

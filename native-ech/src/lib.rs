@@ -1854,6 +1854,8 @@ mod tests {
         let res_no_handle = net_bind::connect_tcp(pub_addr, std::time::Duration::from_millis(300)).await;
         assert!(res_no_handle.is_err());
         assert_eq!(net_bind::test_unbound_connect_count(), 0);
+        assert!(!net_bind::can_bind_network(0));
+        assert!(!net_bind::can_bind_network(u64::MAX));
 
         // FakeIP literal must be rejected immediately under bypass_vpn == true.
         net_bind::update_network(777, true);
