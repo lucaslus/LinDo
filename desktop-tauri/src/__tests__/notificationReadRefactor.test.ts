@@ -118,6 +118,15 @@ describe("Notification read-state & 60-page sync refactor", () => {
     expect(putCalls).toBe(1);
     expect(getShortCachedUnreadCount()).toBe(1);
 
+    // Opening Messages before the retry reads the optimistic cache, not a server acknowledgement.
+    expect((await fetchNotifications())[0].read).toBe(true);
+    allowPut = true;
+    await drainPendingMarkReads();
+    expect(serverNotifs[0].read).toBe(true);
+
+    allowPut = false;
+    serverNotifs[0].read = false;
+    await markSingleNotificationRead(11);
     // Even if server hasn't persisted yet, forceRefresh still overlays locallyReadNotifIds
     // and drainPendingMarkReads keeps pending id until server 200
     const reloadedWhileBlocked = await fetchNotifications(null, true);

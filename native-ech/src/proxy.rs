@@ -1049,6 +1049,8 @@ async fn handle_proxy_client(
             let up_inner = Arc::clone(&upstream);
             let req_mode = route_mode_for_service.read().clone();
             async move {
+                #[cfg(any(target_os = "android", test))]
+                let sent = crate::session_evidence::sent(&host_inner, &req);
                 let send_res = match req_mode {
                     GatewayRouteMode::SystemTlsBridge { http_proxy }
                     | GatewayRouteMode::SystemPassThrough { http_proxy } => {
@@ -1063,6 +1065,10 @@ async fn handle_proxy_client(
                     }
                     GatewayRouteMode::EchDirect => up_inner.send_request(&host_inner, req).await,
                 };
+                #[cfg(any(target_os = "android", test))]
+                if let (Some(sent), Ok(response)) = (sent, &send_res) {
+                    crate::session_evidence::observe(sent, response.status().as_u16(), response.headers());
+                }
                 let res = match send_res {
                     Ok(resp) => resp,
                     Err(err_msg) => {

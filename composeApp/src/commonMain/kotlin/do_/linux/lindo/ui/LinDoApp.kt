@@ -259,6 +259,7 @@ import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.MentionCandidate
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.NotificationReadCoordinator
+import do_.linux.lindo.core.network.forumUnread
 import do_.linux.lindo.core.network.PlatformMediaPicker
 import do_.linux.lindo.core.network.UploadedMediaResult
 import do_.linux.lindo.core.network.UserAccountPreferencesSnapshot
@@ -2420,11 +2421,7 @@ internal fun LinDoApp(
     val authCompleting = otpExchangeInProgress || loginPageOpen
     var fullUserProfile by remember { mutableStateOf<UserFullProfileSummary?>(UserApiKeyAuthManager.fullProfileCache) }
     var liveUnreadNotificationCount by remember {
-        mutableIntStateOf(
-            UserApiKeyAuthManager.fullProfileCache?.unreadNotifications?.let {
-                NotificationReadCoordinator.adjustExternalServerUnreadCount(it)
-            } ?: UserApiKeyAuthManager.cachedUnreadNotificationCount
-        )
+        mutableIntStateOf(UserApiKeyAuthManager.cachedUnreadNotificationCount)
     }
 
     val globalAuthTick by UserApiKeyAuthManager.authStateTick.collectAsState()
@@ -3113,8 +3110,8 @@ internal fun LinDoApp(
             val profile = LinuxDoRepository.fetchCurrentUserProfile(background = background)
             if (profile != null && session == UserApiKeyAuthManager.sessionGeneration) {
                 val prevUnread = liveUnreadNotificationCount
-                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(profile.unreadNotifications)
-                fullUserProfile = profile.copy(unreadNotifications = adjustedUnread)
+                val adjustedUnread = profile.unreadNotifications
+                fullUserProfile = profile
                 liveUnreadNotificationCount = adjustedUnread
                 lastUnreadSyncedAtMs = System.currentTimeMillis()
                 lastProfileSyncedAtMs = System.currentTimeMillis()
@@ -4201,8 +4198,8 @@ internal fun LinDoApp(
             }
             val fetched = preFetchedProfile
             if (fetched != null && (nowUsername == null || fetched.username.equals(nowUsername, ignoreCase = true))) {
-                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(fetched.unreadNotifications)
-                fullUserProfile = fetched.copy(unreadNotifications = adjustedUnread)
+                val adjustedUnread = fetched.unreadNotifications
+                fullUserProfile = fetched
                 liveUnreadNotificationCount = adjustedUnread
             }
             wasAuthorized = true
@@ -4299,8 +4296,8 @@ internal fun LinDoApp(
         } else {
             val fetched = preFetchedProfile
             if (fetched != null) {
-                val adjustedUnread = NotificationReadCoordinator.adjustExternalServerUnreadCount(fetched.unreadNotifications)
-                fullUserProfile = fetched.copy(unreadNotifications = adjustedUnread)
+                val adjustedUnread = fetched.unreadNotifications
+                fullUserProfile = fetched
                 liveUnreadNotificationCount = adjustedUnread
             }
             if (!nowAuth && currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
@@ -4395,24 +4392,9 @@ internal fun LinDoApp(
         } else {
             val unsub = do_.linux.lindo.core.network.discourseMessageBus.subscribe(
                 channel = "/notification/$msgBusUserId"
-            ) { data, _ ->
-                val obj = data as? kotlinx.serialization.json.JsonObject
-                val unreadDirect = obj?.get("unread_notifications")?.let {
-                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
-                }
-                val unreadHigh = obj?.get("unread_high_priority_notifications")?.let {
-                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
-                }
-                if (unreadDirect != null || unreadHigh != null) {
-                    val total = (unreadDirect ?: 0) + (unreadHigh ?: 0)
-                    val adjusted = NotificationReadCoordinator.adjustExternalServerUnreadCount(total)
-                    scope.launch {
-                        liveUnreadNotificationCount = adjusted
-                        fullUserProfile = fullUserProfile?.copy(unreadNotifications = adjusted)
-                    }
-                } else {
-                    syncUnreadNotificationsNow(background = true, force = false)
-                }
+            ) { _, _ ->
+                // Push aggregates cannot distinguish a stale read from a new row.
+                syncUnreadNotificationsNow(background = true, force = false)
             }
             onDispose { unsub() }
         }
@@ -5219,14 +5201,19 @@ internal fun LinDoApp(
     }
     val materialScheme = remember(palette) { buildMaterialSchemeFromPalette(palette) }
 
+    val forumCounts by forumUnread.counts.collectAsState()
     val effectiveUnreadCount = if (isAuthorized) {
-        liveUnreadNotificationCount.coerceAtLeast(0)
+        forumCounts?.total ?: liveUnreadNotificationCount.coerceAtLeast(0)
     } else {
         0
     }
     // Forum pagination, read-all and persisted notification counts must never include chat.
     val messageBadgeCount = if (isAuthorized) messageBadgeTotal(effectiveUnreadCount, chatUnreadCount) else 0
-    LaunchedEffect(messageBadgeCount, currentUser?.username, isAuthorized) {
+    val pmUnreadCount = if (isAuthorized) forumCounts?.privateMessages ?: 0 else 0
+    val notificationCount = (effectiveUnreadCount - pmUnreadCount).coerceAtLeast(0)
+    LaunchedEffect(messageBadgeCount, notificationCount, pmUnreadCount, currentUser?.username, isAuthorized) {
+        if (isAuthorized) LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "Unread",
+            "total=$messageBadgeCount notifications=$notificationCount pm=$pmUnreadCount chat=$chatUnreadCount")
         onMessageBadgeChanged(messageBadgeCount, currentUser?.username?.takeIf { isAuthorized && it.isNotBlank() })
     }
     LaunchedEffect(effectiveUnreadCount, currentUser?.username, isAuthorized) {
@@ -5636,7 +5623,8 @@ internal fun LinDoApp(
                                 chatUnreadCount = chatUnreadCount,
                                 isAuthorized = isAuthorized,
                                 username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                                globalUnreadCount = effectiveUnreadCount,
+                                globalUnreadCount = notificationCount,
+                                pmUnreadCount = pmUnreadCount,
                                 selectedSubTab = messagesSubTab,
                                 onSelectSubTab = { messagesSubTab = it },
                                 selectedCategoryFilter = messagesCategoryFilter,
@@ -5666,7 +5654,6 @@ internal fun LinDoApp(
                                 onInspectBadge = { badge -> inspectedBadge = badge },
                                 onUnreadCountSynced = { unread ->
                                     liveUnreadNotificationCount = unread
-                                    UserApiKeyAuthManager.updateCachedUnreadNotifications(unread)
                                     fullUserProfile = fullUserProfile?.copy(unreadNotifications = unread)
                                 },
                                 onManagePrivateMessages = { start ->
@@ -5677,10 +5664,9 @@ internal fun LinDoApp(
                                 },
                                 onOpenWebUrl = { openSmartUrl(it) },
                                 onMarkedAllRead = {
-                                    liveUnreadNotificationCount = 0
-                                    UserApiKeyAuthManager.updateCachedUnreadNotifications(0)
-                                    fullUserProfile = fullUserProfile?.copy(unreadNotifications = 0)
-                                    syncUserProfile(force = true)
+                                    val remaining = UserApiKeyAuthManager.cachedUnreadNotificationCount
+                                    liveUnreadNotificationCount = remaining
+                                    fullUserProfile = fullUserProfile?.copy(unreadNotifications = remaining)
                                 }
                             )
                         }
@@ -6625,7 +6611,7 @@ internal fun LinDoApp(
                     val browse = remember(listSession, searchOwner) { NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage()) }
                     if (showNotificationsSheet) UserNotificationsSheet(
                         browse = browse,
-                        globalUnreadCount = effectiveUnreadCount,
+                        globalUnreadCount = notificationCount,
                         onDismiss = {
                             showNotificationsSheet = false
                             syncUserProfile()
@@ -6659,7 +6645,6 @@ internal fun LinDoApp(
                         },
                         onUnreadCountSynced = { unread ->
                             liveUnreadNotificationCount = unread
-                            UserApiKeyAuthManager.updateCachedUnreadNotifications(unread)
                             fullUserProfile = fullUserProfile?.copy(unreadNotifications = unread)
                         }
                     )
@@ -7232,27 +7217,31 @@ internal fun LinDoApp(
                     })
 
                 qrLoginSheetMode?.let { initialQrMode ->
-                    QrLoginSheet(
-                        isAuthorized = isAuthorized,
-                        username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                        avatarTemplate = fullUserProfile?.avatarTemplate ?: currentUser?.avatarTemplate,
-                        animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
-                        initialMode = initialQrMode,
-                        onDismiss = {
-                            guestReturn.clear()
-                            qrLoginSheetMode = null
-                            if (SavedAccounts.adding) {
-                                scope.launch { runCatching { SavedAccounts.cancelAdd() } }
+                    // Redeeming a grant can itself change the account before onAccepted runs.
+                    val provider = currentUser?.username?.takeIf { isAuthorized && initialQrMode == QrLoginMode.GENERATE }
+                    key(initialQrMode, provider) {
+                        QrLoginSheet(
+                            isAuthorized = isAuthorized,
+                            username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+                            avatarTemplate = fullUserProfile?.avatarTemplate ?: currentUser?.avatarTemplate,
+                            animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
+                            initialMode = initialQrMode,
+                            onDismiss = {
+                                guestReturn.clear()
+                                qrLoginSheetMode = null
+                                if (SavedAccounts.adding) {
+                                    scope.launch { runCatching { SavedAccounts.cancelAdd() } }
+                                }
+                            },
+                            onAccepted = {
+                                qrLoginSheetMode = null
+                                showAuthSheet = false
+                                showSiteVerifySheet = false
+                                guestLoginPrompt = null
+                                authStatusHint = null
                             }
-                        },
-                        onAccepted = {
-                            qrLoginSheetMode = null
-                            showAuthSheet = false
-                            showSiteVerifySheet = false
-                            guestLoginPrompt = null
-                            authStatusHint = null
-                        }
-                    )
+                        )
+                    }
                 }
 
                 // 内置全屏安全 WebView 弹层置于所有全屏 Sheet 最顶层，并注册 LIFO 返回键拦截 (C6)
@@ -10737,19 +10726,12 @@ internal fun LinDoSectionTabs(
     labels: List<String>,
     selectedIndex: Int,
     fontSize: TextUnit = 15.sp,
-    unreadTabIndex: Int? = null,
-    showUnreadDot: Boolean = false,
-    unreadBadgeCount: Int = 0,
+    unreadCounts: List<Int> = emptyList(),
     spacing: Dp = 18.dp,
     onSelect: (Int) -> Unit
 ) {
     val palette = LocalPalette.current
     val density = LocalDensity.current
-    val effectiveBadgeCount = when {
-        unreadBadgeCount > 0 -> unreadBadgeCount
-        showUnreadDot -> 1
-        else -> 0
-    }
     val reservedBadgeSlotWidth = with(density) { (29f * fontScale).dp }
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
@@ -10757,7 +10739,7 @@ internal fun LinDoSectionTabs(
     ) {
         labels.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            val hasBadgeSlot = index == unreadTabIndex
+            val badgeCount = unreadCounts.getOrNull(index)
             val interactionSource = remember { MutableInteractionSource() }
             val hovered by interactionSource.collectIsHoveredAsState()
             Row(
@@ -10800,7 +10782,7 @@ internal fun LinDoSectionTabs(
                         )
                     }
                 }
-                if (hasBadgeSlot) {
+                if (badgeCount != null) {
                     // Reserve fixed trailing slot width so clearing the badge never shifts the tab label horizontally.
                     Box(
                         modifier = Modifier
@@ -10808,9 +10790,7 @@ internal fun LinDoSectionTabs(
                             .widthIn(min = reservedBadgeSlotWidth),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        if (effectiveBadgeCount > 0) {
-                            ChatUnreadCountBadge(count = effectiveBadgeCount)
-                        }
+                        MessageUnreadCountBadge(count = badgeCount, label = label)
                     }
                 }
             }
@@ -12453,6 +12433,12 @@ internal fun CommunityTopicReaderPane(
     LaunchedEffect(summary.id, isAuthorized, detail?.id, detail?.lastReadPostNumber, posts) {
         if (!isAuthorized || !UserApiKeyAuthManager.isAuthorized()) return@LaunchedEffect
         val matchedDetail = detail?.takeIf { it.id == summary.id } ?: return@LaunchedEffect
+        if (matchedDetail.loadError == null && !matchedDetail.unavailable && posts.isNotEmpty()) {
+            forumUnread.readThrough(
+                summary.id,
+                maxOf(1, matchedDetail.lastReadPostNumber ?: 0, ScreenTrackEngine.getLocalViewedMaxFloor(summary.id))
+            )
+        }
         val alreadyRead = posts.asSequence().filter { it.isRead }.map { it.postNumber }.toList()
         ScreenTrackEngine.markAlreadyReadPosts(
             topicId = summary.id,
@@ -12493,6 +12479,7 @@ internal fun CommunityTopicReaderPane(
         }.collect { tailViewed ->
             if (tailViewed) {
                 ScreenTrackEngine.recordLocalTopicFloorViewed(summary.id, effectiveHighest)
+                forumUnread.readThrough(summary.id, effectiveHighest)
             }
         }
     }
@@ -17466,6 +17453,7 @@ internal fun CommunityMessagesScreen(
     chatUnread: Boolean = false,
     chatUnreadCount: Int = 0,
     globalUnreadCount: Int = 0,
+    pmUnreadCount: Int = 0,
     selectedSubTab: MessagesSubTab? = null,
     onSelectSubTab: ((MessagesSubTab) -> Unit)? = null,
     selectedCategoryFilter: NotificationCategoryFilter? = null,
@@ -17553,7 +17541,7 @@ internal fun CommunityMessagesScreen(
     LaunchedEffect(isAuthorized, subTab, globalUnreadCount) {
         if (!isAuthorized || subTab != MessagesSubTab.NOTIFICATIONS) return@LaunchedEffect
         if (globalUnreadCount <= 0 || isLoading || loadError != null || !lists.notifications.loaded) return@LaunchedEffect
-        val visibleUnread = notifications.count { !it.read }
+        val visibleUnread = notifications.count { !it.read && !it.isPrivateMessage }
         if (globalUnreadCount > visibleUnread && lastAutoReloadUnread != globalUnreadCount) {
             lastAutoReloadUnread = globalUnreadCount
             if (notifListState.isAtStart()) {
@@ -17652,7 +17640,8 @@ internal fun CommunityMessagesScreen(
                 fromCrossTab = fromCrossTab,
                 crossTabStale = crossTabStale
             )
-            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages(crossTabStale = crossTabStale)
+            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages(crossTabStale = crossTabStale) &&
+                (!pmListState.isAtStart() || pmUnreadCount <= privateMessages.count { isTopicUnreadInFeed(it) })
             MessagesSubTab.CHAT -> return@LaunchedEffect
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
@@ -17674,13 +17663,7 @@ internal fun CommunityMessagesScreen(
                 nextNotifPageUrl = page.nextPageUrl
                 hasMoreNotifications = page.hasMore
                 lists.notifications.loaded = true
-                onUnreadCountSynced(
-                    NotificationReadCoordinator.resolveAuthoritativeUnreadCount(
-                        pageZeroItems = page.items,
-                        previousCachedCount = globalUnreadCount,
-                        pageSizeLimit = 60
-                    )
-                )
+                onUnreadCountSynced(UserApiKeyAuthManager.cachedUnreadNotificationCount)
                 if (!notifListState.isAtStart()) {
                     notifListState.requestScrollToItem(0)
                 }
@@ -17742,7 +17725,7 @@ internal fun CommunityMessagesScreen(
     val filteredNotifications = remember(notifications, categoryFilter) {
         when (categoryFilter) {
             NotificationCategoryFilter.ALL -> notifications
-            NotificationCategoryFilter.UNREAD -> notifications.filter { !it.read }
+            NotificationCategoryFilter.UNREAD -> notifications.filter { !it.read && !it.isPrivateMessage }
             else -> notifications.filter { DiscourseNotificationKind.fromCode(it.notificationType).category == categoryFilter }
         }
     }
@@ -17876,9 +17859,13 @@ internal fun CommunityMessagesScreen(
                     LinDoSectionTabs(
                         labels = subTabs.map { it.labelCopy.text },
                         selectedIndex = subTabs.indexOf(subTab),
-                        unreadTabIndex = subTabs.indexOf(MessagesSubTab.CHAT),
-                        showUnreadDot = resolvedChatBadgeCount > 0,
-                        unreadBadgeCount = resolvedChatBadgeCount
+                        unreadCounts = subTabs.map {
+                            when (it) {
+                                MessagesSubTab.NOTIFICATIONS -> globalUnreadCount
+                                MessagesSubTab.PRIVATE_MESSAGES -> pmUnreadCount
+                                MessagesSubTab.CHAT -> resolvedChatBadgeCount
+                            }
+                        }
                     ) { idx ->
                         val target = subTabs.getOrElse(idx) { MessagesSubTab.NOTIFICATIONS }
                         if (target == MessagesSubTab.CHAT) {
@@ -18271,6 +18258,26 @@ private fun formatReadDuration(seconds: Int): String {
 
 }
 
+@Composable
+internal fun PendingBrowserSessionNotice(onOpenAccounts: () -> Unit) {
+    val checking by LinuxDoRepository.sessionReseedGuard.checking.collectAsState()
+    if (!checking) return
+    val authTick by UserApiKeyAuthManager.authStateTick.collectAsState()
+    if (!remember(authTick) { LinuxDoRepository.isBrowserSessionPending() }) return
+    val palette = LocalPalette.current
+    Text(
+        text = if (LinuxDoRepository.hasAccountMismatch()) "登录账号不一致 · 管理账号"
+            else "登录状态待确认 · 管理账号",
+        color = palette.activeChipText,
+        fontSize = 14.sp,
+        modifier = Modifier.fillMaxWidth()
+            .background(palette.activeChipBg, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onOpenAccounts)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    )
+    Spacer(Modifier.height(12.dp))
+}
+
 /**
  * 理想型社区（Warm Minimalist Editorial）「我的」页（对齐参考图 4 + 主题色选择器）：
  * 1. 顶栏：「我的」大标题 + 右侧主题切换图标
@@ -18441,6 +18448,7 @@ internal fun CommunityProfileScreen(
                         .background(palette.cardSurface)
                         .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 16.dp)
                 ) {
+                    if (isAuthorized) PendingBrowserSessionNotice(onOpenAuthSheet)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val fontScale = LocalDensity.current.fontScale
                         val shortcutWidth = 384.dp * fontScale
@@ -24492,7 +24500,7 @@ private fun UserNotificationsSheet(
     }
 
     LaunchedEffect(browse, reloadToken) {
-        val missingUnread = globalUnreadCount > 0 && notifications.count { !it.read } < globalUnreadCount
+        val missingUnread = globalUnreadCount > 0 && notifications.count { !it.read && !it.isPrivateMessage } < globalUnreadCount
         if (browse.loaded && reloadToken == 0 && !missingUnread) return@LaunchedEffect
         loadMoreJob?.cancel()
         isLoadingMore = false
@@ -24510,13 +24518,7 @@ private fun UserNotificationsSheet(
             nextNotifPageUrl = page.nextPageUrl
             hasMore = page.hasMore
             browse.loaded = true
-            onUnreadCountSynced(
-                NotificationReadCoordinator.resolveAuthoritativeUnreadCount(
-                    pageZeroItems = page.items,
-                    previousCachedCount = globalUnreadCount,
-                    pageSizeLimit = 60
-                )
-            )
+            onUnreadCountSynced(UserApiKeyAuthManager.cachedUnreadNotificationCount)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -24776,7 +24778,7 @@ private fun UserNotificationsSheet(
                         if (ok) {
                             showMarkAllConfirm = false
                             notifications = notifications.map { it.copy(read = true) }
-                            onUnreadCountSynced(0)
+                            onUnreadCountSynced(UserApiKeyAuthManager.cachedUnreadNotificationCount)
                         } else {
                             markAllError = LinuxDoRepository.lastMutationErrorOr(LinDoMessagesCopy.MARK_READ_FAILED.text)
                         }

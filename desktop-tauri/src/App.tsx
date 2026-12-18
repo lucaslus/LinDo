@@ -79,7 +79,6 @@ import {
   normalizePinnedTopicList,
   openInAppForumPanel,
   openOrCreateDirectMessageChannel,
-  parseSessionUnreadCount,
   pauseAndDropPendingTimings,
   putCachedTopicDetail,
   recordConfirmedTopicFloorForNotifications,
@@ -91,7 +90,9 @@ import {
   savePinnedTopicsInRust,
   savePreferencesToRust,
   setApiDarkTheme,
-  setUnreadBadgeInRust,
+  seedForumBadges,
+  subscribeForumBadges,
+  getForumBadges,
   setChatBadgeInRust,
   siteVerify,
   SiteError,
@@ -361,9 +362,8 @@ export const App: React.FC = () => {
     () => new Set(pinnedTopics.map((item) => item.topicId)),
     [pinnedTopics]
   );
-  const [unreadCount, setUnreadCount] = useState(0);
-  const unreadCountRef = useRef(0);
-  unreadCountRef.current = unreadCount;
+  const { notifications, privateMessages } = React.useSyncExternalStore(subscribeForumBadges, getForumBadges);
+  const unreadCount = notifications + privateMessages;
   const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
   const [messagesTabTapNonce, setMessagesTabTapNonce] = useState(0);
   const [discoverManualRefreshNonce, setDiscoverManualRefreshNonce] = useState(0);
@@ -726,7 +726,10 @@ export const App: React.FC = () => {
     viewingChat,
     currentTab === "MESSAGES"
   );
-  const messageBadgeCount = isAuthorized ? Math.max(0, unreadCount) + chatUnreadCount : 0;
+  const messageBadgeCount = isAuthorized ? unreadCount + chatUnreadCount : 0;
+  useEffect(() => {
+    if (isAuthorized) recordBreadcrumb("Unread", `rail=${messageBadgeCount} notifications=${notifications} pm=${privateMessages} chat=${chatUnreadCount}`);
+  }, [isAuthorized, messageBadgeCount, notifications, privateMessages, chatUnreadCount]);
   useEffect(() => {
     if (!communityOwner || switchingBusy) return;
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
@@ -1163,7 +1166,7 @@ export const App: React.FC = () => {
         }
       );
     }
-    setUnreadCount(boot.state.unreadNotifications ?? 0);
+    seedForumBadges(username, boot.state.unreadNotifications ?? 0);
     setBootstrapped(true);
     return boot;
   }, []);
@@ -1350,14 +1353,7 @@ export const App: React.FC = () => {
   }, [drafts]);
 
   const handleFloorSeen = useCallback((tid: number, floor: number) => {
-    const cleared = recordConfirmedTopicFloorForNotifications(tid, floor);
-    if (cleared > 0) {
-      setUnreadCount((prev) => {
-        const next = Math.max(0, prev - cleared);
-        setUnreadBadgeInRust(next).catch(() => {});
-        return next;
-      });
-    }
+    recordConfirmedTopicFloorForNotifications(tid, floor);
     setReadFloors((prev) => {
       const old = prev[String(tid)] ?? 0;
       if (floor <= old) return prev;
@@ -2349,20 +2345,6 @@ export const App: React.FC = () => {
     [navigateTopicLinkInReader, isDark, isAuthorized, requestGuestLogin, communityOwner, setCommunity, openFeature]
   );
 
-  const handleDecrementUnread = useCallback(() => {
-    setUnreadCount((prev) => {
-      const next = Math.max(0, prev - 1);
-      setUnreadBadgeInRust(next).catch(() => {});
-      return next;
-    });
-  }, []);
-
-  const handleSyncUnreadCount = useCallback((next: number) => {
-    const clamped = Math.max(0, next);
-    setUnreadCount(clamped);
-    setUnreadBadgeInRust(clamped).catch(() => {});
-  }, []);
-
   const persistPinnedTopics = useCallback((next: PinnedTopicRecord[]) => {
     const normalized = normalizePinnedTopicList(next);
     pinnedTopicsRef.current = normalized;
@@ -3066,7 +3048,7 @@ export const App: React.FC = () => {
     if (nextUnread <= 0) return;
     const cachedUnread = getShortCachedUnreadCount();
     if (nextUnread > prevUnread || (cachedUnread !== null && cachedUnread < nextUnread)) {
-      invalidateNotificationShortCache();
+      if (cachedUnread !== nextUnread) invalidateNotificationShortCache();
       setNotifRefreshNonce((n) => n + 1);
     }
   }, []);
@@ -3087,18 +3069,17 @@ export const App: React.FC = () => {
     lastUnreadSyncAtRef.current = Date.now();
     if (performance.now() < browserLoginUntil.current) return;
     let cancelled = false;
+    const prevUnread = getForumBadges().notifications;
     refreshCurrentUserSession(() => !cancelled)
-      .then(({ profile, unread }) => {
+      .then(({ profile }) => {
         if (cancelled) return;
         lastUnreadSyncAtRef.current = Date.now();
         if (profile) {
-          const prevUnread = unreadCountRef.current;
           initialSessionSyncedAccountRef.current = profile.username;
           setHomeReadyAccount(profile.username);
           setIsAuthorized(true);
           setCurrentUser(profile);
-          setUnreadCount(unread);
-          signalUnreadNotificationsRefresh(prevUnread, unread);
+          signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       })
       .catch(() => {});
@@ -3307,15 +3288,14 @@ export const App: React.FC = () => {
       }
       unreadSyncInFlightRef.current = true;
       try {
+        const prevUnread = getForumBadges().notifications;
         const me = await refreshCurrentUserSession(() => owner === messageSyncOwner.current);
         if (owner !== messageSyncOwner.current) return;
         lastUnreadSyncAtRef.current = Date.now();
         unreadSyncConsecutiveFailuresRef.current = 0;
         unreadSyncRetryAtRef.current = 0;
         if (me.profile) {
-          const prevUnread = unreadCountRef.current;
-          setUnreadCount(me.unread);
-          signalUnreadNotificationsRefresh(prevUnread, me.unread);
+          signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       } catch (err) {
         if (owner !== messageSyncOwner.current) return;
@@ -3381,30 +3361,16 @@ export const App: React.FC = () => {
     if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
-      (data) => {
+      () => {
+        // Push totals can describe a read we have already applied locally.
         invalidateNotificationShortCache();
-        const hasUnreadField =
-          data &&
-          typeof data === "object" &&
-          ("unread_notifications" in data ||
-            "unread_high_priority_notifications" in data ||
-            "all_unread_notifications_count" in data ||
-            "unread_private_messages" in data);
-        if (hasUnreadField) {
-          const nextUnread = parseSessionUnreadCount(data);
-          const prevUnread = unreadCountRef.current;
-          setUnreadCount(nextUnread);
-          setUnreadBadgeInRust(nextUnread).catch(() => {});
-          signalUnreadNotificationsRefresh(prevUnread, nextUnread);
-        } else {
-          void syncUnreadNotificationsSilently({ force: true });
-        }
+        void syncUnreadNotificationsSilently({ force: true });
       }
     );
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently, signalUnreadNotificationsRefresh]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
 
   // Leave the first seconds after resume to visible reads. A simultaneous
   // interval or HOME event goes through the same freshness and retry checks.
@@ -5279,7 +5245,8 @@ export const App: React.FC = () => {
                       isDark={isDark}
                       currentUser={currentUser}
                       selectedTopicId={viewingChat ? null : msgSummary?.id ?? null}
-                      unreadCount={unreadCount}
+                      unreadCount={notifications}
+                      pmUnreadCount={privateMessages}
                       chatUnread={chatUnread}
                       chatUnreadCount={chatUnreadCount}
                       pmRefreshNonce={pmRefreshNonce}
@@ -5303,12 +5270,6 @@ export const App: React.FC = () => {
                         setMsgReaderHistory([]);
                         openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                       }}
-                      onUnreadCleared={() => {
-                        setUnreadCount(0);
-                        setUnreadBadgeInRust(0).catch(() => {});
-                      }}
-                      onDecrementUnread={handleDecrementUnread}
-                      onSyncUnreadCount={handleSyncUnreadCount}
                       onInspectUser={(uname) => setInspectedUsername(uname)}
                       onInspectBadge={(b) => setInspectedBadge(b)}
                       onOpenAuth={() =>
@@ -5736,7 +5697,8 @@ export const App: React.FC = () => {
                 isDark={isDark}
                 currentUser={currentUser}
                 selectedTopicId={null}
-                unreadCount={unreadCount}
+                unreadCount={notifications}
+                pmUnreadCount={privateMessages}
                 chatUnread={chatUnread}
                 chatUnreadCount={chatUnreadCount}
                 pmRefreshNonce={pmRefreshNonce}
@@ -5760,12 +5722,6 @@ export const App: React.FC = () => {
                   setHomeReaderHistory([]);
                   openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                 }}
-                onUnreadCleared={() => {
-                  setUnreadCount(0);
-                  setUnreadBadgeInRust(0).catch(() => {});
-                }}
-                onDecrementUnread={handleDecrementUnread}
-                onSyncUnreadCount={handleSyncUnreadCount}
                 onInspectUser={(uname) => setInspectedUsername(uname)}
                 onInspectBadge={(b) => setInspectedBadge(b)}
                 onOpenAuth={() =>
@@ -6259,6 +6215,7 @@ export const App: React.FC = () => {
       {/* 跨端登录二维码弹窗 */}
       {showQrLoginModal && (
         <QrLoginModal
+          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}`}
           isAuthorized={isAuthorized}
           isDark={isDark}
           currentUser={currentUser}

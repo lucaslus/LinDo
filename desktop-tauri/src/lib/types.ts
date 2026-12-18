@@ -590,6 +590,7 @@ export interface ConnectTrustLevelReport {
 export interface NotificationItem {
   id: number;
   notificationType: number;
+  isPrivateMessage?: boolean;
   read: boolean;
   createdAt: string;
   topicId?: number;

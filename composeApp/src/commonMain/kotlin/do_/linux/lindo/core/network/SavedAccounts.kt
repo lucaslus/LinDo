@@ -156,7 +156,7 @@ internal object SavedAccounts {
         persist?.invoke(json.encodeToString(Store(sessions.values.toList(), pendingSwitch, pendingUsername, returnTo)))
     }
     @Synchronized fun captureCurrent() {
-        if (!enabled || applying || blocked || pendingSwitch) return
+        if (!enabled || applying || blocked || pendingSwitch || LinuxDoRepository.hasAccountMismatch()) return
         val user = UserApiKeyAuthManager.currentUser ?: return
         if (user.username.isBlank() || user.username == "linuxdo_user") return
         val cookies = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")

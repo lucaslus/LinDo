@@ -78,6 +78,7 @@ internal object NativeEchBridge {
     external fun nativeRotateStickyIp()
     external fun nativeRotateStickyIpForChallenge()
     external fun nativeGetStatusJson(): String
+    external fun nativeTakeSessionEvidence(ray: String): String
 }
 
 object EchGatewayManager {
@@ -1423,6 +1424,20 @@ object EchGatewayManager {
                 }
             }
         }
+    }
+
+    // Read only pre-filtered evidence. A missing native sample (including VPN
+    // pass-through or an older library) cannot establish that no cookie was set.
+    fun recordSessionEvidence(ray: String = ""): Boolean {
+        if (!NativeEchBridge.loaded) return false
+        val rows = runCatching { NativeEchBridge.nativeTakeSessionEvidence(ray) }.getOrNull() ?: return false
+        var matched = false
+        for (line in rows.lineSequence()) {
+            if (line.isBlank()) continue
+            if (ray.isNotBlank() && line.contains(" cfRay=$ray ")) matched = true
+            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "GatewayCookie", line)
+        }
+        return matched
     }
 
     fun proxyOverrideDiagnosticTag(): String {

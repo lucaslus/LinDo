@@ -818,7 +818,9 @@ class CallDeadline(
  */
 class ActiveCallDeadlineContext(
     val deadline: CallDeadline,
-    val manualRetryKey: String? = null
+    val manualRetryKey: String? = null,
+    // Kept local to the coroutine, including when the Android bridge has to rebuild the WebView.
+    val sessionCheck: String? = null
 ) : AbstractCoroutineContextElement(ActiveCallDeadlineContext) {
     companion object Key : CoroutineContext.Key<ActiveCallDeadlineContext>
 }

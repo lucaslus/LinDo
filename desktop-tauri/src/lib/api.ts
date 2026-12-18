@@ -1,3 +1,4 @@
+import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "./messageUnread";
 import { clearTopicPositions } from "./topicResume";
 import { chatFile, messageRows, optionValues, type Options } from "./communityTools";
 import { siteEmojiGroup } from "./siteEmojiPacks";
@@ -1846,24 +1847,36 @@ export async function fetchSiteCategories(force = false, owner = categoriesOwner
  * 必须综合两者与 `all_unread_notifications_count` / `unread_private_messages`，避免高优回复未读被漏计。
  */
 export function parseSessionUnreadCount(cu: any): number {
-  if (!cu || typeof cu !== "object") return 0;
-  const safe = (v: unknown): number => {
-    const n = Number(v ?? 0);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-  };
-  const allUnread = safe(cu.all_unread_notifications_count);
-  const regularUnread = safe(cu.unread_notifications);
-  const highPriorityUnread = safe(cu.unread_high_priority_notifications);
-  const unreadPm = safe(cu.unread_private_messages);
-  return Math.max(
-    allUnread,
-    regularUnread + highPriorityUnread,
-    highPriorityUnread,
-    unreadPm
-  );
+  return forumTotal(splitSessionUnread(cu));
+}
+
+const badgeListeners = new Set<() => void>();
+let forum = new ForumUnread();
+export const getForumBadges = () => forum.badges;
+export function subscribeForumBadges(listener: () => void) {
+  badgeListeners.add(listener);
+  return () => { badgeListeners.delete(listener); };
+}
+
+function publishForumBadges(source: string, persist = true) {
+  const { notifications, privateMessages } = forum.badges;
+  recordDiagBreadcrumb("Unread", `source=${source} notifications=${notifications} pm=${privateMessages} pending=${pendingMarkReadNotifIds.size}`);
+  for (const listener of badgeListeners) listener();
+  if (persist) void setUnreadBadgeInRust(notifications + privateMessages).catch(() => {});
+}
+
+export function seedForumBadges(username: string | null, total: number) {
+  ensureNotificationOwner(username);
+  if (!forum.pageVersion) {
+    forum.session({ notifications: total, privateMessages: 0 }, true, true);
+    publishForumBadges("bootstrap", false);
+  }
 }
 
 export async function refreshCurrentUserSession(stillCurrent: () => boolean = () => true): Promise<{ profile: UserProfile | null; unread: number }> {
+  const owner = forum;
+  const pageAtDispatch = owner.pageVersion;
+  const pmAtDispatch = owner.pmVersion;
   const res = await siteRequest("https://linux.do/session/current.json", "GET", undefined, {
     "Discourse-Background": "true",
   });
@@ -1879,7 +1892,7 @@ export async function refreshCurrentUserSession(stillCurrent: () => boolean = ()
   }
   const data = safeJson(res.body);
   const cu = data?.current_user;
-  if (!stillCurrent() || !cu?.username) {
+  if (owner !== forum || !stillCurrent() || !cu?.username) {
     return { profile: null, unread: 0 };
   }
   const profile: UserProfile = {
@@ -1898,22 +1911,39 @@ export async function refreshCurrentUserSession(stillCurrent: () => boolean = ()
     setBoundedMapEntry(userAvatarMemoryCache, profile.username.toLowerCase(), profile.avatarTemplate, MAX_USER_AVATAR_MEMORY_CACHE);
   }
   ensureNotificationOwner(profile.username);
-  const rawUnread = parseSessionUnreadCount(cu);
-  let unread = rawUnread;
-  if (shortNotifCache) {
-    const overlayedCache = overlayNotificationsWithLocalState(shortNotifCache.items);
-    const cachedUnread = overlayedCache.filter((item) => !item.read).length;
-    if (rawUnread > cachedUnread) {
-      // 服务端回报了新增未读通知：立即使短缓存失效，既不压低新角标，也保证点进「消息」直接看到新通知
-      invalidateNotificationShortCache();
-      unread = rawUnread;
-    } else if (Date.now() - shortNotifCache.ts <= SHORT_LIST_CACHE_TTL_MS) {
-      unread = resolveAuthoritativeUnreadCount(overlayedCache, rawUnread, 60);
+  const summary = splitSessionUnread(cu);
+  const current = forum;
+  const active = () => current === forum && stillCurrent();
+  const newerPage = owner === current && pageAtDispatch !== current.pageVersion;
+  const conflict = current.pageVersion > 0 && summary.notifications > current.badges.notifications;
+  const hasPm = cu.unread_private_messages != null;
+  const checkInbox = hasPm && current.pmVersion > 0 && summary.privateMessages !== current.badges.privateMessages;
+  // A focus poll can finish after the user has opened Messages. Never let that
+  // earlier summary overwrite a newer page or a read receipt. Later increases
+  // are hints: verify the rows, including an actual new reply with the same count.
+  if (Date.now() >= current.retryAt) {
+    try {
+      if (!newerPage && conflict) await fetchNotificationsPage(null, true, active);
+      if (active() && checkInbox && pmAtDispatch === current.pmVersion) {
+        await fetchPrivateMessages(profile.username, "inbox", 0, active);
+      }
+    } catch (error) {
+      current.retryAt = Math.max(Date.now() + 30_000, serverRetryDeadline(error));
+      recordDiagBreadcrumb("Unread", "background list deferred");
     }
   }
+  if (!active()) return { profile: null, unread: 0 };
+  const trustSummary = !conflict && (owner !== current || pageAtDispatch === current.pageVersion);
+  if (trustSummary && summary.notifications < current.badges.notifications) invalidateNotificationShortCache();
+  const trustPm = hasPm && !checkInbox && (owner !== current || pmAtDispatch === current.pmVersion);
+  current.session(summary, trustSummary, trustPm);
+  const source = newerPage ? "newer-list" : conflict || checkInbox ? "recheck" : "session";
+  if (source !== "session" || forumTotal(current.badges) !== 0) {
+    recordDiagBreadcrumb("Unread", `summary=${forumTotal(summary)} pm=${summary.privateMessages} decision=${source}`);
+  }
+  publishForumBadges(source);
   await updateCurrentUserInRust(profile);
-  if (stillCurrent()) await setUnreadBadgeInRust(unread);
-  return { profile, unread };
+  return active() ? { profile, unread: forumTotal(current.badges) } : { profile: null, unread: 0 };
 }
 
 /* ==================== 3. 首页话题流与关注动态流 ==================== */
@@ -2747,7 +2777,7 @@ let notifCacheEpoch = 0;
 
 const MAX_TRACKED_NOTIF_IDS = 1000;
 const MAX_PENDING_MARK_READ_IDS = 500;
-const POST_FLOOR_READABLE_NOTIF_TYPES = new Set([1, 2, 3, 6, 9, 15, 17, 36, 37, 38, 801, 802]);
+const POST_FLOOR_READABLE_NOTIF_TYPES = new Set([1, 2, 3, 6, 7, 9, 15, 17, 36, 37, 38, 801, 802]);
 let notificationOwner = "";
 
 function isNotifAutoReadableByTopicFloor(item: NotificationItem): boolean {
@@ -2780,6 +2810,7 @@ function ensureNotificationOwner(username?: string | null): void {
   const clean = String(username || "").trim().toLowerCase();
   if (!clean) return;
   if (notificationOwner && notificationOwner !== clean) {
+    forum = new ForumUnread();
     locallyReadNotifIds.clear();
     pendingMarkReadNotifIds.clear();
     confirmedTopicReadFloors.clear();
@@ -2793,6 +2824,8 @@ export function resetNotificationReadState(): void {
   inflightGetRequests.clear();
   cardReads.clear();
   notificationOwner = "";
+  forum = new ForumUnread();
+  publishForumBadges("reset", false);
   locallyReadNotifIds.clear();
   pendingMarkReadNotifIds.clear();
   confirmedTopicReadFloors.clear();
@@ -2809,17 +2842,7 @@ export function invalidateNotificationShortCache(): void {
   }
 }
 
-export function resolveAuthoritativeUnreadCount(
-  pageZeroItems: NotificationItem[],
-  previousCount: number,
-  pageSizeLimit = 60
-): number {
-  const pageUnread = pageZeroItems.filter((item) => !item.read).length;
-  if (pageZeroItems.length < pageSizeLimit || pageUnread < pageZeroItems.length) {
-    return pageUnread;
-  }
-  return Math.max(Math.max(0, previousCount), pageUnread);
-}
+export { resolveAuthoritativeUnreadCount } from "./messageUnread";
 
 function overlayNotificationsWithLocalState(items: NotificationItem[]): NotificationItem[] {
   if (items.length === 0) return items;
@@ -2846,8 +2869,7 @@ function overlayNotificationsWithLocalState(items: NotificationItem[]): Notifica
   });
 }
 
-function applySingleNotifReadLocally(notificationId: number): boolean {
-  if (notificationId <= 0) return false;
+function applySingleNotifReadLocally(notificationId: number, clicked?: NotificationItem): void {
   const addedToLedger = addBoundedSetId(locallyReadNotifIds, notificationId, MAX_TRACKED_NOTIF_IDS);
   addBoundedSetId(pendingMarkReadNotifIds, notificationId, MAX_PENDING_MARK_READ_IDS);
   let transitioned = false;
@@ -2863,7 +2885,18 @@ function applySingleNotifReadLocally(notificationId: number): boolean {
       }),
     };
   }
-  return transitioned || addedToLedger;
+  if (transitioned && shortNotifCache) {
+    forum.list(shortNotifCache.items, forumTotal(forum.badges) - 1);
+    publishForumBadges("read");
+  } else if (addedToLedger && clicked && !clicked.read && !isPrivateNotice(clicked)) {
+    // The first page may have expired while the row was still on screen.
+    forum.readNotification();
+    publishForumBadges("read");
+  }
+}
+
+export function hasLocalNotificationRead(id: number): boolean {
+  return locallyReadNotifIds.has(id);
 }
 
 export function recordConfirmedTopicFloorForNotifications(topicId: number, floor: number): number {
@@ -2879,7 +2912,10 @@ export function recordConfirmedTopicFloorForNotifications(topicId: number, floor
       confirmedTopicReadFloors.delete(oldest);
     }
   }
+  const before = forum.badges;
+  forum.readThrough(topicId, updatedFloor);
   if (!shortNotifCache || shortNotifCache.items.length === 0) {
+    if (before !== forum.badges) publishForumBadges("pm-read");
     return 0;
   }
   let newlyMarked = 0;
@@ -2901,14 +2937,16 @@ export function recordConfirmedTopicFloorForNotifications(topicId: number, floor
     }),
   };
   if (newlyMarked > 0) {
+    forum.list(shortNotifCache.items, forumTotal(before) - newlyMarked);
     void drainPendingMarkReads();
   }
+  if (before !== forum.badges) publishForumBadges("floor");
   return newlyMarked;
 }
 
 export function getShortCachedUnreadCount(): number | null {
   if (!shortNotifCache) return null;
-  return shortNotifCache.items.filter((x) => !x.read).length;
+  return shortNotifCache.items.filter((x) => !x.read && !isPrivateNotice(x)).length;
 }
 
 export function clearTopicDetailCache(): void {
@@ -4425,7 +4463,8 @@ export function fetchChatChannels(owner: string, foreground = false): Promise<un
 
 export async function fetchNotificationsPage(
   nextPageUrl: string | null = null,
-  forceRefresh = false
+  forceRefresh = false,
+  backgroundCheck?: () => boolean
 ): Promise<NotificationPageResult> {
   const isFirstPage = !nextPageUrl;
   if (
@@ -4436,7 +4475,9 @@ export async function fetchNotificationsPage(
     Date.now() - shortNotifCache.ts <= SHORT_LIST_CACHE_TTL_MS
   ) {
     return {
-      items: overlayNotificationsWithLocalState(shortNotifCache.items),
+      // Cached read flags already include optimistic reads. Only the server
+      // response may acknowledge them and remove a pending receipt.
+      items: shortNotifCache.items,
       nextPageUrl: shortNotifCache.nextPageUrl,
     };
   }
@@ -4453,7 +4494,14 @@ export async function fetchNotificationsPage(
     requestUrl = normalized;
   }
   const requestEpoch = notifCacheEpoch;
-  const data = await getJsonOrThrow(requestUrl);
+  const requestOwner = forum;
+  const version = forum.pageVersion;
+  const data = await getJsonOrThrow(requestUrl, Boolean(backgroundCheck));
+  if (requestOwner !== forum || requestEpoch !== notifCacheEpoch ||
+      (backgroundCheck && (!backgroundCheck() || version !== forum.pageVersion))) {
+    return { items: shortNotifCache?.items ?? [], nextPageUrl: shortNotifCache?.nextPageUrl ?? null };
+  }
+  if (backgroundCheck && !Array.isArray(data?.notifications)) throw new Error("Invalid notification list");
   const list: any[] = Array.isArray(data?.notifications) ? data.notifications : [];
   const rawNextUrl = normalizeNotificationsLoadMoreUrl(data?.load_more_notifications);
   const resolvedNextUrl = rawNextUrl && rawNextUrl !== requestUrl ? rawNextUrl : null;
@@ -4574,6 +4622,7 @@ export async function fetchNotificationsPage(
     return {
       id: Number(n.id),
       notificationType: nType,
+      isPrivateMessage: n?.topic_archetype === "private_message" || d?.topic_archetype === "private_message" || d?.is_private_message === true,
       read: Boolean(n.read),
       createdAt: String(n.created_at || ""),
       topicId,
@@ -4598,18 +4647,11 @@ export async function fetchNotificationsPage(
 
   const overlayed = overlayNotificationsWithLocalState(parsed);
 
-  if (isFirstPage) {
-    if (requestEpoch === notifCacheEpoch) {
-      shortNotifCache = { ts: Date.now(), items: overlayed, nextPageUrl: resolvedNextUrl };
-      const pageUnread = overlayed.filter((x) => !x.read).length;
-      if (overlayed.length < 60 || pageUnread < overlayed.length) {
-        const resolved = resolveAuthoritativeUnreadCount(overlayed, pageUnread, 60);
-        setUnreadBadgeInRust(resolved).catch(() => {});
-      }
-    }
-    if (pendingMarkReadNotifIds.size > 0) {
-      void drainPendingMarkReads();
-    }
+  if (isFirstPage && Array.isArray(data?.notifications)) {
+    shortNotifCache = { ts: Date.now(), items: overlayed, nextPageUrl: resolvedNextUrl };
+    forum.list(overlayed, forumTotal(forum.badges));
+    if (!backgroundCheck) publishForumBadges("list");
+    if (pendingMarkReadNotifIds.size > 0) void drainPendingMarkReads();
   }
 
   return { items: overlayed, nextPageUrl: resolvedNextUrl };
@@ -4636,6 +4678,7 @@ function isPermanentPerItemNotificationReadError(res: {
 }
 
 export async function drainPendingMarkReads(): Promise<void> {
+  const owner = forum;
   if (inFlightMarkReadDrain) {
     await inFlightMarkReadDrain;
   }
@@ -4644,6 +4687,7 @@ export async function drainPendingMarkReads(): Promise<void> {
   const task = (async () => {
     const snapshot = Array.from(pendingMarkReadNotifIds);
     for (const id of snapshot) {
+      if (owner !== forum) return;
       if (!pendingMarkReadNotifIds.has(id)) continue;
       if (!Number.isInteger(id) || id <= 0) {
         pendingMarkReadNotifIds.delete(id);
@@ -4657,6 +4701,7 @@ export async function drainPendingMarkReads(): Promise<void> {
           { "Discourse-Background": "true" },
           { silentDiag: true }
         );
+        if (owner !== forum) return;
         if (res.status >= 200 && res.status < 300 && !res.isChallenge && !res.isUnauthenticated) {
           pendingMarkReadNotifIds.delete(id);
         } else if (isPermanentPerItemNotificationReadError(res)) {
@@ -4679,7 +4724,9 @@ export async function drainPendingMarkReads(): Promise<void> {
 }
 
 export async function markAllNotificationsRead(): Promise<void> {
+  const owner = forum;
   await mutateJsonOrThrow("https://linux.do/notifications/mark-read.json", "PUT");
+  if (owner !== forum) return;
   if (shortNotifCache) {
     for (const item of shortNotifCache.items) {
       addBoundedSetId(locallyReadNotifIds, item.id, MAX_TRACKED_NOTIF_IDS);
@@ -4691,12 +4738,14 @@ export async function markAllNotificationsRead(): Promise<void> {
     };
   }
   pendingMarkReadNotifIds.clear();
-  setUnreadBadgeInRust(0).catch(() => {});
+  forum.markNotificationsRead();
+  publishForumBadges("all-read");
 }
 
-export async function markSingleNotificationRead(id: number): Promise<void> {
+export async function markSingleNotificationRead(id: number, clicked?: NotificationItem): Promise<void> {
   if (!Number.isInteger(id) || id <= 0) return;
-  applySingleNotifReadLocally(id);
+  const owner = forum;
+  applySingleNotifReadLocally(id, clicked);
   try {
     const res = await siteRequest(
       "https://linux.do/notifications/mark-read.json",
@@ -4705,6 +4754,7 @@ export async function markSingleNotificationRead(id: number): Promise<void> {
       { "Discourse-Background": "true" },
       { silentDiag: true }
     );
+    if (owner !== forum) return;
     if (res.status >= 200 && res.status < 300 && !res.isChallenge && !res.isUnauthenticated) {
       pendingMarkReadNotifIds.delete(id);
     } else if (isPermanentPerItemNotificationReadError(res)) {
@@ -5514,14 +5564,31 @@ export type PrivateMailbox = keyof typeof privateMailboxRoutes;
 
 export type PrivateMessageSummary = TopicSummary & { recipients: TopicPoster[] };
 
+export function isPrivateThreadUnread(row: PrivateMessageSummary): boolean {
+  return Boolean(row.unseen || row.unreadPosts > 0) &&
+    (confirmedTopicReadFloors.get(row.id) ?? 0) < Math.max(row.highestPostNumber, row.postsCount);
+}
+
+type InboxListener = (rows: PrivateMessageSummary[]) => void;
+const inboxListeners = new Set<InboxListener>();
+export function subscribeInboxRefresh(listener: InboxListener) {
+  inboxListeners.add(listener);
+  return () => { inboxListeners.delete(listener); };
+}
+
 export async function fetchPrivateMessages(
   username: string,
   box: PrivateMailbox = "inbox",
-  page = 0
+  page = 0,
+  backgroundCheck?: () => boolean
 ): Promise<PrivateMessageSummary[]> {
+  const owner = forum;
+  const version = owner.pmVersion;
   const segment = privateMailboxRoutes[box];
   const path = `https://linux.do/topics/${segment}/${encodeURIComponent(username)}.json?page=${page}`;
-  const data = await getJsonOrThrow(path);
+  const data = await getJsonOrThrow(path, Boolean(backgroundCheck));
+  if (owner !== forum || (backgroundCheck && (!backgroundCheck() || version !== owner.pmVersion))) return [];
+  if (backgroundCheck && !Array.isArray(data?.topic_list?.topics)) throw new Error("Invalid inbox");
   const rawTopics: any[] = data?.topic_list?.topics ?? [];
   const usersMap = new Map<number, any>();
   for (const u of data?.users ?? []) {
@@ -5534,7 +5601,7 @@ export async function fetchPrivateMessages(
     avatarTemplate: String(u.avatar_template || ""),
     animatedAvatar: u.animated_avatar ? String(u.animated_avatar) : null,
   });
-  return rawTopics.map((t) => {
+  const rows = rawTopics.map((t) => {
     const originalPoster = asPoster(usersMap.get(Number(t.posters?.[0]?.user_id)) ?? {});
     // Participants include recipients who haven't replied yet. Never fetch profiles per row.
     const otherUsers = new Map<number, TopicPoster>();
@@ -5568,6 +5635,19 @@ export async function fetchPrivateMessages(
       recipients: [...otherUsers.values()],
     };
   });
+  if (box === "inbox" && Array.isArray(data?.topic_list?.topics)) {
+    for (const row of rows) {
+      if (!isPrivateThreadUnread(row)) {
+        row.unseen = false;
+        row.unreadPosts = 0;
+      }
+    }
+    forum.inboxPage(rows, page === 0 && !data.topic_list.more_topics_url && rows.length < 25);
+    if (backgroundCheck) {
+      for (const listener of inboxListeners) listener(rows);
+    } else publishForumBadges("inbox");
+  }
+  return rows;
 }
 
 export async function archivePrivateMessage(topicId: number, archived = true): Promise<void> {

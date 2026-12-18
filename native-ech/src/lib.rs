@@ -2,6 +2,8 @@ pub mod ca;
 pub mod doh;
 pub mod net_bind;
 pub mod proxy;
+#[cfg(any(target_os = "android", test))]
+mod session_evidence;
 pub mod tls_upstream;
 
 use std::sync::{Arc, OnceLock};
@@ -678,6 +680,17 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeRotateSti
     _cls: JClass<'local>,
 ) {
     rotate_sticky_ip_for_challenge();
+}
+
+#[cfg(any(target_os = "android", test))]
+#[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    ray: JString<'local>,
+) -> jstring {
+    let key: String = env.get_string(&ray).map(Into::into).unwrap_or_default();
+    new_jstring(&env, &session_evidence::take(&key))
 }
 
 #[no_mangle]

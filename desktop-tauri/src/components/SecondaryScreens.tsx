@@ -1,3 +1,4 @@
+import { isPrivateNotice } from "../lib/messageUnread";
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
 import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
@@ -101,6 +102,9 @@ import {
   fetchPendingPosts,
   fetchPostLocationById,
   fetchPrivateMessages,
+  isPrivateThreadUnread,
+  hasLocalNotificationRead,
+  subscribeInboxRefresh,
   type PrivateMailbox,
   type PrivateMessageSummary,
   fetchPublicUserProfile,
@@ -136,7 +140,6 @@ import {
   readDroppedFilesInRust,
   refreshCurrentUserSession,
   requestUserArchive,
-  resolveAuthoritativeUnreadCount,
   searchCommunity,
   searchDirectoryUsers,
   searchTopicsForLinkPicker,
@@ -2329,12 +2332,17 @@ export const PanelRightToggleIcon: React.FC<{ collapsed?: boolean; size?: number
 );
 
 /* ==================== 2. 消息中心 (CommunityMessagesScreen 1:1 对齐) ==================== */
+function MessageUnreadDot() {
+  return <span role="img" aria-label="未读" className="h-2 w-2 shrink-0 self-center rounded-full bg-[#eb3649]" />;
+}
+
 export const MessagesView: React.FC<{
   isAuthorized: boolean;
   isDark?: boolean;
   currentUser: UserProfile | null;
   selectedTopicId?: number | null;
   unreadCount?: number;
+  pmUnreadCount?: number;
   pmRefreshNonce?: number;
   notifRefreshNonce?: number;
   tabActivateNonce?: number;
@@ -2349,9 +2357,7 @@ export const MessagesView: React.FC<{
     postNumber?: number,
     opts?: { focusFooter?: boolean }
   ) => void;
-  onUnreadCleared: () => void;
-  onDecrementUnread?: () => void;
-  onSyncUnreadCount?: (count: number) => void;
+  onUnreadCleared?: () => void;
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenAuth: () => void;
@@ -2372,6 +2378,7 @@ export const MessagesView: React.FC<{
   currentUser,
   selectedTopicId,
   unreadCount = 0,
+  pmUnreadCount = 0,
   pmRefreshNonce = 0,
   notifRefreshNonce = 0,
   tabActivateNonce = 0,
@@ -2382,8 +2389,6 @@ export const MessagesView: React.FC<{
   onConsumeInitialRecipient,
   onOpenNotificationTopic,
   onUnreadCleared,
-  onDecrementUnread,
-  onSyncUnreadCount,
   onInspectUser,
   onInspectBadge,
   onOpenAuth,
@@ -2411,6 +2416,13 @@ export const MessagesView: React.FC<{
   const [loadingMoreNotifs, setLoadingMoreNotifs] = useState(false);
   const [notifsLoadMoreErr, setNotifsLoadMoreErr] = useState<string | null>(null);
   const [pmList, setPmList] = useState<PrivateMessageSummary[]>([]);
+  useEffect(() => {
+    if (!isAuthorized || subTab !== "PM" || pmBox !== "inbox") return;
+    return subscribeInboxRefresh(rows => {
+      const ids = new Set(rows.map(row => row.id));
+      setPmList(prev => [...rows, ...prev.slice(25).filter(row => !ids.has(row.id))]);
+    });
+  }, [isAuthorized, subTab, pmBox, currentUser?.username]);
   // Reuse a loaded mailbox only when cancelling a composer opened from that mailbox.
   const pmResume = useRef<{ owner: string; box: PrivateMailbox; nonce: number; top: number } | null>(null);
   const [movingPm, setMovingPm] = useState<number | null>(null);
@@ -2615,10 +2627,6 @@ export const MessagesView: React.FC<{
         setItems(page.items);
         setNextNotifsUrl(page.nextPageUrl);
         setHasMoreNotifs(Boolean(page.nextPageUrl));
-      }
-      const pageUnread = page.items.filter((x) => !x.read).length;
-      if (page.items.length < 60 || pageUnread < page.items.length) {
-        onSyncUnreadCount?.(resolveAuthoritativeUnreadCount(page.items, pageUnread, 60));
       }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
@@ -2860,7 +2868,7 @@ export const MessagesView: React.FC<{
   const unreadCountLatestRef = useRef(unreadCount);
   unreadCountLatestRef.current = unreadCount;
   const visibleUnreadCount = useMemo(
-    () => items.reduce((acc, item) => acc + (item.read ? 0 : 1), 0),
+    () => items.reduce((acc, item) => acc + (item.read || isPrivateNotice(item) ? 0 : 1), 0),
     [items]
   );
 
@@ -2899,7 +2907,8 @@ export const MessagesView: React.FC<{
     if (!isAuthorized || subTab !== "NOTIFICATIONS") return;
     lastHandledNotifNonceRef.current = notifRefreshNonce;
     lastAutoSyncForUnreadRef.current = { unread: unreadCountLatestRef.current, nonce: notifRefreshNonce };
-    void loadNotifications(true, hasLoadedNotifsOnceRef.current && items.length > 0);
+    // A background list reconciliation may already have fetched the new rows.
+    void loadNotifications(getShortCachedUnreadCount() !== unreadCountLatestRef.current, hasLoadedNotifsOnceRef.current && items.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notifRefreshNonce, isAuthorized, subTab]);
 
@@ -2948,15 +2957,15 @@ export const MessagesView: React.FC<{
     onRefreshStateChange?.({ loading, failed: Boolean(loadError) });
   }, [loading, loadError, onRefreshStateChange]);
 
-  const filteredItems = items.filter((n) => {
+  const filteredItems = items.map(n => !n.read && hasLocalNotificationRead(n.id) ? { ...n, read: true } : n).filter((n) => {
     if (catFilter === "ALL") return true;
-    if (catFilter === "UNREAD") return !n.read;
+    if (catFilter === "UNREAD") return !n.read && !isPrivateNotice(n);
     return classifyNotificationCategory(n) === catFilter;
   });
 
   const [scrolled, setScrolled] = useState(false);
   const unreadIndex = subTab === "PM"
-    ? pmList.findIndex((pm) => pm.unseen || pm.unreadPosts > 0)
+    ? pmList.findIndex(isPrivateThreadUnread)
     : filteredItems.findIndex((n) => !n.read);
   const jumpToLatest = useCallback(() => {
     const root = msgScrollRef.current;
@@ -3098,7 +3107,7 @@ export const MessagesView: React.FC<{
                     try {
                       await markAllNotificationsRead();
                       setItems((prev) => prev.map((x) => ({ ...x, read: true })));
-                      onUnreadCleared();
+                      onUnreadCleared?.();
                     } catch (err) {
                       setPmActionNotice(err instanceof Error ? err.message : "未能将通知标为已读");
                     }
@@ -3183,9 +3192,9 @@ export const MessagesView: React.FC<{
         {isAuthorized && (
           <div className="lindo-no-drag mt-2 flex select-none items-center gap-5 text-[13.5px]">
             {([
-              { key: "NOTIFICATIONS", label: "通知" },
-              { key: "PM", label: "私信" },
-              { key: "CHAT", label: "聊天" },
+              { key: "NOTIFICATIONS", label: "通知", count: unreadCount },
+              { key: "PM", label: "私信", count: pmUnreadCount },
+              { key: "CHAT", label: "聊天", count: chatUnreadCount || (chatUnread ? 1 : 0) },
             ] as const).map((t) => {
               const active =
                 t.key === "PM" ? subTab === "PM" || subTab === "COMPOSE_PM" : subTab === t.key;
@@ -3215,15 +3224,12 @@ export const MessagesView: React.FC<{
                     <span className="lindo-tab-label" data-label={t.label}>
                       <span>{t.label}</span>
                     </span>
-                    {t.key === "CHAT" && (chatUnreadCount > 0 || chatUnread) && (
+                    {t.count > 0 && (
                       <span
                         role="img"
-                        aria-label="有未读聊天"
-                        data-count={
-                          chatUnreadCount > 99
-                            ? "99+"
-                            : String(chatUnreadCount > 0 ? chatUnreadCount : 1)
-                        }
+                        aria-label={`有未读${t.label}`}
+                        title={`${t.count} 条未读${t.label}`}
+                        data-count={t.count > 99 ? "99+" : String(t.count)}
                         className="lindo-chat-tab-badge"
                       />
                     )}
@@ -3987,12 +3993,9 @@ export const MessagesView: React.FC<{
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            {(pm.unseen || pm.unreadPosts > 0) && (
-                              <span className="h-[7px] w-[7px] shrink-0 rounded-full" role="img" aria-label="未读"
-                                style={{ backgroundColor: "var(--brand-gold)" }} />
-                            )}
+                            {isPrivateThreadUnread(pm) && <MessageUnreadDot />}
                             <span
-                              className={`line-clamp-2 break-words text-[14px] leading-5 ${pm.unseen || pm.unreadPosts > 0 ? "font-semibold" : "font-medium"}`}
+                              className={`line-clamp-2 break-words text-[14px] leading-5 ${isPrivateThreadUnread(pm) ? "font-semibold" : "font-medium"}`}
                               style={{ color: "var(--ink-primary)" }}
                             >
                               {pm.title}
@@ -4182,8 +4185,7 @@ export const MessagesView: React.FC<{
                               item.id === n.id ? { ...item, read: true } : item
                             )
                           );
-                          markSingleNotificationRead(n.id).catch(() => {});
-                          onDecrementUnread?.();
+                          markSingleNotificationRead(n.id, n).catch(() => {});
                         }
                         if (n.topicId) {
                           const focusFooter = isReactionOrBoostNotification(n);
@@ -4254,6 +4256,7 @@ export const MessagesView: React.FC<{
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
                           <div className="flex min-w-0 items-baseline gap-1.5">
+                            {!n.read && <MessageUnreadDot />}
                             <span
                               className="truncate text-[13.8px] font-bold leading-snug"
                               style={{ color: "var(--ink-primary)" }}
@@ -9405,9 +9408,9 @@ export const QrLoginModal: React.FC<{
   onImported: () => void;
   onClose: () => void;
 }> = ({ isAuthorized, isDark, currentUser, initialMode, onImported, onClose }) => {
-  const defaultMode: "generate" | "redeem" =
-    initialMode ?? (isAuthorized && currentUser ? "generate" : "redeem");
-  const [mode, setMode] = useState<"generate" | "redeem">(defaultMode);
+  // The entry point fixes the role for this dialog, even when adding a second account.
+  const mode = isAuthorized && initialMode !== "redeem" ? "generate" : "redeem";
+  const title = mode === "generate" ? "登录二维码" : "二维码 / 口令登录";
 
   // Generate state (PC 已登录 -> 生成二维码供手机扫码)
   const [generating, setGenerating] = useState(false);
@@ -9430,15 +9433,24 @@ export const QrLoginModal: React.FC<{
   const generateQr = async () => {
     if (!isAuthorized) return;
     const seq = ++genSeqRef.current;
+    setGrant(null);
+    setQrSvg(null);
     setGenerating(true);
     setGenError(null);
     setCopiedToken(false);
     try {
       const dto = await generateQrLoginInRust();
       if (seq !== genSeqRef.current) return;
-      const svg = encodeQrSvg(dto.uri, 2, "M");
+      if (dto.username && currentUser && dto.username.toLowerCase() !== currentUser.username.toLowerCase()) {
+        setGenError("当前账号已切换，请关闭后重新打开登录二维码");
+        return;
+      }
       setGrant(dto);
-      setQrSvg(svg);
+      try {
+        setQrSvg(encodeQrSvg(dto.uri, 2, "M"));
+      } catch {
+        setGenError("二维码显示失败，请复制登录口令");
+      }
     } catch (err: any) {
       if (seq !== genSeqRef.current) return;
       setGenError(String(err?.message || err || "生成登录二维码失败，请稍后重试"));
@@ -9450,14 +9462,17 @@ export const QrLoginModal: React.FC<{
   };
 
   useEffect(() => {
-    if (mode === "generate" && isAuthorized && !qrSvg && !generating) {
-      void generateQr();
-    }
+    if (mode !== "generate") return;
+    // Avoid issuing two single-use grants on a StrictMode effect remount.
+    const seq = genSeqRef.current;
+    queueMicrotask(() => {
+      if (seq === genSeqRef.current) void generateQr();
+    });
     return () => {
       genSeqRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, isAuthorized]);
+  }, [mode, currentUser?.username]);
 
   useEffect(() => {
     if (!copiedToken) return;
@@ -9707,73 +9722,35 @@ export const QrLoginModal: React.FC<{
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭登录二维码"
+              aria-label={"关闭" + title}
               className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
               style={{ color: "var(--ink-primary)" }}
             >
               <LinDoIcons.Close size={17} />
             </button>
             <span className="text-[16px] font-bold" style={{ color: "var(--ink-primary)" }}>
-              登录二维码
+              {title}
             </span>
           </div>
-
-          {isAuthorized && currentUser && (
-            <div
-              className="flex items-center rounded-lg p-0.5 text-[12px]"
-              style={{
-                backgroundColor: "var(--subtle-surface)",
-                border: "0.5px solid var(--hairline)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setRedeemError(null);
-                  setMode("generate");
-                }}
-                className="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: mode === "generate" ? "var(--card-surface)" : "transparent",
-                  color: mode === "generate" ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                }}
-              >
-                生成登录码
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRedeemError(null);
-                  setRedeemTab("token");
-                  setMode("redeem");
-                }}
-                className="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: mode === "redeem" ? "var(--card-surface)" : "transparent",
-                  color: mode === "redeem" ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                }}
-              >
-                口令 / 识图
-              </button>
-            </div>
-          )}
         </div>
 
         {/* 主体内容 */}
         <div className="lindo-scroll flex-1 min-h-0 px-6 py-5">
-          {mode === "generate" && isAuthorized && currentUser ? (
+          {mode === "generate" ? (
             <div className="flex flex-col items-center text-center">
-              <div className="flex items-center gap-2">
-                <AvatarWithFlair
-                  username={currentUser.username}
-                  avatarTemplate={currentUser.avatarTemplate}
-                  animatedAvatar={currentUser.animatedAvatar}
-                  sizePx={24}
-                />
-                <span className="text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                  @{grant?.username || currentUser.username}
-                </span>
-              </div>
+              {currentUser && (
+                <div className="flex items-center gap-2">
+                  <AvatarWithFlair
+                    username={currentUser.username}
+                    avatarTemplate={currentUser.avatarTemplate}
+                    animatedAvatar={currentUser.animatedAvatar}
+                    sizePx={24}
+                  />
+                  <span className="text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                    @{grant?.username || currentUser.username}
+                  </span>
+                </div>
+              )}
 
               <p
                 className="mt-2 max-w-[360px] text-[12.5px] leading-relaxed"
@@ -9807,7 +9784,7 @@ export const QrLoginModal: React.FC<{
                 ) : (
                   <div className="flex flex-col items-center gap-2 px-4 text-[#6B7280]">
                     <LinDoIcons.QrCode size={42} />
-                    <span className="text-[12px]">点击下方生成登录码</span>
+                    <span className="text-[12px]">{grant ? "请复制下方登录口令" : "点击下方生成登录码"}</span>
                   </div>
                 )}
               </div>
@@ -9832,11 +9809,18 @@ export const QrLoginModal: React.FC<{
                 {grant?.uri && (
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard
-                        .writeText(grant.uri)
-                        .then(() => setCopiedToken(true))
-                        .catch(() => {});
+                    onClick={async () => {
+                      const seq = genSeqRef.current;
+                      try {
+                        await navigator.clipboard.writeText(grant.uri);
+                        if (seq !== genSeqRef.current) return;
+                        setCopiedToken(true);
+                        setGenError(null);
+                      } catch {
+                        if (seq !== genSeqRef.current) return;
+                        setCopiedToken(false);
+                        setGenError("复制失败，请检查剪贴板权限后重试");
+                      }
                     }}
                     className="lindo-interactive flex h-[44px] w-full items-center justify-center gap-2 rounded-xl text-[13.5px] font-medium"
                     style={{
@@ -9863,7 +9847,7 @@ export const QrLoginModal: React.FC<{
                   <span>
                     {generating
                       ? "正在生成…"
-                      : qrSvg
+                      : grant
                         ? "重新生成"
                         : "生成登录码"}
                   </span>

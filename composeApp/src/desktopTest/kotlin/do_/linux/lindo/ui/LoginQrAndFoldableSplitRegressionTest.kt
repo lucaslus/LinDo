@@ -331,7 +331,7 @@ class LoginQrAndFoldableSplitRegressionTest {
         }
 
     @Test
-    fun loggedInUserCanGenerateQrAndSwitchModesFromProfileAndAccountSettings() =
+    fun profileAndAccountSettingsProvideGrantsButAddingAnAccountOnlyRedeems() =
         runDesktopComposeUiTest(width = 390, height = 840) {
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
@@ -350,21 +350,14 @@ class LoginQrAndFoldableSplitRegressionTest {
 
             waitForContentDescription("Lindo 跨设备登录二维码")
             edt {
-                onAllNodesWithText("生成登录码").onLast().assertIsDisplayed()
-                onNodeWithText("扫码 / 口令").assertIsDisplayed()
+                onAllNodesWithText("扫码 / 口令").assertCountEquals(0)
+                onAllNodesWithText("粘贴口令").assertCountEquals(0)
                 onNodeWithText("复制登录口令").assertIsDisplayed()
                 onNodeWithText("重新生成").assertIsDisplayed()
                 onNodeWithText("复制登录口令").performClick()
             }
             waitForText("已复制口令")
 
-            // Switch to Scan / Token mode inside unified sheet
-            edt { onNodeWithText("扫码 / 口令").performClick() }
-            waitForText("粘贴口令")
-            edt { onNodeWithText("确认登录").assertIsDisplayed() }
-            // Switch back to Generate mode cleanly
-            edt { onAllNodesWithText("生成登录码").onLast().performClick() }
-            waitForContentDescription("Lindo 跨设备登录二维码")
             edt { onNodeWithContentDescription("返回").performClick() }
             waitForTextGone("重新生成")
 
@@ -374,6 +367,23 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForText("扫码或复制口令登录其他设备")
             edt { onAllNodesWithText("登录二维码").onLast().performScrollTo().performClick() }
             waitForContentDescription("Lindo 跨设备登录二维码")
+            edt {
+                onNodeWithText("复制登录口令").assertIsDisplayed()
+                onAllNodesWithText("确认登录").assertCountEquals(0)
+                onNodeWithContentDescription("返回").performClick()
+            }
+            waitForTextGone("重新生成")
+
+            edt { onNodeWithText("账号管理").performScrollTo().performClick() }
+            waitForText("添加账号")
+            edt { onNodeWithText("添加账号").performScrollTo().performClick() }
+            waitForText("扫码 / 口令")
+            edt { onNodeWithText("扫码 / 口令").performClick() }
+            waitForText("粘贴口令")
+            edt {
+                onNodeWithText("确认登录").assertIsDisplayed()
+                onAllNodesWithText("复制登录口令").assertCountEquals(0)
+            }
         }
 
     @Test

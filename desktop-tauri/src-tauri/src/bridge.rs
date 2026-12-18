@@ -1887,8 +1887,44 @@ fn redact_os_home_paths_ci(input: &str) -> String {
     out
 }
 
+// Strip the entire grant before a native diagnostic can enter the ring or be truncated.
+fn redact_qr_login_uris(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for (start, _) in lower.match_indices("lindo:") {
+        if start < cursor {
+            continue;
+        }
+        let rest = &input[start..];
+        // Legacy clients masked individual fields. A placeholder in the middle
+        // of a grant must not expose the remaining OTP or username.
+        let mut len = 0;
+        loop {
+            let tail = &rest[len..];
+            len += tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+                .unwrap_or(tail.len());
+            if !rest[len..].starts_with("<REDACTED>") {
+                break;
+            }
+            len += "<REDACTED>".len();
+        }
+        let Some((route, query)) = rest[..len].split_once('?') else {
+            continue;
+        };
+        if !query.is_empty() && is_qr_login_uri(route) {
+            out.push_str(&input[cursor..start]);
+            out.push_str("lindo://qr-login?<REDACTED>");
+            cursor = start + len;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
 pub(crate) fn redact_native_diag_fragment(raw: &str) -> String {
-    let normalized = raw.replace('\r', " ").replace('\n', " ");
+    let normalized = redact_qr_login_uris(raw).replace(['\r', '\n'], " ");
     let step1 = redact_header_secrets_ci(&normalized);
     let step2 = redact_bearer_tokens_ci(&step1);
     let step3 = redact_cookie_kv_ci(&step2);
@@ -7946,14 +7982,7 @@ impl BridgeEngine {
             "INFO",
             "AUTH",
             "QrLogin",
-            &format!(
-                "已生成跨设备一次性登录二维码 (user=@{})",
-                if current_username.is_empty() {
-                    "current"
-                } else {
-                    &current_username
-                }
-            ),
+            "已生成跨设备一次性登录二维码",
             None,
         );
 
@@ -8019,14 +8048,7 @@ impl BridgeEngine {
             "INFO",
             "AUTH",
             "QrLogin",
-            &format!(
-                "收到跨设备登录凭证，正在兑换会话 (user=@{})",
-                if payload.username.is_empty() {
-                    "unknown"
-                } else {
-                    &payload.username
-                }
-            ),
+            "收到跨设备登录凭证，正在兑换会话",
             None,
         );
 
@@ -10768,6 +10790,21 @@ mod tests {
         let finalize_no_stop = BridgeEngine::build_post_verify_finalize_script("win-cpu", "bob", false);
         assert!(!finalize_no_stop.contains("window.stop()"));
         assert!(!finalize_no_stop.contains("document.body.replaceChildren()"));
+    }
+
+    #[test]
+    fn qr_login_diagnostics_never_retain_credentials_or_account_names() {
+        let line = "收到 'LINDO:///qr-login?v=2&k=secret&o=otp&u=用户' lindo://go/apps lindo://qr-login?u=alice";
+        let safe = redact_native_diag_fragment(line);
+        assert_eq!(safe, "收到 'lindo://qr-login?<REDACTED>' lindo://go/apps lindo://qr-login?<REDACTED>");
+        assert_eq!(redact_native_diag_fragment(&safe), safe);
+        for route in ["lindo://qr-login/", "lindo:///qr-login/", "LINDO:/qr-login/sub"] {
+            let uri = format!("{route}?v=2&k=key&o=otp&u=alice&exp=0");
+            assert!(parse_qr_login_uri(&uri, 0).is_ok());
+            let safe = "lindo://qr-login?<REDACTED>";
+            assert_eq!(redact_native_diag_fragment(&uri), safe);
+            assert_eq!(redact_native_diag_fragment(&uri.replace("=key", "=<REDACTED>")), safe);
+        }
     }
 
     #[test]
