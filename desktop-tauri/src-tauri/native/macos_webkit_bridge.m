@@ -1055,6 +1055,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property BOOL userReloading;
 @property NSUInteger reloadEpoch;
 @property NSUInteger postChallengeNavs;
+@property NSUInteger mainFrameChallengeCount;
 @property NSTimeInterval lastPostChallengeNavAt;
 @property NSProgressIndicator *progress;
 @property NSButton *browserAuthBtn;
@@ -1170,6 +1171,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         _userReloading = NO;
         _reloadEpoch = 0;
         _postChallengeNavs = 0;
+        _mainFrameChallengeCount = 0;
         _lastPostChallengeNavAt = 0.0;
         _pendingHiddenRecoveryNeutralize = NO;
     }
@@ -1807,6 +1809,9 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         BOOL isCfChallenge = (cfRaw != nil && [cfRaw rangeOfString:@"challenge"].location != NSNotFound);
         self.lastMainFrameHttpStatus = http.statusCode;
         self.lastMainFrameWasCfChallenge = isCfChallenge;
+        if (isForumHost(host) && isCfChallenge && (http.statusCode == 403 || http.statusCode == 429)) {
+            self.mainFrameChallengeCount += 1;
+        }
         if (!self.loginModeState && isForumHost(host)) {
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
@@ -2606,6 +2611,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 @"interactiveRequired": @(gHost.challengeInteractiveRequired),
                 @"mainFrameStatus": @(gHost.lastMainFrameHttpStatus),
                 @"mainFrameChallenge": @(gHost.lastMainFrameWasCfChallenge),
+                @"mainFrameChallengeCount": @(gHost.mainFrameChallengeCount),
                 @"observedMainFrameChallenge": @(gHost.observedMainFrameChallenge),
                 @"subframeAllowed": @(gHost.subframeAllowed),
                 @"subframeBlocked": @(gHost.subframeBlocked),
@@ -2644,6 +2650,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;
             gHost.postChallengeNavs = 0;
+            gHost.mainFrameChallengeCount = 0;
             gHost.lastPostChallengeNavAt = 0.0;
             gHost.userReloading = [url.path hasPrefix:@"/challenge"];
             if ([url.path hasPrefix:@"/login"] || [url.path hasPrefix:@"/session/otp/"]) {
@@ -3192,4 +3199,40 @@ __attribute__((visibility("default"))) void lindo_macos_pick_save_path(
             [panel beginWithCompletionHandler:finish];
         }
     });
+}
+
+__attribute__((visibility("default"))) bool lindo_macos_set_application_icon_png(
+    const unsigned char *bytes,
+    size_t len
+) {
+    if (!bytes || len == 0 || len > 10 * 1024 * 1024) {
+        return false;
+    }
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    NSImage *img = data.length ? [[NSImage alloc] initWithData:data] : nil;
+    if (!img) {
+        return false;
+    }
+    dispatch_block_t applyBlock = ^{
+        [NSApp setApplicationIconImage:img];
+        [[NSApp dockTile] display];
+    };
+    if ([NSThread isMainThread]) {
+        applyBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyBlock);
+    }
+    return true;
+}
+
+__attribute__((visibility("default"))) void lindo_macos_reset_application_icon(void) {
+    dispatch_block_t resetBlock = ^{
+        [NSApp setApplicationIconImage:nil];
+        [[NSApp dockTile] display];
+    };
+    if ([NSThread isMainThread]) {
+        resetBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), resetBlock);
+    }
 }

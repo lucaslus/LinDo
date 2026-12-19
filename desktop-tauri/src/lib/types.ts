@@ -44,6 +44,7 @@ export type EchRoutingModePref =
 export interface SiteWindowRescueEvent {
   visible: boolean;
   mode?: "verification" | "login" | "browser_callback" | "account";
+  reason?: "widget_blocked" | "challenge_loop";
   canForceDirect?: boolean;
   vpnYielded?: boolean;
   proxyOrVpnActive?: boolean;
@@ -93,6 +94,7 @@ export interface UserPreferences {
   navOrder?: string[];
   discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only" | "ech_priority";
+  appIcon?: string;
 }
 
 export interface LocalDraftRecord {

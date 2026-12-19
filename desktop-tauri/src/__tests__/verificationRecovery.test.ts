@@ -1394,6 +1394,59 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     await act(async () => rescueBtn!.click());
     expect(commands).toContain("switch_to_force_direct_and_retry_site_window");
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
+
+    // Challenge-loop rescue copy for force-direct, VPN lockdown yield, and already-direct states
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "browser_callback",
+          reason: "challenge_loop",
+          canForceDirect: true,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: true,
+        },
+      })
+    );
+    const loopCard = document.body.querySelector('[data-testid="site-window-rescue-card"]');
+    expect(loopCard?.textContent).toContain("验证反复跳转，可切换内置直连重试");
+    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')?.textContent).toBe("切换内置直连");
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "login",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: true,
+          proxyOrVpnActive: true,
+          tunActive: true,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent).toContain(
+      "验证反复跳转，可切换代理为全局模式重试"
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')).toBeNull();
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "login",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: false,
+          proxyOrVpnActive: false,
+          tunActive: false,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
+      "验证反复跳转"
+    );
   } finally {
     await act(async () => root.unmount());
     node.remove();

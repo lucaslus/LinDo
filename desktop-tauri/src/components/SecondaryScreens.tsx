@@ -2,7 +2,13 @@ import { isPrivateNotice } from "../lib/messageUnread";
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
 import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
+import { AppIconPickerPanel, AppIconTile } from "./AppIconControls";
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import {
+  DEFAULT_DESKTOP_APP_ICON,
+  parseDesktopAppIcon,
+  resolveDisplayedDesktopArtwork,
+} from "../lib/appIcons";
 import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
 import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
 import {
@@ -4970,6 +4976,9 @@ export const ProfileSettingsView: React.FC<{
   connectionPending?: boolean;
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
+  systemDark?: boolean;
+  onSelectAppIcon?: (nextIconKey: string) => Promise<void> | void;
+  appIconStatus?: { error?: string | null; appliedKey?: string | null };
 }> = ({
   isAuthorized,
   isDark,
@@ -5013,11 +5022,14 @@ export const ProfileSettingsView: React.FC<{
   resetNonce = 0,
   lastVerifiedAtMs = null,
   onTriggerVerify,
+  systemDark,
+  onSelectAppIcon,
+  appIconStatus,
 }) => {
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "colorScheme" | "theme" | "density" | "font" | "shortcuts" | null
+    "appearance" | "themeStyle" | "colorScheme" | "theme" | "app_icon" | "density" | "font" | "shortcuts" | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -5845,6 +5857,54 @@ export const ProfileSettingsView: React.FC<{
                 />
               </div>
             </ExpandableSetting>
+
+            {(() => {
+              const currentIconKey = preferences.appIcon || DEFAULT_DESKTOP_APP_ICON;
+              const effectiveSystemDark = systemDark ?? isDark;
+              const parsedIcon = parseDesktopAppIcon(currentIconKey);
+              const visualMode = resolveUiVisualMode(
+                preferences.themeStyle,
+                preferences.hideMascot,
+                preferences.enableAnimations
+              );
+              const displayedArtwork = resolveDisplayedDesktopArtwork(
+                parsedIcon.artwork,
+                visualMode.hideMascot
+              );
+              return (
+                <ExpandableSetting
+                  icon={<LinDoIcons.AppsGrid size={19} />}
+                  title="应用图标"
+                  value={displayedArtwork.label}
+                  valueVisual={
+                    <AppIconTile
+                      iconKey={currentIconKey}
+                      systemDark={effectiveSystemDark}
+                      sizePx={22}
+                      respectHideMascot={true}
+                    />
+                  }
+                  expanded={expandedRow === "app_icon"}
+                  onToggle={() =>
+                    setExpandedRow(expandedRow === "app_icon" ? null : "app_icon")
+                  }
+                >
+                  <AppIconPickerPanel
+                    selectedKey={currentIconKey}
+                    systemDark={effectiveSystemDark}
+                    appliedKey={appIconStatus?.appliedKey}
+                    errorMessage={appIconStatus?.error}
+                    onSelect={(nextKey) => {
+                      if (onSelectAppIcon) {
+                        void onSelectAppIcon(nextKey);
+                      } else {
+                        onUpdatePreferences({ ...preferences, appIcon: nextKey });
+                      }
+                    }}
+                  />
+                </ExpandableSetting>
+              );
+            })()}
 
             {(() => {
               const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";

@@ -7891,8 +7891,11 @@ internal fun DesktopSideRail(
             fun RailTabItem(tab: MainTab) {
                 val selected = currentTab == tab
                 val hideMascot = LocalLinDoHideMascot.current
-                val isHomeMascot = tab == MainTab.HOME && !hideMascot
-                val tabItemHeight = if (isHomeMascot && !isCompactHeight) 56.dp else itemHeight
+                val currentAppIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                val effectiveHomeArtwork = currentAppIcon.artwork.resolveDisplayedArtwork(hideMascot)
+                val isHomeCustomIcon = tab == MainTab.HOME &&
+                    !(hideMascot && effectiveHomeArtwork == LinDoIconArtwork.Official)
+                val tabItemHeight = if (isHomeCustomIcon && !isCompactHeight) 56.dp else itemHeight
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -7920,18 +7923,19 @@ internal fun DesktopSideRail(
                     ) {
                         Box(
                             modifier = Modifier.size(
-                                width = if (isHomeMascot) 32.dp else 28.dp,
-                                height = if (isHomeMascot) (if (isCompactHeight) 26.dp else 30.dp) else 24.dp
+                                width = if (isHomeCustomIcon) 32.dp else 28.dp,
+                                height = if (isHomeCustomIcon) (if (isCompactHeight) 26.dp else 30.dp) else 24.dp
                             ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isHomeMascot) {
-                                Image(
-                                    painter = painterResource(Res.drawable.lindo_brand_mark),
+                            if (isHomeCustomIcon) {
+                                LinDoIconArtworkImage(
+                                    artwork = effectiveHomeArtwork,
                                     contentDescription = tab.title,
-                                    modifier = Modifier.size(if (isCompactHeight) 25.dp else 29.dp),
-                                    alpha = if (selected) 1f else 0.85f,
-                                    contentScale = ContentScale.Fit
+                                    modifier = Modifier
+                                        .size(if (isCompactHeight) 25.dp else 29.dp)
+                                        .graphicsLayer { alpha = if (selected) 1f else 0.85f },
+                                    respectHideMascot = false
                                 )
                             } else {
                                 Icon(
@@ -8452,13 +8456,18 @@ internal fun GoogleM3NavigationBar(
                                 modifier = Modifier.size(width = 34.dp, height = 26.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (tab == MainTab.HOME && !hideMascot) {
-                                    Image(
-                                        painter = painterResource(Res.drawable.lindo_brand_mark),
+                                val currentAppIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                                val effectiveHomeArtwork = currentAppIcon.artwork.resolveDisplayedArtwork(hideMascot)
+                                val isHomeCustomIcon = tab == MainTab.HOME &&
+                                    !(hideMascot && effectiveHomeArtwork == LinDoIconArtwork.Official)
+                                if (isHomeCustomIcon) {
+                                    LinDoIconArtworkImage(
+                                        artwork = effectiveHomeArtwork,
                                         contentDescription = tab.title,
-                                        modifier = Modifier.size(26.dp),
-                                        alpha = if (selected) 1f else 0.84f,
-                                        contentScale = ContentScale.Fit
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .graphicsLayer { alpha = if (selected) 1f else 0.84f },
+                                        respectHideMascot = false
                                     )
                                 } else {
                                     Icon(
@@ -18871,10 +18880,11 @@ internal fun CommunityProfileScreen(
                             onClick = onOpenAppIcon,
                             trailing = {
                                 val hideMascotNow = LocalLinDoHideMascot.current
+                                val displayedArtwork = icon.artwork.resolveDisplayedArtwork(hideMascotNow)
                                 LinDoLauncherIconTile(icon, Modifier.size(28.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (hideMascotNow) LinDoIconArtwork.Official.label else icon.artwork.label,
+                                    displayedArtwork.label,
                                     fontSize = 13.sp,
                                     color = palette.inkTertiary
                                 )

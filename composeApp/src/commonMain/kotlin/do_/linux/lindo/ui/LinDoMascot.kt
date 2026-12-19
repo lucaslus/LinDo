@@ -90,7 +90,12 @@ fun LinDoMascot(
     modifier: Modifier = Modifier,
     useIconArtwork: Boolean = false
 ) {
-    if (LocalLinDoHideMascot.current) {
+    val hideMascot = LocalLinDoHideMascot.current
+    val selectedArtwork = LocalLinDoAppIcon.current?.artwork
+    val useOfficeIconForState = selectedArtwork != null &&
+        !selectedArtwork.isMascot &&
+        !(hideMascot && selectedArtwork == LinDoIconArtwork.Official)
+    if (hideMascot && !useOfficeIconForState) {
         val palette = LocalPalette.current
         val indicatorSize = size.coerceIn(16.dp, 32.dp)
         Box(
@@ -208,7 +213,9 @@ fun LinDoMascot(
             transformOrigin = TransformOrigin(0.5f, 0.85f)
         }
         val selected = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
-        if (useIconArtwork && selected != null) {
+        if (useOfficeIconForState && selectedArtwork != null) {
+            LinDoIconArtworkImage(selectedArtwork, artworkModifier, respectHideMascot = false)
+        } else if (useIconArtwork && selected != null) {
             LinDoIconArtworkImage(selected, artworkModifier)
         } else {
             Image(painterResource(art), null, artworkModifier, contentScale = ContentScale.Fit)
