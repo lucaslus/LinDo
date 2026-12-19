@@ -367,7 +367,7 @@ private fun extractMultiBlockFloorSelection(
         val piece = raw.substring(lo, hi)
         if (piece.isNotBlank()) slices.add(piece)
 
-        val childCoords = runCatching { selectable.layoutCoordinates }.getOrNull()
+        val childCoords = runCatching { selectable.getLayoutCoordinates() }.getOrNull()
         if (hostCoords != null && hostCoords.isAttached && childCoords != null && childCoords.isAttached) {
             val endChar = (hi - 1).coerceIn(lo, (raw.length - 1).coerceAtLeast(0))
             val startBox = runCatching { selectable.getBoundingBox(lo.coerceAtMost((raw.length - 1).coerceAtLeast(0))) }.getOrNull()
