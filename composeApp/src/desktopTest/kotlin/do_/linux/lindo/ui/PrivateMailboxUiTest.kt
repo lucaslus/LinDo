@@ -71,4 +71,48 @@ class PrivateMailboxUiTest {
             onNodeWithTag("pm_open_3").assertExists()
             assertEquals(0, moved)
         }
+
+    @Test fun composerExpandsElasticallyAndKeepsSendButtonPinnedBelowEditor() {
+        assertComposerLayout(width = 390, height = 844, minEditorHeight = 320f)
+        assertComposerLayout(width = 360, height = 480, minEditorHeight = 140f)
+    }
+
+    private fun assertComposerLayout(width: Int, height: Int, minEditorHeight: Float) =
+        runDesktopComposeUiTest(width = width, height = height) {
+            val palette = buildLinDoPalette(isDark = false)
+            val entry = PrivateMailboxStart("reader", mode = PrivateMessagesViewMode.COMPOSER)
+            setContent {
+                CompositionLocalProvider(
+                    LocalPalette provides palette,
+                    LocalLinDoDarkTheme provides false,
+                    LocalLinDoAnimations provides false
+                ) {
+                    MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                        UserPrivateMessagesSheet(
+                            username = "reader",
+                            initialRecipient = "alice",
+                            start = entry,
+                            onDismiss = {},
+                            onSelectMessageTopic = { _, _ -> }
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            val editorBounds = onNodeWithTag("pm_composer_editor_region").fetchSemanticsNode().boundsInRoot
+            val bottomBarBounds = onNodeWithTag("pm_composer_bottom_bar").fetchSemanticsNode().boundsInRoot
+            val sendBtnBounds = onNodeWithText("发送私信").fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                editorBounds.height >= minEditorHeight,
+                "Expected elastic editor >= $minEditorHeight px at ${width}x${height}, got ${editorBounds.height}"
+            )
+            assertTrue(
+                bottomBarBounds.top >= editorBounds.bottom - 1f,
+                "Sticky bottom bar must stay strictly below editor region"
+            )
+            assertTrue(
+                sendBtnBounds.top >= editorBounds.bottom - 1f,
+                "Send button must never overlap editor region"
+            )
+        }
 }

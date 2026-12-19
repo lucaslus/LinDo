@@ -24856,154 +24856,90 @@ internal fun UserPrivateMessagesSheet(
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         }
+        if (viewMode == PrivateMessagesViewMode.COMPOSER) {
+            PrivateMessageComposerPane(
+                recipient = recipient,
+                onRecipientChange = { recipient = it },
+                pmTitle = pmTitle,
+                onTitleChange = { pmTitle = it },
+                pmBody = pmBody,
+                onBodyChange = { pmBody = it },
+                statusMsg = statusMsg,
+                statusIsError = statusIsError,
+                isSending = isSending,
+                isUploading = isUploading,
+                onUploadingChange = { isUploading = it },
+                uploadController = pmUploadController,
+                onSubmit = {
+                    isSending = true
+                    statusMsg = null
+                    val draftToClean = activeDraft
+                    scope.launch {
+                        try {
+                            val res = LinuxDoRepository.sendPrivateMessageDetailed(
+                                targetUsernames = recipient,
+                                title = pmTitle,
+                                rawMarkdown = pmBody,
+                                draftKey = draftToClean?.draftKey
+                            )
+                            when (res.outcome) {
+                                PrivateMessageSendOutcome.SENT, PrivateMessageSendOutcome.ENQUEUED -> {
+                                    statusIsError = false
+                                    statusMsg = if (res.outcome == PrivateMessageSendOutcome.ENQUEUED) {
+                                        LinDoMessagesCopy.PM_SUBMITTED_FOR_REVIEW.text
+                                    } else {
+                                        LinDoMessagesCopy.PM_SENT_SUCCESS.text
+                                    }
+                                    if (draftToClean != null) {
+                                        val draftOwner = username.ifBlank {
+                                            UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                                        }
+                                        LocalComposerDrafts.remove(draftOwner, draftToClean.draftKey)
+                                        launch {
+                                            runCatching {
+                                                LinuxDoRepository.deleteCloudDraft(
+                                                    draftToClean.draftKey,
+                                                    draftToClean.sequence,
+                                                    background = true
+                                                )
+                                            }
+                                        }
+                                        activeDraft = null
+                                    }
+                                    recipient = ""
+                                    pmTitle = ""
+                                    pmBody = ""
+                                    viewMode = PrivateMessagesViewMode.SENT
+                                    reloadToken++
+                                }
+                                PrivateMessageSendOutcome.FAILED -> {
+                                    statusIsError = true
+                                    statusMsg = res.errorMessage ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
+                                }
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            statusIsError = true
+                            statusMsg = error.message ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
+                        } finally {
+                            isSending = false
+                        }
+                    }
+                }
+            )
+        } else {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    horizontal = if (viewMode == PrivateMessagesViewMode.COMPOSER) 18.dp else 0.dp,
-                    vertical = if (viewMode == PrivateMessagesViewMode.COMPOSER) 10.dp else 0.dp
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
             if (statusMsg != null) {
                 LinDoFeedbackRow(
                     message = statusMsg!!,
                     state = if (statusIsError) LinDoMascotState.NetworkError else LinDoMascotState.Success,
-                    modifier = Modifier.padding(
-                        horizontal = if (viewMode == PrivateMessagesViewMode.COMPOSER) 0.dp else 18.dp,
-                        vertical = 6.dp
-                    )
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
                 )
             }
-
-            if (viewMode == PrivateMessagesViewMode.COMPOSER) {
-                var pmSubmitAttempted by remember { mutableStateOf(false) }
-                val recipientFocus = remember { FocusRequester() }
-                val pmTitleFocus = remember { FocusRequester() }
-                val pmBodyFocus = remember { FocusRequester() }
-                val missingRecipient = recipient.isBlank()
-                val missingPmTitle = pmTitle.isBlank()
-                val missingPmBody = pmBody.isBlank()
-                val errDividerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.72f)
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                ComposerTextInput(
-                    value = recipient,
-                    onChange = { recipient = it },
-                    placeholder = LinDoMessagesCopy.PM_RECIPIENTS_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    focusRequester = recipientFocus,
-                    errorHint = if (pmSubmitAttempted && missingRecipient) LinDoComposerCopy.REQUIRED_FIELD_HINT.text else null
-                )
-                HorizontalDivider(
-                    thickness = if (pmSubmitAttempted && missingRecipient) 0.9.dp else 0.5.dp,
-                    color = if (pmSubmitAttempted && missingRecipient) errDividerColor else palette.hairline
-                )
-                ComposerTextInput(
-                    value = pmTitle,
-                    onChange = { pmTitle = it },
-                    placeholder = LinDoMessagesCopy.PM_SUBJECT_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    title = true,
-                    focusRequester = pmTitleFocus,
-                    errorHint = if (pmSubmitAttempted && missingPmTitle) LinDoComposerCopy.REQUIRED_TITLE_HINT.text else null
-                )
-                HorizontalDivider(
-                    thickness = if (pmSubmitAttempted && missingPmTitle) 0.9.dp else 0.5.dp,
-                    color = if (pmSubmitAttempted && missingPmTitle) errDividerColor else palette.hairline
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LinDoMarkdownWorkbench(
-                    rawValue = pmBody,
-                    onRawValueChange = { pmBody = it },
-                    placeholder = LinDoMessagesCopy.PM_BODY_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    onUploadingChange = { isUploading = it },
-                    uploadController = pmUploadController,
-                    defaultEditorHeight = 180.dp,
-                    validationHint = if (pmSubmitAttempted && missingPmBody) LinDoComposerCopy.REQUIRED_BODY_HINT.text else null,
-                    validationError = pmSubmitAttempted && missingPmBody,
-                    externalFocusRequester = pmBodyFocus
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                val pmHasUnfinishedUpload = hasUnfinishedUploadPlaceholder(pmBody)
-                LinDoPrimaryButton(
-                    label = LinDoMessagesCopy.PM_SEND_BUTTON.text,
-                    busy = isSending,
-                    busyLabel = LinDoCommonCopy.SENDING.text,
-                    leadingIcon = LinDoIcons.Send,
-                    enabled = !isSending && !isUploading && !pmHasUnfinishedUpload,
-                    onClick = {
-                        if (!isSending && !isUploading && !pmHasUnfinishedUpload) {
-                            if (missingRecipient || missingPmTitle || missingPmBody) {
-                                pmSubmitAttempted = true
-                                when {
-                                    missingRecipient -> runCatching { recipientFocus.requestFocus() }
-                                    missingPmTitle -> runCatching { pmTitleFocus.requestFocus() }
-                                    missingPmBody -> runCatching { pmBodyFocus.requestFocus() }
-                                }
-                                return@LinDoPrimaryButton
-                            }
-                            isSending = true
-                            statusMsg = null
-                            val draftToClean = activeDraft
-                            scope.launch {
-                                try {
-                                    val res = LinuxDoRepository.sendPrivateMessageDetailed(
-                                        targetUsernames = recipient,
-                                        title = pmTitle,
-                                        rawMarkdown = pmBody,
-                                        draftKey = draftToClean?.draftKey
-                                    )
-                                    when (res.outcome) {
-                                        PrivateMessageSendOutcome.SENT, PrivateMessageSendOutcome.ENQUEUED -> {
-                                            statusIsError = false
-                                            statusMsg = if (res.outcome == PrivateMessageSendOutcome.ENQUEUED) {
-                                                LinDoMessagesCopy.PM_SUBMITTED_FOR_REVIEW.text
-                                            } else {
-                                                LinDoMessagesCopy.PM_SENT_SUCCESS.text
-                                            }
-                                            if (draftToClean != null) {
-                                                val draftOwner = username.ifBlank {
-                                                    UserApiKeyAuthManager.currentUser?.username.orEmpty()
-                                                }
-                                                LocalComposerDrafts.remove(draftOwner, draftToClean.draftKey)
-                                                launch {
-                                                    runCatching {
-                                                        LinuxDoRepository.deleteCloudDraft(
-                                                            draftToClean.draftKey,
-                                                            draftToClean.sequence,
-                                                            background = true
-                                                        )
-                                                    }
-                                                }
-                                                activeDraft = null
-                                            }
-                                            recipient = ""
-                                            pmTitle = ""
-                                            pmBody = ""
-                                            viewMode = PrivateMessagesViewMode.SENT
-                                            reloadToken++
-                                        }
-                                        PrivateMessageSendOutcome.FAILED -> {
-                                            statusIsError = true
-                                            statusMsg = res.errorMessage ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
-                                        }
-                                    }
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    statusIsError = true
-                                    statusMsg = error.message ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
-                                } finally {
-                                    isSending = false
-                                }
-                            }
-                        }
-                    }
-                )
-
-                }
-            } else {
-                if (isLoading || (loadedBox != viewMode && loadError == null)) {
+            if (isLoading || (loadedBox != viewMode && loadError == null)) {
                     Box(Modifier.weight(1f).fillMaxWidth()) { LinearShimmerTopicSkeletonList() }
                 } else {
                     if (loadError != null) {
@@ -25057,8 +24993,8 @@ internal fun UserPrivateMessagesSheet(
                             }
                         }
                     }
-                }
             }
+        }
         }
     }
     if (showPmUploadAbortConfirm) {
