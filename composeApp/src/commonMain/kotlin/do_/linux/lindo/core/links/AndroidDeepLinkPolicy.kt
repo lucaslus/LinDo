@@ -30,7 +30,10 @@ object AndroidDeepLinkPolicy {
         "/auth"
     )
     private val safeSlugRegex = Regex("^[a-zA-Z0-9_-]{1,48}$")
-    private val sharedUrlCandidateRegex = Regex("""(?:https://|lindo://go/)\S+""", RegexOption.IGNORE_CASE)
+    private val sharedUrlCandidateRegex = Regex(
+        """(?:https://|lindo://go/)[^\s"'`<>（）【】《》「」『』“”‘’、，。！？；：]+""",
+        RegexOption.IGNORE_CASE
+    )
     private val leadingWrapperChars = setOf('"', '\'', '`', '<', '(', '[', '{', '（', '【', '《', '「', '『', '“', '‘')
     private val trailingWrapperChars = setOf('"', '\'', '`', '>', ')', ']', '}', '）', '】', '》', '」', '』', '”', '’', '，', '。', '、', '！', '？', '；', '：', ',', '.', '!', '?', ';', ':')
 
