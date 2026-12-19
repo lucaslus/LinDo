@@ -386,4 +386,47 @@ class AndroidSessionRecoveryRegressionTest {
         assertFalse(repo.isRateLimitedNow())
         assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
     }
+
+    @Test fun sameSessionRotationDuringSuspectProbeProfileSubReadsAndPostMissNotificationsPreservesLogin() = runBlocking {
+        // 1. Cold-start / suspect token rotated during /session/current.json AND again during /notifications.json sub-read
+        assertTrue(repo.noteBrowserSessionLoss("saved", auth.sessionGeneration, sessionDenied = false))
+        assertTrue(repo.isBrowserSessionPending())
+        auth.webViewHttpExecutor = { url, _, _, _ ->
+            when {
+                url == session -> {
+                    CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=rotated1")
+                    valid
+                }
+                url.contains("/notifications.json") -> {
+                    CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=rotated2")
+                    200 to """{"notifications":[]}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val profile = repo.fetchCurrentUserProfile()
+        assertEquals("alpha", profile?.username)
+        assertFalse(repo.isBrowserSessionPending())
+        assertFalse(repo.sessionReseedGuard.checking.value)
+        repo.requireConfirmedWriteSession()
+
+        // 2. Passive home miss followed by /notifications.json 200 that rotates _t ("miss_origin" -> "rotated3")
+        auth.restorePersistedSession(user, null, "_t=miss_origin")
+        auth.webViewHttpExecutor = { url, _, _, _ ->
+            when {
+                url == session -> 404 to ""
+                url.contains("/notifications.json") -> {
+                    CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=rotated3")
+                    200 to """{"notifications":[]}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        repo.confirmHomeSession()
+        assertTrue(repo.isBrowserSessionPending())
+        val page = repo.fetchUserNotificationsPage()
+        assertTrue(page.items.isEmpty())
+        assertFalse(repo.isBrowserSessionPending())
+        assertTrue(auth.isAuthorized())
+    }
 }

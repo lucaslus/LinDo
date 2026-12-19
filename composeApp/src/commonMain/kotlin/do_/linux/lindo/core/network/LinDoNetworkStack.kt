@@ -2717,13 +2717,24 @@ internal class SessionReseedGuard {
     }
 
     @Synchronized
-    fun noteConfirmed(token: String?, session: Long, identityConfirmed: Boolean = false) {
+    fun noteConfirmed(
+        token: String?,
+        session: Long,
+        identityConfirmed: Boolean = false,
+        rotatedFrom: String? = null
+    ) {
         if (hasMismatch(session)) {
             if (!identityConfirmed) return
             mismatchedSession = null
-            pending.value = generation == session && suspect == token && token != null
+            pending.value = generation == session && suspect != null && token != null &&
+                (suspect == token || (rotatedFrom != null && suspect == rotatedFrom))
         }
-        if (token != null && generation == session && suspect == token && revoked != token) {
+        val matchesSuspect = suspect == token ||
+            (rotatedFrom != null && suspect == rotatedFrom && revoked != rotatedFrom)
+        if (token != null && generation == session && revoked != token &&
+            (matchesSuspect || (identityConfirmed && suspect != null && token !in denied))
+        ) {
+            if (rotatedFrom != null) denied.remove(rotatedFrom)
             suspect = null
             denied.remove(token)
             pending.value = false
@@ -2737,6 +2748,15 @@ internal class SessionReseedGuard {
     fun canRestore(token: String, session: Long, forSessionProbe: Boolean = false): Boolean =
         !hasMismatch(session) &&
             (generation != session || (token != revoked && token !in denied && (token != suspect || forSessionProbe)))
+
+    @Synchronized
+    fun canAcceptRotatedTokenForProbe(
+        token: String,
+        session: Long,
+        allowMismatch: Boolean = false
+    ): Boolean =
+        (allowMismatch || !hasMismatch(session)) &&
+            (generation != session || token != revoked)
 
     @Synchronized
     fun reset() {
@@ -3951,8 +3971,18 @@ object LinuxDoRepository {
         val generation = UserApiKeyAuthManager.sessionGeneration
         val token = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
         val currentKey = authCheckKey(token)
+        val allowPassiveOrigin = passiveMiss.get() == read.key
         if (NetworkRecoveryPolicy.androidSigningIn || !UserApiKeyAuthManager.isAuthorized() ||
-            !matchesCurrentOrRotatedAuthKey(read.key, generation, token)) return false
+            !matchesCurrentOrRotatedAuthKey(
+                read.key,
+                generation,
+                token,
+                allowPassiveMissOrigin = allowPassiveOrigin
+            )
+        ) return false
+        val rotatedFrom = if (read.key != currentKey) {
+            CookieSentinel.peekSameSessionRotatedFromToken(generation, token)
+        } else null
         val effectiveRead = if (read.key == currentKey) read else AuthCheck(currentKey, read.at)
         latestPrivateRead.updateAndGet { old ->
             if (old != null && old.key == currentKey && old.at > effectiveRead.at) old else effectiveRead
@@ -3962,7 +3992,7 @@ object LinuxDoRepository {
         authFailure.updateAndGet { if ((it?.key == read.key || it?.key == currentKey) && it.at <= read.at) null else it }
         uncertainSession.updateAndGet { if ((it?.key == read.key || it?.key == currentKey) && it.at <= read.at) null else it }
         if (token != null && authFailure.get()?.key != currentKey && uncertainSession.get()?.key != currentKey) {
-            sessionReseedGuard.noteConfirmed(token, generation)
+            sessionReseedGuard.noteConfirmed(token, generation, rotatedFrom = rotatedFrom)
         }
         true
     }
@@ -3981,15 +4011,26 @@ object LinuxDoRepository {
     private fun matchesCurrentOrRotatedAuthKey(
         dispatchKey: String,
         generation: Long = UserApiKeyAuthManager.sessionGeneration,
-        currentToken: String? = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+        currentToken: String? = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value,
+        forSessionProbe: Boolean = false,
+        allowPassiveMissOrigin: Boolean = false
     ): Boolean {
         val currentKey = authCheckKey(currentToken)
         if (dispatchKey == currentKey) return true
-        if (currentToken.isNullOrBlank() || currentToken == "demo_session_token" ||
-            !sessionReseedGuard.canRestore(currentToken, generation)
-        ) return false
+        if (currentToken.isNullOrBlank() || currentToken == "demo_session_token") return false
+        val currentAllowed = if (forSessionProbe) {
+            sessionReseedGuard.canAcceptRotatedTokenForProbe(currentToken, generation, allowMismatch = true)
+        } else {
+            sessionReseedGuard.canRestore(currentToken, generation)
+        }
+        if (!currentAllowed) return false
         val rotatedFrom = CookieSentinel.peekSameSessionRotatedFromToken(generation, currentToken) ?: return false
-        if (!sessionReseedGuard.canRestore(rotatedFrom, generation)) return false
+        val originAllowed = if (forSessionProbe || allowPassiveMissOrigin) {
+            sessionReseedGuard.canAcceptRotatedTokenForProbe(rotatedFrom, generation, allowMismatch = forSessionProbe)
+        } else {
+            sessionReseedGuard.canRestore(rotatedFrom, generation)
+        }
+        if (!originAllowed) return false
         return dispatchKey == authCheckKey(rotatedFrom)
     }
 
@@ -6311,7 +6352,7 @@ object LinuxDoRepository {
                 ?: (if (sameCachedUser) LinuxDoSiteRules.sanitizeNullableJsonText(cachedAccount?.userTitle) else null).orEmpty()
         }
         synchronized(sessionReseedGuard) {
-            if (!proof.current() || (manualImport && proof.key != authCheckKey())) return@withContext null
+            if (!proof.current() || (manualImport && !matchesCurrentOrRotatedAuthKey(proof.key, forSessionProbe = true))) return@withContext null
             noteConfirmedLogin(explicit = true)
         }
         NotificationReadCoordinator.ensureOwner(uname)
@@ -7465,30 +7506,31 @@ object LinuxDoRepository {
         val key = authCheckKey()
         val started = System.nanoTime()
         return backgroundProfileMutex.withLock {
-            if (key != authCheckKey()) return@withLock null
+            if (!matchesCurrentOrRotatedAuthKey(key)) return@withLock null
+            val activeKey = authCheckKey()
             if (!includeProfile && !authFailure) {
-                if (recentHomeProof?.recentFor(key) == true) return@withLock null
+                if (recentHomeProof?.recentFor(activeKey) == true) return@withLock null
                 // The home job joins unread sync. A parsed, private response for these
                 // credentials is enough for this passive check, never for a real denial.
                 if (passive && NetworkRecoveryPolicy.androidEnabled && !isAuthFailureCooldownActive() &&
                     UserApiKeyAuthManager.hasValidWebSessionCookie() && (UserApiKeyAuthManager.currentUser?.userId ?: 0) > 0 &&
-                    passiveMiss.get() != key && latestPrivateRead.get()?.recentFor(key) == true
+                    passiveMiss.get() != activeKey && latestPrivateRead.get()?.recentFor(activeKey) == true
                 ) return@withLock null
             }
             val prior = lastBackgroundConfirmation
-            if (prior != null && prior.key == key && (prior.at >= started || prior.recentFor(key)) &&
+            if (prior != null && prior.key == activeKey && (prior.at >= started || prior.recentFor(activeKey)) &&
                 !(authFailure && isBrowserSessionPending())) {
                 return@withLock UserApiKeyAuthManager.fullProfileCache
             }
             var confirmedKey: String? = null
             var sessionOnlySuccess = false
-            val firstPassive = passive && NetworkRecoveryPolicy.androidEnabled && passiveMiss.get() != key
+            val firstPassive = passive && NetworkRecoveryPolicy.androidEnabled && passiveMiss.get() != activeKey
             val result = loadCurrentUserProfile(true, includeProfile, firstPassive = firstPassive, authFailure = authFailure) { success ->
                 confirmedKey = authCheckKey()
                 sessionOnlySuccess = success && !includeProfile
             }
+            if (!matchesCurrentOrRotatedAuthKey(confirmedKey ?: activeKey)) return@withLock null
             val current = authCheckKey()
-            if ((confirmedKey ?: key) != current) return@withLock null
             if (confirmedKey != null) {
                 if (sessionOnlySuccess) recentHomeProof = AuthCheck(current)
                 // A home-only success cannot satisfy a subsequent profile request.
@@ -7517,6 +7559,19 @@ object LinuxDoRepository {
         val initialApiKey = UserApiKeyAuthManager.getApiKey()
         var checkedToken = initialToken
         var probe = AuthCheck(authCheckKey())
+        var rotatedFromToken: String? = null
+        fun adoptSameSessionRotationLocked() {
+            val liveToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+            if (checkedToken != liveToken && probe.current() &&
+                generation == UserApiKeyAuthManager.sessionGeneration &&
+                initialApiKey == UserApiKeyAuthManager.getApiKey() &&
+                matchesCurrentOrRotatedAuthKey(probe.key, generation, liveToken, forSessionProbe = true)
+            ) {
+                if (rotatedFromToken == null) rotatedFromToken = checkedToken
+                checkedToken = liveToken
+                probe = AuthCheck(authCheckKey(liveToken), probe.at)
+            }
+        }
         fun sameCredential() = generation == UserApiKeyAuthManager.sessionGeneration &&
             checkedToken == CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value &&
             initialApiKey == UserApiKeyAuthManager.getApiKey()
@@ -7753,15 +7808,7 @@ object LinuxDoRepository {
         val sameCachedUser = cachedAccount?.matchesIdentity(serverId, currentUsername) == true
         val confirmedAccount = LinDoDiagnosticLogger.accountTag(currentUsername)
         synchronized(sessionReseedGuard) {
-            val liveToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
-            if (checkedToken != liveToken && probe.current() &&
-                generation == UserApiKeyAuthManager.sessionGeneration &&
-                initialApiKey == UserApiKeyAuthManager.getApiKey() &&
-                matchesCurrentOrRotatedAuthKey(probe.key, generation, liveToken)
-            ) {
-                checkedToken = liveToken
-                probe = AuthCheck(authCheckKey(liveToken), probe.at)
-            }
+            adoptSameSessionRotationLocked()
             // A successful old probe must not clear a newer loss, denial or account conflict.
             if (!sameSession() || probe.key != authCheckKey() || NetworkRecoveryPolicy.androidSigningIn ||
                 LinuxDoRepository.authFailure.get()?.let { it.key == probe.key && it.at > probe.at } == true) {
@@ -7775,7 +7822,12 @@ object LinuxDoRepository {
                 traceCheck("account-mismatch received=$confirmedAccount", sessionRes)
                 return@withContext null
             }
-            sessionReseedGuard.noteConfirmed(checkedToken, generation, identityConfirmed = true)
+            sessionReseedGuard.noteConfirmed(
+                checkedToken,
+                generation,
+                identityConfirmed = true,
+                rotatedFrom = rotatedFromToken
+            )
             if (sameCachedUser) notePrivateRead(probe)
             passiveMiss.set(null)
             clearAuthFailureCooldown()
@@ -7952,7 +8004,11 @@ object LinuxDoRepository {
         }
 
         // 同步更新全局登录用户状态（注意：Guest -> 登录态转换时 recordWebSessionLogin 会合法递增 sessionGeneration）
-        if (!sameSession()) return@withContext null
+        val stillSameSession = synchronized(sessionReseedGuard) {
+            adoptSameSessionRotationLocked()
+            sameSession()
+        }
+        if (!stillSameSession) return@withContext null
         UserApiKeyAuthManager.recordWebSessionLogin(
             username = uname,
             displayName = displayName.ifBlank { uname },
