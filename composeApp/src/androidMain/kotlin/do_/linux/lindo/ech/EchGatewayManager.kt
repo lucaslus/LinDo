@@ -85,7 +85,7 @@ internal object NativeEchBridge {
 
 object EchGatewayManager {
     private const val PREF_NAME = "lindo_auth_prefs"
-    private const val PREF_KEY_MODE = "ech_routing_mode_v2"
+    private const val PREF_KEY_MODE = do_.linux.lindo.core.network.ECH_ROUTING_MODE_PREF_KEY_V3
     private const val NETWORK_DNS_TTL_MS = 15_000L
     private const val NETWORK_DNS_WAIT_MS = 250L
     private const val CA_DIR = "ech_ca"
@@ -137,7 +137,7 @@ object EchGatewayManager {
     private val physicalNetworks = LinkedHashMap<Long, PhysicalNetInfo>()
     @Volatile
     internal var testForceSystemDefault: Boolean = false
-    private var currentMode: EchRoutingMode = EchRoutingMode.SMART_AUTO
+    private var currentMode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT
     private var lastAppliedMode: EchRoutingMode? = null
     private var vpnActive: Boolean = false
     private var vpnLockdownYielded: Boolean = false
@@ -254,7 +254,10 @@ object EchGatewayManager {
             EchRoutingMode.SYSTEM_DEFAULT
         } else {
             val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            EchRoutingMode.fromPref(runCatching { prefs.getString(PREF_KEY_MODE, null) }.getOrNull())
+            val storedV3 = runCatching { prefs.getString(PREF_KEY_MODE, null) }.getOrNull()
+            do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(storedV3) { migratedValue ->
+                runCatching { prefs.edit().putString(PREF_KEY_MODE, migratedValue).apply() }
+            }
         }
 
         EchRoutingPolicy.leafVerifier = { der, host ->

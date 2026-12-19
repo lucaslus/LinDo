@@ -36,7 +36,7 @@ impl EchRoutingMode {
             "ech_force_direct" | "force_direct" => EchRoutingMode::ForceDirect,
             "system_default" => EchRoutingMode::SystemDefault,
             "smart_auto" | "smart_bypass" | "ech_priority" | "direct_only" => EchRoutingMode::SmartAuto,
-            _ => EchRoutingMode::SmartAuto,
+            _ => EchRoutingMode::ForceDirect,
         }
     }
 }
@@ -1153,9 +1153,9 @@ pub fn format_status_subtitle_with_yield(
     }
     let iface = if mode == EchRoutingMode::ForceDirect && env.has_proxy_or_vpn() {
         if !env.phys_iface.is_empty() {
-            format!("强制直连 {}", env.phys_iface)
+            format!("内部默认 {}", env.phys_iface)
         } else {
-            "强制直连 · 绕过代理".to_string()
+            "内部默认 · 绕过代理".to_string()
         }
     } else if env.route_iface.is_empty() {
         "直连".to_string()
@@ -1851,7 +1851,8 @@ mod tests {
             "104.18.10.118",
             false,
         );
-        assert!(active_sub.contains("强制直连 en0"));
+        assert!(active_sub.contains("内部默认 en0"));
+        assert_eq!(EchRoutingMode::from_pref(""), EchRoutingMode::ForceDirect);
     }
 
     #[test]

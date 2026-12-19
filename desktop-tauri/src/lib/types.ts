@@ -94,6 +94,7 @@ export interface UserPreferences {
   navOrder?: string[];
   discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only" | "ech_priority";
+  echDefaultDirectV71Migrated?: boolean;
   appIcon?: string;
 }
 

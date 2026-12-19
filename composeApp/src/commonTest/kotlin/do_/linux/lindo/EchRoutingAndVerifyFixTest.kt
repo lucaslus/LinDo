@@ -137,15 +137,15 @@ class EchRoutingAndVerifyFixTest {
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingPolicy.mode)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, captured)
 
-        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
         assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref("ech_force_direct"))
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromPref("system_default"))
 
-        assertTrue(EchRoutingMode.SMART_AUTO.labelZh in setOf("智能推荐", "智能模式（推荐）"))
+        assertEquals("代理优先", EchRoutingMode.SMART_AUTO.labelZh)
         assertEquals(listOf("smart_auto", "ech_force_direct", "system_default"), EchRoutingMode.entries.map { it.prefValue })
-        assertEquals("强制直连", EchRoutingMode.FORCE_DIRECT.labelZh)
+        assertEquals("内部默认", EchRoutingMode.FORCE_DIRECT.labelZh)
         assertEquals("跟随系统网络", EchRoutingMode.SYSTEM_DEFAULT.labelZh)
 
         // FORCE_DIRECT routing matrix: bypasses system proxy directly, binds physical NIC under VPN only when permitted,
@@ -1053,6 +1053,33 @@ class Issue9RoutingPolicyTest {
         assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, false, hasIpv4Route = false).shouldRun)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromPref("system_default"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
-        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
+    }
+
+    @Test
+    fun androidV3RoutingMigrationSwitchesUpgradedUsersOnceAndRemembersSubsequentChoice() {
+        val persistedWrites = mutableListOf<String>()
+        val firstLaunchMode = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = null,
+            persistV3Pref = { persistedWrites += it }
+        )
+        assertEquals(EchRoutingMode.FORCE_DIRECT, firstLaunchMode)
+        assertEquals(listOf("ech_force_direct"), persistedWrites)
+
+        val secondWrites = mutableListOf<String>()
+        val manualSmart = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = "smart_auto",
+            persistV3Pref = { secondWrites += it }
+        )
+        assertEquals(EchRoutingMode.SMART_AUTO, manualSmart)
+        assertTrue(secondWrites.isEmpty())
+
+        val thirdWrites = mutableListOf<String>()
+        val manualSystem = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = "system_default",
+            persistV3Pref = { thirdWrites += it }
+        )
+        assertEquals(EchRoutingMode.SYSTEM_DEFAULT, manualSystem)
+        assertTrue(thirdWrites.isEmpty())
     }
 }

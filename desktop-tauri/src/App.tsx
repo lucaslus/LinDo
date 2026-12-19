@@ -224,7 +224,8 @@ const DEFAULT_PREFS: UserPreferences = {
   readerFontStep: 0,
   readerWidthMode: "standard",
   readerPaperMode: "theme",
-  echRoutingMode: "smart_auto",
+  echRoutingMode: "ech_force_direct",
+  echDefaultDirectV71Migrated: true,
   appIcon: DEFAULT_DESKTOP_APP_ICON,
 };
 

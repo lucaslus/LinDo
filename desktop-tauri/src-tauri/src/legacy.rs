@@ -235,9 +235,11 @@ pub struct UserPreferences {
     pub nav_order: Vec<String>,
     #[serde(default = "default_discover_section_order")]
     pub discover_section_order: Vec<String>,
-    /// "smart_auto" or "system_default". Legacy direct-only strings load as smart mode.
+    /// "ech_force_direct", "smart_auto", or "system_default". Legacy direct-only strings load as smart mode.
     #[serde(default = "default_ech_routing_mode")]
     pub ech_routing_mode: String,
+    #[serde(default)]
+    pub ech_default_direct_v71_migrated: bool,
     #[serde(default = "default_app_icon")]
     pub app_icon: String,
 }
@@ -357,7 +359,16 @@ fn default_floating_refresh_y_ratio() -> f32 {
     0.82
 }
 fn default_ech_routing_mode() -> String {
-    "smart_auto".to_string()
+    "ech_force_direct".to_string()
+}
+
+pub fn migrate_default_direct_preference(prefs: &mut UserPreferences) -> bool {
+    if !prefs.ech_default_direct_v71_migrated {
+        prefs.ech_routing_mode = default_ech_routing_mode();
+        prefs.ech_default_direct_v71_migrated = true;
+        return true;
+    }
+    false
 }
 fn default_reader_font_family() -> String {
     "sans".to_string()
@@ -412,6 +423,7 @@ impl Default for UserPreferences {
             nav_order: Vec::new(),
             discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
+            ech_default_direct_v71_migrated: true,
             app_icon: default_app_icon(),
         }
     }
@@ -669,8 +681,13 @@ pub fn load_or_migrate_state() -> PersistedState {
     for acct in &mut existing.saved_accounts {
         acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
     }
+    let migrated_default_direct = migrate_default_direct_preference(&mut existing.preferences);
     prune_read_floors_map(&mut existing.read_floors, MAX_PERSISTED_READ_FLOORS);
-    enforce_private_file_permissions(&state_file);
+    if migrated_default_direct {
+        save_state(&existing);
+    } else {
+        enforce_private_file_permissions(&state_file);
+    }
     existing
 }
 
@@ -1439,5 +1456,42 @@ mod tests {
             serde_json::from_value::<UserPreferences>(serialized).unwrap().app_icon,
             "feather_system"
         );
+    }
+
+    #[test]
+    fn default_direct_v71_migration_switches_upgraded_users_once_and_remembers_manual_choice() {
+        // 1. Fresh defaults use ech_force_direct and mark migration complete.
+        let fresh_deserialized: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh_deserialized.ech_routing_mode, "ech_force_direct");
+        let default_state = PersistedState::default();
+        assert_eq!(default_state.preferences.ech_routing_mode, "ech_force_direct");
+        assert!(default_state.preferences.ech_default_direct_v71_migrated);
+
+        // 2. Upgrading from persisted smart_auto without migration flag switches once to ech_force_direct.
+        let mut legacy_smart: UserPreferences =
+            serde_json::from_str(r#"{"echRoutingMode": "smart_auto"}"#).unwrap();
+        assert!(!legacy_smart.ech_default_direct_v71_migrated);
+        assert!(migrate_default_direct_preference(&mut legacy_smart));
+        assert_eq!(legacy_smart.ech_routing_mode, "ech_force_direct");
+        assert!(legacy_smart.ech_default_direct_v71_migrated);
+
+        // 3. Upgrading from persisted system_default without migration flag also switches once to ech_force_direct.
+        let mut legacy_system: UserPreferences =
+            serde_json::from_str(r#"{"echRoutingMode": "system_default"}"#).unwrap();
+        assert!(!legacy_system.ech_default_direct_v71_migrated);
+        assert!(migrate_default_direct_preference(&mut legacy_system));
+        assert_eq!(legacy_system.ech_routing_mode, "ech_force_direct");
+        assert!(legacy_system.ech_default_direct_v71_migrated);
+
+        // 4. Subsequent manual choices after migration persist across reload without being overwritten.
+        for manual in ["smart_auto", "system_default"] {
+            let mut chosen = legacy_smart.clone();
+            chosen.ech_routing_mode = manual.to_string();
+            let serialized = serde_json::to_string(&chosen).unwrap();
+            let mut reloaded: UserPreferences = serde_json::from_str(&serialized).unwrap();
+            assert!(reloaded.ech_default_direct_v71_migrated);
+            assert!(!migrate_default_direct_preference(&mut reloaded));
+            assert_eq!(reloaded.ech_routing_mode, manual);
+        }
     }
 }
