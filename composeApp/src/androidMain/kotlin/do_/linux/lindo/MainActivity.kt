@@ -1850,7 +1850,16 @@ class MainActivity : ComponentActivity() {
                 }
                 .build()
         }
-        val initialDark = runCatching { prefs.getBoolean("ui_dark_theme", false) }.getOrDefault(false)
+        val systemNightNow = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val initialDark = runCatching {
+            AppAppearance.resolvePersistedDark(
+                savedAppearance = prefs.getString("ui_appearance", null),
+                legacyUiDarkPref = prefs.getBoolean("ui_dark_theme", false),
+                hasLegacyUiDarkPref = prefs.contains("ui_dark_theme"),
+                systemNight = systemNightNow
+            )
+        }.getOrDefault(false)
         val initialBarStyle = if (initialDark) {
             SystemBarStyle.dark(Color.TRANSPARENT)
         } else {
@@ -1984,6 +1993,7 @@ class MainActivity : ComponentActivity() {
         AppAppearance.iconAppearance = appIcon.background.appearanceMode
         AppAppearance.onPersist = {
             prefs.edit().putString("ui_appearance", AppAppearance.appearance)
+                .putBoolean("ui_dark_theme", isCurrentThemeDark())
                 .putString("ui_icon_appearance", AppAppearance.iconAppearance).apply()
         }
         AppAppearance.onApplyIconAppearance = { mode ->
@@ -3573,7 +3583,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun isCurrentThemeDark(): Boolean =
-        UserApiKeyAuthManager.uiDarkTheme || AppAppearance.resolveDark(
+        AppAppearance.resolveDark(
             AppAppearance.appearance,
             (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -6828,6 +6838,13 @@ private fun applyModalWebViewTheme(view: WebView, backgroundArgb: Int, isDark: B
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.ALGORITHMIC_DARKENING)) {
             androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, isDark)
         } else if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK_STRATEGY)) {
+                @Suppress("DEPRECATION")
+                androidx.webkit.WebSettingsCompat.setForceDarkStrategy(
+                    view.settings,
+                    androidx.webkit.WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY
+                )
+            }
             @Suppress("DEPRECATION")
             androidx.webkit.WebSettingsCompat.setForceDark(
                 view.settings,

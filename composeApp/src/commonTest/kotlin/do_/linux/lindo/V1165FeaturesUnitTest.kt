@@ -512,6 +512,50 @@ class V1165FeaturesUnitTest {
     }
 
     @Test
+    fun appAppearanceResolvePersistedDarkPrefersExplicitLightOverStaleLegacyDarkPref() {
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "light",
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = true
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "dark",
+                legacyUiDarkPref = false,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "system",
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = null,
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = null,
+                legacyUiDarkPref = false,
+                hasLegacyUiDarkPref = false,
+                systemNight = false
+            )
+        )
+    }
+
+    @Test
     fun androidOrientationPolicyLocksPhonesAndExemptsTabletsAndUnfoldedFoldables() {
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 360))
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 720))
