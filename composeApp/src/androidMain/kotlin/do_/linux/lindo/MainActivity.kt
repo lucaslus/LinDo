@@ -2375,6 +2375,8 @@ class MainActivity : ComponentActivity() {
                         withTimeoutOrNull(2_500L) { syncJob.join() }
                         if (verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
                             do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                            do_.linux.lindo.core.network.NetworkPolicyEngine.resetReadingSyncChallengeState()
+                            do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
                             refreshApiWebViewOriginAfterVerify(forceReload = false)
                             if (!NetworkPolicyEngine.verifyCoordinator.isActive()) {
                                 LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
@@ -3945,6 +3947,8 @@ class MainActivity : ComponentActivity() {
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                                do_.linux.lindo.core.network.NetworkPolicyEngine.resetReadingSyncChallengeState()
+                                do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                                 LinuxDoRepository.clearChallengeCooldown()
                                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
@@ -7584,6 +7588,10 @@ internal fun AndroidWebLoginModal(
                 if (!reloadedAfterChallenge) {
                     preVerifyClearanceValues = initialClearances
                 }
+                val forceClearanceRefresh = NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify()
+                if (forceClearanceRefresh) {
+                    initialClearances.forEach { CfClearanceAuthority.noteChallenged(it, soft429 = false) }
+                }
                 val writePendingAtStart = NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge() ||
                     NetworkPolicyEngine.backgroundChallengeTracker.hasUnresolvedWriteChallenges()
                 val recheckReadAtStart = pendingPage?.shouldRecheckRead(
@@ -7597,13 +7605,13 @@ internal fun AndroidWebLoginModal(
                         NetworkPolicyEngine.cf429Classifier.hasPendingRead()
                 ) == true
                 val startDirectAtChallenge = !reloadedAfterChallenge &&
-                    AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
+                    (forceClearanceRefresh || AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
                         forumUrl = forumUrl,
                         currentClearances = initialClearances,
                         isHardChallenged = CfClearanceAuthority::isHardChallenged,
                         hasUnresolvedWriteChallenge = writePendingAtStart,
                         shouldRecheckReadAfterVpnChange = recheckReadAtStart
-                    )
+                    ))
                 MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(
                     purgeIfOnlyChallenged = startDirectAtChallenge
                 )

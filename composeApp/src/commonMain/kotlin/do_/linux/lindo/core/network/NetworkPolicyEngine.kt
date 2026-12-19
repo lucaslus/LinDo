@@ -1776,6 +1776,69 @@ object NetworkPolicyEngine {
     var verifyAttentionNeeded by mutableStateOf(false)
         private set
 
+    const val TIMINGS_HARD_CHALLENGE_THRESHOLD = 3
+
+    /** 仅当 `POST /topics/timings` 连续遭遇硬挑战时点亮的非打断提示：绝不设置 `verifyAttentionNeeded`，不暂停后台读或聊天 */
+    var readingSyncVerifyNeeded by mutableStateOf(false)
+        private set
+
+    private val timingsChallengeLock = Any()
+    private var consecutiveTimingsHardChallenges: Int = 0
+    private var dismissedReadingSyncCfKey: String? = null
+    private var forceRefreshClearanceOnNextManualVerify: Boolean = false
+
+    fun noteTimingsHardChallenge(carriedCf: String? = null): Boolean = synchronized(timingsChallengeLock) {
+        consecutiveTimingsHardChallenges += 1
+        if (consecutiveTimingsHardChallenges < TIMINGS_HARD_CHALLENGE_THRESHOLD) return@synchronized false
+        val cfKey = carriedCf?.trim()?.takeIf { it.isNotEmpty() } ?: "__none__"
+        if (dismissedReadingSyncCfKey == cfKey) return@synchronized false
+        runUiSafeStateWrite {
+            readingSyncVerifyNeeded = true
+        }
+        true
+    }
+
+    fun noteTimingsHealthy() = synchronized(timingsChallengeLock) {
+        consecutiveTimingsHardChallenges = 0
+        dismissedReadingSyncCfKey = null
+        runUiSafeStateWrite {
+            readingSyncVerifyNeeded = false
+        }
+    }
+
+    fun dismissReadingSyncVerifyHint(carriedCf: String? = null) = synchronized(timingsChallengeLock) {
+        dismissedReadingSyncCfKey = carriedCf?.trim()?.takeIf { it.isNotEmpty() } ?: "__none__"
+        runUiSafeStateWrite {
+            readingSyncVerifyNeeded = false
+        }
+    }
+
+    fun armReadingSyncForceVerify() = synchronized(timingsChallengeLock) {
+        consecutiveTimingsHardChallenges = 0
+        dismissedReadingSyncCfKey = null
+        forceRefreshClearanceOnNextManualVerify = true
+        runUiSafeStateWrite {
+            readingSyncVerifyNeeded = false
+        }
+    }
+
+    fun consumeForceRefreshClearanceOnNextManualVerify(): Boolean = synchronized(timingsChallengeLock) {
+        val value = forceRefreshClearanceOnNextManualVerify
+        forceRefreshClearanceOnNextManualVerify = false
+        value
+    }
+
+    fun resetReadingSyncChallengeState(clearDismiss: Boolean = true) = synchronized(timingsChallengeLock) {
+        consecutiveTimingsHardChallenges = 0
+        forceRefreshClearanceOnNextManualVerify = false
+        if (clearDismiss) {
+            dismissedReadingSyncCfKey = null
+        }
+        runUiSafeStateWrite {
+            readingSyncVerifyNeeded = false
+        }
+    }
+
     private val snoozeLock = Any()
     private var userDismissedUntilMs: Long = 0L
     private var userDismissedNetSig: String = ""
@@ -2257,6 +2320,7 @@ object NetworkPolicyEngine {
         backgroundPacer.reset()
         clearCsrfCooldown()
         clearMediaCooldown()
+        resetReadingSyncChallengeState(clearDismiss = true)
         // The existing snooze checks the effective network signature when next consulted.
         CfClearanceAuthority.reset()
     }
@@ -2278,6 +2342,7 @@ object NetworkPolicyEngine {
         backgroundPacer.reset()
         clearCsrfCooldown()
         clearMediaCooldown()
+        resetReadingSyncChallengeState(clearDismiss = true)
         clearVerifyAttentionAndSnooze()
         lastUserTypingAtMs = 0L
         imeComposingActive = false

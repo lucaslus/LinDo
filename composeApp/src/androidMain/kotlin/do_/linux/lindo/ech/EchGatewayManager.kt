@@ -74,6 +74,7 @@ internal object NativeEchBridge {
     external fun nativeSetRouteMode(routeMode: Int, proxyHost: String, proxyPort: Int): Boolean
     external fun nativeStopGateway()
     external fun nativeUpdateNetwork(netHandle: Long, bypassVpn: Boolean)
+    external fun nativeSetBrowserMajorVersion(major: Int)
     external fun nativeCanBindNetwork(netHandle: Long): Boolean
     external fun nativeVerifyLeafDer(leafDer: ByteArray, host: String): Boolean
     external fun nativeRotateStickyIp()
@@ -267,6 +268,14 @@ object EchGatewayManager {
 
         connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         seedInitialNetworkSnapshot()
+
+        val webViewMajor = runCatching {
+            val ver = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.webkit.WebView.getCurrentWebViewPackage()?.versionName
+            } else null
+            do_.linux.lindo.core.network.parseChromiumMajorVersion(ver)
+        }.getOrDefault(0)
+        runCatching { NativeEchBridge.nativeSetBrowserMajorVersion(webViewMajor) }
 
         // Ensure native gateway & WebView ProxyController are reconciled synchronously before callbacks or WebView init.
         reconcileSync()
@@ -582,17 +591,22 @@ object EchGatewayManager {
         }
         // Android 12+ / Samsung One UI under VPN may omit underlying NOT_VPN networks from allNetworks
         // or transiently return null from getNetworkCapabilities(net) while physicalCallback is still live;
-        // preserve live physicalCallback entries unless explicitly disqualified or lost via pCb.onLost.
-        for (handle in existingSnapshot.keys) {
-            if (handle !in candidates) {
-                runCatching { Network.fromNetworkHandle(handle) }.getOrNull()?.let { candidates[handle] = it }
+        // preserve live physicalCallback entries ONLY while VPN is active so disconnected wlan0 handles
+        // are evicted cleanly after dropping Wi-Fi to cellular.
+        if (isVpn) {
+            for (handle in existingSnapshot.keys) {
+                if (handle !in candidates) {
+                    runCatching { Network.fromNetworkHandle(handle) }.getOrNull()?.let { candidates[handle] = it }
+                }
             }
         }
         val refreshed = LinkedHashMap<Long, PhysicalNetInfo>()
         for ((handle, net) in candidates) {
             val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
             if (caps == null) {
-                existingSnapshot[handle]?.let { refreshed[handle] = it }
+                if (isVpn) {
+                    existingSnapshot[handle]?.let { refreshed[handle] = it }
+                }
                 continue
             }
             val iface = runCatching { cm.getLinkProperties(net)?.interfaceName.orEmpty() }.getOrDefault("")

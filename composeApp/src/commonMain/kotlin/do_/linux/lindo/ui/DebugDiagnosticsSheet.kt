@@ -211,6 +211,7 @@ private data class DiagnosticNotice(val message: String, val success: Boolean = 
 @Composable
 internal fun DebugDiagnosticsSheet(
     onChat: ((Int) -> Unit)? = null,
+    onExportNotice: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalPalette.current
@@ -222,6 +223,7 @@ internal fun DebugDiagnosticsSheet(
     DisposableEffect(Unit) { onDispose { sheetActive = false } }
     val currentDismiss by rememberUpdatedState(onDismiss)
     val currentChat by rememberUpdatedState(onChat)
+    val currentExportNotice by rememberUpdatedState(onExportNotice)
 
     val owner = remember { LinuxDoRepository.diagnosticSender() }
     val generation = remember { UserApiKeyAuthManager.sessionGeneration }
@@ -262,9 +264,16 @@ internal fun DebugDiagnosticsSheet(
                     return@launch
                 }
                 saved = result.first
-                if (!saved || !shouldShare || owner == null || currentChat == null) {
+                if (!saved) {
                     if (sheetActive) {
-                        statusBanner = DiagnosticNotice(result.second, success = saved)
+                        statusBanner = DiagnosticNotice(result.second, success = false)
+                    }
+                    return@launch
+                }
+                if (!shouldShare || owner == null || currentChat == null) {
+                    if (sheetActive) {
+                        currentExportNotice?.invoke(result.second)
+                        currentDismiss()
                     }
                     return@launch
                 }
