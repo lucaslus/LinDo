@@ -1494,6 +1494,26 @@ internal object AndroidVerificationEnginePolicy {
         "验证码加载受阻"
     }
 
+    const val CHALLENGE_LOOP_MIN_RESPONSES = 3
+    const val CHALLENGE_LOOP_IMMEDIATE_RESPONSES = 4
+    const val CHALLENGE_LOOP_MIN_ELAPSED_MS = 8_000L
+
+    fun isChallengeLooping(
+        challengeResponses: Int,
+        elapsedSinceFirstChallengeMs: Long
+    ): Boolean = challengeResponses >= CHALLENGE_LOOP_IMMEDIATE_RESPONSES ||
+        (challengeResponses >= CHALLENGE_LOOP_MIN_RESPONSES &&
+            elapsedSinceFirstChallengeMs >= CHALLENGE_LOOP_MIN_ELAPSED_MS)
+
+    fun describeChallengeLooping(
+        canSwitchForceDirect: Boolean = false,
+        vpnLockdownYielded: Boolean = false
+    ): String = when {
+        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
+        canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
+        else -> "验证反复跳转"
+    }
+
     /**
      * Tracks newly minted `cf_clearance` cookies that are immediately rejected by subsequent challenged
      * main-frame responses inside the visible verification modal:

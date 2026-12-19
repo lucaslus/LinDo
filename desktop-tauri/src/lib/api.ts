@@ -877,6 +877,10 @@ export async function savePreferencesToRust(preferences: UserPreferences): Promi
   return invoke("save_preferences", { preferences });
 }
 
+export async function setDesktopAppIcon(key: string, pngBase64: string): Promise<string> {
+  return invoke<string>("set_desktop_app_icon", { key, pngBase64 });
+}
+
 export async function clearNetworkMemory(): Promise<void> {
   recentAttachmentChallengeAtByUrl.clear();
   return invoke("clear_network_memory");

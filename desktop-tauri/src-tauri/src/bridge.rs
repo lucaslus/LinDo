@@ -1281,9 +1281,47 @@ fn site_window_evidence(status: &Value, probe: &Value) -> Value {
 struct VerificationTransport {
     first_failure: Option<Duration>,
     interaction: bool,
+    challenge_responses: u64,
+    first_challenge_at: Option<Duration>,
+    prev_loading: bool,
 }
 
 impl VerificationTransport {
+    const CHALLENGE_LOOP_MIN_RESPONSES: u64 = 3;
+    const CHALLENGE_LOOP_IMMEDIATE_RESPONSES: u64 = 4;
+    const CHALLENGE_LOOP_MIN_ELAPSED: Duration = Duration::from_secs(8);
+
+    fn challenge_looping(&mut self, status: &Value, elapsed: Duration) -> bool {
+        if status["cancelled"] == true || status["userReloading"] == true {
+            return false;
+        }
+        let loading = status["loading"] == true;
+        if let Some(reported) = status["mainFrameChallengeCount"].as_u64() {
+            if reported > self.challenge_responses {
+                if self.first_challenge_at.is_none() {
+                    self.first_challenge_at = Some(elapsed);
+                }
+                self.challenge_responses = reported;
+            }
+        } else {
+            let challenged = status["mainFrameChallenge"] == true;
+            if challenged && (self.prev_loading || self.challenge_responses == 0) && !loading {
+                if self.first_challenge_at.is_none() {
+                    self.first_challenge_at = Some(elapsed);
+                }
+                self.challenge_responses += 1;
+            }
+        }
+        self.prev_loading = loading;
+        if self.challenge_responses >= Self::CHALLENGE_LOOP_IMMEDIATE_RESPONSES {
+            return true;
+        }
+        self.challenge_responses >= Self::CHALLENGE_LOOP_MIN_RESPONSES
+            && self
+                .first_challenge_at
+                .is_some_and(|first| elapsed.saturating_sub(first) >= Self::CHALLENGE_LOOP_MIN_ELAPSED)
+    }
+
     fn stalled(&mut self, status: &Value, tunnel: Option<(Duration, &str)>, age: Duration) -> bool {
         self.interaction |= status["interactiveRequired"] == true;
         if self.interaction { return false; }
@@ -7367,6 +7405,7 @@ impl BridgeEngine {
         let mut transport = VerificationTransport::default();
         let mut seen_reload_seq = self.site_window_force_direct_reload.load(Ordering::Acquire);
         let mut rescue_emitted = false;
+        let mut loop_rescue_emitted = false;
         native_call("navigate", json!({ "url": target }), 10).await?;
         let show = || native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8);
         let mut shown = Self::present_site_window(needs_user, false, false, Duration::ZERO);
@@ -7461,6 +7500,7 @@ impl BridgeEngine {
                 opened_offset_ms.store(started.elapsed().as_millis() as u64, Ordering::Release);
                 transport = VerificationTransport::default();
                 rescue_emitted = false;
+                loop_rescue_emitted = false;
                 saw_challenge = false;
                 challenge_active = false;
                 settled_subpath_non_forum_ticks = 0;
@@ -7550,6 +7590,7 @@ impl BridgeEngine {
                     json!({
                         "visible": true,
                         "mode": kind,
+                        "reason": "widget_blocked",
                         "canForceDirect": can_force_direct,
                         "vpnYielded": ech_snap.vpn_yielded,
                         "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
@@ -7571,6 +7612,51 @@ impl BridgeEngine {
                     Some(&format!(
                         "mode={kind} canForceDirect={can_force_direct} stage={:?}",
                         cur_tunnel.map(|(_, s)| s)
+                    )),
+                );
+            } else if !closed
+                && !rescue_emitted
+                && !loop_rescue_emitted
+                && route_stable
+                && transport.challenge_looping(&status, opened_at.elapsed())
+            {
+                let ech_snap = crate::ech_desktop::current_snapshot();
+                let can_force_direct = ech_snap.supported
+                    && !ech_snap.active
+                    && !ech_snap.vpn_yielded
+                    && ech_snap.mode != "ech_force_direct";
+                if !shown {
+                    show().await?;
+                    shown = true;
+                }
+                loop_rescue_emitted = true;
+                let _ = app.emit(
+                    "lindo://site-window-rescue",
+                    json!({
+                        "visible": true,
+                        "mode": kind,
+                        "reason": "challenge_loop",
+                        "canForceDirect": can_force_direct,
+                        "vpnYielded": ech_snap.vpn_yielded,
+                        "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
+                        "tunActive": ech_snap.tun_active,
+                    }),
+                );
+                let _ = native_call(
+                    "setRescueButton",
+                    json!({ "visible": can_force_direct, "login": needs_user }),
+                    2,
+                )
+                .await;
+                emit_diag(
+                    app,
+                    "WARN",
+                    "AUTH",
+                    "SiteWindow",
+                    "检测到验证反复跳转循环，已提示切换内置直连",
+                    Some(&format!(
+                        "mode={kind} canForceDirect={can_force_direct} responses={}",
+                        transport.challenge_responses
                     )),
                 );
             }
@@ -9858,6 +9944,62 @@ mod tests {
         assert!(is_exempt_interactive_bg_url("https://linux.do/t/3379845.json?foo=1"));
         assert!(!is_exempt_interactive_bg_url("https://linux.do/notifications.json"));
         assert!(!is_exempt_interactive_bg_url("https://linux.do/topics/timings"));
+    }
+
+    #[test]
+    fn verification_transport_challenge_looping_ignores_initial_burst_and_tracks_rounds() {
+        let mut transport = VerificationTransport::default();
+        // Initial burst of 2 challenge responses within 200ms should not false-positive.
+        assert!(!transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 1, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(800),
+        ));
+        assert!(!transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 2, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(1_000),
+        ));
+        // 3rd response too soon (< 8s since first) waits.
+        assert!(!transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 3, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(5_000),
+        ));
+        // 3rd response past 8s since first triggers rescue (matches OTP log timing at ~14.5s).
+        assert!(transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 3, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(14_600),
+        ));
+        // Suppressed when cancelled or user is explicitly reloading.
+        assert!(!transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 5, "cancelled": true, "userReloading": false, "loading": false }),
+            Duration::from_millis(15_000),
+        ));
+        assert!(!transport.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 5, "cancelled": false, "userReloading": true, "loading": false }),
+            Duration::from_millis(15_000),
+        ));
+
+        // 4 rapid responses trigger immediately even before 8s.
+        let mut rapid = VerificationTransport::default();
+        assert!(!rapid.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 1, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(200),
+        ));
+        assert!(rapid.challenge_looping(
+            &json!({ "mainFrameChallengeCount": 4, "cancelled": false, "userReloading": false, "loading": false }),
+            Duration::from_millis(1_500),
+        ));
+
+        // DocumentChallenge counts multiple observe() hits in one document as a single round.
+        let doc = crate::platform_bridge::DocumentChallenge::new();
+        doc.begin_round();
+        doc.observe();
+        doc.observe();
+        assert_eq!(doc.rounds(), 1);
+        doc.begin_document();
+        doc.observe();
+        assert_eq!(doc.rounds(), 2);
+        doc.begin_round();
+        assert_eq!(doc.rounds(), 0);
     }
     use super::*;
 

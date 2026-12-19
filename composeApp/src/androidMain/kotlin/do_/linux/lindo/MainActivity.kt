@@ -6996,6 +6996,8 @@ internal fun AndroidWebLoginModal(
     var webViewRecreationKey by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
     var loadTrigger by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
     var challengeResponses by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var firstChallengeAtMs by remember(initialUrl) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var challengeLooping by remember(initialUrl) { mutableStateOf(false) }
     var sawChallenge by remember(initialUrl) { mutableStateOf(false) }
     val verifyAccount = remember(initialUrl) { UserApiKeyAuthManager.sessionGeneration }
     var reloadedAfterChallenge by remember(initialUrl) { mutableStateOf(false) }
@@ -7412,11 +7414,13 @@ internal fun AndroidWebLoginModal(
         }
     }
 
-    fun triggerReload() {
+    fun triggerReload(forceStartUrl: Boolean = false) {
         if (noChallengePrompted || settlingToComplete) return
         val wasCircuitBroken = circuitBroken
         challengeWidgetSlow = false
         challengeResponses = 0
+        firstChallengeAtMs = 0L
+        challengeLooping = false
         circuitBroken = false
         activeSettleToken++
         settlingToComplete = false
@@ -7450,7 +7454,10 @@ internal fun AndroidWebLoginModal(
         } else {
             val reloaded = runCatching {
                 val activeUrl = live.url?.trim().orEmpty()
-                if (activeUrl.isBlank() || activeUrl.equals("about:blank", ignoreCase = true)) {
+                val onChallengeHost = runCatching {
+                    Uri.parse(activeUrl).host.orEmpty().contains("cloudflare.com", ignoreCase = true)
+                }.getOrDefault(false)
+                if (forceStartUrl || activeUrl.isBlank() || activeUrl.equals("about:blank", ignoreCase = true) || onChallengeHost) {
                     live.loadUrl(startUrl)
                 } else {
                     live.reload()
@@ -7535,6 +7542,29 @@ internal fun AndroidWebLoginModal(
             delay(4_000L)
             if (!turnstileWidgetObserved) {
                 challengeWidgetSlow = true
+            }
+        }
+    }
+
+    LaunchedEffect(verifying, login, challengeResponses, firstChallengeAtMs) {
+        if (!(verifying || login) ||
+            challengeResponses < AndroidVerificationEnginePolicy.CHALLENGE_LOOP_MIN_RESPONSES ||
+            firstChallengeAtMs <= 0L
+        ) {
+            challengeLooping = false
+            return@LaunchedEffect
+        }
+        val elapsed = android.os.SystemClock.elapsedRealtime() - firstChallengeAtMs
+        if (AndroidVerificationEnginePolicy.isChallengeLooping(challengeResponses, elapsed)) {
+            challengeLooping = true
+        } else {
+            challengeLooping = false
+            val remain = (AndroidVerificationEnginePolicy.CHALLENGE_LOOP_MIN_ELAPSED_MS - elapsed).coerceAtLeast(0L)
+            delay(remain)
+            if (challengeResponses >= AndroidVerificationEnginePolicy.CHALLENGE_LOOP_MIN_RESPONSES &&
+                firstChallengeAtMs > 0L
+            ) {
+                challengeLooping = true
             }
         }
     }
@@ -7638,12 +7668,15 @@ internal fun AndroidWebLoginModal(
             )
             do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
             sawChallenge = false
+            challengeResponses = 0
+            firstChallengeAtMs = 0L
+            challengeLooping = false
             reloadedAfterChallenge = false
             challengeWidgetBlocked = false
             turnstileWidgetObserved = false
             challengeWidgetSlow = false
             criticalWidgetSubresFailCount.set(0)
-            triggerReload()
+            triggerReload(forceStartUrl = login)
         }
     }
     val effectiveErrorPrimaryLabel = when {
@@ -7722,14 +7755,23 @@ internal fun AndroidWebLoginModal(
             val slowProxyChallengeStuck = (login || verifying) &&
                 sawChallenge && !turnstileWidgetObserved && challengeWidgetSlow &&
                 proxyOrVpnPresent && !echSnap.active
-            val widgetBlockedHint = if ((login || verifying) && (challengeWidgetBlocked || slowProxyChallengeStuck) &&
+            val showWidgetBlocked = (login || verifying) && (challengeWidgetBlocked || slowProxyChallengeStuck)
+            val showChallengeLoop = (login || verifying) && challengeLooping
+            val widgetBlockedHint = if ((showWidgetBlocked || showChallengeLoop) &&
                 pageError == null && !circuitBroken && !noChallengePrompted
             ) {
-                AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
-                    vpnOrProxyActive = proxyOrVpnPresent,
-                    canForceDirectEch = canOfferForceDirectSwitch,
-                    vpnLockdownYielded = echSnap.vpnLockdownYielded
-                )
+                if (showWidgetBlocked) {
+                    AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
+                        vpnOrProxyActive = proxyOrVpnPresent,
+                        canForceDirectEch = canOfferForceDirectSwitch,
+                        vpnLockdownYielded = echSnap.vpnLockdownYielded
+                    )
+                } else {
+                    AndroidVerificationEnginePolicy.describeChallengeLooping(
+                        canSwitchForceDirect = proxyOrVpnPresent && canOfferForceDirectSwitch,
+                        vpnLockdownYielded = echSnap.vpnLockdownYielded
+                    )
+                }
             } else null
             (widgetBlockedHint ?: loginHint)?.let { hint ->
                 val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
@@ -8154,13 +8196,25 @@ internal fun AndroidWebLoginModal(
                                     LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "WebGateway",
                                         "Main document unavailable (status=${response.statusCode}, verifying=$verifying, login=$login)")
                                 }
+                                val isForumMainChallenge = (verifying || login) &&
+                                    request.url.scheme == "https" &&
+                                    request.url.host.equals("linux.do", ignoreCase = true) &&
+                                    challenged &&
+                                    (response.statusCode == 403 || response.statusCode == 429)
+                                if (isForumMainChallenge) {
+                                    sawChallenge = true
+                                    if (firstChallengeAtMs == 0L) {
+                                        firstChallengeAtMs = android.os.SystemClock.elapsedRealtime()
+                                    }
+                                    challengeResponses++
+                                }
                                 if (!verifying || request.url.scheme != "https" || request.url.host != "linux.do") return
                                 epochGate.onMainFrameHttpError(request.url.toString(), response.statusCode, challenged)
                                 val ray = response.responseHeaders.orEmpty().entries.firstOrNull { it.key.equals("cf-ray", true) }?.value
                                     ?.takeIf { it.matches(Regex("[a-fA-F0-9]{12,24}(?:-[A-Za-z0-9]{2,8})?")) }
-                                if (challenged) sawChallenge = true else presentCard = true
-                                if (challenged && (response.statusCode == 403 || response.statusCode == 429)) {
-                                    challengeResponses++
+                                if (!challenged) {
+                                    presentCard = true
+                                } else if (response.statusCode == 403 || response.statusCode == 429) {
                                     // A repeated challenge needs a visible page and its recovery controls.
                                     if (challengeResponses >= 2) presentCard = true
                                 }
@@ -8690,12 +8744,16 @@ internal fun AndroidWebLoginModal(
                     continue
                 }
                 val obj = decodeJsStringResult(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
-                if (obj != null && challengeWidgetBlocked) {
+                if (obj != null && (challengeWidgetBlocked || challengeLooping || challengeResponses > 0)) {
                     val observedState = obj.optCleanString("state")
                     if ((observedState == "login" && !obj.optBoolean("challengePage", true)) ||
                         observedState in setOf("settling", "ready", "guest")
                     ) {
                         challengeWidgetBlocked = false
+                        challengeResponses = 0
+                        firstChallengeAtMs = 0L
+                        challengeLooping = false
+                        sawChallenge = false
                     }
                 }
                 if (obj != null && (!localOnly || obj.optCleanString("state") == "ready")) {

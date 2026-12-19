@@ -5,7 +5,17 @@ import { ShortcutGuide } from "./components/ShortcutGuide";
 import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
 import { MascotIllustration } from "./components/MascotIllustration";
-import { normalizeThemeStyle, resolveUiVisualMode, UiVisualModeProvider } from "./lib/uiVisualMode";
+import {
+  DesktopAppIconProvider,
+  normalizeThemeStyle,
+  resolveUiVisualMode,
+  UiVisualModeProvider,
+} from "./lib/uiVisualMode";
+import {
+  DEFAULT_DESKTOP_APP_ICON,
+  normalizeDesktopAppIcon,
+  renderDesktopAppIconPngBase64,
+} from "./lib/appIcons";
 import { ChatPane, ChatWorkspace } from "./components/ChatWorkspace";
 import { CommunityPanel } from "./components/CommunityPanel";
 import { recordApp, type CommunityRoute } from "./lib/communityTools";
@@ -89,6 +99,7 @@ import {
   savePinnedTopicsInRust,
   savePreferencesToRust,
   setApiDarkTheme,
+  setDesktopAppIcon,
   seedForumBadges,
   subscribeForumBadges,
   getForumBadges,
@@ -214,6 +225,7 @@ const DEFAULT_PREFS: UserPreferences = {
   readerWidthMode: "standard",
   readerPaperMode: "theme",
   echRoutingMode: "smart_auto",
+  appIcon: DEFAULT_DESKTOP_APP_ICON,
 };
 
 function sanitizeSplitFraction(value: unknown): number {
@@ -243,6 +255,7 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
   merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
+  merged.appIcon = normalizeDesktopAppIcon(merged.appIcon);
   merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
   merged.readerPaperMode = normalizeReaderPaperMode(merged.readerPaperMode);
   return merged;
@@ -797,6 +810,7 @@ export const App: React.FC = () => {
         `readerCollapsed=${readerCollapsedRef.current}`,
         `floatingRefreshButton=${Boolean(p.floatingRefreshButton)}`,
         `enhanceReading=${Boolean(p.enhanceReading)}`,
+        `appIcon=${normalizeDesktopAppIcon(p.appIcon)}`,
         `pinnedCount=${pinnedTopicsRef.current.length}`,
       ].join(" · ");
     });
@@ -928,11 +942,13 @@ export const App: React.FC = () => {
       preferences.colorSchemePreset
     );
     document.documentElement.classList.toggle("lindo-hide-mascot", uiVisualMode.hideMascot);
+    document.documentElement.dataset.appIcon = normalizeDesktopAppIcon(preferences.appIcon);
   }, [
     isDark,
     preferences.themeOption,
     preferences.fontScale,
     preferences.colorSchemePreset,
+    preferences.appIcon,
     uiVisualMode.themeStyle,
     uiVisualMode.hideMascot,
   ]);
@@ -948,6 +964,55 @@ export const App: React.FC = () => {
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  const [hasBootstrapped, setHasBootstrapped] = useState(false);
+  const [appIconStatus, setAppIconStatus] = useState<{
+    error?: string | null;
+    appliedKey?: string | null;
+  }>({});
+  const lastSyncedNativeIconRef = useRef<string>("");
+
+  const applyDesktopIconAsset = useCallback(
+    async (
+      iconKey: string,
+      systemDarkNow: boolean,
+      targetPlatform: "macos" | "windows" | "linux"
+    ) => {
+      const normalized = normalizeDesktopAppIcon(iconKey);
+      if (normalized === DEFAULT_DESKTOP_APP_ICON) {
+        return setDesktopAppIcon(normalized, "");
+      }
+      const probeCanvas =
+        typeof document !== "undefined" ? document.createElement("canvas") : null;
+      const has2d = Boolean(probeCanvas?.getContext?.("2d"));
+      const pngBase64 = has2d
+        ? await renderDesktopAppIconPngBase64(normalized, {
+            systemDark: systemDarkNow,
+            platform: targetPlatform,
+          })
+        : "";
+      return setDesktopAppIcon(normalized, pngBase64);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!hasBootstrapped) return;
+    const activeIcon = normalizeDesktopAppIcon(preferences.appIcon);
+    if (activeIcon === DEFAULT_DESKTOP_APP_ICON) {
+      lastSyncedNativeIconRef.current = `${activeIcon}|${systemPrefersDark}|${platform}`;
+      return;
+    }
+    const probeCanvas =
+      typeof document !== "undefined" ? document.createElement("canvas") : null;
+    if (!probeCanvas?.getContext?.("2d")) return;
+    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    if (lastSyncedNativeIconRef.current === stamp) return;
+    lastSyncedNativeIconRef.current = stamp;
+    void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
+      () => {}
+    );
+  }, [hasBootstrapped, preferences.appIcon, systemPrefersDark, platform, applyDesktopIconAsset]);
 
   useEffect(() => {
     let lastCommittedWidth = window.innerWidth;
@@ -1101,6 +1166,7 @@ export const App: React.FC = () => {
     }
     setSavedAccounts(boot.state.savedAccounts ?? []);
     setPreferences(normalizeUserPreferences(boot.state.preferences));
+    setHasBootstrapped(true);
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
     const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
@@ -4181,6 +4247,30 @@ export const App: React.FC = () => {
     [preferences, systemPrefersDark]
   );
 
+  const handleSelectAppIcon = useCallback(
+    async (nextIconKey: string) => {
+      const normalized = normalizeDesktopAppIcon(nextIconKey);
+      const nextPrefs: UserPreferences = {
+        ...preferencesRef.current,
+        appIcon: normalized,
+      };
+      preferencesRef.current = nextPrefs;
+      setPreferences(nextPrefs);
+      setAppIconStatus({});
+      try {
+        lastSyncedNativeIconRef.current = `${normalized}|${systemPrefersDark}|${platform}`;
+        await applyDesktopIconAsset(normalized, systemPrefersDark, platform);
+        setAppIconStatus({ appliedKey: normalized, error: null });
+      } catch (err) {
+        setAppIconStatus({
+          appliedKey: null,
+          error: extractTauriErrorMessage(err, "切换图标失败，请重试"),
+        });
+      }
+    },
+    [applyDesktopIconAsset, platform, systemPrefersDark]
+  );
+
   const toggleDarkPref = useCallback(() => {
     updatePreferences({
       ...preferences,
@@ -4862,6 +4952,7 @@ export const App: React.FC = () => {
 
   return (
     <UiVisualModeProvider value={uiVisualMode}>
+    <DesktopAppIconProvider value={normalizeDesktopAppIcon(preferences.appIcon)}>
     <WindowsWindowControls enabled={platform === "windows"} />
     <div
       className="relative flex h-screen w-screen overflow-hidden"
@@ -5067,6 +5158,9 @@ export const App: React.FC = () => {
                 knownTopics={topics}
                 onUpdatePreferences={updatePreferences}
                 onToggleDark={toggleDarkPref}
+                systemDark={systemPrefersDark}
+                onSelectAppIcon={handleSelectAppIcon}
+                appIconStatus={appIconStatus}
                 onRequestLogin={() =>
                   requestGuestLogin(
                     PROFILE_GUEST_LOGIN_PROMPT.title,
@@ -6638,9 +6732,15 @@ export const App: React.FC = () => {
               style={{ color: "var(--brand-gold)" }}
             />
             <span className="min-w-0 text-[12.2px] font-medium leading-snug">
-              {siteWindowRescue.vpnYielded
-                ? "验证码加载受阻，可切换代理为全局模式重试"
-                : "验证码加载受阻"}
+              {siteWindowRescue.reason === "challenge_loop"
+                ? siteWindowRescue.vpnYielded
+                  ? "验证反复跳转，可切换代理为全局模式重试"
+                  : siteWindowRescue.canForceDirect
+                    ? "验证反复跳转，可切换内置直连重试"
+                    : "验证反复跳转"
+                : siteWindowRescue.vpnYielded
+                  ? "验证码加载受阻，可切换代理为全局模式重试"
+                  : "验证码加载受阻"}
             </span>
             {siteWindowRescue.canForceDirect && (
               <button
@@ -6702,6 +6802,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </DesktopAppIconProvider>
     </UiVisualModeProvider>
   );
 };

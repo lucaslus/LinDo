@@ -997,6 +997,27 @@ class EchRoutingAndVerifyFixTest {
             "验证码加载受阻，可切换代理为全局模式重试",
             policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true, vpnLockdownYielded = true)
         )
+
+        // Challenge loop detection ignores initial double-403 burst and triggers on repeated OTP/verify loops.
+        assertFalse(policy.isChallengeLooping(challengeResponses = 1, elapsedSinceFirstChallengeMs = 0L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 2, elapsedSinceFirstChallengeMs = 207L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 2, elapsedSinceFirstChallengeMs = 30_000L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 7_999L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 8_000L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 14_557L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 4, elapsedSinceFirstChallengeMs = 1_000L))
+        assertEquals(
+            "验证反复跳转，可切换内置直连重试",
+            policy.describeChallengeLooping(canSwitchForceDirect = true, vpnLockdownYielded = false)
+        )
+        assertEquals(
+            "验证反复跳转，可切换代理为全局模式重试",
+            policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = true)
+        )
+        assertEquals(
+            "验证反复跳转",
+            policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = false)
+        )
     }
 }
 class Issue9RoutingPolicyTest {
