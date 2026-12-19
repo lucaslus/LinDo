@@ -263,104 +263,117 @@ internal fun TopicExportSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                if (selectedFormat == TopicExportFormat.MARKDOWN) {
-                    TextButton(
-                        enabled = !busy,
-                        modifier = Modifier.testTag("topic_export_copy_md_btn"),
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val postsToExport = resolvePostsForCurrentScope()
-                                    if (postsToExport.isEmpty()) {
-                                        statusText = "当前所选范围暂无可导出的楼层"
-                                    } else {
-                                        val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
-                                        clipboard.setText(AnnotatedString(md))
-                                        onExportFeedback("已复制 Markdown 到剪贴板")
-                                        onDismiss()
-                                    }
-                                } finally {
-                                    busy = false
+            val onCopyMarkdown: () -> Unit = {
+                busy = true
+                scope.launch {
+                    try {
+                        val postsToExport = resolvePostsForCurrentScope()
+                        if (postsToExport.isEmpty()) {
+                            statusText = "当前所选范围暂无可导出的楼层"
+                        } else {
+                            val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
+                            clipboard.setText(AnnotatedString(md))
+                            onExportFeedback("已复制 Markdown 到剪贴板")
+                            onDismiss()
+                        }
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+            val onConfirmExport: () -> Unit = {
+                busy = true
+                statusText = null
+                scope.launch {
+                    val postsToExport = resolvePostsForCurrentScope()
+                    if (postsToExport.isEmpty()) {
+                        busy = false
+                        statusText = "当前所选范围暂无可导出的楼层"
+                        return@launch
+                    }
+                    if (selectedFormat == TopicExportFormat.MARKDOWN) {
+                        val fileName = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "md")
+                        val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
+                        val saver = PlatformTopicExporter.saveMarkdown
+                        if (saver != null) {
+                            saver(fileName, md) { ok, msg ->
+                                busy = false
+                                if (ok) {
+                                    onExportFeedback(msg)
+                                    onDismiss()
+                                } else {
+                                    statusText = msg
                                 }
                             }
+                        } else {
+                            clipboard.setText(AnnotatedString(md))
+                            busy = false
+                            onExportFeedback("已生成并复制 Markdown ($fileName)")
+                            onDismiss()
                         }
-                    ) {
-                        Text("复制 Markdown", fontSize = 12.8.sp, color = palette.inkSecondary)
+                    } else {
+                        val jobTitle = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "pdf")
+                            .removeSuffix(".pdf")
+                        val html = TopicExportEngine.buildStandalonePrintHtml(detail, selectedScope, postsToExport)
+                        val printer = PlatformTopicExporter.exportPdfViaSystemPrint
+                        if (printer != null) {
+                            printer(jobTitle, html) { ok, msg ->
+                                busy = false
+                                if (ok) {
+                                    onExportFeedback(msg)
+                                    onDismiss()
+                                } else {
+                                    statusText = msg
+                                }
+                            }
+                        } else {
+                            busy = false
+                            statusText = "当前环境未配置系统打印导出器"
+                        }
                     }
-                    Spacer(Modifier.width(6.dp))
                 }
+            }
+
+            val copyMarkdownButton: @Composable () -> Unit = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.testTag("topic_export_copy_md_btn"),
+                    onClick = onCopyMarkdown
+                ) {
+                    Text(
+                        text = "复制 Markdown",
+                        fontSize = 12.8.sp,
+                        color = palette.inkSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            val cancelButton: @Composable () -> Unit = {
+                TextButton(
+                    enabled = !busy,
+                    modifier = Modifier.testTag("topic_export_cancel_btn"),
                     onClick = onDismiss
                 ) {
-                    Text("取消", fontSize = 12.8.sp, color = palette.inkTertiary)
+                    Text(
+                        text = "取消",
+                        fontSize = 12.8.sp,
+                        color = palette.inkTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
-                Spacer(Modifier.width(6.dp))
+            }
+            val confirmButton: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier
                         .height(36.dp)
+                        .widthIn(min = 104.dp)
                         .testTag("topic_export_confirm_btn")
                         .clip(CircleShape)
                         .background(palette.publishBtnBg)
                         .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(enabled = !busy) {
-                            busy = true
-                            statusText = null
-                            scope.launch {
-                                val postsToExport = resolvePostsForCurrentScope()
-                                if (postsToExport.isEmpty()) {
-                                    busy = false
-                                    statusText = "当前所选范围暂无可导出的楼层"
-                                    return@launch
-                                }
-                                if (selectedFormat == TopicExportFormat.MARKDOWN) {
-                                    val fileName = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "md")
-                                    val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
-                                    val saver = PlatformTopicExporter.saveMarkdown
-                                    if (saver != null) {
-                                        saver(fileName, md) { ok, msg ->
-                                            busy = false
-                                            if (ok) {
-                                                onExportFeedback(msg)
-                                                onDismiss()
-                                            } else {
-                                                statusText = msg
-                                            }
-                                        }
-                                    } else {
-                                        clipboard.setText(AnnotatedString(md))
-                                        busy = false
-                                        onExportFeedback("已生成并复制 Markdown ($fileName)")
-                                        onDismiss()
-                                    }
-                                } else {
-                                    val jobTitle = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "pdf")
-                                        .removeSuffix(".pdf")
-                                    val html = TopicExportEngine.buildStandalonePrintHtml(detail, selectedScope, postsToExport)
-                                    val printer = PlatformTopicExporter.exportPdfViaSystemPrint
-                                    if (printer != null) {
-                                        printer(jobTitle, html) { ok, msg ->
-                                            busy = false
-                                            if (ok) {
-                                                onExportFeedback(msg)
-                                                onDismiss()
-                                            } else {
-                                                statusText = msg
-                                            }
-                                        }
-                                    } else {
-                                        busy = false
-                                        statusText = "当前环境未配置系统打印导出器"
-                                    }
-                                }
-                            }
-                        }
+                        .clickable(enabled = !busy, onClick = onConfirmExport)
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -368,8 +381,50 @@ internal fun TopicExportSheet(
                         text = if (busy) "处理中…" else if (selectedFormat == TopicExportFormat.MARKDOWN) "保存 .md" else "打印 / 导出 PDF",
                         fontSize = 12.8.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = palette.publishBtnContent
+                        color = palette.publishBtnContent,
+                        maxLines = 1,
+                        softWrap = false
                     )
+                }
+            }
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                if (maxWidth < 400.dp && selectedFormat == TopicExportFormat.MARKDOWN) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            copyMarkdownButton()
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            cancelButton()
+                            Spacer(Modifier.width(8.dp))
+                            confirmButton()
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (selectedFormat == TopicExportFormat.MARKDOWN) {
+                            copyMarkdownButton()
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        cancelButton()
+                        Spacer(Modifier.width(6.dp))
+                        confirmButton()
+                    }
                 }
             }
         }
