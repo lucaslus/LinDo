@@ -17852,6 +17852,26 @@ internal fun CommunityProfileScreen(
                         }
                     }
 
+                    if (isAuthorized) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ProfileAssetQuickRow(
+                            onOpenConnect = { onOpenWebUrl(PROFILE_CONNECT_URL) },
+                            onOpenCredit = { onOpenWebUrl(PROFILE_CREDIT_URL) },
+                            onOpenCdk = { onOpenWebUrl(PROFILE_CDK_URL) }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ProfileAssetQuickRow(
+                            onOpenConnect = { promptGuest(GuestGateScenario.CONNECT) },
+                            onOpenCredit = {
+                                onRequestGuestLogin("登录后查看 Credit 积分", "登录 LINUX DO 账号后可访问 Credit 积分中心")
+                            },
+                            onOpenCdk = {
+                                onRequestGuestLogin("登录后访问 CDK 分发", "登录 LINUX DO 账号后可发布与领取社区福利")
+                            }
+                        )
+                    }
+
                     if (isAuthorized && fullProfile != null && fullProfile.badges.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
@@ -17932,7 +17952,7 @@ internal fun CommunityProfileScreen(
                     )
                     LinDoSettingRow(
                         icon = LinDoIcons.Sparkles,
-                        title = LinDoMessagesCopy.ROW_CONNECT_GROWTH.text,
+                        title = resolveConnectGrowthRowTitle(if (isAuthorized) trustLevel else null),
                         onClick = {
                             if (isAuthorized) onOpenWebUrl(CONNECT_WEB_URL)
                             else promptGuest(GuestGateScenario.CONNECT)

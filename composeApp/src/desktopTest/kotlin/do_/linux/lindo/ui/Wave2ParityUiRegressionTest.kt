@@ -1238,6 +1238,51 @@ class Wave2ParityUiRegressionTest {
         }
 
     @Test
+    fun profileConnectRowSurfacesUpgradeProgressForLv1AndQuickAssetEntriesOpenEcosystemLinks() =
+        runDesktopComposeUiTest(width = 390, height = 800) {
+            val actions = mutableListOf<String>()
+            setContent {
+                TestTheme {
+                    CommunityProfileScreen(
+                        isDarkTheme = false,
+                        fontScale = 1f,
+                        enableAnimations = false,
+                        isAuthorized = true,
+                        currentUser = null,
+                        fullProfile = do_.linux.lindo.core.model.UserFullProfileSummary(
+                            username = "newbie", displayName = "Newbie", trustLevel = 1
+                        ),
+                        onAutoRefreshProfile = {}, onToggleDark = {}, onChangeFontScale = {},
+                        onToggleAnimations = {}, onOpenNotifications = {}, onOpenMyTopics = {}, onOpenActivities = {},
+                        onOpenBookmarks = {}, onOpenReadHistory = {},
+                        onOpenCloudDrafts = {}, onOpenPrivateMessages = {},
+                        onInspectBadge = {}, onOpenAuthSheet = {},
+                        onOpenWebUrl = { actions += it },
+                        onOpenDebugDiagnostics = {}, onOpenAboutSheet = {},
+                        onRequestLogin = {}, onLogout = {}
+                    )
+                }
+            }
+            edt {
+                assertEquals("升级与成长 · Lv.1→Lv.2 进度", resolveConnectGrowthRowTitle(1))
+                assertEquals("升级与成长 · Lv.0→Lv.1 进度", resolveConnectGrowthRowTitle(0))
+                assertEquals("Connect 保级与成长", resolveConnectGrowthRowTitle(2))
+                assertEquals("Connect 保级与成长", resolveConnectGrowthRowTitle(null))
+                onNodeWithTag("profile_asset_connect").performClick()
+                onNodeWithTag("profile_asset_credit").performClick()
+                onNodeWithTag("profile_asset_cdk").performClick()
+                assertEquals(
+                    listOf("https://connect.linux.do/", "https://credit.linux.do/", "https://cdk.linux.do/"),
+                    actions
+                )
+                val list = onAllNodes(hasScrollToNodeAction()).onFirst()
+                list.performScrollToNode(hasText("升级与成长 · Lv.1→Lv.2 进度"))
+                onNodeWithText("升级与成长 · Lv.1→Lv.2 进度").performClick()
+                assertEquals("https://connect.linux.do/", actions.last())
+            }
+        }
+
+    @Test
     fun settingsManualSiteVerifyRowTriggersOfficialChallengeAndPostImageSkeletonRenders() =
         runDesktopComposeUiTest(width = 440, height = 960) {
             val openedUrls = CopyOnWriteArrayList<String>()
