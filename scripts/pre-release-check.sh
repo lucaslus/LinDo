@@ -334,6 +334,11 @@ for f in substantive:
         stem = pathlib.Path(f).stem.split(".")[0]
         if len(stem) >= 4 and stem not in ("Main", "MainActivity", "LinDoApp", "LinDoNetworkStack", "LinDoDiagnosticLogger"):
             prod_stems.add(stem.lower())
+            try:
+                for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
+                    touched_tags.add(tm.group(1))
+            except OSError:
+                pass
         collect_kt_diff_signals(f)
 
 # Resolve indirect testTags defined inside touched custom Composable functions (e.g. LindoReaderMiniTimelinePill -> reader_mini_timeline)
