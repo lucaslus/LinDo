@@ -606,4 +606,90 @@ class V1166Beta3PolicyAndHistoryTest {
         assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/notifications.json"))
         assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/t/3385561/posts.json"))
     }
+
+    @Test
+    fun v1170_legacyWebViewMajorParsingAndIsolatedReadingSyncVerifyHint() = runBlocking {
+        assertEquals(0, parseChromiumMajorVersion(null))
+        assertEquals(0, parseChromiumMajorVersion(""))
+        assertEquals(116, parseChromiumMajorVersion("116.0.5845.92"))
+        assertEquals(159, parseChromiumMajorVersion(" 159.0.8154.107 "))
+
+        NetworkPolicyEngine.resetForTesting()
+        CfClearanceAuthority.reset()
+        CfClearanceAuthority.confirmHealthy("cf_old_25a54a")
+        CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=tok; cf_clearance=cf_old_25a54a", allowAuthCookies = true)
+
+        var stickyRotated = 0
+        EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, active = true, stickyIp = "104.18.10.118"))
+        EchRoutingPolicy.onRotateStickyIpForChallenge = { stickyRotated++ }
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, method, _, _ ->
+            when {
+                method == "POST" && url.contains("/topics/timings") ->
+                    403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<!DOCTYPE html><title>Just a moment...</title>"
+                url.contains("/notifications.json") ->
+                    200 to """{"notifications":[]}"""
+                else -> 200 to "{}"
+            }
+        }
+
+        val batch = do_.linux.lindo.core.connect.ConsolidatedTimingBatch(3385561, 2000, mutableMapOf(1 to 2000))
+        // 1st and 2nd hard challenges do not raise the pill yet
+        assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
+        repo.fetchTopicDetail(3385561, trackVisit = false, background = true)
+        NetworkPolicyEngine.backgroundChallengeTracker.noteHealthyResponse(isWrite = false)
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // 3rd hard challenge (even interleaved with GET 200) lights up ONLY the isolated reading-sync hint
+        assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
+        assertFalse(repo.isBackgroundChallengeCooldownActive())
+        assertEquals(0, stickyRotated)
+
+        // Dismiss suppresses repeats for the same stale cf_clearance, then a different cf re-arms after 3 hits
+        NetworkPolicyEngine.dismissReadingSyncVerifyHint("cf_old_25a54a")
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        NetworkPolicyEngine.noteTimingsHardChallenge("cf_old_25a54a")
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // Clicking verify arms one-shot force refresh clearance and hides the pill
+        NetworkPolicyEngine.armReadingSyncForceVerify()
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertTrue(NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify())
+        assertFalse(NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify())
+
+        // Healthy timings 200 resets the counter & hint cleanly
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, _ -> 200 to "{}" }
+        assertEquals(200, repo.sendTopicTimings(batch))
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // Same-session _t cookie rotation during HTTP 200 /notifications.json must never throw false Authentication failure
+        CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=tok_before_8fedbe; cf_clearance=cf_old_25a54a", allowAuthCookies = true)
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+            if (url.contains("/notifications.json")) {
+                CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=tok_rotated_c87481; cf_clearance=cf_old_25a54a", allowAuthCookies = true)
+                200 to """{"notifications":[]}"""
+            } else {
+                200 to "{}"
+            }
+        }
+        val rotatedNotifPage = repo.fetchUserNotificationsPage()
+        assertTrue(rotatedNotifPage.items.isEmpty())
+
+        // Transient transport/channel unavailability must classify as TRANSIENT_RECOVERABLE rather than GUEST_LOGIN_REQUIRED
+        assertEquals(
+            do_.linux.lindo.core.copy.UiErrorKind.TRANSIENT_RECOVERABLE,
+            do_.linux.lindo.core.copy.UiErrorKind.classify(
+                do_.linux.lindo.core.copy.LinDoNetworkCopy.CSRF_OR_CHANNEL_UNAVAILABLE.text,
+                isAuthorized = true
+            )
+        )
+    }
 }

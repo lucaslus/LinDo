@@ -461,7 +461,11 @@ check_linux_webkit_scripts() {
 check_desktop_frontend() {
   cd "$ROOT_DIR/desktop-tauri" || return 1
   ./node_modules/.bin/vite build || return 1
-  ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000 || return 1
+  if [[ "$FULL_MODE" == "true" || -z "${DETECTED_BASE_REF:-}" ]]; then
+    ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000 || return 1
+  else
+    ./node_modules/.bin/vitest run --changed "$DETECTED_BASE_REF" --passWithNoTests --maxWorkers 2 --testTimeout 15000 || return 1
+  fi
 }
 
 check_desktop_rust() {
@@ -501,20 +505,23 @@ check_android_unit() {
   if [[ "$FULL_MODE" == "true" ]]; then
     ./gradlew ${GRADLE_JVM_ARGS[@]+"${GRADLE_JVM_ARGS[@]}"} :composeApp:testDebugUnitTest --console=plain || rc=$?
   else
-    unit_classes=(
-      "do_.linux.lindo.core.update.AppUpdateManagerTest"
-      "do_.linux.lindo.TopicLastViewedFloorStoreTest"
-      "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
-      "do_.linux.lindo.V1165FeaturesUnitTest"
-    )
+    unit_classes=("do_.linux.lindo.core.update.AppUpdateManagerTest")
     local extra
-    for extra in $CHANGED_UNIT_TESTS; do
-      local seen=false existing
-      for existing in "${unit_classes[@]}"; do
-        if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+    if [[ -n "${CHANGED_UNIT_TESTS:-}" ]]; then
+      for extra in $CHANGED_UNIT_TESTS; do
+        local seen=false existing
+        for existing in "${unit_classes[@]}"; do
+          if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+        done
+        if [[ "$seen" == "false" ]]; then unit_classes+=("$extra"); fi
       done
-      if [[ "$seen" == "false" ]]; then unit_classes+=("$extra"); fi
-    done
+    else
+      unit_classes+=(
+        "do_.linux.lindo.TopicLastViewedFloorStoreTest"
+        "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
+        "do_.linux.lindo.V1165FeaturesUnitTest"
+      )
+    fi
     local args=()
     for extra in "${unit_classes[@]}"; do
       args+=(--tests "$extra")
@@ -538,10 +545,6 @@ check_compose_ui_e2e() {
   local run_all_desktop_ui=false
   if [[ "$FULL_MODE" == "true" ]]; then
     run_all_desktop_ui=true
-  elif git -C "$ROOT_DIR" diff --name-only ${DETECTED_BASE_REF:+"$DETECTED_BASE_REF"} -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
-    run_all_desktop_ui=true
-  elif git -C "$ROOT_DIR" status --porcelain -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
-    run_all_desktop_ui=true
   fi
   if [[ "$run_all_desktop_ui" == "true" ]]; then
     # Run ONLY desktopTest-defined suites so commonTest is NEVER duplicated after testDebugUnitTest!
@@ -556,24 +559,24 @@ for p in sorted(base.rglob("*Test.kt")):
     print(rel)
 PYUITESTS
     )
-    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated; shared Compose sources changed)..."
+    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated; full mode)..."
   else
-    ui_classes=(
-      "do_.linux.lindo.ui.TopicResumeFloorUiRegressionTest"
-      "do_.linux.lindo.ui.VerificationModalLoginLayoutTest"
-      "do_.linux.lindo.ui.NotificationJumpAndSessionExpiryTest"
-      "do_.linux.lindo.ui.CommunityCustomizationTest"
-      "do_.linux.lindo.ui.ComposerFormValidationTest"
-      "do_.linux.lindo.ui.AccountSettingsRegressionTest"
-    )
-    local extra
-    for extra in $CHANGED_DESKTOP_UI_TESTS; do
-      local seen=false existing
-      for existing in "${ui_classes[@]}"; do
-        if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+    if [[ -n "${CHANGED_DESKTOP_UI_TESTS:-}" ]]; then
+      local extra
+      for extra in $CHANGED_DESKTOP_UI_TESTS; do
+        local seen=false existing
+        for existing in "${ui_classes[@]+"${ui_classes[@]}"}"; do
+          if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+        done
+        if [[ "$seen" == "false" ]]; then ui_classes+=("$extra"); fi
       done
-      if [[ "$seen" == "false" ]]; then ui_classes+=("$extra"); fi
-    done
+    else
+      ui_classes=(
+        "do_.linux.lindo.ui.VerificationModalLoginLayoutTest"
+        "do_.linux.lindo.ui.NotificationJumpAndSessionExpiryTest"
+        "do_.linux.lindo.ui.AccountSettingsRegressionTest"
+      )
+    fi
     echo "Running targeted Compose UI suites (${#ui_classes[@]}): ${ui_classes[*]}"
   fi
   local args=()

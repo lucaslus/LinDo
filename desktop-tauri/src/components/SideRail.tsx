@@ -25,6 +25,7 @@ interface SideRailProps {
   hasUpdate?: boolean;
   isMacos: boolean;
   cfAttentionNeeded?: boolean;
+  readingSyncVerifyNeeded?: boolean;
   connectionPending?: boolean;
   verifyActive?: boolean;
   pinnedTopics?: PinnedTopicRecord[];
@@ -52,6 +53,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   hasUpdate = false,
   isMacos,
   cfAttentionNeeded = false,
+  readingSyncVerifyNeeded = false,
   connectionPending = false,
   verifyActive = false,
   pinnedTopics = [],
@@ -727,14 +729,30 @@ export const SideRail: React.FC<SideRailProps> = ({
             {isDark ? <LinDoIcons.Sun size={18} /> : <LinDoIcons.Moon size={18} />}
           </button>
 
-          {(cfAttentionNeeded || verifyActive || connectionPending) && onTriggerVerify && (
+          {(cfAttentionNeeded || readingSyncVerifyNeeded || verifyActive || connectionPending) && onTriggerVerify && (
             <button
               type="button"
               data-testid={connectionPending ? "siderail-reconnect" : "siderail-shield-verify"}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onTriggerVerify}
-              title={connectionPending ? "重试论坛连接" : verifyActive ? "安全校验中…" : "需要站点安全确认 · 点击验证"}
-              aria-label={connectionPending ? "重试论坛连接" : verifyActive ? "安全校验中" : "需要站点安全确认，点击验证"}
+              title={
+                connectionPending
+                  ? "重试论坛连接"
+                  : verifyActive
+                    ? "安全校验中…"
+                    : cfAttentionNeeded
+                      ? "需要站点安全确认 · 点击验证"
+                      : "阅读计数同步受阻 · 点击刷新安全确认"
+              }
+              aria-label={
+                connectionPending
+                  ? "重试论坛连接"
+                  : verifyActive
+                    ? "安全校验中"
+                    : cfAttentionNeeded
+                      ? "需要站点安全确认，点击验证"
+                      : "阅读计数同步受阻，点击刷新安全确认"
+              }
               className="lindo-no-drag lindo-interactive relative mt-1.5 flex h-9 w-9 items-center justify-center rounded-full cursor-pointer select-none"
               style={{
                 color: "var(--brand-gold)",

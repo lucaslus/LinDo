@@ -366,6 +366,43 @@ it("shows the existing re-login action when a security window confirms an expire
   }
 });
 
+it("shows SideRail shield on reading-sync-verify-needed and triggers forceRefresh verification", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+  invoke.mockReset().mockImplementation(async (cmd: string) => {
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: { currentUser: { id: 1, username: "reader", name: "Reader", trustLevel: 2 } },
+      };
+    }
+    if (cmd === "site_verify") return true;
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
+    await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
+    const shield = host.querySelector<HTMLButtonElement>('[data-testid="siderail-shield-verify"]');
+    expect(shield).toBeTruthy();
+    expect(shield?.getAttribute("title")).toBe("阅读计数同步受阻 · 点击刷新安全确认");
+    await act(async () => shield!.click());
+    expect(invoke).toHaveBeenCalledWith(
+      "site_verify",
+      expect.objectContaining({ manual: true, forceRefresh: true })
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("ignores old attention while reconnecting and accepts a new verification round", () => {
   const recovering = verificationStatus(initialVerificationStatus, {
     type: "progress", event: { round: 7, stage: "recovering", visible: false },

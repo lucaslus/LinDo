@@ -151,6 +151,11 @@ fun isFakeOrTunIpv4String(ip: String?): Boolean {
     return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
 }
 
+fun parseChromiumMajorVersion(versionName: String?): Int {
+    val majorToken = versionName?.trim()?.substringBefore('.')?.takeWhile { it.isDigit() }.orEmpty()
+    return majorToken.toIntOrNull()?.takeIf { it > 0 } ?: 0
+}
+
 /**
  * Pure routing decision for the native BoringSSL ECH gateway:
  * - `SYSTEM_DEFAULT`: always off.

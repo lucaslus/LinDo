@@ -179,6 +179,18 @@ object CookieSentinel {
     }
 
     @Synchronized
+    internal fun peekSameSessionRotatedFromToken(expectedGeneration: Long, activeT: String?): String? {
+        if (activeT.isNullOrBlank() || activeT == "demo_session_token") return null
+        val candidate = previousValidTToken
+        return candidate.takeIf {
+            it.isNotBlank() &&
+                it != "demo_session_token" &&
+                previousValidTGeneration == expectedGeneration &&
+                it != activeT
+        }
+    }
+
+    @Synchronized
     fun putCookie(record: StoredCookieRecord) {
         if (record.value.isBlank() || record.isExpired()) {
             val normalizedDomain = record.key.domain.trim().lowercase().trimStart('.')
@@ -3148,6 +3160,7 @@ object LinuxDoRepository {
         recentHomeProof = null
         latestPrivateRead.set(null)
         passiveMiss.set(null)
+        NetworkPolicyEngine.resetReadingSyncChallengeState()
         ScreenTrackEngine.resetSessionState()
         clearPollVoteState()
         topicExcerptCache.clear()
@@ -3937,29 +3950,47 @@ object LinuxDoRepository {
         if (!read.current() || hasAccountMismatch()) return false
         val generation = UserApiKeyAuthManager.sessionGeneration
         val token = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+        val currentKey = authCheckKey(token)
         if (NetworkRecoveryPolicy.androidSigningIn || !UserApiKeyAuthManager.isAuthorized() ||
-            read.key != authCheckKey()) return false
+            !matchesCurrentOrRotatedAuthKey(read.key, generation, token)) return false
+        val effectiveRead = if (read.key == currentKey) read else AuthCheck(currentKey, read.at)
         latestPrivateRead.updateAndGet { old ->
-            if (old != null && old.key == read.key && old.at > read.at) old else read
+            if (old != null && old.key == currentKey && old.at > effectiveRead.at) old else effectiveRead
         }
         passiveMiss.set(null)
         // A delayed success from before an auth denial cannot lift its hold.
-        authFailure.updateAndGet { if (it?.key == read.key && it.at <= read.at) null else it }
-        uncertainSession.updateAndGet { if (it?.key == read.key && it.at <= read.at) null else it }
-        if (token != null && authFailure.get()?.key != read.key && uncertainSession.get()?.key != read.key) {
+        authFailure.updateAndGet { if ((it?.key == read.key || it?.key == currentKey) && it.at <= read.at) null else it }
+        uncertainSession.updateAndGet { if ((it?.key == read.key || it?.key == currentKey) && it.at <= read.at) null else it }
+        if (token != null && authFailure.get()?.key != currentKey && uncertainSession.get()?.key != currentKey) {
             sessionReseedGuard.noteConfirmed(token, generation)
         }
         true
     }
 
     // Use a process-local digest rather than retaining cookie or API-key values in a cooldown.
-    private fun authCheckKey(): String {
+    private fun authCheckKey(
+        tokenOverride: String? = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+    ): String {
         val auth = UserApiKeyAuthManager
-        val token = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
-        val fields = listOf(auth.sessionGeneration.toString(), auth.currentUser?.username, token, auth.getApiKey())
+        val fields = listOf(auth.sessionGeneration.toString(), auth.currentUser?.username, tokenOverride, auth.getApiKey())
         val bytes = fields.joinToString("") { "${it?.length ?: -1}:$it" }.toByteArray(Charsets.UTF_8)
         return java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
+
+    private fun matchesCurrentOrRotatedAuthKey(
+        dispatchKey: String,
+        generation: Long = UserApiKeyAuthManager.sessionGeneration,
+        currentToken: String? = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+    ): Boolean {
+        val currentKey = authCheckKey(currentToken)
+        if (dispatchKey == currentKey) return true
+        if (currentToken.isNullOrBlank() || currentToken == "demo_session_token" ||
+            !sessionReseedGuard.canRestore(currentToken, generation)
+        ) return false
+        val rotatedFrom = CookieSentinel.peekSameSessionRotatedFromToken(generation, currentToken) ?: return false
+        if (!sessionReseedGuard.canRestore(rotatedFrom, generation)) return false
+        return dispatchKey == authCheckKey(rotatedFrom)
     }
 
     // Bind to credentials as well as account generation. A re-login/rotation is a new identity.
@@ -7722,6 +7753,15 @@ object LinuxDoRepository {
         val sameCachedUser = cachedAccount?.matchesIdentity(serverId, currentUsername) == true
         val confirmedAccount = LinDoDiagnosticLogger.accountTag(currentUsername)
         synchronized(sessionReseedGuard) {
+            val liveToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+            if (checkedToken != liveToken && probe.current() &&
+                generation == UserApiKeyAuthManager.sessionGeneration &&
+                initialApiKey == UserApiKeyAuthManager.getApiKey() &&
+                matchesCurrentOrRotatedAuthKey(probe.key, generation, liveToken)
+            ) {
+                checkedToken = liveToken
+                probe = AuthCheck(authCheckKey(liveToken), probe.at)
+            }
             // A successful old probe must not clear a newer loss, denial or account conflict.
             if (!sameSession() || probe.key != authCheckKey() || NetworkRecoveryPolicy.androidSigningIn ||
                 LinuxDoRepository.authFailure.get()?.let { it.key == probe.key && it.at > probe.at } == true) {
@@ -12414,12 +12454,17 @@ object LinuxDoRepository {
         }
         if (res === localCooldownResponse) return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         if (res != null && looksLikeCloudflareChallenge(res.second)) {
-            // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，executeHttp 已触发零 UI 预热；
-            // 绝不 noteChallengeHit()，否则会把用户接下来 12s 内的所有前台请求短路成「需要完成站点验证」。
+            // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
+            // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
+            if (res.first != 429) {
+                val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+            }
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
         }
         val statusCode = res?.first
         if (statusCode != null && statusCode in 200..299) {
+            NetworkPolicyEngine.noteTimingsHealthy()
             val maxConfirmedFloor = batch.timingsMs.keys.maxOrNull() ?: 0
             if (maxConfirmedFloor > 0) {
                 recordServerConfirmedReadFloor(batch.topicId, maxConfirmedFloor, notify = true)

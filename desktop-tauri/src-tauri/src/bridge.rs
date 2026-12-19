@@ -2494,6 +2494,8 @@ struct BridgeRuntime {
     post_verify_bg_quiet_until: Option<Instant>,
     media_cooldown_until: Option<Instant>,
     challenge_429_streak: u32,
+    consecutive_timings_hard_challenges: u32,
+    reading_sync_verify_notified: bool,
     cf_attention_notified: bool,
     verifying: bool,
     login_window_open: bool,
@@ -2730,6 +2732,8 @@ impl BridgeEngine {
                 post_verify_bg_quiet_until: None,
                 media_cooldown_until: None,
                 challenge_429_streak: 0,
+                consecutive_timings_hard_challenges: 0,
+                reading_sync_verify_notified: false,
                 cf_attention_notified: false,
                 verifying: false,
                 login_window_open: false,
@@ -2961,6 +2965,8 @@ impl BridgeEngine {
             rt.post_verify_bg_quiet_until = None;
             rt.media_cooldown_until = None;
             rt.pending_interactive_challenge = false;
+            rt.consecutive_timings_hard_challenges = 0;
+            rt.reading_sync_verify_notified = false;
         }
         self.ech_micro_pacer.lock().unwrap().reset();
         self.verify_coord.lock().unwrap().reset_on_network_change();
@@ -4591,6 +4597,34 @@ impl BridgeEngine {
         }
     }
 
+    const TIMINGS_HARD_CHALLENGE_THRESHOLD: u32 = 3;
+
+    fn note_timings_hard_challenge(&self) -> bool {
+        let mut rt = self.inner.lock().unwrap();
+        rt.consecutive_timings_hard_challenges = rt.consecutive_timings_hard_challenges.saturating_add(1);
+        if rt.consecutive_timings_hard_challenges >= Self::TIMINGS_HARD_CHALLENGE_THRESHOLD
+            && !rt.reading_sync_verify_notified
+        {
+            rt.reading_sync_verify_notified = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_reading_sync_challenge_state(&self, app: Option<&AppHandle>) {
+        let was_notified = {
+            let mut rt = self.inner.lock().unwrap();
+            rt.consecutive_timings_hard_challenges = 0;
+            std::mem::replace(&mut rt.reading_sync_verify_notified, false)
+        };
+        if was_notified {
+            if let Some(handle) = app {
+                let _ = handle.emit("lindo://reading-sync-verify-needed", false);
+            }
+        }
+    }
+
     async fn request_unlocked(
         &self,
         app: &AppHandle,
@@ -5359,6 +5393,11 @@ impl BridgeEngine {
         let wait_only = status == 429 && rate_limited_ms.is_some();
         if is_timings_req {
             self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
+            if is_challenge && !is_challenge_429 && !wait_only && self.note_timings_hard_challenge() {
+                let _ = app.emit("lindo://reading-sync-verify-needed", true);
+            } else if (200..300).contains(&status) && !is_challenge {
+                self.clear_reading_sync_challenge_state(Some(app));
+            }
             if is_challenge_429 && !wait_only {
                 self.challenge_loop_detector.lock().unwrap().note_background_challenge_429(now_epoch_ms());
             }
@@ -7003,7 +7042,7 @@ impl BridgeEngine {
         manual: bool,
         force_refresh: bool,
     ) -> Result<bool, String> {
-        let _ = (manual, force_refresh);
+        let effective_force_refresh = manual && force_refresh && !login;
         if !login {
             let wait = self.inner.lock().unwrap().rate_limit_response(Instant::now());
             if let Some(ms) = wait.and_then(|r| r.rate_limited_ms) {
@@ -7012,7 +7051,7 @@ impl BridgeEngine {
             }
         }
         let window = if login { SiteWindow::Login } else { SiteWindow::Verification };
-        self.verify_internal(app, window, is_dark).await
+        self.verify_internal(app, window, is_dark, effective_force_refresh).await
     }
 
     pub async fn verify_with_otp(
@@ -7021,7 +7060,7 @@ impl BridgeEngine {
         otp_token: &str,
         is_dark: bool,
     ) -> Result<bool, String> {
-        self.verify_internal(app, SiteWindow::Otp(otp_token), is_dark)
+        self.verify_internal(app, SiteWindow::Otp(otp_token), is_dark, false)
             .await
     }
 
@@ -7030,8 +7069,9 @@ impl BridgeEngine {
         app: &AppHandle,
         window: SiteWindow<'_>,
         is_dark: bool,
+        effective_force_refresh: bool,
     ) -> Result<bool, String> {
-        let result = self.complete_site_window(app, window, is_dark).await;
+        let result = self.complete_site_window(app, window, is_dark, effective_force_refresh).await;
         if !matches!(window, SiteWindow::Verification) && matches!(result, Ok(true)) {
             // The home screen can issue requests as soon as it receives this event.
             let _ = app.emit("lindo://state-updated", ());
@@ -7044,6 +7084,7 @@ impl BridgeEngine {
         app: &AppHandle,
         window: SiteWindow<'_>,
         is_dark: bool,
+        effective_force_refresh: bool,
     ) -> Result<bool, String> {
         let Ok(_guard) = self.verify_lock.try_lock() else {
             return Ok(false);
@@ -7057,7 +7098,7 @@ impl BridgeEngine {
         let _cookies = if changes_account { Some(self.cookie_lock.lock().await) } else { None };
         let previous = if changes_account { Some(self.begin_account_change().await?) } else { None };
         let started = Instant::now();
-        let outcome = self.run_verify_loop(app, window, is_dark).await;
+        let outcome = self.run_verify_loop(app, window, is_dark, effective_force_refresh).await;
         let reason = match &outcome {
             Ok(SiteWindowResult::Completed) => "completed",
             Ok(SiteWindowResult::TransportStalled) => "transport_stalled",
@@ -7102,6 +7143,7 @@ impl BridgeEngine {
                 .await;
                 let _ = native_call("hide", json!({}), 5).await;
                 self.reset_challenge_429_state();
+                self.clear_reading_sync_challenge_state(Some(app));
                 {
                     let mut rt = self.inner.lock().unwrap();
                     rt.cf_attention_notified = false;
@@ -7356,6 +7398,7 @@ impl BridgeEngine {
         app: &AppHandle,
         window: SiteWindow<'_>,
         is_dark: bool,
+        effective_force_refresh: bool,
     ) -> Result<SiteWindowResult, String> {
         let started = Instant::now();
         #[cfg(windows)]
@@ -7393,7 +7436,24 @@ impl BridgeEngine {
                 if self.state.lock().unwrap().current_user.is_some() {
                     let _ = self.seed_session_verified(true).await;
                 }
-                Self::verification_page(self.inner.lock().unwrap().last_challenge_url.as_deref())
+                if effective_force_refresh {
+                    self.clear_reading_sync_challenge_state(Some(app));
+                    let carried_cf = {
+                        let mut st = self.state.lock().unwrap();
+                        let cf = Self::parse_cookie_map(&st.raw_cookies).remove("cf_clearance");
+                        let stripped = crate::net_policy::strip_cf_cookies_preserving_session(&st.raw_cookies);
+                        if stripped != st.raw_cookies {
+                            st.raw_cookies = stripped;
+                            save_state(&st);
+                        }
+                        cf
+                    };
+                    self.cf_authority.lock().unwrap().note_challenged(carried_cf.as_deref());
+                    let _ = native_call("clearForumClearance", json!({}), crate::platform_bridge::COOKIE_OPERATION_SECS).await;
+                    "https://linux.do/challenge".to_string()
+                } else {
+                    Self::verification_page(self.inner.lock().unwrap().last_challenge_url.as_deref())
+                }
             }
         };
         let mut leaving = self.next_nav_nonce();
@@ -7428,7 +7488,7 @@ impl BridgeEngine {
         let mut challenge_active = false;
         let mut saw_challenge = false;
         let mut fallback_to_root_attempted = false;
-        let mut challenge_fallback_attempted = false;
+        let mut challenge_fallback_attempted = effective_force_refresh && matches!(window, SiteWindow::Verification);
         let mut login_fallback_to_login_attempted = false;
         let mut lookup_challenge_reloads: u8 = 0;
         let mut settled_subpath_non_forum_ticks: u8 = 0;
@@ -7988,6 +8048,7 @@ impl BridgeEngine {
             };
             let cookies = reply_cookie_digests(&cookies_val);
             self.apply_verified_site_window_cooldown_reset(needs_user, saw_challenge);
+            self.clear_reading_sync_challenge_state(Some(app));
             {
                 let mut rt = self.inner.lock().unwrap();
                 rt.origin_ready = true;
@@ -8762,6 +8823,7 @@ impl BridgeEngine {
 
     async fn begin_account_change(&self) -> Result<String, String> {
         native_call("resetAccountBrowser", json!({}), 10).await?;
+        self.clear_reading_sync_challenge_state(None);
         let mut st = self.state.lock().unwrap();
         st.account_change_pending = true;
         save_state(&st);
@@ -8972,6 +9034,7 @@ impl BridgeEngine {
             self.restore_login_account(&previous).await?;
             return Err(error);
         }
+        self.clear_reading_sync_challenge_state(Some(app));
         {
             let mut rt = self.inner.lock().unwrap();
             rt.last_challenge_url = None;
@@ -9068,7 +9131,7 @@ impl BridgeEngine {
             cookie_str.push_str(&format!("; _forum_session={extracted_fs}"));
         }
 
-        self.verify_internal(app, SiteWindow::ImportedAccount(&cookie_str), is_dark).await
+        self.verify_internal(app, SiteWindow::ImportedAccount(&cookie_str), is_dark, false).await
     }
 
     pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool, compact: bool) -> Result<(), String> {
@@ -11016,6 +11079,29 @@ mod tests {
         assert_eq!(rt.background_backoff(now).unwrap().status, 403);
         assert_eq!(rt.background_backoff(now + Duration::from_secs(30)).unwrap().rate_limited_ms, Some(15_000));
         assert!(rt.background_backoff(now + Duration::from_secs(45)).is_none());
+    }
+
+    #[test]
+    fn timings_hard_challenges_raise_isolated_reading_sync_hint_without_blocking_bg_writes() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        assert!(!eng.note_timings_hard_challenge());
+        assert!(!eng.note_timings_hard_challenge());
+        assert!(eng.note_timings_hard_challenge());
+        assert!(!eng.note_timings_hard_challenge());
+        assert!(!eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
+        assert!(!eng.bg_challenge_tracker.lock().unwrap().has_unresolved_write_challenges());
+        {
+            let rt = eng.inner.lock().unwrap();
+            assert!(!rt.cf_attention_notified);
+            assert!(rt.reading_sync_verify_notified);
+            assert_eq!(rt.consecutive_timings_hard_challenges, 4);
+        }
+        eng.clear_reading_sync_challenge_state(None);
+        {
+            let rt = eng.inner.lock().unwrap();
+            assert!(!rt.reading_sync_verify_notified);
+            assert_eq!(rt.consecutive_timings_hard_challenges, 0);
+        }
     }
 
     #[test]

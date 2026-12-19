@@ -1005,6 +1005,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                 }
             }
             waitForText(title(1))
+            if (screen == ReturnList.CARD) waitForText("Alice")
             val list = onAllNodes(hasScrollToIndexAction()).onLast()
             if (screen != ReturnList.HOME) {
                 edt {

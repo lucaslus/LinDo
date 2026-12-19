@@ -250,6 +250,10 @@ pub fn notify_network_changed() {
     }
 }
 
+pub fn set_browser_major_version(major: u32) {
+    tls_upstream::set_chromium_major_version(major);
+}
+
 pub fn verify_leaf_der(leaf_der: &[u8], expected_host: &str) -> bool {
     let ca_opt = gateway_lock().lock().as_ref().and_then(|g| {
         if g.server.route_mode().uses_local_tls_mitm() {
@@ -621,6 +625,15 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeStopGatew
     _cls: JClass<'local>,
 ) {
     stop_gateway();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeSetBrowserMajorVersion<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    major: jint,
+) {
+    crate::set_browser_major_version(major.max(0) as u32);
 }
 
 #[no_mangle]
