@@ -363,6 +363,17 @@ export struct FloatingBottomNav {
       }
       .width('100%')
       .height(FLOATING_DOCK_HEIGHT_VP)
+      .borderRadius(this.dockedFlat() ? 0 : 29)
+      .border(this.dockedFlat() ? { width: 0 } : {
+        width: 0.65,
+        color: this.palette.isDark ? '#42969CA8' : '#264F5665'
+      })
+      .shadow(this.dockedFlat() ? undefined : {
+        radius: 14,
+        color: this.palette.isDark ? '#4D000000' : '#140F172A',
+        offsetX: 0,
+        offsetY: 4
+      })
       .focusable(false)
       .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
       .accessibilityLevel('no-hide-descendants')
@@ -375,14 +386,14 @@ export struct FloatingBottomNav {
       .width('100%')
       .height('100%')
       .borderRadius(this.palette.isLightweight ? 0 : 29)
-      .backgroundColor(this.palette.isLightweight ? this.palette.canvas : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+      .backgroundColor(this.palette.isLightweight ? this.palette.canvas : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
       .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({ width: this.palette.isLightweight ? 0 : 0.65, color: this.palette.isDark ? '#42969CA8' : '#294F5665' })
+      .border({ width: this.palette.isLightweight ? 0 : 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
       .shadow({
-        radius: this.palette.isLightweight ? 0 : 18,
-        color: this.palette.isDark ? '#66000000' : '#1A0F172A',
+        radius: this.palette.isLightweight ? 0 : 14,
+        color: this.palette.isDark ? '#4D000000' : '#140F172A',
         offsetX: 0,
-        offsetY: 6
+        offsetY: 4
       })
       .hitTestBehavior(HitTestMode.None)
   }
@@ -433,9 +444,9 @@ export struct FloatingBottomNav {
       }
       .width('100%')
       .height(49)
-      .onAreaChange((_oldA: Area, newA: Area) => {
-        const w: number = Number(newA.width);
-        if (w > 0 && Math.abs(w - this.dockInnerWidthVp) > 0.5) {
+      .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+        const w: number = Number(newS.width);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.dockInnerWidthVp) > 0.5) {
           this.dockInnerWidthVp = w;
           this.animatedSlotIndex = this.activeSlotIndex();
         }
@@ -479,9 +490,9 @@ export struct FloatingBottomNav {
       top: this.dockedFlat() ? 0 : FLOATING_DOCK_TOP_GAP_VP,
       bottom: this.bottomAvoidVp + (this.dockedFlat() ? 0 : DOCK_BOTTOM_GAP_VP)
     })
-    .onAreaChange((_oldA: Area, newA: Area) => {
-      const w: number = Number(newA.width);
-      if (w > 0 && Math.abs(w - this.containerWidthVp) > 0.5) {
+    .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+      const w: number = Number(newS.width);
+      if (Number.isFinite(w) && w > 0 && Math.abs(w - this.containerWidthVp) > 0.5) {
         this.containerWidthVp = w;
       }
     })

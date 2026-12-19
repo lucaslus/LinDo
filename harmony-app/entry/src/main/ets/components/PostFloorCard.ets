@@ -26,7 +26,7 @@ import {
 } from '../core/site/LinuxDoEmojiCatalog';
 import { LinuxDoInternalRoute } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, isSquareAvatarUser, LinDoPalette, resolveAvatarUrl, withHexAlpha } from '../core/theme/LinDoPalette';
-import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
+import { APP_STORAGE_READER_DWELL_TICK, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION, ReaderDwellReadTracker } from '../state/AppState';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/components/SmartAvatarAndBadges';
 import { LinDoWaveDots } from '../ui/LinDoMascot';
@@ -240,7 +240,7 @@ struct BoostChipAvatar {
 
   private resolvedUrl(): string {
     const tpl: string = this.avatarTemplate.trim() || DiscourseClient.getCachedUserAvatar(this.username);
-    return resolveAvatarUrl(tpl, 144);
+    return resolveAvatarUrl(tpl, 48);
   }
 
   private avatarRadius(): number {
@@ -433,11 +433,70 @@ struct PostSiteEmojiPicker {
  * - 单行统一底栏（左侧表态胶囊 + `·` + `N 条回复`；右侧 `♡ / 🚀 / ⋯ / ↩`）+ 10 官方表态条 + 分组全站表情面板 + 合并本地与远端子回复抽屉。
  */
 @Component
+struct FloorUnreadDot {
+  @Prop isLoggedIn: boolean = false;
+  @Prop topicId: number = 0;
+  @Prop postNumber: number = 0;
+  @Prop postRead: boolean = false;
+  @Prop @Watch('onReadInputsChanged') lastReadPostNumber: number = 0;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  @StorageProp(APP_STORAGE_READER_DWELL_TICK) @Watch('onReadInputsChanged') private dwellTick: number = 0;
+
+  @State private wasUnread: boolean = false;
+  private lastTrackedKey: string = '';
+
+  private isUnreadNow(): boolean {
+    if (this.dwellTick < 0) {
+      return false;
+    }
+    return this.isLoggedIn &&
+      !this.postRead &&
+      this.postNumber > Math.max(0, this.lastReadPostNumber) &&
+      !ReaderDwellReadTracker.isFloorRead(this.topicId, this.postNumber);
+  }
+
+  aboutToAppear(): void {
+    this.syncKeyAndState();
+  }
+
+  private onReadInputsChanged(): void {
+    this.syncKeyAndState();
+  }
+
+  private syncKeyAndState(): void {
+    const key: string = this.topicId.toString() + '_' + this.postNumber.toString();
+    if (key !== this.lastTrackedKey) {
+      this.lastTrackedKey = key;
+      this.wasUnread = this.isUnreadNow();
+    } else if (this.isUnreadNow()) {
+      this.wasUnread = true;
+    }
+  }
+
+  build() {
+    if (this.isUnreadNow() || this.wasUnread) {
+      Row()
+        .width(5.5)
+        .height(5.5)
+        .borderRadius(2.75)
+        .backgroundColor(this.palette.brandGold)
+        .opacity(this.isUnreadNow() ? 0.58 : 0.0)
+        .animation({
+          duration: this.enableAnimations ? 2600 : 0,
+          delay: this.enableAnimations && !this.isUnreadNow() ? 250 : 0,
+          curve: Curve.EaseOut
+        })
+    }
+  }
+}
+
+@Component
 export struct PostFloorCard {
   @Prop @Watch('onPostPropChanged') post: PostItem = new PostItem();
   @Prop topicId: number = 0;
   @Prop opUsername: string = '';
-  @Prop @Watch('onUnreadInputsChanged') lastReadPostNumber: number = 0;
+  @Prop lastReadPostNumber: number = 0;
   @Prop topicArchived: boolean = false;
   @Prop topicClosedForReply: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
@@ -500,7 +559,7 @@ export struct PostFloorCard {
   @State private childLikeCountOverrides: Map<number, number> = new Map<number, number>();
   @State private childLikeTick: number = 0;
   @State private fetchedReplyParent: PostItem | null = null;
-  @State private wasUnread: boolean = false;
+  @State private boostsExpandedAll: boolean = false;
   @State private likeBounceScale: number = 1.0;
   @StorageProp(APP_STORAGE_EMOJI_CATALOG_VERSION) private emojiCatalogVersion: number = 0;
   private parentFetchRequestedFor: number = 0;
@@ -512,7 +571,6 @@ export struct PostFloorCard {
   aboutToAppear(): void {
     this.disposed = false;
     this.lastPostId = this.post.id;
-    this.wasUnread = this.isUnreadFloor();
     this.maybeFetchReplyParent();
     this.applyDefaultExpandIfNeeded();
   }
@@ -531,12 +589,6 @@ export struct PostFloorCard {
 
   private canReplyInTopic(): boolean {
     return !this.topicArchived && !this.topicClosedForReply;
-  }
-
-  private onUnreadInputsChanged(): void {
-    if (this.isUnreadFloor()) {
-      this.wasUnread = true;
-    }
   }
 
   private onExpandDefaultChanged(): void {
@@ -565,6 +617,7 @@ export struct PostFloorCard {
       this.parentFetchRequestedFor = 0;
       this.expandedBoostId = 0;
       this.confirmDeleteBoostId = 0;
+      this.boostsExpandedAll = false;
       this.showReactionPicker = false;
       this.showMoreActions = false;
       this.showBoostComposer = false;
@@ -578,12 +631,9 @@ export struct PostFloorCard {
       this.childLikeOverrides = new Map<number, boolean>();
       this.childLikeCountOverrides = new Map<number, number>();
       this.copiedFloorLink = false;
-      this.wasUnread = this.isUnreadFloor();
       this.likeBounceScale = 1.0;
       this.maybeFetchReplyParent();
       this.applyDefaultExpandIfNeeded();
-    } else if (this.isUnreadFloor()) {
-      this.wasUnread = true;
     }
   }
 
@@ -670,8 +720,24 @@ export struct PostFloorCard {
       /^\(?post withdrawn by author/i.test(plain);
   }
 
-  private isUnreadFloor(): boolean {
-    return this.isLoggedIn && !this.post.isRead && this.post.postNumber > Math.max(0, this.lastReadPostNumber);
+  private visibleBoostsList(): PostBoostChip[] {
+    const all: PostBoostChip[] = this.post.boosts;
+    if (all.length <= 18 || this.boostsExpandedAll) {
+      return all;
+    }
+    const out: PostBoostChip[] = all.slice(0, 18);
+    const includedIds: Set<number> = new Set<number>();
+    for (let i = 0; i < out.length; i++) {
+      includedIds.add(out[i].id);
+    }
+    for (let i = 18; i < all.length; i++) {
+      const candidate: PostBoostChip = all[i];
+      if ((this.isOwnBoost(candidate) || candidate.id === this.expandedBoostId) && !includedIds.has(candidate.id)) {
+        out.push(candidate);
+        includedIds.add(candidate.id);
+      }
+    }
+    return out;
   }
 
   private boostHasImage(raw: string): boolean {
@@ -1380,19 +1446,15 @@ export struct PostFloorCard {
                   .fontSize(11.2).lineHeight(14).maxLines(1)
                   .fontColor(this.palette.inkTertiary)
 
-                if (this.isUnreadFloor() || this.wasUnread) {
-                  Row()
-                    .width(5.5)
-                    .height(5.5)
-                    .borderRadius(2.75)
-                    .backgroundColor(this.palette.brandGold)
-                    .opacity(this.isUnreadFloor() ? 0.58 : 0.0)
-                    .animation({
-                      duration: this.enableAnimations ? 2600 : 0,
-                      delay: this.enableAnimations && !this.isUnreadFloor() ? 250 : 0,
-                      curve: Curve.EaseOut
-                    })
-                }
+                FloorUnreadDot({
+                  isLoggedIn: this.isLoggedIn,
+                  topicId: this.topicId,
+                  postNumber: this.post.postNumber,
+                  postRead: this.post.isRead,
+                  lastReadPostNumber: this.lastReadPostNumber,
+                  palette: this.palette,
+                  enableAnimations: this.enableAnimations
+                })
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
@@ -1578,23 +1640,33 @@ export struct PostFloorCard {
             }
           })
 
-          PostSignatureView({
-            post: this.post,
-            showPostSignatures: this.showPostSignatures,
-            playAnimatedSignatures: this.playAnimatedSignatures,
-            enableAnimations: this.enableAnimations,
-            immersiveReaderActive: this.immersiveReaderActive,
-            palette: this.palette,
-            onOpenLink: (url: string) => {
-              this.onOpenExternalUrl(url);
-            }
-          })
+          if (this.showPostSignatures &&
+            !this.immersiveReaderActive &&
+            this.post.postType !== 3 &&
+            this.post.actionCode.trim().length === 0 &&
+            this.post.deletedAtIso.trim().length === 0 &&
+            this.post.userSignature.trim().length > 0) {
+            PostSignatureView({
+              postId: this.post.id,
+              userSignature: this.post.userSignature,
+              isDeletedPostHint: this.post.cookedHtml.includes('帖子已被作者删除') ||
+                this.post.cookedHtml.toLowerCase().includes('(post deleted by author)'),
+              showPostSignatures: this.showPostSignatures,
+              playAnimatedSignatures: this.playAnimatedSignatures,
+              enableAnimations: this.enableAnimations,
+              immersiveReaderActive: this.immersiveReaderActive,
+              palette: this.palette,
+              onOpenLink: (url: string) => {
+                this.onOpenExternalUrl(url);
+              }
+            })
+          }
 
-          // 小火箭 Boost 气泡流（28vp 高 / 14vp 圆角，支持自定义表情与点击详情/@作者/删除）
+          // 小火箭 Boost 气泡流（28vp 高 / 14vp 圆角，超 18 条默认折叠，支持自定义表情与点击详情/@作者/删除）
           if (this.post.boosts.length > 0) {
             Column().height(10)
             Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
-              ForEach(this.post.boosts, (chip: PostBoostChip) => {
+              ForEach(this.visibleBoostsList(), (chip: PostBoostChip) => {
                 Row({ space: 5 }) {
                   BoostChipAvatar({
                     avatarTemplate: chip.avatarTemplate,
@@ -1651,6 +1723,29 @@ export struct PostFloorCard {
                   }
                 })
               }, (chip: PostBoostChip) => 'bst_' + chip.id.toString() + '_' + (this.expandedBoostId === chip.id ? '1' : '0') + '_' + this.emojiCatalogVersion.toString())
+
+              if (this.post.boosts.length > 18) {
+                Row() {
+                  Text(
+                    this.boostsExpandedAll
+                      ? '收起'
+                      : ('+ ' + Math.max(1, this.post.boosts.length - this.visibleBoostsList().length).toString() + ' 条')
+                  )
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.activeChipText)
+                    .maxLines(1)
+                }
+                .height(28)
+                .padding({ left: 10, right: 10 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.activeChipBg)
+                .border({ width: 0.6, color: withHexAlpha(this.palette.brandGold, '55') })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.boostsExpandedAll = !this.boostsExpandedAll;
+                })
+              }
             }
             .width('100%')
 

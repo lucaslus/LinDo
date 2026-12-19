@@ -466,6 +466,10 @@ function verifyImmersiveGlass() {
       assert.equal(api.useImmersiveGlass(lite),native)
       assert.equal(api.immersiveMaterial(palette,'popup')?.options.style,native?'thick':undefined)
       assert.equal(api.immersiveMaterial(palette,'navigation')?.options.style,native?'thin':undefined)
+      if (native) {
+        assert.equal(api.immersiveMaterial(palette,'popup').options.applyShadow,false)
+        assert.equal(api.immersiveMaterial(palette,'navigation').options.applyShadow,false)
+      }
       calls.length=0
       new api.TitleGlass(palette,'tint',{width:1},{radius:4}).applyNormalAttribute(component)
       assert.deepEqual(calls.slice(0,3),[['backgroundColor','tint'],
@@ -473,17 +477,20 @@ function verifyImmersiveGlass() {
       calls.length=0
       new api.TitleGlass(palette,'tint',{width:1},{radius:4},false,true).applyNormalAttribute(component)
       if(native) {
-        assert.deepEqual(calls.map(c=>c[0]),['systemMaterial'])
+        assert.deepEqual(calls.map(c=>c[0]),['systemMaterial','border','shadow'])
         const darkTint=api.immersiveMaterial(palette,'navigation').options.materialColor
         const lightTint=api.immersiveMaterial({...palette,isDark:false},'navigation').options.materialColor
         assert.notEqual(darkTint,lightTint)
         assert.equal(calls[0][1].options.materialColor,darkTint)
         assert.equal(calls[0][1].options.style,'regular')
+        assert.equal(calls[0][1].options.applyShadow,false)
         assert.equal(calls[0][1].options.lightEffect,null)
-        new api.TitleGlass(palette,'tint',{},undefined,false,true).applyNormalAttribute(component)
-        assert.equal(calls[1][1].options.style,'thin')
-        assert.equal(calls[1][1].options.applyShadow,false)
         assert.equal(calls[0][1].options.interactive,false)
+        calls.length=0
+        new api.TitleGlass(palette,'tint',{},undefined,false,true).applyNormalAttribute(component)
+        assert.deepEqual(calls.map(c=>c[0]),['systemMaterial','border'])
+        assert.equal(calls[0][1].options.style,'thin')
+        assert.equal(calls[0][1].options.applyShadow,false)
       } else {
         assert.deepEqual(calls.slice(0,3),[['backgroundColor','tint'],
           ['backgroundBlurStyle',lite?'none':'blur',{colorMode:'dark'}],['border',{width:1}]])
@@ -584,7 +591,9 @@ function verifyFoldedReaderActions() {
   }
   const reader=read('pages/TopicDetailView')
   assert.match(reader,/\.clip\(true\)\s*\.id\('reader_post_viewport'\)/)
-  assert.match(reader,/\.padding\(\{ top: this.detail !== null \? this.topBarClearanceVp\(\) : 0,\s*bottom: this.detail !== null \? this.viewportBottomVp\(\) : 0 \}\)/)
+  assert.match(reader,/\.contentStartOffset\(this\.listStartOffsetVp\(\)\)\s*\.contentEndOffset\(this\.listEndOffsetVp\(\)\)/)
+  assert.doesNotMatch(reader,/\.padding\(\{ top: this.detail !== null \? this.topBarClearanceVp\(\) : 0,\s*bottom: this.detail !== null \? this.viewportBottomVp\(\) : 0 \}\)/)
+  assert.doesNotMatch(index,/\.padding\(\{ bottom: this.splitFeedDockClearanceVp\(\) \}\)/)
   const dock=read('components/FloatingBottomNav')
   assert.match(dock,/\.margin\(\{ right: -2 \* this.wideCollisionOffsetVp\(\) \}\)\s*\.id\('main_navigation_dock'\)/)
 
@@ -1919,19 +1928,23 @@ async function repro(){
     assert.equal(custom[2].text,'B')
     Report('chat_emoji',{rich:true,plain:true,custom:true,codeAndUrlPreserved:true})
   }
-  const {Floor}=load('floor excerpt','export class Floor { '+
-    part(read('components/PostFloorCard'),'  private isUnreadFloor()', '  private smallActionIcon()')+'}')
-  const floor=Object.assign(new Floor(),{isLoggedIn:true,post:{postNumber:1,isRead:false},lastReadPostNumber:0})
-  assert.equal(floor.isUnreadFloor(),true)
+  const {Floor}=load('floor excerpt','import { ReaderDwellReadTracker } from "AppState"; export class Floor { '+
+    part(read('components/PostFloorCard'),'  private isUnreadNow(): boolean {', '  aboutToAppear(): void {')+'}')
+  const floor=Object.assign(new Floor(),{dwellTick:0,isLoggedIn:true,topicId:9991,postNumber:1,postRead:false,lastReadPostNumber:0})
+  assert.equal(floor.isUnreadNow(),true)
   floor.lastReadPostNumber=1
-  assert.equal(floor.isUnreadFloor(),false)
+  assert.equal(floor.isUnreadNow(),false)
   floor.lastReadPostNumber=0
-  floor.post.isRead=true
-  assert.equal(floor.isUnreadFloor(),false)
+  floor.postRead=true
+  assert.equal(floor.isUnreadNow(),false)
   floor.isLoggedIn=false
-  floor.post.isRead=false
-  assert.equal(floor.isUnreadFloor(),false)
-  Report('first_visit_floor',{checks:4})
+  floor.postRead=false
+  assert.equal(floor.isUnreadNow(),false)
+  floor.isLoggedIn=true
+  assert.equal(floor.isUnreadNow(),true)
+  lib.ReaderDwellReadTracker.markFloorRead(9991,1)
+  assert.equal(floor.isUnreadNow(),false)
+  Report('first_visit_floor',{checks:6})
   const methods=part(index,'  private windowSupportsWideLayout()', '  private usableContentWidthVp()')+
     part(index,'  private isReaderPaneVisible()', '  private primaryPaneWidthValue()')+
     part(index,'  private onWindowGeometryChanged()', '  private tryAutoOpenFirstTopicIfEligible()')
@@ -2028,7 +2041,7 @@ async function repro(){
   }
   {
     const {TopicTimingsQueue:queue,TopicDetailView:Clock}=load('reading clock',
-      'import {NetworkPolicyEngine, DiscourseClient, ArkWebApiBridge, DiagnosticLogger} from "net";'+
+      'import {NetworkPolicyEngine, DiscourseClient, ArkWebApiBridge, DiagnosticLogger, ReaderDwellReadTracker} from "net";'+
       part(detail,'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings(')+
       'export class TopicDetailView { '+
       part(detail,'  private static readonly MIN_RUSH_FLUSH_GAP_MS:', '  private static readonly LIVE_POLL_')+
@@ -2052,6 +2065,8 @@ async function repro(){
       clock.accrueVisibleReading(now+=1000)
       assert.equal(clock.timingUnreadRushPending,true)
       assert.deepEqual(clock.dwellReadFloors,[2,3])
+      assert.equal(lib.ReaderDwellReadTracker.isFloorRead(9,2),true)
+      assert.equal(lib.ReaderDwellReadTracker.isFloorRead(9,3),true)
       clock.appInForeground=false
       clock.onAppForegroundChanged()
       assert.equal(queue.queue.get(9).topicTimeMs,1000)
@@ -2194,6 +2209,60 @@ async function repro(){
   coldBridge.markOriginCommitted('https://linux.do/__lindo_bridge__')
   assert.equal(coldBridge.isOriginReloadInFlight(), false)
   assert.equal(coldBridge.originReady, true)
+  // LD-135 & LD-136: all ExpandableSettingRow contentBuilder closures must delegate to @Builder methods
+  const scanEtsFiles = dir => {
+    const out = []
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name)
+      if (ent.isDirectory()) out.push(...scanEtsFiles(full))
+      else if (ent.name.endsWith('.ets')) out.push(full)
+    }
+    return out
+  }
+  let expandableCount = 0
+  for (const filePath of scanEtsFiles(root)) {
+    const txt = fs.readFileSync(filePath, 'utf8')
+    const re = /ExpandableSettingRow\s*\(\{/g
+    let m
+    while ((m = re.exec(txt)) !== null) {
+      expandableCount += 1
+      const snippet = txt.slice(m.index, m.index + 600)
+      const cb = snippet.match(/contentBuilder:\s*\(\)\s*=>\s*\{\s*([^}]+)\s*\}/)
+      assert.ok(cb, `ExpandableSettingRow contentBuilder must be a simple block in ${filePath}`)
+      assert.match(cb[1].trim(), /^this\.[A-Za-z0-9_]+\(\);?$/, `ExpandableSettingRow must delegate to @Builder in ${filePath}: ${cb[1]}`)
+    }
+  }
+  assert.ok(expandableCount >= 9)
+  // LD-132: TopicRow delays press state and cancels on drag/scroll
+  const topicRowSrc = read('components/TopicRow')
+  assert.doesNotMatch(topicRowSrc, /\.stateStyles\(\{\s*normal:/)
+  assert.match(topicRowSrc, /setTimeout\([\s\S]*rowPressed = true[\s\S]*,\s*95\)/)
+  // LD-140: .xz short-url video/mp4 inline playback + no auto-kick on Video.onError
+  const xzVideoBlocks = parseDiscourseCooked('<p><video preload="metadata"><source src="https://linux.do/uploads/short-url/testVideoToken.xz" type="video/mp4"></video></p>')
+  assert.equal(xzVideoBlocks[0].kind, 'media')
+  assert.equal(xzVideoBlocks[0].mediaKind, 'video')
+  assert.equal(xzVideoBlocks[0].mediaMimeType, 'video/mp4')
+  const videoViewsSrc = read('ui/Wave2RichMediaViews')
+  assert.match(videoViewsSrc, /\/uploads\/short-url\//)
+  assert.match(videoViewsSrc, /mimeType\.trim\(\)\.toLowerCase\(\)\.startsWith\('video\/'\)/)
+  assert.match(videoViewsSrc, /this\.inlinePlayError = true/)
+  // LD-141 & LD-142 & LD-110 & LD-115: liquid glass, full-bleed viewport, short-url CDN lookup, and scroll perf guards
+  const glassSrc = read('core/theme/ImmersiveGlass')
+  assert.match(glassSrc, /applyShadow:\s*false/)
+  const navCapsuleSrc = read('ui/TopicFloorNavigator')
+  assert.match(navCapsuleSrc, /\.height\(44\)\s*\.borderRadius\(22\)/)
+  const postFloorSrc = read('components/PostFloorCard')
+  assert.match(postFloorSrc, /this\.post\.userSignature\.trim\(\)\.length > 0[\s\S]*PostSignatureView\(/)
+  assert.match(postFloorSrc, /struct FloorUnreadDot/)
+  assert.match(postFloorSrc, /this\.post\.boosts\.length > 18/)
+  const richContentSrc = read('components/PostRichContent')
+  assert.match(richContentSrc, /\.onSizeChange\(/)
+  assert.match(richContentSrc, /if\s*\(isExternalArticleImageLink\(img\)\)/)
+  const readerDetailSrc = read('pages/TopicDetailView')
+  assert.equal(state.HARMONY_READER_CACHED_COUNT, 2)
+  assert.doesNotMatch(readerDetailSrc, /@State\s+@Watch\('syncPostDataSource'\)\s+private\s+dwellReadFloors/)
+  assert.equal(C.normalizeShortUploadKey('https://linux.do/uploads/short-url/abc123.xz'), 'upload://abc123.xz')
+  assert.equal(C.normalizeShortUploadKey('upload://xyz987'), 'upload://xyz987')
   console.log('PASS Harmony offline regression checks')
 }
 let completed=false

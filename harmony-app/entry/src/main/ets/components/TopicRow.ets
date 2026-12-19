@@ -13,6 +13,7 @@ import {
 import { LinDoIcon } from '../ui/components/LinDoIcons';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { TieredFontScale, TypographyScalePolicy } from '../ui/TypographyScalePolicy';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
 
 @Component
 struct TopicTagBadge {
@@ -75,14 +76,28 @@ export struct TopicRow {
   onOpenTopic: (topic: TopicSummary) => void = () => {};
   onInspectUser: (username: string) => void = () => {};
 
-  @Styles
-  private normalRowStyle() {
-    .backgroundColor(this.rowBackgroundColor())
+  @State private rowPressed: boolean = false;
+  private pressTimerId: number = -1;
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+
+  aboutToDisappear(): void {
+    this.clearPressTimer();
   }
 
-  @Styles
-  private pressedRowStyle() {
-    .backgroundColor(this.pressedBackgroundColor())
+  private clearPressTimer(): void {
+    if (this.pressTimerId >= 0) {
+      clearTimeout(this.pressTimerId);
+      this.pressTimerId = -1;
+    }
+  }
+
+  private isContainerScrolling(): boolean {
+    if (this.scrollScope === 'none') {
+      return false;
+    }
+    const key: string = this.scrollScope === 'reader' ? APP_STORAGE_READER_SCROLLING : APP_STORAGE_FEED_SCROLLING;
+    return AppStorage.get<boolean>(key) === true;
   }
 
   private computeHasVisited(): boolean {
@@ -586,11 +601,44 @@ export struct TopicRow {
       }
     }
     .width('100%')
-    .stateStyles({
-      normal: this.normalRowStyle,
-      pressed: this.pressedRowStyle
+    .backgroundColor(this.rowPressed ? this.pressedBackgroundColor() : this.rowBackgroundColor())
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.clearPressTimer();
+        if (this.isContainerScrolling()) {
+          return;
+        }
+        if (ev.touches.length > 0) {
+          this.touchDownX = ev.touches[0].x;
+          this.touchDownY = ev.touches[0].y;
+        } else {
+          this.touchDownX = 0;
+          this.touchDownY = 0;
+        }
+        this.pressTimerId = setTimeout(() => {
+          this.pressTimerId = -1;
+          if (!this.isContainerScrolling()) {
+            this.rowPressed = true;
+          }
+        }, 95);
+      } else if (ev.type === TouchType.Move) {
+        if (ev.touches.length > 0 &&
+          (Math.abs(ev.touches[0].x - this.touchDownX) > 6 || Math.abs(ev.touches[0].y - this.touchDownY) > 6)) {
+          this.clearPressTimer();
+          if (this.rowPressed) {
+            this.rowPressed = false;
+          }
+        }
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        this.clearPressTimer();
+        if (this.rowPressed) {
+          this.rowPressed = false;
+        }
+      }
     })
     .onClick(() => {
+      this.clearPressTimer();
+      this.rowPressed = false;
       this.onOpenTopic(this.topic);
     })
   }

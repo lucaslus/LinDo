@@ -120,7 +120,7 @@ export struct TopicFloorCounterCapsule {
               : withHexAlpha(this.palette.inkTertiary, '5C')
           })
         }
-        .width(40)
+        .width(36)
         .height('100%')
         .onClick(() => {
           if (this.canJumpTop()) {
@@ -157,8 +157,8 @@ export struct TopicFloorCounterCapsule {
       .id('reader_floor_jump_button')
       .accessibilityText(this.centerLabel())
       .padding({
-        left: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14),
-        right: this.scrubPreviewFloor > 0 ? 14 : (this.showQuickWings() ? 11 : 14)
+        left: this.scrubPreviewFloor > 0 ? 12 : (this.showQuickWings() ? 9 : 12),
+        right: this.scrubPreviewFloor > 0 ? 12 : (this.showQuickWings() ? 9 : 12)
       })
       .alignItems(VerticalAlign.Center)
       .gesture(
@@ -210,7 +210,7 @@ export struct TopicFloorCounterCapsule {
               : withHexAlpha(this.palette.inkTertiary, '5C')
           })
         }
-        .width(40)
+        .width(36)
         .height('100%')
         .onClick(() => {
           if (this.canJumpBottom()) {
@@ -219,16 +219,18 @@ export struct TopicFloorCounterCapsule {
         })
       }
     }
-    .height(48)
-    .borderRadius(24)
+    .height(44)
+    .borderRadius(22)
     .clip(true)
-    .backgroundColor(this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+    .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
     .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
     .border({
       width: this.scrubPreviewFloor > 0 ? 1.0 : 0.65,
-      color: this.scrubPreviewFloor > 0 ? withHexAlpha(this.palette.brandGold, 'BF') : this.palette.hairline
+      color: this.scrubPreviewFloor > 0
+        ? withHexAlpha(this.palette.brandGold, 'BF')
+        : (this.palette.isDark ? '#38FFFFFF' : '#260F172A')
     })
-    .shadow({ radius: this.palette.isLightweight ? 0 : 14, color: this.palette.isDark ? '#59000000' : '#1F0F172A', offsetX: 0, offsetY: 4 })
+    .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
     .alignItems(VerticalAlign.Center)
   }
 }

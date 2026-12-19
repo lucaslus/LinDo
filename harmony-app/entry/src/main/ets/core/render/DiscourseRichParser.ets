@@ -142,6 +142,7 @@ export class RichBlockNode {
   mediaUrl: string = '';
   mediaPosterUrl: string = '';
   mediaLabel: string = '';
+  mediaMimeType: string = '';
   images: RichImageItem[] = [];
 }
 
@@ -1414,6 +1415,7 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
       const mediaNode: RichBlockNode = new RichBlockNode();
       mediaNode.kind = 'media';
       mediaNode.mediaKind = 'video';
+      mediaNode.mediaMimeType = 'video/mp4';
       mediaNode.mediaUrl = normalizeAbsoluteLinuxDoUrl(readAttr(fullOpenTag, 'data-video-src'));
       const rawPoster: string = readAttr(fullOpenTag, 'data-thumbnail-src') || readAttr(fullOpenTag, 'data-poster');
       mediaNode.mediaPosterUrl = rawPoster.length > 0 ? normalizeAbsoluteLinuxDoUrl(rawPoster) : '';
@@ -1424,13 +1426,29 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
       mediaNode.kind = 'media';
       mediaNode.mediaKind = tagName === 'audio' ? 'audio' : (tagName === 'video' ? 'video' : 'iframe');
       let rawSrc: string = readAttr(fullOpenTag, 'src') || readAttr(fullOpenTag, 'data');
+      let rawMime: string = readAttr(fullOpenTag, 'type');
       if (rawSrc.length === 0) {
+        const srcRe: RegExp = /<source\b[^>]*>/gi;
+        let srcMatch: RegExpExecArray | null = null;
+        while ((srcMatch = srcRe.exec(balanced.innerHtml)) !== null) {
+          const candSrc: string = readAttr(srcMatch[0], 'src').trim();
+          const candMime: string = readAttr(srcMatch[0], 'type').trim();
+          if (candSrc.length > 0) {
+            rawSrc = candSrc;
+            if (candMime.length > 0) {
+              rawMime = candMime;
+            }
+            break;
+          }
+        }
+      } else if (rawMime.length === 0) {
         const srcM: RegExpExecArray | null = /<source\b[^>]*>/i.exec(balanced.innerHtml);
         if (srcM !== null) {
-          rawSrc = readAttr(srcM[0], 'src');
+          rawMime = readAttr(srcM[0], 'type');
         }
       }
       mediaNode.mediaUrl = rawSrc.length > 0 ? normalizeAbsoluteLinuxDoUrl(rawSrc) : '';
+      mediaNode.mediaMimeType = rawMime.trim().toLowerCase();
       if (tagName === 'video') {
         const rawPoster: string = readAttr(fullOpenTag, 'poster') || readAttr(fullOpenTag, 'data-poster') || readAttr(fullOpenTag, 'data-thumbnail-src');
         mediaNode.mediaPosterUrl = rawPoster.length > 0 ? normalizeAbsoluteLinuxDoUrl(rawPoster) : '';
@@ -1608,7 +1626,14 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
         out.push(hn);
       }
     } else if (tagName === 'p') {
-      parseParagraphWithImages(balanced.innerHtml, out);
+      if (/<(?:video|audio|iframe)\b|class\s*=\s*(?:"[^"]*\bvideo-placeholder-container\b[^"]*"|'[^']*\bvideo-placeholder-container\b[^']*')/i.test(balanced.innerHtml)) {
+        const innerMediaNodes: RichBlockNode[] = parseDiscourseCookedDepth(balanced.innerHtml, depth + 1);
+        for (let mi = 0; mi < innerMediaNodes.length; mi++) {
+          out.push(innerMediaNodes[mi]);
+        }
+      } else {
+        parseParagraphWithImages(balanced.innerHtml, out);
+      }
     } else {
       // Generic container div / section / figure / aside -> parse inner blocks recursively
       const innerNodes: RichBlockNode[] = parseDiscourseCookedDepth(balanced.innerHtml, depth + 1);

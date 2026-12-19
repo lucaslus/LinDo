@@ -249,6 +249,10 @@ export class DiscourseClient {
   private static readonly MAX_CUSTOM_TOP_CACHE: number = 60;
   private static readonly CUSTOM_TOP_RANGE_CACHE_TTL_MS: number = 5 * 60_000;
   private static readonly MAX_NO_AVATAR_CACHE: number = 256;
+  private static readonly MAX_SHORT_URL_CACHE: number = 400;
+  private static readonly SHORT_UPLOAD_PATH_RE: RegExp =
+    /^https?:\/\/(?:www\.)?linux\.do\/uploads\/short-url\/([A-Za-z0-9_.-]+)(?:[?#].*)?$/i;
+  private static readonly SHORT_UPLOAD_TOKEN_RE: RegExp = /^[A-Za-z0-9_.-]+$/;
   private static readonly NO_AVATAR_TTL_MS: number = 8_000;
   private static readonly MAX_AVATAR_CONCURRENCY: number = 2;
   public static readonly AUTHOR_FEEDBACK_USERNAME: string = 'jedilus';
@@ -265,6 +269,8 @@ export class DiscourseClient {
   private static avatarActivePermits: number = 0;
   private static avatarPermitWaiters: Array<() => void> = [];
   private static noAvatarUntil: Map<string, number> = new Map<string, number>();
+  private static uploadShortUrlCache: Map<string, string> = new Map<string, string>();
+  private static inFlightShortUrlLookups: Map<string, Promise<string>> = new Map<string, Promise<string>>();
   private static topicBookmarkIdCache: Map<number, number> = new Map<number, number>();
   private static singlePostByFloorCache: Map<string, PostItem> = new Map<string, PostItem>();
   private static customRangeTopCache: Map<string, CustomRangeTopCacheEntry> = new Map<string, CustomRangeTopCacheEntry>();
@@ -443,6 +449,140 @@ export class DiscourseClient {
         next();
       }
     }
+  }
+
+  static normalizeShortUploadKey(rawUrl: string): string {
+    const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    if (trimmed.toLowerCase().startsWith('upload://')) {
+      const cleanToken: string = trimmed.slice('upload://'.length).replace(/^\/+/, '').split('?')[0].split('#')[0];
+      return DiscourseClient.SHORT_UPLOAD_TOKEN_RE.test(cleanToken) ? ('upload://' + cleanToken) : '';
+    }
+    const m: RegExpExecArray | null = DiscourseClient.SHORT_UPLOAD_PATH_RE.exec(trimmed);
+    if (m === null) {
+      return '';
+    }
+    return 'upload://' + (m[1] ?? '');
+  }
+
+  private static resolveUploadTargetUrl(rawTarget: string): string {
+    const t: string = rawTarget.trim();
+    if (t.length === 0) {
+      return '';
+    }
+    if (t.startsWith('//')) {
+      return 'https:' + t;
+    }
+    if (t.startsWith('/')) {
+      return DiscourseClient.BASE_URL + t;
+    }
+    if (/^http:\/\/(?:www\.)?linux\.do\//i.test(t)) {
+      return t.replace(/^http:\/\//i, 'https://');
+    }
+    return t;
+  }
+
+  private static putBoundedShortUrl(shortKey: string, fullUrl: string): void {
+    if (shortKey.length === 0 || fullUrl.length === 0) {
+      return;
+    }
+    if (DiscourseClient.uploadShortUrlCache.has(shortKey)) {
+      DiscourseClient.uploadShortUrlCache.delete(shortKey);
+    } else if (DiscourseClient.uploadShortUrlCache.size >= DiscourseClient.MAX_SHORT_URL_CACHE) {
+      const oldest: string | undefined = DiscourseClient.uploadShortUrlCache.keys().next().value;
+      if (oldest !== undefined) {
+        DiscourseClient.uploadShortUrlCache.delete(oldest);
+      }
+    }
+    DiscourseClient.uploadShortUrlCache.set(shortKey, fullUrl);
+  }
+
+  static async resolveUploadShortUrl(rawUrl: string): Promise<string> {
+    const shortKey: string = DiscourseClient.normalizeShortUploadKey(rawUrl);
+    if (shortKey.length === 0) {
+      return '';
+    }
+    const cached: string | undefined = DiscourseClient.uploadShortUrlCache.get(shortKey);
+    if (cached !== undefined && cached.length > 0) {
+      return cached;
+    }
+    const nowMs: number = Date.now();
+    if (
+      !ArkWebApiBridge.shared().hasAuthCookie() ||
+      NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
+      NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(nowMs) ||
+      DiscourseClient.getCfBlockUntilMs() > nowMs ||
+      ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() ||
+      ArkWebApiBridge.shared().isVerifyingOrHasInFlightForeground()
+    ) {
+      return '';
+    }
+    const existing: Promise<string> | undefined = DiscourseClient.inFlightShortUrlLookups.get(shortKey);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const expectedGen: number = ArkWebApiBridge.shared().getSessionGen();
+    const job: Promise<string> = (async (): Promise<string> => {
+      try {
+        const hdrs: Map<string, string> = new Map<string, string>();
+        hdrs.set('Discourse-Background', 'true');
+        hdrs.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+        const body: string = encodeURIComponent('short_urls[0]') + '=' + encodeURIComponent(shortKey);
+        const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
+          DiscourseClient.BASE_URL + '/uploads/lookup-urls',
+          'POST',
+          hdrs,
+          body,
+          true,
+          DiscourseClient.BASE_URL + '/',
+          { singleAttempt: true }
+        );
+        if (resp.status < 200 || resp.status >= 300 || resp.isCloudflareChallenge()) {
+          return '';
+        }
+        const trimmedBody: string = resp.body.trim();
+        let rows: Object[] = [];
+        if (trimmedBody.startsWith('[')) {
+          rows = asArray(JSON.parse(trimmedBody) as Object);
+        } else if (trimmedBody.startsWith('{')) {
+          const obj: Record<string, Object> | null = DiscourseClient.parseJsonObject(trimmedBody);
+          rows = asArray(obj !== null ? obj['uploads'] : null);
+        }
+        let resolvedForCaller: string = '';
+        for (let i = 0; i < rows.length; i++) {
+          const item: Record<string, Object> | null = asRecord(rows[i]);
+          if (item === null) {
+            continue;
+          }
+          const sUrl: string = readStr(item, 'short_url', '').trim();
+          const rawTarget: string = readStr(item, 'url', '').trim();
+          if (
+            sUrl.toLowerCase().startsWith('upload://') &&
+            rawTarget.length > 0 &&
+            !rawTarget.toLowerCase().includes('/uploads/short-url/')
+          ) {
+            const fullUrl: string = DiscourseClient.resolveUploadTargetUrl(rawTarget);
+            if (fullUrl.length > 0 && ArkWebApiBridge.shared().getSessionGen() === expectedGen) {
+              DiscourseClient.putBoundedShortUrl(sUrl, fullUrl);
+              if (sUrl === shortKey) {
+                resolvedForCaller = fullUrl;
+              }
+            }
+          }
+        }
+        return resolvedForCaller;
+      } catch (_err) {
+        return '';
+      }
+    })().finally(() => {
+      if (DiscourseClient.inFlightShortUrlLookups.get(shortKey) === job) {
+        DiscourseClient.inFlightShortUrlLookups.delete(shortKey);
+      }
+    });
+    DiscourseClient.inFlightShortUrlLookups.set(shortKey, job);
+    return job;
   }
 
   static async resolveUserAvatarTemplate(username: string): Promise<string> {

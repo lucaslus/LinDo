@@ -8,7 +8,7 @@ export type WebModalMode = 'none' | 'login' | 'verify' | 'browse';
 export const HARMONY_LIST_FRICTION: number = 0.85;
 export const HARMONY_LIST_FLING_SPEED_LIMIT: number = 7200;
 export const HARMONY_LIST_CACHED_COUNT: number = 6;
-export const HARMONY_READER_CACHED_COUNT: number = 6;
+export const HARMONY_READER_CACHED_COUNT: number = 2;
 export const HARMONY_REFRESH_PULL_DOWN_RATIO: number = 0.55;
 export const HARMONY_REFRESH_OFFSET_VP: number = 64;
 export const APP_STORAGE_KEYBOARD_HEIGHT_VP: string = 'lindoKeyboardHeightVp';
@@ -22,6 +22,7 @@ export const APP_STORAGE_FOLD_STATUS: string = 'lindoFoldStatus';
 export const APP_STORAGE_MEDIA_RECOVERY_EPOCH: string = 'lindoMediaRecoveryEpoch';
 export const APP_STORAGE_FEED_SCROLLING: string = 'lindoFeedListScrolling';
 export const APP_STORAGE_READER_SCROLLING: string = 'lindoReaderListScrolling';
+export const APP_STORAGE_READER_DWELL_TICK: string = 'lindoReaderDwellTick';
 
 // Match the Android window thresholds. Narrow or tall windows stay single
 // pane, and near-square unfolded windows can use two panes.
@@ -206,5 +207,49 @@ export class BackNavigationBridge {
 
   static clear(): void {
     BackNavigationBridge.stack = [];
+  }
+}
+
+export class ReaderDwellReadTracker {
+  private static readByTopic: Map<number, Set<number>> = new Map<number, Set<number>>();
+  private static tick: number = 0;
+
+  static markFloorRead(topicId: number, postNumber: number): boolean {
+    if (topicId <= 0 || postNumber <= 0) {
+      return false;
+    }
+    let floors: Set<number> | undefined = ReaderDwellReadTracker.readByTopic.get(topicId);
+    if (floors === undefined) {
+      if (ReaderDwellReadTracker.readByTopic.size >= 16) {
+        const oldestKey: number | undefined = ReaderDwellReadTracker.readByTopic.keys().next().value;
+        if (oldestKey !== undefined) {
+          ReaderDwellReadTracker.readByTopic.delete(oldestKey);
+        }
+      }
+      floors = new Set<number>();
+      ReaderDwellReadTracker.readByTopic.set(topicId, floors);
+    }
+    if (floors.has(postNumber)) {
+      return false;
+    }
+    floors.add(postNumber);
+    ReaderDwellReadTracker.tick += 1;
+    try {
+      AppStorage.setOrCreate(APP_STORAGE_READER_DWELL_TICK, ReaderDwellReadTracker.tick);
+    } catch (_err) {
+      // Ignore missing AppStorage setter in isolated Node test doubles.
+    }
+    return true;
+  }
+
+  static isFloorRead(topicId: number, postNumber: number): boolean {
+    const floors: Set<number> | undefined = ReaderDwellReadTracker.readByTopic.get(topicId);
+    return floors !== undefined && floors.has(postNumber);
+  }
+
+  static resetTopic(topicId: number): void {
+    if (topicId > 0) {
+      ReaderDwellReadTracker.readByTopic.delete(topicId);
+    }
   }
 }

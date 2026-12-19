@@ -987,12 +987,12 @@ export struct JumpToFirstCommentPill {
         .maxLines(1)
     }
     .height(34)
-    .padding({ left: 11, right: 11 })
+    .padding({ left: 10, right: 10 })
     .borderRadius(17)
-    .backgroundColor(this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+    .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
     .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-    .border({ width: 0.65, color: this.palette.hairline })
-    .shadow({ radius: this.palette.isLightweight ? 0 : 10, color: this.palette.isDark ? '#40000000' : '#140F172A', offsetX: 0, offsetY: 3 })
+    .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+    .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
     .alignItems(VerticalAlign.Center)
     .opacity(this.pillEnabled ? 1.0 : 0.5)
     .onClick(() => {
@@ -1039,13 +1039,13 @@ export struct LindoReaderMiniTimelinePill {
         .fontColor(this.palette.inkTertiary)
         .maxLines(1)
     }
-    .height(36)
-    .padding({ left: 11, right: 11 })
-    .borderRadius(18)
-    .backgroundColor(this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+    .height(34)
+    .padding({ left: 10, right: 10 })
+    .borderRadius(17)
+    .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
     .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-    .border({ width: 0.65, color: this.palette.hairline })
-    .shadow({ radius: this.palette.isLightweight ? 0 : 10, color: this.palette.isDark ? '#40000000' : '#140F172A', offsetX: 0, offsetY: 3 })
+    .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+    .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       this.onTap();

@@ -157,5 +157,47 @@ export default function discourseRichParserTest(): void {
       expect(p1.spans.some((s) => s.kind === 'code' && s.text === ':lark_008:')).assertTrue();
       expect(p1.spans.some((s) => s.kind === 'link' && s.text.includes(':lark_008:'))).assertTrue();
     });
+
+    it('preservesVideoSourceMimeTypeAndShortUrlAndTableExternalImageLink', 0, () => {
+      const videoHtml: string =
+        '<p><video preload="metadata"><source src="/uploads/short-url/testVideoToken.xz" type="video/mp4"></video></p>';
+      const vBlocks: RichBlockNode[] = parseDiscourseCooked(videoHtml);
+      expect(vBlocks.length).assertEqual(1);
+      expect(vBlocks[0].kind).assertEqual('media');
+      expect(vBlocks[0].mediaKind).assertEqual('video');
+      expect(vBlocks[0].mediaMimeType).assertEqual('video/mp4');
+      expect(vBlocks[0].mediaUrl).assertEqual('https://linux.do/uploads/short-url/testVideoToken.xz');
+
+      const mixedVideoHtml: string =
+        '<p>演示视频：<video preload="metadata"><source src="/uploads/short-url/testVideoToken.xz" type="video/mp4"></video></p>';
+      const mvBlocks: RichBlockNode[] = parseDiscourseCooked(mixedVideoHtml);
+      expect(mvBlocks.length).assertEqual(2);
+      expect(mvBlocks[0].kind).assertEqual('paragraph');
+      expect(mvBlocks[0].spans.map((s) => s.text).join('').includes('演示视频：')).assertTrue();
+      expect(mvBlocks[1].kind).assertEqual('media');
+      expect(mvBlocks[1].mediaKind).assertEqual('video');
+      expect(mvBlocks[1].mediaMimeType).assertEqual('video/mp4');
+      expect(mvBlocks[1].mediaUrl).assertEqual('https://linux.do/uploads/short-url/testVideoToken.xz');
+
+      const tableHtml: string =
+        '<table><tbody><tr>' +
+        '<td><a href="https://img.example.com/full.png"><img src="https://cdn.ldstatic.com/thumb.png" width="320" height="180"></a></td>' +
+        '<td><a href="https://example.com/article/42"><img src="https://cdn.ldstatic.com/thumb2.png" width="320" height="180"></a></td>' +
+        '</tr></tbody></table>';
+      const tBlocks: RichBlockNode[] = parseDiscourseCooked(tableHtml);
+      expect(tBlocks.length).assertEqual(1);
+      expect(tBlocks[0].kind).assertEqual('table');
+      expect(tBlocks[0].tableRowsRich.length).assertEqual(1);
+      const cellImg: RichInlineSpan | undefined = tBlocks[0].tableRowsRich[0][0].find((s) => s.kind === 'image');
+      expect(cellImg !== undefined).assertTrue();
+      expect((cellImg as RichInlineSpan).url).assertEqual('https://cdn.ldstatic.com/thumb.png');
+      expect((cellImg as RichInlineSpan).imageFullUrl).assertEqual('https://img.example.com/full.png');
+      expect((cellImg as RichInlineSpan).linkUrl).assertEqual('');
+
+      const articleCellImg: RichInlineSpan | undefined = tBlocks[0].tableRowsRich[0][1].find((s) => s.kind === 'image');
+      expect(articleCellImg !== undefined).assertTrue();
+      expect((articleCellImg as RichInlineSpan).url).assertEqual('https://cdn.ldstatic.com/thumb2.png');
+      expect((articleCellImg as RichInlineSpan).linkUrl).assertEqual('https://example.com/article/42');
+    });
   });
 }

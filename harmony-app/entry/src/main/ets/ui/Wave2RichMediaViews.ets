@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { EchImage } from '../components/EchImage';
 import { stripHtmlToPlainText } from '../core/model/LinuxDoModels';
+import { DiscourseClient } from '../core/network/DiscourseClient';
 import { CodeSyntaxHighlighter, MermaidPreviewModel } from '../core/render/CodeSyntaxHighlighter';
 import { ExternalUrlAssessment, ExternalUrlSafetyTier } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
@@ -887,13 +888,19 @@ export struct InlineVideoPlayerCard {
   @Prop url: string = '';
   @Prop posterUrl: string = '';
   @Prop mediaKind: string = 'video';
+  @Prop mimeType: string = '';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onOpenExternal: (url: string) => void = () => {};
+  onToast: (msg: string) => void = () => {};
 
   @State private playingInline: boolean = false;
+  @State private resolvingShortUrl: boolean = false;
+  @State private inlinePlayError: boolean = false;
+  @State private resolvedVideoSrc: string = '';
   @State private posterLoaded: boolean = false;
   @State private posterFailed: boolean = false;
   private videoController: VideoController = new VideoController();
+  private resolveReqSeq: number = 0;
 
   private isDirectPlayableVideo(): boolean {
     if (this.mediaKind !== 'video') {
@@ -903,8 +910,56 @@ export struct InlineVideoPlayerCard {
     if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
       return false;
     }
+    if (this.mimeType.trim().toLowerCase().startsWith('video/') || lower.includes('/uploads/short-url/')) {
+      return true;
+    }
     const cleanPath: string = lower.split('#')[0].split('?')[0];
-    return cleanPath.endsWith('.mp4') || cleanPath.endsWith('.webm') || cleanPath.endsWith('.mov') || cleanPath.endsWith('.m3u8');
+    return cleanPath.endsWith('.mp4') || cleanPath.endsWith('.webm') ||
+      cleanPath.endsWith('.mov') || cleanPath.endsWith('.m3u8') || cleanPath.endsWith('.m4v');
+  }
+
+  private effectiveVideoUrl(): string {
+    return this.resolvedVideoSrc.length > 0 ? this.resolvedVideoSrc : this.url;
+  }
+
+  private async startInlinePlayback(): Promise<void> {
+    if (this.resolvingShortUrl) {
+      return;
+    }
+    this.inlinePlayError = false;
+    const raw: string = this.url.trim();
+    if (raw.toLowerCase().includes('/uploads/short-url/') && this.resolvedVideoSrc.length === 0) {
+      const seq: number = ++this.resolveReqSeq;
+      this.resolvingShortUrl = true;
+      let resolved: string = '';
+      try {
+        resolved = await DiscourseClient.resolveUploadShortUrl(raw);
+      } catch (_err) {
+        resolved = '';
+      }
+      if (seq !== this.resolveReqSeq) {
+        return;
+      }
+      this.resolvingShortUrl = false;
+      this.resolvedVideoSrc = resolved.length > 0 ? resolved : raw;
+    } else if (this.resolvedVideoSrc.length === 0) {
+      this.resolvedVideoSrc = raw;
+    }
+    this.playingInline = true;
+  }
+
+  private copyVideoDirectUrl(): void {
+    const target: string = this.effectiveVideoUrl().trim();
+    if (target.length === 0) {
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, target);
+      pasteboard.getSystemPasteboard().setData(data);
+      this.onToast('已复制视频链接');
+    } catch (_err) {
+      this.onToast('复制失败');
+    }
   }
 
   private hasPoster(): boolean {
@@ -912,19 +967,28 @@ export struct InlineVideoPlayerCard {
   }
 
   private footerText(): string {
+    if (this.resolvingShortUrl) {
+      return '正在解析视频直链…';
+    }
     if (this.playingInline) {
       return '正在内嵌播放';
     }
+    if (this.inlinePlayError) {
+      return '内置播放暂不支持该视频格式';
+    }
     const clean: string = this.label.trim();
-    if (clean.length > 0 && clean !== '视频 / 嵌入式内容') {
+    if (clean.length > 0 && clean !== '视频 / 嵌入式内容' && !clean.toLowerCase().endsWith('.xz')) {
       return clean;
     }
     return this.mediaKind === 'iframe' ? '嵌入式视频' : '视频预览';
   }
 
   private centerFallbackText(): string {
+    if (this.resolvingShortUrl) {
+      return '正在解析视频…';
+    }
     const clean: string = this.label.trim();
-    if (clean.length > 0 && clean !== '视频 / 嵌入式内容') {
+    if (clean.length > 0 && clean !== '视频 / 嵌入式内容' && !clean.toLowerCase().endsWith('.xz')) {
       return clean;
     }
     if (this.isDirectPlayableVideo()) {
@@ -937,7 +1001,7 @@ export struct InlineVideoPlayerCard {
     Column() {
       if (this.playingInline && this.isDirectPlayableVideo()) {
         Video({
-          src: this.url,
+          src: this.effectiveVideoUrl(),
           controller: this.videoController
         })
           .width('100%')
@@ -948,9 +1012,7 @@ export struct InlineVideoPlayerCard {
           .backgroundColor('#111318')
           .onError(() => {
             this.playingInline = false;
-            if (this.url.length > 0) {
-              this.onOpenExternal(this.url);
-            }
+            this.inlinePlayError = true;
           })
       } else {
         Stack({ alignContent: Alignment.Center }) {
@@ -981,42 +1043,83 @@ export struct InlineVideoPlayerCard {
               })
           }
 
-          Column({ space: 8 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              Text('▶')
-                .fontSize(18)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
-                .padding({ left: 2 })
-            }
-            .width(54)
-            .height(54)
-            .borderRadius(27)
-            .backgroundColor(this.posterLoaded ? '#85000000' : '#33FFFFFF')
-            .border({
-              width: this.posterLoaded ? 1.2 : 1,
-              color: this.posterLoaded ? '#D9FFFFFF' : '#73FFFFFF'
-            })
-
-            if (!this.posterLoaded) {
-              Text(this.centerFallbackText())
+          if (this.inlinePlayError) {
+            Column({ space: 10 }) {
+              Text('内置播放器暂不支持该视频编码')
                 .fontSize(12.5)
-                .fontColor('#E6FFFFFF')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .padding({ left: 16, right: 16 })
+                .fontColor('#F3F4F6')
+                .textAlign(TextAlign.Center)
+              Row({ space: 10 }) {
+                Text('外部打开')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(999)
+                  .backgroundColor('#33FFFFFF')
+                  .border({ width: 0.6, color: '#66FFFFFF' })
+                  .onClick(() => {
+                    const target: string = this.effectiveVideoUrl();
+                    if (target.length > 0) {
+                      this.onOpenExternal(target);
+                    }
+                  })
+                Text('复制直链')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#E5E7EB')
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(999)
+                  .backgroundColor('#1FFFFFFF')
+                  .border({ width: 0.6, color: '#40FFFFFF' })
+                  .onClick(() => {
+                    this.copyVideoDirectUrl();
+                  })
+              }
             }
+            .padding({ left: 16, right: 16 })
+            .alignItems(HorizontalAlign.Center)
+          } else {
+            Column({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Text('▶')
+                  .fontSize(18)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 2 })
+              }
+              .width(54)
+              .height(54)
+              .borderRadius(27)
+              .backgroundColor(this.posterLoaded ? '#85000000' : '#33FFFFFF')
+              .border({
+                width: this.posterLoaded ? 1.2 : 1,
+                color: this.posterLoaded ? '#D9FFFFFF' : '#73FFFFFF'
+              })
+
+              if (!this.posterLoaded) {
+                Text(this.centerFallbackText())
+                  .fontSize(12.5)
+                  .fontColor('#E6FFFFFF')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .padding({ left: 16, right: 16 })
+              }
+            }
+            .alignItems(HorizontalAlign.Center)
           }
-          .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
         .height(205)
         .backgroundColor('#111318')
         .onClick(() => {
+          if (this.inlinePlayError) {
+            return;
+          }
           if (this.isDirectPlayableVideo()) {
-            this.playingInline = true;
+            this.startInlinePlayback();
           } else if (this.url.length > 0) {
-            this.onOpenExternal(this.url);
+            this.onOpenExternal(this.effectiveVideoUrl());
           }
         })
       }
@@ -1037,7 +1140,7 @@ export struct InlineVideoPlayerCard {
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .onClick(() => {
               this.playingInline = false;
-              this.onOpenExternal(this.url);
+              this.onOpenExternal(this.effectiveVideoUrl());
             })
         }
       }

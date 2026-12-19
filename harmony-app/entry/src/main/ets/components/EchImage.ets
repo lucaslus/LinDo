@@ -3,7 +3,7 @@ import { AvatarTiming, DiagnosticLogger } from '../core/diagnostics/DiagnosticLo
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
-import { APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
 import { LinDoIcon } from './LinDoIcon';
 
 /**
@@ -133,9 +133,22 @@ export struct EchImage {
     }
   }
 
+  private isAnyListScrolling(): boolean {
+    if (this.staticAvatar) {
+      return false;
+    }
+    try {
+      return AppStorage.get<boolean>(APP_STORAGE_READER_SCROLLING) === true ||
+        AppStorage.get<boolean>(APP_STORAGE_FEED_SCROLLING) === true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   private scheduleShimmerMotion(): void {
     this.clearShimmerTimer();
-    if (!this.shimmerMounted || !this.appInForeground || !this.enableAnimations || !this.showLoadingIcon || this.decoded || this.failed) {
+    if (!this.shimmerMounted || !this.appInForeground || !this.enableAnimations || !this.showLoadingIcon ||
+      this.decoded || this.failed || this.isAnyListScrolling()) {
       return;
     }
     this.shimmerOffsetPct = -100;
@@ -175,7 +188,7 @@ export struct EchImage {
   }
 
   private onMediaRecoveryEpochChanged(): void {
-    const maxRetries: number = this.staticAvatar ? 3 : 1;
+    const maxRetries: number = this.maxAutoRecoveryRetries();
     if (this.visible === false || this.loadGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
       !this.appInForeground || !this.allowRecoveryAutoResume || !this.failed || !this.lastFailureTransient ||
       this.autoResumeCountForUrl >= maxRetries) {
@@ -196,14 +209,20 @@ export struct EchImage {
     }
   }
 
-  private scheduleRecovery(): void {
+  private maxAutoRecoveryRetries(): number {
+    return this.staticAvatar ? 3 : 2;
+  }
+
+  private scheduleRecovery(): boolean {
     this.clearRecoveryTimer();
-    if (!this.staticAvatar || this.visible === false || !this.appInForeground || !this.allowRecoveryAutoResume ||
-      !this.lastFailureTransient || this.autoResumeCountForUrl >= 3) {
-      return;
+    const maxRetries: number = this.maxAutoRecoveryRetries();
+    if (this.visible === false || !this.appInForeground || !this.allowRecoveryAutoResume ||
+      !this.lastFailureTransient || this.autoResumeCountForUrl >= maxRetries) {
+      return false;
     }
     const waitMs: number = ArkWebApiBridge.shared().mediaRecoveryDelayMs();
-    const delayMs: number = waitMs > 0 ? (waitMs + 50) : (900 * (this.autoResumeCountForUrl + 1));
+    const baseDelayMs: number = this.staticAvatar ? 900 : 1100;
+    const delayMs: number = waitMs > 0 ? (waitMs + 50) : (baseDelayMs * (this.autoResumeCountForUrl + 1));
     const seq: number = this.loadSeq;
     this.recoveryTimerId = setTimeout(() => {
       this.recoveryTimerId = -1;
@@ -211,6 +230,7 @@ export struct EchImage {
         this.onMediaRecoveryEpochChanged();
       }
     }, delayMs);
+    return true;
   }
 
   private cancelRequest(): void {
@@ -385,9 +405,11 @@ export struct EchImage {
     this.stopShimmerMotion();
     this.reportAvatar(false);
     this.lastFailureTransient = transientFailure;
-    this.scheduleRecovery();
-    this.onLoadFailed();
-    this.onLoadFailureDetailed(transientFailure);
+    const recoveryScheduled: boolean = this.scheduleRecovery();
+    if (this.staticAvatar || !recoveryScheduled) {
+      this.onLoadFailed();
+      this.onLoadFailureDetailed(transientFailure);
+    }
   }
 
   private revealDecodedImage(): void {
@@ -397,7 +419,7 @@ export struct EchImage {
     this.stopShimmerMotion();
     this.clearFadeTimer();
     if (this.imageOpacity < 1.0) {
-      if (this.enableAnimations) {
+      if (this.enableAnimations && !this.isAnyListScrolling()) {
         const seqSnap: number = this.loadSeq;
         try {
           this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
@@ -554,6 +576,7 @@ export struct EchImage {
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
               .borderRadius(this.radiusVp)
               .objectFit(this.fit)
+              .syncLoad(this.staticAvatar && this.avatarPixels !== undefined)
               .autoResize(this.allowDownsample)
               .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
               .opacity(this.imageOpacity)
@@ -582,6 +605,7 @@ export struct EchImage {
               .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
               .borderRadius(this.radiusVp)
               .objectFit(this.fit)
+              .syncLoad(this.staticAvatar && this.avatarPixels !== undefined)
               .autoResize(this.allowDownsample)
               .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
               .opacity(this.imageOpacity)
@@ -686,6 +710,7 @@ struct ScrollFrozenImageView {
         .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
         .borderRadius(this.radiusVp)
         .objectFit(this.fit)
+        .syncLoad(false)
         .autoResize(this.allowDownsample)
         .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
         .opacity(this.imageOpacity)
@@ -709,6 +734,7 @@ struct ScrollFrozenImageView {
         .constraintSize(this.maxImgHeight > 0 ? { maxHeight: this.maxImgHeight } : {})
         .borderRadius(this.radiusVp)
         .objectFit(this.fit)
+        .syncLoad(false)
         .autoResize(this.allowDownsample)
         .interpolation(this.allowDownsample ? ImageInterpolation.Medium : ImageInterpolation.High)
         .opacity(this.imageOpacity)

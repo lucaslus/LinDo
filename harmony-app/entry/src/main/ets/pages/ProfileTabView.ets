@@ -1250,6 +1250,21 @@ export struct ProfileTabView {
   }
 
   @Builder
+  private renderColorSchemeChoices() {
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('lindo_default', colorSchemePresetLabel('lindo_default')),
+        new SettingsChoiceItem('linuxdo_web', colorSchemePresetLabel('linuxdo_web')),
+        new SettingsChoiceItem('soft_charcoal', colorSchemePresetLabel('soft_charcoal'))
+      ],
+      selectedKey: this.colorSchemePreset,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => this.onSelectColorSchemePreset(normalizeColorSchemePreset(key))
+    })
+  }
+
+  @Builder
   private renderThemeChoices() {
     SettingsThemeChoices({
       selected: this.themeKey,
@@ -2715,17 +2730,7 @@ export struct ProfileTabView {
               palette: this.palette,
               enableAnimations: this.enableAnimations,
               contentBuilder: () => {
-                SettingsChoices({
-                  options: [
-                    new SettingsChoiceItem('lindo_default', colorSchemePresetLabel('lindo_default')),
-                    new SettingsChoiceItem('linuxdo_web', colorSchemePresetLabel('linuxdo_web')),
-                    new SettingsChoiceItem('soft_charcoal', colorSchemePresetLabel('soft_charcoal'))
-                  ],
-                  selectedKey: this.colorSchemePreset,
-                  palette: this.palette,
-                  enableAnimations: this.enableAnimations,
-                  onSelect: (key: string) => this.onSelectColorSchemePreset(normalizeColorSchemePreset(key))
-                })
+                this.renderColorSchemeChoices()
               }
             })
 

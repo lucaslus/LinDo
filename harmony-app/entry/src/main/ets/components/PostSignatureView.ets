@@ -3,7 +3,6 @@ import { EchImageCache } from '../core/network/EchImageCache';
 import { webview } from '@kit.ArkWeb';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { EchImage } from './EchImage';
-import { PostItem } from '../core/model/LinuxDoModels';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import {
   AnimatedSignatureSlotPool,
@@ -29,7 +28,9 @@ import { APP_STORAGE_READER_SCROLLING } from '../state/AppState';
  */
 @Component
 export struct PostSignatureView {
-  @Prop @Watch('onSignaturePropsChanged') post: PostItem = new PostItem();
+  @Prop postId: number = 0;
+  @Prop @Watch('onSignaturePropsChanged') userSignature: string = '';
+  @Prop @Watch('onSignaturePropsChanged') isDeletedPostHint: boolean = false;
   @Prop @Watch('onSignaturePropsChanged') showPostSignatures: boolean = true;
   @Prop @Watch('onSignaturePropsChanged') playAnimatedSignatures: boolean = true;
   @Prop @Watch('onSignaturePropsChanged') enableAnimations: boolean = false;
@@ -46,12 +47,19 @@ export struct PostSignatureView {
   @State private webReady: boolean = false;
   @State private normalized: NormalizedPostSignature = new NormalizedPostSignature();
 
-  private webController: webview.WebviewController = new webview.WebviewController();
+  private webController: webview.WebviewController | null = null;
   private webControllerAttached: boolean = false;
   private loadedDocKey: string = '';
   private lastRawSig: string = '';
   private slotAcquireTimerId: number = -1;
   private disposed: boolean = false;
+
+  private ensureWebController(): webview.WebviewController {
+    if (this.webController === null) {
+      this.webController = new webview.WebviewController();
+    }
+    return this.webController;
+  }
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -90,7 +98,7 @@ export struct PostSignatureView {
   }
 
   private recomputeNormalized(): void {
-    const raw: string = this.post.userSignature.trim();
+    const raw: string = this.userSignature.trim();
     if (raw === this.lastRawSig) {
       return;
     }
@@ -105,18 +113,11 @@ export struct PostSignatureView {
   }
 
   private isDeletedPost(): boolean {
-    const html: string = this.post.cookedHtml;
-    if (this.post.deletedAtIso.trim().length > 0) {
-      return true;
-    }
-    return html.includes('帖子已被作者删除') || html.toLowerCase().includes('(post deleted by author)');
+    return this.isDeletedPostHint;
   }
 
   private shouldDisplaySignature(): boolean {
     if (this.immersiveReaderActive || !this.showPostSignatures) {
-      return false;
-    }
-    if (this.post.postType === 3 || this.post.actionCode.trim().length > 0) {
       return false;
     }
     if (this.isDeletedPost()) {
@@ -146,7 +147,7 @@ export struct PostSignatureView {
     this.webFailed = true;
     this.clearSlotAcquireTimer();
     this.releaseSlotIfHeld();
-    if (this.webControllerAttached) {
+    if (this.webControllerAttached && this.webController !== null) {
       try {
         this.webController.stop();
       } catch (_err) {
@@ -168,12 +169,17 @@ export struct PostSignatureView {
   private reconcileSlot(): void {
     const scrollingNow: boolean = this.isListScrolling || this.readerListScrolling;
     const wantSlot: boolean = this.shouldWantAnimatedSlot();
-    if (!wantSlot || scrollingNow) {
+    if (!wantSlot) {
       if (this.slotAcquireTimerId < 0 && this.acquiredSlotToken === 0) {
         return;
       }
       this.clearSlotAcquireTimer();
       this.releaseSlotIfHeld();
+      return;
+    }
+    if (scrollingNow) {
+      // Pause acquiring NEW ArkWeb surfaces during active fling, but keep mounted viewport Web alive until scrolled offscreen.
+      this.clearSlotAcquireTimer();
       return;
     }
     if (this.acquiredSlotToken > 0 || this.slotAcquireTimerId >= 0) {
@@ -191,7 +197,7 @@ export struct PostSignatureView {
   }
 
   private loadSignatureHtmlIntoWeb(): void {
-    if (!this.webControllerAttached || this.normalized.sanitizedHtml.length === 0) {
+    if (!this.webControllerAttached || this.webController === null || this.normalized.sanitizedHtml.length === 0) {
       return;
     }
     const docKey: string = (this.palette.isDark ? 'dark|' : 'light|') + this.normalized.sanitizedHtml;
@@ -294,7 +300,7 @@ export struct PostSignatureView {
               this.renderStaticFallback()
             }
 
-            Web({ src: 'about:blank', controller: this.webController })
+            Web({ src: 'about:blank', controller: this.ensureWebController() })
               .width('100%')
               .height(58)
               .opacity(this.webReady ? 1.0 : 0.0)

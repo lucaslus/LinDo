@@ -845,7 +845,7 @@ struct PostSingleImageCard {
             enableAnimations: this.enableAnimations,
             isDarkSurface: this.palette.isDark,
             reloadNonce: this.reloadNonce,
-            allowRecoveryAutoResume: false,
+            allowRecoveryAutoResume: true,
             freezeAnimationWhileScrolling: true,
             onLoadSuccess: () => {
               this.clearStallTimer();
@@ -918,8 +918,8 @@ struct PostSingleImageCard {
     .width('100%')
     .constraintSize({ maxWidth: 560 })
     .alignItems(HorizontalAlign.Start)
-    .onAreaChange((_oldArea: Area, newArea: Area) => {
-      const w: number = Number(newArea.width);
+    .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+      const w: number = Number(newSize.width);
       if (Number.isFinite(w) && w > 40 && Math.abs(w - this.containerWidthVp) > 4) {
         this.containerWidthVp = w;
       }
@@ -977,6 +977,7 @@ export struct PostRichContent {
   @StorageProp(APP_STORAGE_EMOJI_CATALOG_VERSION) @Watch('onEmojiCatalogVersionChanged') private emojiCatalogVersion: number = 0;
 
   private cachedEmojiUris: Map<string, string> = new Map<string, string>();
+  private failedEmojiUrls: Set<string> = new Set<string>();
   private resumeEmojis: boolean = false;
   private loadingEmojiUrls: Map<string, ImageRequest> = new Map<string, ImageRequest>();
   private lastBoundPostId: number = 0;
@@ -1016,6 +1017,7 @@ export struct PostRichContent {
   }
 
   private onEmojiCatalogVersionChanged(): void {
+    this.failedEmojiUrls.clear();
     this.emojiRefreshTick += 1;
     this.prefetchEmojisFromCurrentBlocks();
   }
@@ -1024,6 +1026,7 @@ export struct PostRichContent {
     this.cancelEmojiRequests();
     if (this.postId !== this.lastBoundPostId) {
       this.lastBoundPostId = this.postId;
+      this.failedEmojiUrls.clear();
       this.expandedDetailsKeys = [];
       this.toggledCalloutKeys = [];
       this.revealedSpoilerKeys = [];
@@ -1083,12 +1086,21 @@ export struct PostRichContent {
       const ticket = EchImageCache.request(targetUrl);
       this.loadingEmojiUrls.set(targetUrl, ticket);
       ticket.result.then((result: ImageLoadOutcome) => {
-        if (!this.disposed && this.loadingEmojiUrls.get(targetUrl) === ticket && result.uri.length > 0) {
-          this.cachedEmojiUris.set(targetUrl, result.uri);
-          this.emojiRefreshTick += 1;
+        if (!this.disposed && this.loadingEmojiUrls.get(targetUrl) === ticket) {
+          if (result.uri.length > 0) {
+            this.failedEmojiUrls.delete(targetUrl);
+            this.cachedEmojiUris.set(targetUrl, result.uri);
+            this.emojiRefreshTick += 1;
+          } else if (!this.failedEmojiUrls.has(targetUrl)) {
+            this.failedEmojiUrls.add(targetUrl);
+            this.emojiRefreshTick += 1;
+          }
         }
       }).catch(() => {
-        // Keep the text fallback.
+        if (!this.disposed && !this.failedEmojiUrls.has(targetUrl)) {
+          this.failedEmojiUrls.add(targetUrl);
+          this.emojiRefreshTick += 1;
+        }
       }).finally(() => {
         if (this.loadingEmojiUrls.get(targetUrl) === ticket) {
           this.loadingEmojiUrls.delete(targetUrl);
@@ -1389,7 +1401,8 @@ export struct PostRichContent {
       if (sp.kind === 'emoji') {
         const uri: string = sp.url.length > 0 ? (this.cachedEmojiUris.get(sp.url) ?? '') : '';
         const uni: string = LinuxDoEmojiCatalog.shortcodeToUnicode(sp.text);
-        const fallback: string = uni.length > 0 ? uni : sp.text;
+        const isFailed: boolean = sp.url.length === 0 || this.failedEmojiUrls.has(sp.url);
+        const fallback: string = uni.length > 0 ? uni : (isFailed ? sp.text : '\u3000');
         out.push(new DisplayRichSpan('emoji', sp.text, sp.url, false, false, false, false, false,
           false, sp.largeEmoji, '', '', '', false, uri, fallback));
         continue;
@@ -1541,6 +1554,7 @@ export struct PostRichContent {
         loadingIconColor: this.palette.inkTertiary,
         enableAnimations: this.enableAnimations,
         isDarkSurface: this.palette.isDark,
+        allowRecoveryAutoResume: true,
         freezeAnimationWhileScrolling: true
       })
     }
@@ -1548,9 +1562,8 @@ export struct PostRichContent {
     .borderRadius(8)
     .clip(true)
     .onClick(() => {
-      const extLink: string = img.linkUrl.trim();
-      if (extLink.length > 0 && !/\/uploads\//i.test(extLink)) {
-        this.handleLinkTap(extLink);
+      if (isExternalArticleImageLink(img)) {
+        this.handleLinkTap(img.linkUrl.trim());
         return;
       }
       const targetList: RichImageItem[] = allImgs.length > 0 ? allImgs : [img];
@@ -1736,6 +1749,7 @@ export struct PostRichContent {
               loadingIconColor: this.palette.inkTertiary,
               enableAnimations: this.enableAnimations,
               isDarkSurface: this.palette.isDark,
+              allowRecoveryAutoResume: true,
               freezeAnimationWhileScrolling: true
             })
           }
@@ -2235,9 +2249,13 @@ export struct PostRichContent {
           url: block.mediaUrl,
           posterUrl: block.mediaPosterUrl,
           mediaKind: block.mediaKind,
+          mimeType: block.mediaMimeType,
           palette: this.palette,
           onOpenExternal: (u: string) => {
             this.handleLinkTap(u);
+          },
+          onToast: (msg: string) => {
+            this.onToast(msg);
           }
         })
       }

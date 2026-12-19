@@ -598,9 +598,9 @@ export struct FeedTabView {
     }
   }
 
-  private updateHeaderHeight(area: Area): void {
-    const h: number = Number(area.height);
-    if (h > 40 && Math.abs(h - this.headerHeightVp) > 1) {
+  private updateHeaderHeight(size: SizeOptions): void {
+    const h: number = Number(size.height);
+    if (Number.isFinite(h) && h > 40 && Math.abs(h - this.headerHeightVp) > 1) {
       this.headerHeightVp = h;
     }
   }
@@ -1865,8 +1865,8 @@ export struct FeedTabView {
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: this.topAvoidVp + 12, bottom: 9 })
-          .onAreaChange((_oldA: Area, newA: Area) => {
-            this.updateHeaderHeight(newA);
+          .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+            this.updateHeaderHeight(newS);
           })
         }
         .width('100%')
@@ -1879,9 +1879,9 @@ export struct FeedTabView {
     .width('100%')
     .height('100%')
     .backgroundColor(this.pageBackground())
-    .onAreaChange((_before: Area, area: Area) => {
-      const h: number = Number(area.height);
-      if (h > 0 && h !== this.paneHeight) {
+    .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+      const h: number = Number(newS.height);
+      if (Number.isFinite(h) && h > 0 && h !== this.paneHeight) {
         this.paneHeight = h;
       }
     })

@@ -4976,7 +4976,7 @@ struct Index {
         palette: this.palette,
         fontScale: this.currentFontScale(),
         topAvoidVp: this.topAvoidVp,
-        bottomClearanceVp: this.splitFeedDockClearanceVp() > 0 ? 12 : Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20),
+        bottomClearanceVp: this.shouldShowFloatingBottomNav() ? Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20) : (this.bottomAvoidVp + 16),
         isLoggedIn: this.currentUser !== null,
         currentUser: this.currentUser,
         sortKey: this.feedSort,
@@ -6111,7 +6111,6 @@ struct Index {
               }
               .width(this.primaryPaneWidthValue())
               .height('100%')
-              .padding({ bottom: this.splitFeedDockClearanceVp() })
               .clip(true)
               .alignItems(HorizontalAlign.Center)
               .backgroundColor(

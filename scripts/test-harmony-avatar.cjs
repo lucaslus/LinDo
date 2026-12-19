@@ -208,7 +208,7 @@ async function checkInline() {
   const [a,b,c]=urls('emoji',3)
   const chatRow=Object.assign(new Chat(),{emojiRequests:new Set(),spans:[a,a,b].map(emojiUrl=>({emojiUrl})),images:new Map()})
   const block=url=>({spans:[{kind:'emoji',url}],listItems:[],tableHeaderRich:[],tableRowsRich:[],innerBlocks:[]})
-  const postRow=Object.assign(new Post(),{cachedEmojiUris:new Map(),loadingEmojiUrls:new Map(),emojiRefreshTick:0,
+  const postRow=Object.assign(new Post(),{cachedEmojiUris:new Map(),failedEmojiUrls:new Set(),loadingEmojiUrls:new Map(),emojiRefreshTick:0,
     computeRichBlocks:()=>[block(a),block(b)],expandedQuoteBlocks:new Map([['quote',[block(c)]]])})
   reset()
   chatRow.loadEmojis()

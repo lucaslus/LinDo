@@ -92,6 +92,16 @@ const DASH_COMMENT_LANGS: Set<string> = new Set<string>(['sql', 'lua', 'haskell'
  */
 export class CodeSyntaxHighlighter {
   static readonly MAX_HIGHLIGHT_CHARS: number = 20000;
+  private static readonly MAX_TOKEN_CACHE: number = 64;
+  private static tokenCache: Map<string, HighlightSpan[]> = new Map<string, HighlightSpan[]>();
+
+  private static fastCodeHash(raw: string): number {
+    let h: number = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h = Math.imul(h ^ raw.charCodeAt(i), 16777619) >>> 0;
+    }
+    return h >>> 0;
+  }
 
   static isMermaidLanguage(language: string): boolean {
     const norm: string = language.trim().toLowerCase();
@@ -151,14 +161,31 @@ export class CodeSyntaxHighlighter {
     }
     const colors: SyntaxPalette = isDark ? DARK_SYNTAX : LIGHT_SYNTAX;
     const lang: string = language.trim().toLowerCase();
+    const cacheKey: string = (isDark ? '1|' : '0|') + lang + '|' + code.length.toString() + '|' +
+      CodeSyntaxHighlighter.fastCodeHash(code).toString(36);
+    const cached: HighlightSpan[] | undefined = CodeSyntaxHighlighter.tokenCache.get(cacheKey);
+    if (cached !== undefined) {
+      CodeSyntaxHighlighter.tokenCache.delete(cacheKey);
+      CodeSyntaxHighlighter.tokenCache.set(cacheKey, cached);
+      return cached;
+    }
 
+    let spans: HighlightSpan[];
     if (lang === 'diff' || lang === 'patch') {
-      return CodeSyntaxHighlighter.tokenizeDiff(code, colors);
+      spans = CodeSyntaxHighlighter.tokenizeDiff(code, colors);
+    } else if (lang === 'json' || lang === 'jsonc' || lang === 'json5') {
+      spans = CodeSyntaxHighlighter.tokenizeJson(code, colors);
+    } else {
+      spans = CodeSyntaxHighlighter.tokenizeCode(code, lang, colors);
     }
-    if (lang === 'json' || lang === 'jsonc' || lang === 'json5') {
-      return CodeSyntaxHighlighter.tokenizeJson(code, colors);
+    if (CodeSyntaxHighlighter.tokenCache.size >= CodeSyntaxHighlighter.MAX_TOKEN_CACHE) {
+      const oldest: string | undefined = CodeSyntaxHighlighter.tokenCache.keys().next().value;
+      if (oldest !== undefined) {
+        CodeSyntaxHighlighter.tokenCache.delete(oldest);
+      }
     }
-    return CodeSyntaxHighlighter.tokenizeCode(code, lang, colors);
+    CodeSyntaxHighlighter.tokenCache.set(cacheKey, spans);
+    return spans;
   }
 
   private static tokenizeDiff(code: string, colors: SyntaxPalette): HighlightSpan[] {

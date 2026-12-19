@@ -424,6 +424,29 @@ class PreviewerSession {
     return this.tapRect(match.rect);
   }
 
+  async swipeVertical(x, fromY, toY, steps = 14, waitMs = 2400) {
+    const cx = Math.max(1, Math.min(this.profile.width - 1, Math.round(x)));
+    const y0 = Math.max(1, Math.min(this.profile.height - 1, Math.round(fromY)));
+    const y1 = Math.max(1, Math.min(this.profile.height - 1, Math.round(toY)));
+    const settleBack = y1 > y0 ? Math.max(1, y1 - 1) : Math.min(this.profile.height - 1, y1 + 1);
+    const before = this.inspectors.length;
+    this.sendCmd({ type: 'action', command: 'MousePress', args: { x: cx, y: y0 } });
+    await sleep(60);
+    for (let i = 1; i <= steps; i++) {
+      const cy = Math.round(y0 + ((y1 - y0) * i) / steps);
+      this.sendCmd({ type: 'action', command: 'MouseMove', args: { x: cx, y: cy } });
+      await sleep(50);
+    }
+    // Non-duplicate micro-settle points keep Previewer dispatching to C++ VelocityTracker with <20px/s tail speed
+    await sleep(75);
+    this.sendCmd({ type: 'action', command: 'MouseMove', args: { x: cx, y: settleBack } });
+    await sleep(75);
+    this.sendCmd({ type: 'action', command: 'MouseMove', args: { x: cx, y: y1 } });
+    await sleep(75);
+    this.sendCmd({ type: 'action', command: 'MouseRelease', args: { x: cx, y: y1 } });
+    return this.waitSettled(before, 400, waitMs);
+  }
+
   async pressBack(waitMs = 3000) {
     const before = this.inspectors.length;
     this.sendCmd({ type: 'action', command: 'BackClicked', args: '' });
@@ -636,10 +659,19 @@ function evaluateHuaweiUxRules(captures) {
     const scale = cap.sd / 160;
     const { tree, width, height, screenName } = cap;
 
-    // 7.1.1.1.1 System Return on non-top-level views
+    // 7.1.1.1.1 System Return on non-top-level views (dual-pane split reader uses pane collapse / split close instead of pushed back arrow)
     if (screenName.includes('search') || screenName.includes('reader')) {
       ruleChecks['7.1.1.1.1'].checkedScreens++;
-      const hasBack = Boolean(nodeById(tree, 'search_back') || nodeById(tree, 'reader_back'));
+      const isDualPaneReader = screenName.includes('dualpane');
+      const hasBack = Boolean(
+        nodeById(tree, 'search_back') ||
+        nodeById(tree, 'reader_back') ||
+        (isDualPaneReader && (
+          nodeById(tree, 'reader_split_close') ||
+          nodeByText(tree, '收起话题列表') ||
+          nodeByText(tree, '展开话题列表')
+        ))
+      );
       if (!hasBack) {
         ruleChecks['7.1.1.1.1'].hardFailures.push(`${screenName}: missing explicit back affordance`);
       }
@@ -749,6 +781,9 @@ async function runPhoneProfile(buildPaths, captures, results) {
     steps.push('01-phone-welcome-light');
 
     if (!FAST_FAULT_MODE) {
+      // LD-137: verify container browser guidance on initial WelcomeView
+      assert(nodeByText(tree, '出境易 / 卓易通'), '[phone] WelcomeView missing container browser OAuth guidance (LD-137)');
+
       // Dark mode verification via real UI appearance toggle + inspector check
       const toggleBtn = nodeById(tree, 'welcome_toggle_appearance');
       assert(toggleBtn, '[phone] WelcomeView missing welcome_toggle_appearance');
@@ -767,9 +802,42 @@ async function runPhoneProfile(buildPaths, captures, results) {
       assert(c2.sha256 !== c1.sha256, '[phone] Dark mode frame identical to Light mode frame');
       captures.push({ ...c2, screenName: c2.file, width: profile.width, height: profile.height, sd: profile.sd });
       steps.push('02-phone-welcome-dark');
-      // Restore light mode for light-theme captures
+      // Restore light mode for light-theme captures (also triggers WelcomeView re-render after async ECH shims attach)
       tree = await session.tapRect(darkToggle.rect);
       await sleep(250);
+      tree = await session.waitForTree((t) => Boolean(nodeByText(t, '网络设置')), 2500);
+
+      // LD-136: verify ExpandableSettingRow("网络设置") expands without ArkUI crash in C++ Previewer
+      let netRow = nodeByText(tree, '网络设置');
+      assert(netRow, '[phone] WelcomeView missing "网络设置" row after async shims');
+      if (netRow.rect.bottom > profile.height - 120) {
+        tree = await session.swipeVertical(Math.round(profile.width * 0.5), Math.round(profile.height * 0.75), Math.round(profile.height * 0.35), 8);
+        netRow = nodeByText(tree, '网络设置');
+      }
+      assert(netRow, '[phone] WelcomeView "网络设置" lost after scroll');
+      tree = await session.tapRect(netRow.rect);
+      tree = await session.waitForTree((t) => Boolean(nodeByText(t, '测试连接') && nodeByText(t, '跟随系统网络')), 3000);
+      let testConn = nodeByText(tree, '测试连接');
+      if (!testConn || testConn.rect.bottom > profile.height) {
+        tree = await session.swipeVertical(Math.round(profile.width * 0.5), Math.round(profile.height * 0.75), Math.round(profile.height * 0.35), 8);
+        testConn = nodeByText(tree, '测试连接');
+      }
+      assert(
+        Boolean(nodeByText(tree, '测试连接') && nodeByText(tree, '跟随系统网络')),
+        '[phone] WelcomeView "网络设置" failed to expand cleanly (LD-136)'
+      );
+      const c1b = session.captureScreenshot('01b-phone-welcome-network-expanded.jpg');
+      captures.push({ ...c1b, screenName: c1b.file, width: profile.width, height: profile.height, sd: profile.sd });
+      steps.push('01b-phone-welcome-network-expanded');
+      tree = await session.tapNode((t) => nodeByText(t, '网络设置'), 'collapse 网络设置');
+      await sleep(220);
+
+      // Scroll back up if QR button or guest button was scrolled above viewport
+      let qrCheck = nodeByText(tree, '扫码 / 口令');
+      if (!qrCheck || qrCheck.rect.y < 0) {
+        tree = await session.swipeVertical(Math.round(profile.width * 0.5), Math.round(profile.height * 0.30), Math.round(profile.height * 0.80), 8);
+        qrCheck = nodeByText(tree, '扫码 / 口令');
+      }
 
       // QR Login sheet open + BackClicked dismiss
       tree = session.latestTree();
@@ -909,6 +977,87 @@ async function runPhoneProfile(buildPaths, captures, results) {
     const c9 = session.captureScreenshot('09-phone-topic-reader.jpg');
     captures.push({ ...c9, screenName: c9.file, width: profile.width, height: profile.height, sd: profile.sd });
 
+    // LD-141 / LD-142 / LD-130 / LD-115 / LD-140: verify full-bleed viewport, 44vp single-row capsule, boost folding, video card, & real scroll behind glass
+    const readerViewport = nodeById(tree, 'reader_post_viewport');
+    assert(readerViewport, '[phone] reader_post_viewport missing');
+    assert(
+      readerViewport.rect.y <= 8 && readerViewport.rect.bottom >= profile.height - 8,
+      `[phone] reader_post_viewport (${readerViewport.rect.y}..${readerViewport.rect.bottom}) clipped short of full 0..${profile.height} viewport (LD-142)`
+    );
+    const floorJump = nodeById(tree, 'reader_floor_jump_button');
+    const replyBtn = nodeById(tree, 'reader_reply_button');
+    assert(floorJump && replyBtn, '[phone] reader_floor_jump_button or reader_reply_button missing');
+    assert(
+      Math.abs(floorJump.rect.cy - replyBtn.rect.cy) <= 10,
+      `[phone] Bottom reader controls wrapped to 2 rows: floorJump.cy=${floorJump.rect.cy} vs replyBtn.cy=${replyBtn.rect.cy}`
+    );
+    const replyHeightVp = replyBtn.rect.h / (profile.sd / 160);
+    assert(
+      replyHeightVp >= 41 && replyHeightVp <= 47,
+      `[phone] Expected compact 44vp reader reply capsule, got ${replyHeightVp.toFixed(1)}vp`
+    );
+    assertNoGlassHitTestOcclusion(
+      tree,
+      ['reader_back', 'reader_more_actions', 'reader_floor_jump_button', 'reader_reply_button'],
+      'phone-reader-hittest'
+    );
+    // Scroll TopicDetailView in controlled steps through Post #1's folded Boosts ("+ 6 条") into Post #2's inline video card
+    const hasInlineVideo = (t) => Boolean(
+      nodeByText(t, '▶') ||
+      nodeByText(t, '视频预览') ||
+      nodeByText(t, '点击播放视频') ||
+      nodeByText(t, '全屏 / 外部播放')
+    );
+    let sawBoostFoldChip = Boolean(nodeByText(tree, '+ 6 条'));
+    let sawInlineVideoCard = hasInlineVideo(tree);
+    for (let swipeAttempt = 0; swipeAttempt < 14 && !(sawBoostFoldChip && sawInlineVideoCard); swipeAttempt++) {
+      tree = await session.swipeVertical(
+        Math.round(profile.width * 0.5),
+        Math.round(profile.height * 0.64),
+        Math.round(profile.height * 0.48),
+        16,
+        2400
+      );
+      if (nodeByText(tree, '+ 6 条')) {
+        sawBoostFoldChip = true;
+      }
+      if (hasInlineVideo(tree)) {
+        sawInlineVideoCard = true;
+      }
+      assert(!nodeByText(tree, 'testVideoToken.xz'), '[phone] Raw .xz short-url leaked into visible text (LD-140)');
+    }
+    assert(sawBoostFoldChip, '[phone] Expected 24 Boosts on Post #1 to fold with "+ 6 条" chip while scrolling (LD-115)');
+    assert(sawInlineVideoCard, '[phone] InlineVideoPlayerCard missing after scrolling to Post #2 (LD-140)');
+    let liveViewport = nodeById(tree, 'reader_post_viewport');
+    assert(liveViewport, '[phone] reader_post_viewport missing after scroll');
+    const findContentNodesBelowBottomDock = (rootTree, vpNode) => findNodes(
+      rootTree,
+      (n, _p, _d, pathIds) =>
+        pathIds.includes(vpNode.node.$ID) &&
+        n.$ID !== vpNode.node.$ID &&
+        (n.$attrs?.content !== undefined || n.$type === 'Image' || n.$type === 'Video' || n.$type === 'Stack')
+    ).filter((m) => m.rect.h > 0 && m.rect.h < Math.round(profile.height * 0.65) && m.rect.bottom > replyBtn.rect.y + 12);
+    let contentNodesBelowBottomDock = findContentNodesBelowBottomDock(tree, liveViewport);
+    if (contentNodesBelowBottomDock.length === 0) {
+      tree = await session.swipeVertical(
+        Math.round(profile.width * 0.5),
+        Math.round(profile.height * 0.60),
+        Math.round(profile.height * 0.46),
+        8,
+        2000
+      );
+      liveViewport = nodeById(tree, 'reader_post_viewport');
+      assert(liveViewport, '[phone] reader_post_viewport missing after nudge scroll');
+      contentNodesBelowBottomDock = findContentNodesBelowBottomDock(tree, liveViewport);
+    }
+    assert(
+      contentNodesBelowBottomDock.length > 0,
+      `[phone] Expected scrolled post text to extend behind bottom capsule (y > ${replyBtn.rect.y + 12}), found 0 items (possible white bottom clipping regression)`
+    );
+    const c9b = session.captureScreenshot('09b-phone-topic-reader-scrolled-glass.jpg');
+    captures.push({ ...c9b, screenName: c9b.file, width: profile.width, height: profile.height, sd: profile.sd });
+    steps.push('09b-phone-topic-reader-scrolled-glass');
+
     // Multi-layer back stack test: open reader_more_actions -> BackClicked closes sheet -> BackClicked exits reader
     const moreBtn = nodeById(tree, 'reader_more_actions');
     if (moreBtn) {
@@ -926,7 +1075,54 @@ async function runPhoneProfile(buildPaths, captures, results) {
     assert(!nodeById(tree, 'reader_back'), '[phone] Second BackClicked failed to return from TopicDetailView');
     steps.push('09-phone-topic-reader-and-back-stack');
 
-    // Bottom Navigation Tabs: DISCOVER -> MESSAGES -> PROFILE
+    // Bottom Navigation Tabs: visit PROFILE first (before DISCOVER & MESSAGES mount) so inspector stays well below Previewer's 256 KB LocalSocket cap when expanding LD-135.
+    const hasProfileTopContent = (t) => Boolean(
+      nodeByText(t, '未登录游客') ||
+      nodeByText(t, '社区徽章墙') ||
+      nodeByText(t, 'Connect 保级与成长') ||
+      nodeByText(t, '切换深色模式')
+    );
+    const isProfileReady = (t) => dockSlotLabelColor(t, 'bottom_nav_PROFILE') === activeDockColor && hasProfileTopContent(t);
+    await session.tapNode((t) => nodeById(t, 'bottom_nav_PROFILE'), 'bottom_nav_PROFILE');
+    tree = await session.waitForTree(isProfileReady, 2200);
+    if (!isProfileReady(tree)) {
+      await session.tapNode((t) => nodeById(t, 'bottom_nav_PROFILE'), 'bottom_nav_PROFILE');
+      tree = await session.waitForTree(isProfileReady, 2800);
+    }
+    if (!isProfileReady(tree)) {
+      const seenIds = findNodes(tree, (n) => n.$attrs?.id).map((m) => `${m.node.$attrs.id}@${m.node.$rect}`);
+      const seenTexts = findNodes(tree, (n) => n.$type === 'Text' && n.$attrs?.content).map((m) => m.node.$attrs.content).slice(-25);
+      throw new Error(`[phone] ProfileTabView settings content missing; profileColor=${dockSlotLabelColor(tree, 'bottom_nav_PROFILE')} expected=${activeDockColor} seenIds=${JSON.stringify(seenIds)} tailTexts=${JSON.stringify(seenTexts)} logs=${JSON.stringify(session.logs.slice(-20))}`);
+    }
+    const c8 = session.captureScreenshot('08-phone-profile.jpg');
+    captures.push({ ...c8, screenName: c8.file, width: profile.width, height: profile.height, sd: profile.sd });
+
+    // LD-135: scroll gently in ProfileTabView so "配色方案" sits cleanly above bottom dock, then expand without ArkUI crash
+    let colorSchemeRow = nodeByText(tree, '配色方案');
+    for (let s = 0; s < 4 && (!colorSchemeRow || colorSchemeRow.rect.bottom > profile.height - 520); s++) {
+      tree = await session.swipeVertical(
+        Math.round(profile.width * 0.5),
+        Math.round(profile.height * 0.68),
+        Math.round(profile.height * 0.46),
+        8,
+        2200
+      );
+      colorSchemeRow = nodeByText(tree, '配色方案');
+    }
+    assert(colorSchemeRow, '[phone] ProfileTabView missing "配色方案" row (LD-135)');
+    tree = await session.tapRect(colorSchemeRow.rect, 3000);
+    tree = await session.waitForTree((t) => Boolean(nodeByText(t, '官方网页版') && nodeByText(t, '柔和深灰')), 3000);
+    assert(
+      Boolean(nodeByText(tree, '官方网页版') && nodeByText(tree, '柔和深灰')),
+      '[phone] ProfileTabView "配色方案" failed to expand cleanly (LD-135)'
+    );
+    const c8b = session.captureScreenshot('08b-phone-profile-color-scheme-expanded.jpg');
+    captures.push({ ...c8b, screenName: c8b.file, width: profile.width, height: profile.height, sd: profile.sd });
+    steps.push('08b-phone-profile-color-scheme-expanded');
+    // Collapse 配色方案 back so ProfileTabView stays compact for subsequent tabs
+    tree = await session.tapNode((t) => nodeByText(t, '配色方案'), 'collapse 配色方案');
+    await sleep(220);
+
     await session.tapNode((t) => nodeById(t, 'bottom_nav_DISCOVER'), 'bottom_nav_DISCOVER');
     tree = await session.waitForTree((t) =>
       dockSlotLabelColor(t, 'bottom_nav_DISCOVER') === activeDockColor &&
@@ -948,27 +1144,6 @@ async function runPhoneProfile(buildPaths, captures, results) {
     }
     const c7 = session.captureScreenshot('07-phone-messages.jpg');
     captures.push({ ...c7, screenName: c7.file, width: profile.width, height: profile.height, sd: profile.sd });
-
-    const hasProfileTopContent = (t) => Boolean(
-      nodeByText(t, '未登录游客') ||
-      nodeByText(t, '社区徽章墙') ||
-      nodeByText(t, 'Connect 保级与成长') ||
-      nodeByText(t, '切换深色模式')
-    );
-    const isProfileReady = (t) => dockSlotLabelColor(t, 'bottom_nav_PROFILE') === activeDockColor && hasProfileTopContent(t);
-    await session.tapNode((t) => nodeById(t, 'bottom_nav_PROFILE'), 'bottom_nav_PROFILE');
-    tree = await session.waitForTree(isProfileReady, 2200);
-    if (!isProfileReady(tree)) {
-      await session.tapNode((t) => nodeById(t, 'bottom_nav_PROFILE'), 'bottom_nav_PROFILE');
-      tree = await session.waitForTree(isProfileReady, 2800);
-    }
-    if (!isProfileReady(tree)) {
-      const seenIds = findNodes(tree, (n) => n.$attrs?.id).map((m) => `${m.node.$attrs.id}@${m.node.$rect}`);
-      const seenTexts = findNodes(tree, (n) => n.$type === 'Text' && n.$attrs?.content).map((m) => m.node.$attrs.content).slice(-25);
-      throw new Error(`[phone] ProfileTabView settings content missing; profileColor=${dockSlotLabelColor(tree, 'bottom_nav_PROFILE')} expected=${activeDockColor} seenIds=${JSON.stringify(seenIds)} tailTexts=${JSON.stringify(seenTexts)} logs=${JSON.stringify(session.logs.slice(-20))}`);
-    }
-    const c8 = session.captureScreenshot('08-phone-profile.jpg');
-    captures.push({ ...c8, screenName: c8.file, width: profile.width, height: profile.height, sd: profile.sd });
     steps.push('06-08-tabs-discover-messages-profile');
 
     results.push({
@@ -995,10 +1170,27 @@ async function runFormFactorProfile(spec, captures, results) {
 
   try {
     let tree = await session.start();
-    const guestBtn = nodeByText(tree, '先逛逛');
+    await sleep(400);
+    tree = await session.pullInspector();
+    let guestBtn = nodeByText(tree, '先逛逛');
+    for (let s = 0; s < 3 && (!guestBtn || guestBtn.rect.bottom > spec.height - 12 || guestBtn.rect.y < 12); s++) {
+      tree = await session.swipeVertical(
+        Math.round(spec.width * 0.5),
+        Math.round(spec.height * 0.75),
+        Math.round(spec.height * 0.30),
+        10,
+        2200
+      );
+      guestBtn = nodeByText(tree, '先逛逛');
+    }
     assert(guestBtn, `[${spec.id}] WelcomeView missing "先逛逛"`);
     await session.tapRect(guestBtn.rect, 4500);
-    tree = await session.waitForTree((t) => Boolean(nodeById(t, 'main_navigation_dock')));
+    tree = await session.waitForTree((t) => Boolean(nodeById(t, 'main_navigation_dock')), 3000);
+    if (!nodeById(tree, 'main_navigation_dock')) {
+      const retryGuest = nodeByText(session.latestTree(), '先逛逛') || guestBtn;
+      await session.tapRect(retryGuest.rect, 4500);
+      tree = await session.waitForTree((t) => Boolean(nodeById(t, 'main_navigation_dock')), 3500);
+    }
 
     const dock = nodeById(tree, 'main_navigation_dock');
     const toolbarNodes = [
@@ -1025,20 +1217,28 @@ async function runFormFactorProfile(spec, captures, results) {
     assertToolbarAligned(navNodes, `${spec.id}-dock`);
     assertToolbarAligned(toolbarNodes, `${spec.id}-toolbar`);
 
-    const readerVisibleBeforeTap = Boolean(nodeById(tree, 'reader_post_viewport') || nodeById(tree, 'reader_top_toolbar') || nodeByText(tree, '选择一个帖子'));
+    const expandReaderBtn = nodeByText(tree, '展开阅读区');
+    const collapseReaderBtn = nodeByText(tree, '收起阅读区');
+    const readerVisibleBeforeTap = Boolean(
+      nodeById(tree, 'reader_post_viewport') ||
+      nodeById(tree, 'reader_top_toolbar') ||
+      nodeByText(tree, '选一篇帖子，开始阅读')
+    );
     if (spec.expectSplitLayout) {
-      // Wide split renders left feed alongside right split pane (either placeholder or selected topic)
+      // On wide screens with no open topic yet, Index.ets starts with readerCollapsed=true and shows 展开阅读区.
       assert(
-        dock.rect.right <= Math.round(spec.width * 0.62) || readerVisibleBeforeTap || nodeById(tree, 'feed_split_detail_pane'),
-        `[${spec.id}] Expected wide dual-pane split at ${spec.width}x${spec.height}@${spec.sd}`
+        Boolean(expandReaderBtn || collapseReaderBtn || readerVisibleBeforeTap),
+        `[${spec.id}] Expected wide dual-pane mode toggle (展开阅读区/收起阅读区) at ${spec.width}x${spec.height}@${spec.sd}`
       );
-      // Verify feed pane occupies left portion (<65% width) on unfolded/tablet
-      const feedToolbarRight = Math.max(...toolbarNodes.map((n) => n.rect.right));
-      assert(
-        feedToolbarRight <= Math.round(spec.width * 0.62),
-        `[${spec.id}] Feed toolbar right edge ${feedToolbarRight}px exceeded dual-pane left split boundary`
-      );
+      if (readerVisibleBeforeTap || collapseReaderBtn) {
+        const feedToolbarRight = Math.max(...toolbarNodes.map((n) => n.rect.right));
+        assert(
+          feedToolbarRight <= Math.round(spec.width * 0.62),
+          `[${spec.id}] Feed toolbar right edge ${feedToolbarRight}px exceeded dual-pane left split boundary`
+        );
+      }
     } else {
+      assert(!expandReaderBtn && !collapseReaderBtn, `[${spec.id}] Single-pane device should NOT show wide split toggle (展开阅读区/收起阅读区)`);
       assert(!nodeById(tree, 'reader_top_toolbar'), `[${spec.id}] Single-pane device should NOT show reader toolbar simultaneously`);
       assertInViewport(toolbarNodes, spec.width, spec.height, `${spec.id}-singlepane-toolbar`);
     }
@@ -1057,12 +1257,28 @@ async function runFormFactorProfile(spec, captures, results) {
         nodeByText(tree, 'HarmonyOS NEXT ArkUI');
       assert(topicNode, `[${spec.id}] Offline topic row missing for dual-pane reader check`);
       await session.tapRect(topicNode.rect, 4500);
-      tree = await session.waitForTree((t) => Boolean(nodeById(t, 'reader_top_toolbar') || nodeById(t, 'reader_back')));
+      tree = await session.waitForTree((t) => Boolean(nodeById(t, 'reader_top_toolbar') || nodeById(t, 'reader_back')), 2500);
+      if (!nodeById(tree, 'reader_top_toolbar') && !nodeById(tree, 'reader_back')) {
+        await session.tapRect(topicNode.rect, 4500);
+        tree = await session.waitForTree((t) => Boolean(nodeById(t, 'reader_top_toolbar') || nodeById(t, 'reader_back')), 3000);
+      }
       const readerBack = nodeById(tree, 'reader_back');
       const readerToolbar = nodeById(tree, 'reader_top_toolbar');
       const dockInReader = nodeById(tree, 'main_navigation_dock');
       const readerActions = nodeById(tree, 'reader_action_group') || nodeById(tree, 'reader_reply_button');
+      const splitToolbarRight = Math.max(
+        ...['feed_sort_latest', 'home_feed_layout_btn'].map((id) => nodeById(tree, id)?.rect?.right || 0)
+      );
       assert(readerToolbar || readerBack, `[${spec.id}] Dual-pane topic detail did not open`);
+      assert(
+        splitToolbarRight > 0 && splitToolbarRight <= Math.round(spec.width * 0.62),
+        `[${spec.id}] Dual-pane feed toolbar right edge ${splitToolbarRight}px exceeded left split boundary after opening topic`
+      );
+      const dualViewport = nodeById(tree, 'reader_post_viewport');
+      assert(
+        Boolean(dualViewport && dualViewport.rect.bottom >= spec.height - 8),
+        `[${spec.id}] Dual-pane reader_post_viewport clipped above bottom (${dualViewport?.rect.bottom} < ${spec.height})`
+      );
       if (dockInReader && readerActions) {
         assertPairwiseNonOverlap([dockInReader, readerActions], `${spec.id}-dock-vs-reader-actions`);
       }

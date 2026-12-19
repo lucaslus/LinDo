@@ -391,7 +391,23 @@ export class EchGatewayBridge {
    * ArkWeb `onSslErrorEvent` 的 `certChainData` 证书链校验在 API 20 起可用。
    * API 20 以下退回系统直连网络栈，避免在无法验签本地 CA 时触发 SSL 失败。
    */
+  private static previewerMockSupported: boolean = false;
+
+  static setPreviewerMockSupported(enabled: boolean): void {
+    EchGatewayBridge.previewerMockSupported = enabled;
+  }
+
   static isProxyOverrideSupported(): boolean {
+    if (EchGatewayBridge.previewerMockSupported) {
+      return true;
+    }
+    try {
+      if (AppStorage.get<string>('__lindoPreviewerEchMock') === 'previewer_api20') {
+        return true;
+      }
+    } catch (_err) {
+      // ignore missing AppStorage in isolated unit tests
+    }
     return deviceInfo.sdkApiVersion >= 20;
   }
 

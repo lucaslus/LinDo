@@ -122,6 +122,19 @@ export struct WelcomeView {
   }
 
   @Builder
+  private renderNetworkSettingsContent() {
+    WelcomeNetworkControls({
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      mode: this.echRoutingMode,
+      testing: this.networkTestRunning,
+      onSelect: this.onEchRoutingModeChange,
+      onTest: this.onTestConnection,
+      onClear: this.onClearNetworkMemory
+    })
+  }
+
+  @Builder
   private header() {
     // 顶栏（48vp）
     Row() {
@@ -269,6 +282,14 @@ export struct WelcomeView {
               }
               .width('100%')
 
+              Text('提示：出境易 / 卓易通等容器浏览器不支持授权后自动回跳，建议优先使用应用内登录或扫码 / 口令')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.palette.inkTertiary)
+                .textAlign(TextAlign.Center)
+                .width('100%')
+                .padding({ left: 6, right: 6 })
+
               if (this.savedAccountCount > 0) {
                 Button(LinDoCopy.SWITCH_ACCOUNT)
                   .type(ButtonType.Normal)
@@ -294,15 +315,7 @@ export struct WelcomeView {
                   palette: this.palette,
                   enableAnimations: this.enableAnimations,
                   contentBuilder: () => {
-                    WelcomeNetworkControls({
-                      palette: this.palette,
-                      enableAnimations: this.enableAnimations,
-                      mode: this.echRoutingMode,
-                      testing: this.networkTestRunning,
-                      onSelect: this.onEchRoutingModeChange,
-                      onTest: this.onTestConnection,
-                      onClear: this.onClearNetworkMemory
-                    })
+                    this.renderNetworkSettingsContent()
                   }
                 })
               }
@@ -571,6 +584,14 @@ export struct GuestLoginGuideSheet {
                   this.onBrowserAuthLogin();
                 }
               })
+
+              Text('容器浏览器（如出境易 / 卓易通）无法自动回跳时，请改用应用内登录或扫码 / 口令')
+                .fontSize(11)
+                .lineHeight(15)
+                .fontColor(this.palette.inkTertiary)
+                .textAlign(TextAlign.Center)
+                .width('100%')
+                .margin({ top: 6 })
             }
 
             Button() {

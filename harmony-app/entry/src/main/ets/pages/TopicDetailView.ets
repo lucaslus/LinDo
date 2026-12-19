@@ -48,6 +48,7 @@ import {
   HARMONY_READER_CACHED_COUNT,
   HARMONY_REFRESH_OFFSET_VP,
   HARMONY_REFRESH_PULL_DOWN_RATIO,
+  ReaderDwellReadTracker,
   readerControlsBottomVp,
   readerViewportBottomVp
 } from '../state/AppState';
@@ -616,9 +617,15 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
   private listScrolling: boolean = false;
   @State private measuredPaneWidthVp: number = 0;
+  @State private measuredPaneHeightVp: number = 0;
   @State private scrubPreviewFloor: number = 0;
   private scrubStartFloor: number = 1;
-  @State @Watch('syncPostDataSource') private dwellReadFloors: number[] = [];
+  private dwellReadFloors: number[] = [];
+  private static readonly EMPTY_CHILD_REPLIES: PostItem[] = [];
+  private memoReaderBasePalette: LinDoPalette | null = null;
+  private memoReaderActive: boolean = false;
+  private memoReaderPaperMode: string = '';
+  private memoReaderPalette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   private readonly postDataSource: BasicListDataSource<ReaderPostRowEntry> = new BasicListDataSource<ReaderPostRowEntry>();
   private resolveDetailStreamIds: () => number[] = (): number[] => (this.detail !== null ? this.detail.streamIds : []);
   @State private pendingNewReplyCount: number = 0;
@@ -766,11 +773,10 @@ export struct TopicDetailView {
     const gapKey: string = this.middleGapKeyForPost(post.id);
     const gapLoading: boolean = this.loadingGapKeys.includes(gapKey);
     const gapFailed: boolean = this.failedGapKeys.includes(gapKey);
-    const dwellRead: boolean = this.dwellReadFloors.includes(post.postNumber);
     const highlighted: boolean = (this.highlightedPostNumber > 0 && post.postNumber === this.highlightedPostNumber) ||
       (this.localHighlightFloor > 0 && post.postNumber === this.localHighlightFloor);
     const activeKw: string = this.showSearchStrip ? this.searchKeyword : '';
-    const lastRead: number = this.detail !== null ? (dwellRead ? Math.max(this.detail.lastReadPostNumber, post.postNumber) : this.detail.lastReadPostNumber) : 0;
+    const lastRead: number = this.detail !== null ? this.detail.lastReadPostNumber : 0;
     const opSuffix: string = post.postNumber === 1
       ? ('_op_' + this.totalFloorCount().toString() + '_' + (this.detail !== null && this.detail.hasSummary ? '1' : '0') + '_' + (this.detail !== null ? this.detail.streamIds.length : 0).toString())
       : '';
@@ -1236,9 +1242,29 @@ export struct TopicDetailView {
       this.dockClearanceVp, this.keyboardHeightVp > 0);
   }
 
+  private listStartOffsetVp(): number {
+    const rawStart: number = this.detail !== null ? this.topBarClearanceVp() : 0;
+    const rawEnd: number = this.detail !== null ? this.viewportBottomVp() : 0;
+    if (this.measuredPaneHeightVp > 0 && rawStart + rawEnd > this.measuredPaneHeightVp * 0.78) {
+      const scale: number = (this.measuredPaneHeightVp * 0.78) / Math.max(1, rawStart + rawEnd);
+      return Math.max(0, Math.floor(rawStart * scale));
+    }
+    return Math.max(0, rawStart);
+  }
+
+  private listEndOffsetVp(): number {
+    const rawStart: number = this.detail !== null ? this.topBarClearanceVp() : 0;
+    const rawEnd: number = this.detail !== null ? this.viewportBottomVp() : 0;
+    if (this.measuredPaneHeightVp > 0 && rawStart + rawEnd > this.measuredPaneHeightVp * 0.78) {
+      const scale: number = (this.measuredPaneHeightVp * 0.78) / Math.max(1, rawStart + rawEnd);
+      return Math.max(0, Math.floor(rawEnd * scale));
+    }
+    return Math.max(0, rawEnd);
+  }
+
   private usesTwoActionRows(): boolean {
     const paneWidth: number = this.measuredPaneWidthVp > 0 ? this.measuredPaneWidthVp : this.paneWidthVp;
-    return paneWidth < 400;
+    return paneWidth < 336;
   }
 
   private notifyModalOverlayState(): void {
@@ -1258,7 +1284,15 @@ export struct TopicDetailView {
   }
 
   private readerPalette(): LinDoPalette {
-    return applyImmersivePaperPalette(this.palette, this.immersiveReaderActive, this.readerPaperMode);
+    if (this.memoReaderBasePalette !== this.palette ||
+      this.memoReaderActive !== this.immersiveReaderActive ||
+      this.memoReaderPaperMode !== this.readerPaperMode) {
+      this.memoReaderBasePalette = this.palette;
+      this.memoReaderActive = this.immersiveReaderActive;
+      this.memoReaderPaperMode = this.readerPaperMode;
+      this.memoReaderPalette = applyImmersivePaperPalette(this.palette, this.immersiveReaderActive, this.readerPaperMode);
+    }
+    return this.memoReaderPalette;
   }
 
   private effectiveHorizontalInsetVp(): number {
@@ -1282,7 +1316,9 @@ export struct TopicDetailView {
   }
 
   private shouldShowJumpToFirstComment(): boolean {
-    return !this.loading &&
+    const availW: number = this.measuredPaneWidthVp > 0 ? this.measuredPaneWidthVp : this.paneWidthVp;
+    return availW >= 560 &&
+      !this.loading &&
       this.detail !== null &&
       this.displayReadingFloor === 1 &&
       this.returnFloorNumber <= 0 &&
@@ -1761,6 +1797,7 @@ export struct TopicDetailView {
       this.flagPost = null;
       this.inspectedBadge = null;
       this.dwellReadFloors = [];
+      ReaderDwellReadTracker.resetTopic(newId);
       this.pendingNewReplyCount = 0;
       this.pendingNewReplyFirstFloor = 0;
       this.returnFloorNumber = 0;
@@ -1903,7 +1940,8 @@ export struct TopicDetailView {
         total + credited >= TopicDetailView.TIMING_UNREAD_RUSH_DWELL_MS &&
         this.detail !== null && this.detail.id === this.timingTopicId && floor > this.detail.lastReadPostNumber) {
         if (!this.dwellReadFloors.includes(floor)) {
-          this.dwellReadFloors = this.dwellReadFloors.concat([floor]);
+          this.dwellReadFloors.push(floor);
+          ReaderDwellReadTracker.markFloorRead(this.timingTopicId, floor);
         }
         if (!this.alreadyReadPosts.has(floor)) {
           this.timingUnreadRushPending = true;
@@ -2878,7 +2916,7 @@ export struct TopicDetailView {
 
   private findLocalChildReplies(parentPostNumber: number): PostItem[] {
     this.ensurePostIndex();
-    return this.childrenByFloor.get(parentPostNumber) ?? [];
+    return this.childrenByFloor.get(parentPostNumber) ?? TopicDetailView.EMPTY_CHILD_REPLIES;
   }
 
   private resolveLivePostById(postId: number, fallback: PostItem): PostItem {
@@ -3566,10 +3604,10 @@ export struct TopicDetailView {
     return '分类 #' + st.categoryId.toString();
   }
 
-  private measureReaderActions(area: Area): void {
-    const w: number = Number(area.width);
+  private measureReaderActions(size: SizeOptions): void {
+    const w: number = Number(size.width);
     this.onActionsWidthChange(w > 0 ? w : 0);
-    const h: number = Number(area.height);
+    const h: number = Number(size.height);
     if (h > 0 && Math.abs(h - this.measuredReaderActionsHeightVp) > 0.5) {
       this.measuredReaderActionsHeightVp = h;
     }
@@ -4109,12 +4147,12 @@ export struct TopicDetailView {
       .type(ButtonType.Capsule)
       .accessibilityText('编辑主贴')
       .enabled(!this.loadingOpForEdit)
-      .height(48)
-      .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+      .height(44)
+      .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
       .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-      .border({ width: 0.65, color: this.palette.hairline })
-      .shadow({ radius: 12, color: this.palette.isDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 4 })
-      .padding({ left: 12, right: 12 })
+      .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+      .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
+      .padding({ left: 10, right: 10 })
       .onClick(() => {
         this.triggerQuickEditOp();
       })
@@ -4148,7 +4186,7 @@ export struct TopicDetailView {
   @Builder
   private renderDetailMain() {
     Stack({ alignContent: Alignment.Top }) {
-      // Keep posts inside the actual viewport between the two toolbars.
+      // Full-bleed post viewport: posts scroll behind translucent top and bottom floating capsules.
       Column() {
         if (this.loading && this.detail === null) {
           Column() {
@@ -4268,11 +4306,7 @@ export struct TopicDetailView {
                         post: this.resolveLivePostById(entry.post.id, entry.post),
                         topicId: this.detail !== null ? this.detail.id : 0,
                         opUsername: this.detail !== null ? this.detail.opUsername : '',
-                        lastReadPostNumber: this.detail !== null
-                          ? (this.dwellReadFloors.includes(entry.post.postNumber)
-                            ? Math.max(this.detail.lastReadPostNumber, entry.post.postNumber)
-                            : this.detail.lastReadPostNumber)
-                          : 0,
+                        lastReadPostNumber: this.detail !== null ? this.detail.lastReadPostNumber : 0,
                         topicArchived: this.detail !== null ? this.detail.archived : false,
                         topicClosedForReply: this.detail !== null ? (this.detail.closed && !this.isStaffUser) : false,
                         palette: this.readerPalette(),
@@ -4477,6 +4511,8 @@ export struct TopicDetailView {
             .width('100%')
             .height('100%')
             .padding({ left: this.effectiveHorizontalInsetVp(), right: this.effectiveHorizontalInsetVp() })
+            .contentStartOffset(this.listStartOffsetVp())
+            .contentEndOffset(this.listEndOffsetVp())
             .backgroundColor(this.readerPalette().cardSurface)
             .cachedCount(HARMONY_READER_CACHED_COUNT)
             .friction(HARMONY_LIST_FRICTION)
@@ -4586,13 +4622,15 @@ export struct TopicDetailView {
       }
       .width('100%')
       .height('100%')
-      .padding({ top: this.detail !== null ? this.topBarClearanceVp() : 0,
-        bottom: this.detail !== null ? this.viewportBottomVp() : 0 })
       .backgroundColor(this.readerPalette().canvas)
-      .onAreaChange((_oldA: Area, newA: Area) => {
-        const w: number = Number(newA.width);
-        if (w > 0 && Math.abs(w - this.measuredPaneWidthVp) > 1) {
+      .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+        const w: number = Number(newS.width);
+        const h: number = Number(newS.height);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.measuredPaneWidthVp) > 1) {
           this.measuredPaneWidthVp = w;
+        }
+        if (Number.isFinite(h) && h > 0 && Math.abs(h - this.measuredPaneHeightVp) > 4) {
+          this.measuredPaneHeightVp = h;
         }
       })
 
@@ -4662,6 +4700,8 @@ export struct TopicDetailView {
                   Stack({ alignContent: Alignment.Center }) {
                     LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
                   }
+                  .id('reader_split_close')
+                  .accessibilityText('关闭话题')
                   .width(32)
                   .height(32)
                   .borderRadius(16)
@@ -4692,9 +4732,9 @@ export struct TopicDetailView {
                   }
                 }
               })
-              .onAreaChange((_oldArea: Area, area: Area) => {
-                const height: number = Number(area.height);
-                if (height > 0 && Math.abs(height - this.readerTitlePillHeightVp) > 0.5) {
+              .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+                const height: number = Number(newSize.height);
+                if (Number.isFinite(height) && height > 0 && Math.abs(height - this.readerTitlePillHeightVp) > 0.5) {
                   this.readerTitlePillHeightVp = height;
                 }
               })
@@ -5068,9 +5108,9 @@ export struct TopicDetailView {
           }
           .width('100%')
           .id('reader_top_toolbar')
-          .onAreaChange((_oldA: Area, newA: Area) => {
-            const h: number = Number(newA.height);
-            if (h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1.5) {
+          .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+            const h: number = Number(newS.height);
+            if (Number.isFinite(h) && h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1.5) {
               this.measuredTopBarHeightVp = h;
             }
           })
@@ -5189,11 +5229,11 @@ export struct TopicDetailView {
               }
               .type(ButtonType.Capsule)
               .height(32)
-              .backgroundColor(this.palette.isDark ? '#CC16181F' : '#CCFDFEFF')
+              .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
               .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-              .border({ width: 0.6, color: this.palette.hairline })
-              .shadow({ radius: 10, color: this.palette.isDark ? '#40000000' : '#140F172A', offsetX: 0, offsetY: 3 })
-              .padding({ left: 12, right: 12 })
+              .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+              .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
+              .padding({ left: 10, right: 10 })
               .transition(this.fabPillTransition())
               .onClick(() => {
                 const target: number = this.returnFloorNumber;
@@ -5243,11 +5283,13 @@ export struct TopicDetailView {
                     .fontSize(13)
                     .fontColor(this.palette.inkSecondary)
                 }
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .height(44)
+                .padding({ left: 12, right: 12 })
                 .borderRadius(22)
-                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
                 .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-                .border({ width: 0.65, color: this.palette.hairline })
+                .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+                .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
                 .alignItems(VerticalAlign.Center)
                 .onClick(() => {
                   if (this.detail !== null) {
@@ -5258,19 +5300,19 @@ export struct TopicDetailView {
                 Button() {
                   LinDoIcon({
                     name: 'Edit',
-                    sizeVp: 20,
+                    sizeVp: 19,
                     color: this.palette.inkPrimary
                   })
                 }
                 .type(ButtonType.Circle)
                 .id('reader_reply_button')
                 .accessibilityText('回帖')
-                .width(48)
-                .height(48)
-                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#C7101217' : '#CCFAFBFD'))
+                .width(44)
+                .height(44)
+                .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
                 .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-                .border({ width: 0.65, color: this.palette.hairline })
-                .shadow({ radius: 14, color: this.palette.isDark ? '#66000000' : '#240F172A', offsetX: 0, offsetY: 4 })
+                .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+                .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
                 .onClick(() => {
                   if (this.detail === null) {
                     return;
@@ -5289,8 +5331,8 @@ export struct TopicDetailView {
           .alignItems(HorizontalAlign.End)
           .margin({ right: 12, bottom: this.controlsBottomVp() })
           .id('reader_action_group')
-          .onAreaChange((_oldA: Area, newA: Area) => {
-            this.measureReaderActions(newA);
+          .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+            this.measureReaderActions(newS);
           })
           .hitTestBehavior(HitTestMode.Transparent)
         }

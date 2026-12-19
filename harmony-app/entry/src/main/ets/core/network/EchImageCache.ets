@@ -8,6 +8,7 @@ import { AvatarMemoryCache } from './AvatarMemoryCache';
 import { AvatarTiming, DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { normalizeAbsoluteLinuxDoUrl } from '../theme/LinDoPalette';
 import { ArkWebApiBridge, BinaryFetchResult } from './ArkWebApiBridge';
+import { DiscourseClient } from './DiscourseClient';
 import { EchGatewayBridge } from './EchGatewayBridge';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
 
@@ -100,6 +101,11 @@ class NetStackImageAttempt {
  */
 export class EchImageCache {
   private static cacheDir: string = '';
+  private static previewerInlineDataUri: string = '';
+
+  static setPreviewerInlineDataUri(uri: string): void {
+    EchImageCache.previewerInlineDataUri = uri;
+  }
   private static memoryUriMap: Map<string, string> = new Map<string, string>();
   private static pathMap: Map<string, string> = new Map<string, string>();
   private static versions: Map<string, ImageFileVersion> = new Map<string, ImageFileVersion>();
@@ -711,6 +717,9 @@ export class EchImageCache {
     const session = ArkWebApiBridge.shared().getSessionGen();
     const stale = (): boolean => job.slot.cancelled || epoch !== EchImageCache.cacheEpoch ||
       (key !== url && session !== ArkWebApiBridge.shared().getSessionGen());
+    if (EchImageCache.previewerInlineDataUri.length > 0) {
+      return new ImageLoadOutcome(EchImageCache.previewerInlineDataUri);
+    }
     if (!EchImageCache.cacheDir) {
       return new ImageLoadOutcome('');
     }
@@ -743,7 +752,18 @@ export class EchImageCache {
       if (stale()) {
         return new ImageLoadOutcome('');
       }
-      const attempt = await EchImageCache.fetchImageBytesDetailed(url, timing, () => {
+      let fetchUrl: string = url;
+      if (/^https?:\/\/(?:www\.)?linux\.do\/uploads\/short-url\//i.test(url) &&
+        typeof DiscourseClient.resolveUploadShortUrl === 'function') {
+        const resolvedCdn: string = await DiscourseClient.resolveUploadShortUrl(url);
+        if (stale()) {
+          return new ImageLoadOutcome('');
+        }
+        if (resolvedCdn.length > 0) {
+          fetchUrl = resolvedCdn;
+        }
+      }
+      const attempt = await EchImageCache.fetchImageBytesDetailed(fetchUrl, timing, () => {
         if (job.consumers > 0 && !stale()) {
           return false;
         }

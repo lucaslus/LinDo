@@ -325,11 +325,11 @@ export default function appSmokeUiTest(): void {
         const page = await viewport.getBounds();
         const header = await toolbar.getBounds();
         const actions = await controls.getBounds();
-        expect(page.top >= header.bottom && page.bottom <= actions.top).assertTrue();
+        expect(page.top <= header.top && page.bottom >= actions.bottom).assertTrue();
         const navigation = await driver.findComponent(ON.id('main_navigation_dock'));
         if (navigation !== null) {
           const dock = await navigation.getBounds();
-          expect(page.bottom <= dock.top && (actions.bottom <= dock.top || actions.left >= dock.right)).assertTrue();
+          expect(page.bottom >= dock.top && (actions.bottom <= dock.top || actions.left >= dock.right)).assertTrue();
         }
       }
 

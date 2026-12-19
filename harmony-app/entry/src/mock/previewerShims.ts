@@ -164,6 +164,9 @@ function patchWebViewKit(cookieMgr: any, ctrlCls: any): void {
         if (typeof proto.setDownloadDelegate !== 'function') {
           proto.setDownloadDelegate = () => {};
         }
+        if (typeof proto.stop !== 'function') {
+          proto.stop = () => {};
+        }
       }
     }
   } catch (_err) {
@@ -591,22 +594,20 @@ function buildTopicDetailPayload(topicId: number): string {
         { id: 'clap', count: 7 },
         { id: 'confetti_ball', count: 4 }
       ],
-      boosts: [
-        {
-          id: 7001,
-          user: { id: 102, username: 'lucas', name: 'Lucas', avatar_template: '/user_avatar/linux.do/lucas/{size}/102.png' },
-          raw: '稳扎稳打',
-          cooked: '<p>稳扎稳打</p>',
-          created_at: iso(120)
+      boosts: Array.from({ length: 24 }, (_unused: Object, idx: number): Object => ({
+        id: 7001 + idx,
+        user: {
+          id: 102 + (idx % 2),
+          username: idx % 2 === 0 ? 'lucas' : 'linus_arm',
+          name: idx % 2 === 0 ? 'Lucas' : 'Linus',
+          avatar_template: idx % 2 === 0
+            ? '/user_avatar/linux.do/lucas/{size}/102.png'
+            : '/user_avatar/linux.do/linus_arm/{size}/103.png'
         },
-        {
-          id: 7002,
-          user: { id: 103, username: 'linus_arm', name: 'Linus', avatar_template: '/user_avatar/linux.do/linus_arm/{size}/103.png' },
-          raw: '前排支持 :lark_008:',
-          cooked: '<p>前排支持</p>',
-          created_at: iso(115)
-        }
-      ],
+        raw: idx === 0 ? '稳扎稳打' : (idx === 1 ? '前排支持 :lark_008:' : `实测反馈 #${idx + 1}`),
+        cooked: idx === 0 ? '<p>稳扎稳打</p>' : `<p>实测反馈 #${idx + 1}</p>`,
+        created_at: iso(120 - idx)
+      })),
       polls: [
         {
           name: 'poll',
@@ -642,7 +643,9 @@ function buildTopicDetailPayload(topicId: number): string {
       reply_count: 1,
       accepted_answer: true,
       can_boost: true,
-      cooked: '<p>已确认双栏布局下底栏与阅读器右下操作条保持水平独立热区，折叠屏 16:10 与大折叠展开态均表现一致。</p>',
+      cooked:
+        '<p>已确认双栏布局下底栏与阅读器右下操作条保持水平独立热区，折叠屏 16:10 与大折叠展开态均表现一致。</p>' +
+        '<p>演示视频：<video preload="metadata"><source src="/uploads/short-url/testVideoToken.xz" type="video/mp4"></video></p>',
       actions_summary: [{ id: 2, count: 9, acted: false, can_act: true }],
       reactions: [{ id: 'heart', count: 9 }, { id: 'thumbsup', count: 6 }],
       boosts: [],
@@ -666,6 +669,44 @@ function buildTopicDetailPayload(topicId: number): string {
       cooked: '<p>实测返回手势只收起更多操作抽屉，不会误退整篇帖子，非常顺滑！</p>',
       actions_summary: [{ id: 2, count: 4, acted: false, can_act: true }],
       reactions: [{ id: 'heart', count: 4 }],
+      boosts: [],
+      polls: []
+    },
+    {
+      id: streamIds[3],
+      topic_id: topicId,
+      post_number: 4,
+      user_id: 101,
+      username: 'neo',
+      name: 'Neo',
+      avatar_template: '/user_avatar/linux.do/neo/{size}/101.png',
+      trust_level: 3,
+      created_at: iso(9),
+      post_type: 1,
+      reply_count: 0,
+      can_boost: true,
+      cooked: '<p>第 4 楼长文测试：验证帖子列表 `contentStartOffset` 与 `contentEndOffset` 在底部 44vp 半透明液态玻璃胶囊后方完整贯穿滚动，不再出现底部白墙裁切。</p><pre><code class="language-ts">list.contentStartOffset(startVp).contentEndOffset(endVp);</code></pre>',
+      actions_summary: [{ id: 2, count: 3, acted: false, can_act: true }],
+      reactions: [{ id: 'heart', count: 3 }],
+      boosts: [],
+      polls: []
+    },
+    {
+      id: streamIds[4],
+      topic_id: topicId,
+      post_number: 5,
+      user_id: 102,
+      username: 'lucas',
+      name: 'Lucas',
+      avatar_template: '/user_avatar/linux.do/lucas/{size}/102.png',
+      trust_level: 4,
+      created_at: iso(4),
+      post_type: 1,
+      reply_count: 0,
+      can_boost: true,
+      cooked: '<p>第 5 楼收尾验证：确保超出一屏的内容继续上划后仍紧贴玻璃胶囊下方自然过渡，不留大片纯白底遮挡。</p>',
+      actions_summary: [{ id: 2, count: 2, acted: false, can_act: true }],
+      reactions: [],
       boosts: [],
       polls: []
     }
@@ -765,6 +806,15 @@ function handleOfflineFixtureHttp(url: string, BridgeHttpResponseCtor: any): any
   if (pathname === '/emojis.json') {
     return okJson(JSON.stringify([
       { name: 'lark_008', url: '/images/emoji/lark_008.png', group: 'lark' }
+    ]));
+  }
+  if (pathname === '/uploads/lookup-urls') {
+    return okJson(JSON.stringify([
+      {
+        short_url: 'upload://testVideoToken.xz',
+        url: 'https://cdn.ldstatic.com/original/1X/demo_clip.mp4',
+        short_path: '/uploads/short-url/testVideoToken.xz'
+      }
     ]));
   }
   if (pathname === '/session/current.json') {
