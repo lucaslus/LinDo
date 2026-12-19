@@ -13350,6 +13350,7 @@ internal fun CommunityTopicReaderPane(
             navigationPillHeight = navigationPillHeight,
             resumedFloorBanner = resumedFloorBanner,
             replyReturnFloor = floorJumpState.replyReturnFloor,
+            showJumpToFirstComment = showJumpToFirstComment && floatingActions,
             canQuickEditMainPost = canQuickEditMainPost,
             isDetailInitialLoading = isDetailInitialLoading,
             loadingOpEdit = loadingOpEdit,
@@ -13365,6 +13366,10 @@ internal fun CommunityTopicReaderPane(
                 jumpToFloor(1)
             },
             onReturnFloorClick = { jumpToFloor(it) },
+            onJumpToFirstCommentClick = {
+                resumedFloorBanner = null
+                jumpToFloor(firstReplyFloor, returnTo = 1)
+            },
             onQuickEditMainPost = ::triggerQuickEditMainPost,
             onOpenTopicReply = ::openTopicReply,
             floorCounter = floorCounter
@@ -14055,6 +14060,8 @@ private fun TopicReaderFloatingBottomActions(
     onFloatingActionsHeight: (Dp) -> Unit,
     onBackToTopClick: () -> Unit,
     onReturnFloorClick: (Int) -> Unit,
+    onJumpToFirstCommentClick: () -> Unit = {},
+    showJumpToFirstComment: Boolean = false,
     onQuickEditMainPost: () -> Unit,
     onOpenTopicReply: () -> Unit,
     floorCounter: @Composable (Modifier) -> Unit
@@ -14109,6 +14116,13 @@ private fun TopicReaderFloatingBottomActions(
                 enabled = jumpControlsEnabled,
                 modifier = Modifier.floatingGlass(palette)
             ) { Text(LinDoReaderCopy.RETURN_TO_FLOOR.format(floor), color = palette.inkPrimary) }
+        }
+        if (showJumpToFirstComment) {
+            JumpToFirstCommentPill(
+                enabled = jumpControlsEnabled,
+                inFloatingGlass = true,
+                onClick = onJumpToFirstCommentClick
+            )
         }
         Row(
             modifier = Modifier.heightIn(min = navigationPillHeight),

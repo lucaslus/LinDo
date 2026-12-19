@@ -92,7 +92,7 @@ class PostSelectionAndQuotePillUiTest {
             waitUntil(timeoutMillis = 3_000L) {
                 onAllNodesWithTag("quote_and_reply_pill").fetchSemanticsNodes().isNotEmpty()
             }
-            runOnUiThread { selectionOwner.value = null }
+            runOnIdle { selectionOwner.value = null }
             waitForIdle()
             onAllNodesWithTag("quote_and_reply_pill").assertCountEquals(0)
 
