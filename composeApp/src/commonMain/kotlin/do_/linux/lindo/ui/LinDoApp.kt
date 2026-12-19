@@ -2173,6 +2173,193 @@ private val lindoCoreSingletonStatesWarmedUp: Boolean = run {
     true
 }
 
+@androidx.compose.runtime.Stable
+private class LinDoOverlayState {
+    var pendingReplyDraft by mutableStateOf<CloudDraftItem?>(null)
+    var pendingNewTopicDraft by mutableStateOf<CloudDraftItem?>(null)
+    var pendingEditDraft by mutableStateOf<CloudDraftItem?>(null)
+    var inspectedBadge by mutableStateOf<GrantedBadge?>(null)
+    var inspectedUsername by mutableStateOf<String?>(null)
+    var showBadgesCenterSheet by mutableStateOf(false)
+    var badgesCenterUsername by mutableStateOf<String?>(null)
+    var showAppIconPage by mutableStateOf(false)
+    var showAuthSheet by mutableStateOf(false)
+    var qrLoginSheetMode by mutableStateOf<QrLoginMode?>(null)
+    var authStatusHint by mutableStateOf<String?>(null)
+    var showSiteVerifySheet by mutableStateOf(false)
+    var lastSiteVerifiedAtMs by mutableStateOf<Long?>(null)
+    var verificationFeedbackNotice by mutableStateOf<String?>(null)
+    var delayedVerifyPill by mutableStateOf(false)
+    var showGlobalSearchSheet by mutableStateOf(false)
+    var returnToGlobalSearchAfterInspect by mutableStateOf(false)
+    var showCreateTopicSheet by mutableStateOf(false)
+    var showNotificationsSheet by mutableStateOf(false)
+    var showActivitiesSheet by mutableStateOf(false)
+    var showMyTopicsSheet by mutableStateOf(false)
+    var activitiesInitialTab by mutableStateOf(UserActionFilterTab.ALL)
+    var showBookmarksSheet by mutableStateOf(false)
+    var showPinnedTopicsSheet by mutableStateOf(false)
+    var showReadHistorySheet by mutableStateOf(false)
+    var showCloudDraftsSheet by mutableStateOf(false)
+    var pmStart by mutableStateOf<PrivateMailboxStart?>(null)
+    var showPrivateMessagesSheet by mutableStateOf(false)
+    var pmInitialRecipient by mutableStateOf<String?>(null)
+    var pmInitialDraft by mutableStateOf<CloudDraftItem?>(null)
+    var showFollowSheet by mutableStateOf(false)
+    var showAboutSheet by mutableStateOf(false)
+    var showDebugDiagnosticsSheet by mutableStateOf(false)
+    var showLogoutConfirm by mutableStateOf(false)
+    var feature by mutableStateOf<NativeFeature?>(null)
+    var guestLoginPrompt by mutableStateOf<GuestLoginPrompt?>(null)
+    var activeWebLoginUrl by mutableStateOf<String?>(null)
+    var editProfileRequest by mutableStateOf<EditProfileRequest?>(null)
+    val showEditProfileSheet: Boolean get() = editProfileRequest != null
+    var showAccountPreferencesSheet by mutableStateOf(false)
+    var pendingVerifyTargetUrl by mutableStateOf("https://linux.do/challenge#lindo-verify")
+    var embeddedPageGeneration by mutableStateOf(0L)
+    var networkOpenedPageGeneration by mutableStateOf<Long?>(null)
+    var openingVerifyModal by mutableStateOf(false)
+    var windowOtp by mutableStateOf<String?>(null)
+    var showCloseAllTabsConfirm by mutableStateOf(false)
+    var pendingExternalLink by mutableStateOf<LinuxDoSiteRules.ExternalUrlAssessment?>(null)
+    var blockedExternalLinkNotice by mutableStateOf<String?>(null)
+
+    fun resetCommunityOverlays() {
+        editProfileRequest = null
+        showAccountPreferencesSheet = false
+    }
+
+    fun resetSessionOverlays() {
+        showAccountPreferencesSheet = false
+        editProfileRequest = null
+        showPrivateMessagesSheet = false
+        pmStart = null
+        pmInitialRecipient = null
+        pmInitialDraft = null
+        showBookmarksSheet = false
+        showPinnedTopicsSheet = false
+        showCloudDraftsSheet = false
+        showMyTopicsSheet = false
+        showActivitiesSheet = false
+        showNotificationsSheet = false
+        showReadHistorySheet = false
+        showFollowSheet = false
+        showBadgesCenterSheet = false
+        badgesCenterUsername = null
+        showAuthSheet = false
+        guestLoginPrompt = null
+        showCreateTopicSheet = false
+        pendingNewTopicDraft = null
+        pendingReplyDraft = null
+        pendingEditDraft = null
+        inspectedUsername = null
+        inspectedBadge = null
+    }
+
+    fun hasOpenOverlay(hasCommunityPage: Boolean): Boolean =
+        activeWebLoginUrl != null ||
+            showSiteVerifySheet ||
+            showAuthSheet ||
+            inspectedBadge != null ||
+            inspectedUsername != null ||
+            showAppIconPage ||
+            pendingEditDraft != null ||
+            showLogoutConfirm ||
+            showBadgesCenterSheet ||
+            showGlobalSearchSheet ||
+            showCreateTopicSheet ||
+            showNotificationsSheet ||
+            showMyTopicsSheet ||
+            showActivitiesSheet ||
+            showBookmarksSheet ||
+            showPinnedTopicsSheet ||
+            showReadHistorySheet ||
+            showCloudDraftsSheet ||
+            showPrivateMessagesSheet ||
+            hasCommunityPage ||
+            showEditProfileSheet ||
+            showFollowSheet ||
+            showAccountPreferencesSheet ||
+            showDebugDiagnosticsSheet ||
+            showAboutSheet
+
+    fun hasBlockingModalForSplitShortcut(hasCommunityPage: Boolean): Boolean =
+        showGlobalSearchSheet ||
+            showCreateTopicSheet ||
+            showAuthSheet ||
+            qrLoginSheetMode != null ||
+            showSiteVerifySheet ||
+            showNotificationsSheet ||
+            showMyTopicsSheet ||
+            showActivitiesSheet ||
+            showBookmarksSheet ||
+            showPinnedTopicsSheet ||
+            showReadHistorySheet ||
+            showCloudDraftsSheet ||
+            showPrivateMessagesSheet ||
+            hasCommunityPage ||
+            showEditProfileSheet ||
+            showFollowSheet ||
+            showAccountPreferencesSheet ||
+            showAboutSheet ||
+            showDebugDiagnosticsSheet ||
+            showBadgesCenterSheet ||
+            showAppIconPage ||
+            showLogoutConfirm ||
+            inspectedBadge != null ||
+            inspectedUsername != null ||
+            guestLoginPrompt != null ||
+            activeWebLoginUrl != null
+}
+
+@androidx.compose.runtime.Stable
+private class LinDoFeedAndReaderState(
+    initialWideSplitEnabled: Boolean,
+    initialAuthorized: Boolean
+) {
+    var wideSplitEnabled by mutableStateOf(initialWideSplitEnabled)
+    var windowSupportsWide by mutableStateOf(false)
+    var currentTab by mutableStateOf(MainTab.HOME)
+    var selectedCategoryId by mutableStateOf<Int?>(null)
+    var selectedTag by mutableStateOf<String?>(null)
+    var currentSort by mutableStateOf(FeedSortFilter.LATEST)
+    var currentTopPeriod by mutableStateOf(TopPeriodFilter.DAILY)
+    var customTopRangeConfig by mutableStateOf<CustomTopRangeConfig?>(null)
+    var searchQuery by mutableStateOf("")
+    var pendingFeedSnapshot by mutableStateOf(PendingFeedSnapshot())
+    var currentPage by mutableStateOf(0)
+    var hasMoreTopics by mutableStateOf(true)
+    var isLoadingTopics by mutableStateOf(initialAuthorized)
+    var isLoadingMoreTopics by mutableStateOf(false)
+    var loadMoreError by mutableStateOf(false)
+    var loadMoreErrorMessage by mutableStateOf(LinDoCommonCopy.NETWORK_ERROR.text)
+    var loadMoreErrorIsChallenge429 by mutableStateOf(false)
+    var feedError by mutableStateOf<String?>(null)
+    var feedErrorIsChallenge429 by mutableStateOf(false)
+    var refreshUpToDateNotice by mutableStateOf(false)
+    var loadTopicsJob by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    var loadMoreJob by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    var detailLoadJob by mutableStateOf<kotlinx.coroutines.Job?>(null)
+    var feedGeneration by mutableIntStateOf(0)
+    var activeTopicSummary by mutableStateOf<TopicSummary?>(null)
+    var activeTopicDetail by mutableStateOf<TopicDetailModel?>(null)
+    var activeTargetPostNumber by mutableStateOf<Int?>(null)
+    var activeResumedFromHistory by mutableStateOf(false)
+    var activeTargetFocusFooter by mutableStateOf(false)
+    var targetFloorJumpNonce by mutableIntStateOf(0)
+    var isLoadingDetail by mutableStateOf(false)
+    var mobileShowingDetail by mutableStateOf(false)
+    var mobileDetailReturnSheet by mutableStateOf<MobileDetailReturnSheet?>(null)
+    var returnOriginTab by mutableStateOf<MainTab?>(null)
+    var messagesSubTab by mutableStateOf(MessagesSubTab.NOTIFICATIONS)
+    var messagesCategoryFilter by mutableStateOf(NotificationCategoryFilter.ALL)
+    var messagesExternalRefreshNonce by mutableIntStateOf(0)
+    var isLoadingMessagesScreen by mutableStateOf(false)
+    var messagesScreenFailed by mutableStateOf(false)
+    var discoverHotTopics by mutableStateOf<List<TopicSummary>>(emptyList())
+    var isLoadingDiscoverHot by mutableStateOf(false)
+}
+
 @Composable
 internal fun LinDoApp(
     onThemeChanged: (Boolean) -> Unit = {},
@@ -2302,100 +2489,33 @@ internal fun LinDoApp(
     }
     var isWideLayout by remember { mutableStateOf(false) }
     var compactWideRail by remember { mutableStateOf(false) }
-    var wideSplitEnabled by remember { mutableStateOf(UserApiKeyAuthManager.uiWideSplitEnabled) }
-    var windowSupportsWide by remember { mutableStateOf(false) }
+    val feed = remember {
+        LinDoFeedAndReaderState(
+            initialWideSplitEnabled = UserApiKeyAuthManager.uiWideSplitEnabled,
+            initialAuthorized = UserApiKeyAuthManager.isAuthorized()
+        )
+    }
 
-    var currentTab by remember { mutableStateOf(MainTab.HOME) }
-    var selectedCategoryId by remember { mutableStateOf<Int?>(null) }
-    var selectedTag by remember { mutableStateOf<String?>(null) }
-    var currentSort by remember { mutableStateOf(FeedSortFilter.LATEST) }
-    var currentTopPeriod by remember { mutableStateOf(TopPeriodFilter.DAILY) }
-    var customTopRangeConfig by remember { mutableStateOf<CustomTopRangeConfig?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
 
     var topics by remember { mutableStateOf<List<TopicSummary>>(emptyList()) }
-    var pendingFeedSnapshot by remember { mutableStateOf(PendingFeedSnapshot()) }
     val pendingNewCount by remember {
-        derivedStateOf { countEffectivePendingTopics(pendingFeedSnapshot, topics) }
+        derivedStateOf { countEffectivePendingTopics(feed.pendingFeedSnapshot, topics) }
     }
-    var currentPage by remember { mutableStateOf(0) }
-    var hasMoreTopics by remember { mutableStateOf(true) }
-    var isLoadingTopics by remember { mutableStateOf(UserApiKeyAuthManager.isAuthorized()) }
-    var isLoadingMoreTopics by remember { mutableStateOf(false) }
-    var loadMoreError by remember { mutableStateOf(false) }
-    var loadMoreErrorMessage by remember { mutableStateOf(LinDoCommonCopy.NETWORK_ERROR.text) }
-    var loadMoreErrorIsChallenge429 by remember { mutableStateOf(false) }
-    var feedError by remember { mutableStateOf<String?>(null) }
-    var feedErrorIsChallenge429 by remember { mutableStateOf(false) }
-    var refreshUpToDateNotice by remember { mutableStateOf(false) }
-    var loadTopicsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var loadMoreJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var detailLoadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var feedGeneration by remember { mutableIntStateOf(0) }
 
-    var activeTopicSummary by remember { mutableStateOf<TopicSummary?>(null) }
-    var activeTopicDetail by remember { mutableStateOf<TopicDetailModel?>(null) }
-    var activeTargetPostNumber by remember { mutableStateOf<Int?>(null) }
-    var activeResumedFromHistory by remember { mutableStateOf(false) }
-    var activeTargetFocusFooter by remember { mutableStateOf(false) }
-    var targetFloorJumpNonce by remember { mutableIntStateOf(0) }
-    var pendingReplyDraft by remember { mutableStateOf<CloudDraftItem?>(null) }
-    var pendingNewTopicDraft by remember { mutableStateOf<CloudDraftItem?>(null) }
-    var pendingEditDraft by remember { mutableStateOf<CloudDraftItem?>(null) }
-    var isLoadingDetail by remember { mutableStateOf(false) }
-    var mobileShowingDetail by remember { mutableStateOf(false) }
-    var mobileDetailReturnSheet by remember { mutableStateOf<MobileDetailReturnSheet?>(null) }
-    var returnOriginTab by remember { mutableStateOf<MainTab?>(null) }
-    var messagesSubTab by remember { mutableStateOf(MessagesSubTab.NOTIFICATIONS) }
-    var messagesCategoryFilter by remember { mutableStateOf(NotificationCategoryFilter.ALL) }
-    var messagesExternalRefreshNonce by remember { mutableIntStateOf(0) }
-    var isLoadingMessagesScreen by remember { mutableStateOf(false) }
-    var messagesScreenFailed by remember { mutableStateOf(false) }
+    val overlays = remember { LinDoOverlayState() }
     val readerComposerExitInterceptor = remember { ComposerExitInterceptor() }
 
     // 全局官方功能抽屉状态
-    var inspectedBadge by remember { mutableStateOf<GrantedBadge?>(null) }
-    var inspectedUsername by remember { mutableStateOf<String?>(null) }
-    var showBadgesCenterSheet by remember { mutableStateOf(false) }
-    var badgesCenterUsername by remember { mutableStateOf<String?>(null) }
-    var showAppIconPage by remember { mutableStateOf(false) }
-    val openAppIconPage: (() -> Unit)? = onApplyAppIcon?.let { { showAppIconPage = true } }
+    val openAppIconPage: (() -> Unit)? = onApplyAppIcon?.let { { overlays.showAppIconPage = true } }
     val hasEmbeddedWebLogin = PlatformWebLoginHost.webLoginRenderer != null
-    var showAuthSheet by remember { mutableStateOf(false) }
-    var qrLoginSheetMode by remember { mutableStateOf<QrLoginMode?>(null) }
-    var authStatusHint by remember { mutableStateOf<String?>(null) }
     var otpExchangeInProgress by remember { mutableStateOf(UserApiKeyAuthManager.pendingOtpToken != null) }
-    var showSiteVerifySheet by remember { mutableStateOf(false) }
-    var lastSiteVerifiedAtMs by remember { mutableStateOf<Long?>(null) }
-    var verificationFeedbackNotice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(verificationFeedbackNotice) {
-        if (verificationFeedbackNotice != null) {
+    LaunchedEffect(overlays.verificationFeedbackNotice) {
+        if (overlays.verificationFeedbackNotice != null) {
             kotlinx.coroutines.delay(4_000L)
-            verificationFeedbackNotice = null
+            overlays.verificationFeedbackNotice = null
         }
     }
     var primaryLoginRunning by remember { mutableStateOf(false) }
-    var showGlobalSearchSheet by remember { mutableStateOf(false) }
-    var returnToGlobalSearchAfterInspect by remember { mutableStateOf(false) }
-    var showCreateTopicSheet by remember { mutableStateOf(false) }
-    var showNotificationsSheet by remember { mutableStateOf(false) }
-    var showActivitiesSheet by remember { mutableStateOf(false) }
-    var showMyTopicsSheet by remember { mutableStateOf(false) }
-    var activitiesInitialTab by remember { mutableStateOf(UserActionFilterTab.ALL) }
-    var showBookmarksSheet by remember { mutableStateOf(false) }
-    var showPinnedTopicsSheet by remember { mutableStateOf(false) }
-    var showReadHistorySheet by remember { mutableStateOf(false) }
-    var showCloudDraftsSheet by remember { mutableStateOf(false) }
-    var pmStart by remember { mutableStateOf<PrivateMailboxStart?>(null) }
-    var showPrivateMessagesSheet by remember { mutableStateOf(false) }
-    var pmInitialRecipient by remember { mutableStateOf<String?>(null) }
-    var pmInitialDraft by remember { mutableStateOf<CloudDraftItem?>(null) }
-    var showFollowSheet by remember { mutableStateOf(false) }
-    var showAboutSheet by remember { mutableStateOf(false) }
-    var showDebugDiagnosticsSheet by remember { mutableStateOf(false) }
-    var discoverHotTopics by remember { mutableStateOf<List<TopicSummary>>(emptyList()) }
-    var isLoadingDiscoverHot by remember { mutableStateOf(false) }
-    var showLogoutConfirm by remember { mutableStateOf(false) }
 
     // 认证状态与真实个人资料状态
     var authVersion by remember { mutableStateOf(0) }
@@ -2408,16 +2528,13 @@ internal fun LinDoApp(
         )
     }
     val guestReturn = remember { GuestReturn() }
-    var feature by remember { mutableStateOf<NativeFeature?>(null) }
     var isGuestMode by remember {
         mutableStateOf(guestBoot(GuestStartup.choice, wasAuthorized, GuestStartup.deferred || SavedAccounts.busy || otpExchangeInProgress))
     }
     var sessionExpiredBannerUser by remember {
         mutableStateOf(UserApiKeyAuthManager.expiredSessionUsername ?: "".takeIf { GuestStartup.choice == GuestChoice.EXPIRED })
     }
-    var guestLoginPrompt by remember { mutableStateOf<GuestLoginPrompt?>(null) }
-    var activeWebLoginUrl by remember { mutableStateOf<String?>(null) }
-    val loginPageOpen = remember(activeWebLoginUrl) { activeWebLoginUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN }
+    val loginPageOpen = remember(overlays.activeWebLoginUrl) { overlays.activeWebLoginUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN }
     val authCompleting = otpExchangeInProgress || loginPageOpen
     var fullUserProfile by remember { mutableStateOf<UserFullProfileSummary?>(UserApiKeyAuthManager.fullProfileCache) }
     var liveUnreadNotificationCount by remember {
@@ -2435,9 +2552,7 @@ internal fun LinDoApp(
             }
         }
     }
-    var editProfileRequest by remember(community) { mutableStateOf<EditProfileRequest?>(null) }
-    val showEditProfileSheet = editProfileRequest != null
-    var showAccountPreferencesSheet by remember(community) { mutableStateOf(false) }
+    LaunchedEffect(community) { overlays.resetCommunityOverlays() }
     val searchOwner = if (isAuthorized) "user:" + currentUser?.username.orEmpty().lowercase() else "guest"
     var savedGlobalSearchState by remember(searchOwner) { mutableStateOf<GlobalSearchSessionState?>(null) }
     // 移动端已拥有独立的固定帖子（Pin）浮窗胶囊模式，彻底移除顶部占地拥挤的多标签帖子条模式
@@ -2452,7 +2567,7 @@ internal fun LinDoApp(
     }
     var resumedTabView by remember(openTabs, backStackPositionTracker) { mutableStateOf<OpenTopicView?>(null) }
     LaunchedEffect(keepOpenTopics) {
-        activeTopicSummary?.let { openTabs?.open(it) }
+        feed.activeTopicSummary?.let { openTabs?.open(it) }
     }
     val feedListState = rememberLazyListState()
     val listSession = UserApiKeyAuthManager.sessionGeneration
@@ -2461,8 +2576,8 @@ internal fun LinDoApp(
     val profileList = remember(listSession, searchOwner) { LazyListState() }
     val homePinnedExpanded = remember(listSession, searchOwner) { mutableStateOf(false) }
     val attemptedPinnedOpHealIds = remember(listSession, searchOwner) { HashSet<Int>() }
-    LaunchedEffect(topics, currentSort, PinnedTopicsStore.entries) {
-        if (currentSort == FeedSortFilter.FOLLOW || topics.isEmpty() || PinnedTopicsStore.entries.isEmpty()) {
+    LaunchedEffect(topics, feed.currentSort, PinnedTopicsStore.entries) {
+        if (feed.currentSort == FeedSortFilter.FOLLOW || topics.isEmpty() || PinnedTopicsStore.entries.isEmpty()) {
             return@LaunchedEffect
         }
         val byId = topics.associateBy { it.id }
@@ -2561,41 +2676,15 @@ internal fun LinDoApp(
         if (next) isFeedPaneCollapsed = false
     }
     fun handleSplitPaneDirectionShortcut(foldLeft: Boolean): Boolean {
-        val hasBlockingModal =
-            BackNavigationBridge.hasActiveInterceptors ||
-                showGlobalSearchSheet ||
-                showCreateTopicSheet ||
-                showAuthSheet ||
-                qrLoginSheetMode != null ||
-                showSiteVerifySheet ||
-                showNotificationsSheet ||
-                showMyTopicsSheet ||
-                showActivitiesSheet ||
-                showBookmarksSheet ||
-                showPinnedTopicsSheet ||
-                showReadHistorySheet ||
-                showCloudDraftsSheet ||
-                showPrivateMessagesSheet ||
-                community.page != null ||
-                showEditProfileSheet ||
-                showFollowSheet ||
-                showAccountPreferencesSheet ||
-                showAboutSheet ||
-                showDebugDiagnosticsSheet ||
-                showBadgesCenterSheet ||
-                showAppIconPage ||
-                showLogoutConfirm ||
-                inspectedBadge != null ||
-                inspectedUsername != null ||
-                guestLoginPrompt != null ||
-                activeWebLoginUrl != null
-        if (!isWideLayout || !wideSplitEnabled || currentTab != MainTab.HOME || hasBlockingModal) {
+        val hasBlockingModal = BackNavigationBridge.hasActiveInterceptors ||
+            overlays.hasBlockingModalForSplitShortcut(community.page != null)
+        if (!isWideLayout || !feed.wideSplitEnabled || feed.currentTab != MainTab.HOME || hasBlockingModal) {
             return false
         }
         val (nextFeed, nextReader) = resolveSplitPaneArrowShortcut(
             isFeedCollapsed = isFeedPaneCollapsed,
             isReaderCollapsed = isReaderPaneCollapsed,
-            canFoldLeft = activeTopicSummary != null,
+            canFoldLeft = feed.activeTopicSummary != null,
             foldLeft = foldLeft
         )
         isFeedPaneCollapsed = nextFeed
@@ -2613,30 +2702,25 @@ internal fun LinDoApp(
             SplitPaneShortcutBridge.onDirectionShortcut = null
         }
     }
-    var pendingVerifyTargetUrl by remember { mutableStateOf("https://linux.do/challenge#lindo-verify") }
     val verifyWaiters = remember { mutableSetOf<(VerificationDialogResult) -> Unit>() }
-    var embeddedPageGeneration by remember { mutableStateOf(0L) }
-    var networkOpenedPageGeneration by remember { mutableStateOf<Long?>(null) }
-    var openingVerifyModal by remember { mutableStateOf(false) }
     fun isVerificationModalOpen(): Boolean =
-        showSiteVerifySheet ||
-            activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION } == true
-    LaunchedEffect(activeWebLoginUrl, showSiteVerifySheet) {
-        if (activeWebLoginUrl != null || showSiteVerifySheet) {
-            openingVerifyModal = false
+        overlays.showSiteVerifySheet ||
+            overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION } == true
+    LaunchedEffect(overlays.activeWebLoginUrl, overlays.showSiteVerifySheet) {
+        if (overlays.activeWebLoginUrl != null || overlays.showSiteVerifySheet) {
+            overlays.openingVerifyModal = false
         }
     }
-    var windowOtp by remember { mutableStateOf<String?>(null) }
     fun openEmbeddedPage(url: String) {
-        QrLoginManager.dismiss(windowOtp)
-        windowOtp = null
-        networkOpenedPageGeneration = null
-        embeddedPageGeneration++
+        QrLoginManager.dismiss(overlays.windowOtp)
+        overlays.windowOtp = null
+        overlays.networkOpenedPageGeneration = null
+        overlays.embeddedPageGeneration++
         if (url.endsWith("#lindo-verify", ignoreCase = true)) {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "sheet=SiteVerify")
             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify", "请求打开站点确认窗口")
         }
-        activeWebLoginUrl = url
+        overlays.activeWebLoginUrl = url
     }
     DisposableEffect(Unit) {
         val prevProvider = LinDoDiagnosticLogger.uiStateSnapshotProvider
@@ -2679,7 +2763,7 @@ internal fun LinDoApp(
                     LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                     LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
                     PlatformSessionRecovery.verifyPillVisible = false
-                    verificationFeedbackNotice = "论坛连接已恢复"
+                    overlays.verificationFeedbackNotice = "论坛连接已恢复"
                     siteVerificationRestoreVersion++
                 }
             } finally {
@@ -2700,27 +2784,27 @@ internal fun LinDoApp(
     }
 
     fun openDiagnosticChat(channel: Int) {
-        showAboutSheet = false
+        overlays.showAboutSheet = false
         community.open("https://linux.do/chat/c/-/$channel")
     }
 
     fun openFeature(item: NativeFeature) {
-        if (authCompleting || SavedAccounts.busy || showSiteVerifySheet) return
-        if (item == NativeFeature.APPS) community.open(CommunityPage.APPS.web) else feature = item
+        if (authCompleting || SavedAccounts.busy || overlays.showSiteVerifySheet) return
+        if (item == NativeFeature.APPS) community.open(CommunityPage.APPS.web) else overlays.feature = item
     }
 
     fun openWebPage(url: String) {
         resolveFeature(url)?.let { openFeature(it); return }
         rootFocusManager.clearFocus(force = true)
         rootKeyboardController?.hide()
-        guestLoginPrompt = null
+        overlays.guestLoginPrompt = null
         // Reactive "去验证" and general web links MUST always keep forceRefresh = false (never sticky!)
 
         PlatformWebLoginHost.armOneShotForceRefresh(false)
         val trimmed = url.trim()
         val isExplicitVerifyTarget = trimmed.endsWith("#lindo-verify", ignoreCase = true)
         val isSiteRecovery = trimmed.trimEnd('/').equals("https://linux.do", ignoreCase = true)
-        if ((isExplicitVerifyTarget || isSiteRecovery) && (isVerificationModalOpen() || openingVerifyModal || handleConnectionAction())) return
+        if ((isExplicitVerifyTarget || isSiteRecovery) && (isVerificationModalOpen() || overlays.openingVerifyModal || handleConnectionAction())) return
         if (isExplicitVerifyTarget || isSiteRecovery) {
             do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
             LinuxDoRepository.clearChallengeCooldown()
@@ -2730,22 +2814,22 @@ internal fun LinDoApp(
         }
         if (isExplicitVerifyTarget) {
             // Preserve the affected topic/page URL for the verification renderer while keeping
-            // activeWebLoginUrl canonical so single-flight modal guards stay invariant.
+            // overlays.activeWebLoginUrl canonical so single-flight modal guards stay invariant.
             PlatformSessionRecovery.preferredVerifyPageUrl =
                 do_.linux.lindo.core.network.AndroidVerificationEnginePolicy.resolveExplicitVerifyPageUrl(trimmed)
-            pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
-            showSiteVerifySheet = true
+            overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
+            overlays.showSiteVerifySheet = true
         } else if (isSiteRecovery) {
             PlatformSessionRecovery.preferredVerifyPageUrl = null
-            pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
-            showSiteVerifySheet = true
+            overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
+            overlays.showSiteVerifySheet = true
         } else if (hasEmbeddedWebLogin) {
             cancelPendingVerifyModalIfAny()
             openEmbeddedPage(url)
         } else {
             val normalized = trimmed.trimEnd('/')
             if (normalized.equals("https://linux.do", ignoreCase = true)) {
-                showSiteVerifySheet = true
+                overlays.showSiteVerifySheet = true
             } else {
                 UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(url)
             }
@@ -2757,9 +2841,9 @@ internal fun LinDoApp(
         subtitle: String = LinDoAuthCopy.GUEST_DEFAULT_SUBTITLE.text
     ) {
         rootKeyboardController?.hide()
-        showAuthSheet = false
-        authStatusHint = null
-        guestLoginPrompt = GuestLoginPrompt(title = title, subtitle = subtitle)
+        overlays.showAuthSheet = false
+        overlays.authStatusHint = null
+        overlays.guestLoginPrompt = GuestLoginPrompt(title = title, subtitle = subtitle)
     }
 
     fun requestGuestLogin(scenario: GuestGateScenario) {
@@ -2778,44 +2862,44 @@ internal fun LinDoApp(
             return
         }
         LinDoDiagnosticLogger.recordBreadcrumb("UI", "sheet=Auth")
-        guestLoginPrompt = null
-        authStatusHint = null
-        showAuthSheet = true
+        overlays.guestLoginPrompt = null
+        overlays.authStatusHint = null
+        overlays.showAuthSheet = true
     }
 
     fun openQrLoginInstead() {
         UserApiKeyAuthManager.cancelPendingBrowserAuthorization()
-        authStatusHint = null
-        qrLoginSheetMode = QrLoginMode.REDEEM
+        overlays.authStatusHint = null
+        overlays.qrLoginSheetMode = QrLoginMode.REDEEM
     }
 
     fun triggerBrowserOneClickLogin() {
         rootKeyboardController?.hide()
-        guestLoginPrompt = null
-        showSiteVerifySheet = false
+        overlays.guestLoginPrompt = null
+        overlays.showSiteVerifySheet = false
         // An accepted Custom Tabs intent says nothing about connectivity in the browser.
         // Keep the current login choices mounted until a verified callback takes over.
         val retainOptions = hasEmbeddedWebLogin && UserApiKeyAuthManager.openAuthTabLauncher != null
-        showAuthSheet = retainOptions && (showAuthSheet || isGuestMode)
-        authStatusHint = if (retainOptions) "系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。" else null
+        overlays.showAuthSheet = retainOptions && (overlays.showAuthSheet || isGuestMode)
+        overlays.authStatusHint = if (retainOptions) "系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。" else null
         try {
             val url = UserApiKeyAuthManager.startBrowserOneClickAuth()
             if (UserApiKeyAuthManager.openAuthTabLauncher == null &&
                 UserApiKeyAuthManager.openExternalUrlLauncher == null && hasEmbeddedWebLogin) openWebPage(url)
         } catch (_: Exception) {
-            authStatusHint = "无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。"
-            showAuthSheet = true
+            overlays.authStatusHint = "无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。"
+            overlays.showAuthSheet = true
         }
     }
 
     fun triggerPrimaryLogin() {
-        if (primaryLoginRunning || activeWebLoginUrl != null) return
+        if (primaryLoginRunning || overlays.activeWebLoginUrl != null) return
         UserApiKeyAuthManager.cancelPendingBrowserAuthorization()
         rootKeyboardController?.hide()
-        guestLoginPrompt = null
-        showAuthSheet = false
-        showSiteVerifySheet = false
-        authStatusHint = null
+        overlays.guestLoginPrompt = null
+        overlays.showAuthSheet = false
+        overlays.showSiteVerifySheet = false
+        overlays.authStatusHint = null
         val nativeLogin = PlatformSessionRecovery.loginSession
         when {
             hasEmbeddedWebLogin -> {
@@ -2835,16 +2919,16 @@ internal fun LinDoApp(
                             networkRestoreVersion++
                         } else {
                             if (SavedAccounts.adding) SavedAccounts.cancelAdd()
-                            authStatusHint = PlatformSessionRecovery.verificationMessage
+                            overlays.authStatusHint = PlatformSessionRecovery.verificationMessage
                                 ?: "登录尚未完成，请重试。"
-                            showAuthSheet = true
+                            overlays.showAuthSheet = true
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                        authStatusHint = "暂时无法打开登录，请重试或使用系统浏览器授权。"
-                        showAuthSheet = true
+                        overlays.authStatusHint = "暂时无法打开登录，请重试或使用系统浏览器授权。"
+                        overlays.showAuthSheet = true
                     } finally {
                         primaryLoginRunning = false
                     }
@@ -2860,7 +2944,7 @@ internal fun LinDoApp(
                 if (!browser && !SavedAccounts.adding) SavedAccounts.beginAdd()
                 if (browser) triggerBrowserOneClickLogin() else triggerPrimaryLogin()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { authStatusHint = "暂时无法添加账号，请重试"; showAuthSheet = true }
+            catch (_: Exception) { overlays.authStatusHint = "暂时无法添加账号，请重试"; overlays.showAuthSheet = true }
         }
     }
 
@@ -2868,7 +2952,7 @@ internal fun LinDoApp(
         scope.launch {
             try {
                 if (SavedAccounts.switchTo(username)) {
-                    showAuthSheet = false
+                    overlays.showAuthSheet = false
                     authVersion++
                 } else if (isAuthorized) {
                     addAccount()
@@ -2876,68 +2960,68 @@ internal fun LinDoApp(
                     requestGuestLogin("重新登录 LINUX DO", "该账号需要重新登录，请选择登录方式。")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { authStatusHint = "切换未完成，账号仍保存在列表中，请重试"; showAuthSheet = true }
+            catch (_: Exception) { overlays.authStatusHint = "切换未完成，账号仍保存在列表中，请重试"; overlays.showAuthSheet = true }
         }
     }
 
     fun openGlobalSearch() {
         LinDoDiagnosticLogger.recordBreadcrumb("UI", "sheet=GlobalSearch")
-        returnToGlobalSearchAfterInspect = false
-        showGlobalSearchSheet = true
+        overlays.returnToGlobalSearchAfterInspect = false
+        overlays.showGlobalSearchSheet = true
     }
 
     fun dismissCoveringSheets() {
-        showGlobalSearchSheet = false
-        returnToGlobalSearchAfterInspect = false
-        showNotificationsSheet = false
-        showMyTopicsSheet = false
-        showActivitiesSheet = false
-        showBookmarksSheet = false
-        showPinnedTopicsSheet = false
-        showReadHistorySheet = false
-        showCloudDraftsSheet = false
-        showFollowSheet = false
-        showAboutSheet = false
-        showDebugDiagnosticsSheet = false
-        showBadgesCenterSheet = false
-        badgesCenterUsername = null
-        showAppIconPage = false
-        showPrivateMessagesSheet = false
-        pmStart = null
-        qrLoginSheetMode = null
-        pmInitialRecipient = null
-        pmInitialDraft = null
-        inspectedUsername = null
-        inspectedBadge = null
+        overlays.showGlobalSearchSheet = false
+        overlays.returnToGlobalSearchAfterInspect = false
+        overlays.showNotificationsSheet = false
+        overlays.showMyTopicsSheet = false
+        overlays.showActivitiesSheet = false
+        overlays.showBookmarksSheet = false
+        overlays.showPinnedTopicsSheet = false
+        overlays.showReadHistorySheet = false
+        overlays.showCloudDraftsSheet = false
+        overlays.showFollowSheet = false
+        overlays.showAboutSheet = false
+        overlays.showDebugDiagnosticsSheet = false
+        overlays.showBadgesCenterSheet = false
+        overlays.badgesCenterUsername = null
+        overlays.showAppIconPage = false
+        overlays.showPrivateMessagesSheet = false
+        overlays.pmStart = null
+        overlays.qrLoginSheetMode = null
+        overlays.pmInitialRecipient = null
+        overlays.pmInitialDraft = null
+        overlays.inspectedUsername = null
+        overlays.inspectedBadge = null
     }
 
     fun closeMobileTopicDetail() {
-        mobileShowingDetail = false
-        val returnTarget = mobileDetailReturnSheet
-        mobileDetailReturnSheet = null
-        val originTab = returnOriginTab
-        returnOriginTab = null
+        feed.mobileShowingDetail = false
+        val returnTarget = feed.mobileDetailReturnSheet
+        feed.mobileDetailReturnSheet = null
+        val originTab = feed.returnOriginTab
+        feed.returnOriginTab = null
         if (originTab != null) {
-            currentTab = originTab
+            feed.currentTab = originTab
         }
         when (returnTarget) {
-            MobileDetailReturnSheet.GlobalSearch -> showGlobalSearchSheet = true
-            MobileDetailReturnSheet.Notifications -> showNotificationsSheet = true
-            MobileDetailReturnSheet.MyTopics -> showMyTopicsSheet = true
-            MobileDetailReturnSheet.Activities -> showActivitiesSheet = true
-            MobileDetailReturnSheet.Bookmarks -> showBookmarksSheet = true
-            MobileDetailReturnSheet.PinnedTopics -> showPinnedTopicsSheet = true
-            MobileDetailReturnSheet.ReadHistory -> showReadHistorySheet = true
-            MobileDetailReturnSheet.CloudDrafts -> showCloudDraftsSheet = true
-            MobileDetailReturnSheet.Follow -> showFollowSheet = true
+            MobileDetailReturnSheet.GlobalSearch -> overlays.showGlobalSearchSheet = true
+            MobileDetailReturnSheet.Notifications -> overlays.showNotificationsSheet = true
+            MobileDetailReturnSheet.MyTopics -> overlays.showMyTopicsSheet = true
+            MobileDetailReturnSheet.Activities -> overlays.showActivitiesSheet = true
+            MobileDetailReturnSheet.Bookmarks -> overlays.showBookmarksSheet = true
+            MobileDetailReturnSheet.PinnedTopics -> overlays.showPinnedTopicsSheet = true
+            MobileDetailReturnSheet.ReadHistory -> overlays.showReadHistorySheet = true
+            MobileDetailReturnSheet.CloudDrafts -> overlays.showCloudDraftsSheet = true
+            MobileDetailReturnSheet.Follow -> overlays.showFollowSheet = true
             is MobileDetailReturnSheet.PrivateMessages -> {
-                pmStart = PrivateMailboxStart(returnTarget.owner, mode = returnTarget.box)
-                pmInitialRecipient = null
-                pmInitialDraft = null
-                showPrivateMessagesSheet = true
+                overlays.pmStart = PrivateMailboxStart(returnTarget.owner, mode = returnTarget.box)
+                overlays.pmInitialRecipient = null
+                overlays.pmInitialDraft = null
+                overlays.showPrivateMessagesSheet = true
             }
             is MobileDetailReturnSheet.UserProfile -> {
-                inspectedUsername = returnTarget.username
+                overlays.inspectedUsername = returnTarget.username
             }
             null -> Unit
         }
@@ -2980,17 +3064,17 @@ internal fun LinDoApp(
                 topics = topics.map {
                     if (it.id == topicId) applyConfirmedFloorToSummary(it, updatedFloor) else it
                 }
-                discoverHotTopics = discoverHotTopics.map {
+                feed.discoverHotTopics = feed.discoverHotTopics.map {
                     if (it.id == topicId) applyConfirmedFloorToSummary(it, updatedFloor) else it
                 }
                 discoverList.weekly.value = discoverList.weekly.value.map {
                     if (it.id == topicId) applyConfirmedFloorToSummary(it, updatedFloor) else it
                 }
-                pendingFeedSnapshot = pendingFeedSnapshot.mapTopics {
+                feed.pendingFeedSnapshot = feed.pendingFeedSnapshot.mapTopics {
                     if (it.id == topicId) applyConfirmedFloorToSummary(it, updatedFloor) else it
                 }
-                activeTopicSummary?.takeIf { it.id == topicId }?.let { current ->
-                    activeTopicSummary = applyConfirmedFloorToSummary(current, updatedFloor)
+                feed.activeTopicSummary?.takeIf { it.id == topicId }?.let { current ->
+                    feed.activeTopicSummary = applyConfirmedFloorToSummary(current, updatedFloor)
                 }
             }
         }
@@ -3007,26 +3091,26 @@ internal fun LinDoApp(
     var unreadSyncBackoffUntilMs by remember { mutableStateOf(0L) }
 
     fun resetSessionUiState() {
-        selectedCategoryId = null
-        selectedTag = null
-        currentSort = FeedSortFilter.LATEST
-        searchQuery = ""
-        loadTopicsJob?.cancel()
-        loadMoreJob?.cancel()
-        detailLoadJob?.cancel()
+        feed.selectedCategoryId = null
+        feed.selectedTag = null
+        feed.currentSort = FeedSortFilter.LATEST
+        feed.searchQuery = ""
+        feed.loadTopicsJob?.cancel()
+        feed.loadMoreJob?.cancel()
+        feed.detailLoadJob?.cancel()
         profileSyncJob?.cancel()
         unreadSyncJob?.cancel()
-        feedGeneration++
-        isLoadingTopics = false
-        isLoadingMoreTopics = false
-        isLoadingDetail = false
-        feedError = null
-        feedErrorIsChallenge429 = false
-        loadMoreError = false
-        loadMoreErrorIsChallenge429 = false
-        currentPage = 0
-        hasMoreTopics = true
-        pendingFeedSnapshot = PendingFeedSnapshot()
+        feed.feedGeneration++
+        feed.isLoadingTopics = false
+        feed.isLoadingMoreTopics = false
+        feed.isLoadingDetail = false
+        feed.feedError = null
+        feed.feedErrorIsChallenge429 = false
+        feed.loadMoreError = false
+        feed.loadMoreErrorIsChallenge429 = false
+        feed.currentPage = 0
+        feed.hasMoreTopics = true
+        feed.pendingFeedSnapshot = PendingFeedSnapshot()
         fullUserProfile = null
         liveUnreadNotificationCount = 0
         lastProfileSyncedAtMs = 0L
@@ -3035,33 +3119,10 @@ internal fun LinDoApp(
         unreadSyncBackoffUntilMs = 0L
         serverConfirmedTopicFloors.clear()
         ScreenTrackEngine.resetSessionState()
-        showAccountPreferencesSheet = false
-        editProfileRequest = null
-        showPrivateMessagesSheet = false
-        pmStart = null
-        pmInitialRecipient = null
-        pmInitialDraft = null
-        showBookmarksSheet = false
-        showPinnedTopicsSheet = false
-        showCloudDraftsSheet = false
-        showMyTopicsSheet = false
-        showActivitiesSheet = false
-        showNotificationsSheet = false
-        showReadHistorySheet = false
-        showFollowSheet = false
-        showBadgesCenterSheet = false
-        badgesCenterUsername = null
-        showAuthSheet = false
-        guestLoginPrompt = null
-        showCreateTopicSheet = false
-        pendingNewTopicDraft = null
-        pendingReplyDraft = null
-        pendingEditDraft = null
-        inspectedUsername = null
-        inspectedBadge = null
-        mobileDetailReturnSheet = null
-        messagesSubTab = MessagesSubTab.NOTIFICATIONS
-        messagesCategoryFilter = NotificationCategoryFilter.ALL
+        overlays.resetSessionOverlays()
+        feed.mobileDetailReturnSheet = null
+        feed.messagesSubTab = MessagesSubTab.NOTIFICATIONS
+        feed.messagesCategoryFilter = NotificationCategoryFilter.ALL
     }
 
     fun syncUnreadNotificationsNow(background: Boolean = true, force: Boolean = false) {
@@ -3122,46 +3183,46 @@ internal fun LinDoApp(
     }
 
     fun loadTopics(
-        sort: FeedSortFilter = currentSort,
-        categoryId: Int? = selectedCategoryId,
-        tag: String? = selectedTag,
-        topPeriod: TopPeriodFilter = currentTopPeriod,
-        customRangeOverride: CustomTopRangeConfig? = customTopRangeConfig,
+        sort: FeedSortFilter = feed.currentSort,
+        categoryId: Int? = feed.selectedCategoryId,
+        tag: String? = feed.selectedTag,
+        topPeriod: TopPeriodFilter = feed.currentTopPeriod,
+        customRangeOverride: CustomTopRangeConfig? = feed.customTopRangeConfig,
         isManualRefresh: Boolean = false,
         excludedTopicId: Int? = null,
         suppressUpToDateNotice: Boolean = false,
         automaticRecovery: Boolean = false
     ) {
-        loadMoreJob?.cancel()
-        loadTopicsJob?.cancel()
-        feedGeneration++
+        feed.loadMoreJob?.cancel()
+        feed.loadTopicsJob?.cancel()
+        feed.feedGeneration++
         if (sort == FeedSortFilter.TOP && topPeriod == TopPeriodFilter.CUSTOM && customRangeOverride == null) {
-            isLoadingTopics = false
-            isLoadingMoreTopics = false
-            loadMoreError = false
-            feedError = null
-            feedErrorIsChallenge429 = false
-            pendingFeedSnapshot = PendingFeedSnapshot()
-            hasMoreTopics = false
+            feed.isLoadingTopics = false
+            feed.isLoadingMoreTopics = false
+            feed.loadMoreError = false
+            feed.feedError = null
+            feed.feedErrorIsChallenge429 = false
+            feed.pendingFeedSnapshot = PendingFeedSnapshot()
+            feed.hasMoreTopics = false
             return
         }
-        val hadPreviousError = feedError != null || loadMoreError
+        val hadPreviousError = feed.feedError != null || feed.loadMoreError
         val requestSession = UserApiKeyAuthManager.sessionGeneration
-        loadTopicsJob = scope.launch {
+        feed.loadTopicsJob = scope.launch {
             val previousTopId = topics.firstOrNull()?.id
             val previousTopPostsCount = topics.firstOrNull()?.postsCount
-            isLoadingTopics = true
-            isLoadingMoreTopics = false
-            loadMoreError = false
-            loadMoreErrorMessage = LinDoCommonCopy.NETWORK_ERROR.text
-            loadMoreErrorIsChallenge429 = false
-            feedError = null
-            feedErrorIsChallenge429 = false
-            refreshUpToDateNotice = false
-            pendingFeedSnapshot = PendingFeedSnapshot()
+            feed.isLoadingTopics = true
+            feed.isLoadingMoreTopics = false
+            feed.loadMoreError = false
+            feed.loadMoreErrorMessage = LinDoCommonCopy.NETWORK_ERROR.text
+            feed.loadMoreErrorIsChallenge429 = false
+            feed.feedError = null
+            feed.feedErrorIsChallenge429 = false
+            feed.refreshUpToDateNotice = false
+            feed.pendingFeedSnapshot = PendingFeedSnapshot()
             if (topics.isEmpty() || !isManualRefresh) {
-                currentPage = 0
-                hasMoreTopics = true
+                feed.currentPage = 0
+                feed.hasMoreTopics = true
             }
             try {
                 if (isManualRefresh || hadPreviousError) {
@@ -3189,9 +3250,9 @@ internal fun LinDoApp(
                     }
                 } ?: throw ApiReadException(ApiFailureKind.Connection)
                 if (requestSession == UserApiKeyAuthManager.sessionGeneration) homeReadySession = requestSession
-                currentPage = 0
+                feed.currentPage = 0
                 val fetched = page.topics
-                hasMoreTopics = page.hasMore
+                feed.hasMoreTopics = page.hasMore
                 if (fetched.isNotEmpty()) {
                     val isUnchanged = isManualRefresh &&
                         !suppressUpToDateNotice &&
@@ -3200,16 +3261,16 @@ internal fun LinDoApp(
                         fetched.first().postsCount == previousTopPostsCount
                     val filtered = if (excludedTopicId == null) fetched else fetched.filterNot { it.id == excludedTopicId }
                     topics = normalizeReadTopics(filtered)
-                    pendingFeedSnapshot = PendingFeedSnapshot(
+                    feed.pendingFeedSnapshot = PendingFeedSnapshot(
                         baselineMaxTopicId = topics.maxOfOrNull { it.id } ?: 0,
                         newTopicsOnly = sort == FeedSortFilter.LATEST && CommunityCustomization.preferences.pendingFeedNewTopicsOnly
                     )
                     lastTopicsSyncedAtMs = System.currentTimeMillis()
                     if (isUnchanged) {
-                        refreshUpToDateNotice = true
+                        feed.refreshUpToDateNotice = true
                         scope.launch {
                             delay(2200L)
-                            refreshUpToDateNotice = false
+                            feed.refreshUpToDateNotice = false
                         }
                     }
                     if (!(isManualRefresh && hadPreviousError) && topics.isNotEmpty() &&
@@ -3226,26 +3287,26 @@ internal fun LinDoApp(
             } catch (error: Exception) {
                 val apiErr = error as? ApiReadException
                 val errMsg = apiErr?.message ?: LinDoCommonCopy.LOAD_FAILED.text
-                feedErrorIsChallenge429 = apiErr?.isChallenge429 == true
+                feed.feedErrorIsChallenge429 = apiErr?.isChallenge429 == true
                 if (!isManualRefresh || topics.isEmpty()) {
                     topics = emptyList()
-                    currentPage = 0
-                    feedError = errMsg
-                    hasMoreTopics = false
+                    feed.currentPage = 0
+                    feed.feedError = errMsg
+                    feed.hasMoreTopics = false
                 } else {
                     // 手动下拉刷新失败时保留已加载列表与真实 currentPage，避免后续下滑分页误拿旧页判空锁死 hasMoreTopics
-                    feedError = errMsg
+                    feed.feedError = errMsg
                 }
             } finally {
-                if (isActive) isLoadingTopics = false
+                if (isActive) feed.isLoadingTopics = false
             }
         }
     }
 
     fun applyPendingNewTopics() {
         val nowMs = System.currentTimeMillis()
-        val snapshot = pendingFeedSnapshot
-        pendingFeedSnapshot = PendingFeedSnapshot()
+        val snapshot = feed.pendingFeedSnapshot
+        feed.pendingFeedSnapshot = PendingFeedSnapshot()
         when (val decision = resolvePendingFeedApply(snapshot, topics, nowMs)) {
             PendingFeedApplyDecision.FetchLivePageZero -> {
                 scope.launch {
@@ -3254,17 +3315,17 @@ internal fun LinDoApp(
                 loadTopics(isManualRefresh = true, suppressUpToDateNotice = true)
             }
             is PendingFeedApplyDecision.ApplyInstant -> {
-                feedGeneration++
+                feed.feedGeneration++
                 topics = normalizeReadTopics(decision.nextTopics)
-                pendingFeedSnapshot = PendingFeedSnapshot(
+                feed.pendingFeedSnapshot = PendingFeedSnapshot(
                     baselineMaxTopicId = topics.maxOfOrNull { it.id } ?: 0,
-                    newTopicsOnly = currentSort == FeedSortFilter.LATEST && CommunityCustomization.preferences.pendingFeedNewTopicsOnly
+                    newTopicsOnly = feed.currentSort == FeedSortFilter.LATEST && CommunityCustomization.preferences.pendingFeedNewTopicsOnly
                 )
                 lastTopicsSyncedAtMs = nowMs
-                if (decision.resetPageToZero || currentPage < 0) {
-                    currentPage = 0
+                if (decision.resetPageToZero || feed.currentPage < 0) {
+                    feed.currentPage = 0
                 }
-                hasMoreTopics = true
+                feed.hasMoreTopics = true
                 scope.launch {
                     feedListState.animateScrollToItem(0)
                 }
@@ -3273,72 +3334,72 @@ internal fun LinDoApp(
     }
 
     fun handleSelectSort(sort: FeedSortFilter) {
-        if (sort == currentSort) {
+        if (sort == feed.currentSort) {
             if (pendingNewCount > 0) {
                 applyPendingNewTopics()
             } else {
                 scope.launch {
                     runCatching { feedListState.animateScrollToItem(0) }
                 }
-                loadTopics(sort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+                loadTopics(sort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true)
             }
         } else {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "filter=sort:${sort.name}")
-            currentSort = sort
-            loadTopics(sort, selectedCategoryId, selectedTag, currentTopPeriod)
+            feed.currentSort = sort
+            loadTopics(sort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod)
         }
     }
 
     fun loadNextPageTopics(forcePrepareRecovery: Boolean = false, automaticRecovery: Boolean = false) {
-        if (searchQuery.isNotBlank()) return
-        if (isLoadingTopics || isLoadingMoreTopics || !hasMoreTopics) return
-        val retryingAfterError = loadMoreError || forcePrepareRecovery
-        if (!forcePrepareRecovery && loadMoreError && loadMoreErrorMessage.isSiteVerificationError()) {
+        if (feed.searchQuery.isNotBlank()) return
+        if (feed.isLoadingTopics || feed.isLoadingMoreTopics || !feed.hasMoreTopics) return
+        val retryingAfterError = feed.loadMoreError || forcePrepareRecovery
+        if (!forcePrepareRecovery && feed.loadMoreError && feed.loadMoreErrorMessage.isSiteVerificationError()) {
             openWebPage("https://linux.do/")
             return
         }
-        loadMoreJob = scope.launch {
-            isLoadingMoreTopics = true
-            loadMoreError = false
-            loadMoreErrorIsChallenge429 = false
+        feed.loadMoreJob = scope.launch {
+            feed.isLoadingMoreTopics = true
+            feed.loadMoreError = false
+            feed.loadMoreErrorIsChallenge429 = false
             try {
                 if (retryingAfterError) {
                     LinuxDoRepository.prepareForManualRecovery(explicitRetry = !automaticRecovery)
                 }
-                val nextPage = currentPage + 1
-                val activeCustomRange = customTopRangeConfig
-                val page = if (currentSort == FeedSortFilter.TOP && currentTopPeriod == TopPeriodFilter.CUSTOM && activeCustomRange != null) {
+                val nextPage = feed.currentPage + 1
+                val activeCustomRange = feed.customTopRangeConfig
+                val page = if (feed.currentSort == FeedSortFilter.TOP && feed.currentTopPeriod == TopPeriodFilter.CUSTOM && activeCustomRange != null) {
                     LinuxDoRepository.fetchCustomRangeTopTopics(
                         afterDate = activeCustomRange.afterDate,
                         beforeDate = activeCustomRange.beforeDate,
                         orderBy = activeCustomRange.orderBy.apiOrder,
-                        categorySlug = LinuxDoRepository.resolveCategorySearchSlug(selectedCategoryId),
-                        tag = selectedTag,
+                        categorySlug = LinuxDoRepository.resolveCategorySearchSlug(feed.selectedCategoryId),
+                        tag = feed.selectedTag,
                         page = nextPage + 1
                     )
                 } else {
                     LinuxDoRepository.fetchTopicsPage(
-                        path = currentSort.apiPath,
-                        categoryId = selectedCategoryId,
+                        path = feed.currentSort.apiPath,
+                        categoryId = feed.selectedCategoryId,
                         page = nextPage,
-                        tag = selectedTag,
-                        topPeriod = if (currentSort == FeedSortFilter.TOP) currentTopPeriod.apiPeriod else null
+                        tag = feed.selectedTag,
+                        topPeriod = if (feed.currentSort == FeedSortFilter.TOP) feed.currentTopPeriod.apiPeriod else null
                     )
                 }
                 val existingIds = topics.mapTo(HashSet()) { it.id }
                 topics = topics + normalizeReadTopics(page.topics.filter { existingIds.add(it.id) })
-                currentPage = nextPage
-                hasMoreTopics = page.hasMore
+                feed.currentPage = nextPage
+                feed.hasMoreTopics = page.hasMore
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 val apiErr = err as? ApiReadException
-                loadMoreErrorMessage = apiErr?.message?.takeIf { it.isNotBlank() }
+                feed.loadMoreErrorMessage = apiErr?.message?.takeIf { it.isNotBlank() }
                     ?: LinDoCommonCopy.NETWORK_ERROR.text
-                loadMoreErrorIsChallenge429 = apiErr?.isChallenge429 == true
-                loadMoreError = true
+                feed.loadMoreErrorIsChallenge429 = apiErr?.isChallenge429 == true
+                feed.loadMoreError = true
             } finally {
-                isLoadingMoreTopics = false
+                feed.isLoadingMoreTopics = false
             }
         }
     }
@@ -3351,9 +3412,9 @@ internal fun LinDoApp(
                 topicDetailUiCache.remove(eldestKey)
             }
         }
-        if (activeTopicSummary?.id == updated.id) {
-            activeTopicDetail = updated
-            activeTopicSummary = activeTopicSummary?.let { cur ->
+        if (feed.activeTopicSummary?.id == updated.id) {
+            feed.activeTopicDetail = updated
+            feed.activeTopicSummary = feed.activeTopicSummary?.let { cur ->
                 cur.copy(
                     title = updated.title.ifBlank { cur.title },
                     categoryId = updated.categoryId.takeIf { it > 0 } ?: cur.categoryId,
@@ -3379,7 +3440,7 @@ internal fun LinDoApp(
     }
 
     fun appendLiveReplies(topicId: Int, posts: List<PostItemModel>) {
-        val current = activeTopicDetail?.takeIf { activeTopicSummary?.id == topicId && it.id == topicId } ?: return
+        val current = feed.activeTopicDetail?.takeIf { feed.activeTopicSummary?.id == topicId && it.id == topicId } ?: return
         val merged = do_.linux.lindo.core.model.TopicTailRefresh.mergeLiveReplies(current, posts)
         if (merged !== current) syncUpdatedTopicDetail(merged)
     }
@@ -3413,15 +3474,15 @@ internal fun LinDoApp(
             !bypassCache &&
             targetPostNumber == null &&
             isWideLayout &&
-            currentTab == MainTab.HOME &&
-            activeTopicSummary?.id == topic.id &&
-            activeTopicDetail != null &&
-            activeTopicDetail?.loadError == null &&
-            activeTopicDetail?.unavailable != true
+            feed.currentTab == MainTab.HOME &&
+            feed.activeTopicSummary?.id == topic.id &&
+            feed.activeTopicDetail != null &&
+            feed.activeTopicDetail?.loadError == null &&
+            feed.activeTopicDetail?.unavailable != true
         ) {
             return
         }
-        if (!bypassComposerGuard && activeTopicSummary != null && activeTopicSummary?.id != topic.id) {
+        if (!bypassComposerGuard && feed.activeTopicSummary != null && feed.activeTopicSummary?.id != topic.id) {
             dismissCoveringSheets()
             readerComposerExitInterceptor.guardNavigation {
                 openTopic(
@@ -3440,14 +3501,14 @@ internal fun LinDoApp(
             }
             return
         }
-        val prevActive = activeTopicSummary
+        val prevActive = feed.activeTopicSummary
         if (pushBackStack && prevActive != null && prevActive.id != topic.id) {
             topicBackStack.push(
                 TopicReaderBackStack.Entry(
                     summary = prevActive,
                     view = activePositionStore.view(prevActive.id),
                     floor = activePositionStore.floor(prevActive.id),
-                    returnSheet = mobileDetailReturnSheet
+                    returnSheet = feed.mobileDetailReturnSheet
                 )
             )
         } else if (explicitRestoredView == null && !pushBackStack && !isManualRetry && !automaticRecovery && prevActive?.id != topic.id) {
@@ -3475,37 +3536,37 @@ internal fun LinDoApp(
             backStackPositionTracker.retainOnly(setOf(topic.id) + topicBackStack.topicIds())
             backStackPositionTracker.open(topic)
         }
-        val hadDetailError = activeTopicSummary?.id == topic.id && activeTopicDetail?.loadError != null
-        val wasMobileShowingDetail = mobileShowingDetail
-        detailLoadJob?.cancel()
-        val preDismissTab = currentTab
+        val hadDetailError = feed.activeTopicSummary?.id == topic.id && feed.activeTopicDetail?.loadError != null
+        val wasMobileShowingDetail = feed.mobileShowingDetail
+        feed.detailLoadJob?.cancel()
+        val preDismissTab = feed.currentTab
         // Dismiss any full-screen overlay sheets so the Topic Reader is never hidden underneath (C5)
         dismissCoveringSheets()
         if (returnSheet != null) {
             if (isWideLayout && preDismissTab != MainTab.HOME) {
-                returnOriginTab = preDismissTab
+                feed.returnOriginTab = preDismissTab
             } else if (!isWideLayout) {
-                returnOriginTab = null
+                feed.returnOriginTab = null
             }
-            mobileDetailReturnSheet = returnSheet
+            feed.mobileDetailReturnSheet = returnSheet
         } else if (explicitRestoredView != null || pushBackStack) {
             // Preserve existing mobileDetailReturnSheet across in-reader back stack transitions
         } else if (isWideLayout || !wasMobileShowingDetail) {
-            mobileDetailReturnSheet = null
-            returnOriginTab = null
+            feed.mobileDetailReturnSheet = null
+            feed.returnOriginTab = null
         }
         val savedView = explicitRestoredView ?: if (resumeTab) openTabs?.view(topic.id) else null
         resumedTabView = savedView
         if (savedView != null) {
-            targetFloorJumpNonce++
-            activeTopicSummary = topic
-            activeTargetPostNumber = null
-            activeResumedFromHistory = false
-            activeTargetFocusFooter = false
-            activeTopicDetail = savedView.detail
-            isLoadingDetail = false
-            if (isWideLayout) currentTab = MainTab.HOME
-            mobileShowingDetail = true
+            feed.targetFloorJumpNonce++
+            feed.activeTopicSummary = topic
+            feed.activeTargetPostNumber = null
+            feed.activeResumedFromHistory = false
+            feed.activeTargetFocusFooter = false
+            feed.activeTopicDetail = savedView.detail
+            feed.isLoadingDetail = false
+            if (isWideLayout) feed.currentTab = MainTab.HOME
+            feed.mobileShowingDetail = true
             return
         }
         val nowOpenMs = System.currentTimeMillis()
@@ -3534,37 +3595,37 @@ internal fun LinDoApp(
                     "Nav",
                     "openTopic(topicId=${topic.id}, cacheHit=true, resumed=$resumedFromHistory, hasTargetFloor=${destinationFloor != null})"
                 )
-                targetFloorJumpNonce++
-                activeTopicSummary = topic
-                activeTargetPostNumber = destinationFloor
-                activeResumedFromHistory = resumedFromHistory
-                activeTargetFocusFooter = false
-                activeTopicDetail = cachedEntry.second
-                isLoadingDetail = false
-                if (isWideLayout) currentTab = MainTab.HOME
-                mobileShowingDetail = true
+                feed.targetFloorJumpNonce++
+                feed.activeTopicSummary = topic
+                feed.activeTargetPostNumber = destinationFloor
+                feed.activeResumedFromHistory = resumedFromHistory
+                feed.activeTargetFocusFooter = false
+                feed.activeTopicDetail = cachedEntry.second
+                feed.isLoadingDetail = false
+                if (isWideLayout) feed.currentTab = MainTab.HOME
+                feed.mobileShowingDetail = true
                 return
             }
         }
-        val keepReader = isManualRetry && (isWideLayout || wasMobileShowingDetail) && activeTopicSummary?.id == topic.id && activeTopicDetail?.posts?.isNotEmpty() == true
+        val keepReader = isManualRetry && (isWideLayout || wasMobileShowingDetail) && feed.activeTopicSummary?.id == topic.id && feed.activeTopicDetail?.posts?.isNotEmpty() == true
         if (!keepReader) {
-            targetFloorJumpNonce++
-            activeTopicDetail = null
+            feed.targetFloorJumpNonce++
+            feed.activeTopicDetail = null
         }
-        activeTopicSummary = topic
-        activeTargetPostNumber = destinationFloor
-        activeResumedFromHistory = resumedFromHistory
-        activeTargetFocusFooter = focusPostFooter
+        feed.activeTopicSummary = topic
+        feed.activeTargetPostNumber = destinationFloor
+        feed.activeResumedFromHistory = resumedFromHistory
+        feed.activeTargetFocusFooter = focusPostFooter
         LinDoDiagnosticLogger.recordBreadcrumb(
             "Nav",
             "openTopic(topicId=${topic.id}, cacheHit=false, resumed=$resumedFromHistory, hasTargetFloor=${destinationFloor != null}, retry=$isManualRetry)"
         )
-        if (isWideLayout) currentTab = MainTab.HOME
-        mobileShowingDetail = true
+        if (isWideLayout) feed.currentTab = MainTab.HOME
+        feed.mobileShowingDetail = true
         val prevOpenMs = lastTopicOpenDispatchedAtMs
         lastTopicOpenDispatchedAtMs = nowOpenMs
-        detailLoadJob = scope.launch {
-            isLoadingDetail = true
+        feed.detailLoadJob = scope.launch {
+            feed.isLoadingDetail = true
             try {
                 if (!isManualRetry && !hadDetailError && prevOpenMs > 0L && nowOpenMs - prevOpenMs < 320L) {
                     delay(95L)
@@ -3588,8 +3649,8 @@ internal fun LinDoApp(
                     LinuxDoRepository.fetchTopicDetail(topic.id, topic, trackVisit = false)
                 } else result
                 if (fellBackFromMissingFloor && !loaded.unavailable) {
-                    activeTargetPostNumber = null
-                    activeResumedFromHistory = false
+                    feed.activeTargetPostNumber = null
+                    feed.activeResumedFromHistory = false
                     do_.linux.lindo.core.site.TopicLastViewedFloorStore.remove(topic.id, persistNow = true)
                 }
                 if (!loaded.unavailable && loaded.loadError == null && loaded.posts.isNotEmpty()) {
@@ -3633,10 +3694,10 @@ internal fun LinDoApp(
                         }
                     }
                 }
-                if (activeTopicSummary?.id == topic.id && !(keepReader && loaded.loadError != null)) activeTopicDetail = loaded
+                if (feed.activeTopicSummary?.id == topic.id && !(keepReader && loaded.loadError != null)) feed.activeTopicDetail = loaded
             } finally {
-                if (kotlinx.coroutines.currentCoroutineContext().isActive && activeTopicSummary?.id == topic.id) {
-                    isLoadingDetail = false
+                if (kotlinx.coroutines.currentCoroutineContext().isActive && feed.activeTopicSummary?.id == topic.id) {
+                    feed.isLoadingDetail = false
                 }
             }
         }
@@ -3646,7 +3707,7 @@ internal fun LinDoApp(
         if (!topicBackStack.isNotEmpty) return false
         readerComposerExitInterceptor.guardNavigation {
             val prev = topicBackStack.pop() ?: return@guardNavigation
-            mobileDetailReturnSheet = prev.returnSheet
+            feed.mobileDetailReturnSheet = prev.returnSheet
             openTopic(
                 topic = prev.summary,
                 targetPostNumber = if (prev.view == null) prev.floor else null,
@@ -3659,7 +3720,7 @@ internal fun LinDoApp(
     }
 
     fun closeTopic(id: Int) {
-        if (activeTopicSummary?.id != id) {
+        if (feed.activeTopicSummary?.id != id) {
             openTabs?.remove(id)
             topicBackStack.removeTopic(id)
             return
@@ -3675,35 +3736,34 @@ internal fun LinDoApp(
                 openTopic(neighbour, bypassComposerGuard = true, resumeTab = true)
             } else {
                 readerClosed = true
-                detailLoadJob?.cancel()
+                feed.detailLoadJob?.cancel()
                 resumedTabView = null
-                activeTopicSummary = null
-                activeTopicDetail = null
-                activeTargetPostNumber = null
-                isLoadingDetail = false
+                feed.activeTopicSummary = null
+                feed.activeTopicDetail = null
+                feed.activeTargetPostNumber = null
+                feed.isLoadingDetail = false
                 isFeedPaneCollapsed = false
                 collapseEmptyReaderPane()
-                if (mobileShowingDetail) closeMobileTopicDetail()
+                if (feed.mobileShowingDetail) closeMobileTopicDetail()
             }
         }
     }
 
-    var showCloseAllTabsConfirm by remember { mutableStateOf(false) }
     fun performCloseAllTopics() {
         readerComposerExitInterceptor.guardNavigation {
             topicBackStack.clear()
             openTabs?.clearAll()
             backStackPositionTracker.clearAll()
             readerClosed = true
-            detailLoadJob?.cancel()
+            feed.detailLoadJob?.cancel()
             resumedTabView = null
-            activeTopicSummary = null
-            activeTopicDetail = null
-            activeTargetPostNumber = null
-            isLoadingDetail = false
+            feed.activeTopicSummary = null
+            feed.activeTopicDetail = null
+            feed.activeTargetPostNumber = null
+            feed.isLoadingDetail = false
             isFeedPaneCollapsed = false
             collapseEmptyReaderPane()
-            if (mobileShowingDetail) closeMobileTopicDetail()
+            if (feed.mobileShowingDetail) closeMobileTopicDetail()
         }
     }
     fun requestCloseAllTopics() {
@@ -3715,13 +3775,13 @@ internal fun LinDoApp(
                 d.topicId != null && d.topicId in openIds && d.hasContent
             }
         if (hasSavedDraft) {
-            showCloseAllTabsConfirm = true
+            overlays.showCloseAllTabsConfirm = true
         } else {
             performCloseAllTopics()
         }
     }
 
-    val closeSingleTopic: (() -> Unit)? = activeTopicSummary?.takeUnless { keepOpenTopics }?.let { topic ->
+    val closeSingleTopic: (() -> Unit)? = feed.activeTopicSummary?.takeUnless { keepOpenTopics }?.let { topic ->
         { closeTopic(topic.id) }
     }
     val topicBar: (@Composable (Int?) -> Unit)? = openTabs?.let { tabs ->
@@ -3738,39 +3798,39 @@ internal fun LinDoApp(
 
     fun switchMainTabSafely(targetTab: MainTab, fromNavigation: Boolean = true) {
         val hadCoveringProfileSubPage =
-            showMyTopicsSheet ||
-                showActivitiesSheet ||
-                showBookmarksSheet ||
-                showReadHistorySheet ||
-                showCloudDraftsSheet ||
-                showFollowSheet ||
-                showAboutSheet ||
-                showDebugDiagnosticsSheet ||
-                showBadgesCenterSheet ||
-                showAppIconPage
+            overlays.showMyTopicsSheet ||
+                overlays.showActivitiesSheet ||
+                overlays.showBookmarksSheet ||
+                overlays.showReadHistorySheet ||
+                overlays.showCloudDraftsSheet ||
+                overlays.showFollowSheet ||
+                overlays.showAboutSheet ||
+                overlays.showDebugDiagnosticsSheet ||
+                overlays.showBadgesCenterSheet ||
+                overlays.showAppIconPage
         if (fromNavigation && hadCoveringProfileSubPage) {
             dismissCoveringSheets()
         }
-        if (fromNavigation && targetTab != currentTab) {
-            if (currentTab == MainTab.MESSAGES) {
+        if (fromNavigation && targetTab != feed.currentTab) {
+            if (feed.currentTab == MainTab.MESSAGES) {
                 messageLists.markLeftMessagesTab()
             }
-            mobileDetailReturnSheet = null
-            returnOriginTab = null
+            feed.mobileDetailReturnSheet = null
+            feed.returnOriginTab = null
         }
         if (fromNavigation && isAuthorized && targetTab == MainTab.MESSAGES &&
-            currentTab == MainTab.MESSAGES && (isWideLayout || !mobileShowingDetail)
+            feed.currentTab == MainTab.MESSAGES && (isWideLayout || !feed.mobileShowingDetail)
         ) {
             messageLists.reselectNonce++
         }
-        if (currentTab == targetTab) {
-            if (!isWideLayout && mobileShowingDetail) {
-                mobileShowingDetail = false
-                mobileDetailReturnSheet = null
+        if (feed.currentTab == targetTab) {
+            if (!isWideLayout && feed.mobileShowingDetail) {
+                feed.mobileShowingDetail = false
+                feed.mobileDetailReturnSheet = null
                 lastHomeTabTapAtMs = 0L
                 return
             }
-            mobileDetailReturnSheet = null
+            feed.mobileDetailReturnSheet = null
             if (isFeedPaneCollapsed) isFeedPaneCollapsed = false
             if (targetTab == MainTab.PROFILE && !hadCoveringProfileSubPage) {
                 if (profileList.firstVisibleItemIndex > 0 || profileList.firstVisibleItemScrollOffset > 0) {
@@ -3791,10 +3851,10 @@ internal fun LinDoApp(
                             runCatching { feedListState.animateScrollToItem(0) }
                         }
                         loadTopics(
-                            currentSort,
-                            selectedCategoryId,
-                            selectedTag,
-                            currentTopPeriod,
+                            feed.currentSort,
+                            feed.selectedCategoryId,
+                            feed.selectedTag,
+                            feed.currentTopPeriod,
                             isManualRefresh = true
                         )
                     }
@@ -3806,31 +3866,31 @@ internal fun LinDoApp(
                         }
                     }
                 }
-            } else if (isReaderPaneCollapsed && activeTopicSummary != null) {
+            } else if (isReaderPaneCollapsed && feed.activeTopicSummary != null) {
                 isReaderPaneCollapsed = false
             }
             return
         }
         lastHomeTabTapAtMs = 0L
-        if (isWideLayout && currentTab == MainTab.HOME) {
+        if (isWideLayout && feed.currentTab == MainTab.HOME) {
             readerComposerExitInterceptor.guardNavigation {
                 LinDoDiagnosticLogger.recordBreadcrumb("UI", "tab=${targetTab.name}")
-                mobileShowingDetail = false
-                mobileDetailReturnSheet = null
-                currentTab = targetTab
+                feed.mobileShowingDetail = false
+                feed.mobileDetailReturnSheet = null
+                feed.currentTab = targetTab
             }
         } else {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "tab=${targetTab.name}")
-            mobileShowingDetail = false
-            mobileDetailReturnSheet = null
-            currentTab = targetTab
+            feed.mobileShowingDetail = false
+            feed.mobileDetailReturnSheet = null
+            feed.currentTab = targetTab
         }
     }
 
     LaunchedEffect(isWideLayout) {
-        if (isWideLayout && mobileShowingDetail && activeTopicSummary != null && currentTab != MainTab.HOME) {
-            mobileDetailReturnSheet = null
-            currentTab = MainTab.HOME
+        if (isWideLayout && feed.mobileShowingDetail && feed.activeTopicSummary != null && feed.currentTab != MainTab.HOME) {
+            feed.mobileDetailReturnSheet = null
+            feed.currentTab = MainTab.HOME
         }
     }
 
@@ -3865,23 +3925,23 @@ internal fun LinDoApp(
         PlatformSessionRecovery.openEmbeddedVerifyModal = { onResult ->
             val target = "https://linux.do/challenge#lindo-verify"
             if (PlatformSessionRecovery.forumConnection.stage != ForumConnectionStage.Idle ||
-                (activeWebLoginUrl != null && activeWebLoginUrl != target)
+                (overlays.activeWebLoginUrl != null && overlays.activeWebLoginUrl != target)
             ) {
                 onResult(VerificationDialogResult.Unavailable)
             } else {
                 verifyWaiters.add(onResult)
-                if (activeWebLoginUrl != target) {
+                if (overlays.activeWebLoginUrl != target) {
                     PlatformWebLoginHost.armOneShotForceRefresh(false)
-                    pendingVerifyTargetUrl = target
-                    if (hasEmbeddedWebLogin) openEmbeddedPage(target) else showSiteVerifySheet = true
-                    networkOpenedPageGeneration = embeddedPageGeneration
+                    overlays.pendingVerifyTargetUrl = target
+                    if (hasEmbeddedWebLogin) openEmbeddedPage(target) else overlays.showSiteVerifySheet = true
+                    overlays.networkOpenedPageGeneration = overlays.embeddedPageGeneration
                 }
             }
-            val generation = embeddedPageGeneration
+            val generation = overlays.embeddedPageGeneration
             val detach: () -> Unit = {
-                if (verifyWaiters.remove(onResult) && verifyWaiters.isEmpty() && generation == networkOpenedPageGeneration) {
-                    if (activeWebLoginUrl == target) activeWebLoginUrl = null
-                    showSiteVerifySheet = false
+                if (verifyWaiters.remove(onResult) && verifyWaiters.isEmpty() && generation == overlays.networkOpenedPageGeneration) {
+                    if (overlays.activeWebLoginUrl == target) overlays.activeWebLoginUrl = null
+                    overlays.showSiteVerifySheet = false
                 }
             }
             detach
@@ -3889,15 +3949,15 @@ internal fun LinDoApp(
         PlatformSessionRecovery.onSilentVerifyPassed = {
             do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
             PlatformSessionRecovery.verifyPillVisible = false
-            lastSiteVerifiedAtMs = System.currentTimeMillis()
+            overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
             siteVerificationRestoreVersion++
         }
         PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume = {
-            if (activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
-                do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION || showSiteVerifySheet || verifyWaiters.isNotEmpty()) {
-                if (activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
-                    do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION) activeWebLoginUrl = null
-                showSiteVerifySheet = false
+            if (overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
+                do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION || overlays.showSiteVerifySheet || verifyWaiters.isNotEmpty()) {
+                if (overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
+                    do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION) overlays.activeWebLoginUrl = null
+                overlays.showSiteVerifySheet = false
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 finishVerifyWaiters(VerificationDialogResult.Expired)
             }
@@ -3918,32 +3978,32 @@ internal fun LinDoApp(
         ) {
             return@LaunchedEffect
         }
-        val shouldRetryLoadMore = loadMoreError && isSafeCanaryRecoverableError(loadMoreErrorMessage)
-        val hasRecoverableFeedError = (isAuthorized || isGuestMode) && !isLoadingTopics && isSafeCanaryRecoverableError(feedError)
-        val currentSummary = activeTopicSummary
-        val currentDetailErr = activeTopicDetail?.loadError
+        val shouldRetryLoadMore = feed.loadMoreError && isSafeCanaryRecoverableError(feed.loadMoreErrorMessage)
+        val hasRecoverableFeedError = (isAuthorized || isGuestMode) && !feed.isLoadingTopics && isSafeCanaryRecoverableError(feed.feedError)
+        val currentSummary = feed.activeTopicSummary
+        val currentDetailErr = feed.activeTopicDetail?.loadError
         val hasRecoverableDetailError = (isAuthorized || isGuestMode) &&
-            (mobileShowingDetail || isWideLayout) &&
+            (feed.mobileShowingDetail || isWideLayout) &&
             currentSummary != null &&
-            !isLoadingDetail &&
-            activeTopicDetail?.posts.isNullOrEmpty() &&
+            !feed.isLoadingDetail &&
+            feed.activeTopicDetail?.posts.isNullOrEmpty() &&
             isSafeCanaryRecoverableError(currentDetailErr)
 
-        val canRetryLoadMore = shouldRetryLoadMore && (isAuthorized || isGuestMode) && !isLoadingTopics && !isLoadingMoreTopics && topics.isNotEmpty()
+        val canRetryLoadMore = shouldRetryLoadMore && (isAuthorized || isGuestMode) && !feed.isLoadingTopics && !feed.isLoadingMoreTopics && topics.isNotEmpty()
         val hadRecoverableForegroundError = hasRecoverableDetailError || hasRecoverableFeedError || canRetryLoadMore
 
         // 错峰恢复：先只恢复用户当前眼睛正在看的 1 个主视图，彻底避免切网瞬间齐射 4~6 个请求触发 Cloudflare 429 限流
         when {
             hasRecoverableDetailError -> {
-                currentSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
+                currentSummary?.let { openTopic(it, feed.activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
             }
             hasRecoverableFeedError -> {
-                if (topics.isNotEmpty()) feedError = null
-                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
+                if (topics.isNotEmpty()) feed.feedError = null
+                loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
             }
             canRetryLoadMore -> {
-                loadMoreError = false
-                loadMoreErrorMessage = LinDoCommonCopy.NETWORK_ERROR.text
+                feed.loadMoreError = false
+                feed.loadMoreErrorMessage = LinDoCommonCopy.NETWORK_ERROR.text
                 loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
             }
         }
@@ -3958,7 +4018,7 @@ internal fun LinDoApp(
         ) {
             return@LaunchedEffect
         }
-        if (isAuthorized && feedError == null) {
+        if (isAuthorized && feed.feedError == null) {
             syncUnreadNotificationsNow(background = true, force = false)
         }
     }
@@ -3966,44 +4026,44 @@ internal fun LinDoApp(
     // Observe a reading context for its lifetime. Clearing an error while fetching must not
     // cancel the retry loop and give the same failed read a fresh three-attempt budget.
     LaunchedEffect(
-        UserApiKeyAuthManager.sessionGeneration, isAuthorized, isGuestMode, currentTab,
-        activeTopicSummary?.id, activeTargetPostNumber, mobileShowingDetail, isWideLayout,
-        selectedCategoryId, selectedTag, currentSort, currentTopPeriod, currentPage
+        UserApiKeyAuthManager.sessionGeneration, isAuthorized, isGuestMode, feed.currentTab,
+        feed.activeTopicSummary?.id, feed.activeTargetPostNumber, feed.mobileShowingDetail, isWideLayout,
+        feed.selectedCategoryId, feed.selectedTag, feed.currentSort, feed.currentTopPeriod, feed.currentPage
     ) {
         if (!isAuthorized && !isGuestMode) return@LaunchedEffect
         fun failedRead(): RecoverableRead? = when {
-            (mobileShowingDetail || isWideLayout) && activeTopicSummary != null &&
-                activeTopicDetail?.posts.isNullOrEmpty() &&
-                isSafeCanaryRecoverableError(activeTopicDetail?.loadError) -> RecoverableRead.TOPIC
-            currentTab == MainTab.HOME && isSafeCanaryRecoverableError(feedError) -> RecoverableRead.FEED
-            currentTab == MainTab.HOME && loadMoreError && topics.isNotEmpty() &&
-                isSafeCanaryRecoverableError(loadMoreErrorMessage) -> RecoverableRead.NEXT_PAGE
+            (feed.mobileShowingDetail || isWideLayout) && feed.activeTopicSummary != null &&
+                feed.activeTopicDetail?.posts.isNullOrEmpty() &&
+                isSafeCanaryRecoverableError(feed.activeTopicDetail?.loadError) -> RecoverableRead.TOPIC
+            feed.currentTab == MainTab.HOME && isSafeCanaryRecoverableError(feed.feedError) -> RecoverableRead.FEED
+            feed.currentTab == MainTab.HOME && feed.loadMoreError && topics.isNotEmpty() &&
+                isSafeCanaryRecoverableError(feed.loadMoreErrorMessage) -> RecoverableRead.NEXT_PAGE
             else -> null
         }
         observeReadRecovery(::failedRead) { target, attempt ->
             androidx.compose.runtime.snapshotFlow {
-                !isLoadingTopics && !isLoadingMoreTopics && !isLoadingDetail
+                !feed.isLoadingTopics && !feed.isLoadingMoreTopics && !feed.isLoadingDetail
             }.first { it }
             if (failedRead() != target || !do_.linux.lindo.core.connect.UserPresenceService.isForeground ||
-                activeWebLoginUrl != null || showSiteVerifySheet || NetworkRecoveryPolicy.verifying ||
+                overlays.activeWebLoginUrl != null || overlays.showSiteVerifySheet || NetworkRecoveryPolicy.verifying ||
                 LinuxDoRepository.isRateLimitedNow() || LinuxDoRepository.isChallengeCooldownActive()
             ) return@observeReadRecovery false
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK, "RecoveryCanary",
-                "Single-flight auto-recovery probe ($target, topic=${activeTopicSummary?.id}, attempt=$attempt/3)"
+                "Single-flight auto-recovery probe ($target, topic=${feed.activeTopicSummary?.id}, attempt=$attempt/3)"
             )
             val job = when (target) {
                 RecoverableRead.TOPIC -> {
-                    activeTopicSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
-                    detailLoadJob
+                    feed.activeTopicSummary?.let { openTopic(it, feed.activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
+                    feed.detailLoadJob
                 }
                 RecoverableRead.FEED -> {
-                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
-                    loadTopicsJob
+                    loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
+                    feed.loadTopicsJob
                 }
                 RecoverableRead.NEXT_PAGE -> {
                     loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
-                    loadMoreJob
+                    feed.loadMoreJob
                 }
             }
             job?.join()
@@ -4014,30 +4074,30 @@ internal fun LinDoApp(
     LaunchedEffect(siteVerificationRestoreVersion) {
         if (siteVerificationRestoreVersion == 0) return@LaunchedEffect
         if ((!isAuthorized && !isGuestMode) || LinuxDoRepository.hasActiveServerRateLimitWait()) return@LaunchedEffect
-        val summary = activeTopicSummary
-        val detailNeedsReload = activeTopicDetail?.let { detail ->
+        val summary = feed.activeTopicSummary
+        val detailNeedsReload = feed.activeTopicDetail?.let { detail ->
             detail.loadError.isVerificationRecoverableError(detail.loadErrorIsChallenge429)
         } == true
-        val feedNeedsReload = feedError.isVerificationRecoverableError(feedErrorIsChallenge429)
-        val loadMoreNeedsReload = loadMoreErrorMessage.isVerificationRecoverableError(loadMoreErrorIsChallenge429)
-        val detailVisible = (mobileShowingDetail && !isWideLayout) || (isWideLayout && currentTab == MainTab.HOME)
-        val reloadDetail = detailVisible && summary != null && !isLoadingDetail && detailNeedsReload
-        val reloadFeed = currentTab == MainTab.HOME && (isWideLayout || !mobileShowingDetail) && !isLoadingTopics && feedNeedsReload
-        val reloadLoadMore = currentTab == MainTab.HOME && !reloadFeed && (isWideLayout || !mobileShowingDetail) && loadMoreError && !isLoadingMoreTopics && loadMoreNeedsReload
+        val feedNeedsReload = feed.feedError.isVerificationRecoverableError(feed.feedErrorIsChallenge429)
+        val loadMoreNeedsReload = feed.loadMoreErrorMessage.isVerificationRecoverableError(feed.loadMoreErrorIsChallenge429)
+        val detailVisible = (feed.mobileShowingDetail && !isWideLayout) || (isWideLayout && feed.currentTab == MainTab.HOME)
+        val reloadDetail = detailVisible && summary != null && !feed.isLoadingDetail && detailNeedsReload
+        val reloadFeed = feed.currentTab == MainTab.HOME && (isWideLayout || !feed.mobileShowingDetail) && !feed.isLoadingTopics && feedNeedsReload
+        val reloadLoadMore = feed.currentTab == MainTab.HOME && !reloadFeed && (isWideLayout || !feed.mobileShowingDetail) && feed.loadMoreError && !feed.isLoadingMoreTopics && loadMoreNeedsReload
         if (reloadDetail) {
-            openTopic(summary!!, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true)
+            openTopic(summary!!, feed.activeTargetPostNumber, isManualRetry = true, automaticRecovery = true)
         }
         if (reloadFeed || reloadLoadMore) {
             if (reloadDetail) {
-                val read = detailLoadJob
+                val read = feed.detailLoadJob
                 read?.join()
-                if (read !== detailLoadJob || currentTab != MainTab.HOME ||
-                    activeTopicDetail?.loadError != null || LinuxDoRepository.isRateLimitedNow() ||
+                if (read !== feed.detailLoadJob || feed.currentTab != MainTab.HOME ||
+                    feed.activeTopicDetail?.loadError != null || LinuxDoRepository.isRateLimitedNow() ||
                     LinuxDoRepository.isChallengeCooldownActive() || NetworkRecoveryPolicy.verifying
                 ) return@LaunchedEffect
             }
             if (reloadFeed) {
-                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
+                loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
             } else if (reloadLoadMore) {
                 loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
             }
@@ -4056,11 +4116,11 @@ internal fun LinDoApp(
                 if (UserApiKeyAuthManager.isAuthorized() && !SavedAccounts.adding) SavedAccounts.beginAdd()
                 if (otp.isNotBlank() && hasEmbeddedWebLogin && platformOwnsVerification) {
                     if (!SavedAccounts.adding) UserApiKeyAuthManager.onPrepareFreshAuthExchange?.invoke()
-                    showAuthSheet = false
-                    authStatusHint = null
+                    overlays.showAuthSheet = false
+                    overlays.authStatusHint = null
                     val segment = java.net.URLEncoder.encode(otp, "UTF-8").replace("+", "%20")
                     openWebPage("https://linux.do/session/otp/$segment")
-                    windowOtp = otp
+                    overlays.windowOtp = otp
                     LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "已打开站点的一次性授权确认页")
                     return@collect
                 }
@@ -4093,12 +4153,12 @@ internal fun LinDoApp(
                 }
                 if (redeemed) {
                     // Reauthorizing the same cached account is still a completed login.
-                    authStatusHint = null
-                    showAuthSheet = false
-                    showSiteVerifySheet = false
-                    guestLoginPrompt = null
+                    overlays.authStatusHint = null
+                    overlays.showAuthSheet = false
+                    overlays.showSiteVerifySheet = false
+                    overlays.guestLoginPrompt = null
                     cancelPendingVerifyModalIfAny()
-                    activeWebLoginUrl = null
+                    overlays.activeWebLoginUrl = null
                     isGuestMode = false
                     authVersion++
                     LinuxDoRepository.prepareForManualRecovery()
@@ -4107,43 +4167,43 @@ internal fun LinDoApp(
                 } else if (sessionAccepted && UserApiKeyAuthManager.isAuthorized()) {
                     // OTP 已兑换且会话 Cookie 已就位（仅资料拉取暂未成功，如首装撞 Cloudflare）：
                     // 直接进入 App，绝不停留在登录页；确有站点验证时再原位展开验证。
-                    authStatusHint = null
-                    showAuthSheet = false
-                    guestLoginPrompt = null
+                    overlays.authStatusHint = null
+                    overlays.showAuthSheet = false
+                    overlays.guestLoginPrompt = null
                     cancelPendingVerifyModalIfAny()
-                    activeWebLoginUrl = null
+                    overlays.activeWebLoginUrl = null
                     isGuestMode = false
                     authVersion++
                     networkRestoreVersion++
                 } else if (otpRejected) {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    authStatusHint = "授权令牌无效或已过期，请重新点击浏览器授权。"
-                    showAuthSheet = true
+                    overlays.authStatusHint = "授权令牌无效或已过期，请重新点击浏览器授权。"
+                    overlays.showAuthSheet = true
                 } else if (sessionAccepted) {
                     // OTP 已被服务端接受，但会话同步未完成：绝不回放一次性 /session/otp
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
-                    showAuthSheet = true
+                    overlays.authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
+                    overlays.showAuthSheet = true
                 } else if (needsLoginVerification && hasEmbeddedWebLogin && !verifyAttemptedAndFailed && verifyHandler == null && !LinuxDoRepository.isRateLimitedNow()) {
                     openWebPage("https://linux.do/session/otp/$otp")
-                    windowOtp = otp
+                    overlays.windowOtp = otp
                 } else {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    authStatusHint = when {
+                    overlays.authStatusHint = when {
                         LinuxDoRepository.isRateLimitedNow() -> "站点暂时限流，请稍后重新授权。"
                         challenged -> PlatformSessionRecovery.verificationMessage ?: "站点仍需安全确认，请稍后重新授权。"
                         else -> "未能确认登录结果，请检查连接后重新授权。"
                     }
-                    showAuthSheet = true
+                    overlays.showAuthSheet = true
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                authStatusHint = "无法准备登录会话，请重新授权。"
-                showAuthSheet = true
+                overlays.authStatusHint = "无法准备登录会话，请重新授权。"
+                overlays.showAuthSheet = true
             } finally {
-                if (windowOtp != otp) QrLoginManager.dismiss(otp)
+                if (overlays.windowOtp != otp) QrLoginManager.dismiss(otp)
                 otpExchangeInProgress = false
             }
         }
@@ -4156,17 +4216,17 @@ internal fun LinDoApp(
             wasAuthorized = false
             lastAuthenticatedUsername = null
             topics = emptyList()
-            discoverHotTopics = emptyList()
-            activeTopicDetail = null
-            activeTopicSummary = null
-            activeTargetPostNumber = null
-            mobileShowingDetail = false
+            feed.discoverHotTopics = emptyList()
+            feed.activeTopicDetail = null
+            feed.activeTopicSummary = null
+            feed.activeTargetPostNumber = null
+            feed.mobileShowingDetail = false
             collapseEmptyReaderPane()
         }
     }
 
-    LaunchedEffect(authVersion, globalAuthTick, SavedAccounts.busy, authCompleting, showSiteVerifySheet) {
-        if (SavedAccounts.busy || authCompleting || showSiteVerifySheet) return@LaunchedEffect
+    LaunchedEffect(authVersion, globalAuthTick, SavedAccounts.busy, authCompleting, overlays.showSiteVerifySheet) {
+        if (SavedAccounts.busy || authCompleting || overlays.showSiteVerifySheet) return@LaunchedEffect
         var preFetchedProfile: UserFullProfileSummary? = null
         if (UserApiKeyAuthManager.isAuthorized() &&
             UserApiKeyAuthManager.currentUser?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" } == null
@@ -4187,13 +4247,13 @@ internal fun LinDoApp(
             if (switchedUser) {
                 resetSessionUiState()
                 topics = emptyList()
-                discoverHotTopics = emptyList()
+                feed.discoverHotTopics = emptyList()
                 savedGlobalSearchState = null
-                returnToGlobalSearchAfterInspect = false
-                activeTopicDetail = null
-                activeTopicSummary = null
-                activeTargetPostNumber = null
-                mobileShowingDetail = false
+                overlays.returnToGlobalSearchAfterInspect = false
+                feed.activeTopicDetail = null
+                feed.activeTopicSummary = null
+                feed.activeTargetPostNumber = null
+                feed.mobileShowingDetail = false
                 collapseEmptyReaderPane()
             }
             val fetched = preFetchedProfile
@@ -4208,41 +4268,41 @@ internal fun LinDoApp(
             sessionExpiredBannerUser = null
             GuestStartup.select(GuestChoice.WELCOME)
             UserApiKeyAuthManager.clearExpiredSessionNotice()
-            guestLoginPrompt = null
+            overlays.guestLoginPrompt = null
             cancelPendingVerifyModalIfAny()
-            activeWebLoginUrl = null
-            showAuthSheet = false
-            val resume = guestReturn.waiting?.takeIf { !switchedUser && activeTopicSummary?.id == it.topic &&
-                (mobileShowingDetail || isWideLayout) }
+            overlays.activeWebLoginUrl = null
+            overlays.showAuthSheet = false
+            val resume = guestReturn.waiting?.takeIf { !switchedUser && feed.activeTopicSummary?.id == it.topic &&
+                (feed.mobileShowingDetail || isWideLayout) }
             val recipient = guestReturn.resumeRecipient(nowUsername, switchedUser)
             val chatTarget = guestReturn.resumeDirectChatRecipient(nowUsername, switchedUser)
             if (recipient != null) {
-                inspectedUsername = null
-                returnToGlobalSearchAfterInspect = false
-                pmInitialDraft = null
-                pmStart = null
-                pmInitialRecipient = recipient
-                showPrivateMessagesSheet = true
+                overlays.inspectedUsername = null
+                overlays.returnToGlobalSearchAfterInspect = false
+                overlays.pmInitialDraft = null
+                overlays.pmStart = null
+                overlays.pmInitialRecipient = recipient
+                overlays.showPrivateMessagesSheet = true
             } else if (chatTarget != null) {
-                inspectedUsername = null
-                returnToGlobalSearchAfterInspect = false
+                overlays.inspectedUsername = null
+                overlays.returnToGlobalSearchAfterInspect = false
                 scope.launch {
                     runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(chatTarget) }
                         .onSuccess { created -> community.openDirectChannel(created) }
                 }
             }
-            if (!switchedUser && guestReturn.newTopic) showCreateTopicSheet = true
+            if (!switchedUser && guestReturn.newTopic) overlays.showCreateTopicSheet = true
             if (!switchedUser && guestReturn.restrictedCategory != null) {
-                selectedCategoryId = guestReturn.restrictedCategory
-                selectedTag = null
-                currentTab = MainTab.HOME
+                feed.selectedCategoryId = guestReturn.restrictedCategory
+                feed.selectedTag = null
+                feed.currentTab = MainTab.HOME
             }
             guestReturn.clear()
-            loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod)
+            loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod)
             if (!switchedUser) {
                 topicDetailUiCache.clear()
-                activeTopicSummary?.takeIf { recipient == null && (mobileShowingDetail || isWideLayout) }?.let {
-                    openTopic(it, resume?.floor ?: activeTargetPostNumber, bypassCache = true)
+                feed.activeTopicSummary?.takeIf { recipient == null && (feed.mobileShowingDetail || isWideLayout) }?.let {
+                    openTopic(it, resume?.floor ?: feed.activeTargetPostNumber, bypassCache = true)
                     guestReturn.ready = resume
                 }
             }
@@ -4252,8 +4312,8 @@ internal fun LinDoApp(
             wasAuthorized = false
             lastAuthenticatedUsername = null
             resetSessionUiState()
-            if (currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
-                currentSort = FeedSortFilter.LATEST
+            if (feed.currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
+                feed.currentSort = FeedSortFilter.LATEST
             }
             if (expiredUser != null) {
                 // 被动会话过期：保留当前公开阅读现场并平滑切入访客模式，同时弹出统一「登录已过期 · 重新登录」提示条
@@ -4263,34 +4323,34 @@ internal fun LinDoApp(
                 // Do not issue a second homepage request merely because the session expired.
                 topics = topics.filter { LinuxDoRepository.findCategoryById(it.categoryId)?.readRestricted == false }
                     .map { it.copy(unreadPosts = 0, unseen = false) }
-                discoverHotTopics = emptyList()
-                if (activeTopicDetail?.archetype != "regular" || activeTopicSummary?.let {
+                feed.discoverHotTopics = emptyList()
+                if (feed.activeTopicDetail?.archetype != "regular" || feed.activeTopicSummary?.let {
                         LinuxDoRepository.findCategoryById(it.categoryId)?.readRestricted
                     } != false) {
-                    activeTopicSummary = null
-                    activeTopicDetail = null
-                    mobileShowingDetail = false
+                    feed.activeTopicSummary = null
+                    feed.activeTopicDetail = null
+                    feed.mobileShowingDetail = false
                 }
                 isGuestMode = true
-                if (currentTab !in setOf(MainTab.HOME, MainTab.DISCOVER)) {
-                    currentTab = MainTab.HOME
+                if (feed.currentTab !in setOf(MainTab.HOME, MainTab.DISCOVER)) {
+                    feed.currentTab = MainTab.HOME
                 }
                 if (topics.isEmpty() && !LinuxDoRepository.isRateLimitedNow() &&
                     !LinuxDoRepository.isChallengeCooldownActive() && !NetworkRecoveryPolicy.verifying) {
-                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod)
+                    loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod)
                 }
             } else {
                 topics = emptyList()
-                discoverHotTopics = emptyList()
+                feed.discoverHotTopics = emptyList()
                 savedGlobalSearchState = null
-                returnToGlobalSearchAfterInspect = false
-                activeTopicDetail = null
-                activeTopicSummary = null
-                activeTargetPostNumber = null
-                mobileShowingDetail = false
+                overlays.returnToGlobalSearchAfterInspect = false
+                feed.activeTopicDetail = null
+                feed.activeTopicSummary = null
+                feed.activeTargetPostNumber = null
+                feed.mobileShowingDetail = false
                 collapseEmptyReaderPane()
                 if (isGuestMode) {
-                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod)
+                    loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod)
                 }
             }
         } else {
@@ -4300,8 +4360,8 @@ internal fun LinDoApp(
                 fullUserProfile = fetched
                 liveUnreadNotificationCount = adjustedUnread
             }
-            if (!nowAuth && currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
-                currentSort = FeedSortFilter.LATEST
+            if (!nowAuth && feed.currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)) {
+                feed.currentSort = FeedSortFilter.LATEST
             }
             if (nowAuth && lastUnreadSyncedAtMs == 0L) {
                 syncUnreadNotificationsNow(background = true, force = true)
@@ -4314,24 +4374,24 @@ internal fun LinDoApp(
     }
 
     fun refreshDiscoverHotTopics() {
-        if (isLoadingDiscoverHot) return
+        if (feed.isLoadingDiscoverHot) return
         val period = discoverList.hotPeriod.value
         scope.launch {
-            isLoadingDiscoverHot = true
+            feed.isLoadingDiscoverHot = true
             try {
                 val hot = LinuxDoRepository.fetchDiscoverHotTopics(limit = 10, period = period)
                 if (hot.isNotEmpty() && listSession == UserApiKeyAuthManager.sessionGeneration) {
                     if (period == "weekly") discoverList.weekly.value = normalizeReadTopics(hot)
-                    else discoverHotTopics = normalizeReadTopics(hot)
+                    else feed.discoverHotTopics = normalizeReadTopics(hot)
                 }
             } finally {
-                isLoadingDiscoverHot = false
+                feed.isLoadingDiscoverHot = false
             }
         }
     }
 
-    LaunchedEffect(currentTab) {
-        if (currentTab == MainTab.DISCOVER && discoverHotTopics.isEmpty()) {
+    LaunchedEffect(feed.currentTab) {
+        if (feed.currentTab == MainTab.DISCOVER && feed.discoverHotTopics.isEmpty()) {
             refreshDiscoverHotTopics()
         }
     }
@@ -4348,8 +4408,8 @@ internal fun LinDoApp(
         community.readScope = chatScope
         onDispose { community.readScope = null }
     }
-    val canSyncMessages = homeReady && msgBusForeground && activeWebLoginUrl == null &&
-        !showSiteVerifySheet && !authCompleting && !SavedAccounts.busy
+    val canSyncMessages = homeReady && msgBusForeground && overlays.activeWebLoginUrl == null &&
+        !overlays.showSiteVerifySheet && !authCompleting && !SavedAccounts.busy
     val chatVisible = canSyncMessages && chatUser != null
     LaunchedEffect(community, chatUserId, chatVisible) {
         community.paused = !chatVisible || chatUserId == null
@@ -4371,8 +4431,8 @@ internal fun LinDoApp(
             }
         }
     }
-    LaunchedEffect(community, currentTab, community.page, chatUserId, chatVisible) {
-        if (chatVisible && (currentTab == MainTab.MESSAGES || community.page == CommunityPage.CHAT)) {
+    LaunchedEffect(community, feed.currentTab, community.page, chatUserId, chatVisible) {
+        if (chatVisible && (feed.currentTab == MainTab.MESSAGES || community.page == CommunityPage.CHAT)) {
             community.refreshStaleChannels()
         }
         if (chatVisible && chatUserId != null && community.page == CommunityPage.CHAT &&
@@ -4400,29 +4460,29 @@ internal fun LinDoApp(
         }
     }
     suspend fun refreshEditedTopic(topicId: Int) {
-        val previous = activeTopicDetail?.takeIf { it.id == topicId } ?: return
-        val summary = activeTopicSummary?.takeIf { it.id == topicId } ?: return
+        val previous = feed.activeTopicDetail?.takeIf { it.id == topicId } ?: return
+        val summary = feed.activeTopicSummary?.takeIf { it.id == topicId } ?: return
         val refreshed = LinuxDoRepository.fetchTopicDetail(topicId, summary, trackVisit = false, background = true)
         if (refreshed.loadError != null || refreshed.posts.isEmpty()) return
         val knownIds = previous.streamIds.toHashSet().also { ids -> refreshed.posts.forEach { ids.add(it.id) } }
         val tailIds = refreshed.streamIds.filterNot { it in knownIds }.takeLast(20)
         val tail = if (tailIds.isEmpty()) emptyList() else LinuxDoRepository.fetchMoreTopicPosts(topicId, tailIds, background = true)
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if (activeTopicDetail === previous && activeTopicSummary?.id == topicId) {
+        if (feed.activeTopicDetail === previous && feed.activeTopicSummary?.id == topicId) {
             syncUpdatedTopicDetail(mergeMessageBusTopicRefresh(previous, refreshed, tail))
         }
     }
 
     fun closeWebPage() {
-        val closedUrl = activeWebLoginUrl
+        val closedUrl = overlays.activeWebLoginUrl
 
-        QrLoginManager.dismiss(windowOtp)
-        windowOtp = null
+        QrLoginManager.dismiss(overlays.windowOtp)
+        overlays.windowOtp = null
         val wasEditingProfile = closedUrl?.endsWith("/preferences/profile") == true
         val wasLinuxDoPage = closedUrl != null && (
             closedUrl.startsWith("https://linux.do") || closedUrl.contains(".linux.do")
         )
-        activeWebLoginUrl = null
+        overlays.activeWebLoginUrl = null
         PlatformWebLoginHost.armOneShotForceRefresh(false)
         if (closedUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN) {
             if (!UserApiKeyAuthManager.isAuthorized()) guestReturn.clear()
@@ -4432,15 +4492,15 @@ internal fun LinDoApp(
             do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
             PlatformSessionRecovery.verifyPillVisible = true
             finishVerifyWaiters(VerificationDialogResult.Dismissed)
-            showSiteVerifySheet = false
+            overlays.showSiteVerifySheet = false
             return
         }
         cancelPendingVerifyModalIfAny()
         if (SavedAccounts.adding) {
             scope.launch {
                 runCatching { SavedAccounts.cancelAdd() }.onFailure {
-                    authStatusHint = "暂时无法返回原账号，可从已登录账号列表重试"
-                    showAuthSheet = true
+                    overlays.authStatusHint = "暂时无法返回原账号，可从已登录账号列表重试"
+                    overlays.showAuthSheet = true
                 }
             }
             return
@@ -4452,34 +4512,34 @@ internal fun LinDoApp(
                 LinuxDoRepository.prepareForManualRecovery()
                 siteVerificationRestoreVersion++
                 networkRestoreVersion++
-                if (feedError != null || topics.isEmpty()) {
-                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+                if (feed.feedError != null || topics.isEmpty()) {
+                    loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true)
                 }
-                if (loadMoreError) {
-                    loadMoreError = false
+                if (feed.loadMoreError) {
+                    feed.loadMoreError = false
                     loadNextPageTopics()
                 }
-                if (activeTopicDetail?.loadError != null && activeTopicSummary != null) {
-                    openTopic(activeTopicSummary!!, activeTargetPostNumber, isManualRetry = true)
+                if (feed.activeTopicDetail?.loadError != null && feed.activeTopicSummary != null) {
+                    openTopic(feed.activeTopicSummary!!, feed.activeTargetPostNumber, isManualRetry = true)
                 }
             }
         }
     }
 
     fun returnFromUnavailableTopic() {
-        val unavailableId = activeTopicSummary?.id
-        detailLoadJob?.cancel()
+        val unavailableId = feed.activeTopicSummary?.id
+        feed.detailLoadJob?.cancel()
         if (!isWideLayout) {
             closeMobileTopicDetail()
         } else {
-            mobileShowingDetail = false
-            mobileDetailReturnSheet = null
+            feed.mobileShowingDetail = false
+            feed.mobileDetailReturnSheet = null
         }
-        activeTopicSummary = null
-        activeTopicDetail = null
-        activeTargetPostNumber = null
+        feed.activeTopicSummary = null
+        feed.activeTopicDetail = null
+        feed.activeTargetPostNumber = null
         collapseEmptyReaderPane()
-        pendingReplyDraft = null
+        overlays.pendingReplyDraft = null
         topics = topics.filterNot { it.id == unavailableId }
         loadTopics(isManualRefresh = true, excludedTopicId = unavailableId)
     }
@@ -4498,26 +4558,26 @@ internal fun LinDoApp(
     ) {
         if (topicId <= 0) return
         val effectiveTargetFloor = targetPostNumber?.takeIf { it > 0 } ?: if (focusPostFooter) 1 else null
-        val currentSummary = activeTopicSummary?.takeIf { it.id == topicId }
-        val currentDetail = activeTopicDetail?.takeIf { currentSummary != null && !it.unavailable && it.loadError == null }
+        val currentSummary = feed.activeTopicSummary?.takeIf { it.id == topicId }
+        val currentDetail = feed.activeTopicDetail?.takeIf { currentSummary != null && !it.unavailable && it.loadError == null }
         if (!forceRefresh && currentSummary != null && currentDetail != null && effectiveTargetFloor != null &&
             currentDetail.posts.any { it.postNumber == effectiveTargetFloor }
         ) {
-            val wasMobileShowingDetail = mobileShowingDetail
+            val wasMobileShowingDetail = feed.mobileShowingDetail
             dismissCoveringSheets()
             if (isWideLayout) {
-                mobileDetailReturnSheet = null
-                currentTab = MainTab.HOME
+                feed.mobileDetailReturnSheet = null
+                feed.currentTab = MainTab.HOME
             } else if (returnSheet != null) {
-                mobileDetailReturnSheet = returnSheet
+                feed.mobileDetailReturnSheet = returnSheet
             } else if (!wasMobileShowingDetail) {
-                mobileDetailReturnSheet = null
+                feed.mobileDetailReturnSheet = null
             }
-            mobileShowingDetail = true
-            activeTargetPostNumber = effectiveTargetFloor
-            activeResumedFromHistory = false
-            activeTargetFocusFooter = focusPostFooter
-            targetFloorJumpNonce++
+            feed.mobileShowingDetail = true
+            feed.activeTargetPostNumber = effectiveTargetFloor
+            feed.activeResumedFromHistory = false
+            feed.activeTargetFocusFooter = focusPostFooter
+            feed.targetFloorJumpNonce++
             return
         }
         val catMeta = LinuxDoRepository.findCategoryById(categoryId)
@@ -4527,7 +4587,7 @@ internal fun LinDoApp(
         val safePostsCount = if (targetPostNumber != null && targetPostNumber < 999_999) maxOf(1, targetPostNumber) else 1
         val knownSummary = currentSummary
             ?: topics.firstOrNull { it.id == topicId }
-            ?: discoverHotTopics.firstOrNull { it.id == topicId }
+            ?: feed.discoverHotTopics.firstOrNull { it.id == topicId }
         val defaultTopicFallback = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(topicId)
         val topicFallbackPrefix = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format("")
         val existing = if (knownSummary != null) {
@@ -4578,16 +4638,16 @@ internal fun LinDoApp(
         LinDoDiagnosticLogger.recordBreadcrumb("UI", "filter=category:${cid ?: "all"}")
         if (navigateToHome) {
             dismissCoveringSheets()
-            selectedCategoryId = cid
-            selectedTag = null
-            searchQuery = ""
-            mobileShowingDetail = false
-            mobileDetailReturnSheet = null
-            currentTab = MainTab.HOME
-            loadTopics(currentSort, cid, null, currentTopPeriod)
+            feed.selectedCategoryId = cid
+            feed.selectedTag = null
+            feed.searchQuery = ""
+            feed.mobileShowingDetail = false
+            feed.mobileDetailReturnSheet = null
+            feed.currentTab = MainTab.HOME
+            loadTopics(feed.currentSort, cid, null, feed.currentTopPeriod)
         } else {
-            selectedCategoryId = cid
-            loadTopics(currentSort, cid, selectedTag, currentTopPeriod)
+            feed.selectedCategoryId = cid
+            loadTopics(feed.currentSort, cid, feed.selectedTag, feed.currentTopPeriod)
         }
     }
 
@@ -4597,17 +4657,15 @@ internal fun LinDoApp(
 
     fun selectTagExternally(tag: String?) {
         dismissCoveringSheets()
-        selectedTag = tag
-        selectedCategoryId = null
-        searchQuery = ""
-        mobileShowingDetail = false
-        mobileDetailReturnSheet = null
-        currentTab = MainTab.HOME
-        loadTopics(currentSort, null, tag, currentTopPeriod)
+        feed.selectedTag = tag
+        feed.selectedCategoryId = null
+        feed.searchQuery = ""
+        feed.mobileShowingDetail = false
+        feed.mobileDetailReturnSheet = null
+        feed.currentTab = MainTab.HOME
+        loadTopics(feed.currentSort, null, tag, feed.currentTopPeriod)
     }
 
-    var pendingExternalLink by remember { mutableStateOf<LinuxDoSiteRules.ExternalUrlAssessment?>(null) }
-    var blockedExternalLinkNotice by remember { mutableStateOf<String?>(null) }
 
     // 站内链接原生智能路由：点击帖子内的话题、标签、分类、用户名片链接时直接在 App 原生界面打开，避免跳转 WebView 触发 Cloudflare 验证
     fun openSmartUrl(rawUrl: String, returnSheet: MobileDetailReturnSheet? = null, fromInReaderLink: Boolean = false) {
@@ -4725,10 +4783,10 @@ internal fun LinDoApp(
                         name = bSlug?.replace("-", " ") ?: LinDoCommonCopy.BADGE_NUMBER_FALLBACK.format(bid),
                         slug = bSlug.orEmpty()
                     )
-                inspectedBadge = resolved
+                overlays.inspectedBadge = resolved
             } else {
-                badgesCenterUsername = fullUserProfile?.username ?: currentUser?.username
-                showBadgesCenterSheet = true
+                overlays.badgesCenterUsername = fullUserProfile?.username ?: currentUser?.username
+                overlays.showBadgesCenterSheet = true
             }
             return
         }
@@ -4739,8 +4797,8 @@ internal fun LinDoApp(
         if (userBadgesMatch != null) {
             val uname = userBadgesMatch.groupValues[1]
             if (uname.isNotBlank()) {
-                badgesCenterUsername = uname
-                showBadgesCenterSheet = true
+                overlays.badgesCenterUsername = uname
+                overlays.showBadgesCenterSheet = true
                 return
             }
         }
@@ -4751,7 +4809,7 @@ internal fun LinDoApp(
         if (userMatch != null) {
             val uname = userMatch.groupValues[1]
             if (uname.isNotBlank() && !uname.equals("account-created", ignoreCase = true)) {
-                inspectedUsername = uname
+                overlays.inspectedUsername = uname
                 return
             }
         }
@@ -4760,26 +4818,26 @@ internal fun LinDoApp(
             return
         }
         if (Regex("""^https?://(?:www\.)?linux\.do/about(?:[/?#].*)?$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
-            showAboutSheet = true
+            overlays.showAboutSheet = true
             return
         }
         if (Regex("""^https?://(?:www\.)?linux\.do/u/[^/?#]+/follow(?:[/?#].*)?$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
-            if (isAuthorized) showFollowSheet = true else requestGuestLogin(GuestGateScenario.FOLLOW_LIST)
+            if (isAuthorized) overlays.showFollowSheet = true else requestGuestLogin(GuestGateScenario.FOLLOW_LIST)
             return
         }
         if (Regex("""^https?://(?:www\.)?linux\.do/(?:my|u/[^/?#]+)/preferences/profile(?:[/?#].*)?$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
-            if (isAuthorized) editProfileRequest = EditProfileRequest() else requestGuestLogin(GuestGateScenario.EDIT_PROFILE_WEB)
+            if (isAuthorized) overlays.editProfileRequest = EditProfileRequest() else requestGuestLogin(GuestGateScenario.EDIT_PROFILE_WEB)
             return
         }
         if (Regex("""^https?://(?:www\.)?linux\.do/(?:my|u/[^/?#]+)/preferences(?:/.*)?$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
-            if (isAuthorized) showAccountPreferencesSheet = true else requestGuestLogin(GuestGateScenario.PREFERENCES)
+            if (isAuthorized) overlays.showAccountPreferencesSheet = true else requestGuestLogin(GuestGateScenario.PREFERENCES)
             return
         }
         val assessment = LinuxDoSiteRules.classifyExternalUrl(trimmed)
         val externalLauncher = UserApiKeyAuthManager.openExternalUrlLauncher
         when (assessment.tier) {
             LinuxDoSiteRules.ExternalUrlSafetyTier.BLOCKED -> {
-                blockedExternalLinkNotice =
+                overlays.blockedExternalLinkNotice =
                     assessment.riskReason ?: LinDoReaderCopy.EXTERNAL_LINK_BLOCKED_DEFAULT.text
             }
             LinuxDoSiteRules.ExternalUrlSafetyTier.INTERNAL -> {
@@ -4795,7 +4853,7 @@ internal fun LinDoApp(
             }
             LinuxDoSiteRules.ExternalUrlSafetyTier.STANDARD,
             LinuxDoSiteRules.ExternalUrlSafetyTier.RISKY -> {
-                pendingExternalLink = assessment
+                overlays.pendingExternalLink = assessment
             }
         }
     }
@@ -4816,9 +4874,9 @@ internal fun LinDoApp(
         }
     }
 
-    LaunchedEffect(activeTopicSummary?.id, currentTab, mobileShowingDetail, isWideLayout) {
+    LaunchedEffect(feed.activeTopicSummary?.id, feed.currentTab, feed.mobileShowingDetail, isWideLayout) {
         val target = guestReturn.waiting ?: guestReturn.ready ?: return@LaunchedEffect
-        if (target.topic != activeTopicSummary?.id || currentTab != MainTab.HOME || (!mobileShowingDetail && !isWideLayout)) {
+        if (target.topic != feed.activeTopicSummary?.id || feed.currentTab != MainTab.HOME || (!feed.mobileShowingDetail && !isWideLayout)) {
             guestReturn.clear()
         }
     }
@@ -4826,7 +4884,7 @@ internal fun LinDoApp(
         if (isAuthorized) {
             if (!authCompleting && !SavedAccounts.busy) GuestStartup.select(GuestChoice.WELCOME)
         } else if (guestBoot(GuestStartup.choice, false, GuestStartup.deferred || SavedAccounts.busy || authCompleting) &&
-            !showAuthSheet && !wasAuthorized) {
+            !overlays.showAuthSheet && !wasAuthorized) {
             isGuestMode = true
         }
     }
@@ -4843,7 +4901,7 @@ internal fun LinDoApp(
         }
         if (initialFeedBootstrapped) return@LaunchedEffect
         initialFeedBootstrapped = true
-        if (topics.isEmpty() && loadTopicsJob?.isActive != true) {
+        if (topics.isEmpty() && feed.loadTopicsJob?.isActive != true) {
             loadTopics(FeedSortFilter.LATEST, null)
         }
     }
@@ -4933,40 +4991,40 @@ internal fun LinDoApp(
 
     suspend fun checkPendingNewTopicsOnce() {
         if (!do_.linux.lindo.core.connect.UserPresenceService.isForeground) return
-        if (currentTab != MainTab.HOME || (mobileShowingDetail && !isWideLayout)) return
-        if (currentSort == FeedSortFilter.HOT || currentSort == FeedSortFilter.TOP || currentSort == FeedSortFilter.FOLLOW) return
-        if (activeWebLoginUrl != null ||
-            feedError.isVerificationRecoverableError(feedErrorIsChallenge429) ||
+        if (feed.currentTab != MainTab.HOME || (feed.mobileShowingDetail && !isWideLayout)) return
+        if (feed.currentSort == FeedSortFilter.HOT || feed.currentSort == FeedSortFilter.TOP || feed.currentSort == FeedSortFilter.FOLLOW) return
+        if (overlays.activeWebLoginUrl != null ||
+            feed.feedError.isVerificationRecoverableError(feed.feedErrorIsChallenge429) ||
             LinuxDoRepository.isChallengeCooldownActive() ||
             LinuxDoRepository.isRateLimitedNow()
         ) return
         val allowEmptySortPoll = lastTopicsSyncedAtMs > 0L &&
-            (currentSort == FeedSortFilter.NEW || currentSort == FeedSortFilter.UNREAD)
-        if (!isLoadingTopics && !isLoadingMoreTopics && (topics.isNotEmpty() || allowEmptySortPoll) && searchQuery.isBlank()) {
-            val genBefore = feedGeneration
+            (feed.currentSort == FeedSortFilter.NEW || feed.currentSort == FeedSortFilter.UNREAD)
+        if (!feed.isLoadingTopics && !feed.isLoadingMoreTopics && (topics.isNotEmpty() || allowEmptySortPoll) && feed.searchQuery.isBlank()) {
+            val genBefore = feed.feedGeneration
             val fresh = try {
                 LinuxDoRepository.fetchTopics(
-                    path = currentSort.apiPath,
-                    categoryId = selectedCategoryId,
+                    path = feed.currentSort.apiPath,
+                    categoryId = feed.selectedCategoryId,
                     page = 0,
-                    tag = selectedTag,
+                    tag = feed.selectedTag,
                     topPeriod = null,
                     background = true
                 )
             } catch (_: Throwable) {
                 emptyList()
             }
-            if (fresh.isNotEmpty() && genBefore == feedGeneration && !isLoadingTopics && !isLoadingMoreTopics) {
+            if (fresh.isNotEmpty() && genBefore == feed.feedGeneration && !feed.isLoadingTopics && !feed.isLoadingMoreTopics) {
                 val nowMs = System.currentTimeMillis()
                 lastTopicsSyncedAtMs = nowMs
                 val normalizedFresh = normalizeReadTopics(fresh)
-                pendingFeedSnapshot = evaluatePendingFeedPoll(
-                    prev = pendingFeedSnapshot,
+                feed.pendingFeedSnapshot = evaluatePendingFeedPoll(
+                    prev = feed.pendingFeedSnapshot,
                     currentTopics = topics,
                     freshPage0 = normalizedFresh,
                     nowMs = nowMs,
                     allowEmptyCurrent = allowEmptySortPoll,
-                    newTopicsOnly = currentSort == FeedSortFilter.LATEST &&
+                    newTopicsOnly = feed.currentSort == FeedSortFilter.LATEST &&
                         CommunityCustomization.preferences.pendingFeedNewTopicsOnly
                 )
             }
@@ -4974,18 +5032,18 @@ internal fun LinDoApp(
     }
 
     // 实时新帖子推送检测（180s 稳定定时器，不因进出详情页或上滑分页重置；从详情或后台返回首页超过 180s 时延迟 3.2s 温和补检，避开前台突发期）
-    LaunchedEffect(isAuthorized, isGuestMode, currentSort, selectedCategoryId, selectedTag, currentTopPeriod) {
+    LaunchedEffect(isAuthorized, isGuestMode, feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod) {
         if (!isAuthorized && !isGuestMode) return@LaunchedEffect
         while (true) {
             delay(180_000L)
             checkPendingNewTopicsOnce()
         }
     }
-    LaunchedEffect(currentTab, mobileShowingDetail, isWideLayout, isAppForeground) {
-        val latestSyncOrPollMs = maxOf(lastTopicsSyncedAtMs, pendingFeedSnapshot.fetchedAtMs)
+    LaunchedEffect(feed.currentTab, feed.mobileShowingDetail, isWideLayout, isAppForeground) {
+        val latestSyncOrPollMs = maxOf(lastTopicsSyncedAtMs, feed.pendingFeedSnapshot.fetchedAtMs)
         if (isAppForeground &&
-            currentTab == MainTab.HOME &&
-            (!mobileShowingDetail || isWideLayout) &&
+            feed.currentTab == MainTab.HOME &&
+            (!feed.mobileShowingDetail || isWideLayout) &&
             System.currentTimeMillis() - latestSyncOrPollMs >= 180_000L
         ) {
             delay(3_200L)
@@ -4994,171 +5052,147 @@ internal fun LinDoApp(
     }
 
     val hasOpenOverlay = BackNavigationBridge.hasActiveInterceptors ||
-        activeWebLoginUrl != null ||
-        showSiteVerifySheet ||
-        showAuthSheet ||
-        inspectedBadge != null ||
-        inspectedUsername != null ||
-        showAppIconPage ||
-        pendingEditDraft != null ||
-        showLogoutConfirm ||
-        showBadgesCenterSheet ||
-        showGlobalSearchSheet ||
-        showCreateTopicSheet ||
-        showNotificationsSheet ||
-        showMyTopicsSheet ||
-        showActivitiesSheet ||
-        showBookmarksSheet ||
-        showPinnedTopicsSheet ||
-        showReadHistorySheet ||
-        showCloudDraftsSheet ||
-        showPrivateMessagesSheet ||
-        community.page != null ||
-        showEditProfileSheet ||
-        showFollowSheet ||
-        showAccountPreferencesSheet ||
-        showDebugDiagnosticsSheet ||
-        showAboutSheet
+        overlays.hasOpenOverlay(community.page != null)
     SideEffect {
         val canIntercept = hasOpenOverlay ||
-            (mobileShowingDetail && !isWideLayout) ||
-            (isWideLayout && currentTab == MainTab.HOME && mobileDetailReturnSheet != null) ||
-            (isFeedPaneCollapsed && isWideLayout && currentTab == MainTab.HOME) ||
+            (feed.mobileShowingDetail && !isWideLayout) ||
+            (isWideLayout && feed.currentTab == MainTab.HOME && feed.mobileDetailReturnSheet != null) ||
+            (isFeedPaneCollapsed && isWideLayout && feed.currentTab == MainTab.HOME) ||
             shouldInterceptBackToRestoreReader(
-                isWideHome = isWideLayout && currentTab == MainTab.HOME,
+                isWideHome = isWideLayout && feed.currentTab == MainTab.HOME,
                 isReaderCollapsed = isReaderPaneCollapsed,
-                hasActiveTopic = activeTopicSummary != null,
+                hasActiveTopic = feed.activeTopicSummary != null,
                 readerManuallyCollapsed = readerManuallyCollapsed
             ) ||
-            currentTab != MainTab.HOME
+            feed.currentTab != MainTab.HOME
         BackNavigationBridge.canGoBack = canIntercept
         BackNavigationBridge.onBack = {
             when {
-                activeWebLoginUrl != null -> {
+                overlays.activeWebLoginUrl != null -> {
                     closeWebPage()
                     true
                 }
-                showSiteVerifySheet -> {
-                    showSiteVerifySheet = false
+                overlays.showSiteVerifySheet -> {
+                    overlays.showSiteVerifySheet = false
                     true
                 }
-                showAuthSheet -> {
-                    showAuthSheet = false
+                overlays.showAuthSheet -> {
+                    overlays.showAuthSheet = false
                     true
                 }
-                showLogoutConfirm -> {
-                    showLogoutConfirm = false
+                overlays.showLogoutConfirm -> {
+                    overlays.showLogoutConfirm = false
                     true
                 }
-                showAppIconPage -> {
-                    showAppIconPage = false
+                overlays.showAppIconPage -> {
+                    overlays.showAppIconPage = false
                     true
                 }
-                inspectedBadge != null -> {
-                    inspectedBadge = null
+                overlays.inspectedBadge != null -> {
+                    overlays.inspectedBadge = null
                     true
                 }
-                inspectedUsername != null -> {
-                    inspectedUsername = null
-                    if (returnToGlobalSearchAfterInspect) {
-                        returnToGlobalSearchAfterInspect = false
-                        showGlobalSearchSheet = true
+                overlays.inspectedUsername != null -> {
+                    overlays.inspectedUsername = null
+                    if (overlays.returnToGlobalSearchAfterInspect) {
+                        overlays.returnToGlobalSearchAfterInspect = false
+                        overlays.showGlobalSearchSheet = true
                     }
                     true
                 }
-                pendingEditDraft != null -> {
-                    pendingEditDraft = null
+                overlays.pendingEditDraft != null -> {
+                    overlays.pendingEditDraft = null
                     true
                 }
-                showBadgesCenterSheet -> {
-                    showBadgesCenterSheet = false
+                overlays.showBadgesCenterSheet -> {
+                    overlays.showBadgesCenterSheet = false
                     true
                 }
-                showGlobalSearchSheet -> {
-                    showGlobalSearchSheet = false
+                overlays.showGlobalSearchSheet -> {
+                    overlays.showGlobalSearchSheet = false
                     true
                 }
-                showCreateTopicSheet -> {
-                    showCreateTopicSheet = false
-                    pendingNewTopicDraft = null
+                overlays.showCreateTopicSheet -> {
+                    overlays.showCreateTopicSheet = false
+                    overlays.pendingNewTopicDraft = null
                     true
                 }
-                showNotificationsSheet -> {
-                    showNotificationsSheet = false
+                overlays.showNotificationsSheet -> {
+                    overlays.showNotificationsSheet = false
                     true
                 }
-                showMyTopicsSheet -> {
-                    showMyTopicsSheet = false
+                overlays.showMyTopicsSheet -> {
+                    overlays.showMyTopicsSheet = false
                     true
                 }
-                showActivitiesSheet -> {
-                    showActivitiesSheet = false
+                overlays.showActivitiesSheet -> {
+                    overlays.showActivitiesSheet = false
                     true
                 }
-                showBookmarksSheet -> {
-                    showBookmarksSheet = false
+                overlays.showBookmarksSheet -> {
+                    overlays.showBookmarksSheet = false
                     true
                 }
-                showPinnedTopicsSheet -> {
-                    showPinnedTopicsSheet = false
+                overlays.showPinnedTopicsSheet -> {
+                    overlays.showPinnedTopicsSheet = false
                     true
                 }
-                showReadHistorySheet -> {
-                    showReadHistorySheet = false
+                overlays.showReadHistorySheet -> {
+                    overlays.showReadHistorySheet = false
                     true
                 }
-                showCloudDraftsSheet -> {
-                    showCloudDraftsSheet = false
+                overlays.showCloudDraftsSheet -> {
+                    overlays.showCloudDraftsSheet = false
                     true
                 }
-                showPrivateMessagesSheet -> {
-                    showPrivateMessagesSheet = false
-                    pmStart = null
-                    pmInitialRecipient = null
-                    pmInitialDraft = null
+                overlays.showPrivateMessagesSheet -> {
+                    overlays.showPrivateMessagesSheet = false
+                    overlays.pmStart = null
+                    overlays.pmInitialRecipient = null
+                    overlays.pmInitialDraft = null
                     true
                 }
                 community.page != null -> { community.back(); true }
-                showEditProfileSheet -> {
-                    editProfileRequest = null
+                overlays.showEditProfileSheet -> {
+                    overlays.editProfileRequest = null
                     true
                 }
-                showFollowSheet -> {
-                    showFollowSheet = false
+                overlays.showFollowSheet -> {
+                    overlays.showFollowSheet = false
                     true
                 }
-                showAccountPreferencesSheet -> {
-                    showAccountPreferencesSheet = false
+                overlays.showAccountPreferencesSheet -> {
+                    overlays.showAccountPreferencesSheet = false
                     true
                 }
-                showDebugDiagnosticsSheet -> {
-                    showDebugDiagnosticsSheet = false
+                overlays.showDebugDiagnosticsSheet -> {
+                    overlays.showDebugDiagnosticsSheet = false
                     true
                 }
-                showAboutSheet -> {
-                    showAboutSheet = false
+                overlays.showAboutSheet -> {
+                    overlays.showAboutSheet = false
                     true
                 }
-                topicBackStack.isNotEmpty && ((mobileShowingDetail && !isWideLayout) || (isWideLayout && currentTab == MainTab.HOME && activeTopicSummary != null)) -> {
+                topicBackStack.isNotEmpty && ((feed.mobileShowingDetail && !isWideLayout) || (isWideLayout && feed.currentTab == MainTab.HOME && feed.activeTopicSummary != null)) -> {
                     popTopicBackStack()
                     true
                 }
-                mobileShowingDetail && !isWideLayout -> {
+                feed.mobileShowingDetail && !isWideLayout -> {
                     closeMobileTopicDetail()
                     true
                 }
-                isWideLayout && currentTab == MainTab.HOME && mobileDetailReturnSheet != null -> {
+                isWideLayout && feed.currentTab == MainTab.HOME && feed.mobileDetailReturnSheet != null -> {
                     closeMobileTopicDetail()
                     true
                 }
-                isFeedPaneCollapsed && isWideLayout && currentTab == MainTab.HOME -> {
+                isFeedPaneCollapsed && isWideLayout && feed.currentTab == MainTab.HOME -> {
                     isFeedPaneCollapsed = false
                     true
                 }
                 shouldInterceptBackToRestoreReader(
-                    isWideHome = isWideLayout && currentTab == MainTab.HOME,
+                    isWideHome = isWideLayout && feed.currentTab == MainTab.HOME,
                     isReaderCollapsed = isReaderPaneCollapsed,
-                    hasActiveTopic = activeTopicSummary != null,
+                    hasActiveTopic = feed.activeTopicSummary != null,
                     readerManuallyCollapsed = readerManuallyCollapsed
                 ) -> {
                     isReaderPaneCollapsed = false
@@ -5166,8 +5200,8 @@ internal fun LinDoApp(
                     readerManuallyExpanded = true
                     true
                 }
-                currentTab != MainTab.HOME -> {
-                    currentTab = MainTab.HOME
+                feed.currentTab != MainTab.HOME -> {
+                    feed.currentTab = MainTab.HOME
                     true
                 }
                 else -> false
@@ -5175,8 +5209,8 @@ internal fun LinDoApp(
         }
     }
 
-    val displayedTopics = remember(topics, searchQuery) {
-        val q = searchQuery.trim()
+    val displayedTopics = remember(topics, feed.searchQuery) {
+        val q = feed.searchQuery.trim()
         if (q.isEmpty()) {
             topics
         } else {
@@ -5227,13 +5261,13 @@ internal fun LinDoApp(
                 if (!isAuthorized && !isGuestMode) {
                     isGuestMode = true
                 }
-                mobileShowingDetail = false
-                currentTab = MainTab.MESSAGES
+                feed.mobileShowingDetail = false
+                feed.currentTab = MainTab.MESSAGES
             }
             DesktopTrayCommand.OPEN_PUBLISH -> {
                 if (isAuthorized) {
-                    pendingNewTopicDraft = null
-                    showCreateTopicSheet = true
+                    overlays.pendingNewTopicDraft = null
+                    overlays.showCreateTopicSheet = true
                 } else {
                     if (!isGuestMode) isGuestMode = true
                     requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
@@ -5242,12 +5276,12 @@ internal fun LinDoApp(
         }
     }
 
-    val verificationActive = showSiteVerifySheet || activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true
+    val verificationActive = overlays.showSiteVerifySheet || overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true
     SideEffect {
         PlatformSessionRecovery.verifying = verificationActive
         PlatformSessionRecovery.cancelVerification = {
-            showSiteVerifySheet = false
-            if (activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true) closeWebPage()
+            overlays.showSiteVerifySheet = false
+            if (overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true) closeWebPage()
         }
     }
     DisposableEffect(Unit) { onDispose {
@@ -5267,366 +5301,79 @@ internal fun LinDoApp(
             extraLarge = sharp
         )
     }
-    CompositionLocalProvider(
-        LocalPalette provides palette,
-        do_.linux.lindo.ui.components.LocalAllowAvatarLookup provides homeReady,
-        LocalLinDoAnimations provides effectiveAnimations,
-        LocalLinDoAllowProgressSpin provides enableAnimations,
-        LocalLinDoDarkTheme provides isDarkTheme,
-        LocalLinDoHideMascot provides effectiveHideMascot,
-        LocalLinDoAppIcon provides appIcon,
-        LocalFontScale provides fontScale,
-        LocalTargetFontScale provides targetFontScale,
-        LocalLinDoNetworkRestoreVersion provides networkRestoreVersion,
-        LocalSiteVerificationRestoreVersion provides siteVerificationRestoreVersion,
-        LocalIsWebModalActive provides (activeWebLoginUrl != null),
-        LocalOpenInAppWebUrl provides ::openWebPage,
-        LocalRequestGuestLogin provides ::requestGuestLogin,
-        LocalGuestReturn provides guestReturn,
-        LocalFeatureOpen provides rememberUpdatedFeatureOpen(::openFeature),
-        androidx.compose.ui.platform.LocalUriHandler provides featureUriHandler(::openFeature),
-        LocalMacTitleBarInset provides macTitleBarInset,
-        LocalDensity provides scaledDensity
+    LinDoRootThemeShell(
+        palette = palette,
+        homeReady = homeReady,
+        effectiveAnimations = effectiveAnimations,
+        enableAnimations = enableAnimations,
+        isDarkTheme = isDarkTheme,
+        effectiveHideMascot = effectiveHideMascot,
+        appIcon = appIcon,
+        fontScale = fontScale,
+        targetFontScale = targetFontScale,
+        networkRestoreVersion = networkRestoreVersion,
+        siteVerificationRestoreVersion = siteVerificationRestoreVersion,
+        isWebModalActive = (overlays.activeWebLoginUrl != null),
+        openWebPage = ::openWebPage,
+        requestGuestLogin = ::requestGuestLogin,
+        guestReturn = guestReturn,
+        featureOpen = ::openFeature,
+        macTitleBarInset = macTitleBarInset,
+        scaledDensity = scaledDensity,
+        materialScheme = materialScheme,
+        appTypography = appTypography
     ) {
-        MaterialTheme(
-            colorScheme = materialScheme,
-            shapes = if (palette.isLightweight) lightweightSharpShapes else MaterialTheme.shapes,
-            typography = appTypography
-        ) {
-            val desktopIndication = remember(palette.isDark, palette.inkPrimary, palette.brandGold) {
-                platformIndicationOverride(palette.isDark, palette.inkPrimary, palette.brandGold)
-            }
-            CompositionLocalProvider(
-                *(if (desktopIndication != null) arrayOf(androidx.compose.foundation.LocalIndication provides desktopIndication) else emptyArray())
-            ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = palette.canvas
-            ) {
-                var delayedVerifyPill by remember { mutableStateOf(false) }
-                LaunchedEffect(PlatformSessionRecovery.verifying, showSiteVerifySheet, activeWebLoginUrl) {
-                    if (PlatformSessionRecovery.verifying && !showSiteVerifySheet && activeWebLoginUrl == null) {
+                LaunchedEffect(PlatformSessionRecovery.verifying, overlays.showSiteVerifySheet, overlays.activeWebLoginUrl) {
+                    if (PlatformSessionRecovery.verifying && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null) {
                         kotlinx.coroutines.delay(do_.linux.lindo.core.network.VerifyCoordinator.PILL_DELAY_MS)
-                        delayedVerifyPill = true
+                        overlays.delayedVerifyPill = true
                     } else {
-                        delayedVerifyPill = false
+                        overlays.delayedVerifyPill = false
                     }
                 }
                 val showVerifyAttentionPill = do_.linux.lindo.core.network.NetworkPolicyEngine.verifyAttentionNeeded
                 val forumStage = PlatformSessionRecovery.forumConnection.stage
-                val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !showSiteVerifySheet && activeWebLoginUrl == null && !authCompleting
+                val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || overlays.delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null && !authCompleting
                 val showReadingSyncPill = isAuthorized && do_.linux.lindo.core.network.NetworkPolicyEngine.readingSyncVerifyNeeded &&
-                    !showVerificationStatus && !showSiteVerifySheet && activeWebLoginUrl == null && !authCompleting
+                    !showVerificationStatus && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null && !authCompleting
                 val activeExpiredUser = sessionExpiredBannerUser?.takeIf {
-                    !isAuthorized && !showAuthSheet && activeWebLoginUrl == null && guestLoginPrompt == null
+                    !isAuthorized && !overlays.showAuthSheet && overlays.activeWebLoginUrl == null && overlays.guestLoginPrompt == null
                 }
 
                 val pauseLiveReplies = verificationActive || showVerificationStatus || authCompleting ||
-                    showAuthSheet || activeWebLoginUrl != null || guestLoginPrompt != null
-                val showSessionNotices = showVerificationStatus || showReadingSyncPill || verificationFeedbackNotice != null || activeExpiredUser != null
+                    overlays.showAuthSheet || overlays.activeWebLoginUrl != null || overlays.guestLoginPrompt != null
+                val showSessionNotices = showVerificationStatus || showReadingSyncPill || overlays.verificationFeedbackNotice != null || activeExpiredUser != null
                 val sessionNotices: @Composable androidx.compose.foundation.layout.BoxScope.(
                     useWide: Boolean,
                     viewportWidth: Dp,
                     dockHeight: Dp
-                ) -> Unit = { useWide, viewportWidth, dockHeight ->
-                    val sysNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    val dockClearanceBottom = maxOf(dockHeight + 8.dp, sysNavBottom + FloatingNavClearance)
-                    val horizontalCutoutMod = Modifier.windowInsetsPadding(
-                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                ) -> Unit = { useWide, _, dockHeight ->
+                    LinDoSessionNoticesOverlay(
+                        useWide = useWide,
+                        dockHeight = dockHeight,
+                        overlays = overlays,
+                        mobileShowingDetail = feed.mobileShowingDetail,
+                        showVerificationStatus = showVerificationStatus,
+                        showVerifyAttentionPill = showVerifyAttentionPill,
+                        showReadingSyncPill = showReadingSyncPill,
+                        forumStage = forumStage,
+                        activeExpiredUser = activeExpiredUser,
+                        isVerificationModalOpen = ::isVerificationModalOpen,
+                        handleConnectionAction = ::handleConnectionAction,
+                        openEmbeddedPage = ::openEmbeddedPage,
+                        scope = scope,
+                        hasEmbeddedWebLogin = hasEmbeddedWebLogin,
+                        activeTopicSummary = feed.activeTopicSummary,
+                        onOpenTopicRetry = { curTopic ->
+                            openTopic(curTopic, isManualRetry = true, bypassCache = true)
+                        },
+                        onRefreshTopics = { loadTopics(isManualRefresh = true) },
+                        onRequestGuestLogin = ::requestGuestLogin,
+                        onClearExpiredBanner = {
+                            sessionExpiredBannerUser = null
+                            UserApiKeyAuthManager.clearExpiredSessionNotice()
+                        }
                     )
-                    val placeBottomStartOnAndroid = isAndroidRuntime && (useWide || mobileShowingDetail)
-                    val verifyPillAlign = if (placeBottomStartOnAndroid) Alignment.BottomStart else Alignment.BottomEnd
-                    val verifyPillMod = when {
-                        placeBottomStartOnAndroid -> {
-                            val bottomPad = if (useWide) {
-                                dockClearanceBottom
-                            } else {
-                                sysNavBottom + 14.dp
-                            }
-                            Modifier
-                                .align(verifyPillAlign)
-                                .then(horizontalCutoutMod)
-                                .imePadding()
-                                .padding(start = 14.dp, bottom = bottomPad)
-                        }
-                        isAndroidRuntime -> Modifier
-                            .align(verifyPillAlign)
-                            .then(horizontalCutoutMod)
-                            .imePadding()
-                            .padding(end = 16.dp, bottom = dockClearanceBottom)
-                        else -> Modifier
-                            .align(verifyPillAlign)
-                            .then(if (useWide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
-                            .imePadding()
-                            .padding(bottom = if (useWide) 24.dp else FloatingNavClearance, end = 16.dp)
-                    }
-                    if (showVerificationStatus) {
-                        Row(
-                            modifier = verifyPillMod,
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .testTag("verify_attention")
-                                    .shadow(
-                                        elevation = 8.dp,
-                                        shape = CircleShape,
-                                        clip = false,
-                                        ambientColor = Color.Black.copy(alpha = 0.28f),
-                                        spotColor = Color.Black.copy(alpha = 0.38f)
-                                    )
-                                    .clip(CircleShape)
-                                    .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
-                                    .border(0.5.dp, palette.hairline, CircleShape)
-                                    .clickable {
-                                        if (isVerificationModalOpen() || openingVerifyModal) return@clickable
-                                        if (handleConnectionAction()) return@clickable
-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
-                                        LinuxDoRepository.clearChallengeCooldown()
-                                        PlatformWebLoginHost.armOneShotForceRefresh(false)
-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
-                                        PlatformSessionRecovery.verifyPillVisible = false
-                                        delayedVerifyPill = false
-                                        val customExpand = PlatformSessionRecovery.onExpandVerifyPill
-                                        if (customExpand != null) {
-                                            openingVerifyModal = true
-                                            scope.launch {
-                                                kotlinx.coroutines.delay(1_200L)
-                                                openingVerifyModal = false
-                                            }
-                                            customExpand()
-                                        } else if (hasEmbeddedWebLogin) {
-                                            openEmbeddedPage("https://linux.do/challenge#lindo-verify")
-                                        } else {
-                                            showSiteVerifySheet = true
-                                        }
-                                    }
-                                    .padding(horizontal = 13.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.brandGold)
-                                )
-                                Text(
-                                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else "安全校验中…" },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.inkPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Icon(
-                                    imageVector = LinDoIcons.ChevronRight,
-                                    contentDescription = if (showVerifyAttentionPill) "打开安全确认" else "展开安全校验",
-                                    modifier = Modifier.size(13.dp),
-                                    tint = palette.inkTertiary
-                                )
-                            }
-                            if (showVerifyAttentionPill && !PlatformSessionRecovery.verifying && forumStage == ForumConnectionStage.Idle) {
-                                Box(
-                                    modifier = Modifier
-                                        .testTag("verify_pill_refresh_btn")
-                                        .size(31.dp)
-                                        .shadow(
-                                            elevation = 8.dp,
-                                            shape = CircleShape,
-                                            clip = false,
-                                            ambientColor = Color.Black.copy(alpha = 0.28f),
-                                            spotColor = Color.Black.copy(alpha = 0.38f)
-                                        )
-                                        .clip(CircleShape)
-                                        .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
-                                        .border(0.5.dp, palette.hairline, CircleShape)
-                                        .clickable {
-                                            LinuxDoRepository.clearChallengeCooldown()
-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
-                                            PlatformSessionRecovery.verifyPillVisible = false
-                                            delayedVerifyPill = false
-                                            val curTopic = activeTopicSummary
-                                            if (curTopic != null && (useWide || mobileShowingDetail)) {
-                                                openTopic(curTopic, isManualRetry = true, bypassCache = true)
-                                            }
-                                            if (useWide || !mobileShowingDetail) {
-                                                loadTopics(isManualRefresh = true)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = LinDoIcons.Refresh,
-                                        contentDescription = "直接刷新重试",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = palette.inkSecondary
-                                    )
-                                }
-                            }
-                        }
-                    } else if (showReadingSyncPill) {
-                        ReadingSyncVerifyPill(
-                            modifier = verifyPillMod,
-                            onVerify = {
-                                if (isVerificationModalOpen() || openingVerifyModal) return@ReadingSyncVerifyPill
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.armReadingSyncForceVerify()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
-                                LinuxDoRepository.clearChallengeCooldown()
-                                PlatformWebLoginHost.armOneShotForceRefresh(true)
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
-                                val customExpand = PlatformSessionRecovery.onExpandVerifyPill
-                                if (customExpand != null) {
-                                    openingVerifyModal = true
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(1_200L)
-                                        openingVerifyModal = false
-                                    }
-                                    customExpand()
-                                } else if (hasEmbeddedWebLogin) {
-                                    openEmbeddedPage("https://linux.do/challenge#lindo-verify")
-                                } else {
-                                    showSiteVerifySheet = true
-                                }
-                            },
-                            onDismiss = {
-                                val currentCf = do_.linux.lindo.core.network.CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.dismissReadingSyncVerifyHint(currentCf)
-                            }
-                        )
-                    }
-
-                    verificationFeedbackNotice?.let { noticeText ->
-                        val toastBottom = if (!isAndroidRuntime && useWide) 28.dp else dockClearanceBottom
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .then(horizontalCutoutMod)
-                                .imePadding()
-                                .padding(bottom = toastBottom, start = 20.dp, end = 20.dp)
-                                .shadow(
-                                    elevation = 8.dp,
-                                    shape = CircleShape,
-                                    clip = false,
-                                    ambientColor = Color.Black.copy(alpha = 0.30f),
-                                    spotColor = Color.Black.copy(alpha = 0.42f)
-                                )
-                                .background(palette.cardSurface, CircleShape)
-                                .border(0.6.dp, palette.hairline, CircleShape)
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = noticeText,
-                                color = palette.inkPrimary,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-
-                    if (activeExpiredUser != null) {
-                        // 轻量提示：中性底 + 细描边，主题色只用于「重新登录」文字操作；纯悬浮不占布局高度
-                        val expiredBottom = if (!isAndroidRuntime && useWide) 24.dp else dockClearanceBottom
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .then(horizontalCutoutMod)
-                                .imePadding()
-                                .padding(bottom = expiredBottom, start = 20.dp, end = 20.dp)
-                                .shadow(
-                                    elevation = if (palette.isDark) 8.dp else 6.dp,
-                                    shape = CircleShape,
-                                    clip = false,
-                                    ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.10f),
-                                    spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.50f else 0.14f)
-                                )
-                                .background(if (palette.isDark) palette.subtleSurface else palette.cardSurface, CircleShape)
-                                .border(0.5.dp, palette.hairline, CircleShape)
-                                .height(44.dp)
-                                .padding(start = 16.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "登录已过期",
-                                color = palette.inkSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1
-                            )
-                            val reloginInteraction = remember { MutableInteractionSource() }
-                            val reloginHovered by reloginInteraction.collectIsHoveredAsState()
-                            val reloginPressed by reloginInteraction.collectIsPressedAsState()
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 6.dp)
-                                    .height(36.dp)
-                                    .background(
-                                        when {
-                                            reloginPressed -> palette.brandGold.copy(alpha = 0.16f)
-                                            reloginHovered -> palette.brandGold.copy(alpha = 0.10f)
-                                            else -> Color.Transparent
-                                        },
-                                        CircleShape
-                                    )
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(
-                                        interactionSource = reloginInteraction,
-                                        indication = null
-                                    ) {
-                                        requestGuestLogin("重新登录 LINUX DO", "登录已过期，请选择登录方式。")
-                                    }
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "重新登录",
-                                    color = palette.brandGold,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 2.dp)
-                                    .width(0.5.dp)
-                                    .height(16.dp)
-                                    .background(palette.hairline)
-                            )
-                            val closeInteraction = remember { MutableInteractionSource() }
-                            val closeHovered by closeInteraction.collectIsHoveredAsState()
-                            val closePressed by closeInteraction.collectIsPressedAsState()
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .background(
-                                        when {
-                                            closePressed -> palette.inkTertiary.copy(alpha = 0.18f)
-                                            closeHovered -> palette.inkTertiary.copy(alpha = 0.10f)
-                                            else -> Color.Transparent
-                                        },
-                                        CircleShape
-                                    )
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(
-                                        interactionSource = closeInteraction,
-                                        indication = null
-                                    ) {
-                                        sessionExpiredBannerUser = null
-                                        UserApiKeyAuthManager.clearExpiredSessionNotice()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = LinDoIcons.Close,
-                                    contentDescription = "关闭提示",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = palette.inkTertiary
-                                )
-                            }
-                        }
-                    }
                 }
 
                 val renderNonHomeTabContent: @Composable (MainTab, Boolean) -> Unit = { tab, switchHomeBeforeOpen ->
@@ -5634,14 +5381,14 @@ internal fun LinDoApp(
                         MainTab.DISCOVER -> {
                             CommunityDiscoverScreen(
                                 browse = discoverList,
-                                hotTopics = discoverHotTopics.ifEmpty { topics.filterNot { it.pinned }.take(5) },
-                                isLoadingHot = isLoadingDiscoverHot,
+                                hotTopics = feed.discoverHotTopics.ifEmpty { topics.filterNot { it.pinned }.take(5) },
+                                isLoadingHot = feed.isLoadingDiscoverHot,
                                 isAuthorized = isAuthorized,
                                 onRefreshHot = ::refreshDiscoverHotTopics,
                                 onSelectCategory = { catId -> selectCategoryExternally(catId) },
                                 onSelectTag = { tag -> selectTagExternally(tag) },
                                 onSelectTopic = { topic ->
-                                    if (switchHomeBeforeOpen) currentTab = MainTab.HOME
+                                    if (switchHomeBeforeOpen) feed.currentTab = MainTab.HOME
                                     openTopic(topic)
                                 },
                                 onOpenGlobalSearch = ::openGlobalSearch,
@@ -5656,19 +5403,19 @@ internal fun LinDoApp(
                                 username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
                                 globalUnreadCount = notificationCount,
                                 pmUnreadCount = pmUnreadCount,
-                                selectedSubTab = messagesSubTab,
-                                onSelectSubTab = { messagesSubTab = it },
-                                selectedCategoryFilter = messagesCategoryFilter,
-                                onSelectCategoryFilter = { messagesCategoryFilter = it },
+                                selectedSubTab = feed.messagesSubTab,
+                                onSelectSubTab = { feed.messagesSubTab = it },
+                                selectedCategoryFilter = feed.messagesCategoryFilter,
+                                onSelectCategoryFilter = { feed.messagesCategoryFilter = it },
                                 lists = messageLists,
-                                externalRefreshNonce = messagesExternalRefreshNonce,
+                                externalRefreshNonce = feed.messagesExternalRefreshNonce,
                                 onRefreshStateChanged = { loading, failed ->
-                                    isLoadingMessagesScreen = loading
-                                    messagesScreenFailed = failed
+                                    feed.isLoadingMessagesScreen = loading
+                                    feed.messagesScreenFailed = failed
                                 },
                                 onRequestLogin = ::showLoginOptions,
                                 onSelectTopicId = { tid, title, postNum, focusFooter ->
-                                    if (switchHomeBeforeOpen) currentTab = MainTab.HOME
+                                    if (switchHomeBeforeOpen) feed.currentTab = MainTab.HOME
                                     openTopicById(
                                         tid,
                                         title,
@@ -5678,20 +5425,20 @@ internal fun LinDoApp(
                                     )
                                 },
                                 onSelectMessageTopic = { topic ->
-                                    if (switchHomeBeforeOpen) currentTab = MainTab.HOME
+                                    if (switchHomeBeforeOpen) feed.currentTab = MainTab.HOME
                                     openTopic(topic)
                                 },
-                                onInspectUser = { uname -> inspectedUsername = uname },
-                                onInspectBadge = { badge -> inspectedBadge = badge },
+                                onInspectUser = { uname -> overlays.inspectedUsername = uname },
+                                onInspectBadge = { badge -> overlays.inspectedBadge = badge },
                                 onUnreadCountSynced = { unread ->
                                     liveUnreadNotificationCount = unread
                                     fullUserProfile = fullUserProfile?.copy(unreadNotifications = unread)
                                 },
                                 onManagePrivateMessages = { start ->
-                                    pmStart = start
-                                    pmInitialRecipient = null
-                                    pmInitialDraft = null
-                                    showPrivateMessagesSheet = true
+                                    overlays.pmStart = start
+                                    overlays.pmInitialRecipient = null
+                                    overlays.pmInitialDraft = null
+                                    overlays.showPrivateMessagesSheet = true
                                 },
                                 onOpenWebUrl = { openSmartUrl(it) },
                                 onMarkedAllRead = {
@@ -5705,11 +5452,11 @@ internal fun LinDoApp(
                             CommunityProfileScreen(
                                 listState = profileList,
                                 isDarkTheme = isDarkTheme,
-                                wideSplitEnabled = wideSplitEnabled,
-                                showWideLayoutOption = isAndroidRuntime && windowSupportsWide,
+                                wideSplitEnabled = feed.wideSplitEnabled,
+                                showWideLayoutOption = isAndroidRuntime && feed.windowSupportsWide,
                                 onToggleWideSplit = {
-                                    wideSplitEnabled = !wideSplitEnabled
-                                    UserApiKeyAuthManager.updateWideSplitPref(wideSplitEnabled)
+                                    feed.wideSplitEnabled = !feed.wideSplitEnabled
+                                    UserApiKeyAuthManager.updateWideSplitPref(feed.wideSplitEnabled)
                                 },
                                 fontScale = fontScale,
                                 enableAnimations = enableAnimations,
@@ -5732,14 +5479,14 @@ internal fun LinDoApp(
                                     defaultSearchExpanded = it
                                     UserApiKeyAuthManager.updateHomeSearchExpanded(it)
                                 },
-                                onOpenNotifications = { currentTab = MainTab.MESSAGES },
-                                onOpenMyTopics = { showMyTopicsSheet = true },
+                                onOpenNotifications = { feed.currentTab = MainTab.MESSAGES },
+                                onOpenMyTopics = { overlays.showMyTopicsSheet = true },
                                 onOpenActivities = {
-                                    activitiesInitialTab = UserActionFilterTab.ALL
-                                    showActivitiesSheet = true
+                                    overlays.activitiesInitialTab = UserActionFilterTab.ALL
+                                    overlays.showActivitiesSheet = true
                                 },
-                                onOpenBookmarks = { showBookmarksSheet = true },
-                                onOpenPinnedTopics = { showPinnedTopicsSheet = true },
+                                onOpenBookmarks = { overlays.showBookmarksSheet = true },
+                                onOpenPinnedTopics = { overlays.showPinnedTopicsSheet = true },
                                 onOpenFeedbackTopic = {
                                     openTopicById(
                                         topicId = LINDO_FEEDBACK_TOPIC_ID,
@@ -5749,9 +5496,9 @@ internal fun LinDoApp(
                                 },
                                 onMessageAuthor = {
                                     if (isAuthorized) {
-                                        pmInitialDraft = null
-                                        pmInitialRecipient = AuthorFeedbackSpec.AUTHOR_USERNAME
-                                        showPrivateMessagesSheet = true
+                                        overlays.pmInitialDraft = null
+                                        overlays.pmInitialRecipient = AuthorFeedbackSpec.AUTHOR_USERNAME
+                                        overlays.showPrivateMessagesSheet = true
                                     } else {
                                         guestReturn.privateRecipient = AuthorFeedbackSpec.AUTHOR_USERNAME
                                         requestGuestLogin(
@@ -5762,29 +5509,29 @@ internal fun LinDoApp(
                                         )
                                     }
                                 },
-                                onOpenReadHistory = { showReadHistorySheet = true },
-                                onOpenCloudDrafts = { showCloudDraftsSheet = true },
+                                onOpenReadHistory = { overlays.showReadHistorySheet = true },
+                                onOpenCloudDrafts = { overlays.showCloudDraftsSheet = true },
                                 onOpenPrivateMessages = {
-                                    pmInitialRecipient = null
-                                    pmInitialDraft = null
-                                    showPrivateMessagesSheet = true
+                                    overlays.pmInitialRecipient = null
+                                    overlays.pmInitialDraft = null
+                                    overlays.showPrivateMessagesSheet = true
                                 },
-                                onOpenFollowSheet = { showFollowSheet = true },
-                                onOpenAboutSheet = { showAboutSheet = true },
-                                onOpenDebugDiagnostics = { showDebugDiagnosticsSheet = true },
-                                onInspectBadge = { inspectedBadge = it },
+                                onOpenFollowSheet = { overlays.showFollowSheet = true },
+                                onOpenAboutSheet = { overlays.showAboutSheet = true },
+                                onOpenDebugDiagnostics = { overlays.showDebugDiagnosticsSheet = true },
+                                onInspectBadge = { overlays.inspectedBadge = it },
                                 onOpenBadgesCenter = {
-                                    badgesCenterUsername = fullUserProfile?.username ?: currentUser?.username
-                                    showBadgesCenterSheet = true
+                                    overlays.badgesCenterUsername = fullUserProfile?.username ?: currentUser?.username
+                                    overlays.showBadgesCenterSheet = true
                                 },
                                 onOpenAuthSheet = ::openAccountManagement,
-                                onGenerateQrLogin = { qrLoginSheetMode = QrLoginMode.GENERATE },
+                                onGenerateQrLogin = { overlays.qrLoginSheetMode = QrLoginMode.GENERATE },
                                 onScanQrLogin = ::openQrLoginInstead,
                                 onOpenWebUrl = { openSmartUrl(it) },
                                 onRequestLogin = ::showLoginOptions,
                                 onRequestGuestLogin = ::requestGuestLogin,
                                 onLogout = {
-                                    showLogoutConfirm = true
+                                    overlays.showLogoutConfirm = true
                                 }
                             )
                         }
@@ -5805,7 +5552,7 @@ internal fun LinDoApp(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val canUseWideLayout = shouldUseWideSplitLayout(maxWidth.value, maxHeight.value)
                     // 移动端可在设置里改为单栏（按直板布局放宽）；桌面端始终分栏
-                    val useWideLayout = canUseWideLayout && (!isAndroidRuntime || wideSplitEnabled)
+                    val useWideLayout = canUseWideLayout && (!isAndroidRuntime || feed.wideSplitEnabled)
                     var navigationDockHeightPx by remember(useWideLayout) { mutableIntStateOf(0) }
                     val navigationDockHeight = with(scaledDensity) { navigationDockHeightPx.toDp() }
                     val measureNavigationDock = Modifier.onSizeChanged { navigationDockHeightPx = it.height }
@@ -5813,7 +5560,7 @@ internal fun LinDoApp(
                     SideEffect {
                         isWideLayout = useWideLayout
                         compactWideRail = isCompactWideRail
-                        windowSupportsWide = canUseWideLayout
+                        feed.windowSupportsWide = canUseWideLayout
                     }
                     LaunchedEffect(useWideLayout) {
                         if (!useWideLayout) {
@@ -5821,26 +5568,26 @@ internal fun LinDoApp(
                             isReaderPaneCollapsed = false
                         } else {
                             isReaderPaneCollapsed = resolveReaderPaneCollapsedOnWideLayout(
-                                hasActiveTopic = activeTopicSummary != null,
+                                hasActiveTopic = feed.activeTopicSummary != null,
                                 manuallyExpanded = readerManuallyExpanded
                             )
                         }
                     }
-                    LaunchedEffect(useWideLayout, autoOpenFirstTopic, currentTab, isAuthorized, isGuestMode, topics.isNotEmpty(), readerManuallyCollapsed) {
-                        if (!useWideLayout || !autoOpenFirstTopic || !canAutoOpenFirstTopic(readerClosed, readerManuallyCollapsed) || currentTab != MainTab.HOME ||
-                            (!isAuthorized && !isGuestMode) || activeTopicSummary != null) return@LaunchedEffect
+                    LaunchedEffect(useWideLayout, autoOpenFirstTopic, feed.currentTab, isAuthorized, isGuestMode, topics.isNotEmpty(), readerManuallyCollapsed) {
+                        if (!useWideLayout || !autoOpenFirstTopic || !canAutoOpenFirstTopic(readerClosed, readerManuallyCollapsed) || feed.currentTab != MainTab.HOME ||
+                            (!isAuthorized && !isGuestMode) || feed.activeTopicSummary != null) return@LaunchedEffect
                         val first = topics.firstOrNull { !it.pinned } ?: topics.firstOrNull() ?: return@LaunchedEffect
                         if (!isAuthorized && LinuxDoRepository.findCategoryById(first.categoryId)?.readRestricted != false) return@LaunchedEffect
                         isReaderPaneCollapsed = false
-                        activeTopicSummary = first
+                        feed.activeTopicSummary = first
                         openTabs?.open(first)
-                        detailLoadJob = scope.launch {
-                            isLoadingDetail = true
+                        feed.detailLoadJob = scope.launch {
+                            feed.isLoadingDetail = true
                             try {
                                 val loaded = LinuxDoRepository.fetchTopicDetail(first.id, first, trackVisit = false)
-                                if (activeTopicSummary?.id == first.id) activeTopicDetail = loaded
+                                if (feed.activeTopicSummary?.id == first.id) feed.activeTopicDetail = loaded
                             } finally {
-                                if (activeTopicSummary?.id == first.id) isLoadingDetail = false
+                                if (feed.activeTopicSummary?.id == first.id) feed.isLoadingDetail = false
                             }
                         }
                     }
@@ -5853,7 +5600,7 @@ internal fun LinDoApp(
                                 .padding(top = macTitleBarInset)
                         ) {
                             GoogleWelcomeLoginScreen(
-                                statusMessage = authStatusHint,
+                                statusMessage = overlays.authStatusHint,
                                 onOpenAppIcon = openAppIconPage,
                                 onOpenSavedAccounts = (::openAccountManagement).takeIf { SavedAccounts.accounts.isNotEmpty() },
                                 onPrimaryWebLogin = ::triggerPrimaryLogin,
@@ -5866,7 +5613,7 @@ internal fun LinDoApp(
                                 onToggleDark = { updateThemePref(!isDarkTheme) },
                                 onGuestBrowse = {
                                     if (!GuestStartup.deferred && !SavedAccounts.busy && !authCompleting && !UserApiKeyAuthManager.isAuthorized()) {
-                                        currentSort = FeedSortFilter.LATEST
+                                        feed.currentSort = FeedSortFilter.LATEST
                                         isGuestMode = true
                                         sessionExpiredBannerUser = null
                                     }
@@ -5886,7 +5633,7 @@ internal fun LinDoApp(
                         ) {
                         Row(modifier = Modifier.fillMaxSize()) {
                             if (!mobileWideNav) DesktopSideRail(
-                                currentTab = currentTab,
+                                currentTab = feed.currentTab,
                                 isDarkTheme = isDarkTheme,
                                 unreadCount = messageBadgeCount,
                                 chatUnread = chatUnreadCount > 0,
@@ -5896,13 +5643,13 @@ internal fun LinDoApp(
                                 onSelectTab = ::switchMainTabSafely,
                                 onPublishClick = {
                                     if (isAuthorized) {
-                                        pendingNewTopicDraft = null
-                                        showCreateTopicSheet = true
+                                        overlays.pendingNewTopicDraft = null
+                                        overlays.showCreateTopicSheet = true
                                     } else {
                                         requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
                                     }
                                 },
-                                onOpenPinnedTopics = { showPinnedTopicsSheet = true },
+                                onOpenPinnedTopics = { overlays.showPinnedTopicsSheet = true },
                                 onToggleTheme = { updateThemePref(!isDarkTheme) }
                             )
 
@@ -5918,7 +5665,7 @@ internal fun LinDoApp(
                                             .only(if (mobileWideNav) WindowInsetsSides.Horizontal else WindowInsetsSides.End)
                                     )
                             ) {
-                            when (currentTab) {
+                            when (feed.currentTab) {
                                 MainTab.HOME -> {
                                     var isDraggingSplitter by remember { mutableStateOf(false) }
                                     var latestDraggedFraction by remember { mutableFloatStateOf(splitFraction) }
@@ -6085,33 +5832,33 @@ internal fun LinDoApp(
                                                             topics = displayedTopics,
                                                             listState = feedListState,
                                                             pinnedExpansion = homePinnedExpanded,
-                                                            selectedTopicId = activeTopicSummary?.id,
-                                                            selectedCategoryId = selectedCategoryId,
-                                                            selectedTag = selectedTag,
-                                                            currentSort = currentSort,
-                                                            currentTopPeriod = currentTopPeriod,
-                                                            searchQuery = searchQuery,
-                                                            isLoading = isLoadingTopics,
-                                                            isLoadingMore = isLoadingMoreTopics,
-                                                            hasMoreTopics = hasMoreTopics,
-                                                            loadMoreError = loadMoreError,
-                                                            loadMoreErrorMessage = loadMoreErrorMessage,
-                                                            loadMoreErrorIsChallenge429 = loadMoreErrorIsChallenge429,
+                                                            selectedTopicId = feed.activeTopicSummary?.id,
+                                                            selectedCategoryId = feed.selectedCategoryId,
+                                                            selectedTag = feed.selectedTag,
+                                                            currentSort = feed.currentSort,
+                                                            currentTopPeriod = feed.currentTopPeriod,
+                                                            searchQuery = feed.searchQuery,
+                                                            isLoading = feed.isLoadingTopics,
+                                                            isLoadingMore = feed.isLoadingMoreTopics,
+                                                            hasMoreTopics = feed.hasMoreTopics,
+                                                            loadMoreError = feed.loadMoreError,
+                                                            loadMoreErrorMessage = feed.loadMoreErrorMessage,
+                                                            loadMoreErrorIsChallenge429 = feed.loadMoreErrorIsChallenge429,
                                                             navigationDockHeight = navigationDockHeight,
                                                             useWideFeedSurface = true,
-                                                            errorMessage = feedError,
-                                                            errorIsChallenge429 = feedErrorIsChallenge429,
-                                                            refreshUpToDateNotice = refreshUpToDateNotice,
+                                                            errorMessage = feed.feedError,
+                                                            errorIsChallenge429 = feed.feedErrorIsChallenge429,
+                                                            refreshUpToDateNotice = feed.refreshUpToDateNotice,
                                                             pendingNewCount = pendingNewCount,
-                                                            pendingNewTopicsOnly = currentSort == FeedSortFilter.LATEST &&
+                                                            pendingNewTopicsOnly = feed.currentSort == FeedSortFilter.LATEST &&
                                                                 CommunityCustomization.preferences.pendingFeedNewTopicsOnly,
-                                                            customTopRangeConfig = customTopRangeConfig,
+                                                            customTopRangeConfig = feed.customTopRangeConfig,
                                                             onApplyCustomTopRange = { cfg ->
-                                                                customTopRangeConfig = cfg
+                                                                feed.customTopRangeConfig = cfg
                                                                 loadTopics(
                                                                     sort = FeedSortFilter.TOP,
-                                                                    categoryId = selectedCategoryId,
-                                                                    tag = selectedTag,
+                                                                    categoryId = feed.selectedCategoryId,
+                                                                    tag = feed.selectedTag,
                                                                     topPeriod = TopPeriodFilter.CUSTOM,
                                                                     customRangeOverride = cfg
                                                                 )
@@ -6126,13 +5873,13 @@ internal fun LinDoApp(
                                                             currentUser = currentUser,
                                                             unreadNotificationCount = messageBadgeCount,
                                                             onRequestLogin = ::showLoginOptions,
-                                                            onSearchChange = { searchQuery = it },
+                                                            onSearchChange = { feed.searchQuery = it },
                                                             onOpenGlobalSearch = ::openGlobalSearch,
-                                                            onOpenPinnedTopics = { showPinnedTopicsSheet = true },
+                                                            onOpenPinnedTopics = { overlays.showPinnedTopicsSheet = true },
                                                             onOpenCreateTopic = {
                                                                 if (isAuthorized) {
-                                                                    pendingNewTopicDraft = null
-                                                                    showCreateTopicSheet = true
+                                                                    overlays.pendingNewTopicDraft = null
+                                                                    overlays.showCreateTopicSheet = true
                                                                 } else {
                                                                     requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
                                                                 }
@@ -6148,8 +5895,8 @@ internal fun LinDoApp(
                                                             },
                                                             onSelectTag = { tag ->
                                                                 LinDoDiagnosticLogger.recordBreadcrumb("UI", if (tag.isNullOrBlank()) "filter=tag:clear" else "filter=tag:set")
-                                                                selectedTag = tag
-                                                                loadTopics(currentSort, selectedCategoryId, tag, currentTopPeriod)
+                                                                feed.selectedTag = tag
+                                                                loadTopics(feed.currentSort, feed.selectedCategoryId, tag, feed.currentTopPeriod)
                                                             },
                                                             onSearchTags = { q ->
                                                                 LinuxDoRepository.searchBrowseTags(q)
@@ -6162,16 +5909,16 @@ internal fun LinDoApp(
                                                                         subtitle = "自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。"
                                                                     )
                                                                 } else {
-                                                                    currentTopPeriod = period
-                                                                    if (period != TopPeriodFilter.CUSTOM || customTopRangeConfig != null) {
-                                                                        loadTopics(FeedSortFilter.TOP, selectedCategoryId, selectedTag, period)
+                                                                    feed.currentTopPeriod = period
+                                                                    if (period != TopPeriodFilter.CUSTOM || feed.customTopRangeConfig != null) {
+                                                                        loadTopics(FeedSortFilter.TOP, feed.selectedCategoryId, feed.selectedTag, period)
                                                                     }
                                                                 }
                                                             },
                                                             onApplyPendingNewTopics = { applyPendingNewTopics() },
-                                                            onRefresh = { loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true) },
+                                                            onRefresh = { loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true) },
                                                             onLoadMore = { loadNextPageTopics() },
-                                                            onClearLoadMoreError = { loadMoreError = false },
+                                                            onClearLoadMoreError = { feed.loadMoreError = false },
                                                             onOpenWebUrl = { openWebPage(it) },
                                                             onSelectTopic = { openTopic(it, resumeTab = true) },
                                                             onAvatarClick = { switchMainTabSafely(MainTab.PROFILE) }
@@ -6223,37 +5970,37 @@ internal fun LinDoApp(
                                                             pauseLiveUpdates = pauseLiveReplies,
                                                             onLivePosts = ::appendLiveReplies,
                                                             onTopicEdited = if (isAuthorized) ::refreshEditedTopic else null,
-                                                            summary = activeTopicSummary,
-                                                            detail = activeTopicDetail,
-                                                            targetPostNumber = activeTargetPostNumber,
-                                                            resumedFromHistory = activeResumedFromHistory,
-                                                            targetPostFooter = activeTargetFocusFooter,
-                                                            targetFloorJumpNonce = targetFloorJumpNonce,
+                                                            summary = feed.activeTopicSummary,
+                                                            detail = feed.activeTopicDetail,
+                                                            targetPostNumber = feed.activeTargetPostNumber,
+                                                            resumedFromHistory = feed.activeResumedFromHistory,
+                                                            targetPostFooter = feed.activeTargetFocusFooter,
+                                                            targetFloorJumpNonce = feed.targetFloorJumpNonce,
                                                             isAuthorized = isAuthorized,
-                                                            initialReplyDraft = pendingReplyDraft,
-                                                            onConsumeReplyDraft = { pendingReplyDraft = null },
+                                                            initialReplyDraft = overlays.pendingReplyDraft,
+                                                            onConsumeReplyDraft = { overlays.pendingReplyDraft = null },
                                                             composerExitInterceptor = readerComposerExitInterceptor,
-                                                            isLoading = isLoadingDetail,
+                                                            isLoading = feed.isLoadingDetail,
                                                             enableAnimations = enableAnimations,
-                                                            showBackButton = topicBackStack.isNotEmpty || mobileDetailReturnSheet != null,
+                                                            showBackButton = topicBackStack.isNotEmpty || feed.mobileDetailReturnSheet != null,
                                                             navigationDockHeight = navigationDockHeight,
                                                             onFloatingActionsWidth = if (mobileWideNav) ({ readerActionsWidth = it }) else null,
                                                             horizontalCenterInset = effectiveReaderCenterInset,
                                                             isFeedPaneCollapsed = isFeedPaneCollapsed,
-                                                            onToggleFeedPaneCollapse = if (isFeedPaneCollapsed || activeTopicSummary != null) {
+                                                            onToggleFeedPaneCollapse = if (isFeedPaneCollapsed || feed.activeTopicSummary != null) {
                                                                 ::toggleFeedPaneCollapse
                                                             } else {
                                                                 null
                                                             },
-                                                            onBack = { if (!popTopicBackStack() && mobileDetailReturnSheet != null) closeMobileTopicDetail() },
+                                                            onBack = { if (!popTopicBackStack() && feed.mobileDetailReturnSheet != null) closeMobileTopicDetail() },
                                                             onRefresh = {
-                                                                val retryFloor = if (activeTopicDetail?.loadError != null) activeTargetPostNumber else null
-                                                                activeTopicSummary?.let { openTopic(it, retryFloor, isManualRetry = true) }
+                                                                val retryFloor = if (feed.activeTopicDetail?.loadError != null) feed.activeTargetPostNumber else null
+                                                                feed.activeTopicSummary?.let { openTopic(it, retryFloor, isManualRetry = true) }
                                                             },
                                                             onUnavailable = ::returnFromUnavailableTopic,
                                                             onDetailUpdated = ::syncUpdatedTopicDetail,
-                                                            onInspectBadge = { inspectedBadge = it },
-                                                            onInspectUser = { inspectedUsername = it },
+                                                            onInspectBadge = { overlays.inspectedBadge = it },
+                                                            onInspectUser = { overlays.inspectedUsername = it },
                                                             onSelectTag = { tag -> selectTagExternally(tag) },
                                                             onOpenWebUrl = { openSmartUrl(it, fromInReaderLink = true) },
                                                             onRequestLogin = ::showLoginOptions
@@ -6326,14 +6073,14 @@ internal fun LinDoApp(
                                 }
 
                                 MainTab.DISCOVER, MainTab.MESSAGES, MainTab.PROFILE -> {
-                                    renderNonHomeTabContent(currentTab, true)
+                                    renderNonHomeTabContent(feed.currentTab, true)
                                 }
                             }
                             }
                         }
                         if (mobileWideNav) {
                             GoogleM3NavigationBar(
-                                currentTab = currentTab,
+                                currentTab = feed.currentTab,
                                 trailingActionsWidth = readerActionsWidth,
                                 unreadCount = messageBadgeCount,
                                 chatUnread = chatUnreadCount > 0,
@@ -6341,8 +6088,8 @@ internal fun LinDoApp(
                                 onSelectTab = ::switchMainTabSafely,
                                 onPublishClick = {
                                     if (isAuthorized) {
-                                        pendingNewTopicDraft = null
-                                        showCreateTopicSheet = true
+                                        overlays.pendingNewTopicDraft = null
+                                        overlays.showCreateTopicSheet = true
                                     } else {
                                         requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
                                     }
@@ -6366,7 +6113,7 @@ internal fun LinDoApp(
                                         .only(WindowInsetsSides.Horizontal)
                                 )
                         ) {
-                        if (mobileShowingDetail && activeTopicSummary != null) {
+                        if (feed.mobileShowingDetail && feed.activeTopicSummary != null) {
                             CommunityTopicReaderPane(
                                 openTopicsBar = topicBar,
                                 openTabs = activePositionStore, resumedTabView = resumedTabView,
@@ -6374,28 +6121,28 @@ internal fun LinDoApp(
                                 pauseLiveUpdates = pauseLiveReplies,
                                 onLivePosts = ::appendLiveReplies,
                                 onTopicEdited = if (isAuthorized) ::refreshEditedTopic else null,
-                                summary = activeTopicSummary,
-                                detail = activeTopicDetail,
-                                targetPostNumber = activeTargetPostNumber,
-                                resumedFromHistory = activeResumedFromHistory,
-                                targetPostFooter = activeTargetFocusFooter,
-                                targetFloorJumpNonce = targetFloorJumpNonce,
+                                summary = feed.activeTopicSummary,
+                                detail = feed.activeTopicDetail,
+                                targetPostNumber = feed.activeTargetPostNumber,
+                                resumedFromHistory = feed.activeResumedFromHistory,
+                                targetPostFooter = feed.activeTargetFocusFooter,
+                                targetFloorJumpNonce = feed.targetFloorJumpNonce,
                                 isAuthorized = isAuthorized,
-                                initialReplyDraft = pendingReplyDraft,
-                                onConsumeReplyDraft = { pendingReplyDraft = null },
+                                initialReplyDraft = overlays.pendingReplyDraft,
+                                onConsumeReplyDraft = { overlays.pendingReplyDraft = null },
                                 composerExitInterceptor = readerComposerExitInterceptor,
-                                isLoading = isLoadingDetail,
+                                isLoading = feed.isLoadingDetail,
                                 enableAnimations = enableAnimations,
                                 showBackButton = true,
                                 onBack = { if (!popTopicBackStack()) closeMobileTopicDetail() },
                                 onRefresh = {
-                                    val retryFloor = if (activeTopicDetail?.loadError != null) activeTargetPostNumber else null
-                                    activeTopicSummary?.let { openTopic(it, retryFloor, isManualRetry = true) }
+                                    val retryFloor = if (feed.activeTopicDetail?.loadError != null) feed.activeTargetPostNumber else null
+                                    feed.activeTopicSummary?.let { openTopic(it, retryFloor, isManualRetry = true) }
                                 },
                                 onUnavailable = ::returnFromUnavailableTopic,
                                 onDetailUpdated = ::syncUpdatedTopicDetail,
-                                onInspectBadge = { inspectedBadge = it },
-                                onInspectUser = { inspectedUsername = it },
+                                onInspectBadge = { overlays.inspectedBadge = it },
+                                onInspectUser = { overlays.inspectedUsername = it },
                                 onSelectTag = { tag -> selectTagExternally(tag) },
                                 onOpenWebUrl = { openSmartUrl(it, fromInReaderLink = true) },
                                 onRequestLogin = ::showLoginOptions
@@ -6405,7 +6152,7 @@ internal fun LinDoApp(
                                 Box(
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    when (currentTab) {
+                                    when (feed.currentTab) {
                                         MainTab.HOME -> {
                                             CommunityHomeFeedPane(
                                                 openTopicsBar = if (isWideLayout) null else topicBar,
@@ -6414,30 +6161,30 @@ internal fun LinDoApp(
                                                 listState = feedListState,
                                                 pinnedExpansion = homePinnedExpanded,
                                                 selectedTopicId = null,
-                                                selectedCategoryId = selectedCategoryId,
-                                                selectedTag = selectedTag,
-                                                currentSort = currentSort,
-                                                currentTopPeriod = currentTopPeriod,
-                                                searchQuery = searchQuery,
-                                                isLoading = isLoadingTopics,
-                                                isLoadingMore = isLoadingMoreTopics,
-                                                hasMoreTopics = hasMoreTopics,
-                                                loadMoreError = loadMoreError,
-                                                loadMoreErrorMessage = loadMoreErrorMessage,
-                                                loadMoreErrorIsChallenge429 = loadMoreErrorIsChallenge429,
-                                                errorMessage = feedError,
-                                                errorIsChallenge429 = feedErrorIsChallenge429,
-                                                refreshUpToDateNotice = refreshUpToDateNotice,
+                                                selectedCategoryId = feed.selectedCategoryId,
+                                                selectedTag = feed.selectedTag,
+                                                currentSort = feed.currentSort,
+                                                currentTopPeriod = feed.currentTopPeriod,
+                                                searchQuery = feed.searchQuery,
+                                                isLoading = feed.isLoadingTopics,
+                                                isLoadingMore = feed.isLoadingMoreTopics,
+                                                hasMoreTopics = feed.hasMoreTopics,
+                                                loadMoreError = feed.loadMoreError,
+                                                loadMoreErrorMessage = feed.loadMoreErrorMessage,
+                                                loadMoreErrorIsChallenge429 = feed.loadMoreErrorIsChallenge429,
+                                                errorMessage = feed.feedError,
+                                                errorIsChallenge429 = feed.feedErrorIsChallenge429,
+                                                refreshUpToDateNotice = feed.refreshUpToDateNotice,
                                                 pendingNewCount = pendingNewCount,
-                                                pendingNewTopicsOnly = currentSort == FeedSortFilter.LATEST &&
+                                                pendingNewTopicsOnly = feed.currentSort == FeedSortFilter.LATEST &&
                                                     CommunityCustomization.preferences.pendingFeedNewTopicsOnly,
-                                                customTopRangeConfig = customTopRangeConfig,
+                                                customTopRangeConfig = feed.customTopRangeConfig,
                                                 onApplyCustomTopRange = { cfg ->
-                                                    customTopRangeConfig = cfg
+                                                    feed.customTopRangeConfig = cfg
                                                     loadTopics(
                                                         sort = FeedSortFilter.TOP,
-                                                        categoryId = selectedCategoryId,
-                                                        tag = selectedTag,
+                                                        categoryId = feed.selectedCategoryId,
+                                                        tag = feed.selectedTag,
                                                         topPeriod = TopPeriodFilter.CUSTOM,
                                                         customRangeOverride = cfg
                                                     )
@@ -6450,19 +6197,19 @@ internal fun LinDoApp(
                                                 currentUser = currentUser,
                                                 unreadNotificationCount = messageBadgeCount,
                                                 onRequestLogin = ::showLoginOptions,
-                                                onSearchChange = { searchQuery = it },
+                                                onSearchChange = { feed.searchQuery = it },
                                                 onOpenGlobalSearch = ::openGlobalSearch,
-                                                onOpenPinnedTopics = { showPinnedTopicsSheet = true },
+                                                onOpenPinnedTopics = { overlays.showPinnedTopicsSheet = true },
                                                 onOpenCreateTopic = {
                                                     if (isAuthorized) {
-                                                        pendingNewTopicDraft = null
-                                                        showCreateTopicSheet = true
+                                                        overlays.pendingNewTopicDraft = null
+                                                        overlays.showCreateTopicSheet = true
                                                     } else {
                                                         requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
                                                     }
                                                 },
                                                 onOpenNotifications = {
-                                                    currentTab = MainTab.MESSAGES
+                                                    feed.currentTab = MainTab.MESSAGES
                                                 },
                                                 onToggleCompactMode = {
                                                     updateCompactFeedMode(!isCompactFeed)
@@ -6472,8 +6219,8 @@ internal fun LinDoApp(
                                                 },
                                                 onSelectTag = { tag ->
                                                     LinDoDiagnosticLogger.recordBreadcrumb("UI", if (tag.isNullOrBlank()) "filter=tag:clear" else "filter=tag:set")
-                                                    selectedTag = tag
-                                                    loadTopics(currentSort, selectedCategoryId, tag, currentTopPeriod)
+                                                    feed.selectedTag = tag
+                                                    loadTopics(feed.currentSort, feed.selectedCategoryId, tag, feed.currentTopPeriod)
                                                 },
                                                 onSearchTags = { q ->
                                                     LinuxDoRepository.searchBrowseTags(q)
@@ -6486,38 +6233,38 @@ internal fun LinDoApp(
                                                             subtitle = "自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。"
                                                         )
                                                     } else {
-                                                        currentTopPeriod = period
-                                                        if (period != TopPeriodFilter.CUSTOM || customTopRangeConfig != null) {
-                                                            loadTopics(FeedSortFilter.TOP, selectedCategoryId, selectedTag, period)
+                                                        feed.currentTopPeriod = period
+                                                        if (period != TopPeriodFilter.CUSTOM || feed.customTopRangeConfig != null) {
+                                                            loadTopics(FeedSortFilter.TOP, feed.selectedCategoryId, feed.selectedTag, period)
                                                         }
                                                     }
                                                 },
                                                 onApplyPendingNewTopics = { applyPendingNewTopics() },
-                                                onRefresh = { loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true) },
+                                                onRefresh = { loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true) },
                                                 onLoadMore = { loadNextPageTopics() },
-                                                onClearLoadMoreError = { loadMoreError = false },
+                                                onClearLoadMoreError = { feed.loadMoreError = false },
                                                 onOpenWebUrl = { openWebPage(it) },
                                                 onSelectTopic = { openTopic(it, resumeTab = true) },
-                                                onAvatarClick = { currentTab = MainTab.PROFILE }
+                                                onAvatarClick = { feed.currentTab = MainTab.PROFILE }
                                             )
                                         }
 
                                         MainTab.DISCOVER, MainTab.MESSAGES, MainTab.PROFILE -> {
-                                            renderNonHomeTabContent(currentTab, false)
+                                            renderNonHomeTabContent(feed.currentTab, false)
                                         }
                                     }
                                 }
 
                                 GoogleM3NavigationBar(
-                                    currentTab = currentTab,
+                                    currentTab = feed.currentTab,
                                     unreadCount = messageBadgeCount,
                                     chatUnread = chatUnreadCount > 0,
                                     hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
                                     onSelectTab = ::switchMainTabSafely,
                                     onPublishClick = {
                                         if (isAuthorized) {
-                                            pendingNewTopicDraft = null
-                                            showCreateTopicSheet = true
+                                            overlays.pendingNewTopicDraft = null
+                                            overlays.showCreateTopicSheet = true
                                         } else {
                                             requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
                                         }
@@ -6536,8 +6283,8 @@ internal fun LinDoApp(
                         AppUpdateManager.hasPendingNotice && LocalWindowInfo.current.isWindowFocused &&
                         !isRootImeVisible &&
                         !hasOpenOverlay && !authCompleting && !SavedAccounts.busy &&
-                        guestLoginPrompt == null && qrLoginSheetMode == null && pendingExternalLink == null &&
-                        blockedExternalLinkNotice == null && (!mobileShowingDetail || useWideLayout)
+                        overlays.guestLoginPrompt == null && overlays.qrLoginSheetMode == null && overlays.pendingExternalLink == null &&
+                        overlays.blockedExternalLinkNotice == null && (!feed.mobileShowingDetail || useWideLayout)
                     ) {
                         val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                         AppUpdateManager.latestInfo?.let { release ->
@@ -6552,30 +6299,30 @@ internal fun LinDoApp(
                     val floatingPrefs = CommunityCustomization.preferences
                     val floatingVisible = floatingPrefs.floatingRefreshButton &&
                         (isAuthorized || isGuestMode) &&
-                        (currentTab != MainTab.PROFILE || (!useWideLayout && mobileShowingDetail)) &&
+                        (feed.currentTab != MainTab.PROFILE || (!useWideLayout && feed.mobileShowingDetail)) &&
                         !isRootImeVisible &&
-                        !hasOpenOverlay && !showAppIconPage && !authCompleting && !SavedAccounts.busy &&
-                        guestLoginPrompt == null && qrLoginSheetMode == null && activeWebLoginUrl == null &&
-                        pendingExternalLink == null && blockedExternalLinkNotice == null
+                        !hasOpenOverlay && !overlays.showAppIconPage && !authCompleting && !SavedAccounts.busy &&
+                        overlays.guestLoginPrompt == null && overlays.qrLoginSheetMode == null && overlays.activeWebLoginUrl == null &&
+                        overlays.pendingExternalLink == null && overlays.blockedExternalLinkNotice == null
                     if (floatingVisible) {
                         LinDoRootFloatingRefreshOverlay(
                             floatingRefreshOnRight = floatingPrefs.floatingRefreshOnRight,
                             floatingRefreshYRatio = floatingPrefs.floatingRefreshYRatio,
                             useWideLayout = useWideLayout,
-                            mobileShowingDetail = mobileShowingDetail,
-                            currentTab = currentTab,
+                            mobileShowingDetail = feed.mobileShowingDetail,
+                            currentTab = feed.currentTab,
                             isFeedPaneCollapsed = isFeedPaneCollapsed,
-                            activeTopicSummary = activeTopicSummary,
-                            activeTopicDetail = activeTopicDetail,
-                            activeTargetPostNumber = activeTargetPostNumber,
-                            isLoadingDetail = isLoadingDetail,
-                            isLoadingDiscoverHot = isLoadingDiscoverHot,
-                            isLoadingMessagesScreen = isLoadingMessagesScreen,
-                            messagesScreenFailed = messagesScreenFailed,
-                            isLoadingTopics = isLoadingTopics,
-                            feedError = feedError,
-                            currentSort = currentSort,
-                            selectedCategoryId = selectedCategoryId,
+                            activeTopicSummary = feed.activeTopicSummary,
+                            activeTopicDetail = feed.activeTopicDetail,
+                            activeTargetPostNumber = feed.activeTargetPostNumber,
+                            isLoadingDetail = feed.isLoadingDetail,
+                            isLoadingDiscoverHot = feed.isLoadingDiscoverHot,
+                            isLoadingMessagesScreen = feed.isLoadingMessagesScreen,
+                            messagesScreenFailed = feed.messagesScreenFailed,
+                            isLoadingTopics = feed.isLoadingTopics,
+                            feedError = feed.feedError,
+                            currentSort = feed.currentSort,
+                            selectedCategoryId = feed.selectedCategoryId,
                             maxWidth = maxWidth,
                             maxHeight = maxHeight,
                             navigationDockHeight = navigationDockHeight,
@@ -6583,7 +6330,7 @@ internal fun LinDoApp(
                                 openTopic(summary, retryFloor, isManualRetry = true)
                             },
                             onRefreshDiscover = ::refreshDiscoverHotTopics,
-                            onRefreshMessages = { messagesExternalRefreshNonce++ },
+                            onRefreshMessages = { feed.messagesExternalRefreshNonce++ },
                             onRefreshHome = {
                                 if (pendingNewCount > 0) {
                                     applyPendingNewTopics()
@@ -6592,93 +6339,16 @@ internal fun LinDoApp(
                                         runCatching { feedListState.animateScrollToItem(0) }
                                     }
                                     loadTopics(
-                                        currentSort,
-                                        selectedCategoryId,
-                                        selectedTag,
-                                        currentTopPeriod,
+                                        feed.currentSort,
+                                        feed.selectedCategoryId,
+                                        feed.selectedTag,
+                                        feed.currentTopPeriod,
                                         isManualRefresh = true
                                     )
                                 }
                             }
                         )
                     }
-                }
-
-                if (showAppIconPage && appIcon != null && onApplyAppIcon != null) {
-                    LinDoAppIconPage(
-                        current = appIcon,
-                        onDismiss = { showAppIconPage = false },
-                        onApply = onApplyAppIcon
-                    )
-                }
-
-                if (showGlobalSearchSheet) key(searchOwner) {
-                    GlobalSearchModalSheet(
-                        historyOwner = searchOwner,
-                        initialQuery = searchQuery,
-                        savedState = savedGlobalSearchState,
-                        onSaveState = { savedGlobalSearchState = it },
-                        onDismiss = {
-                            showGlobalSearchSheet = false
-                        },
-                        onSelectResult = { tid, title, postNum ->
-                            showGlobalSearchSheet = false
-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.GlobalSearch)
-                        },
-                        onInspectUser = { uname ->
-                            showGlobalSearchSheet = false
-                            returnToGlobalSearchAfterInspect = true
-                            inspectedUsername = uname
-                        },
-                        onSelectTag = { tag ->
-                            showGlobalSearchSheet = false
-                            returnToGlobalSearchAfterInspect = false
-                            selectTagExternally(tag)
-                        }
-                    )
-                }
-
-                if (showNotificationsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Notifications) {
-                    val browse = remember(listSession, searchOwner) { NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage()) }
-                    if (showNotificationsSheet) UserNotificationsSheet(
-                        browse = browse,
-                        globalUnreadCount = notificationCount,
-                        onDismiss = {
-                            showNotificationsSheet = false
-                            syncUserProfile()
-                        },
-                        onSelectNotification = { tid, title, postNum, focusFooter ->
-                            showNotificationsSheet = false
-                            if (tid > 0) openTopicById(
-                                tid,
-                                title,
-                                postNum,
-                                forceRefresh = true,
-                                returnSheet = MobileDetailReturnSheet.Notifications,
-                                focusPostFooter = focusFooter
-                            )
-                        },
-                        onInspectUser = { uname ->
-                            inspectedUsername = uname
-                        },
-                        onInspectBadge = { badge ->
-                            inspectedBadge = badge
-                        },
-                        onOpenPrivateMessages = {
-                            showNotificationsSheet = false
-                            pmInitialRecipient = null
-                            pmInitialDraft = null
-                            showPrivateMessagesSheet = true
-                        },
-                        onOpenWebUrl = { url ->
-                            showNotificationsSheet = false
-                            openSmartUrl(url, returnSheet = MobileDetailReturnSheet.Notifications)
-                        },
-                        onUnreadCountSynced = { unread ->
-                            liveUnreadNotificationCount = unread
-                            fullUserProfile = fullUserProfile?.copy(unreadNotifications = unread)
-                        }
-                    )
                 }
 
                 val desktopProfileSubSheetStartPad = if (isWideLayout && !isAndroidRuntime) {
@@ -6690,541 +6360,112 @@ internal fun LinDoApp(
                 } else {
                     0.dp
                 }
-
-                if (showMyTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.MyTopics) {
-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
-                    val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
-                    if (showMyTopicsSheet) {
-                        UserMyTopicsSheet(
-                            username = uname,
-                            browse = browse,
-                            onDismiss = { showMyTopicsSheet = false },
-                            onSelectTopic = { tid, title ->
-                                showMyTopicsSheet = false
-                                openTopicById(tid, title, 1, returnSheet = MobileDetailReturnSheet.MyTopics)
-                            },
-                            modifier = Modifier.padding(start = desktopProfileSubSheetStartPad)
+                LinDoSecondaryBrowseSheets(
+                    overlays = overlays,
+                    appIcon = appIcon,
+                    onApplyAppIcon = onApplyAppIcon,
+                    searchOwner = searchOwner,
+                    searchQuery = feed.searchQuery,
+                    savedGlobalSearchState = savedGlobalSearchState,
+                    onSaveGlobalSearchState = { savedGlobalSearchState = it },
+                    listSession = listSession,
+                    mobileDetailReturnSheet = feed.mobileDetailReturnSheet,
+                    notificationCount = notificationCount,
+                    fullUserProfile = fullUserProfile,
+                    currentUser = currentUser,
+                    onFullUserProfileChange = { fullUserProfile = it },
+                    onLiveUnreadNotificationCountChange = { liveUnreadNotificationCount = it },
+                    desktopProfileSubSheetStartPad = desktopProfileSubSheetStartPad,
+                    isWideLayout = isWideLayout,
+                    wideSplitEnabled = feed.wideSplitEnabled,
+                    isFeedPaneCollapsed = isFeedPaneCollapsed,
+                    isReaderPaneCollapsed = isReaderPaneCollapsed,
+                    onReaderPaneCollapseChange = { isReaderPaneCollapsed = it },
+                    onReaderClosedChange = { readerClosed = it },
+                    macTitleBarInset = macTitleBarInset,
+                    splitFraction = splitFraction,
+                    knownTopics = if (feed.currentSort == FeedSortFilter.FOLLOW) emptyList() else topics,
+                    isAuthorized = isAuthorized,
+                    community = community,
+                    onOpenTopicById = { tid, title, postNum, forceRefresh, returnSheet, focusFooter, categoryName ->
+                        openTopicById(
+                            topicId = tid,
+                            fallbackTitle = title,
+                            targetPostNumber = postNum,
+                            forceRefresh = forceRefresh,
+                            returnSheet = returnSheet,
+                            focusPostFooter = focusFooter,
+                            categoryName = categoryName.orEmpty()
                         )
-                    }
-                }
-
-                if (showActivitiesSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Activities) {
-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
-                    val browse = remember(listSession, searchOwner, uname) { ActivityList(activitiesInitialTab) }
-                    if (showActivitiesSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
-                        UserActivitiesSheet(
-                            browse = browse,
-                            username = uname,
-                            onDismiss = { showActivitiesSheet = false },
-                            onSelectActivity = { tid, title, postNum ->
-                                showActivitiesSheet = false
-                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Activities)
-                            }
-                        )
-                    }
-                }
-
-                if (showBookmarksSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Bookmarks) {
-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
-                    val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
-                    if (showBookmarksSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
-                        UserBookmarksSheet(
-                            browse = browse,
-                            username = uname,
-                            onDismiss = { showBookmarksSheet = false },
-                            onSelectBookmark = { tid, title, postNum ->
-                                showBookmarksSheet = false
-                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Bookmarks)
-                            }
-                        )
-                    }
-                }
-
-                if (showPinnedTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.PinnedTopics) {
-                    val wideAnchorLeftPane = isWideLayout && wideSplitEnabled && !isFeedPaneCollapsed
-                    val browse = remember(listSession, searchOwner) { LazyListState() }
-                    if (showPinnedTopicsSheet) PinnedTopicsSheet(
-                        listState = browse,
-                        onDismiss = { showPinnedTopicsSheet = false },
-                        onSelectTopic = { entry ->
-                            showPinnedTopicsSheet = false
-                            isReaderPaneCollapsed = false
-                            readerClosed = false
-                            openTopicById(
-                                topicId = entry.topicId,
-                                fallbackTitle = entry.title,
-                                categoryName = entry.categoryName,
-                                returnSheet = MobileDetailReturnSheet.PinnedTopics
-                            )
-                        },
-                        isWideLayout = wideAnchorLeftPane,
-                        macTitleBarInset = macTitleBarInset,
-                        splitFraction = splitFraction,
-                        isReaderPaneCollapsed = isReaderPaneCollapsed,
-                        knownTopics = if (currentSort == FeedSortFilter.FOLLOW) emptyList() else topics
-                    )
-                }
-
-                if (showReadHistorySheet || mobileDetailReturnSheet == MobileDetailReturnSheet.ReadHistory) {
-                    val browse = remember(listSession, searchOwner) { HistoryList() }
-                    if (showReadHistorySheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
-                        UserReadHistorySheet(
-                            browse = browse,
-                            onDismiss = { showReadHistorySheet = false },
-                            onSelectTopic = { topic ->
-                                showReadHistorySheet = false
-                                openTopic(topic, returnSheet = MobileDetailReturnSheet.ReadHistory)
-                            }
-                        )
-                    }
-                }
-
-                if (showCloudDraftsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.CloudDrafts) {
-                    val browse = remember(listSession, searchOwner) { LazyListState() }
-                    if (showCloudDraftsSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
-                        UserCloudDraftsSheet(
-                            listState = browse,
-                            onDismiss = { showCloudDraftsSheet = false },
-                            onOpenDraftTopic = { draft ->
-                                showCloudDraftsSheet = false
-                                when (CloudDraftKind.resolve(draft.action.trim(), draft.draftKey.trim())) {
-                                    CloudDraftKind.PRIVATE_MESSAGE -> {
-                                        pmInitialRecipient = draft.recipients.takeIf { it.isNotBlank() }
-                                        pmInitialDraft = draft
-                                        showPrivateMessagesSheet = true
-                                    }
-                                    CloudDraftKind.EDIT_POST -> {
-                                        pendingEditDraft = draft
-                                    }
-                                CloudDraftKind.NEW_TOPIC -> {
-                                    pendingNewTopicDraft = draft
-                                    showCreateTopicSheet = true
-                                }
-                                CloudDraftKind.TOPIC_REPLY -> {
-                                    if (draft.topicId > 0) {
-                                        pendingReplyDraft = draft
-                                        openTopicById(
-                                            draft.topicId,
-                                            draft.title,
-                                            draft.replyToPostNumber,
-                                            returnSheet = MobileDetailReturnSheet.CloudDrafts
-                                        )
-                                    } else {
-                                        pendingNewTopicDraft = draft
-                                        showCreateTopicSheet = true
-                                    }
-                                }
-                            }
-                        }
-                    )
-                    }
-                }
-
-                CommunityPanel(community, ::openWebPage)
-
-                if (showEditProfileSheet) {
-                    val uname = currentUser?.username.orEmpty()
-                    EditProfileModalSheet(
-                        username = uname,
-                        initial = editProfileRequest?.snapshot,
-                        fullProfile = fullUserProfile,
-                        onDismiss = { editProfileRequest = null },
-                        onOpenWeb = { openWebPage("https://linux.do/my/preferences/profile") },
-                        onSaved = {
-                            editProfileRequest = null
-                            syncUserProfile(force = true)
-                        }
-                    )
-                }
-
-                if (showFollowSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Follow) {
-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
-                    val browse = remember(listSession, searchOwner, uname) { FollowList() }
-                    if (showFollowSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
-                        UserFollowNetworkSheet(
-                            browse = browse,
-                            username = uname,
-                            onDismiss = { showFollowSheet = false },
-                            onInspectUser = { targetUser -> inspectedUsername = targetUser },
-                            onSelectActivity = { tid, title, postNum ->
-                                showFollowSheet = false
-                                openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.Follow)
-                            }
-                        )
-                    }
-                }
-
-
-                if (showAccountPreferencesSheet) {
-                    val uname = currentUser?.username.orEmpty()
-                    UserAccountPreferencesSheet(
-                        username = uname,
-                        onDismiss = { showAccountPreferencesSheet = false },
-                        onOpenEditProfile = {
-                            showAccountPreferencesSheet = false
-                            editProfileRequest = EditProfileRequest(it)
-                        },
-                        onOpenWeb = ::openWebPage
-                    )
-                }
-
-                if (showAboutSheet) {
-                    LindoAboutPage(
-                        onDismiss = { showAboutSheet = false },
-                        onOpenLink = { url ->
-                            val ext = UserApiKeyAuthManager.openExternalUrlLauncher
-                            if (ext != null) ext(url) else openWebPage(url)
-                        },
-                        onOpenDebugDiagnostics = { showDebugDiagnosticsSheet = true }
-                    )
-                }
-
-                pendingExternalLink?.let { assessment ->
-                    ExternalLinkSafetyDialog(
-                        assessment = assessment,
-                        onDismiss = { pendingExternalLink = null },
-                        onConfirm = { rememberHost ->
-                            pendingExternalLink = null
-                            if (rememberHost && assessment.canRememberHost && assessment.hostname.isNotEmpty()) {
-                                LinuxDoSiteRules.rememberTrustedExternalHost(assessment.hostname)
-                            }
-                            val ext = UserApiKeyAuthManager.openExternalUrlLauncher
-                            if (ext != null) ext(assessment.normalizedUrl)
-                            else openWebPage(assessment.normalizedUrl)
-                        }
-                    )
-                }
-
-                blockedExternalLinkNotice?.let { reason ->
-                    LinDoConfirmDialog(
-                        title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
-                        detail = reason,
-                        confirmLabel = "知道了",
-                        onDismiss = { blockedExternalLinkNotice = null },
-                        onConfirm = { blockedExternalLinkNotice = null }
-                    )
-                }
-
-                FeatureOverlay(feature, themeStyle, ::updateThemeStyle, ::openDiagnosticChat) { feature = null }
-
-                val pendingMobileUpdate = if (AppUpdateManager.betaDialogVisible) {
-                    AppUpdateManager.betaUpdateInfo
-                } else {
-                    AppUpdateManager.latestInfo
-                }
-                if ((AppUpdateManager.dialogVisible || AppUpdateManager.betaDialogVisible) && pendingMobileUpdate != null) {
-                    LindoAppUpdateDialog(
-                        info = pendingMobileUpdate,
-                        onOpenExternalUrl = { targetUrl ->
-                            UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(targetUrl)
-                                ?: openSmartUrl(targetUrl)
-                        }
-                    )
-                }
-
-                if (showDebugDiagnosticsSheet) {
-                    DebugDiagnosticsSheet(
-                        onChat = ::openDiagnosticChat,
-                        onExportNotice = { msg ->
-                            if (msg.isNotBlank()) verificationFeedbackNotice = msg
-                        },
-                        onDismiss = { showDebugDiagnosticsSheet = false }
-                    )
-                }
-
-                if (isAuthorized && (showPrivateMessagesSheet || mobileDetailReturnSheet is MobileDetailReturnSheet.PrivateMessages)) {
-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
-                    val browse = remember(listSession, searchOwner, uname) { MailboxList(pmStart?.takeIf { it.owner == uname }) }
-                    if (showPrivateMessagesSheet) UserPrivateMessagesSheet(
-                        browse = browse,
-                        username = uname,
-                        initialRecipient = pmInitialRecipient,
-                        start = pmStart?.takeIf { it.owner == uname },
-                        initialDraft = pmInitialDraft,
-                        onDismiss = {
-                            showPrivateMessagesSheet = false
-                            pmStart = null
-                            pmInitialRecipient = null
-                            pmInitialDraft = null
-                        },
-                        onSelectMessageTopic = { topic, box ->
-                            showPrivateMessagesSheet = false
-                            pmStart = null
-                            pmInitialRecipient = null
-                            pmInitialDraft = null
-                            inspectedUsername = null
-                            openTopic(topic, returnSheet = MobileDetailReturnSheet.PrivateMessages(uname, box))
-                        }
-                    )
-                }
-
-                if (showBadgesCenterSheet) {
-                    val selfUsername = fullUserProfile?.username ?: currentUser?.username
-                    val isSelfBadges = badgesCenterUsername == null ||
-                        (!selfUsername.isNullOrBlank() && badgesCenterUsername.equals(selfUsername, ignoreCase = true))
-                    CommunityBadgesSheet(
-                        targetUsername = badgesCenterUsername ?: fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                        currentUserTitle = if (isSelfBadges) fullUserProfile?.title ?: currentUser?.userTitle.orEmpty() else "",
-                        initialEarnedBadges = if (isSelfBadges) fullUserProfile?.badges.orEmpty() else emptyList(),
-                        initialEarnedCount = if (isSelfBadges) {
-                            fullUserProfile?.badgeCount?.coerceAtLeast(fullUserProfile?.badges?.distinctBy { it.id }?.size ?: 0) ?: 0
-                        } else 0,
-                        onEarnedCountResolved = { distinctCount ->
-                            if (isSelfBadges && distinctCount > 0) {
-                                fullUserProfile = fullUserProfile?.let { p ->
-                                    if (p.badgeCount != distinctCount) p.copy(badgeCount = distinctCount) else p
-                                }
-                            }
-                        },
-                        onDismiss = { showBadgesCenterSheet = false },
-                        onInspectBadge = { badge ->
-                            inspectedBadge = badge
-                        }
-                    )
-                }
-
-                if (showCreateTopicSheet) {
-                    CreateTopicModalSheet(
-                        initialCategoryId = pendingNewTopicDraft?.categoryId ?: selectedCategoryId ?: 4,
-                        initialDraft = pendingNewTopicDraft,
-                        onDismiss = {
-                            showCreateTopicSheet = false
-                            pendingNewTopicDraft = null
-                        },
-                        onOpenPendingReview = {
-                            showCreateTopicSheet = false
-                            pendingNewTopicDraft = null
-                            activitiesInitialTab = UserActionFilterTab.PENDING
-                            showActivitiesSheet = true
-                        },
-                        onTopicCreated = { newTopicId, title ->
-                            showCreateTopicSheet = false
-                            pendingNewTopicDraft = null
-                            loadTopics(currentSort, selectedCategoryId)
-                            openTopicById(newTopicId, title)
-                        }
-                    )
-                }
-
-                pendingEditDraft?.let { draft ->
-                    LinDoPendingEditDraftOverlay(
-                        draft = draft,
-                        topics = topics,
-                        activeTopicSummary = activeTopicSummary,
-                        activeTopicDetail = activeTopicDetail,
-                        scope = scope,
-                        onDismiss = { pendingEditDraft = null },
-                        onUpdateTopics = { topics = it },
-                        onUpdateActiveSummary = { activeTopicSummary = it },
-                        onUpdateActiveDetail = { activeTopicDetail = it },
-                        onOpenTopicById = { tid, fallbackTitle, targetFloor ->
-                            openTopicById(
-                                topicId = tid,
-                                fallbackTitle = fallbackTitle,
-                                targetPostNumber = targetFloor
-                            )
-                        }
-                    )
-                }
-
-                val cardOwner = inspectedUsername ?: (mobileDetailReturnSheet as? MobileDetailReturnSheet.UserProfile)?.username
-                cardOwner?.let { uname ->
-                    val browse = remember(listSession, searchOwner, uname) { ProfileActivityList() }
-                    if (inspectedUsername != null) PublicUserCardSheet(
-                        browse = browse,
-                        username = uname,
-                        currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                        onDismiss = {
-                            inspectedUsername = null
-                            if (returnToGlobalSearchAfterInspect) {
-                                returnToGlobalSearchAfterInspect = false
-                                showGlobalSearchSheet = true
-                            }
-                        },
-                        onSendPrivateMessage = { targetUser ->
-                            if (isAuthorized) {
-                                inspectedUsername = null
-                                returnToGlobalSearchAfterInspect = false
-                                pmInitialDraft = null
-                                pmInitialRecipient = targetUser
-                                showPrivateMessagesSheet = true
-                            } else {
-                                guestReturn.privateRecipient = targetUser
-                                requestGuestLogin(
-                                    title = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_TITLE.text,
-                                    subtitle = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_SUBTITLE.format(targetUser)
-                                )
-                            }
-                        },
-                        onStartDirectChat = { targetUser ->
-                            if (!isAuthorized) {
-                                guestReturn.directChatRecipient = targetUser
-                                requestGuestLogin(
-                                    title = "登录后发起一对一聊天",
-                                    subtitle = "登录 LINUX DO 账号，与 @$targetUser 实时聊天"
-                                )
-                                Result.success(Unit)
-                            } else {
-                                val cached = community.channels.orEmpty().firstOrNull {
-                                    it.direct && it.peer.equals(targetUser, ignoreCase = true)
-                                }
-                                if (cached != null) {
-                                    inspectedUsername = null
-                                    returnToGlobalSearchAfterInspect = false
-                                    community.openDirectChannel(cached)
-                                    Result.success(Unit)
-                                } else {
-                                    runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(targetUser) }
-                                        .map { created ->
-                                            inspectedUsername = null
-                                            returnToGlobalSearchAfterInspect = false
-                                            community.openDirectChannel(created)
-                                        }
-                                }
-                            }
-                        },
-                        onSelectTopicId = { tid, title, postNum ->
-                            inspectedUsername = null
-                            returnToGlobalSearchAfterInspect = false
-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.UserProfile(uname))
-                        },
-                        onInspectBadge = { badge ->
-                            inspectedBadge = badge
-                        },
-                        onOpenUserBadges = { targetUser ->
-                            inspectedUsername = null
-                            returnToGlobalSearchAfterInspect = false
-                            badgesCenterUsername = targetUser
-                            showBadgesCenterSheet = true
-                        },
-                        onOpenWebUrl = { url -> openSmartUrl(url, returnSheet = MobileDetailReturnSheet.UserProfile(uname)) }
-                    )
-                }
-
-                inspectedBadge?.let { badge ->
-                    BadgeDetailBottomSheet(
-                        badge = badge,
-                        currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                        currentUserTitle = fullUserProfile?.title ?: currentUser?.userTitle.orEmpty(),
-                        isAuthorized = isAuthorized,
-                        onDismiss = { inspectedBadge = null },
-                        onTitleUpdated = { syncUserProfile(force = true) }
-                    )
-                }
-
-                guestLoginPrompt?.let { prompt ->
-                    GuestLoginGuideSheet(
-                        prompt = prompt,
-                        onPrimaryWebLogin = ::triggerPrimaryLogin,
-                        onBrowserOneClickAuth = {
-                            triggerBrowserOneClickLogin()
-                        },
-                        onScanQrLogin = {
-                            guestLoginPrompt = null
-                            openQrLoginInstead()
-                        },
-                        onOpenSavedAccounts = (::openAccountManagement).takeIf { SavedAccounts.accounts.isNotEmpty() },
-                        onDismiss = { guestReturn.clear(); guestLoginPrompt = null }
-                    )
-                }
-
-                if (showCloseAllTabsConfirm) {
-                    val tabCount = openTabs?.topics?.size ?: 0
-                    LinDoConfirmDialog(
-                        title = "关闭全部已打开帖子？",
-                        detail = "部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $tabCount 篇帖子吗？",
-                        confirmLabel = "关闭全部",
-                        onDismiss = { showCloseAllTabsConfirm = false },
-                        onConfirm = {
-                            showCloseAllTabsConfirm = false
-                            performCloseAllTopics()
-                        }
-                    )
-                }
-
-                if (showAuthSheet && !authCompleting && !SavedAccounts.busy) {
-                    UserApiKeyAuthSheet(
-                        isAuthorized = isAuthorized,
-                        currentUser = currentUser,
-                        authStatusHint = authStatusHint,
-                        onRequestGuestLogin = ::showLoginOptions,
-                        onPrimaryWebLogin = {
-                            triggerPrimaryLogin()
-                        },
-                        onBrowserOneClickAuth = {
-                            if (isAuthorized) addAccount(browser = true) else triggerBrowserOneClickLogin()
-                        },
-                        onAddAccount = { addAccount() },
-                        onSelectAccount = ::selectSavedAccount,
-                        onScanQrLogin = {
-                            showAuthSheet = false
-                            openQrLoginInstead()
-                        },
-                        onGenerateQrLogin = {
-                            showAuthSheet = false
-                            qrLoginSheetMode = QrLoginMode.GENERATE
-                        },
-                        onLogout = {
-                            showLogoutConfirm = true
-                            showAuthSheet = false
-                        },
-                        onDismiss = { guestReturn.clear(); showAuthSheet = false }
-                    )
-                }
-
-                if (showSiteVerifySheet && !authCompleting) {
-                    SiteVerificationSheet(
-                        restoreVersionProvider = { siteVerificationRestoreVersion },
-                        onOpenBrowserVerify = {
-                            showSiteVerifySheet = false
-
-                            PlatformWebLoginHost.armOneShotForceRefresh(false)
-                            if (hasEmbeddedWebLogin) {
-                                openEmbeddedPage(pendingVerifyTargetUrl)
-                            } else {
-                                UserApiKeyAuthManager.startBrowserOneClickAuth()
-                            }
-                        },
-                        onRetryVerified = { versionBeforeVerify ->
-                            showSiteVerifySheet = false
-                            PlatformSessionRecovery.preferredVerifyPageUrl = null
-
-                            PlatformWebLoginHost.armOneShotForceRefresh(false)
-                            PlatformSessionRecovery.verifying = false
-                            PlatformSessionRecovery.verifyPillVisible = false
-                            do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
-                            do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
-                            if (verifyWaiters.isEmpty()) {
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
-                            }
-                            LinuxDoRepository.clearChallengeCooldown()
-                            LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
-                            LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                            lastSiteVerifiedAtMs = System.currentTimeMillis()
-                            verificationFeedbackNotice = "安全验证已刷新"
-                            if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
-                                finishVerifyWaiters(VerificationDialogResult.Passed)
-                                siteVerificationRestoreVersion++
-                            }
-                        },
-                        onDismiss = {
-                            showSiteVerifySheet = false
-                            PlatformSessionRecovery.preferredVerifyPageUrl = null
-                            if (!hasEmbeddedWebLogin) finishVerifyWaiters(VerificationDialogResult.Dismissed)
-                            PlatformSessionRecovery.verifying = false
-                            do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
-                            PlatformSessionRecovery.verifyPillVisible = true
-                            verificationFeedbackNotice = PlatformSessionRecovery.verificationMessage?.takeIf { it.isNotBlank() }
-                        }
-                    )
-                }
-
-                if (showLogoutConfirm) LinDoConfirmDialog(
-                    title = LinDoAuthCopy.CONFIRM_LOGOUT_TITLE.text,
-                    confirmLabel = LinDoAuthCopy.CONFIRM_LOGOUT_ACTION.text,
-                    destructive = true,
-                    onDismiss = { showLogoutConfirm = false }, onConfirm = {
-                        showLogoutConfirm = false
+                    },
+                    onOpenTopic = { topic, returnSheet -> openTopic(topic, returnSheet = returnSheet) },
+                    onSelectTagExternally = ::selectTagExternally,
+                    onSyncUserProfile = { force -> syncUserProfile(force = force) },
+                    onOpenWebPage = ::openWebPage,
+                    onOpenSmartUrl = { url, returnSheet -> openSmartUrl(url, returnSheet = returnSheet) },
+                    onOpenDiagnosticChat = ::openDiagnosticChat
+                )
+                LinDoDetailAndConfirmOverlays(
+                    overlays = overlays,
+                    themeStyle = themeStyle,
+                    onUpdateThemeStyle = ::updateThemeStyle,
+                    onOpenDiagnosticChat = ::openDiagnosticChat,
+                    onOpenWebPage = ::openWebPage,
+                    onOpenSmartUrl = { url, returnSheet -> openSmartUrl(url, returnSheet = returnSheet) },
+                    selectedCategoryId = feed.selectedCategoryId,
+                    currentSort = feed.currentSort,
+                    onReloadTopics = { loadTopics(feed.currentSort, feed.selectedCategoryId) },
+                    onOpenTopicById = { tid, title, postNum, returnSheet ->
+                        openTopicById(tid, title, postNum, returnSheet = returnSheet)
+                    },
+                    topics = topics,
+                    activeTopicSummary = feed.activeTopicSummary,
+                    activeTopicDetail = feed.activeTopicDetail,
+                    scope = scope,
+                    onUpdateTopics = { topics = it },
+                    onUpdateActiveSummary = { feed.activeTopicSummary = it },
+                    onUpdateActiveDetail = { feed.activeTopicDetail = it },
+                    listSession = listSession,
+                    searchOwner = searchOwner,
+                    mobileDetailReturnSheet = feed.mobileDetailReturnSheet,
+                    fullUserProfile = fullUserProfile,
+                    currentUser = currentUser,
+                    isAuthorized = isAuthorized,
+                    community = community,
+                    guestReturn = guestReturn,
+                    onRequestGuestLogin = { title, subtitle -> requestGuestLogin(title, subtitle) },
+                    onSyncUserProfile = { force -> syncUserProfile(force = force) },
+                    onTriggerPrimaryLogin = ::triggerPrimaryLogin,
+                    onTriggerBrowserOneClickLogin = ::triggerBrowserOneClickLogin,
+                    onOpenQrLoginInstead = ::openQrLoginInstead,
+                    onOpenAccountManagement = ::openAccountManagement,
+                    openTabCount = openTabs?.topics?.size ?: 0,
+                    onPerformCloseAllTopics = ::performCloseAllTopics
+                )
+                LinDoAuthAndWebOverlays(
+                    overlays = overlays,
+                    authCompleting = authCompleting,
+                    isAuthorized = isAuthorized,
+                    wasAuthorized = wasAuthorized,
+                    currentUser = currentUser,
+                    fullUserProfile = fullUserProfile,
+                    hasEmbeddedWebLogin = hasEmbeddedWebLogin,
+                    verifyWaiters = verifyWaiters,
+                    siteVerificationRestoreVersion = siteVerificationRestoreVersion,
+                    onIncrementSiteVerificationRestoreVersion = { siteVerificationRestoreVersion++ },
+                    onIncrementNetworkRestoreVersion = { networkRestoreVersion++ },
+                    onIncrementAuthVersion = { authVersion++ },
+                    onRequestGuestLogin = ::showLoginOptions,
+                    onTriggerPrimaryLogin = ::triggerPrimaryLogin,
+                    onTriggerBrowserOneClickLogin = ::triggerBrowserOneClickLogin,
+                    onAddAccount = { browser -> addAccount(browser = browser) },
+                    onSelectSavedAccount = ::selectSavedAccount,
+                    onOpenQrLoginInstead = ::openQrLoginInstead,
+                    onOpenEmbeddedPage = ::openEmbeddedPage,
+                    onCloseWebPage = ::closeWebPage,
+                    onFinishVerifyWaiters = ::finishVerifyWaiters,
+                    onCheckPassedConnection = { explicitRetry -> checkPassedConnection(explicitRetry = explicitRetry) },
+                    onLogoutConfirmed = {
                         wasAuthorized = false
                         lastAuthenticatedUsername = null
                         sessionExpiredBannerUser = null
@@ -7234,185 +6475,46 @@ internal fun LinDoApp(
                         guestReturn.clear()
                         resetSessionUiState()
                         UserApiKeyAuthManager.logout()
-                        selectedCategoryId = null
-                        selectedTag = null
-                        currentSort = FeedSortFilter.LATEST
-                        currentTopPeriod = TopPeriodFilter.DAILY
-                        searchQuery = ""
+                        feed.selectedCategoryId = null
+                        feed.selectedTag = null
+                        feed.currentSort = FeedSortFilter.LATEST
+                        feed.currentTopPeriod = TopPeriodFilter.DAILY
+                        feed.searchQuery = ""
                         topics = emptyList()
-                        discoverHotTopics = emptyList()
-                        activeTopicDetail = null
-                        activeTopicSummary = null
-                        activeTargetPostNumber = null
-                        mobileShowingDetail = false
-                        mobileDetailReturnSheet = null
+                        feed.discoverHotTopics = emptyList()
+                        feed.activeTopicDetail = null
+                        feed.activeTopicSummary = null
+                        feed.activeTargetPostNumber = null
+                        feed.mobileShowingDetail = false
+                        feed.mobileDetailReturnSheet = null
                         collapseEmptyReaderPane()
-                        currentTab = MainTab.HOME
-                    })
-
-                qrLoginSheetMode?.let { initialQrMode ->
-                    // Redeeming a grant can itself change the account before onAccepted runs.
-                    val provider = currentUser?.username?.takeIf { isAuthorized && initialQrMode == QrLoginMode.GENERATE }
-                    key(initialQrMode, provider) {
-                        QrLoginSheet(
-                            isAuthorized = isAuthorized,
-                            username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
-                            avatarTemplate = fullUserProfile?.avatarTemplate ?: currentUser?.avatarTemplate,
-                            animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
-                            initialMode = initialQrMode,
-                            onDismiss = {
-                                guestReturn.clear()
-                                qrLoginSheetMode = null
-                                if (SavedAccounts.adding) {
-                                    scope.launch { runCatching { SavedAccounts.cancelAdd() } }
-                                }
-                            },
-                            onAccepted = {
-                                qrLoginSheetMode = null
-                                showAuthSheet = false
-                                showSiteVerifySheet = false
-                                guestLoginPrompt = null
-                                authStatusHint = null
-                            }
-                        )
-                    }
-                }
-
-                // 内置全屏安全 WebView 弹层置于所有全屏 Sheet 最顶层，并注册 LIFO 返回键拦截 (C6)
-                activeWebLoginUrl?.let { loginUrl ->
-                    val generation = embeddedPageGeneration
-                    androidx.compose.runtime.key(generation) {
-                        DisposableEffect(loginUrl) {
-                            val remove = BackNavigationBridge.pushInterceptor { closeWebPage() }
-                            onDispose { remove() }
-                        }
-                        val renderer = PlatformWebLoginHost.webLoginRenderer
-                        if (renderer != null) {
-                            renderer(
-                                loginUrl,
-                                { if (activeWebLoginUrl == loginUrl && generation == embeddedPageGeneration) closeWebPage() },
-                                success@{
-                                    if (activeWebLoginUrl != loginUrl || generation != embeddedPageGeneration) return@success
-                                    val wasAlreadyAuth = wasAuthorized
-                                    val pagePurpose = do_.linux.lindo.core.network.webPagePurpose(loginUrl)
-                                    val completingLogin = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.LOGIN
-                                    val completingVerify = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION
-                                    activeWebLoginUrl = null
-
-                                    PlatformWebLoginHost.armOneShotForceRefresh(false)
-                                    do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
-                                    PlatformSessionRecovery.verifying = false
-                                    PlatformSessionRecovery.verifyPillVisible = false
-                                    if (completingVerify) {
-                                        lastSiteVerifiedAtMs = System.currentTimeMillis()
-                                        val hadVerifyWaiters = verifyWaiters.isNotEmpty()
-                                        if (!hadVerifyWaiters) {
-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
-                                        }
-                                        if (PlatformSessionRecovery.checkForumConnection != null) {
-                                            showSiteVerifySheet = false
-                                            PlatformSessionRecovery.forumConnection.clearIfNotChecking()
-                                            verificationFeedbackNotice = null
-                                            checkPassedConnection(explicitRetry = false)
-                                        } else {
-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
-                                            LinuxDoRepository.clearChallengeCooldown()
-                                            LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
-                                            LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                                            verificationFeedbackNotice = "安全验证已刷新"
-                                            // Complete awaiting verifyInteractiveChallengeSession() waiters BEFORE unmounting
-                                            // the sheet so awaitEmbeddedVerificationModal() receives Passed instead of CancellationException.
-                                            finishVerifyWaiters(VerificationDialogResult.Passed)
-                                            showSiteVerifySheet = false
-                                            if (hadVerifyWaiters) {
-                                                // Wait for verifyInteractiveChallengeSession()'s NonCancellable cookie sync and
-                                                // VerifyCoordinator.finishFlight() before broadcasting restore version to readers.
-                                                scope.launch {
-                                                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
-                                                        while (do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.isActive()) {
-                                                            delay(25L)
-                                                        }
-                                                    }
-                                                    community.syncFromCoordinatorIfBound()
-                                                    LinuxDoRepository.drainPendingNotificationReadsAsync()
-                                                    LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
-                                                    siteVerificationRestoreVersion++
-                                                }
-                                            } else {
-                                                community.syncFromCoordinatorIfBound()
-                                                LinuxDoRepository.drainPendingNotificationReadsAsync()
-                                                LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
-                                                siteVerificationRestoreVersion++
-                                            }
-                                        }
-                                        return@success
-                                    }
-                                    finishVerifyWaiters(VerificationDialogResult.Passed)
-                                    if (completingLogin && UserApiKeyAuthManager.isAuthorized()) {
-                                        LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                                        windowOtp?.let(LinuxDoRepository::completeQrLogin)
-                                        windowOtp = null
-                                        if (wasAlreadyAuth || (activeTopicSummary == null && !isGuestMode)) {
-                                            currentTab = MainTab.HOME
-                                            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并返回首页")
-                                            mobileShowingDetail = false
-                                            mobileDetailReturnSheet = null
-                                            activeTopicSummary = null
-                                            activeTopicDetail = null
-                                            activeTargetPostNumber = null
-                                            collapseEmptyReaderPane()
-                                        } else {
-                                            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并保留当前阅读话题")
-                                        }
-                                    }
-                                    if (UserApiKeyAuthManager.isAuthorized()) {
-                                        showAuthSheet = false
-                                        showSiteVerifySheet = false
-                                        guestLoginPrompt = null
-                                        authStatusHint = null
-                                        isGuestMode = false
-                                    }
-                                    authVersion++
-                                    scope.launch {
-                                        LinuxDoRepository.prepareForManualRecovery()
-                                        siteVerificationRestoreVersion++
-                                        networkRestoreVersion++
-                                        if (wasAlreadyAuth) {
-                                            loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
-                                            if (currentTab == MainTab.PROFILE) syncUserProfile(force = true)
-                                        }
-                                        if ((isWideLayout || mobileShowingDetail) && activeTopicDetail?.loadError != null && activeTopicSummary != null) {
-                                            openTopic(activeTopicSummary!!, activeTargetPostNumber, isManualRetry = true)
-                                        }
-                                    }
-                                },
-                                noChallenge@{
-                                    if (activeWebLoginUrl != loginUrl || generation != embeddedPageGeneration) return@noChallenge
-                                    activeWebLoginUrl = null
-                                    showSiteVerifySheet = false
-                                    verificationFeedbackNotice = null
-                                    PlatformWebLoginHost.armOneShotForceRefresh(false)
-                                    PlatformSessionRecovery.returnFromUnchallengedPage()
-                                    finishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
-                                }
-                            )
+                        feed.currentTab = MainTab.HOME
+                    },
+                    onGuestModeChange = { isGuestMode = it },
+                    onClearActiveTopicAndReturnHome = {
+                        feed.currentTab = MainTab.HOME
+                        feed.mobileShowingDetail = false
+                        feed.mobileDetailReturnSheet = null
+                        feed.activeTopicSummary = null
+                        feed.activeTopicDetail = null
+                        feed.activeTargetPostNumber = null
+                        collapseEmptyReaderPane()
+                    },
+                    hasActiveTopicOrGuest = (feed.activeTopicSummary != null || isGuestMode),
+                    scope = scope,
+                    community = community,
+                    guestReturn = guestReturn,
+                    onPostLoginRefresh = {
+                        loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, isManualRefresh = true)
+                        if (feed.currentTab == MainTab.PROFILE) syncUserProfile(force = true)
+                    },
+                    onPostLoginRetryActiveTopic = {
+                        if ((isWideLayout || feed.mobileShowingDetail) && feed.activeTopicDetail?.loadError != null && feed.activeTopicSummary != null) {
+                            openTopic(feed.activeTopicSummary!!, feed.activeTargetPostNumber, isManualRetry = true)
                         }
                     }
-                }
-                if ((authCompleting || SavedAccounts.busy) && activeWebLoginUrl == null) {
-                    Box(Modifier.fillMaxSize().background(palette.canvas)
-                        .testTag("auth_completion_loading")
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-                        }, contentAlignment = Alignment.Center) {
-                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
-                    }
-                }
+                )
             }
-            }
-        }
-    }
 }
 
 @Composable
@@ -28925,6 +28027,1275 @@ private fun ReadingSyncVerifyPill(
                 modifier = Modifier.size(14.dp),
                 tint = palette.inkSecondary
             )
+        }
+    }
+}
+
+
+@Composable
+private fun LinDoRootThemeShell(
+    palette: LinDoThemePalette,
+    homeReady: Boolean,
+    effectiveAnimations: Boolean,
+    enableAnimations: Boolean,
+    isDarkTheme: Boolean,
+    effectiveHideMascot: Boolean,
+    appIcon: LinDoAppIcon?,
+    fontScale: Float,
+    targetFontScale: Float,
+    networkRestoreVersion: Int,
+    siteVerificationRestoreVersion: Int,
+    isWebModalActive: Boolean,
+    openWebPage: (String) -> Unit,
+    requestGuestLogin: (String, String) -> Unit,
+    guestReturn: GuestReturn,
+    featureOpen: (NativeFeature) -> Unit,
+    macTitleBarInset: Dp,
+    scaledDensity: Density,
+    materialScheme: androidx.compose.material3.ColorScheme,
+    appTypography: androidx.compose.material3.Typography,
+    content: @Composable () -> Unit
+) {
+    val lightweightSharpShapes = remember {
+        val sharp = RoundedCornerShape(0.dp)
+        androidx.compose.material3.Shapes(
+            extraSmall = sharp,
+            small = sharp,
+            medium = sharp,
+            large = sharp,
+            extraLarge = sharp
+        )
+    }
+    CompositionLocalProvider(
+        LocalPalette provides palette,
+        do_.linux.lindo.ui.components.LocalAllowAvatarLookup provides homeReady,
+        LocalLinDoAnimations provides effectiveAnimations,
+        LocalLinDoAllowProgressSpin provides enableAnimations,
+        LocalLinDoDarkTheme provides isDarkTheme,
+        LocalLinDoHideMascot provides effectiveHideMascot,
+        LocalLinDoAppIcon provides appIcon,
+        LocalFontScale provides fontScale,
+        LocalTargetFontScale provides targetFontScale,
+        LocalLinDoNetworkRestoreVersion provides networkRestoreVersion,
+        LocalSiteVerificationRestoreVersion provides siteVerificationRestoreVersion,
+        LocalIsWebModalActive provides isWebModalActive,
+        LocalOpenInAppWebUrl provides openWebPage,
+        LocalRequestGuestLogin provides requestGuestLogin,
+        LocalGuestReturn provides guestReturn,
+        LocalFeatureOpen provides rememberUpdatedFeatureOpen(featureOpen),
+        androidx.compose.ui.platform.LocalUriHandler provides featureUriHandler(featureOpen),
+        LocalMacTitleBarInset provides macTitleBarInset,
+        LocalDensity provides scaledDensity
+    ) {
+        MaterialTheme(
+            colorScheme = materialScheme,
+            shapes = if (palette.isLightweight) lightweightSharpShapes else MaterialTheme.shapes,
+            typography = appTypography
+        ) {
+            val desktopIndication = remember(palette.isDark, palette.inkPrimary, palette.brandGold) {
+                platformIndicationOverride(palette.isDark, palette.inkPrimary, palette.brandGold)
+            }
+            CompositionLocalProvider(
+                *(if (desktopIndication != null) arrayOf(androidx.compose.foundation.LocalIndication provides desktopIndication) else emptyArray())
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = palette.canvas,
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverlay(
+    useWide: Boolean,
+    dockHeight: Dp,
+    overlays: LinDoOverlayState,
+    mobileShowingDetail: Boolean,
+    showVerificationStatus: Boolean,
+    showVerifyAttentionPill: Boolean,
+    showReadingSyncPill: Boolean,
+    forumStage: ForumConnectionStage,
+    activeExpiredUser: String?,
+    isVerificationModalOpen: () -> Boolean,
+    handleConnectionAction: () -> Boolean,
+    openEmbeddedPage: (String) -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope,
+    hasEmbeddedWebLogin: Boolean,
+    activeTopicSummary: TopicSummary?,
+    onOpenTopicRetry: (TopicSummary) -> Unit,
+    onRefreshTopics: () -> Unit,
+    onRequestGuestLogin: (String, String) -> Unit,
+    onClearExpiredBanner: () -> Unit
+) {
+    val palette = LocalPalette.current
+    val sysNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val dockClearanceBottom = maxOf(dockHeight + 8.dp, sysNavBottom + FloatingNavClearance)
+    val horizontalCutoutMod = Modifier.windowInsetsPadding(
+        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    )
+    val placeBottomStartOnAndroid = isAndroidRuntime && (useWide || mobileShowingDetail)
+    val verifyPillAlign = if (placeBottomStartOnAndroid) Alignment.BottomStart else Alignment.BottomEnd
+    val verifyPillMod = when {
+        placeBottomStartOnAndroid -> {
+            val bottomPad = if (useWide) {
+                dockClearanceBottom
+            } else {
+                sysNavBottom + 14.dp
+            }
+            Modifier
+                .align(verifyPillAlign)
+                .then(horizontalCutoutMod)
+                .imePadding()
+                .padding(start = 14.dp, bottom = bottomPad)
+        }
+        isAndroidRuntime -> Modifier
+            .align(verifyPillAlign)
+            .then(horizontalCutoutMod)
+            .imePadding()
+            .padding(end = 16.dp, bottom = dockClearanceBottom)
+        else -> Modifier
+            .align(verifyPillAlign)
+            .then(if (useWide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+            .imePadding()
+            .padding(bottom = if (useWide) 24.dp else FloatingNavClearance, end = 16.dp)
+    }
+    if (showVerificationStatus) {
+        Row(
+            modifier = verifyPillMod,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .testTag("verify_attention")
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.28f),
+                        spotColor = Color.Black.copy(alpha = 0.38f)
+                    )
+                    .clip(CircleShape)
+                    .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+                    .border(0.5.dp, palette.hairline, CircleShape)
+                    .clickable {
+                        if (isVerificationModalOpen() || overlays.openingVerifyModal) return@clickable
+                        if (handleConnectionAction()) return@clickable
+                        do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
+                        LinuxDoRepository.clearChallengeCooldown()
+                        PlatformWebLoginHost.armOneShotForceRefresh(false)
+                        do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
+                        do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
+                        PlatformSessionRecovery.verifyPillVisible = false
+                        overlays.delayedVerifyPill = false
+                        val customExpand = PlatformSessionRecovery.onExpandVerifyPill
+                        if (customExpand != null) {
+                            overlays.openingVerifyModal = true
+                            scope.launch {
+                                kotlinx.coroutines.delay(1_200L)
+                                overlays.openingVerifyModal = false
+                            }
+                            customExpand()
+                        } else if (hasEmbeddedWebLogin) {
+                            openEmbeddedPage("https://linux.do/challenge#lindo-verify")
+                        } else {
+                            overlays.showSiteVerifySheet = true
+                        }
+                    }
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.brandGold)
+                )
+                Text(
+                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else "安全校验中…" },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = LinDoIcons.ChevronRight,
+                    contentDescription = if (showVerifyAttentionPill) "打开安全确认" else "展开安全校验",
+                    modifier = Modifier.size(13.dp),
+                    tint = palette.inkTertiary
+                )
+            }
+            if (showVerifyAttentionPill && !PlatformSessionRecovery.verifying && forumStage == ForumConnectionStage.Idle) {
+                Box(
+                    modifier = Modifier
+                        .testTag("verify_pill_refresh_btn")
+                        .size(31.dp)
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = 0.28f),
+                            spotColor = Color.Black.copy(alpha = 0.38f)
+                        )
+                        .clip(CircleShape)
+                        .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+                        .border(0.5.dp, palette.hairline, CircleShape)
+                        .clickable {
+                            LinuxDoRepository.clearChallengeCooldown()
+                            do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
+                            PlatformSessionRecovery.verifyPillVisible = false
+                            overlays.delayedVerifyPill = false
+                            val curTopic = activeTopicSummary
+                            if (curTopic != null && (useWide || mobileShowingDetail)) {
+                                onOpenTopicRetry(curTopic)
+                            }
+                            if (useWide || !mobileShowingDetail) {
+                                onRefreshTopics()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.Refresh,
+                        contentDescription = "直接刷新重试",
+                        modifier = Modifier.size(14.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
+            }
+        }
+    } else if (showReadingSyncPill) {
+        ReadingSyncVerifyPill(
+            modifier = verifyPillMod,
+            onVerify = {
+                if (isVerificationModalOpen() || overlays.openingVerifyModal) return@ReadingSyncVerifyPill
+                do_.linux.lindo.core.network.NetworkPolicyEngine.armReadingSyncForceVerify()
+                do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
+                LinuxDoRepository.clearChallengeCooldown()
+                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
+                val customExpand = PlatformSessionRecovery.onExpandVerifyPill
+                if (customExpand != null) {
+                    overlays.openingVerifyModal = true
+                    scope.launch {
+                        kotlinx.coroutines.delay(1_200L)
+                        overlays.openingVerifyModal = false
+                    }
+                    customExpand()
+                } else if (hasEmbeddedWebLogin) {
+                    openEmbeddedPage("https://linux.do/challenge#lindo-verify")
+                } else {
+                    overlays.showSiteVerifySheet = true
+                }
+            },
+            onDismiss = {
+                val currentCf = do_.linux.lindo.core.network.CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                do_.linux.lindo.core.network.NetworkPolicyEngine.dismissReadingSyncVerifyHint(currentCf)
+            }
+        )
+    }
+
+    overlays.verificationFeedbackNotice?.let { noticeText ->
+        val toastBottom = if (!isAndroidRuntime && useWide) 28.dp else dockClearanceBottom
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(horizontalCutoutMod)
+                .imePadding()
+                .padding(bottom = toastBottom, start = 20.dp, end = 20.dp)
+                .shadow(
+                    elevation = 8.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.30f),
+                    spotColor = Color.Black.copy(alpha = 0.42f)
+                )
+                .background(palette.cardSurface, CircleShape)
+                .border(0.6.dp, palette.hairline, CircleShape)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = noticeText,
+                color = palette.inkPrimary,
+                fontSize = 13.sp
+            )
+        }
+    }
+
+    if (activeExpiredUser != null) {
+        val expiredBottom = if (!isAndroidRuntime && useWide) 24.dp else dockClearanceBottom
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(horizontalCutoutMod)
+                .imePadding()
+                .padding(bottom = expiredBottom, start = 20.dp, end = 20.dp)
+                .shadow(
+                    elevation = if (palette.isDark) 8.dp else 6.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.50f else 0.14f)
+                )
+                .background(if (palette.isDark) palette.subtleSurface else palette.cardSurface, CircleShape)
+                .border(0.5.dp, palette.hairline, CircleShape)
+                .height(44.dp)
+                .padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "登录已过期",
+                color = palette.inkSecondary,
+                fontSize = 13.sp,
+                maxLines = 1
+            )
+            val reloginInteraction = remember { MutableInteractionSource() }
+            val reloginHovered by reloginInteraction.collectIsHoveredAsState()
+            val reloginPressed by reloginInteraction.collectIsPressedAsState()
+            Box(
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .height(36.dp)
+                    .background(
+                        when {
+                            reloginPressed -> palette.brandGold.copy(alpha = 0.16f)
+                            reloginHovered -> palette.brandGold.copy(alpha = 0.10f)
+                            else -> Color.Transparent
+                        },
+                        CircleShape
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = reloginInteraction,
+                        indication = null
+                    ) {
+                        onRequestGuestLogin("重新登录 LINUX DO", "登录已过期，请选择登录方式。")
+                    }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "重新登录",
+                    color = palette.brandGold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .width(0.5.dp)
+                    .height(16.dp)
+                    .background(palette.hairline)
+            )
+            val closeInteraction = remember { MutableInteractionSource() }
+            val closeHovered by closeInteraction.collectIsHoveredAsState()
+            val closePressed by closeInteraction.collectIsPressedAsState()
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(
+                        when {
+                            closePressed -> palette.inkTertiary.copy(alpha = 0.18f)
+                            closeHovered -> palette.inkTertiary.copy(alpha = 0.10f)
+                            else -> Color.Transparent
+                        },
+                        CircleShape
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = closeInteraction,
+                        indication = null
+                    ) {
+                        onClearExpiredBanner()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = LinDoIcons.Close,
+                    contentDescription = "关闭提示",
+                    modifier = Modifier.size(14.dp),
+                    tint = palette.inkTertiary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinDoSecondaryBrowseSheets(
+    overlays: LinDoOverlayState,
+    appIcon: LinDoAppIcon?,
+    onApplyAppIcon: ((LinDoAppIcon) -> Boolean)?,
+    searchOwner: String,
+    searchQuery: String,
+    savedGlobalSearchState: GlobalSearchSessionState?,
+    onSaveGlobalSearchState: (GlobalSearchSessionState?) -> Unit,
+    listSession: Long,
+    mobileDetailReturnSheet: MobileDetailReturnSheet?,
+    notificationCount: Int,
+    fullUserProfile: UserFullProfileSummary?,
+    currentUser: AuthenticatedUserProfile?,
+    onFullUserProfileChange: (UserFullProfileSummary?) -> Unit,
+    onLiveUnreadNotificationCountChange: (Int) -> Unit,
+    desktopProfileSubSheetStartPad: Dp,
+    isWideLayout: Boolean,
+    wideSplitEnabled: Boolean,
+    isFeedPaneCollapsed: Boolean,
+    isReaderPaneCollapsed: Boolean,
+    onReaderPaneCollapseChange: (Boolean) -> Unit,
+    onReaderClosedChange: (Boolean) -> Unit,
+    macTitleBarInset: Dp,
+    splitFraction: Float,
+    knownTopics: List<TopicSummary>,
+    isAuthorized: Boolean,
+    community: CommunityPanelState,
+    onOpenTopicById: (Int, String, Int?, Boolean, MobileDetailReturnSheet?, Boolean, String?) -> Unit,
+    onOpenTopic: (TopicSummary, MobileDetailReturnSheet?) -> Unit,
+    onSelectTagExternally: (String) -> Unit,
+    onSyncUserProfile: (Boolean) -> Unit,
+    onOpenWebPage: (String) -> Unit,
+    onOpenSmartUrl: (String, MobileDetailReturnSheet?) -> Unit,
+    onOpenDiagnosticChat: (Int) -> Unit
+) {
+    if (overlays.showAppIconPage && appIcon != null && onApplyAppIcon != null) {
+        LinDoAppIconPage(
+            current = appIcon,
+            onDismiss = { overlays.showAppIconPage = false },
+            onApply = onApplyAppIcon
+        )
+    }
+
+    if (overlays.showGlobalSearchSheet) key(searchOwner) {
+        GlobalSearchModalSheet(
+            historyOwner = searchOwner,
+            initialQuery = searchQuery,
+            savedState = savedGlobalSearchState,
+            onSaveState = onSaveGlobalSearchState,
+            onDismiss = {
+                overlays.showGlobalSearchSheet = false
+            },
+            onSelectResult = { tid, title, postNum ->
+                overlays.showGlobalSearchSheet = false
+                onOpenTopicById(tid, title, postNum, false, MobileDetailReturnSheet.GlobalSearch, false, null)
+            },
+            onInspectUser = { uname ->
+                overlays.showGlobalSearchSheet = false
+                overlays.returnToGlobalSearchAfterInspect = true
+                overlays.inspectedUsername = uname
+            },
+            onSelectTag = { tag ->
+                overlays.showGlobalSearchSheet = false
+                overlays.returnToGlobalSearchAfterInspect = false
+                onSelectTagExternally(tag)
+            }
+        )
+    }
+
+    if (overlays.showNotificationsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Notifications) {
+        val browse = remember(listSession, searchOwner) { NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage()) }
+        if (overlays.showNotificationsSheet) UserNotificationsSheet(
+            browse = browse,
+            globalUnreadCount = notificationCount,
+            onDismiss = {
+                overlays.showNotificationsSheet = false
+                onSyncUserProfile(false)
+            },
+            onSelectNotification = { tid, title, postNum, focusFooter ->
+                overlays.showNotificationsSheet = false
+                if (tid > 0) onOpenTopicById(
+                    tid,
+                    title,
+                    postNum,
+                    true,
+                    MobileDetailReturnSheet.Notifications,
+                    focusFooter,
+                    null
+                )
+            },
+            onInspectUser = { uname ->
+                overlays.inspectedUsername = uname
+            },
+            onInspectBadge = { badge ->
+                overlays.inspectedBadge = badge
+            },
+            onOpenPrivateMessages = {
+                overlays.showNotificationsSheet = false
+                overlays.pmInitialRecipient = null
+                overlays.pmInitialDraft = null
+                overlays.showPrivateMessagesSheet = true
+            },
+            onOpenWebUrl = { url ->
+                overlays.showNotificationsSheet = false
+                onOpenSmartUrl(url, MobileDetailReturnSheet.Notifications)
+            },
+            onUnreadCountSynced = { unread ->
+                onLiveUnreadNotificationCountChange(unread)
+                onFullUserProfileChange(fullUserProfile?.copy(unreadNotifications = unread))
+            }
+        )
+    }
+
+    if (overlays.showMyTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.MyTopics) {
+        val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+        val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
+        if (overlays.showMyTopicsSheet) {
+            UserMyTopicsSheet(
+                username = uname,
+                browse = browse,
+                onDismiss = { overlays.showMyTopicsSheet = false },
+                onSelectTopic = { tid, title ->
+                    overlays.showMyTopicsSheet = false
+                    onOpenTopicById(tid, title, 1, false, MobileDetailReturnSheet.MyTopics, false, null)
+                },
+                modifier = Modifier.padding(start = desktopProfileSubSheetStartPad)
+            )
+        }
+    }
+
+    if (overlays.showActivitiesSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Activities) {
+        val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+        val browse = remember(listSession, searchOwner, uname) { ActivityList(overlays.activitiesInitialTab) }
+        if (overlays.showActivitiesSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+            UserActivitiesSheet(
+                browse = browse,
+                username = uname,
+                onDismiss = { overlays.showActivitiesSheet = false },
+                onSelectActivity = { tid, title, postNum ->
+                    overlays.showActivitiesSheet = false
+                    onOpenTopicById(tid, title, postNum, false, MobileDetailReturnSheet.Activities, false, null)
+                }
+            )
+        }
+    }
+
+    if (overlays.showBookmarksSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Bookmarks) {
+        val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+        val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
+        if (overlays.showBookmarksSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+            UserBookmarksSheet(
+                browse = browse,
+                username = uname,
+                onDismiss = { overlays.showBookmarksSheet = false },
+                onSelectBookmark = { tid, title, postNum ->
+                    overlays.showBookmarksSheet = false
+                    onOpenTopicById(tid, title, postNum, false, MobileDetailReturnSheet.Bookmarks, false, null)
+                }
+            )
+        }
+    }
+
+    if (overlays.showPinnedTopicsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.PinnedTopics) {
+        val wideAnchorLeftPane = isWideLayout && wideSplitEnabled && !isFeedPaneCollapsed
+        val browse = remember(listSession, searchOwner) { LazyListState() }
+        if (overlays.showPinnedTopicsSheet) PinnedTopicsSheet(
+            listState = browse,
+            onDismiss = { overlays.showPinnedTopicsSheet = false },
+            onSelectTopic = { entry ->
+                overlays.showPinnedTopicsSheet = false
+                onReaderPaneCollapseChange(false)
+                onReaderClosedChange(false)
+                onOpenTopicById(
+                    entry.topicId,
+                    entry.title,
+                    null,
+                    false,
+                    MobileDetailReturnSheet.PinnedTopics,
+                    false,
+                    entry.categoryName
+                )
+            },
+            isWideLayout = wideAnchorLeftPane,
+            macTitleBarInset = macTitleBarInset,
+            splitFraction = splitFraction,
+            isReaderPaneCollapsed = isReaderPaneCollapsed,
+            knownTopics = knownTopics
+        )
+    }
+
+    if (overlays.showReadHistorySheet || mobileDetailReturnSheet == MobileDetailReturnSheet.ReadHistory) {
+        val browse = remember(listSession, searchOwner) { HistoryList() }
+        if (overlays.showReadHistorySheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+            UserReadHistorySheet(
+                browse = browse,
+                onDismiss = { overlays.showReadHistorySheet = false },
+                onSelectTopic = { topic ->
+                    overlays.showReadHistorySheet = false
+                    onOpenTopic(topic, MobileDetailReturnSheet.ReadHistory)
+                }
+            )
+        }
+    }
+
+    if (overlays.showCloudDraftsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.CloudDrafts) {
+        val browse = remember(listSession, searchOwner) { LazyListState() }
+        if (overlays.showCloudDraftsSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+            UserCloudDraftsSheet(
+                listState = browse,
+                onDismiss = { overlays.showCloudDraftsSheet = false },
+                onOpenDraftTopic = { draft ->
+                    overlays.showCloudDraftsSheet = false
+                    when (CloudDraftKind.resolve(draft.action.trim(), draft.draftKey.trim())) {
+                        CloudDraftKind.PRIVATE_MESSAGE -> {
+                            overlays.pmInitialRecipient = draft.recipients.takeIf { it.isNotBlank() }
+                            overlays.pmInitialDraft = draft
+                            overlays.showPrivateMessagesSheet = true
+                        }
+                        CloudDraftKind.EDIT_POST -> {
+                            overlays.pendingEditDraft = draft
+                        }
+                        CloudDraftKind.NEW_TOPIC -> {
+                            overlays.pendingNewTopicDraft = draft
+                            overlays.showCreateTopicSheet = true
+                        }
+                        CloudDraftKind.TOPIC_REPLY -> {
+                            if (draft.topicId > 0) {
+                                overlays.pendingReplyDraft = draft
+                                onOpenTopicById(
+                                    draft.topicId,
+                                    draft.title,
+                                    draft.replyToPostNumber,
+                                    false,
+                                    MobileDetailReturnSheet.CloudDrafts,
+                                    false,
+                                    null
+                                )
+                            } else {
+                                overlays.pendingNewTopicDraft = draft
+                                overlays.showCreateTopicSheet = true
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    CommunityPanel(community, onOpenWebPage)
+
+    if (overlays.showEditProfileSheet) {
+        val uname = currentUser?.username.orEmpty()
+        EditProfileModalSheet(
+            username = uname,
+            initial = overlays.editProfileRequest?.snapshot,
+            fullProfile = fullUserProfile,
+            onDismiss = { overlays.editProfileRequest = null },
+            onOpenWeb = { onOpenWebPage("https://linux.do/my/preferences/profile") },
+            onSaved = {
+                overlays.editProfileRequest = null
+                onSyncUserProfile(true)
+            }
+        )
+    }
+
+    if (overlays.showFollowSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Follow) {
+        val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+        val browse = remember(listSession, searchOwner, uname) { FollowList() }
+        if (overlays.showFollowSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+            UserFollowNetworkSheet(
+                browse = browse,
+                username = uname,
+                onDismiss = { overlays.showFollowSheet = false },
+                onInspectUser = { targetUser -> overlays.inspectedUsername = targetUser },
+                onSelectActivity = { tid, title, postNum ->
+                    overlays.showFollowSheet = false
+                    onOpenTopicById(tid, title, postNum, false, MobileDetailReturnSheet.Follow, false, null)
+                }
+            )
+        }
+    }
+
+    if (overlays.showAccountPreferencesSheet) {
+        val uname = currentUser?.username.orEmpty()
+        UserAccountPreferencesSheet(
+            username = uname,
+            onDismiss = { overlays.showAccountPreferencesSheet = false },
+            onOpenEditProfile = {
+                overlays.showAccountPreferencesSheet = false
+                overlays.editProfileRequest = EditProfileRequest(it)
+            },
+            onOpenWeb = onOpenWebPage
+        )
+    }
+
+    if (overlays.showAboutSheet) {
+        LindoAboutPage(
+            onDismiss = { overlays.showAboutSheet = false },
+            onOpenLink = { url ->
+                val ext = UserApiKeyAuthManager.openExternalUrlLauncher
+                if (ext != null) ext(url) else onOpenWebPage(url)
+            },
+            onOpenDebugDiagnostics = { overlays.showDebugDiagnosticsSheet = true }
+        )
+    }
+
+    if (isAuthorized && (overlays.showPrivateMessagesSheet || mobileDetailReturnSheet is MobileDetailReturnSheet.PrivateMessages)) {
+        val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+        val browse = remember(listSession, searchOwner, uname) { MailboxList(overlays.pmStart?.takeIf { it.owner == uname }) }
+        if (overlays.showPrivateMessagesSheet) UserPrivateMessagesSheet(
+            browse = browse,
+            username = uname,
+            initialRecipient = overlays.pmInitialRecipient,
+            start = overlays.pmStart?.takeIf { it.owner == uname },
+            initialDraft = overlays.pmInitialDraft,
+            onDismiss = {
+                overlays.showPrivateMessagesSheet = false
+                overlays.pmStart = null
+                overlays.pmInitialRecipient = null
+                overlays.pmInitialDraft = null
+            },
+            onSelectMessageTopic = { topic, box ->
+                overlays.showPrivateMessagesSheet = false
+                overlays.pmStart = null
+                overlays.pmInitialRecipient = null
+                overlays.pmInitialDraft = null
+                overlays.inspectedUsername = null
+                onOpenTopic(topic, MobileDetailReturnSheet.PrivateMessages(uname, box))
+            }
+        )
+    }
+
+    if (overlays.showBadgesCenterSheet) {
+        val selfUsername = fullUserProfile?.username ?: currentUser?.username
+        val isSelfBadges = overlays.badgesCenterUsername == null ||
+            (!selfUsername.isNullOrBlank() && overlays.badgesCenterUsername.equals(selfUsername, ignoreCase = true))
+        CommunityBadgesSheet(
+            targetUsername = overlays.badgesCenterUsername ?: fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+            currentUserTitle = if (isSelfBadges) fullUserProfile?.title ?: currentUser?.userTitle.orEmpty() else "",
+            initialEarnedBadges = if (isSelfBadges) fullUserProfile?.badges.orEmpty() else emptyList(),
+            initialEarnedCount = if (isSelfBadges) {
+                fullUserProfile?.badgeCount?.coerceAtLeast(fullUserProfile?.badges?.distinctBy { it.id }?.size ?: 0) ?: 0
+            } else 0,
+            onEarnedCountResolved = { distinctCount ->
+                if (isSelfBadges && distinctCount > 0) {
+                    onFullUserProfileChange(
+                        fullUserProfile?.let { p ->
+                            if (p.badgeCount != distinctCount) p.copy(badgeCount = distinctCount) else p
+                        }
+                    )
+                }
+            },
+            onDismiss = { overlays.showBadgesCenterSheet = false },
+            onInspectBadge = { badge ->
+                overlays.inspectedBadge = badge
+            }
+        )
+    }
+}
+
+@Composable
+private fun LinDoDetailAndConfirmOverlays(
+    overlays: LinDoOverlayState,
+    themeStyle: LinDoVisualStyle,
+    onUpdateThemeStyle: (LinDoVisualStyle) -> Unit,
+    onOpenDiagnosticChat: (Int) -> Unit,
+    onOpenWebPage: (String) -> Unit,
+    onOpenSmartUrl: (String, MobileDetailReturnSheet?) -> Unit,
+    selectedCategoryId: Int?,
+    currentSort: FeedSortFilter,
+    onReloadTopics: () -> Unit,
+    onOpenTopicById: (Int, String, Int?, MobileDetailReturnSheet?) -> Unit,
+    topics: List<TopicSummary>,
+    activeTopicSummary: TopicSummary?,
+    activeTopicDetail: TopicDetailModel?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onUpdateTopics: (List<TopicSummary>) -> Unit,
+    onUpdateActiveSummary: (TopicSummary?) -> Unit,
+    onUpdateActiveDetail: (TopicDetailModel?) -> Unit,
+    listSession: Long,
+    searchOwner: String,
+    mobileDetailReturnSheet: MobileDetailReturnSheet?,
+    fullUserProfile: UserFullProfileSummary?,
+    currentUser: AuthenticatedUserProfile?,
+    isAuthorized: Boolean,
+    community: CommunityPanelState,
+    guestReturn: GuestReturn,
+    onRequestGuestLogin: (String, String) -> Unit,
+    onSyncUserProfile: (Boolean) -> Unit,
+    onTriggerPrimaryLogin: () -> Unit,
+    onTriggerBrowserOneClickLogin: () -> Unit,
+    onOpenQrLoginInstead: () -> Unit,
+    onOpenAccountManagement: () -> Unit,
+    openTabCount: Int,
+    onPerformCloseAllTopics: () -> Unit
+) {
+    overlays.pendingExternalLink?.let { assessment ->
+        ExternalLinkSafetyDialog(
+            assessment = assessment,
+            onDismiss = { overlays.pendingExternalLink = null },
+            onConfirm = { rememberHost ->
+                overlays.pendingExternalLink = null
+                if (rememberHost && assessment.canRememberHost && assessment.hostname.isNotEmpty()) {
+                    LinuxDoSiteRules.rememberTrustedExternalHost(assessment.hostname)
+                }
+                val ext = UserApiKeyAuthManager.openExternalUrlLauncher
+                if (ext != null) ext(assessment.normalizedUrl)
+                else onOpenWebPage(assessment.normalizedUrl)
+            }
+        )
+    }
+
+    overlays.blockedExternalLinkNotice?.let { reason ->
+        LinDoConfirmDialog(
+            title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
+            detail = reason,
+            confirmLabel = "知道了",
+            onDismiss = { overlays.blockedExternalLinkNotice = null },
+            onConfirm = { overlays.blockedExternalLinkNotice = null }
+        )
+    }
+
+    FeatureOverlay(overlays.feature, themeStyle, onUpdateThemeStyle, onOpenDiagnosticChat) { overlays.feature = null }
+
+    val pendingMobileUpdate = if (AppUpdateManager.betaDialogVisible) {
+        AppUpdateManager.betaUpdateInfo
+    } else {
+        AppUpdateManager.latestInfo
+    }
+    if ((AppUpdateManager.dialogVisible || AppUpdateManager.betaDialogVisible) && pendingMobileUpdate != null) {
+        LindoAppUpdateDialog(
+            info = pendingMobileUpdate,
+            onOpenExternalUrl = { targetUrl ->
+                UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(targetUrl)
+                    ?: onOpenSmartUrl(targetUrl, null)
+            }
+        )
+    }
+
+    if (overlays.showDebugDiagnosticsSheet) {
+        DebugDiagnosticsSheet(
+            onChat = onOpenDiagnosticChat,
+            onExportNotice = { msg ->
+                if (msg.isNotBlank()) overlays.verificationFeedbackNotice = msg
+            },
+            onDismiss = { overlays.showDebugDiagnosticsSheet = false }
+        )
+    }
+
+    if (overlays.showCreateTopicSheet) {
+        CreateTopicModalSheet(
+            initialCategoryId = overlays.pendingNewTopicDraft?.categoryId ?: selectedCategoryId ?: 4,
+            initialDraft = overlays.pendingNewTopicDraft,
+            onDismiss = {
+                overlays.showCreateTopicSheet = false
+                overlays.pendingNewTopicDraft = null
+            },
+            onOpenPendingReview = {
+                overlays.showCreateTopicSheet = false
+                overlays.pendingNewTopicDraft = null
+                overlays.activitiesInitialTab = UserActionFilterTab.PENDING
+                overlays.showActivitiesSheet = true
+            },
+            onTopicCreated = { newTopicId, title ->
+                overlays.showCreateTopicSheet = false
+                overlays.pendingNewTopicDraft = null
+                onReloadTopics()
+                onOpenTopicById(newTopicId, title, null, null)
+            }
+        )
+    }
+
+    overlays.pendingEditDraft?.let { draft ->
+        LinDoPendingEditDraftOverlay(
+            draft = draft,
+            topics = topics,
+            activeTopicSummary = activeTopicSummary,
+            activeTopicDetail = activeTopicDetail,
+            scope = scope,
+            onDismiss = { overlays.pendingEditDraft = null },
+            onUpdateTopics = onUpdateTopics,
+            onUpdateActiveSummary = onUpdateActiveSummary,
+            onUpdateActiveDetail = onUpdateActiveDetail,
+            onOpenTopicById = { tid, fallbackTitle, targetFloor ->
+                onOpenTopicById(tid, fallbackTitle, targetFloor, null)
+            }
+        )
+    }
+
+    val cardOwner = overlays.inspectedUsername ?: (mobileDetailReturnSheet as? MobileDetailReturnSheet.UserProfile)?.username
+    cardOwner?.let { uname ->
+        val browse = remember(listSession, searchOwner, uname) { ProfileActivityList() }
+        if (overlays.inspectedUsername != null) PublicUserCardSheet(
+            browse = browse,
+            username = uname,
+            currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+            onDismiss = {
+                overlays.inspectedUsername = null
+                if (overlays.returnToGlobalSearchAfterInspect) {
+                    overlays.returnToGlobalSearchAfterInspect = false
+                    overlays.showGlobalSearchSheet = true
+                }
+            },
+            onSendPrivateMessage = { targetUser ->
+                if (isAuthorized) {
+                    overlays.inspectedUsername = null
+                    overlays.returnToGlobalSearchAfterInspect = false
+                    overlays.pmInitialDraft = null
+                    overlays.pmInitialRecipient = targetUser
+                    overlays.showPrivateMessagesSheet = true
+                } else {
+                    guestReturn.privateRecipient = targetUser
+                    onRequestGuestLogin(
+                        LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_TITLE.text,
+                        LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_SUBTITLE.format(targetUser)
+                    )
+                }
+            },
+            onStartDirectChat = { targetUser ->
+                if (!isAuthorized) {
+                    guestReturn.directChatRecipient = targetUser
+                    onRequestGuestLogin(
+                        "登录后发起一对一聊天",
+                        "登录 LINUX DO 账号，与 @$targetUser 实时聊天"
+                    )
+                    Result.success(Unit)
+                } else {
+                    val cached = community.channels.orEmpty().firstOrNull {
+                        it.direct && it.peer.equals(targetUser, ignoreCase = true)
+                    }
+                    if (cached != null) {
+                        overlays.inspectedUsername = null
+                        overlays.returnToGlobalSearchAfterInspect = false
+                        community.openDirectChannel(cached)
+                        Result.success(Unit)
+                    } else {
+                        runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(targetUser) }
+                            .map { created ->
+                                overlays.inspectedUsername = null
+                                overlays.returnToGlobalSearchAfterInspect = false
+                                community.openDirectChannel(created)
+                            }
+                    }
+                }
+            },
+            onSelectTopicId = { tid, title, postNum ->
+                overlays.inspectedUsername = null
+                overlays.returnToGlobalSearchAfterInspect = false
+                onOpenTopicById(tid, title, postNum, MobileDetailReturnSheet.UserProfile(uname))
+            },
+            onInspectBadge = { badge ->
+                overlays.inspectedBadge = badge
+            },
+            onOpenUserBadges = { targetUser ->
+                overlays.inspectedUsername = null
+                overlays.returnToGlobalSearchAfterInspect = false
+                overlays.badgesCenterUsername = targetUser
+                overlays.showBadgesCenterSheet = true
+            },
+            onOpenWebUrl = { url -> onOpenSmartUrl(url, MobileDetailReturnSheet.UserProfile(uname)) }
+        )
+    }
+
+    overlays.inspectedBadge?.let { badge ->
+        BadgeDetailBottomSheet(
+            badge = badge,
+            currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+            currentUserTitle = fullUserProfile?.title ?: currentUser?.userTitle.orEmpty(),
+            isAuthorized = isAuthorized,
+            onDismiss = { overlays.inspectedBadge = null },
+            onTitleUpdated = { onSyncUserProfile(true) }
+        )
+    }
+
+    overlays.guestLoginPrompt?.let { prompt ->
+        GuestLoginGuideSheet(
+            prompt = prompt,
+            onPrimaryWebLogin = onTriggerPrimaryLogin,
+            onBrowserOneClickAuth = onTriggerBrowserOneClickLogin,
+            onScanQrLogin = {
+                overlays.guestLoginPrompt = null
+                onOpenQrLoginInstead()
+            },
+            onOpenSavedAccounts = onOpenAccountManagement.takeIf { SavedAccounts.accounts.isNotEmpty() },
+            onDismiss = { guestReturn.clear(); overlays.guestLoginPrompt = null }
+        )
+    }
+
+    if (overlays.showCloseAllTabsConfirm) {
+        LinDoConfirmDialog(
+            title = "关闭全部已打开帖子？",
+            detail = "部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $openTabCount 篇帖子吗？",
+            confirmLabel = "关闭全部",
+            onDismiss = { overlays.showCloseAllTabsConfirm = false },
+            onConfirm = {
+                overlays.showCloseAllTabsConfirm = false
+                onPerformCloseAllTopics()
+            }
+        )
+    }
+}
+
+@Composable
+private fun LinDoAuthAndWebOverlays(
+    overlays: LinDoOverlayState,
+    authCompleting: Boolean,
+    isAuthorized: Boolean,
+    wasAuthorized: Boolean,
+    currentUser: AuthenticatedUserProfile?,
+    fullUserProfile: UserFullProfileSummary?,
+    hasEmbeddedWebLogin: Boolean,
+    verifyWaiters: MutableSet<(VerificationDialogResult) -> Unit>,
+    siteVerificationRestoreVersion: Int,
+    onIncrementSiteVerificationRestoreVersion: () -> Unit,
+    onIncrementNetworkRestoreVersion: () -> Unit,
+    onIncrementAuthVersion: () -> Unit,
+    onRequestGuestLogin: () -> Unit,
+    onTriggerPrimaryLogin: () -> Unit,
+    onTriggerBrowserOneClickLogin: () -> Unit,
+    onAddAccount: (Boolean) -> Unit,
+    onSelectSavedAccount: (String) -> Unit,
+    onOpenQrLoginInstead: () -> Unit,
+    onOpenEmbeddedPage: (String) -> Unit,
+    onCloseWebPage: () -> Unit,
+    onFinishVerifyWaiters: (VerificationDialogResult) -> Unit,
+    onCheckPassedConnection: (Boolean) -> Unit,
+    onLogoutConfirmed: () -> Unit,
+    onGuestModeChange: (Boolean) -> Unit,
+    onClearActiveTopicAndReturnHome: () -> Unit,
+    hasActiveTopicOrGuest: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+    community: CommunityPanelState,
+    guestReturn: GuestReturn,
+    onPostLoginRefresh: () -> Unit,
+    onPostLoginRetryActiveTopic: () -> Unit
+) {
+    val palette = LocalPalette.current
+    if (overlays.showAuthSheet && !authCompleting && !SavedAccounts.busy) {
+        UserApiKeyAuthSheet(
+            isAuthorized = isAuthorized,
+            currentUser = currentUser,
+            authStatusHint = overlays.authStatusHint,
+            onRequestGuestLogin = onRequestGuestLogin,
+            onPrimaryWebLogin = onTriggerPrimaryLogin,
+            onBrowserOneClickAuth = {
+                if (isAuthorized) onAddAccount(true) else onTriggerBrowserOneClickLogin()
+            },
+            onAddAccount = { onAddAccount(false) },
+            onSelectAccount = onSelectSavedAccount,
+            onScanQrLogin = {
+                overlays.showAuthSheet = false
+                onOpenQrLoginInstead()
+            },
+            onGenerateQrLogin = {
+                overlays.showAuthSheet = false
+                overlays.qrLoginSheetMode = QrLoginMode.GENERATE
+            },
+            onLogout = {
+                overlays.showLogoutConfirm = true
+                overlays.showAuthSheet = false
+            },
+            onDismiss = { guestReturn.clear(); overlays.showAuthSheet = false }
+        )
+    }
+
+    if (overlays.showSiteVerifySheet && !authCompleting) {
+        SiteVerificationSheet(
+            restoreVersionProvider = { siteVerificationRestoreVersion },
+            onOpenBrowserVerify = {
+                overlays.showSiteVerifySheet = false
+                PlatformWebLoginHost.armOneShotForceRefresh(false)
+                if (hasEmbeddedWebLogin) {
+                    onOpenEmbeddedPage(overlays.pendingVerifyTargetUrl)
+                } else {
+                    UserApiKeyAuthManager.startBrowserOneClickAuth()
+                }
+            },
+            onRetryVerified = { versionBeforeVerify ->
+                overlays.showSiteVerifySheet = false
+                PlatformSessionRecovery.preferredVerifyPageUrl = null
+                PlatformWebLoginHost.armOneShotForceRefresh(false)
+                PlatformSessionRecovery.verifying = false
+                PlatformSessionRecovery.verifyPillVisible = false
+                do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+                do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+                if (verifyWaiters.isEmpty()) {
+                    do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
+                }
+                LinuxDoRepository.clearChallengeCooldown()
+                LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
+                overlays.verificationFeedbackNotice = "安全验证已刷新"
+                if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
+                    onFinishVerifyWaiters(VerificationDialogResult.Passed)
+                    onIncrementSiteVerificationRestoreVersion()
+                }
+            },
+            onDismiss = {
+                overlays.showSiteVerifySheet = false
+                PlatformSessionRecovery.preferredVerifyPageUrl = null
+                if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.Dismissed)
+                PlatformSessionRecovery.verifying = false
+                do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
+                PlatformSessionRecovery.verifyPillVisible = true
+                overlays.verificationFeedbackNotice = PlatformSessionRecovery.verificationMessage?.takeIf { it.isNotBlank() }
+            }
+        )
+    }
+
+    if (overlays.showLogoutConfirm) LinDoConfirmDialog(
+        title = LinDoAuthCopy.CONFIRM_LOGOUT_TITLE.text,
+        confirmLabel = LinDoAuthCopy.CONFIRM_LOGOUT_ACTION.text,
+        destructive = true,
+        onDismiss = { overlays.showLogoutConfirm = false },
+        onConfirm = {
+            overlays.showLogoutConfirm = false
+            onLogoutConfirmed()
+        }
+    )
+
+    overlays.qrLoginSheetMode?.let { initialQrMode ->
+        val provider = currentUser?.username?.takeIf { isAuthorized && initialQrMode == QrLoginMode.GENERATE }
+        key(initialQrMode, provider) {
+            QrLoginSheet(
+                isAuthorized = isAuthorized,
+                username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+                avatarTemplate = fullUserProfile?.avatarTemplate ?: currentUser?.avatarTemplate,
+                animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
+                initialMode = initialQrMode,
+                onDismiss = {
+                    guestReturn.clear()
+                    overlays.qrLoginSheetMode = null
+                    if (SavedAccounts.adding) {
+                        scope.launch { runCatching { SavedAccounts.cancelAdd() } }
+                    }
+                },
+                onAccepted = {
+                    overlays.qrLoginSheetMode = null
+                    overlays.showAuthSheet = false
+                    overlays.showSiteVerifySheet = false
+                    overlays.guestLoginPrompt = null
+                    overlays.authStatusHint = null
+                }
+            )
+        }
+    }
+
+    overlays.activeWebLoginUrl?.let { loginUrl ->
+        val generation = overlays.embeddedPageGeneration
+        androidx.compose.runtime.key(generation) {
+            DisposableEffect(loginUrl) {
+                val remove = BackNavigationBridge.pushInterceptor { onCloseWebPage() }
+                onDispose { remove() }
+            }
+            val renderer = PlatformWebLoginHost.webLoginRenderer
+            if (renderer != null) {
+                renderer(
+                    loginUrl,
+                    { if (overlays.activeWebLoginUrl == loginUrl && generation == overlays.embeddedPageGeneration) onCloseWebPage() },
+                    success@{
+                        if (overlays.activeWebLoginUrl != loginUrl || generation != overlays.embeddedPageGeneration) return@success
+                        val wasAlreadyAuth = wasAuthorized
+                        val pagePurpose = do_.linux.lindo.core.network.webPagePurpose(loginUrl)
+                        val completingLogin = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.LOGIN
+                        val completingVerify = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION
+                        overlays.activeWebLoginUrl = null
+
+                        PlatformWebLoginHost.armOneShotForceRefresh(false)
+                        do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+                        PlatformSessionRecovery.verifying = false
+                        PlatformSessionRecovery.verifyPillVisible = false
+                        if (completingVerify) {
+                            overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
+                            val hadVerifyWaiters = verifyWaiters.isNotEmpty()
+                            if (!hadVerifyWaiters) {
+                                do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
+                            }
+                            if (PlatformSessionRecovery.checkForumConnection != null) {
+                                overlays.showSiteVerifySheet = false
+                                PlatformSessionRecovery.forumConnection.clearIfNotChecking()
+                                overlays.verificationFeedbackNotice = null
+                                onCheckPassedConnection(false)
+                            } else {
+                                do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+                                do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                                LinuxDoRepository.clearChallengeCooldown()
+                                LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                                LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                                overlays.verificationFeedbackNotice = "安全验证已刷新"
+                                onFinishVerifyWaiters(VerificationDialogResult.Passed)
+                                overlays.showSiteVerifySheet = false
+                                if (hadVerifyWaiters) {
+                                    scope.launch {
+                                        kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                                            while (do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.isActive()) {
+                                                delay(25L)
+                                            }
+                                        }
+                                        community.syncFromCoordinatorIfBound()
+                                        LinuxDoRepository.drainPendingNotificationReadsAsync()
+                                        LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
+                                        onIncrementSiteVerificationRestoreVersion()
+                                    }
+                                } else {
+                                    community.syncFromCoordinatorIfBound()
+                                    LinuxDoRepository.drainPendingNotificationReadsAsync()
+                                    LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
+                                    onIncrementSiteVerificationRestoreVersion()
+                                }
+                            }
+                            return@success
+                        }
+                        onFinishVerifyWaiters(VerificationDialogResult.Passed)
+                        if (completingLogin && UserApiKeyAuthManager.isAuthorized()) {
+                            LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                            overlays.windowOtp?.let(LinuxDoRepository::completeQrLogin)
+                            overlays.windowOtp = null
+                            if (wasAlreadyAuth || !hasActiveTopicOrGuest) {
+                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并返回首页")
+                                onClearActiveTopicAndReturnHome()
+                            } else {
+                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并保留当前阅读话题")
+                            }
+                        }
+                        if (UserApiKeyAuthManager.isAuthorized()) {
+                            overlays.showAuthSheet = false
+                            overlays.showSiteVerifySheet = false
+                            overlays.guestLoginPrompt = null
+                            overlays.authStatusHint = null
+                            onGuestModeChange(false)
+                        }
+                        onIncrementAuthVersion()
+                        scope.launch {
+                            LinuxDoRepository.prepareForManualRecovery()
+                            onIncrementSiteVerificationRestoreVersion()
+                            onIncrementNetworkRestoreVersion()
+                            if (wasAlreadyAuth) {
+                                onPostLoginRefresh()
+                            }
+                            onPostLoginRetryActiveTopic()
+                        }
+                    },
+                    noChallenge@{
+                        if (overlays.activeWebLoginUrl != loginUrl || generation != overlays.embeddedPageGeneration) return@noChallenge
+                        overlays.activeWebLoginUrl = null
+                        overlays.showSiteVerifySheet = false
+                        overlays.verificationFeedbackNotice = null
+                        PlatformWebLoginHost.armOneShotForceRefresh(false)
+                        PlatformSessionRecovery.returnFromUnchallengedPage()
+                        onFinishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
+                    }
+                )
+            }
+        }
+    }
+    if ((authCompleting || SavedAccounts.busy) && overlays.activeWebLoginUrl == null) {
+        Box(
+            Modifier.fillMaxSize().background(palette.canvas)
+                .testTag("auth_completion_loading")
+                .pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
         }
     }
 }

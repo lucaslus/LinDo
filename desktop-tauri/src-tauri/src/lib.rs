@@ -458,6 +458,7 @@ async fn save_preferences(
     preferences.app_icon = normalize_app_icon(&preferences.app_icon);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
+    preferences.ech_default_direct_v71_migrated = true;
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();
     let ech_changed = {

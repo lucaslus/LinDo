@@ -62,11 +62,11 @@ internal val VERIFICATION_FAQ_ITEMS: List<VerificationFaqItem> = listOf(
     ),
     VerificationFaqItem(
         question = "刚过完验证，刷几下又弹验证或提示请求频繁（429）？",
-        answer = "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「强制直连」，或固定一个干净单节点。"
+        answer = "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。"
     ),
     VerificationFaqItem(
         question = "安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？",
-        answer = "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「强制直连」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。"
+        answer = "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。"
     ),
     VerificationFaqItem(
         question = "校园网 / 公司内网直连也连不上怎么办？",

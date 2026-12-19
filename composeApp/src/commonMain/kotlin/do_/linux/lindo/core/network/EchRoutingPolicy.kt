@@ -6,6 +6,20 @@ import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.runUiSafeStateWrite
 import java.net.InetAddress
 
+const val ECH_ROUTING_MODE_PREF_KEY_V3 = "ech_routing_mode_v3"
+
+fun resolveOrMigrateAndroidRoutingMode(
+    storedV3Pref: String?,
+    persistV3Pref: (String) -> Unit
+): EchRoutingMode {
+    val clean = storedV3Pref?.trim()
+    if (clean.isNullOrEmpty()) {
+        persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
+        return EchRoutingMode.FORCE_DIRECT
+    }
+    return EchRoutingMode.fromPref(clean)
+}
+
 enum class EchRoutingMode(
     val prefValue: String,
     val labelZh: String,
@@ -13,13 +27,13 @@ enum class EchRoutingMode(
 ) {
     SMART_AUTO(
         prefValue = "smart_auto",
-        labelZh = "智能推荐",
-        descZh = "无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启"
+        labelZh = "代理优先",
+        descZh = "开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启"
     ),
     FORCE_DIRECT(
         prefValue = "ech_force_direct",
-        labelZh = "强制直连",
-        descZh = "开启代理或 VPN 时仍强制启用内置 DoH + ECH 物理直连，绕过异常代理分流；切换实时生效，无需重启"
+        labelZh = "内部默认",
+        descZh = "默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启"
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
@@ -33,7 +47,7 @@ enum class EchRoutingMode(
             "ech_force_direct", "force_direct" -> FORCE_DIRECT
             "system_default" -> SYSTEM_DEFAULT
             "ech_priority", "direct_only", "smart_bypass", "smart_auto" -> SMART_AUTO
-            else -> SMART_AUTO
+            else -> FORCE_DIRECT
         }
     }
 }
@@ -102,7 +116,7 @@ internal class FakeIpProbeHistory(private var provisional: Boolean = false) {
 data class EchRuntimeSnapshot(
     val supported: Boolean = false,
     val active: Boolean = false,
-    val mode: EchRoutingMode = EchRoutingMode.SMART_AUTO,
+    val mode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
     val listenPort: Int = 0,
     val okhttpBridgePort: Int = 0,
     val tlsBridgeOnly: Boolean = false,
@@ -191,7 +205,7 @@ fun decideEchGatewayRoute(
 }
 
 object EchRoutingPolicy {
-    var mode by mutableStateOf(EchRoutingMode.SMART_AUTO)
+    var mode by mutableStateOf(EchRoutingMode.FORCE_DIRECT)
         private set
 
     var snapshot by mutableStateOf(EchRuntimeSnapshot())
@@ -228,7 +242,7 @@ object EchRoutingPolicy {
         clearNetworkMemory = null
         leafVerifier = null
         runUiSafeStateWrite {
-            mode = EchRoutingMode.SMART_AUTO
+            mode = EchRoutingMode.FORCE_DIRECT
             snapshot = EchRuntimeSnapshot()
         }
     }

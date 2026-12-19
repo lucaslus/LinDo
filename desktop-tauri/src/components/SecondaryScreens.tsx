@@ -8597,12 +8597,12 @@ export const VERIFICATION_FAQ_ITEMS: ReadonlyArray<{ question: string; answer: s
   {
     question: "刚过完验证，刷几下又弹验证或提示请求频繁（429）？",
     answer:
-      "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「强制直连」，或固定一个干净单节点。",
+      "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。",
   },
   {
     question: "安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？",
     answer:
-      "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「强制直连」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。",
+      "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。",
   },
   {
     question: "校园网 / 公司内网直连也连不上怎么办？",
@@ -8678,9 +8678,9 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const selected: EchRoutingModePref =
     mode === "system_default"
       ? "system_default"
-      : mode === "ech_force_direct"
-        ? "ech_force_direct"
-        : "smart_auto";
+      : mode === "smart_auto"
+        ? "smart_auto"
+        : "ech_force_direct";
   useLayoutEffect(() => {
     generation.current++;
     setAction("idle");
@@ -8729,8 +8729,8 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
     }
   }
   const options = [
-    { key: "smart_auto", label: "智能推荐" },
-    { key: "ech_force_direct", label: "强制直连" },
+    { key: "ech_force_direct", label: "内部默认" },
+    { key: "smart_auto", label: "代理优先" },
     { key: "system_default", label: "跟随系统网络" },
   ] as const satisfies ReadonlyArray<{ key: EchRoutingModePref; label: string }>;
   const labels = { idle:"测试连接", testing:"测试中", ok:"连接正常", verify:"需要验证", limited:"请求受限",
