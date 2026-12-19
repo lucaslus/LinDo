@@ -478,6 +478,40 @@ class V1165FeaturesUnitTest {
     }
 
     @Test
+    fun androidDeepLinkPolicyExtractsFirstSharedInAppRouteFromPlainText() {
+        assertEquals(
+            "https://linux.do/t/topic/3328943/12",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/t/topic/3328943/12")
+        )
+        assertEquals(
+            "https://linux.do/t/topic/3328943/12",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("【好帖分享】来看看这篇 https://linux.do/t/topic/3328943/12，挺有启发！")
+        )
+        assertEquals(
+            "https://linux.do/t/topic/3328943",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("（推荐）https://linux.do/t/topic/3328943。")
+        )
+        assertEquals(
+            "https://linux.do/c/develop/4",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("看看开发调优 https://www.linux.do/c/develop/4")
+        )
+        assertEquals(
+            "https://linux.do/u/alice",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("作者主页：https://linux.do/u/alice；")
+        )
+        assertEquals(
+            "https://linux.do/t/5566",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("外链 https://example.com/a 和站内 https://linux.do/t/5566")
+        )
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/login"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/user-api-key/new?client_id=abc"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/t/topic/12345?web=1"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://bit.ly/abc https://evil-linux.do/t/1"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("   "))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(null))
+    }
+
+    @Test
     fun androidOrientationPolicyLocksPhonesAndExemptsTabletsAndUnfoldedFoldables() {
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 360))
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 720))

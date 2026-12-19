@@ -5519,7 +5519,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingAuthIntent(intent: Intent?) {
-        val dataUri = intent?.data?.toString() ?: return
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            // Consume once so rotation / recreation never replays the shared link.
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.clipData = null
+            intent.action = Intent.ACTION_MAIN
+            val inAppRoute = do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(sharedText)
+            if (inAppRoute != null) {
+                pendingIncomingDeepLinkUrl.value = inAppRoute
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.SYSTEM,
+                    "DeepLink",
+                    "Captured incoming ACTION_SEND content link"
+                )
+            } else {
+                android.widget.Toast.makeText(
+                    this,
+                    "未识别到可直达的 LINUX DO 帖子或页面链接",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        val dataUri = intent.data?.toString() ?: return
         if (dataUri.startsWith("discourse://auth_redirect") ||
             dataUri.startsWith("lindo://auth_redirect")
         ) {

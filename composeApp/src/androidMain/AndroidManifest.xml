@@ -89,6 +89,13 @@
                 <data android:pathPrefix="/u/" />
                 <data android:pathPrefix="/badges" />
             </intent-filter>
+
+            <!-- LD-097: 系统分享菜单「分享 → Lindo」识别站内帖子/版块/标签/用户链接直达 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Only one launcher alias is enabled. Deep links continue to target MainActivity. -->
