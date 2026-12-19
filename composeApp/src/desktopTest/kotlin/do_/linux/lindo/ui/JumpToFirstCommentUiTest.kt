@@ -78,21 +78,21 @@ class JumpToFirstCommentUiTest {
             pill.assertIsDisplayed()
             onNodeWithText("↓ 直达评论").assertIsDisplayed()
             val pillBounds = pill.fetchSemanticsNode().boundsInRoot
-            val firstFloorBounds = onNodeWithText("首楼").fetchSemanticsNode().boundsInRoot
-            val lastFloorBounds = onNodeWithText("末楼").fetchSemanticsNode().boundsInRoot
+            val firstFloorBounds = onNodeWithContentDescription("回到首楼顶部").fetchSemanticsNode().boundsInRoot
+            val lastFloorBounds = onNodeWithContentDescription("直达末楼底部").fetchSemanticsNode().boundsInRoot
             assertTrue(pillBounds.height <= 40f, "Pill must stay single-line: ${pillBounds.height}")
             assertTrue(pillBounds.bottom <= firstFloorBounds.top + 2f, "Pill must sit above 首楼/末楼 row")
             assertTrue(pillBounds.bottom <= lastFloorBounds.top + 2f, "Pill must not overlap 末楼")
 
-            // Clicking `↓ 直达评论` jumps to first reply and exposes `返回 #1 楼`
+            // Clicking `↓ 直达评论` jumps to first reply and exposes `返回 1 楼`
             pill.performClick()
             waitForIdle()
             assertEquals(1, jumped)
             onNodeWithTag("jump_to_first_comment_pill").assertDoesNotExist()
-            onNodeWithText("返回 #1 楼").assertIsDisplayed()
+            onNodeWithText("返回 1 楼").assertIsDisplayed()
 
-            // Clicking `返回 #1 楼` returns cleanly
-            onNodeWithText("返回 #1 楼").performClick()
+            // Clicking `返回 1 楼` returns cleanly
+            onNodeWithText("返回 1 楼").performClick()
             waitForIdle()
             onNodeWithTag("jump_to_first_comment_pill").assertIsDisplayed()
 

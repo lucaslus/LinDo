@@ -14104,7 +14104,7 @@ private fun TopicReaderFloatingTopBar(
 }
 
 @Composable
-private fun TopicReaderFloatingBottomActions(
+internal fun TopicReaderFloatingBottomActions(
     modifier: Modifier,
     controlsBottom: Dp,
     navigationPillHeight: Dp,

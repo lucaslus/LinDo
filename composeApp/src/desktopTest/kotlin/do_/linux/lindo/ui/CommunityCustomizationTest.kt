@@ -434,7 +434,7 @@ class CommunityCustomizationTest {
             CommunityCustomization.onPersist = { writes.add(it) }
 
             runDesktopComposeUiTest(width = 420, height = 900) {
-                setContent { NavigationInteractionSettingsSection() }
+                setContent { Column { NavigationInteractionSettingsSection() } }
                 waitForIdle()
                 edt { onNodeWithTag("customization_default_feed_sort_toggle").performClick() }
                 waitForIdle()

@@ -12,26 +12,28 @@ class TopicExportSheetUiTest {
     private val sampleDetail = TopicDetailModel(
         id = 77701,
         title = "窄屏导出弹窗按钮单行防截断回归测试标题",
-        slug = "narrow-export-test",
+        categoryName = "开发调优",
         postsCount = 2,
         posts = listOf(
             PostItemModel(
                 id = 1,
                 postNumber = 1,
+                userId = 1,
                 username = "alice",
                 displayName = "Alice",
                 avatarTemplate = "",
                 cookedHtml = "<p>First floor content</p>",
-                createdAt = "2026-12-20T00:00:00Z"
+                createdAtText = "刚刚"
             ),
             PostItemModel(
                 id = 2,
                 postNumber = 2,
+                userId = 2,
                 username = "bob",
                 displayName = "Bob",
                 avatarTemplate = "",
                 cookedHtml = "<p>Second floor content</p>",
-                createdAt = "2026-12-20T00:05:00Z"
+                createdAtText = "刚刚"
             )
         ),
         streamIds = listOf(1, 2)

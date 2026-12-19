@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import coil3.compose.LocalAsyncImagePreviewHandler
+import do_.linux.lindo.core.copy.PrivateMessagesViewMode
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
 import kotlin.test.*

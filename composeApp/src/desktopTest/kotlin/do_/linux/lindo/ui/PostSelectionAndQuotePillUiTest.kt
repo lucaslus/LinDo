@@ -9,9 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
-import do_.linux.lindo.core.model.PostBlockNode
-import do_.linux.lindo.core.model.RichRun
-import do_.linux.lindo.core.model.RichText
+import do_.linux.lindo.core.render.PostBlockNode
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
@@ -23,12 +21,8 @@ class PostSelectionAndQuotePillUiTest {
             var quoted: String? = null
             val selectionOwner = mutableStateOf<Any?>(null)
             val nodes = listOf(
-                PostBlockNode.Paragraph(
-                    rich = RichText(listOf(RichRun("Alpha first paragraph text")))
-                ),
-                PostBlockNode.Paragraph(
-                    rich = RichText(listOf(RichRun("Beta second paragraph text")))
-                ),
+                PostBlockNode.Paragraph(text = "Alpha first paragraph text"),
+                PostBlockNode.Paragraph(text = "Beta second paragraph text"),
                 PostBlockNode.CodeBlock(
                     language = "kotlin",
                     code = "val answer = 42"
@@ -66,9 +60,9 @@ class PostSelectionAndQuotePillUiTest {
             val p1 = onNodeWithText("Alpha first paragraph text").fetchSemanticsNode().boundsInRoot
             val p2 = onNodeWithText("Beta second paragraph text").fetchSemanticsNode().boundsInRoot
             onRoot().performMouseInput {
-                moveTo(Offset(p1.left + 8f, p1.center.y))
+                moveTo(Offset(p1.left + 1f, p1.center.y))
                 press()
-                moveTo(Offset(p2.right - 8f, p2.center.y))
+                moveTo(Offset(p2.right - 1f, p2.center.y))
                 release()
             }
             waitUntil(timeoutMillis = 3_000L) {
@@ -84,9 +78,9 @@ class PostSelectionAndQuotePillUiTest {
 
             // Re-select and confirm clearing shared selection owner hides the pill (scroll/blank-tap contract)
             onRoot().performMouseInput {
-                moveTo(Offset(p1.left + 8f, p1.center.y))
+                moveTo(Offset(p1.left + 1f, p1.center.y))
                 press()
-                moveTo(Offset(p1.right - 8f, p1.center.y))
+                moveTo(Offset(p1.right - 1f, p1.center.y))
                 release()
             }
             waitUntil(timeoutMillis = 3_000L) {
