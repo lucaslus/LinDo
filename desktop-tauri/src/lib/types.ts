@@ -53,6 +53,8 @@ export interface SiteWindowRescueEvent {
 
 export type ThemeStylePref = "standard" | "lightweight";
 export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";
+export type DefaultFeedSortPref = "latest" | "hot" | "new" | "unread" | "follow";
+export type LatestFeedSubFilter = "activity" | "created" | "unanswered";
 
 export type FloatingRefreshEdge = "left" | "right";
 
@@ -81,6 +83,7 @@ export interface UserPreferences {
   mouseSideButtonToggleFeed?: boolean;
   multiTabBrowserClickMode?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
+  defaultFeedSort?: DefaultFeedSortPref;
   enhanceReading?: boolean;
   readerFontFamily?: ReaderFontFamily;
   readerFontStep?: number;

@@ -19,7 +19,7 @@ import { KeyboardIcon, ShortcutGuide } from "./ShortcutGuide";
 import { BookmarkReminderModal } from "./ReaderEnhancements";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import { discoverSectionOrder } from "../lib/customization";
-import type { DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
+import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
@@ -5036,7 +5036,16 @@ export const ProfileSettingsView: React.FC<{
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "colorScheme" | "theme" | "app_icon" | "density" | "font" | "shortcuts" | null
+    | "appearance"
+    | "themeStyle"
+    | "colorScheme"
+    | "theme"
+    | "app_icon"
+    | "density"
+    | "font"
+    | "defaultFeedSort"
+    | "shortcuts"
+    | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -6173,6 +6182,45 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             )}
+            <ExpandableSetting
+              icon={<LinDoIcons.Flame size={19} />}
+              title="启动默认首页页签"
+              value={
+                (
+                  {
+                    latest: "动态",
+                    hot: "热门",
+                    new: "新帖",
+                    unread: "未读",
+                    follow: "关注",
+                  } as Record<DefaultFeedSortPref, string>
+                )[preferences.defaultFeedSort ?? "latest"] ?? "动态"
+              }
+              expanded={expandedRow === "defaultFeedSort"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "defaultFeedSort" ? null : "defaultFeedSort")
+              }
+            >
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "latest" as DefaultFeedSortPref, label: "动态" },
+                  { key: "hot" as DefaultFeedSortPref, label: "热门" },
+                  { key: "new" as DefaultFeedSortPref, label: "新帖" },
+                  { key: "unread" as DefaultFeedSortPref, label: "未读" },
+                  { key: "follow" as DefaultFeedSortPref, label: "关注" },
+                ]}
+                selected={preferences.defaultFeedSort ?? "latest"}
+                onSelect={(defaultFeedSort) =>
+                  onUpdatePreferences({ ...preferences, defaultFeedSort })
+                }
+              />
+              <p
+                className="mt-2 text-[12px] leading-relaxed"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                设置每次启动应用进入首页时默认打开的列表页签；若选择了需登录的页签但当前未登录，会自动回退到「动态」。
+              </p>
+            </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"

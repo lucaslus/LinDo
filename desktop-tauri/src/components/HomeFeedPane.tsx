@@ -5,6 +5,7 @@ import type {
   CustomTopDateRange,
   CustomTopOrder,
   FeedSort,
+  LatestFeedSubFilter,
   TopPeriod,
   TopicSummary,
   UserProfile,
@@ -43,6 +44,8 @@ interface HomeFeedPaneProps {
   topics: TopicSummary[];
   categories: CategoryMeta[];
   currentSort: FeedSort;
+  latestSubFilter?: LatestFeedSubFilter;
+  onSelectLatestSubFilter?: (sub: LatestFeedSubFilter) => void;
   topPeriod: TopPeriod;
   selectedCategoryId: number | null;
   selectedTag: string | null;
@@ -420,6 +423,8 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   topics,
   categories,
   currentSort,
+  latestSubFilter = "activity",
+  onSelectLatestSubFilter,
   topPeriod,
   selectedCategoryId,
   selectedTag,
@@ -748,15 +753,27 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   const { pinnedTopics, regularTopics } = useMemo(() => {
     const pinned: TopicSummary[] = [];
     const regular: TopicSummary[] = [];
+    const effSub = latestSubFilter ?? "activity";
+    const unansweredOnly =
+      (currentSort === "latest" || currentSort === "new") && effSub === "unanswered";
     for (const t of topics) {
-      if (t.pinned && !selectedCategoryId && !selectedTag && currentSort === "latest") {
+      if (unansweredOnly && (t.pinned || t.postsCount > 1)) {
+        continue;
+      }
+      if (
+        t.pinned &&
+        !selectedCategoryId &&
+        !selectedTag &&
+        currentSort === "latest" &&
+        effSub === "activity"
+      ) {
         pinned.push(t);
       } else {
         regular.push(t);
       }
     }
     return { pinnedTopics: pinned, regularTopics: regular };
-  }, [topics, selectedCategoryId, selectedTag, currentSort]);
+  }, [topics, selectedCategoryId, selectedTag, currentSort, latestSubFilter]);
 
   const selectedInList = useMemo(
     () => selectedTopicId !== null && topics.some((t) => t.id === selectedTopicId),
@@ -1223,6 +1240,44 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               </div>
             )}
           </>
+        )}
+
+        {(currentSort === "latest" || currentSort === "new") && (
+          <div className="lindo-no-drag no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pt-0.5">
+            {(currentSort === "latest"
+              ? ([
+                  { key: "activity", label: "按回复" },
+                  { key: "created", label: "按发帖时间" },
+                  { key: "unanswered", label: "零回复新帖" },
+                ] as Array<{ key: LatestFeedSubFilter; label: string }>)
+              : ([
+                  { key: "activity", label: "全部新帖" },
+                  { key: "unanswered", label: "零回复新帖" },
+                ] as Array<{ key: LatestFeedSubFilter; label: string }>)
+            ).map((opt) => {
+              const effSub = latestSubFilter ?? "activity";
+              const active =
+                currentSort === "new" && opt.key === "activity"
+                  ? effSub !== "unanswered"
+                  : effSub === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  data-testid={`latest-subfilter-${opt.key}`}
+                  aria-pressed={active}
+                  onClick={() => onSelectLatestSubFilter?.(opt.key)}
+                  className="shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: active ? "var(--active-chip-bg)" : "var(--subtle-surface)",
+                    color: active ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         {/* 当前激活的分类 / 标签筛选条 */}

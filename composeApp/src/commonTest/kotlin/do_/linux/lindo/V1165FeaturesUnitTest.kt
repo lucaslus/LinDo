@@ -755,4 +755,102 @@ class V1165FeaturesUnitTest {
         assertNull(LinuxDoRepository.removePollVote(postId = 77, pollName = "poll"))
         LinuxDoRepository.recordForumTemplateUse(12)
     }
+
+    @Test
+    fun defaultFeedSortGuestDowngradeCreatedOrderAndZeroReplyFilter() = runTest {
+        assertEquals("latest", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey(null))
+        assertEquals("latest", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey("unknown"))
+        assertEquals("hot", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey(" HOT "))
+        assertEquals("unread", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey("unread"))
+
+        assertEquals("hot", do_.linux.lindo.ui.resolveInitialFeedSortKey("hot", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("new", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("unread", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("follow", isAuthorized = false))
+        assertEquals("unread", do_.linux.lindo.ui.resolveInitialFeedSortKey("unread", isAuthorized = true))
+        assertEquals("follow", do_.linux.lindo.ui.resolveInitialFeedSortKey("follow", isAuthorized = true))
+        assertEquals(FeedSortFilter.HOT, do_.linux.lindo.ui.feedSortFilterFromPrefKey("hot", isAuthorized = false))
+        assertEquals(FeedSortFilter.LATEST, do_.linux.lindo.ui.feedSortFilterFromPrefKey("unread", isAuthorized = false))
+        assertEquals(FeedSortFilter.UNREAD, do_.linux.lindo.ui.feedSortFilterFromPrefKey("unread", isAuthorized = true))
+
+        assertNull(
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.ACTIVITY
+            )
+        )
+        assertEquals(
+            "created",
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.CREATED
+            )
+        )
+        assertEquals(
+            "created",
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED
+            )
+        )
+        assertNull(
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.NEW,
+                do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED
+            )
+        )
+
+        assertFalse(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.LATEST,
+                prevOrder = "created",
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED,
+                hasLoadedTopics = true
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.LATEST,
+                prevOrder = null,
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.CREATED,
+                hasLoadedTopics = true
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.NEW,
+                prevOrder = null,
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED,
+                hasLoadedTopics = true
+            )
+        )
+
+        val sample = listOf(
+            TopicSummary(id = 1, title = "Pinned zero", postsCount = 1, pinned = true, originalPoster = TopicUser(1, "a")),
+            TopicSummary(id = 2, title = "Fresh zero", postsCount = 1, pinned = false, originalPoster = TopicUser(2, "b")),
+            TopicSummary(id = 3, title = "Replied", postsCount = 2, pinned = false, originalPoster = TopicUser(3, "c"))
+        )
+        assertEquals(listOf(2), do_.linux.lindo.ui.filterZeroReplyTopics(sample, unansweredOnly = true).map { it.id })
+        assertEquals(listOf(1, 2, 3), do_.linux.lindo.ui.filterZeroReplyTopics(sample, unansweredOnly = false).map { it.id })
+
+        authorizeTestSession()
+        val prevBrowserOnly = UserApiKeyAuthManager.requireBrowserTransportOnly
+        val prevExecutor = UserApiKeyAuthManager.webViewHttpExecutor
+        val requestedUrls = mutableListOf<String>()
+        try {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                requestedUrls.add(url)
+                200 to """{"topic_list":{"topics":[]},"users":[]}"""
+            }
+            LinuxDoRepository.fetchTopics(path = "latest.json", order = "created")
+            assertTrue(
+                requestedUrls.any { it.contains("/latest.json") && it.contains("order=created") },
+                "Expected latest.json request with order=created, got: $requestedUrls"
+            )
+        } finally {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = prevBrowserOnly
+            UserApiKeyAuthManager.webViewHttpExecutor = prevExecutor
+        }
+    }
 }

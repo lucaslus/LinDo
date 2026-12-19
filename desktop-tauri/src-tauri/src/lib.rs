@@ -20,9 +20,9 @@ use bridge::{
 };
 use futures_util::StreamExt;
 use legacy::{
-    load_or_migrate_state, normalize_app_icon, normalize_discover_section_order,
-    normalize_pinned_topics, normalize_theme_style, prune_read_floors_map,
-    read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
+    load_or_migrate_state, normalize_app_icon, normalize_default_feed_sort,
+    normalize_discover_section_order, normalize_pinned_topics, normalize_theme_style,
+    prune_read_floors_map, read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
     snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
     UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
@@ -458,6 +458,8 @@ async fn save_preferences(
     preferences.app_icon = normalize_app_icon(&preferences.app_icon);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
+    preferences.default_feed_sort =
+        normalize_default_feed_sort(&preferences.default_feed_sort);
     preferences.ech_default_direct_v71_migrated = true;
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();

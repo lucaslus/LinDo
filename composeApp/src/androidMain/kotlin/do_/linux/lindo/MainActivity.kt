@@ -291,6 +291,7 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_lock_phone_portrait", custom.lockPhonePortrait)
         .putBoolean("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly)
         .putString("ui_color_scheme_preset", custom.colorSchemePreset.key)
+        .putString("ui_default_feed_sort", custom.defaultFeedSort)
         .apply()
 }
 
@@ -320,7 +321,8 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         openExternalLinksInAppTab = prefs.getBoolean("ui_open_external_links_in_app_tab", true),
         lockPhonePortrait = prefs.getBoolean("ui_lock_phone_portrait", false),
         pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false),
-        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null)
+        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null),
+        defaultFeedSort = prefs.getString("ui_default_feed_sort", null)
     )
 }
 

@@ -6694,8 +6694,9 @@ object LinuxDoRepository {
         page: Int = 0,
         tag: String? = null,
         topPeriod: String? = null,
+        order: String? = null,
         background: Boolean = false
-    ): List<TopicSummary> = fetchTopicsPage(path, categoryId, page, tag, topPeriod, background).topics
+    ): List<TopicSummary> = fetchTopicsPage(path, categoryId, page, tag, topPeriod, order, background).topics
 
     data class TopicFeedPage(val topics: List<TopicSummary>, val hasMore: Boolean)
 
@@ -6958,6 +6959,7 @@ object LinuxDoRepository {
         page: Int = 0,
         tag: String? = null,
         topPeriod: String? = null,
+        order: String? = null,
         background: Boolean = false
     ): TopicFeedPage = withContext(Dispatchers.IO) {
         val sortMode = path.trimStart('/').substringBefore('?').removeSuffix(".json").lowercase()
@@ -7084,6 +7086,10 @@ object LinuxDoRepository {
         val queryParams = mutableListOf("no_definitions=true")
         if (sortMode == "top" && !topPeriod.isNullOrBlank()) {
             queryParams.add("period=$topPeriod")
+        }
+        val cleanOrder = order?.trim()?.takeIf { it.isNotEmpty() }
+        if (sortMode == "latest" && cleanOrder != null) {
+            queryParams.add("order=${encodeUrlSegment(cleanOrder)}")
         }
         if (page > 0) {
             queryParams.add("page=$page")
