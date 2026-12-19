@@ -12382,17 +12382,54 @@ internal fun CommunityTopicReaderPane(
                 secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = false) }
             )
         }
+        val floorSelectionOwner = remember(summary.id) { mutableStateOf<Any?>(null) }
+        LaunchedEffect(readerListState.isScrollInProgress) {
+            if (readerListState.isScrollInProgress && floorSelectionOwner.value != null) {
+                floorSelectionOwner.value = null
+            }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(palette.cardSurface)
+                .pointerInput(summary.id) {
+                    val tapSlopPx = 10.dp.toPx()
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val ownerAtDown = floorSelectionOwner.value
+                            if (ownerAtDown == null) continue
+                            val firstDown = down.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+                            val downPos = firstDown.position
+                            val downTime = firstDown.uptimeMillis
+                            var maxDist = 0f
+                            var upTime = downTime
+                            var released = false
+                            while (!released) {
+                                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                ev.changes.forEach { c ->
+                                    val d = (c.position - downPos).getDistance()
+                                    if (d > maxDist) maxDist = d
+                                    upTime = c.uptimeMillis
+                                }
+                                if (ev.changes.none { it.pressed }) {
+                                    released = true
+                                }
+                            }
+                            if (maxDist <= tapSlopPx && upTime - downTime <= 280L && floorSelectionOwner.value == ownerAtDown) {
+                                floorSelectionOwner.value = null
+                            }
+                        }
+                    }
+                }
                 .nestedScroll(readerPullNestedScroll)
         ) {
         ListScrollingProvider(
             listState = readerListState,
             LocalInTopicFindQuery provides (if (showInTopicFind) debouncedInTopicFindQuery.trim() else ""),
-            LocalTocHeadingScrollController provides tocScrollController
+            LocalTocHeadingScrollController provides tocScrollController,
+            LocalActiveSelectionOwner provides floorSelectionOwner
         ) {
         LazyColumn(
             state = readerListState,
