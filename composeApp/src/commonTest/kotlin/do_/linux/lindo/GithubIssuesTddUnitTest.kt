@@ -1,7 +1,10 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.shouldHideInlinedChildFloor
+import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.update.MobileUpdateInfo
 import do_.linux.lindo.ui.CustomizationPreferences
@@ -141,5 +144,83 @@ class GithubIssuesTddUnitTest {
         assertEquals(100, floorForVerticalScrubberFraction(1f, 100))
         assertEquals(1, floorForVerticalScrubberFraction(-0.5f, 50))
         assertEquals(50, floorForVerticalScrubberFraction(1.5f, 50))
+    }
+
+    @Test
+    fun timingsVerifyStability_directChallengeReloadSnoozeAndBackoff() {
+        // 1. Direct challenge start when unresolved timings challenge exists with empty clearances
+        assertTrue(
+            AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
+                forumUrl = "https://linux.do/",
+                currentClearances = emptySet(),
+                isHardChallenged = { false },
+                hasUnresolvedWriteChallenge = false,
+                shouldRecheckReadAfterVpnChange = false,
+                hasUnresolvedTimingsChallenge = true
+            )
+        )
+
+        // 2. Reload during fresh-clearance session does NOT prematurely complete on unchallenged root HTML
+        assertEquals(
+            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.ESCALATE_TO_CHALLENGE_ROUTE,
+            AndroidVerificationEnginePolicy.evaluateForumDocumentCompletion(
+                challengeObserved = false,
+                pageFinished = true,
+                hasHealthyClearance = false,
+                challengeFallbackAttempted = false,
+                reloadedAfterChallenge = true,
+                freshClearanceRotated = false,
+                recheckReadAfterVpnChange = false,
+                requireFreshClearance = true
+            )
+        )
+
+        // 3. NetworkPolicyEngine snooze & unresolved-verify suppression
+        NetworkPolicyEngine.resetReadingSyncChallengeState()
+        assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
+
+        // Dismiss on cf_old -> purging cf_clearance to null keeps it snoozed on same network within 30m
+        NetworkPolicyEngine.dismissReadingSyncVerifyHint("cf_old", nowMs = 1_000L)
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // A brand new non-empty ticket still notifies
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // Armed manual verify finishing without pass snoozes for 15m
+        NetworkPolicyEngine.armReadingSyncForceVerify()
+        NetworkPolicyEngine.onVerificationFinishedWithoutPass(nowMs = 10_000L)
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+
+        // After 16m, it may notify again
+        val after16m = 10_000L + 16L * 60_000L
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        NetworkPolicyEngine.resetReadingSyncChallengeState()
+
+        // 4. ScreenTrackEngine exponential backoff for consecutive verification blocks
+        assertEquals(90_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(1))
+        assertEquals(90_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(2))
+        assertEquals(90_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(3))
+        assertEquals(180_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(4))
+        assertEquals(360_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(5))
+        assertEquals(600_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(6))
+        assertEquals(600_000L, ScreenTrackEngine.verificationBlockDelayMsForStreak(10))
     }
 }

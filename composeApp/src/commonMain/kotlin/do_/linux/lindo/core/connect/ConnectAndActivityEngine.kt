@@ -185,6 +185,10 @@ object ScreenTrackEngine {
     private const val MAX_TOPIC_RETRIES = 3
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
+    private val VERIFICATION_BLOCK_BACKOFF_MS = longArrayOf(90_000L, 90_000L, 90_000L, 180_000L, 360_000L, 600_000L)
+
+    internal fun verificationBlockDelayMsForStreak(streak: Int): Long =
+        VERIFICATION_BLOCK_BACKOFF_MS[(streak - 1).coerceIn(0, VERIFICATION_BLOCK_BACKOFF_MS.lastIndex)]
     private val lock = Any()
     private val flushSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
@@ -276,6 +280,7 @@ object ScreenTrackEngine {
 
     private var onscreenPosts: Set<Int> = emptySet()
     private var consecutiveFailures: Int = 0
+    private var consecutiveVerificationBlocks: Int = 0
     private var blockSendingUntilEpochMs: Long = 0L
     private var lastPacedDispatchMs: Long? = null
 
@@ -650,6 +655,7 @@ object ScreenTrackEngine {
     fun clearSendBlock() = synchronized(lock) {
         blockSendingUntilEpochMs = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
     }
 
     /**
@@ -670,6 +676,7 @@ object ScreenTrackEngine {
         when (TimingBatchOutcome.classify(statusCode)) {
             TimingBatchOutcome.CONFIRMED -> {
                 consecutiveFailures = 0
+                consecutiveVerificationBlocks = 0
                 blockSendingUntilEpochMs = 0L
                 retryCounts.remove(batch.topicId)
                 var added = false
@@ -690,9 +697,11 @@ object ScreenTrackEngine {
                 consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
             }
             TimingBatchOutcome.SITE_VERIFICATION_BLOCKED -> {
-                // 遭遇 Cloudflare 站点验证挑战：挂起后台 timings 发送 90s（或直至用户完成验证手动恢复），
+                // 遭遇 Cloudflare 站点验证挑战：按指数退避（90s×3 -> 3m -> 6m -> 10m）挂起后台 timings 发送，
                 // 严禁清空 readPostsSet（否则每秒 tick 触发 hasUnreadRush 进入 1s 无限风暴）！
-                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
+                consecutiveVerificationBlocks += 1
+                val blockDelayMs = verificationBlockDelayMsForStreak(consecutiveVerificationBlocks)
+                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + blockDelayMs)
                 consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
             }
             TimingBatchOutcome.PERMANENT_DROP -> {
@@ -762,6 +771,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
         runUiSafeStateWrite {
@@ -797,6 +807,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
         runUiSafeStateWrite {

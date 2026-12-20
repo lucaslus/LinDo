@@ -718,11 +718,12 @@ internal object AndroidVerificationEnginePolicy {
         currentClearances: Set<String>,
         isHardChallenged: (String) -> Boolean,
         hasUnresolvedWriteChallenge: Boolean,
-        shouldRecheckReadAfterVpnChange: Boolean
+        shouldRecheckReadAfterVpnChange: Boolean,
+        hasUnresolvedTimingsChallenge: Boolean = false
     ): Boolean {
         if (forumUrl != DEFAULT_FORUM_URL || shouldRecheckReadAfterVpnChange) return false
         if (currentClearances.isNotEmpty() && currentClearances.all(isHardChallenged)) return true
-        return currentClearances.isEmpty() && hasUnresolvedWriteChallenge
+        return currentClearances.isEmpty() && (hasUnresolvedWriteChallenge || hasUnresolvedTimingsChallenge)
     }
 
     private val canonicalTopicVerifyPath = Regex("""^/t/topic/(\d+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
@@ -844,8 +845,14 @@ internal object AndroidVerificationEnginePolicy {
         challengeFallbackAttempted: Boolean,
         reloadedAfterChallenge: Boolean = false,
         freshClearanceRotated: Boolean = false,
-        recheckReadAfterVpnChange: Boolean = false
+        recheckReadAfterVpnChange: Boolean = false,
+        requireFreshClearance: Boolean = false
     ): ForumDocumentVerificationDecision = when {
+        requireFreshClearance && !freshClearanceRotated && !challengeObserved -> when {
+            !pageFinished -> ForumDocumentVerificationDecision.WAIT_FOR_PAGE_FINISH
+            !challengeFallbackAttempted -> ForumDocumentVerificationDecision.ESCALATE_TO_CHALLENGE_ROUTE
+            else -> ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
+        }
         // This only starts the settle check. On reload the original baseline and a
         // fresh stable clearance are both required, even before onPageFinished.
         challengeObserved || reloadedAfterChallenge || freshClearanceRotated ->

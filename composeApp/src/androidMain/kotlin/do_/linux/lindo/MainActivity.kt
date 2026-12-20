@@ -4276,6 +4276,8 @@ class MainActivity : ComponentActivity() {
                                 PlatformSessionRecovery.forumConnection.reset()
                                 refreshApiWebViewOriginAfterVerify(forceReload = false)
                             }
+                        } else {
+                            do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
                         }
                         coordinator.finishFlight(
                             round = decision.round,
@@ -4823,7 +4825,11 @@ class MainActivity : ComponentActivity() {
                 bridgeResult!!.first,
                 bridgeResult!!.second
             )
-            if (needsExternalRotate && do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+            if (needsExternalRotate &&
+                do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active &&
+                !NetworkRecoveryPolicy.androidVerifying &&
+                !NetworkPolicyEngine.verifyCoordinator.isActive()
+            ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
             LinDoDiagnosticLogger.warn(
@@ -4854,7 +4860,9 @@ class MainActivity : ComponentActivity() {
                 unconfirmedRestoredTempCf = null
             }
         } else if (!completedFromJs) {
-            do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
+            if (!NetworkRecoveryPolicy.androidVerifying && !NetworkPolicyEngine.verifyCoordinator.isActive()) {
+                do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
+            }
             // 仅在 JS 硬上限（jsHardCapMs）之后再过 6s 仍彻底无回调（Blink/渲染进程真挂死）时才重建 WebView；
             // 若当前为后台请求超时且存在在途前台请求（尤其写操作），严禁立即 rebuildApiWebView 腰斩在途前台请求！
             if (UserPresenceService.isForeground) {
@@ -4914,7 +4922,11 @@ class MainActivity : ComponentActivity() {
                 rawZero.startsWith("[BRIDGE_DIAG:csrf_timeout]") ||
                 rawZero.startsWith("[BRIDGE_DIAG:js_fetch_err]") ||
                 rawZero.startsWith("[BRIDGE_DIAG:csrf_net_err]")
-            if (isRealNetTimeoutOrDrop && do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+            if (isRealNetTimeoutOrDrop &&
+                do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active &&
+                !NetworkRecoveryPolicy.androidVerifying &&
+                !NetworkPolicyEngine.verifyCoordinator.isActive()
+            ) {
                 do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
             }
             val enriched = if (rawZero.startsWith("[BRIDGE_DIAG:")) {
@@ -7367,6 +7379,7 @@ internal fun AndroidWebLoginModal(
     var sawChallenge by remember(initialUrl) { mutableStateOf(false) }
     val verifyAccount = remember(initialUrl) { UserApiKeyAuthManager.sessionGeneration }
     var reloadedAfterChallenge by remember(initialUrl) { mutableStateOf(false) }
+    var sessionRequiresFreshClearance by remember(initialUrl) { mutableStateOf(false) }
     var progress by remember(initialUrl) { androidx.compose.runtime.mutableIntStateOf(15) }
     var isLoading by remember(initialUrl) { mutableStateOf(true) }
     var pageError by remember(initialUrl) { mutableStateOf<String?>(null) }
@@ -7951,8 +7964,9 @@ internal fun AndroidWebLoginModal(
                 if (!reloadedAfterChallenge) {
                     preVerifyClearanceValues = initialClearances
                 }
-                val forceClearanceRefresh = NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify()
-                if (forceClearanceRefresh) {
+                val consumedForceRefresh = NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify()
+                val timingsChallengePending = NetworkPolicyEngine.hasUnresolvedTimingsChallenge()
+                if (consumedForceRefresh) {
                     initialClearances.forEach { CfClearanceAuthority.noteChallenged(it, soft429 = false) }
                 }
                 val writePendingAtStart = NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge() ||
@@ -7967,14 +7981,27 @@ internal fun AndroidWebLoginModal(
                         NetworkPolicyEngine.cf429Classifier.isBackingOff() ||
                         NetworkPolicyEngine.cf429Classifier.hasPendingRead()
                 ) == true
-                val startDirectAtChallenge = !reloadedAfterChallenge &&
-                    (forceClearanceRefresh || AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
+                if (consumedForceRefresh || (timingsChallengePending && forumUrl == AndroidVerificationEnginePolicy.DEFAULT_FORUM_URL && !recheckReadAtStart)) {
+                    sessionRequiresFreshClearance = true
+                }
+                val alreadyRotatedFresh = AndroidVerificationEnginePolicy.hasUsableClearance(
+                    initialClearances,
+                    excluding = preVerifyClearanceValues,
+                    isChallenged = CfClearanceAuthority::isChallenged
+                )
+                val keepDirectChallenge = sessionRequiresFreshClearance &&
+                    !alreadyRotatedFresh &&
+                    forumUrl == AndroidVerificationEnginePolicy.DEFAULT_FORUM_URL &&
+                    !recheckReadAtStart
+                val startDirectAtChallenge = keepDirectChallenge || (!reloadedAfterChallenge &&
+                    (consumedForceRefresh || AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
                         forumUrl = forumUrl,
                         currentClearances = initialClearances,
                         isHardChallenged = CfClearanceAuthority::isHardChallenged,
                         hasUnresolvedWriteChallenge = writePendingAtStart,
-                        shouldRecheckReadAfterVpnChange = recheckReadAtStart
-                    ))
+                        shouldRecheckReadAfterVpnChange = recheckReadAtStart,
+                        hasUnresolvedTimingsChallenge = timingsChallengePending
+                    )))
                 MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(
                     purgeIfOnlyChallenged = startDirectAtChallenge
                 )
@@ -8907,7 +8934,8 @@ internal fun AndroidWebLoginModal(
                                     challengeFallbackAttempted = challengeFallbackAttempted,
                                     reloadedAfterChallenge = reloadedAfterChallenge,
                                     freshClearanceRotated = hasFreshRotatedCf,
-                                    recheckReadAfterVpnChange = recheckRead
+                                    recheckReadAfterVpnChange = recheckRead,
+                                    requireFreshClearance = sessionRequiresFreshClearance
                                 )
                             ) {
                                 AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.COMPLETE -> {
