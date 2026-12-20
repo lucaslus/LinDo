@@ -37,6 +37,17 @@ jobs:
           pnpm build
           pnpm exec vitest run --maxWorkers 2 --testTimeout 15000
 
+      - name: Verify Desktop UI layout & overflow invariants in real browser
+        shell: bash
+        run: node scripts/verify-desktop-ui-layout.mjs
+      - name: Upload Desktop UI layout verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-verify-desktop-${{ matrix.os }}
+          path: build/ui-verify/desktop/*.png
+          if-no-files-found: ignore
+
       - name: Run cross-platform WebView bridge & verification probe contract tests
         shell: bash
         run: node --test scripts/test-android-webview-bridge.mjs scripts/test-desktop-webview-bridge.mjs scripts/test-passive-session-expiry.mjs scripts/test-web-verification-probe.mjs scripts/test-web-login-session-probe.mjs

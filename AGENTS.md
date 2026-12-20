@@ -17,6 +17,7 @@ Pre-release gate design (`scripts/pre-release-check.sh`):
 Fast tier cheat sheet (pick the narrowest scope that covers your change):
 
 - Desktop frontend only: `scripts/fast-verify.sh --desktop-ts-only` (`tsc --noEmit` + `vitest`, ~20 s; add `--with-vite-build` if you touched build config).
+- Desktop UI / CSS / layout changes: `scripts/fast-verify.sh --desktop-ts-only --with-ui-layout` (builds `dist/` and audits multi-viewport real-browser DOM geometry via Chrome CDP; Vitest/jsdom has no layout engine).
 - Desktop frontend + Rust: `scripts/fast-verify.sh --desktop-only`.
 - Compose / Android: `scripts/fast-verify.sh --compose-only --ui-tests <ChangedUiTestClass>[,<Another>]`.
 - Packaging an APK: add `--apk <path-to.apk>` so the D8 register-truncation scan runs on the exact artifact you will ship.
@@ -66,6 +67,7 @@ Always report exact fresh counts (JUnit XML / vitest / cargo) from the commands 
 - **Desktop (React/Tauri):** never leave a permanent `transform` or `contain: layout|paint` on idle split-pane wrappers (`.lindo-split-pane-inner`, `ComposerModal` roots). They become the containing block for `position: fixed` descendants and squash or clip modals, popovers and the selection-quote pill. Portal fixed overlays to `document.body`.
 - Never put `.lindo-reader-glass` (a 38 px pill-button utility) on multi-row popovers or containers; give them their own card surface with `height: auto`.
 - Floating pills that must stay on one line need `whitespace-nowrap w-max`.
+- Multi-column CSS grids & compact pill rows: never append a full-width bar into a multi-column grid (e.g. `@xl:grid-cols-[minmax(0,1fr)_auto]`) without explicit `col-span-full` or placing it outside the grid; every fixed-row pill/grid button must carry `min-w-0 overflow-hidden` with `shrink-0` icons and `truncate` labels so content can never bleed outside button borders. Run `node scripts/verify-desktop-ui-layout.mjs --self-test` if modifying the layout gate.
 - **Android / Compose:** keep each `@Composable` under ~60 KB of JVM bytecode and well below 200 DEX registers. AGP's D8 corrupts methods with ≥ 256 registers, which compiles and passes every JVM test but throws `VerifyError` on real devices (this crashed every topic open on Android 16 in build 163). `scripts/verify_android_bytecode.py` fails the build at JVM `code_length >= 62,500` and on any D8 register corruption in the APK; extract sub-composables instead of ignoring it. If it ever needs proving, `scripts/verify_android_bytecode.py --self-test`.
 - Search, tag-search and other background reads must use `Discourse-Background: true`, stay 429-safe, cache, and fail silently — never trigger a foreground Cloudflare verification.
 - **Never commit, push, tag, publish a GitHub Release, or upload to any server (other than the DL portal flow above) unless the user explicitly asks for it.**

@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performImeAction
@@ -1222,9 +1223,10 @@ class Wave2ParityUiRegressionTest {
                 shortcuts.forEach { onNodeWithText(it).performClick() }
                 assertEquals(shortcuts, actions)
                 val list = onAllNodes(hasScrollToNodeAction()).onFirst()
-                list.performScrollToNode(hasText("Connect 保级与成长"))
-                onNodeWithText("Connect 保级与成长").performClick()
+                list.performScrollToIndex(0)
+                onNodeWithTag("profile_asset_connect").performClick()
                 assertEquals("https://connect.linux.do/", actions.last())
+                onNodeWithText("Connect 保级与成长").assertDoesNotExist()
                 list.performScrollToNode(hasText("账号管理"))
                 onNodeWithText("账号与偏好设置").assertDoesNotExist()
                 val support = listOf("问题与建议反馈", "导出诊断日志", "检查更新", "Beta 版本", "关于 Lindo")
@@ -1264,10 +1266,12 @@ class Wave2ParityUiRegressionTest {
                 }
             }
             edt {
-                assertEquals("升级与成长 · Lv.1→Lv.2 进度", resolveConnectGrowthRowTitle(1))
-                assertEquals("升级与成长 · Lv.0→Lv.1 进度", resolveConnectGrowthRowTitle(0))
-                assertEquals("Connect 保级与成长", resolveConnectGrowthRowTitle(2))
-                assertEquals("Connect 保级与成长", resolveConnectGrowthRowTitle(null))
+                assertEquals("Connect 进度", resolveConnectQuickChipLabel(1))
+                assertEquals("Connect 进度", resolveConnectQuickChipLabel(0))
+                assertEquals("Connect", resolveConnectQuickChipLabel(2))
+                assertEquals("Connect", resolveConnectQuickChipLabel(null))
+                onNodeWithText("Connect 进度").assertIsDisplayed()
+                onNodeWithText("升级与成长 · Lv.1→Lv.2 进度").assertDoesNotExist()
                 onNodeWithTag("profile_asset_connect").performClick()
                 onNodeWithTag("profile_asset_credit").performClick()
                 onNodeWithTag("profile_asset_cdk").performClick()
@@ -1275,10 +1279,6 @@ class Wave2ParityUiRegressionTest {
                     listOf("https://connect.linux.do/", "https://credit.linux.do/", "https://cdk.linux.do/"),
                     actions
                 )
-                val list = onAllNodes(hasScrollToNodeAction()).onFirst()
-                list.performScrollToNode(hasText("升级与成长 · Lv.1→Lv.2 进度"))
-                onNodeWithText("升级与成长 · Lv.1→Lv.2 进度").performClick()
-                assertEquals("https://connect.linux.do/", actions.last())
             }
         }
 

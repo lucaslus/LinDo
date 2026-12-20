@@ -230,6 +230,7 @@ import do_.linux.lindo.core.model.mergeTopicPosts
 import do_.linux.lindo.core.model.middleGapStreamIdsBetween
 import do_.linux.lindo.core.model.previousUnloadedStreamIds
 import do_.linux.lindo.core.model.remainingUnloadedStreamIds
+import do_.linux.lindo.core.model.resolveContiguousJumpWindowPosts
 import do_.linux.lindo.core.model.resolveJumpPostIndex
 import do_.linux.lindo.core.model.PendingFeedApplyDecision
 import do_.linux.lindo.core.model.PendingFeedSnapshot
@@ -11433,14 +11434,41 @@ internal fun CommunityTopicReaderPane(
                 }
                 val batchIds = if (earlier) candidateIds.takeLast(batchSize) else candidateIds.take(batchSize)
                 val knownAuthorBadges = currentDetail.posts.associate { it.userId to it.authorBadges }
-                val morePosts = LinuxDoRepository.fetchMoreTopicPosts(summary.id, batchIds, knownAuthorBadges)
-                prepareReaderPageEdge(morePosts, earlier)
+                val useCache = earlier && filterMode == TopicRepliesFilterMode.ALL
+                val cachedBatchPosts = if (useCache) batchIds.mapNotNull { floorJumpState.cachedPostsById[it] } else emptyList()
+                val fetchIds = if (useCache) batchIds.filter { it !in floorJumpState.cachedPostsById } else batchIds
+                val fetchedPosts = if (fetchIds.isEmpty()) {
+                    emptyList()
+                } else {
+                    LinuxDoRepository.fetchMoreTopicPosts(summary.id, fetchIds, knownAuthorBadges)
+                }
+                if (filterMode == TopicRepliesFilterMode.ALL && fetchedPosts.isNotEmpty()) {
+                    floorJumpState.recordPosts(fetchedPosts)
+                }
+                val morePosts = if (useCache) {
+                    (cachedBatchPosts + fetchedPosts).distinctBy { it.id }.sortedBy { it.postNumber }
+                } else {
+                    fetchedPosts
+                }
+                if (morePosts.isNotEmpty()) {
+                    prepareReaderPageEdge(morePosts, earlier)
+                }
                 if (readerWindow !== currentReaderWindow || readerListState !== currentReaderListState ||
                     latestDetail?.id != currentDetail.id) return@launch
-                val missingIds = batchIds.toSet() - morePosts.map { it.id }.toSet()
+                val missingIds = fetchIds.toSet() - fetchedPosts.map { it.id }.toSet()
                 if (morePosts.isNotEmpty()) {
                     val prevPosts = latestDetail?.posts.orEmpty()
-                    val merged = mergeTopicPosts(prevPosts, morePosts)
+                    val merged = if (useCache) {
+                        resolveContiguousJumpWindowPosts(
+                            existingPosts = prevPosts,
+                            anchorPosts = morePosts,
+                            streamIds = latestDetail?.streamIds.orEmpty(),
+                            cachedPostsById = floorJumpState.cachedPostsById,
+                            isFiltered = false
+                        )
+                    } else {
+                        mergeTopicPosts(prevPosts, morePosts)
+                    }
                     if (earlier && merged.size > prevPosts.size) {
                         readerListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key is Int }?.let {
                             pageAnchor.capture(merged, ReaderScrollAnchor(it.key as Int, it.offset))
@@ -11992,6 +12020,7 @@ internal fun CommunityTopicReaderPane(
                         current.posts
                     }
                     val mergedPosts = mergeTopicPosts(basePosts, fresh.posts)
+                    floorJumpState.clearCache()
                     onDetailUpdated(fresh.copy(posts = mergedPosts))
                     val added = (fresh.postsCount - prevPostsCount).coerceAtLeast(0)
                     if (added > 0) {
@@ -12012,6 +12041,22 @@ internal fun CommunityTopicReaderPane(
         }
     }
     val readerRefreshAction by rememberUpdatedState(::refreshTopicInPlace)
+    TopicEarlierFloorPrefetchEffect(
+        readerWindow = readerWindow,
+        filterMode = filterMode,
+        changingReaderFilter = changingReaderFilter,
+        posts = posts,
+        previousPostIds = previousPostIds,
+        floorJumpState = floorJumpState,
+        hasActiveReplyJump = replyJumpState.hasActiveJump,
+        isLoading = isLoading,
+        isInPlaceRefreshing = isInPlaceRefreshing,
+        isLoadingMorePosts = isLoadingMorePosts,
+        isLoadingGapPosts = isLoadingGapPosts,
+        hasFloorError = loadMorePostsError || floorLoadError != null,
+        readerListState = readerListState,
+        onPrefetchEarlier = { loadMoreFloorBatch(earlier = true) }
+    )
     var readerPullDownPx by remember(summary.id) { mutableStateOf(0f) }
     val readerPullDeadZonePx = with(readerDensity) { 28.dp.toPx() }
     val readerPullThresholdPx = with(readerDensity) { 88.dp.toPx() }
@@ -12042,8 +12087,7 @@ internal fun CommunityTopicReaderPane(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f &&
-                    (readerListState.firstVisibleItemIndex == 0 || (readerListState.firstVisibleItemIndex == 1 &&
-                        readerListState.firstVisibleItemScrollOffset <= readerMaxPullPx))) {
+                    readerListState.firstVisibleItemIndex <= 3) {
                     onScrollTowardEarlier()
                 }
                 if (readerPullDownPx > 0f && available.y < 0f) {
@@ -12252,7 +12296,7 @@ internal fun CommunityTopicReaderPane(
                 },
                 onJumpToBottom = {
                     resumedFloorBanner = null
-                    jumpToFloor(totalFloorCount, exact = true)
+                    jumpToFloor(totalFloorCount, exact = false)
                 },
                 floatingGlassStyle = floatingActions,
                 modifier = modifier
@@ -12906,7 +12950,8 @@ internal fun CommunityTopicReaderPane(
                         isLoadingMorePosts = isLoadingMorePosts,
                         isLoadingGapPosts = isLoadingGapPosts,
                         isJumpSuppressed = floorJumpState.isJumpBusy || replyJumpState.hasActiveJump,
-                        onRequestGap = ::loadMiddleGapBatch
+                        onRequestGap = ::loadMiddleGapBatch,
+                        lowerPostId = nextPost?.id
                     )
                 }
             }
@@ -17709,8 +17754,8 @@ internal fun CommunityProfileScreen(
                     if (isAuthorized) PendingBrowserSessionNotice(onOpenAuthSheet)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val fontScale = LocalDensity.current.fontScale
-                        val shortcutWidth = 384.dp * fontScale
-                        val inlineShortcuts = isAuthorized && maxWidth >= 640.dp * fontScale
+                        val shortcutWidth = 420.dp * fontScale
+                        val inlineShortcuts = isAuthorized && maxWidth >= 660.dp * fontScale
                         val stackShortcutLabels = !inlineShortcuts && maxWidth < 432.dp * fontScale
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -17878,8 +17923,9 @@ internal fun CommunityProfileScreen(
                                     .padding(4.dp)
                             ) {
                                 topActions.forEach { (label, iconVec, action) ->
+                                    val itemWeight = if (!stackShortcutLabels && label.length >= 4) 1.22f else 1f
                                     val target = Modifier
-                                        .weight(1f)
+                                        .weight(itemWeight)
                                         .heightIn(min = 48.dp)
                                         .clip(LinDoTokens.ShapeS)
                                         .clickable(role = Role.Button, onClick = action)
@@ -17892,6 +17938,7 @@ internal fun CommunityProfileScreen(
                                             fontWeight = FontWeight.Medium,
                                             color = palette.inkSecondary,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -17904,7 +17951,7 @@ internal fun CommunityProfileScreen(
                                     } else {
                                         Row(
                                             target,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) { content() }
                                     }
@@ -17918,7 +17965,8 @@ internal fun CommunityProfileScreen(
                         ProfileAssetQuickRow(
                             onOpenConnect = { onOpenWebUrl(PROFILE_CONNECT_URL) },
                             onOpenCredit = { onOpenWebUrl(PROFILE_CREDIT_URL) },
-                            onOpenCdk = { onOpenWebUrl(PROFILE_CDK_URL) }
+                            onOpenCdk = { onOpenWebUrl(PROFILE_CDK_URL) },
+                            connectLabel = resolveConnectQuickChipLabel(trustLevel)
                         )
                     } else {
                         Spacer(modifier = Modifier.height(10.dp))
@@ -18009,14 +18057,6 @@ internal fun CommunityProfileScreen(
                         onClick = {
                             if (isAuthorized) onOpenWebUrl("https://linux.do/my/preferences")
                             else promptGuest(GuestGateScenario.PREFERENCES)
-                        }
-                    )
-                    LinDoSettingRow(
-                        icon = LinDoIcons.Sparkles,
-                        title = resolveConnectGrowthRowTitle(if (isAuthorized) trustLevel else null),
-                        onClick = {
-                            if (isAuthorized) onOpenWebUrl(CONNECT_WEB_URL)
-                            else promptGuest(GuestGateScenario.CONNECT)
                         }
                     )
                     LinDoSettingRow(
