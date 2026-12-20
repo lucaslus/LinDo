@@ -131,8 +131,8 @@ android {
         manifestPlaceholders["appLabel"] = previewLabel
         minSdk = 24
         targetSdk = 36
-        versionCode = 220
-        versionName = "1.1.72-beta.2"
+        versionCode = 221
+        versionName = "1.1.72"
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
