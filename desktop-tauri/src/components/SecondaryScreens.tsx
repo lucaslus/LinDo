@@ -4911,11 +4911,11 @@ export function formatSiteVerifyStatusLabel(params: {
 }
 
 /* ==================== 3. 个人中心与设置 (CommunityProfileScreen 1:1 对齐) ==================== */
-export function resolveConnectGrowthRowTitle(trustLevel?: number | null): string {
+export function resolveConnectQuickChipLabel(trustLevel?: number | null): string {
   if (typeof trustLevel === "number" && Number.isFinite(trustLevel) && trustLevel >= 0 && trustLevel <= 1) {
-    return `升级与成长 · Lv.${trustLevel}→Lv.${trustLevel + 1} 进度`;
+    return "Connect 进度";
   }
-  return "Connect 保级与成长";
+  return "Connect";
 }
 
 export const ProfileSettingsView: React.FC<{
@@ -5649,22 +5649,23 @@ export const ProfileSettingsView: React.FC<{
                         setSubSheet(item.key as any);
                       }
                     }}
-                    className="lindo-interactive flex min-h-11 flex-wrap items-center justify-center gap-x-1.5 rounded-lg px-1 @xl:px-2.5 cursor-pointer"
+                    className="lindo-interactive flex min-h-11 min-w-0 flex-wrap items-center justify-center gap-x-1.5 overflow-hidden rounded-lg px-1 @xl:px-2.5 cursor-pointer"
                   >
-                    <span style={{ color: "var(--ink-primary)" }}>{item.icon}</span>
-                    <span className="whitespace-nowrap text-[12.8px] font-medium" style={{ color: "var(--ink-secondary)" }}>
+                    <span className="inline-flex shrink-0" style={{ color: "var(--ink-primary)" }}>{item.icon}</span>
+                    <span className="max-w-full truncate whitespace-nowrap text-[12.8px] font-medium" style={{ color: "var(--ink-secondary)" }}>
                       {item.label}
                     </span>
                   </button>
                 ))}
               </div>
+            </div>
 
-              {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
-              <div role="group" aria-label="社区资产入口" className="grid grid-cols-3 gap-2">
+            {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
+            <div role="group" aria-label="社区资产入口" className="mt-3 grid w-full grid-cols-3 gap-2">
                 {[
                   {
                     key: "connect",
-                    label: "Connect",
+                    label: resolveConnectQuickChipLabel(isAuthorized ? currentUser?.trustLevel : null),
                     url: "https://connect.linux.do/",
                     icon: <LinDoIcons.ShieldCheck size={14.5} style={{ color: "#3B82F6" }} />,
                     guestTitle: "登录后访问 Connect 中心",
@@ -5695,18 +5696,17 @@ export const ProfileSettingsView: React.FC<{
                       if (isAuthorized) onOpenInAppUrl(asset.url);
                       else onRequestGuestLogin(asset.guestTitle, asset.guestSub);
                     }}
-                    className="lindo-interactive flex min-h-9 items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12px] font-medium whitespace-nowrap cursor-pointer"
+                    className="lindo-interactive flex min-h-9 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-[10px] px-2.5 text-[12px] font-medium whitespace-nowrap cursor-pointer"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       border: "0.5px solid var(--hairline)",
                       color: "var(--ink-primary)",
                     }}
                   >
-                    {asset.icon}
-                    <span>{asset.label}</span>
+                    <span className="inline-flex shrink-0">{asset.icon}</span>
+                    <span className="min-w-0 truncate">{asset.label}</span>
                   </button>
                 ))}
-              </div>
             </div>
           </div>
 
@@ -5740,18 +5740,6 @@ export const ProfileSettingsView: React.FC<{
               title="个人资料与站点偏好"
               onClick={() => isAuthorized ? onOpenInAppUrl("https://linux.do/my/preferences")
                 : onRequestGuestLogin("登录后编辑资料", "登录后管理个人资料和通知偏好")}
-            />
-            <SettingRow
-              icon={<LinDoIcons.Sparkles size={19} />}
-              title={resolveConnectGrowthRowTitle(isAuthorized ? currentUser?.trustLevel : null)}
-              onClick={() => {
-                if (isAuthorized) onOpenInAppUrl("https://connect.linux.do/");
-                else
-                  onRequestGuestLogin(
-                    "登录后访问 Connect 中心",
-                    "查看信任等级进度、保级指标与专属社区权益"
-                  );
-              }}
             />
             <SettingRow
               icon={<LinDoIcons.Globe size={19} />}

@@ -14,6 +14,7 @@ import android.webkit.WebSettings
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -573,11 +575,15 @@ class CloudflareShieldSimulationInstrumentedTest {
         seedLoggedInPrefsAndCookies()
         launchAndWaitReady()
         val url = "https://connect.linux.do/"
-        val entries = listOf("发现" to "Connect 中心", "我的" to "Connect 保级与成长")
+        val entries = listOf("发现" to "Connect 中心", "我的" to "Connect")
         for ((index, entry) in entries.withIndex()) {
             val (tab, label) = entry
             composeRule.onAllNodesWithText(tab).onLast().performTouchInput { click() }
-            composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(label))
+            if (tab == "我的") {
+                composeRule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(0)
+            } else {
+                composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(label))
+            }
             composeRule.onNodeWithText(label).performClick()
             composeRule.waitUntil(15_000) {
                 var pageReady = false

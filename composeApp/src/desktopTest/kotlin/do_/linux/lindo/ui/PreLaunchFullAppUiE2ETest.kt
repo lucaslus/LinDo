@@ -812,8 +812,9 @@ class PreLaunchFullAppUiE2ETest {
         runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
         waitForTextGone("搜索徽章")
 
-        // Connect opens the official site from the profile row.
-        onNodeWithText("Connect 保级与成长").edtScrollClick()
+        // Connect opens the official site from the profile quick entry.
+        onAllNodes(hasScrollToIndexAction()).onFirst().edtScrollToIndex(0)
+        onNodeWithTag("profile_asset_connect").edtScrollClick()
         waitUntil(timeoutMillis = 5_000L) {
             openedExternalUrls.any { it.startsWith("https://connect.linux.do") }
         }

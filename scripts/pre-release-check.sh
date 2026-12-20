@@ -382,6 +382,11 @@ if prod_stems or touched_tags or touched_composables:
                 if any(lit in test_txt for lit in tag_literals) or any(sym in test_txt for sym in comp_tokens):
                     changed_ui.add(rel_fqn)
 
+if any(f.startswith("composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/") for f in substantive):
+    ui_invariant_fqn = "do_.linux.lindo.ui.UiLayoutInvariantsRegressionTest"
+    if (root / "composeApp/src/desktopTest/kotlin/do_/linux/lindo/ui/UiLayoutInvariantsRegressionTest.kt").is_file():
+        changed_ui.add(ui_invariant_fqn)
+
 print(f"DESKTOP_TS_CHANGED={'true' if desktop_ts else 'false'}")
 print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
 print(f"NATIVE_ECH_CHANGED={'true' if native_ech else 'false'}")
@@ -461,6 +466,7 @@ check_linux_webkit_scripts() {
   python3 -m py_compile scripts/fixtures/linux-webkit/run.py || return 1
   node --check scripts/fixtures/linux-webkit/journey.js || return 1
   node --check scripts/capture-desktop-ui-screenshots.mjs || return 1
+  node --check scripts/verify-desktop-ui-layout.mjs || return 1
 }
 
 check_desktop_frontend() {
@@ -577,6 +583,7 @@ PYUITESTS
       done
     else
       ui_classes=(
+        "do_.linux.lindo.ui.UiLayoutInvariantsRegressionTest"
         "do_.linux.lindo.ui.VerificationModalLoginLayoutTest"
         "do_.linux.lindo.ui.NotificationJumpAndSessionExpiryTest"
         "do_.linux.lindo.ui.AccountSettingsRegressionTest"
@@ -604,6 +611,7 @@ run_gate "WebView bridge & verification probe JS contract tests" check_linux_web
 # ---- Phase 2: Diff-Scoped Test Suites (CI release.yml runs full 4-OS regression before publish) -
 if [[ "$DESKTOP_TS_CHANGED" == "true" ]]; then
   run_gate "Desktop Vite production build + Vitest suite" check_desktop_frontend
+  run_gate "Desktop UI real-browser layout & overflow invariants (Chrome CDP)" node "$ROOT_DIR/scripts/verify-desktop-ui-layout.mjs"
 else
   skip_gate "Desktop Vite production build + Vitest suite" "no non-version changes since $DETECTED_BASE_REF"
 fi

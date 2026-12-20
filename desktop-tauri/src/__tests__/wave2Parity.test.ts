@@ -73,7 +73,7 @@ import {
   MessagesView,
   ProfileSettingsView,
   isValidSearchQuery,
-  resolveConnectGrowthRowTitle,
+  resolveConnectQuickChipLabel,
 } from "../components/SecondaryScreens";
 import { SideRail } from "../components/SideRail";
 import { HomeFeedPane } from "../components/HomeFeedPane";
@@ -2016,12 +2016,12 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
     );
   });
 
-  it("LD-127 (#43): resolveConnectGrowthRowTitle surfaces Lv.0/Lv.1 upgrade progress copy and keeps Lv.2+ intact", () => {
-    expect(resolveConnectGrowthRowTitle(0)).toBe("升级与成长 · Lv.0→Lv.1 进度");
-    expect(resolveConnectGrowthRowTitle(1)).toBe("升级与成长 · Lv.1→Lv.2 进度");
-    expect(resolveConnectGrowthRowTitle(2)).toBe("Connect 保级与成长");
-    expect(resolveConnectGrowthRowTitle(3)).toBe("Connect 保级与成长");
-    expect(resolveConnectGrowthRowTitle(null)).toBe("Connect 保级与成长");
-    expect(resolveConnectGrowthRowTitle(undefined)).toBe("Connect 保级与成长");
+  it("LD-127 (#43): resolveConnectQuickChipLabel surfaces Lv.0/Lv.1 upgrade progress copy and keeps Lv.2+ compact", () => {
+    expect(resolveConnectQuickChipLabel(0)).toBe("Connect 进度");
+    expect(resolveConnectQuickChipLabel(1)).toBe("Connect 进度");
+    expect(resolveConnectQuickChipLabel(2)).toBe("Connect");
+    expect(resolveConnectQuickChipLabel(3)).toBe("Connect");
+    expect(resolveConnectQuickChipLabel(null)).toBe("Connect");
+    expect(resolveConnectQuickChipLabel(undefined)).toBe("Connect");
   });
 });
