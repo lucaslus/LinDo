@@ -6731,11 +6731,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     className={`${isReplyFloor ? "py-2.5 transition-opacity duration-150" : "py-3.5"}${
                       post.acceptedAnswer ? " lindo-accepted-floor" : ""
                     }${
-                      // Always present: `contain-intrinsic-size: auto` only remembers a floor's real
-                      // height while the property stays applied. Toggling it by distance from the
-                      // current floor reset seen floors to the 220px estimate on every scroll pause,
-                      // which shifted the page (bounce/stutter on Windows WebView2).
-                      " lindo-offscreen-floor"
+                      Math.abs(post.postNumber - currentVisibleFloor) > 3
+                        ? " lindo-offscreen-floor"
+                        : ""
                     }${
                       flashTarget !== null &&
                       flashTarget.topicId === detail?.id &&
