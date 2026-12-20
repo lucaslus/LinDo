@@ -2185,6 +2185,7 @@ export async function fetchTopicFeed(params: {
   categoryId?: number | null;
   tag?: string | null;
   topPeriod?: string;
+  order?: "created";
   username?: string;
   background?: boolean;
   bypassShortCache?: boolean;
@@ -2312,6 +2313,9 @@ export async function fetchTopicFeed(params: {
   const qs = ["no_definitions=true"];
   if (sort === "top") {
     qs.push(`period=${encodeURIComponent(params.topPeriod || "daily")}`);
+  }
+  if (sort === "latest" && params.order === "created") {
+    qs.push("order=created");
   }
   if (page > 0) {
     qs.push(`page=${page}`);

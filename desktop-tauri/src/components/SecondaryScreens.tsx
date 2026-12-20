@@ -19,7 +19,7 @@ import { KeyboardIcon, ShortcutGuide } from "./ShortcutGuide";
 import { BookmarkReminderModal } from "./ReaderEnhancements";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import { discoverSectionOrder } from "../lib/customization";
-import type { DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
+import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
@@ -4911,6 +4911,13 @@ export function formatSiteVerifyStatusLabel(params: {
 }
 
 /* ==================== 3. 个人中心与设置 (CommunityProfileScreen 1:1 对齐) ==================== */
+export function resolveConnectGrowthRowTitle(trustLevel?: number | null): string {
+  if (typeof trustLevel === "number" && Number.isFinite(trustLevel) && trustLevel >= 0 && trustLevel <= 1) {
+    return `升级与成长 · Lv.${trustLevel}→Lv.${trustLevel + 1} 进度`;
+  }
+  return "Connect 保级与成长";
+}
+
 export const ProfileSettingsView: React.FC<{
   isAuthorized: boolean;
   isDark: boolean;
@@ -5029,7 +5036,16 @@ export const ProfileSettingsView: React.FC<{
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "colorScheme" | "theme" | "app_icon" | "density" | "font" | "shortcuts" | null
+    | "appearance"
+    | "themeStyle"
+    | "colorScheme"
+    | "theme"
+    | "app_icon"
+    | "density"
+    | "font"
+    | "defaultFeedSort"
+    | "shortcuts"
+    | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -5642,6 +5658,55 @@ export const ProfileSettingsView: React.FC<{
                   </button>
                 ))}
               </div>
+
+              {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
+              <div role="group" aria-label="社区资产入口" className="grid grid-cols-3 gap-2">
+                {[
+                  {
+                    key: "connect",
+                    label: "Connect",
+                    url: "https://connect.linux.do/",
+                    icon: <LinDoIcons.ShieldCheck size={14.5} style={{ color: "#3B82F6" }} />,
+                    guestTitle: "登录后访问 Connect 中心",
+                    guestSub: "查看信任等级进度、保级指标与专属社区权益",
+                  },
+                  {
+                    key: "credit",
+                    label: "Credit 积分",
+                    url: "https://credit.linux.do/",
+                    icon: <LinDoIcons.Coins size={14.5} style={{ color: "#F59E0B" }} />,
+                    guestTitle: "登录后查看 Credit 积分",
+                    guestSub: "登录 LINUX DO 账号后可访问 Credit 积分中心",
+                  },
+                  {
+                    key: "cdk",
+                    label: "CDK",
+                    url: "https://cdk.linux.do/",
+                    icon: <LinDoIcons.Gift size={14.5} style={{ color: "#EC4899" }} />,
+                    guestTitle: "登录后访问 CDK 分发",
+                    guestSub: "登录 LINUX DO 账号后可发布与领取社区福利",
+                  },
+                ].map((asset) => (
+                  <button
+                    key={asset.key}
+                    type="button"
+                    data-testid={`profile-asset-${asset.key}`}
+                    onClick={() => {
+                      if (isAuthorized) onOpenInAppUrl(asset.url);
+                      else onRequestGuestLogin(asset.guestTitle, asset.guestSub);
+                    }}
+                    className="lindo-interactive flex min-h-9 items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12px] font-medium whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--subtle-surface)",
+                      border: "0.5px solid var(--hairline)",
+                      color: "var(--ink-primary)",
+                    }}
+                  >
+                    {asset.icon}
+                    <span>{asset.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -5678,7 +5743,7 @@ export const ProfileSettingsView: React.FC<{
             />
             <SettingRow
               icon={<LinDoIcons.Sparkles size={19} />}
-              title="Connect 保级与成长"
+              title={resolveConnectGrowthRowTitle(isAuthorized ? currentUser?.trustLevel : null)}
               onClick={() => {
                 if (isAuthorized) onOpenInAppUrl("https://connect.linux.do/");
                 else
@@ -6117,6 +6182,45 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             )}
+            <ExpandableSetting
+              icon={<LinDoIcons.Flame size={19} />}
+              title="启动默认首页页签"
+              value={
+                (
+                  {
+                    latest: "动态",
+                    hot: "热门",
+                    new: "新帖",
+                    unread: "未读",
+                    follow: "关注",
+                  } as Record<DefaultFeedSortPref, string>
+                )[preferences.defaultFeedSort ?? "latest"] ?? "动态"
+              }
+              expanded={expandedRow === "defaultFeedSort"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "defaultFeedSort" ? null : "defaultFeedSort")
+              }
+            >
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "latest" as DefaultFeedSortPref, label: "动态" },
+                  { key: "hot" as DefaultFeedSortPref, label: "热门" },
+                  { key: "new" as DefaultFeedSortPref, label: "新帖" },
+                  { key: "unread" as DefaultFeedSortPref, label: "未读" },
+                  { key: "follow" as DefaultFeedSortPref, label: "关注" },
+                ]}
+                selected={preferences.defaultFeedSort ?? "latest"}
+                onSelect={(defaultFeedSort) =>
+                  onUpdatePreferences({ ...preferences, defaultFeedSort })
+                }
+              />
+              <p
+                className="mt-2 text-[12px] leading-relaxed"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                设置每次启动应用进入首页时默认打开的列表页签；若选择了需登录的页签但当前未登录，会自动回退到「动态」。
+              </p>
+            </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"

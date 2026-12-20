@@ -291,6 +291,7 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_lock_phone_portrait", custom.lockPhonePortrait)
         .putBoolean("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly)
         .putString("ui_color_scheme_preset", custom.colorSchemePreset.key)
+        .putString("ui_default_feed_sort", custom.defaultFeedSort)
         .apply()
 }
 
@@ -320,7 +321,8 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         openExternalLinksInAppTab = prefs.getBoolean("ui_open_external_links_in_app_tab", true),
         lockPhonePortrait = prefs.getBoolean("ui_lock_phone_portrait", false),
         pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false),
-        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null)
+        colorSchemePreset = prefs.getString("ui_color_scheme_preset", null),
+        defaultFeedSort = prefs.getString("ui_default_feed_sort", null)
     )
 }
 
@@ -590,6 +592,13 @@ class MainActivity : ComponentActivity() {
             return inst.apiWebView != null && inst.apiWebViewReady.isCompleted && inst.apiWebViewOriginHealthy
         }
         internal fun currentApiWebViewGenerationForTest(): Long = activeInstance?.apiWebViewGeneration ?: 0L
+
+        internal fun isParkedLoginWebView(wv: WebView?): Boolean =
+            wv != null && activeInstance?.parkedLoginWebView === wv
+
+        internal fun discardParkedLoginWebView(reason: String) {
+            activeInstance?.releaseParkedLoginWebView(reason)
+        }
 
         internal fun discardHandoffVerifyWebView() {
             handoffVerifyMetadata = HandoffVerifyMetadata()
@@ -907,6 +916,11 @@ class MainActivity : ComponentActivity() {
         )
     }
     private var silentVerifyHost: android.widget.FrameLayout? = null
+    private var postLoginSettleHost: android.widget.FrameLayout? = null
+    @Volatile
+    private var parkedLoginWebView: WebView? = null
+    @Volatile
+    private var parkedLoginSettleJob: kotlinx.coroutines.Job? = null
     @Volatile
     internal var apiWebViewBootstrapChallenged: Boolean = false
     private var pendingQrImageCallback: ((Result<String>) -> Unit)? = null
@@ -1850,7 +1864,16 @@ class MainActivity : ComponentActivity() {
                 }
                 .build()
         }
-        val initialDark = runCatching { prefs.getBoolean("ui_dark_theme", false) }.getOrDefault(false)
+        val systemNightNow = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val initialDark = runCatching {
+            AppAppearance.resolvePersistedDark(
+                savedAppearance = prefs.getString("ui_appearance", null),
+                legacyUiDarkPref = prefs.getBoolean("ui_dark_theme", false),
+                hasLegacyUiDarkPref = prefs.contains("ui_dark_theme"),
+                systemNight = systemNightNow
+            )
+        }.getOrDefault(false)
         val initialBarStyle = if (initialDark) {
             SystemBarStyle.dark(Color.TRANSPARENT)
         } else {
@@ -1984,6 +2007,7 @@ class MainActivity : ComponentActivity() {
         AppAppearance.iconAppearance = appIcon.background.appearanceMode
         AppAppearance.onPersist = {
             prefs.edit().putString("ui_appearance", AppAppearance.appearance)
+                .putBoolean("ui_dark_theme", isCurrentThemeDark())
                 .putString("ui_icon_appearance", AppAppearance.iconAppearance).apply()
         }
         AppAppearance.onApplyIconAppearance = { mode ->
@@ -2179,6 +2203,7 @@ class MainActivity : ComponentActivity() {
             activityScope.launch { verifyInteractiveChallengeSession() }
         }
         UserApiKeyAuthManager.onPrepareFreshAuthExchange = {
+            releaseParkedLoginWebView("prepare_fresh_auth")
             prefs.clearTransientUnreadable(
                 "raw_cookies",
                 "api_key",
@@ -2238,6 +2263,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         UserApiKeyAuthManager.onLogoutPlatformClear = {
+            releaseParkedLoginWebView("logout")
             sessionRestoreIncomplete = false
             GuestStartup.select(if (UserApiKeyAuthManager.expiredSessionUsername != null) GuestChoice.EXPIRED else GuestChoice.WELCOME)
             do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.resetOnSessionChange()
@@ -2346,6 +2372,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val cm = MainActivity.currentWebViewCookieManager()
                 val verifySessionGen = UserApiKeyAuthManager.sessionGeneration
+                if (!verifying && view != null) {
+                    parkAuthenticatedLoginWebViewForSettle(view, verifySessionGen)
+                }
                 val syncJob = activityScope.launch(cookieIoDispatcher) {
                     if (verifySessionGen != UserApiKeyAuthManager.sessionGeneration || SavedAccounts.busy) return@launch
                     cm.flush()
@@ -2701,6 +2730,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 apiWebView?.onResume()
                 apiWebView?.resumeTimers()
+                parkedLoginWebView?.onResume()
             }
         }
     }
@@ -2935,6 +2965,7 @@ class MainActivity : ComponentActivity() {
 
             val switched = withContext(Dispatchers.Main) {
                 runCatching {
+                    releaseParkedLoginWebView("profile_rotate")
                     takeHandoffVerifyWebView()?.let { runCatching { releaseNativeWebView(it) } }
                     clearTempPreVerifyCfBackup()
                     CfClearanceAuthority.reset()
@@ -3572,8 +3603,295 @@ class MainActivity : ComponentActivity() {
         return host
     }
 
+    private fun ensurePostLoginSettleHost(): ViewGroup? {
+        if (isFinishing || isDestroyed) return null
+        val decorGroup = window?.decorView as? ViewGroup ?: return null
+        postLoginSettleHost?.takeIf { it.parent === decorGroup }?.let { return it }
+        val host = object : android.widget.FrameLayout(this@MainActivity) {
+            override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
+        }.apply {
+            // Keep alpha = 0.01f (never 0f / GONE / off-screen translation) so Android HWUI does not
+            // cull RenderNode draws or throttle V8 timers while FingerprintJS + /srv/pv complete.
+            alpha = 0.01f
+            clipChildren = true
+            clipToPadding = true
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            layoutParams = ViewGroup.LayoutParams(1, 1)
+        }
+        decorGroup.addView(host)
+        postLoginSettleHost = host
+        return host
+    }
+
+    internal fun releaseParkedLoginWebView(reason: String, target: WebView? = null) {
+        fun releaseOnMain() {
+            val current = parkedLoginWebView
+            if (target != null && current !== target) return
+            if (current == null && target == null) {
+                parkedLoginSettleJob?.cancel()
+                parkedLoginSettleJob = null
+                return
+            }
+            val job = parkedLoginSettleJob
+            parkedLoginSettleJob = null
+            parkedLoginWebView = null
+            job?.cancel()
+            val toRelease = target ?: current ?: return
+            runCatching { (toRelease.parent as? ViewGroup)?.removeView(toRelease) }
+            runCatching { releaseNativeWebView(toRelease) }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            releaseOnMain()
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { releaseOnMain() }
+        }
+    }
+
+    /**
+     * Aligns Android login completion with Desktop's `hide` (non-destructive) WebView lifecycle:
+     * detaches the authenticated login `WebView` from the closing dialog and keeps it alive inside
+     * the 1x1 `postLoginSettleHost` for a bounded background grace window so Discourse's post-load
+     * initializers (`initializers/fingerprint` -> `_rt` rotation, `/srv/pv`) complete instead of
+     * being aborted mid-flight by `stopLoading()` / `loadUrl("about:blank")` / `destroy()`.
+     */
+    private fun parkAuthenticatedLoginWebViewForSettle(view: WebView, expectedSessionGen: Long) {
+        if (isFinishing || isDestroyed || NativeWebViewReleaseGuard.isReleased(view)) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { parkAuthenticatedLoginWebViewForSettle(view, expectedSessionGen) }
+            return
+        }
+        releaseParkedLoginWebView("superseded")
+        val host = ensurePostLoginSettleHost() ?: return
+        MainActivity.clearActiveModalWebView(view)
+        (view.parent as? ModalWebViewHostContainer)?.detachAndClearWebView(view)
+            ?: runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+        parkedLoginWebView = view
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching {
+                view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+            }
+        }
+        val parkedAtMs = android.os.SystemClock.elapsedRealtime()
+        val initialFinished = runCatching {
+            view.progress >= 100 &&
+                do_.linux.lindo.core.network.AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl(view.url)
+        }.getOrDefault(false)
+        val pageFinishedAtMs = java.util.concurrent.atomic.AtomicLong(if (initialFinished) parkedAtMs else 0L)
+        runCatching { view.setDownloadListener(null) }
+        runCatching {
+            view.webChromeClient = object : WebChromeClient() {
+                override fun onJsAlert(v: WebView?, url: String?, message: String?, result: android.webkit.JsResult?): Boolean {
+                    runCatching { result?.cancel() }
+                    return true
+                }
+
+                override fun onJsConfirm(v: WebView?, url: String?, message: String?, result: android.webkit.JsResult?): Boolean {
+                    runCatching { result?.cancel() }
+                    return true
+                }
+
+                override fun onJsPrompt(
+                    v: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: android.webkit.JsPromptResult?
+                ): Boolean {
+                    runCatching { result?.cancel() }
+                    return true
+                }
+
+                override fun onJsBeforeUnload(v: WebView?, url: String?, message: String?, result: android.webkit.JsResult?): Boolean {
+                    runCatching { result?.confirm() }
+                    return true
+                }
+
+                override fun onShowFileChooser(
+                    v: WebView?,
+                    callback: ValueCallback<Array<Uri>>?,
+                    params: FileChooserParams?
+                ): Boolean {
+                    runCatching { callback?.onReceiveValue(null) }
+                    return true
+                }
+
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                    runCatching { request?.deny() }
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: android.webkit.GeolocationPermissions.Callback?
+                ) {
+                    runCatching { callback?.invoke(origin, false, false) }
+                }
+            }
+            view.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean =
+                    runCatching {
+                        !AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
+                            isForMainFrame = request?.isForMainFrame == true,
+                            scheme = request?.url?.scheme,
+                            fullUrl = request?.url?.toString()
+                        )
+                    }.getOrDefault(true)
+
+                override fun onPageFinished(v: WebView?, url: String?) {
+                    super.onPageFinished(v, url)
+                    if (v === view && do_.linux.lindo.core.network.AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl(url)) {
+                        pageFinishedAtMs.compareAndSet(0L, android.os.SystemClock.elapsedRealtime())
+                    }
+                }
+
+                override fun onReceivedSslError(
+                    v: WebView?,
+                    handler: android.webkit.SslErrorHandler?,
+                    error: android.net.http.SslError?
+                ) {
+                    val sslHost = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+                    if (do_.linux.lindo.ech.EchGatewayManager.verifyWebViewSslError(error, sslHost)) {
+                        handler?.proceed()
+                    } else {
+                        handler?.cancel()
+                    }
+                }
+
+                override fun shouldInterceptRequest(v: WebView?, req: WebResourceRequest?): android.webkit.WebResourceResponse? =
+                    req?.let { MainActivity.webViewTestInterceptor?.intercept(MainActivity.WebViewHostRole.INTERACTIVE_MODAL, it) }
+                        ?: super.shouldInterceptRequest(v, req)
+
+                override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (parkedLoginWebView === v) {
+                        parkedLoginWebView = null
+                        parkedLoginSettleJob?.cancel()
+                        parkedLoginSettleJob = null
+                    }
+                    runCatching { (v.parent as? ViewGroup)?.removeView(v) }
+                    runCatching { releaseNativeWebView(v, rendererGone = true) }
+                    return true
+                }
+            }
+        }
+        val dm = resources.displayMetrics
+        val viewportW = dm.widthPixels.coerceAtLeast(360)
+        val viewportH = dm.heightPixels.coerceAtLeast(640)
+        host.removeAllViews()
+        host.addView(view, android.widget.FrameLayout.LayoutParams(viewportW, viewportH))
+        runCatching {
+            view.visibility = View.VISIBLE
+            view.onResume()
+            view.resumeTimers()
+        }
+
+        parkedLoginSettleJob = activityScope.launch {
+            try {
+                fun sessionMatches(): Boolean =
+                    activeInstance === this@MainActivity &&
+                        expectedSessionGen == UserApiKeyAuthManager.sessionGeneration &&
+                        !SavedAccounts.busy &&
+                        !NetworkRecoveryPolicy.androidSigningIn &&
+                        UserApiKeyAuthManager.isAuthorized()
+
+                var baselineRt = runOnCookieIo {
+                    val cm = MainActivity.currentWebViewCookieManager()
+                    getCookieValue(cm.getCookie("https://linux.do").orEmpty(), "_rt").orEmpty()
+                }
+                var rtRotatedWhileParked = false
+
+                while (parkedLoginWebView === view && !NativeWebViewReleaseGuard.isReleased(view)) {
+                    delay(do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.POLL_INTERVAL_MS)
+                    if (parkedLoginWebView !== view || NativeWebViewReleaseGuard.isReleased(view)) return@launch
+                    val stillValid = sessionMatches()
+                    if (stillValid) {
+                        val rotatedNow = runOnCookieIo {
+                            if (!sessionMatches()) return@runOnCookieIo false
+                            val cm = MainActivity.currentWebViewCookieManager()
+                            cm.flush()
+                            val cookies = cm.getCookie("https://linux.do").orEmpty()
+                            val curRt = getCookieValue(cookies, "_rt").orEmpty()
+                            val changed = curRt.isNotBlank() && curRt != baselineRt
+                            if (changed) {
+                                baselineRt = curRt
+                                if (hasCookieNamed(cookies, "_t") && sessionMatches()) {
+                                    CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                                        cookies,
+                                        verified = true,
+                                        allowAuthCookies = true
+                                    )
+                                    persistSessionToDisk()
+                                }
+                            }
+                            changed
+                        }
+                        if (rotatedNow) {
+                            rtRotatedWhileParked = true
+                        }
+                    }
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                    val parkedElapsed = (nowElapsed - parkedAtMs).coerceAtLeast(0L)
+                    val finishedAt = pageFinishedAtMs.get()
+                    val finishedElapsed = if (finishedAt > 0L) (nowElapsed - finishedAt).coerceAtLeast(0L) else null
+                    when (
+                        val decision = do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.evaluateSettleTick(
+                            parkedElapsedMs = parkedElapsed,
+                            pageFinishedElapsedMs = finishedElapsed,
+                            rtRotatedWhileParked = rtRotatedWhileParked,
+                            sessionStillMatches = stillValid
+                        )
+                    ) {
+                        do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.Decision.Continue -> Unit
+                        do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.Decision.AbortSessionChanged -> break
+                        is do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.Decision.Complete -> {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (parkedLoginWebView === view && !NativeWebViewReleaseGuard.isReleased(view)) {
+                                    runCatching {
+                                        view.evaluateJavascript(
+                                            "if(window.MessageBus&&typeof window.MessageBus.stop==='function')window.MessageBus.stop();",
+                                            null
+                                        )
+                                    }
+                                }
+                            }
+                            runOnCookieIo {
+                                if (!sessionMatches()) return@runOnCookieIo
+                                val cm = MainActivity.currentWebViewCookieManager()
+                                cm.flush()
+                                do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
+                                val finalCookies = cm.getCookie("https://linux.do").orEmpty()
+                                val finalRt = getCookieValue(finalCookies, "_rt").orEmpty()
+                                if (finalRt.isNotBlank() && finalRt != baselineRt) {
+                                    rtRotatedWhileParked = true
+                                }
+                                if (hasCookieNamed(finalCookies, "_t") && sessionMatches()) {
+                                    CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                                        finalCookies,
+                                        verified = true,
+                                        allowAuthCookies = true
+                                    )
+                                    persistSessionToDisk()
+                                }
+                                LinDoDiagnosticLogger.info(
+                                    DiagnosticCategory.AUTH,
+                                    "WebLogin",
+                                    "Post-login WebView settle completed (reason=${decision.reason}, rtRotated=$rtRotatedWhileParked, pageFinished=${finishedAt > 0L}, t=${LinDoDiagnosticLogger.secretTag("t", getCookieValue(finalCookies, "_t"))}, rt=${LinDoDiagnosticLogger.secretTag("rt", finalRt)}, parkedMs=$parkedElapsed)"
+                                )
+                            }
+                            break
+                        }
+                    }
+                }
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    releaseParkedLoginWebView("settle_done", target = view)
+                }
+            }
+        }
+    }
+
     private fun isCurrentThemeDark(): Boolean =
-        UserApiKeyAuthManager.uiDarkTheme || AppAppearance.resolveDark(
+        AppAppearance.resolveDark(
             AppAppearance.appearance,
             (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -5519,7 +5837,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingAuthIntent(intent: Intent?) {
-        val dataUri = intent?.data?.toString() ?: return
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            // Consume once so rotation / recreation never replays the shared link.
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.clipData = null
+            intent.action = Intent.ACTION_MAIN
+            val inAppRoute = do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(sharedText)
+            if (inAppRoute != null) {
+                pendingIncomingDeepLinkUrl.value = inAppRoute
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.SYSTEM,
+                    "DeepLink",
+                    "Captured incoming ACTION_SEND content link"
+                )
+            } else {
+                android.widget.Toast.makeText(
+                    this,
+                    "未识别到可直达的 LINUX DO 帖子或页面链接",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        val dataUri = intent.data?.toString() ?: return
         if (dataUri.startsWith("discourse://auth_redirect") ||
             dataUri.startsWith("lindo://auth_redirect")
         ) {
@@ -5571,6 +5914,7 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun replaceAccountCookies(raw: String) {
         withContext(Dispatchers.Main) {
+            releaseParkedLoginWebView("switch_account")
             prefs.clearTransientUnreadable(
                 "raw_cookies",
                 "api_key",
@@ -6384,6 +6728,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterNetworkRecoveryMonitor()
+        releaseParkedLoginWebView("activity_destroy")
         takeHandoffVerifyWebView()?.let { runCatching { releaseNativeWebView(it) } }
         pauseWebViewJob?.cancel()
         pauseWebViewJob = null
@@ -6482,6 +6827,10 @@ class MainActivity : ComponentActivity() {
             (host.parent as? ViewGroup)?.removeView(host)
         }
         silentVerifyHost = null
+        postLoginSettleHost?.let { host ->
+            (host.parent as? ViewGroup)?.removeView(host)
+        }
+        postLoginSettleHost = null
         iconManager.flushPendingOnBackground(isChangingConfigurations)
         super.onDestroy()
     }
@@ -6498,6 +6847,7 @@ class MainActivity : ComponentActivity() {
         rebuildApiWebView(reason = reason, force = true)
 
     internal fun abortAllInFlightBridgeWorkForReset(tag: String) {
+        releaseParkedLoginWebView("env_reset:$tag")
         abortPendingHttpRequests(tag) { true }
         val binIds = pendingBinaryCallbacks.keys.toList()
         for (binId in binIds) {
@@ -6581,11 +6931,14 @@ class MainActivity : ComponentActivity() {
             apiWebView?.resumeTimers()
             activeModalWebView?.onResume()
             activeModalWebView?.resumeTimers()
+            parkedLoginWebView?.onResume()
+            parkedLoginWebView?.resumeTimers()
         }
         val pausedMs = if (pausedAt > 0L) (System.currentTimeMillis() - pausedAt).coerceAtLeast(0L) else 0L
         var reapedStale = 0
         if (pausedMs >= 60_000L) {
             // 休眠满 60s（如通勤切网解锁）：清理休眠前暂存的旧网络 WebView 与挂起验证窗，杜绝拿着旧网络态反复卡盾
+            releaseParkedLoginWebView("long_resume")
             discardHandoffVerifyWebView()
             if (!NetworkRecoveryPolicy.androidVerifying) {
                 do_.linux.lindo.ui.PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume?.invoke()
@@ -6803,6 +7156,13 @@ private fun applyModalWebViewTheme(view: WebView, backgroundArgb: Int, isDark: B
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.ALGORITHMIC_DARKENING)) {
             androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, isDark)
         } else if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK_STRATEGY)) {
+                @Suppress("DEPRECATION")
+                androidx.webkit.WebSettingsCompat.setForceDarkStrategy(
+                    view.settings,
+                    androidx.webkit.WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY
+                )
+            }
             @Suppress("DEPRECATION")
             androidx.webkit.WebSettingsCompat.setForceDark(
                 view.settings,
@@ -7507,6 +7867,7 @@ internal fun AndroidWebLoginModal(
                 "Visible verification page opened (webViewPkg=${webViewPkg?.packageName}, webViewVer=${webViewPkg?.versionName}, profile=${MainActivity.currentProfileName()}, suffix=${BrowserEnvironmentReset.activeDataDirectorySuffix}, proxyOverride=${do_.linux.lindo.ech.EchGatewayManager.proxyOverrideDiagnosticTag()}, cf429Hits=${NetworkPolicyEngine.cf429Classifier.currentConsecutiveHits()}/${NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset()}, cfBefore=$cfTagAtOpen, target=${LinDoDiagnosticLogger.sanitizeUrl(startUrl)})"
             )
         } else if (login) {
+            MainActivity.discardParkedLoginWebView("new_login_modal")
             NetworkRecoveryPolicy.beginAndroidLogin(loginOwner)
             val webViewPkg = runCatching { androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context) }.getOrNull()
             LinDoDiagnosticLogger.info(
@@ -8422,7 +8783,9 @@ internal fun AndroidWebLoginModal(
                     hostContainer.detachAndClearWebView()?.let { view ->
                         MainActivity.clearActiveModalWebView(view)
                         if (webViewRef === view) webViewRef = null
-                        releaseNativeWebView(view)
+                        if (!MainActivity.isParkedLoginWebView(view)) {
+                            releaseNativeWebView(view)
+                        }
                     }
                 },
                 update = { hostContainer ->

@@ -2322,7 +2322,11 @@ private class LinDoFeedAndReaderState(
     var currentTab by mutableStateOf(MainTab.HOME)
     var selectedCategoryId by mutableStateOf<Int?>(null)
     var selectedTag by mutableStateOf<String?>(null)
-    var currentSort by mutableStateOf(FeedSortFilter.LATEST)
+    var currentSort by mutableStateOf(
+        feedSortFilterFromPrefKey(CommunityCustomization.preferences.defaultFeedSort, initialAuthorized)
+    )
+    var latestSubFilter by mutableStateOf(LatestFeedSubFilter.ACTIVITY)
+    var loadedLatestOrder by mutableStateOf<String?>(null)
     var currentTopPeriod by mutableStateOf(TopPeriodFilter.DAILY)
     var customTopRangeConfig by mutableStateOf<CustomTopRangeConfig?>(null)
     var searchQuery by mutableStateOf("")
@@ -3094,6 +3098,8 @@ internal fun LinDoApp(
         feed.selectedCategoryId = null
         feed.selectedTag = null
         feed.currentSort = FeedSortFilter.LATEST
+        feed.latestSubFilter = LatestFeedSubFilter.ACTIVITY
+        feed.loadedLatestOrder = null
         feed.searchQuery = ""
         feed.loadTopicsJob?.cancel()
         feed.loadMoreJob?.cancel()
@@ -3191,7 +3197,8 @@ internal fun LinDoApp(
         isManualRefresh: Boolean = false,
         excludedTopicId: Int? = null,
         suppressUpToDateNotice: Boolean = false,
-        automaticRecovery: Boolean = false
+        automaticRecovery: Boolean = false,
+        subFilter: LatestFeedSubFilter = feed.latestSubFilter
     ) {
         feed.loadMoreJob?.cancel()
         feed.loadTopicsJob?.cancel()
@@ -3228,6 +3235,7 @@ internal fun LinDoApp(
                 if (isManualRefresh || hadPreviousError) {
                     LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRefresh && !automaticRecovery)
                 }
+                val requestOrder = resolveFeedRequestOrderParam(sort, subFilter)
                 val page = kotlinx.coroutines.withTimeoutOrNull(34_000L) {
                     if (sort == FeedSortFilter.TOP && topPeriod == TopPeriodFilter.CUSTOM && customRangeOverride != null) {
                         LinuxDoRepository.fetchCustomRangeTopTopics(
@@ -3245,12 +3253,14 @@ internal fun LinDoApp(
                             categoryId = categoryId,
                             page = 0,
                             tag = tag,
-                            topPeriod = if (sort == FeedSortFilter.TOP) topPeriod.apiPeriod else null
+                            topPeriod = if (sort == FeedSortFilter.TOP) topPeriod.apiPeriod else null,
+                            order = requestOrder
                         )
                     }
                 } ?: throw ApiReadException(ApiFailureKind.Connection)
                 if (requestSession == UserApiKeyAuthManager.sessionGeneration) homeReadySession = requestSession
                 feed.currentPage = 0
+                feed.loadedLatestOrder = requestOrder
                 val fetched = page.topics
                 feed.hasMoreTopics = page.hasMore
                 if (fetched.isNotEmpty()) {
@@ -3261,10 +3271,14 @@ internal fun LinDoApp(
                         fetched.first().postsCount == previousTopPostsCount
                     val filtered = if (excludedTopicId == null) fetched else fetched.filterNot { it.id == excludedTopicId }
                     topics = normalizeReadTopics(filtered)
-                    feed.pendingFeedSnapshot = PendingFeedSnapshot(
-                        baselineMaxTopicId = topics.maxOfOrNull { it.id } ?: 0,
-                        newTopicsOnly = sort == FeedSortFilter.LATEST && CommunityCustomization.preferences.pendingFeedNewTopicsOnly
-                    )
+                    feed.pendingFeedSnapshot = if (requestOrder == null) {
+                        PendingFeedSnapshot(
+                            baselineMaxTopicId = topics.maxOfOrNull { it.id } ?: 0,
+                            newTopicsOnly = sort == FeedSortFilter.LATEST && CommunityCustomization.preferences.pendingFeedNewTopicsOnly
+                        )
+                    } else {
+                        PendingFeedSnapshot()
+                    }
                     lastTopicsSyncedAtMs = System.currentTimeMillis()
                     if (isUnchanged) {
                         feed.refreshUpToDateNotice = true
@@ -3346,7 +3360,28 @@ internal fun LinDoApp(
         } else {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "filter=sort:${sort.name}")
             feed.currentSort = sort
-            loadTopics(sort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod)
+            feed.latestSubFilter = LatestFeedSubFilter.ACTIVITY
+            feed.loadedLatestOrder = null
+            loadTopics(sort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, subFilter = LatestFeedSubFilter.ACTIVITY)
+        }
+    }
+
+    fun handleSelectLatestSubFilter(next: LatestFeedSubFilter) {
+        if (next == feed.latestSubFilter && !feed.isLoadingTopics) return
+        val needsReload = requiresNetworkReloadOnSubFilterChange(
+            sort = feed.currentSort,
+            prevOrder = feed.loadedLatestOrder,
+            nextSubFilter = next,
+            hasLoadedTopics = topics.isNotEmpty() && feed.feedError == null
+        )
+        feed.latestSubFilter = next
+        if (needsReload) {
+            feed.pendingFeedSnapshot = PendingFeedSnapshot()
+            loadTopics(feed.currentSort, feed.selectedCategoryId, feed.selectedTag, feed.currentTopPeriod, subFilter = next)
+        } else {
+            scope.launch {
+                runCatching { feedListState.animateScrollToItem(0) }
+            }
         }
     }
 
@@ -3383,7 +3418,8 @@ internal fun LinDoApp(
                         categoryId = feed.selectedCategoryId,
                         page = nextPage,
                         tag = feed.selectedTag,
-                        topPeriod = if (feed.currentSort == FeedSortFilter.TOP) feed.currentTopPeriod.apiPeriod else null
+                        topPeriod = if (feed.currentSort == FeedSortFilter.TOP) feed.currentTopPeriod.apiPeriod else null,
+                        order = resolveFeedRequestOrderParam(feed.currentSort, feed.latestSubFilter)
                     )
                 }
                 val existingIds = topics.mapTo(HashSet()) { it.id }
@@ -4902,7 +4938,11 @@ internal fun LinDoApp(
         if (initialFeedBootstrapped) return@LaunchedEffect
         initialFeedBootstrapped = true
         if (topics.isEmpty() && feed.loadTopicsJob?.isActive != true) {
-            loadTopics(FeedSortFilter.LATEST, null)
+            val bootSort = feedSortFilterFromPrefKey(CommunityCustomization.preferences.defaultFeedSort, isAuthorized)
+            feed.currentSort = bootSort
+            feed.latestSubFilter = LatestFeedSubFilter.ACTIVITY
+            feed.loadedLatestOrder = null
+            loadTopics(bootSort, null, subFilter = LatestFeedSubFilter.ACTIVITY)
         }
     }
     LaunchedEffect(homeReady, isAuthorized, homeReadySession) {
@@ -4993,6 +5033,7 @@ internal fun LinDoApp(
         if (!do_.linux.lindo.core.connect.UserPresenceService.isForeground) return
         if (feed.currentTab != MainTab.HOME || (feed.mobileShowingDetail && !isWideLayout)) return
         if (feed.currentSort == FeedSortFilter.HOT || feed.currentSort == FeedSortFilter.TOP || feed.currentSort == FeedSortFilter.FOLLOW) return
+        if (feed.currentSort == FeedSortFilter.LATEST && feed.latestSubFilter != LatestFeedSubFilter.ACTIVITY) return
         if (overlays.activeWebLoginUrl != null ||
             feed.feedError.isVerificationRecoverableError(feed.feedErrorIsChallenge429) ||
             LinuxDoRepository.isChallengeCooldownActive() ||
@@ -5209,9 +5250,9 @@ internal fun LinDoApp(
         }
     }
 
-    val displayedTopics = remember(topics, feed.searchQuery) {
+    val displayedTopics = remember(topics, feed.searchQuery, feed.currentSort, feed.latestSubFilter) {
         val q = feed.searchQuery.trim()
-        if (q.isEmpty()) {
+        val matched = if (q.isEmpty()) {
             topics
         } else {
             topics.filter { topic ->
@@ -5223,6 +5264,11 @@ internal fun LinDoApp(
                     topic.tags.any { it.contains(q, ignoreCase = true) }
             }
         }
+        filterZeroReplyTopics(
+            matched,
+            (feed.currentSort == FeedSortFilter.LATEST || feed.currentSort == FeedSortFilter.NEW) &&
+                feed.latestSubFilter == LatestFeedSubFilter.UNANSWERED
+        )
     }
 
     val baseDensity = LocalDensity.current
@@ -5836,6 +5882,8 @@ internal fun LinDoApp(
                                                             selectedCategoryId = feed.selectedCategoryId,
                                                             selectedTag = feed.selectedTag,
                                                             currentSort = feed.currentSort,
+                                                            latestSubFilter = feed.latestSubFilter,
+                                                            onSelectLatestSubFilter = ::handleSelectLatestSubFilter,
                                                             currentTopPeriod = feed.currentTopPeriod,
                                                             searchQuery = feed.searchQuery,
                                                             isLoading = feed.isLoadingTopics,
@@ -5849,7 +5897,7 @@ internal fun LinDoApp(
                                                             errorMessage = feed.feedError,
                                                             errorIsChallenge429 = feed.feedErrorIsChallenge429,
                                                             refreshUpToDateNotice = feed.refreshUpToDateNotice,
-                                                            pendingNewCount = pendingNewCount,
+                                                            pendingNewCount = if (feed.currentSort == FeedSortFilter.LATEST && feed.latestSubFilter != LatestFeedSubFilter.ACTIVITY) 0 else pendingNewCount,
                                                             pendingNewTopicsOnly = feed.currentSort == FeedSortFilter.LATEST &&
                                                                 CommunityCustomization.preferences.pendingFeedNewTopicsOnly,
                                                             customTopRangeConfig = feed.customTopRangeConfig,
@@ -6164,6 +6212,8 @@ internal fun LinDoApp(
                                                 selectedCategoryId = feed.selectedCategoryId,
                                                 selectedTag = feed.selectedTag,
                                                 currentSort = feed.currentSort,
+                                                latestSubFilter = feed.latestSubFilter,
+                                                onSelectLatestSubFilter = ::handleSelectLatestSubFilter,
                                                 currentTopPeriod = feed.currentTopPeriod,
                                                 searchQuery = feed.searchQuery,
                                                 isLoading = feed.isLoadingTopics,
@@ -6175,7 +6225,7 @@ internal fun LinDoApp(
                                                 errorMessage = feed.feedError,
                                                 errorIsChallenge429 = feed.feedErrorIsChallenge429,
                                                 refreshUpToDateNotice = feed.refreshUpToDateNotice,
-                                                pendingNewCount = pendingNewCount,
+                                                pendingNewCount = if (feed.currentSort == FeedSortFilter.LATEST && feed.latestSubFilter != LatestFeedSubFilter.ACTIVITY) 0 else pendingNewCount,
                                                 pendingNewTopicsOnly = feed.currentSort == FeedSortFilter.LATEST &&
                                                     CommunityCustomization.preferences.pendingFeedNewTopicsOnly,
                                                 customTopRangeConfig = feed.customTopRangeConfig,
@@ -8378,6 +8428,8 @@ internal fun CommunityHomeFeedPane(
     selectedCategoryId: Int?,
     selectedTag: String? = null,
     currentSort: FeedSortFilter,
+    latestSubFilter: LatestFeedSubFilter = LatestFeedSubFilter.ACTIVITY,
+    onSelectLatestSubFilter: (LatestFeedSubFilter) -> Unit = {},
     currentTopPeriod: TopPeriodFilter = TopPeriodFilter.DAILY,
     searchQuery: String,
     isLoading: Boolean,
@@ -8429,8 +8481,10 @@ internal fun CommunityHomeFeedPane(
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val isCompact = isCompactFeed
-    val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort) {
-        if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() && currentSort == FeedSortFilter.LATEST) {
+    val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort, latestSubFilter) {
+        if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() &&
+            currentSort == FeedSortFilter.LATEST && latestSubFilter == LatestFeedSubFilter.ACTIVITY
+        ) {
             topics.filter { it.pinned }
         } else {
             emptyList()
@@ -8749,6 +8803,14 @@ internal fun CommunityHomeFeedPane(
                     },
                     onLayout = onToggleCompactMode
                 )
+
+                if (searchQuery.isBlank()) {
+                    LatestFeedSubFilterBar(
+                        currentSort = currentSort,
+                        selectedSubFilter = latestSubFilter,
+                        onSelect = onSelectLatestSubFilter
+                    )
+                }
 
                 val renderCategoryFilterPanel: @Composable () -> Unit = {
                     HomeCategoryFilterPanel(
@@ -12382,17 +12444,54 @@ internal fun CommunityTopicReaderPane(
                 secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = false) }
             )
         }
+        val floorSelectionOwner = remember(summary.id) { mutableStateOf<Any?>(null) }
+        LaunchedEffect(readerListState.isScrollInProgress) {
+            if (readerListState.isScrollInProgress && floorSelectionOwner.value != null) {
+                floorSelectionOwner.value = null
+            }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(palette.cardSurface)
+                .pointerInput(summary.id) {
+                    val tapSlopPx = 10.dp.toPx()
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val ownerAtDown = floorSelectionOwner.value
+                            if (ownerAtDown == null) continue
+                            val firstDown = down.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+                            val downPos = firstDown.position
+                            val downTime = firstDown.uptimeMillis
+                            var maxDist = 0f
+                            var upTime = downTime
+                            var released = false
+                            while (!released) {
+                                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                ev.changes.forEach { c ->
+                                    val d = (c.position - downPos).getDistance()
+                                    if (d > maxDist) maxDist = d
+                                    upTime = c.uptimeMillis
+                                }
+                                if (ev.changes.none { it.pressed }) {
+                                    released = true
+                                }
+                            }
+                            if (maxDist <= tapSlopPx && upTime - downTime <= 280L && floorSelectionOwner.value == ownerAtDown) {
+                                floorSelectionOwner.value = null
+                            }
+                        }
+                    }
+                }
                 .nestedScroll(readerPullNestedScroll)
         ) {
         ListScrollingProvider(
             listState = readerListState,
             LocalInTopicFindQuery provides (if (showInTopicFind) debouncedInTopicFindQuery.trim() else ""),
-            LocalTocHeadingScrollController provides tocScrollController
+            LocalTocHeadingScrollController provides tocScrollController,
+            LocalActiveSelectionOwner provides floorSelectionOwner
         ) {
         LazyColumn(
             state = readerListState,
@@ -13313,6 +13412,7 @@ internal fun CommunityTopicReaderPane(
             navigationPillHeight = navigationPillHeight,
             resumedFloorBanner = resumedFloorBanner,
             replyReturnFloor = floorJumpState.replyReturnFloor,
+            showJumpToFirstComment = showJumpToFirstComment && floatingActions,
             canQuickEditMainPost = canQuickEditMainPost,
             isDetailInitialLoading = isDetailInitialLoading,
             loadingOpEdit = loadingOpEdit,
@@ -13328,6 +13428,10 @@ internal fun CommunityTopicReaderPane(
                 jumpToFloor(1)
             },
             onReturnFloorClick = { jumpToFloor(it) },
+            onJumpToFirstCommentClick = {
+                resumedFloorBanner = null
+                jumpToFloor(firstReplyFloor, returnTo = 1)
+            },
             onQuickEditMainPost = ::triggerQuickEditMainPost,
             onOpenTopicReply = ::openTopicReply,
             floorCounter = floorCounter
@@ -14000,7 +14104,7 @@ private fun TopicReaderFloatingTopBar(
 }
 
 @Composable
-private fun TopicReaderFloatingBottomActions(
+internal fun TopicReaderFloatingBottomActions(
     modifier: Modifier,
     controlsBottom: Dp,
     navigationPillHeight: Dp,
@@ -14018,6 +14122,8 @@ private fun TopicReaderFloatingBottomActions(
     onFloatingActionsHeight: (Dp) -> Unit,
     onBackToTopClick: () -> Unit,
     onReturnFloorClick: (Int) -> Unit,
+    onJumpToFirstCommentClick: () -> Unit = {},
+    showJumpToFirstComment: Boolean = false,
     onQuickEditMainPost: () -> Unit,
     onOpenTopicReply: () -> Unit,
     floorCounter: @Composable (Modifier) -> Unit
@@ -14072,6 +14178,13 @@ private fun TopicReaderFloatingBottomActions(
                 enabled = jumpControlsEnabled,
                 modifier = Modifier.floatingGlass(palette)
             ) { Text(LinDoReaderCopy.RETURN_TO_FLOOR.format(floor), color = palette.inkPrimary) }
+        }
+        if (showJumpToFirstComment) {
+            JumpToFirstCommentPill(
+                enabled = jumpControlsEnabled,
+                inFloatingGlass = true,
+                onClick = onJumpToFirstCommentClick
+            )
         }
         Row(
             modifier = Modifier.heightIn(min = navigationPillHeight),
@@ -17801,6 +17914,26 @@ internal fun CommunityProfileScreen(
                         }
                     }
 
+                    if (isAuthorized) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ProfileAssetQuickRow(
+                            onOpenConnect = { onOpenWebUrl(PROFILE_CONNECT_URL) },
+                            onOpenCredit = { onOpenWebUrl(PROFILE_CREDIT_URL) },
+                            onOpenCdk = { onOpenWebUrl(PROFILE_CDK_URL) }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ProfileAssetQuickRow(
+                            onOpenConnect = { promptGuest(GuestGateScenario.CONNECT) },
+                            onOpenCredit = {
+                                onRequestGuestLogin("登录后查看 Credit 积分", "登录 LINUX DO 账号后可访问 Credit 积分中心")
+                            },
+                            onOpenCdk = {
+                                onRequestGuestLogin("登录后访问 CDK 分发", "登录 LINUX DO 账号后可发布与领取社区福利")
+                            }
+                        )
+                    }
+
                     if (isAuthorized && fullProfile != null && fullProfile.badges.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
@@ -17881,7 +18014,7 @@ internal fun CommunityProfileScreen(
                     )
                     LinDoSettingRow(
                         icon = LinDoIcons.Sparkles,
-                        title = LinDoMessagesCopy.ROW_CONNECT_GROWTH.text,
+                        title = resolveConnectGrowthRowTitle(if (isAuthorized) trustLevel else null),
                         onClick = {
                             if (isAuthorized) onOpenWebUrl(CONNECT_WEB_URL)
                             else promptGuest(GuestGateScenario.CONNECT)
@@ -24856,154 +24989,90 @@ internal fun UserPrivateMessagesSheet(
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         }
+        if (viewMode == PrivateMessagesViewMode.COMPOSER) {
+            PrivateMessageComposerPane(
+                recipient = recipient,
+                onRecipientChange = { recipient = it },
+                pmTitle = pmTitle,
+                onTitleChange = { pmTitle = it },
+                pmBody = pmBody,
+                onBodyChange = { pmBody = it },
+                statusMsg = statusMsg,
+                statusIsError = statusIsError,
+                isSending = isSending,
+                isUploading = isUploading,
+                onUploadingChange = { isUploading = it },
+                uploadController = pmUploadController,
+                onSubmit = {
+                    isSending = true
+                    statusMsg = null
+                    val draftToClean = activeDraft
+                    scope.launch {
+                        try {
+                            val res = LinuxDoRepository.sendPrivateMessageDetailed(
+                                targetUsernames = recipient,
+                                title = pmTitle,
+                                rawMarkdown = pmBody,
+                                draftKey = draftToClean?.draftKey
+                            )
+                            when (res.outcome) {
+                                PrivateMessageSendOutcome.SENT, PrivateMessageSendOutcome.ENQUEUED -> {
+                                    statusIsError = false
+                                    statusMsg = if (res.outcome == PrivateMessageSendOutcome.ENQUEUED) {
+                                        LinDoMessagesCopy.PM_SUBMITTED_FOR_REVIEW.text
+                                    } else {
+                                        LinDoMessagesCopy.PM_SENT_SUCCESS.text
+                                    }
+                                    if (draftToClean != null) {
+                                        val draftOwner = username.ifBlank {
+                                            UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                                        }
+                                        LocalComposerDrafts.remove(draftOwner, draftToClean.draftKey)
+                                        launch {
+                                            runCatching {
+                                                LinuxDoRepository.deleteCloudDraft(
+                                                    draftToClean.draftKey,
+                                                    draftToClean.sequence,
+                                                    background = true
+                                                )
+                                            }
+                                        }
+                                        activeDraft = null
+                                    }
+                                    recipient = ""
+                                    pmTitle = ""
+                                    pmBody = ""
+                                    viewMode = PrivateMessagesViewMode.SENT
+                                    reloadToken++
+                                }
+                                PrivateMessageSendOutcome.FAILED -> {
+                                    statusIsError = true
+                                    statusMsg = res.errorMessage ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
+                                }
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            statusIsError = true
+                            statusMsg = error.message ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
+                        } finally {
+                            isSending = false
+                        }
+                    }
+                }
+            )
+        } else {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    horizontal = if (viewMode == PrivateMessagesViewMode.COMPOSER) 18.dp else 0.dp,
-                    vertical = if (viewMode == PrivateMessagesViewMode.COMPOSER) 10.dp else 0.dp
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
             if (statusMsg != null) {
                 LinDoFeedbackRow(
                     message = statusMsg!!,
                     state = if (statusIsError) LinDoMascotState.NetworkError else LinDoMascotState.Success,
-                    modifier = Modifier.padding(
-                        horizontal = if (viewMode == PrivateMessagesViewMode.COMPOSER) 0.dp else 18.dp,
-                        vertical = 6.dp
-                    )
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
                 )
             }
-
-            if (viewMode == PrivateMessagesViewMode.COMPOSER) {
-                var pmSubmitAttempted by remember { mutableStateOf(false) }
-                val recipientFocus = remember { FocusRequester() }
-                val pmTitleFocus = remember { FocusRequester() }
-                val pmBodyFocus = remember { FocusRequester() }
-                val missingRecipient = recipient.isBlank()
-                val missingPmTitle = pmTitle.isBlank()
-                val missingPmBody = pmBody.isBlank()
-                val errDividerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.72f)
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                ComposerTextInput(
-                    value = recipient,
-                    onChange = { recipient = it },
-                    placeholder = LinDoMessagesCopy.PM_RECIPIENTS_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    focusRequester = recipientFocus,
-                    errorHint = if (pmSubmitAttempted && missingRecipient) LinDoComposerCopy.REQUIRED_FIELD_HINT.text else null
-                )
-                HorizontalDivider(
-                    thickness = if (pmSubmitAttempted && missingRecipient) 0.9.dp else 0.5.dp,
-                    color = if (pmSubmitAttempted && missingRecipient) errDividerColor else palette.hairline
-                )
-                ComposerTextInput(
-                    value = pmTitle,
-                    onChange = { pmTitle = it },
-                    placeholder = LinDoMessagesCopy.PM_SUBJECT_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    title = true,
-                    focusRequester = pmTitleFocus,
-                    errorHint = if (pmSubmitAttempted && missingPmTitle) LinDoComposerCopy.REQUIRED_TITLE_HINT.text else null
-                )
-                HorizontalDivider(
-                    thickness = if (pmSubmitAttempted && missingPmTitle) 0.9.dp else 0.5.dp,
-                    color = if (pmSubmitAttempted && missingPmTitle) errDividerColor else palette.hairline
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LinDoMarkdownWorkbench(
-                    rawValue = pmBody,
-                    onRawValueChange = { pmBody = it },
-                    placeholder = LinDoMessagesCopy.PM_BODY_PLACEHOLDER.text,
-                    enabled = !isSending,
-                    onUploadingChange = { isUploading = it },
-                    uploadController = pmUploadController,
-                    defaultEditorHeight = 180.dp,
-                    validationHint = if (pmSubmitAttempted && missingPmBody) LinDoComposerCopy.REQUIRED_BODY_HINT.text else null,
-                    validationError = pmSubmitAttempted && missingPmBody,
-                    externalFocusRequester = pmBodyFocus
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                val pmHasUnfinishedUpload = hasUnfinishedUploadPlaceholder(pmBody)
-                LinDoPrimaryButton(
-                    label = LinDoMessagesCopy.PM_SEND_BUTTON.text,
-                    busy = isSending,
-                    busyLabel = LinDoCommonCopy.SENDING.text,
-                    leadingIcon = LinDoIcons.Send,
-                    enabled = !isSending && !isUploading && !pmHasUnfinishedUpload,
-                    onClick = {
-                        if (!isSending && !isUploading && !pmHasUnfinishedUpload) {
-                            if (missingRecipient || missingPmTitle || missingPmBody) {
-                                pmSubmitAttempted = true
-                                when {
-                                    missingRecipient -> runCatching { recipientFocus.requestFocus() }
-                                    missingPmTitle -> runCatching { pmTitleFocus.requestFocus() }
-                                    missingPmBody -> runCatching { pmBodyFocus.requestFocus() }
-                                }
-                                return@LinDoPrimaryButton
-                            }
-                            isSending = true
-                            statusMsg = null
-                            val draftToClean = activeDraft
-                            scope.launch {
-                                try {
-                                    val res = LinuxDoRepository.sendPrivateMessageDetailed(
-                                        targetUsernames = recipient,
-                                        title = pmTitle,
-                                        rawMarkdown = pmBody,
-                                        draftKey = draftToClean?.draftKey
-                                    )
-                                    when (res.outcome) {
-                                        PrivateMessageSendOutcome.SENT, PrivateMessageSendOutcome.ENQUEUED -> {
-                                            statusIsError = false
-                                            statusMsg = if (res.outcome == PrivateMessageSendOutcome.ENQUEUED) {
-                                                LinDoMessagesCopy.PM_SUBMITTED_FOR_REVIEW.text
-                                            } else {
-                                                LinDoMessagesCopy.PM_SENT_SUCCESS.text
-                                            }
-                                            if (draftToClean != null) {
-                                                val draftOwner = username.ifBlank {
-                                                    UserApiKeyAuthManager.currentUser?.username.orEmpty()
-                                                }
-                                                LocalComposerDrafts.remove(draftOwner, draftToClean.draftKey)
-                                                launch {
-                                                    runCatching {
-                                                        LinuxDoRepository.deleteCloudDraft(
-                                                            draftToClean.draftKey,
-                                                            draftToClean.sequence,
-                                                            background = true
-                                                        )
-                                                    }
-                                                }
-                                                activeDraft = null
-                                            }
-                                            recipient = ""
-                                            pmTitle = ""
-                                            pmBody = ""
-                                            viewMode = PrivateMessagesViewMode.SENT
-                                            reloadToken++
-                                        }
-                                        PrivateMessageSendOutcome.FAILED -> {
-                                            statusIsError = true
-                                            statusMsg = res.errorMessage ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
-                                        }
-                                    }
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    statusIsError = true
-                                    statusMsg = error.message ?: LinDoMessagesCopy.PM_SEND_FAILED_KEPT.text
-                                } finally {
-                                    isSending = false
-                                }
-                            }
-                        }
-                    }
-                )
-
-                }
-            } else {
-                if (isLoading || (loadedBox != viewMode && loadError == null)) {
+            if (isLoading || (loadedBox != viewMode && loadError == null)) {
                     Box(Modifier.weight(1f).fillMaxWidth()) { LinearShimmerTopicSkeletonList() }
                 } else {
                     if (loadError != null) {
@@ -25057,8 +25126,8 @@ internal fun UserPrivateMessagesSheet(
                             }
                         }
                     }
-                }
             }
+        }
         }
     }
     if (showPmUploadAbortConfirm) {

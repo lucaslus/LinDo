@@ -34,9 +34,11 @@ import type {
   CategoryMeta,
   ComposerLaunchRequest,
   CustomTopDateRange,
+  DefaultFeedSortPref,
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
+  LatestFeedSubFilter,
   LocalDraftRecord,
   MainTab,
   PinnedTopicRecord,
@@ -219,6 +221,7 @@ const DEFAULT_PREFS: UserPreferences = {
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
   multiTabBrowserClickMode: false,
   pendingFeedNewTopicsOnly: false,
+  defaultFeedSort: "latest",
   enhanceReading: false,
   readerFontFamily: "sans",
   readerFontStep: 0,
@@ -233,6 +236,22 @@ function sanitizeSplitFraction(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric)) return DEFAULT_PREFS.splitFraction;
   return Math.min(0.75, Math.max(0.24, numeric));
+}
+
+export function normalizeDefaultFeedSort(raw: unknown): DefaultFeedSortPref {
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (clean === "hot" || clean === "new" || clean === "unread" || clean === "follow") {
+    return clean;
+  }
+  return "latest";
+}
+
+export function resolveInitialFeedSort(pref: unknown, isAuthorized: boolean): FeedSort {
+  const norm = normalizeDefaultFeedSort(pref);
+  if (!isAuthorized && (norm === "new" || norm === "unread" || norm === "follow")) {
+    return "latest";
+  }
+  return norm;
 }
 
 function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
@@ -252,6 +271,7 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   merged.compactAdjacentReplyQuote = true;
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
+  merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
   merged.enhanceReading = Boolean(merged.enhanceReading);
   merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
@@ -403,6 +423,9 @@ export const App: React.FC = () => {
   const categoriesRef = useRef(categories);
   categoriesRef.current = categories;
   const [currentSort, setCurrentSort] = useState<FeedSort>("latest");
+  const [latestSubFilter, setLatestSubFilter] = useState<LatestFeedSubFilter>("activity");
+  const latestFeedOrder: "created" | undefined =
+    currentSort === "latest" && latestSubFilter !== "activity" ? "created" : undefined;
   const [topPeriod, setTopPeriod] = useState<TopPeriod>("daily");
   const [customTopUiOpen, setCustomTopUiOpen] = useState(false);
   const [customTopAppliedRange, setCustomTopAppliedRange] = useState<CustomTopDateRange | null>(null);
@@ -437,11 +460,13 @@ export const App: React.FC = () => {
     currentSort === "latest" && preferences.pendingFeedNewTopicsOnly === true;
   const pendingNewCount = useMemo(
     () =>
-      countEffectivePendingTopics(pendingFeed, topics, {
-        newTopicsOnly: pendingNewTopicsOnlyActive,
-        baselineMaxTopicId,
-      }),
-    [pendingFeed, topics, pendingNewTopicsOnlyActive, baselineMaxTopicId]
+      currentSort === "latest" && latestSubFilter !== "activity"
+        ? 0
+        : countEffectivePendingTopics(pendingFeed, topics, {
+            newTopicsOnly: pendingNewTopicsOnlyActive,
+            baselineMaxTopicId,
+          }),
+    [pendingFeed, topics, pendingNewTopicsOnlyActive, baselineMaxTopicId, currentSort, latestSubFilter]
   );
 
   // Home topic reader state
@@ -1083,7 +1108,7 @@ export const App: React.FC = () => {
     } else if (!initial && !boot.isAuthorized && boot.state.expiredUsername != null) {
       guestTarget.current = undefined;
       setResumeAfterLogin(undefined);
-      setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");
+      setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");setLatestSubFilter("activity");
       setCurrentTab("HOME");setNarrowShowingReader(false);
     }
     browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
@@ -1104,6 +1129,7 @@ export const App: React.FC = () => {
       setBaselineMaxTopicId(0);
       setCustomTopUiOpen(false);
       setCustomTopAppliedRange(null);
+      setLatestSubFilter("activity");
       setProfileWorkbench(null);
       setProfileWorkbenchActivityFilter(undefined);
       setProfilePreviewDraft(null);
@@ -1170,7 +1196,16 @@ export const App: React.FC = () => {
       setAuthStatusHint(null);
     }
     setSavedAccounts(boot.state.savedAccounts ?? []);
-    setPreferences(normalizeUserPreferences(boot.state.preferences));
+    const normalizedPrefs = normalizeUserPreferences(boot.state.preferences);
+    setPreferences(normalizedPrefs);
+    if (initial) {
+      setCurrentSort(
+        resolveInitialFeedSort(
+          normalizedPrefs.defaultFeedSort,
+          Boolean(boot.isAuthorized && boot.state.currentUser)
+        )
+      );
+    }
     setHasBootstrapped(true);
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
@@ -1311,6 +1346,7 @@ export const App: React.FC = () => {
               categoryId: catId,
               tag: tg,
               topPeriod: period,
+              order: sort === "latest" ? latestFeedOrder : undefined,
               username: currentUser?.username,
               bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
             });
@@ -1349,7 +1385,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [currentSort, topPeriod, customTopAppliedRange, selectedCategoryId, selectedTag, currentUser?.username]
+    [currentSort, latestFeedOrder, topPeriod, customTopAppliedRange, selectedCategoryId, selectedTag, currentUser?.username]
   );
 
   const launchOrAppendComposer = useCallback((req: ComposerLaunchRequest) => {
@@ -3249,6 +3285,7 @@ export const App: React.FC = () => {
   const feedPollCtxRef = useRef({
     currentTab,
     currentSort,
+    latestSubFilter,
     selectedCategoryId,
     selectedTag,
     topics,
@@ -3262,6 +3299,7 @@ export const App: React.FC = () => {
   feedPollCtxRef.current = {
     currentTab,
     currentSort,
+    latestSubFilter,
     selectedCategoryId,
     selectedTag,
     topics,
@@ -3283,6 +3321,7 @@ export const App: React.FC = () => {
         now < schedule.resumeAt || now < schedule.retryAt || now - lastSync < 60_000) return;
     if (
       ctx.currentTab !== "HOME" ||
+      (ctx.currentSort === "latest" && ctx.latestSubFilter !== "activity") ||
       (ctx.currentSort !== "latest" &&
         ctx.currentSort !== "new" &&
         ctx.currentSort !== "unread")
@@ -3603,10 +3642,15 @@ export const App: React.FC = () => {
       }
       feedLoadedOnceRef.current = false;
       recordBreadcrumb("UI", `filterSort(${nextSort})`);
+      setLatestSubFilter("activity");
       setCurrentSort(nextSort);
     },
     [currentSort, pendingNewCount, applyPendingNewTopicsNow, loadFeed]
   );
+
+  const handleSelectLatestSubFilter = useCallback((next: LatestFeedSubFilter) => {
+    setLatestSubFilter((prev) => (prev === next ? prev : next));
+  }, []);
 
   const handleSelectTopPeriod = useCallback((period: TopPeriod) => {
     setCustomTopUiOpen(false);
@@ -4170,6 +4214,7 @@ export const App: React.FC = () => {
             categoryId: selectedCategoryId,
             tag: selectedTag,
             topPeriod,
+            order: currentSort === "latest" ? latestFeedOrder : undefined,
             username: currentUser?.username,
           });
       if (generation !== feedGenerationRef.current) return;
@@ -4200,6 +4245,7 @@ export const App: React.FC = () => {
     feedLoading,
     feedPage,
     currentSort,
+    latestFeedOrder,
     customTopAppliedRange,
     selectedCategoryId,
     selectedTag,
@@ -5476,6 +5522,8 @@ export const App: React.FC = () => {
                       topics={topics}
                       categories={categories}
                       currentSort={currentSort}
+                      latestSubFilter={latestSubFilter}
+                      onSelectLatestSubFilter={handleSelectLatestSubFilter}
                       topPeriod={topPeriod}
                       selectedCategoryId={selectedCategoryId}
                       selectedTag={selectedTag}
@@ -5917,6 +5965,8 @@ export const App: React.FC = () => {
                 topics={topics}
                 categories={categories}
                 currentSort={currentSort}
+                latestSubFilter={latestSubFilter}
+                onSelectLatestSubFilter={handleSelectLatestSubFilter}
                 topPeriod={topPeriod}
                 selectedCategoryId={selectedCategoryId}
                 selectedTag={selectedTag}

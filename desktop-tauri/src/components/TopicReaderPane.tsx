@@ -3001,27 +3001,81 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   // Passive, zero-interference text selection quote (`引用并回复`): never runs while pointer is dragging!
   useEffect(() => {
+    setSelectionQuote(null);
     const container = scrollContainerRef.current;
     if (!container || !summary?.id) return;
 
     let pointerDown = false;
+    let suppressNextPointerUp = false;
+    let downWithActiveQuote = false;
+    let downX = 0;
+    let downY = 0;
     let quoteTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const onPointerDown = (ev: PointerEvent) => {
-      pointerDown = true;
+    const clearQuoteTimer = () => {
       if (quoteTimer) {
         clearTimeout(quoteTimer);
         quoteTimer = null;
       }
-      const target = ev.target as HTMLElement | null;
-      if (selectionQuoteRef.current && !target?.closest("[data-selection-quote-popover]")) {
+    };
+
+    const dismissQuoteImmediate = () => {
+      clearQuoteTimer();
+      if (selectionQuoteRef.current) {
         setSelectionQuote(null);
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerDown = (ev: Event) => {
+      pointerDown = true;
+      clearQuoteTimer();
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (target?.closest("[data-selection-quote-popover]")) {
+        suppressNextPointerUp = true;
+        downWithActiveQuote = false;
+        return;
+      }
+      const hadActiveQuote = selectionQuoteRef.current !== null;
+      downWithActiveQuote = hadActiveQuote;
+      const mouseEv = ev as MouseEvent;
+      downX = typeof mouseEv.clientX === "number" ? mouseEv.clientX : 0;
+      downY = typeof mouseEv.clientY === "number" ? mouseEv.clientY : 0;
+      const insideCooked = Boolean(target?.closest(".lindo-cooked[data-quote-post-id]"));
+      suppressNextPointerUp = !insideCooked;
+      if (hadActiveQuote) {
+        setSelectionQuote(null);
+        const insideEditable = Boolean(
+          target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+        );
+        if (!insideCooked && !insideEditable) {
+          window.getSelection()?.removeAllRanges();
+        }
+      }
+    };
+
+    const onPointerUp = (ev: Event) => {
       pointerDown = false;
-      if (quoteTimer) clearTimeout(quoteTimer);
+      clearQuoteTimer();
+      if (suppressNextPointerUp) {
+        suppressNextPointerUp = false;
+        downWithActiveQuote = false;
+        return;
+      }
+      if (downWithActiveQuote) {
+        downWithActiveQuote = false;
+        const mouseEv = ev as MouseEvent;
+        if (
+          "clientX" in ev &&
+          typeof mouseEv.clientX === "number" &&
+          typeof mouseEv.clientY === "number" &&
+          (mouseEv.detail || 1) <= 1 &&
+          Math.hypot(mouseEv.clientX - downX, mouseEv.clientY - downY) < 4
+        ) {
+          window.getSelection()?.removeAllRanges();
+          setSelectionQuote(null);
+          return;
+        }
+      }
       quoteTimer = setTimeout(() => {
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
@@ -3114,15 +3168,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
     };
 
-    container.addEventListener("pointerdown", onPointerDown, { passive: true });
+    const onEscapeKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && selectionQuoteRef.current !== null) {
+        dismissQuoteImmediate();
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     document.addEventListener("selectionchange", onSelectionChange, { passive: true });
+    container.addEventListener("scroll", dismissQuoteImmediate, { passive: true });
+    window.addEventListener("blur", dismissQuoteImmediate);
+    window.addEventListener("keydown", onEscapeKey);
 
     return () => {
-      container.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerdown", onPointerDown, { capture: true });
       window.removeEventListener("pointerup", onPointerUp);
       document.removeEventListener("selectionchange", onSelectionChange);
-      if (quoteTimer) clearTimeout(quoteTimer);
+      container.removeEventListener("scroll", dismissQuoteImmediate);
+      window.removeEventListener("blur", dismissQuoteImmediate);
+      window.removeEventListener("keydown", onEscapeKey);
+      clearQuoteTimer();
     };
   }, [summary?.id]);
 
