@@ -10,6 +10,7 @@ mod macos_update;
 pub mod linux_webview_bridge;
 pub mod net_policy;
 pub mod platform_bridge;
+pub mod vpn_bypass;
 #[cfg(target_os = "windows")]
 pub mod win_webview_bridge;
 
@@ -3029,6 +3030,33 @@ async fn get_ech_status(
 }
 
 #[tauri::command]
+async fn scan_vpn_bypass_clients() -> Result<vpn_bypass::VpnBypassScanReport, String> {
+    tauri::async_runtime::spawn_blocking(vpn_bypass::scan_clients)
+        .await
+        .map_err(|e| format!("检测 VPN 客户端失败：{e}"))
+}
+
+#[tauri::command]
+async fn apply_vpn_bypass(
+    client_id: String,
+    allow_restart: bool,
+) -> Result<vpn_bypass::VpnBypassMutationResult, String> {
+    tauri::async_runtime::spawn_blocking(move || vpn_bypass::apply_bypass(&client_id, allow_restart))
+        .await
+        .map_err(|e| format!("应用绕过规则失败：{e}"))
+}
+
+#[tauri::command]
+async fn restore_vpn_bypass(
+    client_id: String,
+    allow_restart: bool,
+) -> Result<vpn_bypass::VpnBypassMutationResult, String> {
+    tauri::async_runtime::spawn_blocking(move || vpn_bypass::restore_bypass(&client_id, allow_restart))
+        .await
+        .map_err(|e| format!("恢复代理配置失败：{e}"))
+}
+
+#[tauri::command]
 async fn dismiss_challenge_loop_hint(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
@@ -5791,6 +5819,9 @@ pub fn run() {
             clear_startup_log,
             get_diag_runtime_snapshot,
             get_ech_status,
+            scan_vpn_bypass_clients,
+            apply_vpn_bypass,
+            restore_vpn_bypass,
             clear_network_memory,
             dismiss_challenge_loop_hint,
             export_diagnostic_log,

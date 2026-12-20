@@ -3,6 +3,7 @@ import { copyTextSafely } from "../lib/clipboard";
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
 import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
+import { VpnBypassAssistantPanel } from "./VpnBypassAssistantPanel";
 import { AppIconPickerPanel, AppIconTile } from "./AppIconControls";
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
 import {
@@ -8863,6 +8864,10 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
             <LinDoIcons.Trash size={16}/>{confirm && "清除记忆"}
           </button>
         </div>
+        <VpnBypassAssistantPanel
+          tunActive={status?.tunActive}
+          vpnYielded={status?.vpnYielded}
+        />
         <VerificationFaqPanel />
       </div>
   );

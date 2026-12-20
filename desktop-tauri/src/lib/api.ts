@@ -20,6 +20,8 @@ import type {
   CustomTopOrder,
   DesktopUpdateInfo,
   EchDesktopSnapshot,
+  VpnBypassScanReport,
+  VpnBypassMutationResult,
   FlairInfo,
   FollowUserEntry,
   GrantedBadge,
@@ -888,6 +890,24 @@ export async function clearNetworkMemory(): Promise<void> {
 
 export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
+}
+
+export async function scanVpnBypassClients(): Promise<VpnBypassScanReport> {
+  return invoke<VpnBypassScanReport>("scan_vpn_bypass_clients");
+}
+
+export async function applyVpnBypass(
+  clientId: string,
+  allowRestart: boolean,
+): Promise<VpnBypassMutationResult> {
+  return invoke<VpnBypassMutationResult>("apply_vpn_bypass", { clientId, allowRestart });
+}
+
+export async function restoreVpnBypass(
+  clientId: string,
+  allowRestart: boolean,
+): Promise<VpnBypassMutationResult> {
+  return invoke<VpnBypassMutationResult>("restore_vpn_bypass", { clientId, allowRestart });
 }
 
 export async function switchToForceDirectAndRetrySiteWindow(): Promise<EchDesktopSnapshot> {

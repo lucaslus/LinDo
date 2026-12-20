@@ -208,6 +208,44 @@ export interface EchDesktopSnapshot {
   diagLine: string;
 }
 
+export interface VpnClientEntry {
+  id: string;
+  name: string;
+  detected: boolean;
+  running: boolean;
+  supportMode: "auto_patch" | "clipboard_guide";
+  bypassApplied: boolean;
+  hasBackup: boolean;
+  configPath: string;
+  restartRequired: boolean;
+  ruleFormat: string;
+  ruleSnippet: string;
+  guideSteps: string[];
+  statusNote: string;
+}
+
+export interface VpnBypassScanReport {
+  platform: string;
+  processName: string;
+  bundleId: string;
+  tunActive: boolean;
+  sysProxyActive: boolean;
+  clients: VpnClientEntry[];
+  genericClashSnippet: string;
+  genericSingboxSnippet: string;
+  genericV2raynSnippet: string;
+}
+
+export interface VpnBypassMutationResult {
+  ok: boolean;
+  clientId: string;
+  applied: boolean;
+  restarted: boolean;
+  needsManualAction: boolean;
+  message: string;
+  report: VpnBypassScanReport;
+}
+
 export interface ChallengeLoopHintEvent {
   visible: boolean;
   env: "fake_ip" | "tun" | "system_proxy" | "direct";

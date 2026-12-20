@@ -1886,6 +1886,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = initialBarStyle
         )
         super.onCreate(savedInstanceState)
+        AndroidVpnBypassHelper.register(applicationContext)
         do_.linux.lindo.core.network.SmartDohDns.proxyForHost = do_.linux.lindo.ech.EchGatewayManager::isSystemHttpProxySet
         do_.linux.lindo.core.network.SmartDohDns.vpnOrProxyDetector = {
             do_.linux.lindo.ech.EchGatewayManager.isUpstreamFakeIpDetected() ||
