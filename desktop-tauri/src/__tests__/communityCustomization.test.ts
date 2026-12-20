@@ -483,16 +483,27 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
   try {
     requestedUrls.length = 0;
     await act(async () => root.render(React.createElement(App)));
-    const createdBtn = el.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-created"]')!;
-    const unansweredBtn = el.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-unanswered"]')!;
-    expect(createdBtn).toBeTruthy();
-    expect(unansweredBtn).toBeTruthy();
+    // Secondary sort pills stay collapsed off the feed row until the active tab is clicked
+    expect(document.body.querySelector('[data-testid="latest-subfilter-created"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
 
+    const latestTab = el.querySelector<HTMLButtonElement>('[data-testid="feed-sort-tab-latest"]')!;
+    expect(latestTab).toBeTruthy();
+    await act(async () => latestTab.click());
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeTruthy();
+
+    const createdBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-created"]')!;
+    expect(createdBtn).toBeTruthy();
     await act(async () => createdBtn.click());
     const afterCreatedUrls = requestedUrls.filter((u) => u.includes("order=created")).length;
     expect(afterCreatedUrls).toBeGreaterThanOrEqual(1);
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
+    expect(latestTab.textContent).toContain("·发帖");
     const countBeforeUnanswered = requestedUrls.length;
 
+    await act(async () => latestTab.click());
+    const unansweredBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-unanswered"]')!;
+    expect(unansweredBtn).toBeTruthy();
     await act(async () => unansweredBtn.click());
     // Switching created -> unanswered reuses loaded order=created topics with 0 extra network requests
     expect(requestedUrls.length).toBe(countBeforeUnanswered);

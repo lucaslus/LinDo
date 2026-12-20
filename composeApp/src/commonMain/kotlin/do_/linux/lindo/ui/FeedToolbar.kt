@@ -1,14 +1,22 @@
 package do_.linux.lindo.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,9 +40,19 @@ internal fun FeedToolbar(
     categoryOpen: Boolean, categorySelected: Boolean, tagOpen: Boolean, tagSelected: Boolean,
     loading: Boolean, failed: Boolean, compact: Boolean,
     onSort: (FeedSortFilter) -> Unit, onCategory: () -> Unit, onTag: () -> Unit,
-    onRefresh: () -> Unit, onLayout: () -> Unit
+    onRefresh: () -> Unit, onLayout: () -> Unit,
+    selectedSubFilter: LatestFeedSubFilter = LatestFeedSubFilter.ACTIVITY,
+    subFilterDropdownEnabled: Boolean = true,
+    onSelectSubFilter: (LatestFeedSubFilter) -> Unit = {},
+    onOpenSubFilterMenu: () -> Unit = {}
 ) {
     val palette = LocalPalette.current
+    var subMenuOpenForSort by remember { mutableStateOf<FeedSortFilter?>(null) }
+    LaunchedEffect(currentSort, subFilterDropdownEnabled) {
+        if (subMenuOpenForSort != currentSort || !subFilterDropdownEnabled) {
+            subMenuOpenForSort = null
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tight = maxWidth < 345.dp
         val target = if (tight) 33.dp else if (wide) 40.dp else 36.dp
@@ -52,22 +70,123 @@ internal fun FeedToolbar(
             ) {
                 sorts.forEach { sort ->
                     val active = sort == currentSort
+                    val hasSubMenu = subFilterDropdownEnabled && feedSortHasSubFilterMenu(sort)
+                    val menuExpanded = active && hasSubMenu && subMenuOpenForSort == sort
+                    val badgeSuffix = if (active && hasSubMenu) {
+                        latestSubFilterBadgeSuffix(sort, selectedSubFilter)
+                    } else {
+                        null
+                    }
                     Box(
-                        Modifier.height(height).pointerHoverIcon(PointerIcon.Hand)
+                        Modifier.height(height)
+                            .testTag("feed_sort_tab_${sort.name.lowercase()}")
+                            .pointerHoverIcon(PointerIcon.Hand)
                             .semantics { selected = active }
-                            .clickable(role = Role.Tab) { onSort(sort) },
+                            .clickable(role = Role.Tab) {
+                                if (active && hasSubMenu) {
+                                    val nextOpen = !menuExpanded
+                                    if (nextOpen) onOpenSubFilterMenu()
+                                    subMenuOpenForSort = if (nextOpen) sort else null
+                                } else {
+                                    subMenuOpenForSort = null
+                                    onSort(sort)
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            sort.label, fontSize = LinDoTokens.CompactHeadline, lineHeight = 21.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) palette.inkPrimary else palette.inkSecondary,
-                            maxLines = 1, softWrap = false
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                sort.label, fontSize = LinDoTokens.CompactHeadline, lineHeight = 21.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) palette.inkPrimary else palette.inkSecondary,
+                                maxLines = 1, softWrap = false
+                            )
+                            if (badgeSuffix != null) {
+                                Text(
+                                    badgeSuffix, fontSize = 11.sp, lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.activeChipText,
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                            if (active && hasSubMenu) {
+                                Icon(
+                                    imageVector = if (menuExpanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+                                    contentDescription = if (menuExpanded) "收起排序筛选" else "展开排序筛选",
+                                    modifier = Modifier.size(12.dp),
+                                    tint = if (menuExpanded || badgeSuffix != null) palette.activeChipText else palette.inkSecondary
+                                )
+                            }
+                        }
                         if (active) Box(
                             Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp)
                                 .size(14.dp, 2.5.dp).background(palette.tabIndicatorColor, CircleShape)
                         )
+                        if (active && hasSubMenu) {
+                            val options = if (sort == FeedSortFilter.LATEST) {
+                                LatestFeedSubFilter.entries
+                            } else {
+                                listOf(LatestFeedSubFilter.ACTIVITY, LatestFeedSubFilter.UNANSWERED)
+                            }
+                            val menuShape = if (palette.isLightweight) LinDoTokens.ShapeXS else LinDoTokens.ShapeS
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { subMenuOpenForSort = null },
+                                modifier = Modifier
+                                    .testTag("latest_subfilter_dropdown_menu")
+                                    .border(0.5.dp, palette.hairline, menuShape),
+                                shape = menuShape,
+                                containerColor = palette.elevatedCardSurface,
+                                tonalElevation = 0.dp
+                            ) {
+                                options.forEach { opt ->
+                                    val optActive = if (sort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
+                                        selectedSubFilter != LatestFeedSubFilter.UNANSWERED
+                                    } else {
+                                        selectedSubFilter == opt
+                                    }
+                                    val optLabel = if (sort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
+                                        "全部新帖"
+                                    } else {
+                                        opt.label
+                                    }
+                                    DropdownMenuItem(
+                                        modifier = Modifier.testTag("latest_subfilter_${opt.key}"),
+                                        text = {
+                                            Text(
+                                                text = optLabel,
+                                                fontSize = LinDoTokens.Sub,
+                                                fontWeight = if (optActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (optActive) palette.activeChipText else palette.inkPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        trailingIcon = if (optActive) {
+                                            {
+                                                Icon(
+                                                    imageVector = LinDoIcons.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = palette.activeChipText
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            subMenuOpenForSort = null
+                                            if (optActive) {
+                                                onSort(sort)
+                                            } else {
+                                                onSelectSubFilter(opt)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -137,61 +256,23 @@ internal fun filterZeroReplyTopics(
 ): List<do_.linux.lindo.core.model.TopicSummary> =
     if (!unansweredOnly) topics else topics.filter { !it.pinned && it.postsCount <= 1 }
 
-@Composable
-internal fun LatestFeedSubFilterBar(
-    currentSort: FeedSortFilter,
-    selectedSubFilter: LatestFeedSubFilter,
-    onSelect: (LatestFeedSubFilter) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (currentSort != FeedSortFilter.LATEST && currentSort != FeedSortFilter.NEW) return
-    val palette = LocalPalette.current
-    val options = if (currentSort == FeedSortFilter.LATEST) {
-        LatestFeedSubFilter.entries
-    } else {
-        listOf(LatestFeedSubFilter.ACTIVITY, LatestFeedSubFilter.UNANSWERED)
+internal fun feedSortHasSubFilterMenu(sort: FeedSortFilter): Boolean =
+    sort == FeedSortFilter.LATEST || sort == FeedSortFilter.NEW
+
+internal fun latestSubFilterBadgeSuffix(
+    sort: FeedSortFilter,
+    subFilter: LatestFeedSubFilter
+): String? = when (sort) {
+    FeedSortFilter.LATEST -> when (subFilter) {
+        LatestFeedSubFilter.ACTIVITY -> null
+        LatestFeedSubFilter.CREATED -> "·发帖"
+        LatestFeedSubFilter.UNANSWERED -> "·零回复"
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(top = 6.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        options.forEach { opt ->
-            val active = if (currentSort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
-                selectedSubFilter != LatestFeedSubFilter.UNANSWERED
-            } else {
-                selectedSubFilter == opt
-            }
-            val label = if (currentSort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
-                "全部新帖"
-            } else {
-                opt.label
-            }
-            Box(
-                modifier = Modifier
-                    .testTag("latest_subfilter_${opt.key}")
-                    .clip(CircleShape)
-                    .background(if (active) palette.activeChipBg else palette.subtleSurface)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .semantics { selected = active }
-                    .clickable(role = Role.Tab) { onSelect(opt) }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) palette.activeChipText else palette.inkSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
+    FeedSortFilter.NEW -> when (subFilter) {
+        LatestFeedSubFilter.UNANSWERED -> "·零回复"
+        else -> null
     }
+    else -> null
 }
 
 @Composable
