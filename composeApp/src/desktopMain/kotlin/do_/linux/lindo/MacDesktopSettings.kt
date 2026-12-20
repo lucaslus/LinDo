@@ -82,7 +82,9 @@ internal object MacDesktopSettings {
             lockPhonePortrait = props.getProperty("ui_lock_phone_portrait")?.toBooleanStrictOrNull() ?: false,
             pendingFeedNewTopicsOnly = props.getProperty("ui_pending_feed_new_topics_only")?.toBooleanStrictOrNull() ?: false,
             colorSchemePreset = props.getProperty("ui_color_scheme_preset"),
-            defaultFeedSort = props.getProperty("ui_default_feed_sort")
+            defaultFeedSort = props.getProperty("ui_default_feed_sort"),
+            quickImmersiveReader = props.getProperty("ui_quick_immersive_reader")?.toBooleanStrictOrNull() ?: true,
+            defaultImmersiveReader = props.getProperty("ui_default_immersive_reader")?.toBooleanStrictOrNull() ?: false
         )
     }
 
@@ -114,5 +116,7 @@ internal object MacDesktopSettings {
         props.setProperty("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly.toString())
         props.setProperty("ui_color_scheme_preset", custom.colorSchemePreset.key)
         props.setProperty("ui_default_feed_sort", custom.defaultFeedSort)
+        props.setProperty("ui_quick_immersive_reader", custom.quickImmersiveReader.toString())
+        props.setProperty("ui_default_immersive_reader", custom.defaultImmersiveReader.toString())
     }
 }

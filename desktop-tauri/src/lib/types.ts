@@ -91,6 +91,8 @@ export interface UserPreferences {
   readerPaperMode?: ReaderPaperMode;
   floatingRefreshButton?: boolean;
   verticalFloorScrubber?: boolean;
+  quickImmersiveReader?: boolean;
+  defaultImmersiveReader?: boolean;
   showSidebarToggleButton?: boolean;
   showTopHeaderToggleButton?: boolean;
   floatingRefreshEdge?: FloatingRefreshEdge;

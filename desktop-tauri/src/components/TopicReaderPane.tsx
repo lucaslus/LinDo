@@ -136,6 +136,8 @@ interface TopicReaderPaneProps {
   expandFloorRepliesByDefault?: boolean;
   flatPostStreamLayout?: boolean;
   verticalFloorScrubber?: boolean;
+  quickImmersiveReader?: boolean;
+  defaultImmersiveReader?: boolean;
   quickSilentBookmark?: boolean;
   showPostSignatures?: boolean;
   playAnimatedSignatures?: boolean;
@@ -976,15 +978,23 @@ const MemoizedPostSignature = React.memo<{
     prev.onCookedClick === next.onCookedClick
 );
 
-function ToolbarTopicTitle({ title }: { title: string }) {
-  const [expanded, setExpanded] = useState(false);
+function ToolbarTopicTitle({
+  title,
+  expanded,
+  onToggle,
+}: {
+  title: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   return (
     <button
       type="button"
+      data-testid="reader-top-title-expand-btn"
       aria-expanded={expanded}
-      title={title}
-      onClick={() => setExpanded(!expanded)}
-      className="min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)]"
+      title={expanded ? "点击收起完整标题 (Esc)" : `${title}\n（点击展开完整标题）`}
+      onClick={onToggle}
+      className="lindo-no-drag min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)] cursor-pointer"
     >
       <span className={expanded ? "line-clamp-6 whitespace-normal [overflow-wrap:anywhere] py-1" : "block truncate"}>
         {title}
@@ -997,6 +1007,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   expandFloorRepliesByDefault = false,
   flatPostStreamLayout = false,
   verticalFloorScrubber = false,
+  quickImmersiveReader = true,
+  defaultImmersiveReader = false,
   quickSilentBookmark = false,
   showPostSignatures = true,
   playAnimatedSignatures = true,
@@ -1381,6 +1393,22 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [floorNavOpen, setFloorNavOpen] = useState(false);
   const floorNavButtonRef = useRef<HTMLButtonElement>(null);
   const [floorInputVal, setFloorInputVal] = useState("1");
+  const [verticalRailPreview, setVerticalRailPreview] = useState<number | null>(null);
+  const [verticalRailInputFocused, setVerticalRailInputFocused] = useState(false);
+  const [verticalRailInputDirty, setVerticalRailInputDirty] = useState(false);
+  const verticalRailTrackRef = useRef<HTMLDivElement | null>(null);
+  const verticalRailDragRef = useRef<{ active: boolean; lastFloor: number }>({
+    active: false,
+    lastFloor: 1,
+  });
+  useEffect(() => {
+    if (!floorNavOpen) {
+      setVerticalRailPreview(null);
+      setVerticalRailInputFocused(false);
+      setVerticalRailInputDirty(false);
+      verticalRailDragRef.current = { active: false, lastFloor: 1 };
+    }
+  }, [floorNavOpen]);
   const postCount = Math.max(1, detail?.postsCount ?? summary?.postsCount ?? 1);
   const lastFloor = useMemo(() => (detail?.posts ?? []).reduce(
     (highest, post) => Math.max(highest, post.postNumber),
@@ -1799,7 +1827,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   } | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
-  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [titleDetailExpanded, setTitleDetailExpanded] = useState(false);
+  useEffect(() => {
+    setTitleDetailExpanded(false);
+  }, [summary?.id, headlineAboveToolbar]);
+  const defaultImmersiveRef = useRef(defaultImmersiveReader);
+  defaultImmersiveRef.current = defaultImmersiveReader;
+  const [immersiveMode, setImmersiveMode] = useState(() =>
+    Boolean(summary && defaultImmersiveReader)
+  );
+  const prevImmersiveTopicIdRef = useRef<number | null>(summary?.id ?? null);
+  useEffect(() => {
+    const nextTopicId = summary?.id ?? null;
+    if (nextTopicId !== prevImmersiveTopicIdRef.current) {
+      prevImmersiveTopicIdRef.current = nextTopicId;
+      const shouldStartImmersive = Boolean(nextTopicId !== null && defaultImmersiveRef.current);
+      setImmersiveMode(shouldStartImmersive);
+      if (!shouldStartImmersive) {
+        setImmersivePopoverOpen(false);
+      }
+    }
+  }, [summary?.id]);
   const autoCollapsedFeedForImmersiveRef = useRef(false);
   const prevImmersiveModeRef = useRef(false);
   const feedCollapsedRef = useRef(feedCollapsed);
@@ -2552,7 +2600,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [detail?.id, detail?.posts, summary?.id, onlyOpFilter, summaryFilter, isFilterSwitching]);
 
   useEffect(() => {
-    if (activeFloorMorePostId === null && activeFloorCopyPostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
+    if (activeFloorMorePostId === null && activeFloorCopyPostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen && !titleDetailExpanded) return;
     const onDocDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (floorNavOpen && !target?.closest("[data-floor-navigation]")) setFloorNavOpen(false);
@@ -2569,6 +2617,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         if (floorNavOpen) {
           setFloorNavOpen(false);
           floorNavButtonRef.current?.focus();
+        }
+        if (titleDetailExpanded) {
+          setTitleDetailExpanded(false);
         }
         setActiveFloorMorePostId(null);
         setActiveFloorCopyPostId(null);
@@ -2607,7 +2658,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       window.removeEventListener("resize", onScrollOrResize);
       scroller?.removeEventListener("scroll", onScrollOrResize);
     };
-  }, [activeFloorMorePostId, activeFloorCopyPostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen]);
+  }, [activeFloorMorePostId, activeFloorCopyPostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen, titleDetailExpanded]);
 
   // Guard Linux WebKitGTK (and all desktops) against GTK's fatal image-missing.png loader when /tmp is full.
   useEffect(() => {
@@ -4060,6 +4111,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }
   };
 
+  const isTitleExpandedInHeader = Boolean(
+    headlineAboveToolbar &&
+      titleDetailExpanded &&
+      topicTitle &&
+      topicTitle !== `话题 #${summary.id}`
+  );
+
   const topBar = (
     <div
       ref={header.ref}
@@ -4067,7 +4125,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       className={`lindo-reader-top-scrim ${winCaptionInset ? "lindo-win-reader-header " : ""}sticky top-0 z-20`}
     >
       <header
-        className="lindo-reader-header-track flex items-center justify-between gap-2 px-3 py-1.5"
+        className="lindo-reader-header-track flex items-center justify-between gap-2 overflow-x-clip px-3 py-1.5"
         style={{ maxWidth: "940px" }}
       >
         <div className={`lindo-glass-pill flex min-h-9 min-w-0 ${onCloseTopic || headlineAboveToolbar ? "flex-1 " : "max-w-full "}items-center gap-2 px-3`} style={{ borderRadius: 18 }}>
@@ -4115,10 +4173,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
           <div
             data-reader-title-region="1"
-            className={`no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap${onCloseTopic || headlineAboveToolbar ? " pr-1" : ""}`}
+            className={
+              isTitleExpandedInHeader
+                ? "no-scrollbar flex min-w-0 flex-1 flex-wrap items-start gap-2 whitespace-normal py-0.5"
+                : `no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap${onCloseTopic || headlineAboveToolbar ? " pr-1" : ""}`
+            }
           >
             {headlineAboveToolbar && topicTitle && topicTitle !== `话题 #${summary.id}` ? (
-              <ToolbarTopicTitle key={summary.id} title={topicTitle} />
+              <ToolbarTopicTitle
+                key={summary.id}
+                title={topicTitle}
+                expanded={titleDetailExpanded}
+                onToggle={() => setTitleDetailExpanded((v) => !v)}
+              />
             ) : !onlyOpFilter && !(summaryFilter && onToggleSummaryFilter) && (
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                 {isPrivateMessage && <LinDoIcons.Mail size={13.5} />}
@@ -4172,7 +4239,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             )}
           </div>
 
-          {headlineAboveToolbar && (
+          {headlineAboveToolbar && !isTitleExpandedInHeader && (
             <button
               type="button"
               data-testid="reader-top-pill-back-to-top"
@@ -4190,7 +4257,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             </button>
           )}
 
-          {onCloseTopic && (
+          {onCloseTopic && !isTitleExpandedInHeader && (
             <button
               type="button"
               aria-label="关闭当前帖子"
@@ -4203,7 +4270,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           )}
         </div>
 
-        <div className="lindo-glass-pill lindo-no-drag flex h-9 shrink-0 items-center gap-0.5 px-1" data-ai-summary-popover="1">
+        <div
+          data-testid="reader-top-actions-capsule"
+          aria-hidden={isTitleExpandedInHeader || undefined}
+          className={`lindo-glass-pill lindo-no-drag flex h-9 shrink-0 items-center gap-0.5 transition-[max-width,opacity,transform,padding,margin] duration-200 ease-out ${
+            isTitleExpandedInHeader
+              ? "pointer-events-none max-w-0 overflow-hidden px-0 -ml-2 opacity-0 translate-x-6 border-transparent"
+              : "px-1 opacity-100 translate-x-0"
+          }`}
+          data-ai-summary-popover="1"
+        >
           {post1Headings.length >= 3 && (
             <button
               type="button"
@@ -7893,142 +7969,369 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           )}
         </div>
 
-        {floorNavOpen && (
-          <div
-            data-floor-navigation=""
-            className="pointer-events-auto absolute bottom-[calc(100%+8px)] right-0 z-30 w-[264px] max-w-full rounded-[13px] p-3 shadow-2xl"
-            style={{
-              backgroundColor: "var(--card-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-          >
+        {floorNavOpen && (() => {
+          const clampedFloorInput = Math.min(lastFloor, Math.max(1, Number(floorInputVal) || 1));
+          const displayFloor = verticalRailPreview ?? clampedFloorInput;
+          const fraction = lastFloor <= 1 ? 0 : Math.min(1, Math.max(0, (displayFloor - 1) / (lastFloor - 1)));
+          const validFloorTyped = Number.isSafeInteger(Number(floorInputVal)) && Number(floorInputVal) >= 1 && /^\d+$/.test(floorInputVal);
+          const resolveVerticalRailFloor = (clientY: number): number => {
+            const el = verticalRailTrackRef.current;
+            if (!el || lastFloor <= 1) return 1;
+            const rect = el.getBoundingClientRect();
+            const height = rect.height > 0 ? rect.height : 152;
+            const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / height));
+            return Math.min(lastFloor, Math.max(1, 1 + Math.round(ratio * (lastFloor - 1))));
+          };
+          return (
             <div
-              className="flex items-center justify-between text-[12px] font-medium"
-              style={{ color: "var(--ink-secondary)" }}
+              data-floor-navigation=""
+              className="pointer-events-none absolute bottom-[calc(100%+10px)] right-0 z-30 flex items-center gap-2"
             >
-              <span>跳转至指定楼层</span>
-              <span className="font-semibold tabular-nums" style={{ color: "var(--brand-gold)" }}>
-                #{floorInputVal} / {lastFloor}
-              </span>
+              {verticalRailPreview !== null && (
+                <div
+                  data-testid="reader-vertical-floor-preview"
+                  className="pointer-events-none rounded-full px-2.5 py-1 text-[11.5px] font-bold tabular-nums whitespace-nowrap w-max"
+                  style={{
+                    backgroundColor: "color-mix(in srgb, var(--card-surface) 88%, transparent)",
+                    backdropFilter: "blur(16px) saturate(160%)",
+                    WebkitBackdropFilter: "blur(16px) saturate(160%)",
+                    border: "0.65px solid color-mix(in srgb, var(--brand-gold) 45%, transparent)",
+                    color: "var(--brand-gold)",
+                    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.2)",
+                  }}
+                >
+                  #{verticalRailPreview} 楼
+                </div>
+              )}
+
+              <div
+                data-testid="reader-vertical-floor-rail"
+                data-floor-navigation=""
+                className="pointer-events-auto flex w-[58px] flex-col items-center gap-1 px-1.5 py-2.5 select-none"
+                style={{
+                  height: "auto",
+                  borderRadius: 29,
+                  backdropFilter: "blur(18px) saturate(165%)",
+                  WebkitBackdropFilter: "blur(18px) saturate(165%)",
+                  backgroundColor: "color-mix(in srgb, var(--card-surface) 84%, transparent)",
+                  border: "0.65px solid color-mix(in srgb, var(--ink-secondary) 22%, transparent)",
+                  boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectFloor(1)}
+                  className="lindo-interactive flex h-6 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  首楼
+                </button>
+
+                <div className="mt-0.5 flex w-full flex-col items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="楼层号"
+                    data-testid="reader-vertical-floor-input"
+                    value={floorInputVal}
+                    onFocus={(e) => {
+                      setVerticalRailInputFocused(true);
+                      e.currentTarget.select();
+                    }}
+                    onBlur={() => setVerticalRailInputFocused(false)}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/[^\d]/g, "").slice(0, 10);
+                      setFloorInputVal(next);
+                      setVerticalRailInputDirty(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        selectFloor(Number(e.currentTarget.value));
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setFloorNavOpen(false);
+                        floorNavButtonRef.current?.focus();
+                      }
+                    }}
+                    className={`h-6 w-full min-w-0 rounded-lg bg-transparent px-1 text-center font-bold tabular-nums outline-none ${
+                      floorInputVal.length >= 5 ? "text-[9.5px]" : "text-[11px]"
+                    }`}
+                    style={{
+                      backgroundColor: verticalRailInputFocused
+                        ? "var(--card-surface)"
+                        : "color-mix(in srgb, var(--subtle-surface) 65%, transparent)",
+                      border: verticalRailInputFocused
+                        ? "0.65px solid var(--brand-gold)"
+                        : "0.5px solid var(--hairline)",
+                      color: "var(--ink-primary)",
+                    }}
+                  />
+                  <span
+                    className="text-[9.5px] leading-[11px]"
+                    style={{ color: "var(--ink-tertiary)" }}
+                    aria-hidden="true"
+                  >
+                    /
+                  </span>
+                  <span
+                    data-testid="reader-vertical-floor-total"
+                    className={`${lastFloor >= 10000 ? "text-[9.5px]" : "text-[10.5px]"} leading-[13px] font-semibold tabular-nums whitespace-nowrap`}
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    {lastFloor}
+                  </span>
+                </div>
+
+                {(verticalRailInputFocused || verticalRailInputDirty) && (
+                  <button
+                    type="button"
+                    data-testid="reader-vertical-floor-go-btn"
+                    onClick={() => selectFloor(Number(floorInputVal))}
+                    disabled={!validFloorTyped}
+                    className="lindo-interactive flex h-5 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10px] font-bold whitespace-nowrap cursor-pointer disabled:opacity-45"
+                    style={{
+                      backgroundColor: "var(--active-chip-bg)",
+                      color: "var(--active-chip-text)",
+                    }}
+                  >
+                    前往
+                  </button>
+                )}
+
+                {lastFloor > 1 && (
+                  <>
+                    <div
+                      aria-hidden="true"
+                      className="my-1 h-[0.5px] w-6"
+                      style={{ backgroundColor: "var(--hairline)" }}
+                    />
+                    <div
+                      ref={verticalRailTrackRef}
+                      data-testid="reader-vertical-floor-track"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        const next = resolveVerticalRailFloor(e.clientY);
+                        verticalRailDragRef.current = { active: true, lastFloor: next };
+                        setVerticalRailPreview(next);
+                        setFloorInputVal(String(next));
+                        setVerticalRailInputDirty(false);
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore synthetic test events
+                        }
+                      }}
+                      onPointerMove={(e) => {
+                        if (!verticalRailDragRef.current.active) return;
+                        const next = resolveVerticalRailFloor(e.clientY);
+                        verticalRailDragRef.current.lastFloor = next;
+                        setVerticalRailPreview(next);
+                        setFloorInputVal(String(next));
+                      }}
+                      onPointerUp={(e) => {
+                        if (!verticalRailDragRef.current.active) return;
+                        const target = verticalRailDragRef.current.lastFloor;
+                        verticalRailDragRef.current.active = false;
+                        setVerticalRailPreview(null);
+                        try {
+                          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                        } catch {
+                          // ignore
+                        }
+                        const mode = target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest";
+                        selectFloor(target, mode);
+                      }}
+                      onPointerCancel={() => {
+                        verticalRailDragRef.current.active = false;
+                        setVerticalRailPreview(null);
+                      }}
+                      onWheel={(e) => {
+                        if (lastFloor <= 1) return;
+                        e.preventDefault();
+                        const cur = Math.min(lastFloor, Math.max(1, Number(floorInputVal) || currentVisibleFloor || 1));
+                        const step = Math.max(1, Math.round(lastFloor / 30));
+                        const next = Math.min(lastFloor, Math.max(1, cur + (e.deltaY > 0 ? step : -step)));
+                        setFloorInputVal(String(next));
+                        setVerticalRailInputDirty(true);
+                      }}
+                      className="relative flex h-[152px] w-9 cursor-pointer touch-none items-start justify-center"
+                    >
+                      <div
+                        className="relative h-full w-[5px] rounded-full"
+                        style={{
+                          backgroundColor: "color-mix(in srgb, var(--ink-tertiary) 24%, transparent)",
+                        }}
+                      >
+                        <div
+                          className="absolute left-0 right-0 top-0 rounded-full"
+                          style={{
+                            height: `${Math.round(fraction * 1000) / 10}%`,
+                            backgroundColor: "color-mix(in srgb, var(--brand-gold) 85%, transparent)",
+                          }}
+                        />
+                        <div
+                          className="absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 rounded-full shadow-md"
+                          style={{
+                            top: `${Math.round(fraction * 1000) / 10}%`,
+                            backgroundColor: "var(--brand-gold)",
+                            border: "1.5px solid var(--card-surface)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="sr-only">
+                      <input
+                        type="range"
+                        aria-label="选择楼层"
+                        min={1}
+                        max={lastFloor}
+                        value={clampedFloorInput}
+                        onChange={(e) => setFloorInputVal(e.target.value)}
+                        onPointerUp={(e) => selectFloor(Number(e.currentTarget.value), "nearest")}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            selectFloor(Number(e.currentTarget.value), "nearest");
+                          }
+                        }}
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="my-1 h-[0.5px] w-6"
+                      style={{ backgroundColor: "var(--hairline)" }}
+                    />
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => selectFloor(lastFloor, "last")}
+                  className="lindo-interactive flex h-6 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  末楼
+                </button>
+              </div>
             </div>
-            <input
-              type="range"
-              aria-label="选择楼层"
-              min={1}
-              max={lastFloor}
-              value={Number(floorInputVal) || 1}
-              onChange={(e) => setFloorInputVal(e.target.value)}
-              onPointerUp={(e) => selectFloor(e.currentTarget.valueAsNumber, "nearest")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  selectFloor(e.currentTarget.valueAsNumber, "nearest");
-                }
-              }}
-              className="mt-2.5 w-full accent-amber-400 cursor-pointer"
-            />
-            <div className="mt-2.5 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => selectFloor(1)}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  color: "var(--ink-secondary)",
-                }}
-              >
-                首楼
-              </button>
-              <input
-                type="number"
-                aria-label="楼层号"
-                min={1}
-                max={lastFloor}
-                value={floorInputVal}
-                onChange={(e) => setFloorInputVal(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    selectFloor(e.currentTarget.valueAsNumber);
-                  }
-                }}
-                className="h-7 min-w-0 flex-1 rounded-md bg-transparent px-2 text-center text-[12px] tabular-nums outline-none"
-                style={{
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-primary)",
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => selectFloor(Number(floorInputVal))}
-                disabled={!Number.isSafeInteger(Number(floorInputVal)) || Number(floorInputVal) < 1}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-semibold cursor-pointer disabled:opacity-45"
-                style={{
-                  backgroundColor: "var(--active-chip-bg)",
-                  color: "var(--active-chip-text)",
-                }}
-              >
-                跳转
-              </button>
-              <button
-                type="button"
-                onClick={() => selectFloor(lastFloor, "last")}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  color: "var(--ink-secondary)",
-                }}
-              >
-                末楼
-              </button>
-            </div>
-          </div>
-        )}
-        {!hideQuickReplyBar && (
-          <button
-            type="button"
-            data-testid="reader-quick-reply-btn"
-            disabled={isReplyLocked}
-            onClick={() => {
-              if (!isAuthorized) {
-                onRequestGuestLogin("登录后回复话题", "登录后回到原帖", {kind:"reply",topic:summary.id});
-                return;
-              }
-              onOpenComposer({
-                action: "REPLY",
-                topicId: summary.id,
-                topicTitle: detail?.title || summary.title,
-                replyToUsername: resolvedTopicOp.username || undefined,
-                replyToDisplayName: resolvedTopicOp.displayName || undefined,
-                replyToAvatarTemplate: resolvedTopicOp.avatarTemplate || undefined,
-                replyToAnimatedAvatar: resolvedTopicOp.animatedAvatar,
-              });
-            }}
-            title={replyLabel}
-            aria-label={replyLabel}
-            className={
-              showLotteryQuickReplyPill
-                ? "lindo-reader-glass gap-1.5 px-3 text-[12px] font-medium whitespace-nowrap"
-                : "lindo-reader-glass aspect-square"
+          );
+        })()}
+        {!hideQuickReplyBar && (() => {
+          const openQuickReply = () => {
+            if (!isAuthorized) {
+              onRequestGuestLogin("登录后回复话题", "登录后回到原帖", { kind: "reply", topic: summary.id });
+              return;
             }
-          >
-            {isReplyLocked ? (
-              <LinDoIcons.Lock size={16} />
-            ) : showLotteryQuickReplyPill ? (
-              <>
-                <LinDoIcons.Edit size={15} />
-                <span>{lotteryQuickReplyBadge}</span>
-              </>
-            ) : (
-              <LinDoIcons.Edit size={18} />
-            )}
-          </button>
-        )}
+            onOpenComposer({
+              action: "REPLY",
+              topicId: summary.id,
+              topicTitle: detail?.title || summary.title,
+              replyToUsername: resolvedTopicOp.username || undefined,
+              replyToDisplayName: resolvedTopicOp.displayName || undefined,
+              replyToAvatarTemplate: resolvedTopicOp.avatarTemplate || undefined,
+              replyToAnimatedAvatar: resolvedTopicOp.animatedAvatar,
+            });
+          };
+          if (quickImmersiveReader) {
+            return (
+              <div
+                data-testid="reader-bottom-action-capsule"
+                className={`lindo-reader-glass pointer-events-auto overflow-hidden p-0 whitespace-nowrap w-max select-none ${
+                  immersiveMode ? "opacity-65 transition-opacity hover:opacity-100" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="reader-quick-immersive-btn"
+                  aria-label={immersiveMode ? "退出沉浸阅读" : "沉浸阅读"}
+                  aria-pressed={immersiveMode}
+                  title={immersiveMode ? "退出沉浸阅读 (Ctrl+Alt+R)" : "沉浸阅读 (Ctrl+Alt+R)"}
+                  onClick={() => {
+                    const next = !immersiveMode;
+                    setImmersiveMode(next);
+                    if (!next) setImmersivePopoverOpen(false);
+                  }}
+                  className="lindo-interactive inline-flex h-full w-[36px] shrink-0 items-center justify-center overflow-hidden cursor-pointer"
+                  style={{
+                    color: immersiveMode ? "var(--brand-gold)" : "var(--ink-primary)",
+                  }}
+                >
+                  <LinDoIcons.BookOpen size={16.5} />
+                </button>
+                <span
+                  aria-hidden="true"
+                  className="h-[15px] w-[0.5px] shrink-0"
+                  style={{ backgroundColor: "var(--hairline)" }}
+                />
+                <button
+                  type="button"
+                  data-testid="reader-quick-reply-btn"
+                  disabled={isReplyLocked}
+                  onClick={openQuickReply}
+                  title={replyLabel}
+                  aria-label={replyLabel}
+                  className={
+                    showLotteryQuickReplyPill
+                      ? "lindo-interactive inline-flex h-full shrink-0 items-center gap-1.5 overflow-hidden px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45"
+                      : "lindo-interactive inline-flex h-full w-[38px] shrink-0 items-center justify-center overflow-hidden cursor-pointer disabled:opacity-45"
+                  }
+                >
+                  {isReplyLocked ? (
+                    <LinDoIcons.Lock size={16} />
+                  ) : showLotteryQuickReplyPill ? (
+                    <>
+                      <LinDoIcons.Edit size={15} />
+                      <span>{lotteryQuickReplyBadge}</span>
+                    </>
+                  ) : (
+                    <LinDoIcons.Edit size={17.5} />
+                  )}
+                </button>
+              </div>
+            );
+          }
+          return (
+            <button
+              type="button"
+              data-testid="reader-quick-reply-btn"
+              disabled={isReplyLocked}
+              onClick={openQuickReply}
+              title={replyLabel}
+              aria-label={replyLabel}
+              className={
+                showLotteryQuickReplyPill
+                  ? "lindo-reader-glass gap-1.5 px-3 text-[12px] font-medium whitespace-nowrap"
+                  : "lindo-reader-glass aspect-square"
+              }
+            >
+              {isReplyLocked ? (
+                <LinDoIcons.Lock size={16} />
+              ) : showLotteryQuickReplyPill ? (
+                <>
+                  <LinDoIcons.Edit size={15} />
+                  <span>{lotteryQuickReplyBadge}</span>
+                </>
+              ) : (
+                <LinDoIcons.Edit size={18} />
+              )}
+            </button>
+          );
+        })()}
       </div>
 
       <VerticalFloorScrubber
-        enabled={Boolean(verticalFloorScrubber && detail && !isLoading && lastFloor > 1)}
+        enabled={Boolean(verticalFloorScrubber && !floorNavOpen && detail && !isLoading && lastFloor > 1)}
         currentFloor={currentVisibleFloor}
         totalFloors={lastFloor}
         onJump={(target) => selectFloor(target, target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest")}

@@ -216,6 +216,8 @@ const DEFAULT_PREFS: UserPreferences = {
   compactAdjacentReplyQuote: true,
   floatingRefreshButton: false,
   verticalFloorScrubber: false,
+  quickImmersiveReader: true,
+  defaultImmersiveReader: false,
   showSidebarToggleButton: false,
   showTopHeaderToggleButton: false,
   floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
@@ -271,6 +273,8 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   merged.rememberReadingFloor = true;
   merged.compactAdjacentReplyQuote = true;
   merged.verticalFloorScrubber = Boolean(merged.verticalFloorScrubber);
+  merged.quickImmersiveReader = merged.quickImmersiveReader !== false;
+  merged.defaultImmersiveReader = Boolean(merged.defaultImmersiveReader);
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
@@ -5709,6 +5713,8 @@ export const App: React.FC = () => {
                       expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
                       flatPostStreamLayout={preferences.flatPostStreamLayout === true}
                       verticalFloorScrubber={preferences.verticalFloorScrubber === true}
+                      quickImmersiveReader={preferences.quickImmersiveReader !== false}
+                      defaultImmersiveReader={preferences.defaultImmersiveReader === true}
                       quickSilentBookmark={preferences.quickSilentBookmark === true}
                       showPostSignatures={preferences.showPostSignatures !== false}
                       playAnimatedSignatures={
@@ -6061,6 +6067,8 @@ export const App: React.FC = () => {
                   expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
                   flatPostStreamLayout={preferences.flatPostStreamLayout === true}
                   verticalFloorScrubber={preferences.verticalFloorScrubber === true}
+                  quickImmersiveReader={preferences.quickImmersiveReader !== false}
+                  defaultImmersiveReader={preferences.defaultImmersiveReader === true}
                   quickSilentBookmark={preferences.quickSilentBookmark === true}
                   showPostSignatures={preferences.showPostSignatures !== false}
                   playAnimatedSignatures={

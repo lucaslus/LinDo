@@ -293,6 +293,8 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly)
         .putString("ui_color_scheme_preset", custom.colorSchemePreset.key)
         .putString("ui_default_feed_sort", custom.defaultFeedSort)
+        .putBoolean("ui_quick_immersive_reader", custom.quickImmersiveReader)
+        .putBoolean("ui_default_immersive_reader", custom.defaultImmersiveReader)
         .apply()
 }
 
@@ -324,7 +326,9 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         lockPhonePortrait = prefs.getBoolean("ui_lock_phone_portrait", false),
         pendingFeedNewTopicsOnly = prefs.getBoolean("ui_pending_feed_new_topics_only", false),
         colorSchemePreset = prefs.getString("ui_color_scheme_preset", null),
-        defaultFeedSort = prefs.getString("ui_default_feed_sort", null)
+        defaultFeedSort = prefs.getString("ui_default_feed_sort", null),
+        quickImmersiveReader = prefs.getBoolean("ui_quick_immersive_reader", true),
+        defaultImmersiveReader = prefs.getBoolean("ui_default_immersive_reader", false)
     )
 }
 

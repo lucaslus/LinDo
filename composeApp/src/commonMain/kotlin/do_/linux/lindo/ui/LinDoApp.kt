@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -10925,7 +10926,9 @@ internal fun CommunityTopicReaderPane(
 ) {
     val basePalette = LocalPalette.current
     val customPrefs = CommunityCustomization.preferences
-    var immersiveReaderActive by remember(summary?.id) { mutableStateOf(false) }
+    var immersiveReaderActive by remember(summary?.id) {
+        mutableStateOf(summary != null && customPrefs.defaultImmersiveReader)
+    }
     var showImmersiveTypographySheet by remember(summary?.id) { mutableStateOf(false) }
     var showTopicExportSheet by remember(summary?.id) { mutableStateOf(false) }
     val immersiveStyle = remember(
@@ -11758,6 +11761,9 @@ internal fun CommunityTopicReaderPane(
             showAiSummaryPanel = false
         }
     }
+    BackNavigationBridge.Handler(enabled = showFloorNavigator && isAndroidRuntime) {
+        showFloorNavigator = false
+    }
     val showCollapsedTitleInTopBar by remember(readerListState) {
         derivedStateOf {
             readerListState.firstVisibleItemIndex > 0 || readerListState.firstVisibleItemScrollOffset > 220
@@ -12293,7 +12299,7 @@ internal fun CommunityTopicReaderPane(
                 fetchingJumpWindow = floorJumpState.fetchingJumpWindow,
                 visibleFloorProvider = { visibleFloorState.value },
                 totalFloorCount = totalFloorCount,
-                onClick = { showFloorNavigator = true },
+                onClick = { showFloorNavigator = !showFloorNavigator },
                 onQuickJumpFloor = { targetFloor ->
                     resumedFloorBanner = null
                     jumpToFloor(targetFloor, exact = targetFloor == 1 || targetFloor >= totalFloorCount)
@@ -12317,6 +12323,7 @@ internal fun CommunityTopicReaderPane(
     }
 
     var readerTopOverlayHeightPx by remember { mutableIntStateOf(0) }
+    var readerCollapsedTopOverlayHeightPx by remember { mutableIntStateOf(0) }
     val readerStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val readerTopClearance = if (!floatingActions) {
         0.dp
@@ -12324,6 +12331,13 @@ internal fun CommunityTopicReaderPane(
         with(readerDensity) { readerTopOverlayHeightPx.toDp() }
     } else {
         readerStatusTopInset + 54.dp
+    }
+    val readerListTopClearance = if (!floatingActions) {
+        0.dp
+    } else if (readerCollapsedTopOverlayHeightPx > 0) {
+        with(readerDensity) { readerCollapsedTopOverlayHeightPx.toDp() }
+    } else {
+        readerTopClearance
     }
 
     fun handleTopBookmarkClick() {
@@ -12491,7 +12505,11 @@ internal fun CommunityTopicReaderPane(
                 showTopMoreMenu = showTopMoreMenu,
                 onBack = onBack,
                 onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
-                onToggleExpandTitle = { expandTopBarTitle = !expandTopBarTitle },
+                onToggleExpandTitle = {
+                    val nextExpanded = !expandTopBarTitle
+                    expandTopBarTitle = nextExpanded
+                    if (nextExpanded) showTopMoreMenu = false
+                },
                 onCloseTopic = onCloseTopic,
                 onRefreshClick = { refreshTopicInPlace(fromPull = false) },
                 onBookmarkClick = ::handleTopBookmarkClick,
@@ -12556,7 +12574,7 @@ internal fun CommunityTopicReaderPane(
             contentPadding = PaddingValues(
                 start = effectiveHorizontalInset,
                 end = effectiveHorizontalInset,
-                top = readerTopClearance,
+                top = readerListTopClearance,
                 bottom = when {
                 !floatingActions || isTopicImeVisible -> 24.dp
                 showReaderActions -> maxOf(navigationDockHeight, controlsBottom + floatingActionsHeight) + ReaderActionMargin
@@ -13291,6 +13309,7 @@ internal fun CommunityTopicReaderPane(
         }
         VerticalFloorScrubber(
             enabled = CommunityCustomization.preferences.verticalFloorScrubber &&
+                !showFloorNavigator &&
                 !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter && !floorJumpState.fetchingJumpWindow,
             currentFloor = visibleFloorState.value,
             totalFloors = totalFloorCount,
@@ -13491,7 +13510,10 @@ internal fun CommunityTopicReaderPane(
                 onBack = onBack,
                 onOpenSettings = { showImmersiveTypographySheet = true },
                 onExitImmersive = { immersiveReaderActive = false },
-                onTopOverlayHeightPx = { readerTopOverlayHeightPx = it }
+                onTopOverlayHeightPx = {
+                    readerTopOverlayHeightPx = it
+                    readerCollapsedTopOverlayHeightPx = it
+                }
             )
         } else {
             TopicReaderFloatingTopBar(
@@ -13511,12 +13533,17 @@ internal fun CommunityTopicReaderPane(
                 readerLastRefreshFailed = readerLastRefreshFailed,
                 isBookmarked = isBookmarked,
                 showTopMoreMenu = showTopMoreMenu,
-                onTopOverlayHeightPx = { readerTopOverlayHeightPx = it },
+                onTopOverlayHeightsPx = { liveHeightPx, collapsedHeightPx ->
+                    readerTopOverlayHeightPx = liveHeightPx
+                    readerCollapsedTopOverlayHeightPx = collapsedHeightPx
+                },
                 onBack = onBack,
                 onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
                 onTitlePillClick = {
                     if (showCollapsedTitleInTopBar) {
-                        expandTopBarTitle = !expandTopBarTitle
+                        val nextExpanded = !expandTopBarTitle
+                        expandTopBarTitle = nextExpanded
+                        if (nextExpanded) showTopMoreMenu = false
                     } else {
                         scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
                     }
@@ -13538,7 +13565,33 @@ internal fun CommunityTopicReaderPane(
                     .align(Alignment.BottomEnd)
                     .padding(end = ReaderActionMargin, bottom = controlsBottom)
             ) {
-                floorCounter(Modifier.floatingGlass(palette))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    floorCounter(Modifier.floatingGlass(palette))
+                    if (customPrefs.quickImmersiveReader) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("reader_quick_immersive_btn")
+                                .floatingGlass(palette, CircleShape)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    showFloorNavigator = false
+                                    immersiveReaderActive = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.BookOpen,
+                                contentDescription = "退出沉浸阅读",
+                                tint = palette.brandGold,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
             }
         } else {
             TopicReaderFloatingBottomActions(
@@ -13555,6 +13608,7 @@ internal fun CommunityTopicReaderPane(
                 isTopicArchived = isTopicArchived,
                 readerAuthorized = readerAuthorized,
                 lotteryReplyLabel = lotteryReplyLabel,
+                showQuickImmersive = customPrefs.quickImmersiveReader,
                 jumpControlsEnabled = !floorJumpState.fetchingJumpWindow && !changingReaderFilter,
                 onFloatingActionsWidth = onFloatingActionsWidth,
                 onFloatingActionsHeight = { floatingActionsHeight = it },
@@ -13568,6 +13622,11 @@ internal fun CommunityTopicReaderPane(
                     jumpToFloor(firstReplyFloor, returnTo = 1)
                 },
                 onQuickEditMainPost = ::triggerQuickEditMainPost,
+                onToggleImmersiveReader = {
+                    showTopMoreMenu = false
+                    showFloorNavigator = false
+                    immersiveReaderActive = true
+                },
                 onOpenTopicReply = ::openTopicReply,
                 floorCounter = floorCounter
             )
@@ -13588,7 +13647,21 @@ internal fun CommunityTopicReaderPane(
                 onExportFeedback = { msg -> readerActionNotice = msg }
             )
         }
-        if (showFloorNavigator) {
+        if (floatingActions) {
+            TopicVerticalGlassFloorRail(
+                visible = showFloorNavigator,
+                currentFloor = visibleFloorState.value,
+                lastFloor = totalFloorCount,
+                topClearance = readerTopClearance,
+                bottomClearance = if (showReaderActions) controlsBottom + floatingActionsHeight + 10.dp else controlsBottom + 8.dp,
+                endMargin = ReaderActionMargin,
+                onDismiss = { showFloorNavigator = false },
+                onJump = { number, exact ->
+                    resumedFloorBanner = null
+                    jumpToFloor(number, exact = exact)
+                }
+            )
+        } else if (showFloorNavigator) {
         TopicFloorNavigator(
             currentFloor = visibleFloorState.value,
             lastFloor = totalFloorCount,
@@ -13928,7 +14001,7 @@ internal fun CommunityTopicReaderPane(
 }
 
 @Composable
-private fun TopicReaderDesktopTopBar(
+internal fun TopicReaderDesktopTopBar(
     topicId: Int,
     horizontalCenterInset: Dp,
     showBackButton: Boolean,
@@ -13954,121 +14027,102 @@ private fun TopicReaderDesktopTopBar(
     secondaryStrips: @Composable () -> Unit
 ) {
     val palette = LocalPalette.current
-    Row(
+    val collapsedModeLabel = when (filterMode) {
+        TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
+        TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
+        TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
+    }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .background(palette.cardSurface)
+            .clipToBounds()
             .padding(
                 start = 12.dp + horizontalCenterInset,
                 end = 12.dp + horizontalCenterInset,
                 top = if (onToggleFeedPaneCollapse == null) 6.dp else 0.dp,
                 bottom = if (onToggleFeedPaneCollapse == null) 6.dp else 0.dp
             ),
-        verticalAlignment = if (showCollapsedTitleInTopBar) Alignment.Top else Alignment.CenterVertically
+        contentAlignment = if (showCollapsedTitleInTopBar) Alignment.TopStart else Alignment.CenterStart
     ) {
-        if (showBackButton) {
-            TonalCircleIconButton(
-                icon = LinDoIcons.ArrowLeft,
-                contentDescription = LinDoCommonCopy.BACK.text,
-                tint = palette.inkPrimary,
-                onClick = onBack
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-        } else if (onToggleFeedPaneCollapse != null) {
-            FeedPaneCollapseHeaderButton(
-                isFeedPaneCollapsed = isFeedPaneCollapsed,
-                onClick = onToggleFeedPaneCollapse
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-
-        if (showCollapsedTitleInTopBar) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onToggleExpandTitle)
-                    .padding(top = 6.dp, bottom = 4.dp)
-            ) {
-                Text(
-                    text = resolvedTitle,
-                    fontSize = 14.8.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.inkPrimary,
-                    maxLines = if (expandTopBarTitle) 6 else 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        ExpandableDesktopReaderTopBarRow(
+            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
+            expandTopBarTitle = expandTopBarTitle,
+            resolvedTitle = resolvedTitle,
+            collapsedModeLabel = collapsedModeLabel,
+            leadingGap = if (showBackButton) 6.dp else 8.dp,
+            retreatExtraOffset = 16.dp + horizontalCenterInset,
+            onToggleExpandTitle = onToggleExpandTitle,
+            leadingButton = when {
+                showBackButton -> ({
+                    TonalCircleIconButton(
+                        icon = LinDoIcons.ArrowLeft,
+                        contentDescription = LinDoCommonCopy.BACK.text,
+                        tint = palette.inkPrimary,
+                        onClick = onBack
+                    )
+                })
+                onToggleFeedPaneCollapse != null -> ({
+                    FeedPaneCollapseHeaderButton(
+                        isFeedPaneCollapsed = isFeedPaneCollapsed,
+                        onClick = onToggleFeedPaneCollapse
+                    )
+                })
+                else -> null
+            },
+            trailingActions = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onCloseTopic != null) {
+                        ReaderCloseButton(size = 36.dp, onClick = onCloseTopic)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("reader_refresh_btn")
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(enabled = !isReaderRefreshing, onClick = onRefreshClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LinDoRefreshActionIcon(
+                            isRefreshing = isReaderRefreshing,
+                            contentDescription = LinDoCommonCopy.REFRESH.text,
+                            size = 18.5.dp,
+                            tint = palette.inkSecondary,
+                            refreshingTint = palette.brandGold,
+                            failed = readerLastRefreshFailed || hasLoadError,
+                            resetKey = topicId
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    ReaderPinTopicButton(
+                        metadata = pinMetadata,
+                        hasLoadedDetail = hasLoadedDetail
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    TonalCircleIconButton(
+                        icon = if (isBookmarked) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
+                        contentDescription = LinDoReaderCopy.BOOKMARK_ACTION.text,
+                        tint = if (isBookmarked) palette.brandGold else palette.inkSecondary,
+                        onClick = onBookmarkClick
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    TonalCircleIconButton(
+                        icon = LinDoIcons.MoreHoriz,
+                        contentDescription = LinDoReaderCopy.MORE_ACTIONS_DESC.text,
+                        tint = if (showTopMoreMenu) palette.brandGold else palette.inkSecondary,
+                        onClick = onToggleMoreMenu
+                    )
+                }
             }
-        } else {
-            Text(
-                when (filterMode) {
-                    TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
-                    TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
-                    TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
-                },
-                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary,
-                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        if (onCloseTopic != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            ReaderCloseButton(size = 36.dp, onClick = onCloseTopic)
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .testTag("reader_refresh_btn")
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(enabled = !isReaderRefreshing, onClick = onRefreshClick),
-            contentAlignment = Alignment.Center
-        ) {
-            LinDoRefreshActionIcon(
-                isRefreshing = isReaderRefreshing,
-                contentDescription = LinDoCommonCopy.REFRESH.text,
-                size = 18.5.dp,
-                tint = palette.inkSecondary,
-                refreshingTint = palette.brandGold,
-                failed = readerLastRefreshFailed || hasLoadError,
-                resetKey = topicId
-            )
-        }
-
-        Spacer(modifier = Modifier.width(2.dp))
-
-        ReaderPinTopicButton(
-            metadata = pinMetadata,
-            hasLoadedDetail = hasLoadedDetail
-        )
-
-        Spacer(modifier = Modifier.width(2.dp))
-
-        TonalCircleIconButton(
-            icon = if (isBookmarked) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
-            contentDescription = LinDoReaderCopy.BOOKMARK_ACTION.text,
-            tint = if (isBookmarked) palette.brandGold else palette.inkSecondary,
-            onClick = onBookmarkClick
-        )
-
-        Spacer(modifier = Modifier.width(2.dp))
-
-        TonalCircleIconButton(
-            icon = LinDoIcons.MoreHoriz,
-            contentDescription = LinDoReaderCopy.MORE_ACTIONS_DESC.text,
-            tint = if (showTopMoreMenu) palette.brandGold else palette.inkSecondary,
-            onClick = onToggleMoreMenu
         )
     }
     secondaryStrips()
 }
 
 @Composable
-private fun TopicReaderFloatingTopBar(
+internal fun TopicReaderFloatingTopBar(
     modifier: Modifier,
     topicId: Int,
     horizontalCenterInset: Dp,
@@ -14085,7 +14139,7 @@ private fun TopicReaderFloatingTopBar(
     readerLastRefreshFailed: Boolean,
     isBookmarked: Boolean,
     showTopMoreMenu: Boolean,
-    onTopOverlayHeightPx: (Int) -> Unit,
+    onTopOverlayHeightsPx: (liveHeightPx: Int, collapsedHeightPx: Int) -> Unit,
     onBack: () -> Unit,
     onToggleFeedPaneCollapse: (() -> Unit)?,
     onTitlePillClick: () -> Unit,
@@ -14096,10 +14150,20 @@ private fun TopicReaderFloatingTopBar(
     secondaryStrips: @Composable () -> Unit
 ) {
     val palette = LocalPalette.current
+    val extraHeightHolder = remember { ReaderTopBarExtraHeightHolder() }
+    val collapsedModeLabel = when (filterMode) {
+        TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
+        TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
+        TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .onSizeChanged { onTopOverlayHeightPx(it.height) }
+            .clipToBounds()
+            .onSizeChanged {
+                val extraPx = extraHeightHolder.value.coerceIn(0, it.height)
+                onTopOverlayHeightsPx(it.height, it.height - extraPx)
+            }
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(
                 start = ReaderActionMargin + horizontalCenterInset,
@@ -14110,131 +14174,90 @@ private fun TopicReaderFloatingTopBar(
             .testTag("topic_reader_top_glass_bar"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = if (showCollapsedTitleInTopBar && expandTopBarTitle) Alignment.Top else Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (showBackButton) {
-                IconButton(
-                    onClick = onBack,
+        ExpandableFloatingReaderTopBarRow(
+            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
+            expandTopBarTitle = expandTopBarTitle,
+            resolvedTitle = resolvedTitle,
+            collapsedModeLabel = collapsedModeLabel,
+            retreatExtraOffset = 16.dp + horizontalCenterInset,
+            extraHeightHolder = extraHeightHolder,
+            onTitlePillClick = onTitlePillClick,
+            leadingButton = when {
+                showBackButton -> ({
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .floatingGlass(palette, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.ArrowLeft,
+                            contentDescription = LinDoCommonCopy.BACK.text,
+                            modifier = Modifier.size(19.dp),
+                            tint = palette.inkPrimary
+                        )
+                    }
+                })
+                onToggleFeedPaneCollapse != null -> ({
+                    FeedPaneCollapseHeaderButton(
+                        isFeedPaneCollapsed = isFeedPaneCollapsed,
+                        onClick = onToggleFeedPaneCollapse,
+                        modifier = Modifier.size(42.dp)
+                    )
+                })
+                else -> null
+            },
+            closeButton = onCloseTopic?.let { close ->
+                { ReaderCloseButton(size = 32.dp, onClick = close) }
+            },
+            trailingCapsule = {
+                Row(
                     modifier = Modifier
-                        .size(42.dp)
+                        .height(42.dp)
                         .floatingGlass(palette, CircleShape)
-                ) {
-                    Icon(
-                        imageVector = LinDoIcons.ArrowLeft,
-                        contentDescription = LinDoCommonCopy.BACK.text,
-                        modifier = Modifier.size(19.dp),
-                        tint = palette.inkPrimary
-                    )
-                }
-            } else if (onToggleFeedPaneCollapse != null) {
-                FeedPaneCollapseHeaderButton(
-                    isFeedPaneCollapsed = isFeedPaneCollapsed,
-                    onClick = onToggleFeedPaneCollapse,
-                    modifier = Modifier.size(42.dp)
-                )
-            }
-
-            val centerGlassShape = if (showCollapsedTitleInTopBar && expandTopBarTitle) {
-                RoundedCornerShape(20.dp)
-            } else {
-                CircleShape
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 42.dp)
-                    .floatingGlass(palette, shape = centerGlassShape)
-                    .clip(centerGlassShape)
-                    .clickable(onClick = onTitlePillClick)
-                    .padding(
-                        start = 14.dp,
-                        end = if (onCloseTopic != null) 6.dp else 14.dp,
-                        top = if (showCollapsedTitleInTopBar && expandTopBarTitle) 9.dp else 0.dp,
-                        bottom = if (showCollapsedTitleInTopBar && expandTopBarTitle) 9.dp else 0.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (showCollapsedTitleInTopBar) {
-                    Text(
-                        text = resolvedTitle,
-                        fontSize = 14.2.sp,
-                        lineHeight = 19.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.inkPrimary,
-                        maxLines = if (expandTopBarTitle) 6 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Text(
-                        text = when (filterMode) {
-                            TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
-                            TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
-                            TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (onCloseTopic != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    ReaderCloseButton(size = 32.dp, onClick = onCloseTopic)
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .height(42.dp)
-                    .floatingGlass(palette, CircleShape)
-                    .clip(CircleShape)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("reader_refresh_btn")
                         .clip(CircleShape)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(enabled = !isReaderRefreshing, onClick = onRefreshClick),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    LinDoRefreshActionIcon(
-                        isRefreshing = isReaderRefreshing,
-                        contentDescription = LinDoCommonCopy.REFRESH.text,
-                        size = 18.5.dp,
-                        tint = palette.inkSecondary,
-                        refreshingTint = palette.brandGold,
-                        failed = readerLastRefreshFailed || hasLoadError,
-                        resetKey = topicId
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("reader_refresh_btn")
+                            .clip(CircleShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(enabled = !isReaderRefreshing, onClick = onRefreshClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LinDoRefreshActionIcon(
+                            isRefreshing = isReaderRefreshing,
+                            contentDescription = LinDoCommonCopy.REFRESH.text,
+                            size = 18.5.dp,
+                            tint = palette.inkSecondary,
+                            refreshingTint = palette.brandGold,
+                            failed = readerLastRefreshFailed || hasLoadError,
+                            resetKey = topicId
+                        )
+                    }
+                    ReaderPinTopicButton(
+                        metadata = pinMetadata,
+                        hasLoadedDetail = hasLoadedDetail
+                    )
+                    TonalCircleIconButton(
+                        icon = if (isBookmarked) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
+                        contentDescription = LinDoReaderCopy.BOOKMARK_ACTION.text,
+                        tint = if (isBookmarked) palette.brandGold else palette.inkSecondary,
+                        onClick = onBookmarkClick
+                    )
+                    TonalCircleIconButton(
+                        icon = LinDoIcons.MoreHoriz,
+                        contentDescription = LinDoReaderCopy.MORE_ACTIONS_DESC.text,
+                        tint = if (showTopMoreMenu) palette.brandGold else palette.inkSecondary,
+                        onClick = onToggleMoreMenu
                     )
                 }
-                ReaderPinTopicButton(
-                    metadata = pinMetadata,
-                    hasLoadedDetail = hasLoadedDetail
-                )
-                TonalCircleIconButton(
-                    icon = if (isBookmarked) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
-                    contentDescription = LinDoReaderCopy.BOOKMARK_ACTION.text,
-                    tint = if (isBookmarked) palette.brandGold else palette.inkSecondary,
-                    onClick = onBookmarkClick
-                )
-                TonalCircleIconButton(
-                    icon = LinDoIcons.MoreHoriz,
-                    contentDescription = LinDoReaderCopy.MORE_ACTIONS_DESC.text,
-                    tint = if (showTopMoreMenu) palette.brandGold else palette.inkSecondary,
-                    onClick = onToggleMoreMenu
-                )
             }
-        }
+        )
         secondaryStrips()
     }
 }
@@ -14253,6 +14276,7 @@ internal fun TopicReaderFloatingBottomActions(
     isTopicArchived: Boolean,
     readerAuthorized: Boolean,
     lotteryReplyLabel: String?,
+    showQuickImmersive: Boolean = true,
     jumpControlsEnabled: Boolean,
     onFloatingActionsWidth: ((Dp) -> Unit)?,
     onFloatingActionsHeight: (Dp) -> Unit,
@@ -14261,6 +14285,7 @@ internal fun TopicReaderFloatingBottomActions(
     onJumpToFirstCommentClick: () -> Unit = {},
     showJumpToFirstComment: Boolean = false,
     onQuickEditMainPost: () -> Unit,
+    onToggleImmersiveReader: () -> Unit = {},
     onOpenTopicReply: () -> Unit,
     floorCounter: @Composable (Modifier) -> Unit
 ) {
@@ -14324,7 +14349,7 @@ internal fun TopicReaderFloatingBottomActions(
         }
         Row(
             modifier = Modifier.heightIn(min = navigationPillHeight),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (canQuickEditMainPost && !isDetailInitialLoading) {
@@ -14355,53 +14380,16 @@ internal fun TopicReaderFloatingBottomActions(
                 }
             }
             floorCounter(Modifier.floatingGlass(palette))
-            if (!isDetailInitialLoading) {
-                if (isReplyLocked) {
-                    Text(
-                        text = if (isTopicArchived) LinDoReaderCopy.TOPIC_ARCHIVED.text else LinDoReaderCopy.TOPIC_CLOSED.text,
-                        color = palette.inkSecondary, fontSize = 13.sp,
-                        modifier = Modifier.floatingGlass(palette).padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                } else if (lotteryReplyLabel != null && readerAuthorized) {
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .floatingGlass(palette)
-                            .clip(CircleShape)
-                            .testTag("reader_lottery_reply_pill")
-                            .clickable(onClick = onOpenTopicReply)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            LinDoIcons.Edit,
-                            contentDescription = LinDoReaderCopy.REPLY_TOPIC_PLACEHOLDER.text,
-                            tint = palette.brandGold,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = lotteryReplyLabel,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.inkPrimary,
-                            maxLines = 1
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = onOpenTopicReply,
-                        modifier = Modifier.size(48.dp).floatingGlass(palette)
-                    ) {
-                        Icon(
-                            LinDoIcons.Edit,
-                            contentDescription = if (readerAuthorized) LinDoReaderCopy.REPLY_TOPIC_PLACEHOLDER.text
-                                else LinDoAuthCopy.GUEST_REPLY_TOPIC_TITLE.text,
-                            tint = palette.inkPrimary, modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
+            TopicReaderFloatingReplyAndImmersiveCapsule(
+                showQuickImmersive = showQuickImmersive,
+                isDetailInitialLoading = isDetailInitialLoading,
+                isReplyLocked = isReplyLocked,
+                isTopicArchived = isTopicArchived,
+                readerAuthorized = readerAuthorized,
+                lotteryReplyLabel = lotteryReplyLabel,
+                onToggleImmersiveReader = onToggleImmersiveReader,
+                onOpenTopicReply = onOpenTopicReply
+            )
         }
     }
 }

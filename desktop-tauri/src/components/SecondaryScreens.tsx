@@ -6075,6 +6075,25 @@ export const ProfileSettingsView: React.FC<{
             </ExpandableSetting>
 
             <ToggleSettingRow
+              icon={<LinDoIcons.BookOpen size={19} />}
+              title="快捷沉浸阅读"
+              info="在话题阅读区右下角评论按钮左侧提供沉浸阅读快捷开关（共用同一胶囊按钮区），点击或按 Ctrl+Alt+R 即可一键切换；关闭后仍可在顶栏与「更多」菜单中使用沉浸阅读。"
+              checked={preferences.quickImmersiveReader !== false}
+              onChange={(quickImmersiveReader) =>
+                onUpdatePreferences({ ...preferences, quickImmersiveReader })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sparkles size={19} />}
+              title="默认沉浸阅读"
+              info="打开话题时默认进入沉浸阅读模式，自动收折周边干扰专注正文阅读；阅读过程中仍可随时点击按钮或按 Ctrl+Alt+R 退出。"
+              checked={preferences.defaultImmersiveReader === true}
+              onChange={(defaultImmersiveReader) =>
+                onUpdatePreferences({ ...preferences, defaultImmersiveReader })
+              }
+            />
+
+            <ToggleSettingRow
               icon={<LinDoIcons.LayoutCompact size={19} />}
               title="按楼层顺序平铺阅读"
               info="严格按 #1 到末楼的发帖先后顺序线性排布，不再将子回复折叠在父楼下方；需要查看被回复的原楼时，点按引用条即可原地展开。"
