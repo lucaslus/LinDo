@@ -8801,16 +8801,15 @@ internal fun CommunityHomeFeedPane(
                         pullTriggeredRefresh = false
                         onRefresh()
                     },
-                    onLayout = onToggleCompactMode
+                    onLayout = onToggleCompactMode,
+                    selectedSubFilter = latestSubFilter,
+                    subFilterDropdownEnabled = searchQuery.isBlank(),
+                    onSelectSubFilter = onSelectLatestSubFilter,
+                    onOpenSubFilterMenu = {
+                        isCategoryBarExpanded = false
+                        isTagBarExpanded = false
+                    }
                 )
-
-                if (searchQuery.isBlank()) {
-                    LatestFeedSubFilterBar(
-                        currentSort = currentSort,
-                        selectedSubFilter = latestSubFilter,
-                        onSelect = onSelectLatestSubFilter
-                    )
-                }
 
                 val renderCategoryFilterPanel: @Composable () -> Unit = {
                     HomeCategoryFilterPanel(
