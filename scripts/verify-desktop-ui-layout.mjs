@@ -756,7 +756,8 @@ async function auditCurrentSurface(send, surfaceLabel, opts = {}) {
           const hasRowNeighbor = [...parent.children].some((sib) => {
             if (sib === group || !isVisible(sib)) return false;
             const sr = sib.getBoundingClientRect();
-            return Math.abs(sr.top - gr.top) < gr.height * 0.8 && sr.left >= gr.right - 2;
+            const sameRow = Math.min(sr.bottom, gr.bottom) - Math.max(sr.top, gr.top) > 4;
+            return sameRow && (sr.left >= gr.right - 2 || sr.right <= gr.left + 2);
           });
           if (!hasRowNeighbor) {
             issues.push({
@@ -997,6 +998,43 @@ async function runSelfTest(send, port) {
     throw new Error(`self-test baseline failed with ${baseline.length} issue(s): ${JSON.stringify(baseline)}`);
   }
 
+  // Simulate Ubuntu's narrower font metrics where Column-2 快捷入口 is < 55% of the 2-col grid width
+  // while [Avatar + kingkare] sits in Column 1 to its left.
+  await evalJs(
+    send,
+    `(() => {
+      const shortcuts = document.querySelector('[role="group"][aria-label="快捷入口"]');
+      if (shortcuts) {
+        shortcuts.dataset.__prevWidth = shortcuts.style.width || "";
+        shortcuts.dataset.__prevMaxWidth = shortcuts.style.maxWidth || "";
+        shortcuts.style.width = "385px";
+        shortcuts.style.maxWidth = "385px";
+      }
+    })()`
+  );
+  await evalJs(send, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  const narrowCol2 = await auditCurrentSurface(send, "self-test-narrow-col2", {
+    checkProfile: false,
+  });
+  await evalJs(
+    send,
+    `(() => {
+      const shortcuts = document.querySelector('[role="group"][aria-label="快捷入口"]');
+      if (shortcuts) {
+        shortcuts.style.width = shortcuts.dataset.__prevWidth || "";
+        shortcuts.style.maxWidth = shortcuts.dataset.__prevMaxWidth || "";
+        delete shortcuts.dataset.__prevWidth;
+        delete shortcuts.dataset.__prevMaxWidth;
+      }
+    })()`
+  );
+  await evalJs(send, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  if (narrowCol2.length > 0) {
+    throw new Error(
+      `self-test narrow col2 failed with ${narrowCol2.length} issue(s): ${JSON.stringify(narrowCol2)}`
+    );
+  }
+
   // Inject the 3 exact regressions: (1) 2-col grid crush + overflow:visible Credit bleed,
   // (2) sibling overlap of 8px, (3) duplicate "Connect 保级与成长" text row.
   await evalJs(
@@ -1025,6 +1063,15 @@ async function runSelfTest(send, port) {
     })()`
   );
   await evalJs(send, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+
+  const rule4Only = await auditCurrentSurface(send, "self-test-rule4", {
+    checkProfile: false,
+  });
+  if (!rule4Only.some((i) => i.kind === "grid-column-crush")) {
+    throw new Error(
+      `self-test rule4 FAILED: expected grid-column-crush without checkProfile; got ${JSON.stringify(rule4Only)}`
+    );
+  }
 
   const injected = await auditCurrentSurface(send, "self-test-injected", {
     checkProfile: true,
