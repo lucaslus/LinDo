@@ -248,6 +248,10 @@ pub fn notify_network_changed() {
     }
 }
 
+pub fn set_browser_major_version(major: u32) {
+    tls_upstream::set_chromium_major_version(major);
+}
+
 pub fn verify_leaf_der(leaf_der: &[u8], expected_host: &str) -> bool {
     let ca_opt = gateway_lock().lock().as_ref().and_then(|g| {
         if g.server.route_mode().uses_local_tls_mitm() {
@@ -822,6 +826,25 @@ pub unsafe extern "C" fn lindo_ech_set_route_mode(
 pub extern "C" fn lindo_ech_update_network(net_handle: u64, bypass_vpn: i32) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         update_network(net_handle, bypass_vpn != 0);
+    }));
+}
+
+#[no_mangle]
+pub extern "C" fn lindo_ech_can_bind_network(net_handle: u64) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if net_bind::can_bind_network(net_handle) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn lindo_ech_set_browser_major_version(major: u32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        set_browser_major_version(major);
     }));
 }
 

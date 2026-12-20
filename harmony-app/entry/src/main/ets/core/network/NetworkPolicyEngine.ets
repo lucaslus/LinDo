@@ -780,7 +780,55 @@ export class ReadCoalescer<T> {
 }
 
 /**
- * 统一网络治理策略引擎（对齐 Android `v1.1.59` `NetworkPolicyEngine.kt` / `ReadRateLimitRecovery.kt` / `NetworkRecoveryPolicy.kt`）：
+ * 阅读进度上报专属退避器（1:1 对齐 Android `v1.1.68` / `v1.1.70` `ReadingTimingBackoff`）：
+ * - 按 `sessionGeneration` 隔离；
+ * - 命中 `/topics/timings` 429 或前台 `challenge-429` 时退避 `120s → 240s → 300s`（10 分钟空闲重置，`<4s` 重复命中合并）；
+ * - 仅推迟 `POST /topics/timings`，绝不锁死 `/notifications.json`、聊天轮询或全局 API 令牌桶。
+ */
+export class ReadingTimingBackoff {
+  private static readonly MIN_BACKOFF_MS: number = 120_000;
+  private static readonly MAX_BACKOFF_MS: number = 300_000;
+  private static readonly IDLE_RESET_MS: number = 600_000;
+  private static readonly DEDUPE_MS: number = 4_000;
+
+  private ownerGen: number = -1;
+  private durationMs: number = 0;
+  private untilMs: number = 0;
+  private lastHitAtMs: number = 0;
+
+  record(sessionGen: number, nowMs: number = Date.now()): number {
+    if (this.lastHitAtMs > 0 && nowMs >= this.lastHitAtMs && (nowMs - this.lastHitAtMs) < ReadingTimingBackoff.DEDUPE_MS && this.ownerGen === sessionGen) {
+      return Math.max(0, this.untilMs - nowMs);
+    }
+    if (this.durationMs <= 0 || this.ownerGen !== sessionGen || nowMs < this.lastHitAtMs || (nowMs - this.lastHitAtMs) > ReadingTimingBackoff.IDLE_RESET_MS) {
+      this.durationMs = ReadingTimingBackoff.MIN_BACKOFF_MS;
+      this.untilMs = 0;
+    } else {
+      this.durationMs = Math.min(ReadingTimingBackoff.MAX_BACKOFF_MS, Math.max(ReadingTimingBackoff.MIN_BACKOFF_MS, this.durationMs * 2));
+    }
+    this.ownerGen = sessionGen;
+    this.lastHitAtMs = nowMs;
+    this.untilMs = Math.max(this.untilMs, nowMs + this.durationMs);
+    return Math.max(0, this.untilMs - nowMs);
+  }
+
+  remainingMs(sessionGen: number, nowMs: number = Date.now()): number {
+    if (this.ownerGen !== sessionGen || this.untilMs <= nowMs) {
+      return 0;
+    }
+    return this.untilMs - nowMs;
+  }
+
+  reset(): void {
+    this.ownerGen = -1;
+    this.durationMs = 0;
+    this.untilMs = 0;
+    this.lastHitAtMs = 0;
+  }
+}
+
+/**
+ * 统一网络治理策略引擎（对齐 Android `v1.1.59`–`v1.1.71` `NetworkPolicyEngine.kt` / `ReadRateLimitRecovery.kt` / `NetworkRecoveryPolicy.kt`）：
  * - 滑动窗限速 (`6 req / 3s`) + AIMD 令牌桶 (`2.0 req/s`, ×0.55 / +0.12) + 3 级优先级并发门控 (`maxInflight=3, maxLow=1`)；
  * - 同 URL 在途 GET 合并 (`shareRead`)；
  * - 4 来源 `Retry-After` 解析 + 429 恢复门控（冷却期阻断后台读，单前台探针等待 ≤10s）；
@@ -805,7 +853,11 @@ export class NetworkPolicyEngine {
   private static readonly priorityGate: PriorityGate = new PriorityGate(3, 1, 4000);
   private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier();
   static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector();
+  private static readonly readingTimingBackoff: ReadingTimingBackoff = new ReadingTimingBackoff();
   private static readonly readCoalescer: ReadCoalescer<BridgeHttpResponse> = new ReadCoalescer<BridgeHttpResponse>();
+  private static timingsHardChallengeStreak: number = 0;
+  private static readingSyncVerifyNeeded: boolean = false;
+  private static dismissedReadingSyncCfKey: string = '';
 
   private static serverRateLimitUntilMs: number = 0;
   private static backgroundReadWaitUntilMs: number = 0;
@@ -840,7 +892,10 @@ export class NetworkPolicyEngine {
     const pacerWait: number = NetworkPolicyEngine.pacer.reserveDelayMs(now);
     const bucketCost: number = isBackground ? 1.0 : 0.85;
     const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
-    const echMicroWait: number = NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now);
+    // 前台交互读（如点击打开帖子）不垫入后台预热累积的 ECH 微节流等待，仅记录发包槽位以保护后续后台突发
+    const echMicroWait: number = isBackground
+      ? NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now)
+      : Math.min(120, NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now));
     const short429Wait: number = NetworkPolicyEngine.fgChallenge429CooldownUntilMs > now
       ? Math.min(NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
       : 0;
@@ -848,6 +903,47 @@ export class NetworkPolicyEngine {
     if (delayMs > 0) {
       await NetworkPolicyEngine.sleepMs(delayMs);
     }
+  }
+
+  static deferReadingTimings(sessionGen: number, nowMs: number = Date.now()): number {
+    return NetworkPolicyEngine.readingTimingBackoff.record(sessionGen, nowMs);
+  }
+
+  static getReadingTimingBackoffRemainingMs(sessionGen: number, nowMs: number = Date.now()): number {
+    return NetworkPolicyEngine.readingTimingBackoff.remainingMs(sessionGen, nowMs);
+  }
+
+  static noteTimingsHardChallenge(cfKey: string = ''): boolean {
+    NetworkPolicyEngine.timingsHardChallengeStreak += 1;
+    if (NetworkPolicyEngine.timingsHardChallengeStreak >= 3) {
+      const cleanKey: string = cfKey.trim() || '__missing_cf__';
+      if (NetworkPolicyEngine.dismissedReadingSyncCfKey !== cleanKey) {
+        NetworkPolicyEngine.readingSyncVerifyNeeded = true;
+      }
+    }
+    return NetworkPolicyEngine.readingSyncVerifyNeeded;
+  }
+
+  static noteTimingsHealthy(): void {
+    NetworkPolicyEngine.timingsHardChallengeStreak = 0;
+    NetworkPolicyEngine.readingSyncVerifyNeeded = false;
+    NetworkPolicyEngine.dismissedReadingSyncCfKey = '';
+  }
+
+  static isReadingSyncVerifyNeeded(): boolean {
+    return NetworkPolicyEngine.readingSyncVerifyNeeded;
+  }
+
+  static dismissReadingSyncVerifyNotice(cfKey: string = ''): void {
+    NetworkPolicyEngine.readingSyncVerifyNeeded = false;
+    NetworkPolicyEngine.dismissedReadingSyncCfKey = cfKey.trim() || '__missing_cf__';
+  }
+
+  static resetReadingSyncChallengeState(): void {
+    NetworkPolicyEngine.timingsHardChallengeStreak = 0;
+    NetworkPolicyEngine.readingSyncVerifyNeeded = false;
+    NetworkPolicyEngine.dismissedReadingSyncCfKey = '';
+    NetworkPolicyEngine.readingTimingBackoff.reset();
   }
 
   static reserveMediaPaceDelayMs(nowMs: number = Date.now()): number {
@@ -1024,6 +1120,7 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.cfBlockUntilMs = 0;
     NetworkPolicyEngine.verifyAttentionNeeded = false;
     NetworkPolicyEngine.clearMediaCooldown();
+    NetworkPolicyEngine.resetReadingSyncChallengeState();
   }
 
   static canResumePostImage(

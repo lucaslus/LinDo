@@ -417,6 +417,9 @@ export class ArkWebApiBridge {
   private latestPrivateReadAtMs: number = 0;
   private suspectOrRevokedT: Set<string> = new Set<string>();
   private lastPersistedRuntimeT: string = '';
+  private previousValidTToken: string = '';
+  private previousValidTGeneration: number = -1;
+  private coldStartFallbackCookiePair: string = '';
   private spaceHomeReadTail: Promise<void> = Promise.resolve();
   private lastHomeReadDispatchedAtMs: number = 0;
   private static readonly HOME_READ_SPACING_MS: number = 350;
@@ -1071,7 +1074,7 @@ export class ArkWebApiBridge {
       isTelemetryPoll
     );
     const coolMs: number = (isWrite && !isTelemetryPoll && decision.writeStreak === 1) ? 10_000 : 30_000;
-    if (!isTelemetryPoll || isWrite) {
+    if (!isTelemetryPoll) {
       this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + coolMs);
     }
     if (decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
@@ -1203,6 +1206,7 @@ export class ArkWebApiBridge {
     this.controller = controller;
     try {
       this.cachedUserAgent = controller.getUserAgent();
+      EchGatewayBridge.syncBrowserUserAgent(this.cachedUserAgent);
     } catch (_err) {
       // ignore before controller initialization
     }
@@ -1288,6 +1292,9 @@ export class ArkWebApiBridge {
       } catch (_err) {
         // ignore
       }
+    }
+    if (this.cachedUserAgent.length > 0) {
+      EchGatewayBridge.syncBrowserUserAgent(this.cachedUserAgent);
     }
     this.clearOriginReloadInFlight();
     this.originReady = true;
@@ -1377,8 +1384,8 @@ export class ArkWebApiBridge {
   setCsrfOwner(ownerTag: string, confirmedExistingToken: boolean = false): void {
     const clean: string = ownerTag.trim();
     const next: string = (clean.length > 0 && clean !== 'linuxdo_user') ? clean : 'guest';
-    if (this.csrfOwnerTag !== next) {
-      // Resolving the name of the already authenticated cold-start session is not a switch.
+    if (this.csrfOwnerTag.toLowerCase() !== next.toLowerCase()) {
+      // Resolving the name of the already authenticated cold-start session (including when _t rotated in-flight) is not a switch.
       if (this.csrfOwnerTag !== 'guest' || !confirmedExistingToken) {
         this.sessionGen += 1;
       }
@@ -1386,6 +1393,79 @@ export class ArkWebApiBridge {
       this.lastPresenceLogMs = 0;
       this.cachedCsrf = '';
       this.lastCsrfClearAtMs = 0;
+    } else if (this.csrfOwnerTag !== next) {
+      this.csrfOwnerTag = next;
+    }
+  }
+
+  recordSameSessionRotation(generation: number, oldToken: string, newToken: string): void {
+    const prev: string = oldToken.trim();
+    const next: string = newToken.trim();
+    if (prev.length === 0 || next.length === 0 || prev === next ||
+      prev === 'demo_session_token' || next === 'demo_session_token') {
+      return;
+    }
+    this.previousValidTToken = prev;
+    this.previousValidTGeneration = generation;
+  }
+
+  peekSameSessionRotatedFromToken(expectedGen: number, activeToken: string): string {
+    const active: string = activeToken.trim();
+    if (active.length === 0 || active === 'demo_session_token') {
+      return '';
+    }
+    const candidate: string = this.previousValidTToken;
+    if (
+      candidate.length > 0 &&
+      candidate !== 'demo_session_token' &&
+      this.previousValidTGeneration === expectedGen &&
+      candidate !== active
+    ) {
+      return candidate;
+    }
+    return '';
+  }
+
+  consumeFallbackTToken(expectedGen: number, failedCurrentToken: string): string {
+    const candidate: string = this.previousValidTToken;
+    const candidateGen: number = this.previousValidTGeneration;
+    this.previousValidTToken = '';
+    this.previousValidTGeneration = -1;
+    if (
+      candidate.length > 0 &&
+      candidate !== 'demo_session_token' &&
+      candidateGen === expectedGen &&
+      candidate !== failedCurrentToken.trim() &&
+      !this.suspectOrRevokedT.has(candidate)
+    ) {
+      return candidate;
+    }
+    return '';
+  }
+
+  /**
+   * 应用退后台 / 窗口销毁时立即强制将 ArkWeb 内存 Cookie 刷入 SQLite 磁盘并同步最新 `_t`，
+   * 彻底消除 ArkWeb 默认 30s 周期刷盘导致冷启读回旧 `_t` 的掉登录窗口。
+   */
+  flushCookiesOnLifecyclePause(): void {
+    if (!this.isSigningIn()) {
+      const raw: string = this.readCookies();
+      const liveT: string = ArkWebApiBridge.extractCookieValue(raw, '_t');
+      if (
+        liveT.length > 0 &&
+        liveT !== 'demo_session_token' &&
+        !this.suspectOrRevokedT.has(liveT) &&
+        liveT !== this.lastPersistedRuntimeT
+      ) {
+        const prevT: string = this.lastPersistedRuntimeT;
+        this.persistAuthCookiesToStore(false, prevT).catch(() => {});
+        return;
+      }
+    }
+    try {
+      webview.WebCookieManager.saveCookieAsync().catch(() => {});
+    } catch (_err) {
+      // ignore if engine not initialized
     }
   }
 
@@ -1433,6 +1513,16 @@ export class ArkWebApiBridge {
       this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
+      this.previousValidTToken = '';
+      this.previousValidTGeneration = -1;
+      this.coldStartFallbackCookiePair = '';
+      this.passiveMissKey = '';
+      this.passiveMissAtMs = 0;
+      this.suspectOrRevokedT.clear();
+      const preSwitchRawCookies: string = this.readCookies();
+      const preservedCfClearance: string = ArkWebApiBridge.extractCookieValue(preSwitchRawCookies, 'cf_clearance');
+      const keepCfClearance: boolean = preservedCfClearance.length > 0 && !this.hardChallengedClearances.has(preservedCfClearance);
+      const preservedCfBm: string = ArkWebApiBridge.extractCookieValue(preSwitchRawCookies, '__cf_bm');
       this.challengedClearances.clear();
       this.hardChallengedClearances.clear();
       this.clearChallengeRejectionTracker();
@@ -1440,6 +1530,7 @@ export class ArkWebApiBridge {
       NetworkPolicyEngine.clearCfBlock();
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.resetReadRecoveryCanary();
+      NetworkPolicyEngine.resetReadingSyncChallengeState();
       this.postVerifyBgQuietUntilMs = 0;
       this.lastForegroundFinishedAtMs = 0;
       try {
@@ -1454,6 +1545,30 @@ export class ArkWebApiBridge {
           try {
             this.controller.removeCache(true);
           } catch (_cacheErr) {
+            // ignore
+          }
+        }
+        if (keepCfClearance) {
+          try {
+            webview.WebCookieManager.configCookieSync(
+              WebBridgeContract.LINUX_DO_ORIGIN,
+              'cf_clearance=' + preservedCfClearance + '; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None',
+              false,
+              true
+            );
+          } catch (_cfErr) {
+            // ignore
+          }
+        }
+        if (preservedCfBm.length > 0) {
+          try {
+            webview.WebCookieManager.configCookieSync(
+              WebBridgeContract.LINUX_DO_ORIGIN,
+              '__cf_bm=' + preservedCfBm + '; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None',
+              false,
+              true
+            );
+          } catch (_bmErr) {
             // ignore
           }
         }
@@ -1624,7 +1739,7 @@ export class ArkWebApiBridge {
       false, WebBridgeContract.LINUX_DO_ORIGIN + '/', new AttemptBudget(method, 0), true);
   }
 
-  async persistAuthCookiesToStore(confirmedOtp: boolean = false): Promise<void> {
+  async persistAuthCookiesToStore(confirmedOtp: boolean = false, rotatedFromToken: string = ''): Promise<void> {
     if (this.loginOwners.has(this) && !confirmedOtp) {
       return;
     }
@@ -1642,16 +1757,25 @@ export class ArkWebApiBridge {
     if (pair.length > 0 && tVal.length > 0 && tVal !== 'demo_session_token') {
       const owner = this.csrfOwnerTag;
       const gen = this.sessionGen;
+      this.coldStartFallbackCookiePair = '';
       await SessionStore.saveSessionCookies(pair);
-      if (gen !== this.sessionGen || owner !== this.csrfOwnerTag ||
+      if (gen !== this.sessionGen ||
+        (owner !== 'guest' && this.csrfOwnerTag !== 'guest' && owner.toLowerCase() !== this.csrfOwnerTag.toLowerCase()) ||
         tVal !== ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t')) {
         return;
       }
       this.lastPersistedRuntimeT = tVal;
-      if (owner !== 'guest') {
-        await SessionStore.refreshSavedAccountCookiesIfPresent(owner, pair).catch(() => {
+      const effectiveOwner: string = this.csrfOwnerTag !== 'guest' ? this.csrfOwnerTag : owner;
+      if (effectiveOwner !== 'guest') {
+        await SessionStore.refreshSavedAccountCookiesIfPresent(effectiveOwner, pair).catch(() => {
           DiagnosticLogger.warn('AUTH', 'ApiBridge', 'Could not persist refreshed account');
         });
+      } else if (rotatedFromToken.trim().length > 0) {
+        await SessionStore.refreshSavedAccountCookiesMatchingOldT(
+          rotatedFromToken.trim(),
+          pair,
+          SessionStore.loadLastUsername()
+        ).catch(() => {});
       }
     }
     try {
@@ -1720,6 +1844,22 @@ export class ArkWebApiBridge {
     if (liveT.length > 0) {
       if (this.suspectOrRevokedT.has(liveT)) {
         return false;
+      }
+      // 冷启动尚未经 /session/current.json 验活前，若 SessionStore 持有与 ArkWeb SQLite 不同的有效 `_t`，
+      // 先保留为冷启救援候选而不盲目覆盖（防止上次进程在 ArkWeb 30s 未刷盘窗口被杀导致旧 SQLite `_t` 冲掉 SessionStore 新票据）。
+      if (this.csrfOwnerTag === 'guest') {
+        const storedPair: string = await SessionStore.loadSessionCookies();
+        const storedT: string = ArkWebApiBridge.extractCookieValue(storedPair, '_t');
+        if (storedT.length > 0 && storedT !== 'demo_session_token' && storedT !== liveT && !this.suspectOrRevokedT.has(storedT)) {
+          this.coldStartFallbackCookiePair = storedPair;
+          this.lastPersistedRuntimeT = liveT;
+          DiagnosticLogger.info(
+            'AUTH',
+            'ApiBridge',
+            'Live ArkWeb session cookie active; preserved distinct SessionStore backup until /session/current.json confirms'
+          );
+          return generation === this.sessionGen && owner === this.csrfOwnerTag && !this.isSigningIn();
+        }
       }
       // 浏览器实时会话优先，同步回存到安全存储而不反向覆盖。
       await this.persistAuthCookiesToStore();
@@ -1907,7 +2047,104 @@ export class ArkWebApiBridge {
   }
 
   /**
-   * 仅清理登录态 Cookie（用于已登录状态下添加第 2 个账号，保留 cf_clearance，取消时可无损恢复）。
+   * 当 `/session/current.json` 在冷启动或刚发生同会话轮换后返回 401/404 时，尝试使用独立持久化的新/前驱 `_t` 单次自愈：
+   * 1) 冷启动保留的 `coldStartFallbackCookiePair`（`SessionStore` 中不同于未刷盘 SQLite 的票据）；
+   * 2) 同代 `consumeFallbackTToken`（刚刚轮换前仍有效的 `_t`）；
+   * 3) 当前最近登录用户名在 `SavedAccounts`（`AssetStore`）中保存且不同于 `failedToken` 的票据。
+   */
+  async tryRecoverSessionWithFallbackCookie(
+    expectedGen: number,
+    failedToken: string,
+    preferredUsername: string = ''
+  ): Promise<boolean> {
+    if (this.isSigningIn() || this.accountGatePendingWriters > 0 || expectedGen !== this.sessionGen) {
+      return false;
+    }
+    const cleanFailed: string = failedToken.trim();
+    let candidatePair: string = '';
+
+    if (this.coldStartFallbackCookiePair.length > 0) {
+      const fbT: string = ArkWebApiBridge.extractCookieValue(this.coldStartFallbackCookiePair, '_t');
+      const pair: string = this.coldStartFallbackCookiePair;
+      this.coldStartFallbackCookiePair = '';
+      if (fbT.length > 0 && fbT !== cleanFailed && !this.suspectOrRevokedT.has(fbT)) {
+        candidatePair = pair;
+      }
+    }
+
+    if (candidatePair.length === 0) {
+      const rotatedFallbackT: string = this.consumeFallbackTToken(expectedGen, cleanFailed);
+      if (rotatedFallbackT.length > 0) {
+        const curFs: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_forum_session');
+        candidatePair = curFs.length > 0
+          ? ('_t=' + rotatedFallbackT + '; _forum_session=' + curFs)
+          : ('_t=' + rotatedFallbackT);
+      }
+    }
+
+    if (candidatePair.length === 0 && preferredUsername.trim().length > 0) {
+      try {
+        const accounts = await SessionStore.loadSavedAccounts();
+        const targetLower: string = preferredUsername.trim().toLowerCase();
+        for (let i = 0; i < accounts.length; i++) {
+          if (accounts[i].username.toLowerCase() === targetLower && !accounts[i].needsLogin && accounts[i].cookies.length > 0) {
+            const accT: string = ArkWebApiBridge.extractCookieValue(accounts[i].cookies, '_t');
+            if (accT.length > 0 && accT !== cleanFailed && !this.suspectOrRevokedT.has(accT)) {
+              candidatePair = accounts[i].cookies;
+            }
+            break;
+          }
+        }
+      } catch (_err) {
+        // ignore vault read failure
+      }
+    }
+
+    if (candidatePair.length === 0) {
+      return false;
+    }
+    const targetT: string = ArkWebApiBridge.extractCookieValue(candidatePair, '_t');
+    if (targetT.length === 0 || targetT === cleanFailed || this.suspectOrRevokedT.has(targetT)) {
+      return false;
+    }
+
+    return this.runUnderAccountSwitchGate<boolean>(async () => {
+      if (expectedGen !== this.sessionGen || this.isSigningIn()) {
+        return false;
+      }
+      if (cleanFailed.length > 0) {
+        this.suspectOrRevokedT.add(cleanFailed);
+      }
+      const expireSpecs: string[] = [
+        '_t=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+        '_t=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+        '_t=; Domain=.linux.do; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+        '_t=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
+      ];
+      for (let i = 0; i < expireSpecs.length; i++) {
+        try {
+          webview.WebCookieManager.configCookieSync(WebBridgeContract.LINUX_DO_ORIGIN, expireSpecs[i], false, true);
+        } catch (_e) {
+          // ignore
+        }
+      }
+      const liveSess: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_forum_session');
+      const ok: boolean = await this.reseedSessionCookies(candidatePair, liveSess);
+      if (ok) {
+        this.lastPersistedRuntimeT = targetT;
+        DiagnosticLogger.info(
+          'AUTH',
+          'SessionRescue',
+          'Reseeded fallback session token after stale _t 404 (failed=' +
+            DiagnosticLogger.secretTag('t', cleanFailed) + ' -> rescue=' + DiagnosticLogger.secretTag('t', targetT) + ')'
+        );
+      }
+      return ok && ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t') === targetT;
+    }).catch(() => false);
+  }
+
+  /**
+   * 仅清理登录态 Cookie（用于已登录状态下添加第 2 个账号，或未登录态进入网页登录前清理残留失效 `_t`，保留 cf_clearance）。
    */
   async clearAuthCookiesOnlyForAddAccount(): Promise<boolean> {
     const expectedGen: number = this.sessionGen;
@@ -2062,6 +2299,10 @@ export class ArkWebApiBridge {
     // 后台休眠态阻断普通后台轮询，杜绝 ArkWeb 挂起导致假超时或唤醒风暴
     if (!this.isAppInForeground() && isEffectiveBg && !isSilentTiming && !isApiKeyRevoke) {
       return new BridgeHttpResponse(0, '[BRIDGE_DIAG:app_paused] skippedInBg=true');
+    }
+
+    if (isSilentTiming && NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(this.sessionGen) > 0) {
+      return new BridgeHttpResponse(429, '{"localCooldown":true,"reason":"timings_backoff"}');
     }
 
     if (isEffectiveBg && !isApiKeyRevoke && this.isBackgroundChallengeCooldownActive()) {
@@ -2518,6 +2759,7 @@ export class ArkWebApiBridge {
             missingClearanceColdChallenge
           );
           NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowChlMs);
+          NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
           await this.noteChallenge429(nowChlMs);
           const echDirectActive: boolean = EchGatewayBridge.isEchDirectActive();
           const rotatedStickyOnChl429: boolean = NetworkPolicyEngine.challengeLoopDetector
@@ -2564,9 +2806,18 @@ export class ArkWebApiBridge {
         }
       } else {
         const nowChlOtherMs: number = Date.now();
-        this.noteChallengedClearance('', false);
-        NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
-        this.noteBackgroundChallenge(!isRead, isSilentTiming || url.includes('/message-bus/'));
+        const isTelemetryPoll: boolean = isSilentTiming || url.includes('/message-bus/');
+        // 1:1 对齐 Android BackgroundChallengeTracker 遥测隔离：timings / message-bus 撞盾绝不污染健康 cf_clearance，也不锁死全站 90s cfBlock
+        if (!isTelemetryPoll) {
+          this.noteChallengedClearance('', false);
+          NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
+        } else if (isSilentTiming) {
+          NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
+          if (response.status !== 429) {
+            NetworkPolicyEngine.noteTimingsHardChallenge(this.getChallengedClearance());
+          }
+        }
+        this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
         if (!isEffectiveBg) {
           if (response.status === 429) {
             await this.noteChallenge429(nowChlOtherMs);
@@ -2581,19 +2832,24 @@ export class ArkWebApiBridge {
         }
       }
     } else if (response.status === 429) {
-      // 1:1 对齐 v1.1.61：后台读 429 写入独立 backgroundReadWaitUntilMs，绝不污染前台全局限流横幅；
-      // 写操作 JSON 429 仅触发令牌桶降速，不锁全站读。
+      // 1:1 对齐 v1.1.68/v1.1.70：/topics/timings 429 仅激活 ReadingTimingBackoff(120s-300s)，绝不降速全局令牌桶或冻结通知/聊天后台读；
+      // 普通后台读 429 写入独立 backgroundReadWaitUntilMs；写操作 JSON 429 仅触发令牌桶降速。
       const trimmed429: string = response.body.trim();
       const isActionOnlyWrite429: boolean = !isRead && trimmed429.startsWith('{');
       const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(response.retryAfter, response.rateLimitReset, response.body);
-      if (isActionOnlyWrite429) {
+      if (isSilentTiming) {
+        NetworkPolicyEngine.deferReadingTimings(this.sessionGen);
+      } else if (isActionOnlyWrite429) {
         NetworkPolicyEngine.onTrue429();
-      } else if (isEffectiveBg || isSilentTiming) {
+      } else if (isEffectiveBg) {
         NetworkPolicyEngine.recordBackgroundRateLimit(waitMs);
       } else {
         NetworkPolicyEngine.recordServerRateLimit(waitMs);
       }
     } else if (response.status >= 200 && response.status < 300) {
+      if (isSilentTiming) {
+        NetworkPolicyEngine.noteTimingsHealthy();
+      }
       const trimmedOk: string = response.body.trim();
       const isJsonOk: boolean = trimmedOk.startsWith('{') || trimmedOk.startsWith('[');
       if (isJsonOk && !isEffectiveBg) {
@@ -2615,18 +2871,34 @@ export class ArkWebApiBridge {
       } else {
         NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
       }
-      // 记录近期成功私密读时间戳，用于在被动掉登录确认窗内压制陈旧的登出误判
+      // 记录近期成功私密读时间戳，用于在被动掉登录确认窗内压制陈旧的登出误判（兼容同会话 _t 轮换，对齐 8a9a397）
+      const livePostT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+      const effectivePrivateT: string = (livePostT.length > 0 && livePostT !== 'demo_session_token') ? livePostT : dispatchedT;
       if (
         isJsonOk &&
         dispatchedSessionGen === this.sessionGen &&
-        dispatchedT.length > 0 &&
+        effectivePrivateT.length > 0 &&
         (url.includes('/notifications.json') || url.includes('/chat/api/me/channels') ||
           (url.includes('/session/current.json') && this.isCurrentSessionProbeDenied(response) === 'alive'))
       ) {
-        const probeKey: string = this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, dispatchedT);
-        this.latestPrivateReadKey = probeKey;
+        if (dispatchedT.length > 0 && effectivePrivateT !== dispatchedT) {
+          this.recordSameSessionRotation(dispatchedSessionGen, dispatchedT, effectivePrivateT);
+        }
+        const activeProbeKey: string = this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, effectivePrivateT);
+        const dispatchedProbeKey: string = dispatchedT.length > 0
+          ? this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, dispatchedT)
+          : activeProbeKey;
+        const rotatedFromT: string = this.peekSameSessionRotatedFromToken(dispatchedSessionGen, effectivePrivateT);
+        const rotatedOriginKey: string = rotatedFromT.length > 0
+          ? this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, rotatedFromT)
+          : '';
+        this.latestPrivateReadKey = activeProbeKey;
         this.latestPrivateReadAtMs = Date.now();
-        if (this.passiveMissKey === probeKey) {
+        if (
+          this.passiveMissKey === activeProbeKey ||
+          this.passiveMissKey === dispatchedProbeKey ||
+          (rotatedOriginKey.length > 0 && this.passiveMissKey === rotatedOriginKey)
+        ) {
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
         }
@@ -2637,44 +2909,63 @@ export class ArkWebApiBridge {
       } else if (!isBackground) {
         this.clearBackgroundChallengeCooldown(false);
       }
-      // v1.1.64 (`4c08746` / `cbf4fe0`): 服务端轮换新 `_t` 后实时同步回存至 SessionStore 与多账号槽位，防止冷启回灌旧票据
+      // v1.1.64–v1.1.71: 服务端轮换新 `_t` 后实时同步回存至 SessionStore、多账号槽位并强制刷盘（含冷启首拍 csrfOwnerTag === 'guest' 阶段）
       if (
         dispatchedSessionGen === this.sessionGen &&
-        !this.isSigningIn() && !url.includes('/session/current.json') &&
-        this.csrfOwnerTag !== 'guest' &&
+        !this.isSigningIn() &&
         response.loggedOutHeader.toLowerCase() !== 'true'
       ) {
         const postT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+        const rotatedOnThisCall: boolean = dispatchedT.length > 0 && postT.length > 0 && postT !== dispatchedT;
         if (
           postT.length > 0 &&
           postT !== 'demo_session_token' &&
           !this.suspectOrRevokedT.has(postT) &&
-          postT !== this.lastPersistedRuntimeT
+          (postT !== this.lastPersistedRuntimeT || rotatedOnThisCall)
         ) {
-          const prevTag: string = DiagnosticLogger.secretTag('t', this.lastPersistedRuntimeT);
-          const nextTag: string = DiagnosticLogger.secretTag('t', postT);
-          DiagnosticLogger.info(
-            'AUTH',
-            'RuntimeCookie',
-            'Synced rotated _t to SessionStore (stage=http_response, t=' + prevTag + '->' + nextTag +
-              ', profile=' + this.csrfOwnerTag + ')'
-          );
-          const mustAwaitCookieSync: boolean = !isRead || url.toLowerCase().includes('/session/');
+          if (rotatedOnThisCall) {
+            this.recordSameSessionRotation(dispatchedSessionGen, dispatchedT, postT);
+          }
+          if (postT !== this.lastPersistedRuntimeT) {
+            const prevTag: string = DiagnosticLogger.secretTag('t', this.lastPersistedRuntimeT || dispatchedT);
+            const nextTag: string = DiagnosticLogger.secretTag('t', postT);
+            DiagnosticLogger.info(
+              'AUTH',
+              'RuntimeCookie',
+              'Synced rotated _t to SessionStore (stage=http_response, t=' + prevTag + '->' + nextTag +
+                ', profile=' + this.csrfOwnerTag + ')'
+            );
+          }
+          const mustAwaitCookieSync: boolean =
+            !isRead || url.toLowerCase().includes('/session/') || this.csrfOwnerTag === 'guest';
+          const originOldT: string = rotatedOnThisCall ? dispatchedT : '';
           if (mustAwaitCookieSync) {
-            await this.persistAuthCookiesToStore();
+            await this.persistAuthCookiesToStore(false, originOldT);
           } else {
-            this.persistAuthCookiesToStore();
+            this.persistAuthCookiesToStore(false, originOldT);
           }
         }
       }
     }
-    if (!url.includes('/session/current.json') && !isChallenged && response.status !== 429) {
-      const loggedOutHdr: boolean = response.loggedOutHeader.toLowerCase() === 'true';
-      const jsonNotLoggedIn: boolean = response.status === 403 && response.body.includes('not_logged_in');
+    if (!url.includes('/session/current.json') && !isChallenged && response.status !== 429 &&
+      response.targetDispatched && response.responseSource !== 'csrf') {
+      const lowerUrl: string = url.toLowerCase();
+      const isPublicStatic2xx: boolean = response.status >= 200 && response.status < 300 && (
+        lowerUrl.includes('/emojis.json') ||
+        lowerUrl.includes('/about.json') ||
+        lowerUrl.includes('/site.json') ||
+        lowerUrl.includes('/site/basic-info.json') ||
+        (isEffectiveBg && /\/u\/[^/?#]+\.json(?:[?#]|$)/i.test(lowerUrl))
+      );
+      const loggedOutHdr: boolean = !isPublicStatic2xx && response.loggedOutHeader.toLowerCase() === 'true';
+      const jsonNotLoggedIn: boolean = response.status === 403 &&
+        response.body.trim().startsWith('{') && response.body.includes('not_logged_in');
       const unauthWrite401: boolean = !isRead && response.status === 401;
       const currentT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+      const rotatedInSameSession: boolean = currentT.length > 0 && currentT !== dispatchedT;
       if (
         (loggedOutHdr || jsonNotLoggedIn || unauthWrite401) &&
+        !rotatedInSameSession &&
         dispatchedSessionGen === this.sessionGen &&
         !this.isSigningIn() &&
         !this.isVerifying() &&
@@ -2839,7 +3130,8 @@ export class ArkWebApiBridge {
     if (tokenSnap.trim().length === 0) {
       return Promise.resolve('unknown');
     }
-    const probeKey: string = this.buildAuthCheckKey(genSnap, ownerSnap, tokenSnap);
+    let checkedToken: string = tokenSnap;
+    let probeKey: string = this.buildAuthCheckKey(genSnap, ownerSnap, checkedToken);
     // 1:1 对齐 Android v1.1.62/v1.1.63 two-strike 防抖：首次被动掉登录信号只记录 missKey 与时间戳，写操作在 30s 不确定窗内主动复核
     if (passive && this.passiveMissKey !== probeKey) {
       this.passiveMissKey = probeKey;
@@ -2848,15 +3140,33 @@ export class ArkWebApiBridge {
       return Promise.resolve('unknown');
     }
     const probeStartMs: number = Date.now();
-    const denialStillCurrent = (): boolean => {
-      if (this.sessionGen !== genSnap || this.csrfOwnerTag !== ownerSnap || ownerSnap === 'guest') {
-        return false;
-      }
-      if (this.isSigningIn() || this.isVerifying()) {
-        return false;
-      }
+    const adoptSameSessionRotation = (): boolean => {
       const liveT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
-      if (liveT.length > 0 && liveT !== tokenSnap) {
+      if (
+        liveT.length > 0 &&
+        liveT !== 'demo_session_token' &&
+        liveT !== checkedToken &&
+        this.sessionGen === genSnap &&
+        this.csrfOwnerTag === ownerSnap &&
+        this.peekSameSessionRotatedFromToken(genSnap, liveT) === checkedToken
+      ) {
+        checkedToken = liveT;
+        probeKey = this.buildAuthCheckKey(genSnap, ownerSnap, checkedToken);
+        return true;
+      }
+      return false;
+    };
+    const sameActiveSession = (): boolean => {
+      return this.sessionGen === genSnap && this.csrfOwnerTag === ownerSnap && ownerSnap !== 'guest' &&
+        !this.isSigningIn() && !this.isVerifying();
+    };
+    const denialStillCurrent = (): boolean => {
+      if (!sameActiveSession()) {
+        return false;
+      }
+      adoptSameSessionRotation();
+      const liveT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+      if (liveT.length > 0 && liveT !== checkedToken) {
         return false;
       }
       if (this.latestPrivateReadKey === probeKey && this.latestPrivateReadAtMs > probeStartMs) {
@@ -2870,7 +3180,23 @@ export class ArkWebApiBridge {
     this.sessionCheckInFlight = true;
     const runVerify = async (): Promise<string> => {
       try {
-        // v1.1.64: 全网络模式（ECH / VPN / 系统代理 / 智能推荐）统一启用后台退登核验节流间隔（1200ms -> 1600ms -> 1800ms），杜绝 4 连发触发 Cloudflare 突发限流
+        // 遵守服务端 Retry-After 限流窗，绝不顶着 429 强发会话探测
+        const rlWaitMs: number = Math.max(
+          NetworkPolicyEngine.getServerRateLimitRemainingMs(),
+          NetworkPolicyEngine.getBackgroundReadWaitRemainingMs()
+        );
+        if (rlWaitMs > 0) {
+          if (rlWaitMs > 15_000) {
+            return 'unknown';
+          }
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(() => resolve(), rlWaitMs + 200);
+          });
+          if (!denialStillCurrent()) {
+            return 'unknown';
+          }
+        }
+        // v1.1.64: 全网络模式（ECH / VPN / 系统代理 / 内部默认）统一启用后台退登核验节流间隔（1200ms -> 1600ms -> 1800ms），杜绝 4 连发触发 Cloudflare 突发限流
         if (passive) {
           await new Promise<void>((resolve: () => void) => {
             setTimeout(() => resolve(), 1200);
@@ -2888,16 +3214,18 @@ export class ArkWebApiBridge {
           WebBridgeContract.LINUX_DO_ORIGIN + '/',
           { sessionCheck: passive ? 'auth-denial' : 'confirm' }
         );
-        if (!denialStillCurrent()) {
+        if (!sameActiveSession()) {
           return 'unknown';
         }
+        adoptSameSessionRotation();
         const verdict1: string = this.isCurrentSessionProbeDenied(res1);
         if (verdict1 === 'alive') {
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
+          await this.persistAuthCookiesToStore();
           return 'alive';
         }
-        if (verdict1 === 'inconclusive') {
+        if (!denialStillCurrent() || verdict1 === 'inconclusive') {
           return 'unknown';
         }
         await new Promise<void>((resolve: () => void) => {
@@ -2915,16 +3243,18 @@ export class ArkWebApiBridge {
           WebBridgeContract.LINUX_DO_ORIGIN + '/',
           { sessionCheck: 'confirm' }
         );
-        if (!denialStillCurrent()) {
+        if (!sameActiveSession()) {
           return 'unknown';
         }
+        adoptSameSessionRotation();
         const verdict2: string = this.isCurrentSessionProbeDenied(res2);
         if (verdict2 === 'alive') {
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
+          await this.persistAuthCookiesToStore();
           return 'alive';
         }
-        if (verdict2 === 'inconclusive') {
+        if (!denialStillCurrent() || verdict2 === 'inconclusive') {
           return 'unknown';
         }
 
@@ -2960,16 +3290,38 @@ export class ArkWebApiBridge {
             confirmedExpired = this.isStrictHtmlGuestPage(docRes.body);
           }
         }
+        // 最后防线（对齐 Android consumeFallbackTToken）：若新轮换 _t 偶发失效且存在同代前驱/备份 _t，单次重种探测救援
         if (confirmedExpired && denialStillCurrent()) {
-          // 仅将本次真实发包携带的 dispatchedT 标记为吊销，绝不污染 SessionStore 或新轮转的 _t
-          this.suspectOrRevokedT.add(tokenSnap);
+          const rescued: boolean = await this.tryRecoverSessionWithFallbackCookie(genSnap, checkedToken, ownerSnap);
+          if (rescued && sameActiveSession()) {
+            const rescueRes: BridgeHttpResponse = await this.executeHttp(
+              WebBridgeContract.LINUX_DO_ORIGIN + '/session/current.json',
+              'GET',
+              undefined,
+              '',
+              true,
+              WebBridgeContract.LINUX_DO_ORIGIN + '/',
+              { sessionCheck: 'fallback' }
+            );
+            if (sameActiveSession() && this.isCurrentSessionProbeDenied(rescueRes) === 'alive') {
+              this.passiveMissKey = '';
+              this.passiveMissAtMs = 0;
+              await this.persistAuthCookiesToStore();
+              DiagnosticLogger.info('AUTH', 'SessionRescue', 'Recovered live session via fallback _t during background expiry check');
+              return 'alive';
+            }
+          }
+        }
+        if (confirmedExpired && denialStillCurrent()) {
+          // 仅将本次真实发包携带的 checkedToken 标记为吊销，绝不污染 SessionStore 或新轮转的 _t
+          this.suspectOrRevokedT.add(checkedToken);
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
           DiagnosticLogger.warn(
             'AUTH',
             'SessionGuard',
             'Confirmed session expiry via double /session/current.json + strict HTML check (status=' +
-              res2.status.toString() + ', t=' + DiagnosticLogger.secretTag('t', tokenSnap) + ')'
+              res2.status.toString() + ', t=' + DiagnosticLogger.secretTag('t', checkedToken) + ')'
           );
           if (this.onSessionExpired !== null) {
             this.onSessionExpired(genSnap);

@@ -421,7 +421,9 @@ export struct DebugDiagnosticsSheet {
         ? ('已导出 ' + fileName)
         : '已导出所选时间段脱敏诊断日志到剪贴板';
       if (!shareWithAuthor) {
-        this.showInlineBanner(savedHint, true);
+        this.exportingLogs = false;
+        this.onToast(savedHint);
+        this.dismissExport();
         return;
       }
       if (senderSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
@@ -606,7 +608,7 @@ export struct DebugDiagnosticsSheet {
         // 状态概览条（版本 + 条数 + 状态圆点胶囊）
         Column({ space: 8 }) {
           Row({ space: 8 }) {
-            Text('Lindo ' + LinDoCopy.VERSION_LABEL + ' · ' + this.logs.length.toString() + ' 条')
+            Text('Lindo ' + DiagnosticLogger.getRuntimeVersionLabel() + ' · ' + this.logs.length.toString() + ' 条')
               .fontSize(12)
               .fontColor(this.palette.inkSecondary)
               .layoutWeight(1)

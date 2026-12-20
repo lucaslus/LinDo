@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::timeout;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "ohos")))]
 use std::os::unix::io::AsRawFd;
 
 #[cfg(target_os = "android")]
@@ -16,6 +16,68 @@ extern "C" {
         network: u64,
         fd: std::os::raw::c_int,
     ) -> std::os::raw::c_int;
+}
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+#[repr(C)]
+struct OhosNetConnNetHandle {
+    net_id: i32,
+}
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+type OhosBindSocketFn = unsafe extern "C" fn(i32, *mut OhosNetConnNetHandle) -> i32;
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+extern "C" {
+    fn dlopen(
+        filename: *const std::os::raw::c_char,
+        flags: std::os::raw::c_int,
+    ) -> *mut std::os::raw::c_void;
+    fn dlsym(
+        handle: *mut std::os::raw::c_void,
+        symbol: *const std::os::raw::c_char,
+    ) -> *mut std::os::raw::c_void;
+}
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+fn ohos_bind_socket(fd: i32, net_handle: u64) -> Result<(), i32> {
+    use std::sync::OnceLock;
+    const RTLD_LAZY: std::os::raw::c_int = 1;
+    const ERR_EINVAL: i32 = 22;
+    const ERR_ENOSYS: i32 = 38;
+    static BIND_FN: OnceLock<Option<OhosBindSocketFn>> = OnceLock::new();
+    let Some(func) = *BIND_FN.get_or_init(|| unsafe {
+        let lib_name = b"libnet_connection.so\0";
+        let sym_name = b"OH_NetConn_BindSocket\0";
+        let handle = dlopen(
+            lib_name.as_ptr() as *const std::os::raw::c_char,
+            RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        let sym = dlsym(handle, sym_name.as_ptr() as *const std::os::raw::c_char);
+        if sym.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut std::os::raw::c_void, OhosBindSocketFn>(sym))
+        }
+    }) else {
+        return Err(ERR_ENOSYS);
+    };
+    let Ok(net_id) = i32::try_from(net_handle) else {
+        return Err(ERR_EINVAL);
+    };
+    if net_id <= 0 {
+        return Err(ERR_EINVAL);
+    }
+    let mut handle = OhosNetConnNetHandle { net_id };
+    let rc = unsafe { func(fd, &mut handle as *mut OhosNetConnNetHandle) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(rc)
+    }
 }
 
 static PHYSICAL_NET_HANDLE: AtomicU64 = AtomicU64::new(0);
@@ -91,7 +153,27 @@ pub fn can_bind_network(net_handle: u64) -> bool {
             false
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    {
+        let Ok(sock) = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        ) else {
+            return false;
+        };
+        match ohos_bind_socket(sock.as_raw_fd(), net_handle) {
+            Ok(()) => {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                true
+            }
+            Err(err) => {
+                LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "android", all(target_os = "linux", target_env = "ohos"))))]
     {
         let _ = net_handle;
         LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
@@ -168,7 +250,10 @@ async fn connect_with_handle(
     };
     let _ = sock.set_nodelay(true);
 
-    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(target_os = "android", all(target_os = "linux", target_env = "ohos"))),
+        allow(unused_mut)
+    )]
     let mut bound = false;
     #[cfg(target_os = "android")]
     if let Some(handle) = net_handle {
@@ -180,6 +265,22 @@ async fn connect_with_handle(
             let os_err = io::Error::last_os_error();
             LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
             return Err(os_err);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    if let Some(handle) = net_handle {
+        match ohos_bind_socket(sock.as_raw_fd(), handle) {
+            Ok(()) => {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                bound = true;
+            }
+            Err(err) => {
+                LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("OH_NetConn_BindSocket failed: {err}"),
+                ));
+            }
         }
     }
 

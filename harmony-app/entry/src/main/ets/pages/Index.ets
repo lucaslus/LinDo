@@ -229,7 +229,7 @@ struct Index {
   @State private parsedDiscoverSectionOrder: DiscoverSectionKey[] = parseDiscoverSectionOrder('HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
   @State private appIconArtwork: AppIconArtworkKey = 'happy';
   @State private appIconBg: AppIconBgKey = 'system';
-  @State private echRoutingMode: string = 'smart_auto';
+  @State private echRoutingMode: string = 'ech_force_direct';
   @State private echActiveRouteLabel: string = '';
   @State private networkTestRunning: boolean = false;
   @State private networkTestResult: string = '';
@@ -1704,7 +1704,7 @@ struct Index {
         this.refreshDirectChatUnread();
       }
     });
-    this.scheduleWarmupStep(800, sessSeq, () => {
+    this.scheduleWarmupStep(4500, sessSeq, () => {
       DiscourseClient.fetchSiteEmojis();
     });
   }
@@ -3472,7 +3472,6 @@ struct Index {
       return;
     }
     DiagnosticLogger.recordBreadcrumb('Reader', 'openTopic#' + topicId.toString() + ' floor=' + targetFloor.toString());
-    DiscourseClient.fetchSiteEmojis();
     if (!fromAutoOpen) {
       this.closeBrowseTags();
       this.mobileShowingDetail = true;
@@ -4056,6 +4055,10 @@ struct Index {
     } else {
       this.pendingAddAccountBackupCookies = '';
       await SessionStore.clearPendingAddAccountBackupCookies();
+      // 未登录态若 ArkWeb 仍残留已失效的旧 `_t`，先清理登录 Cookie（保留 cf_clearance）再进入登录页
+      if (ArkWebApiBridge.shared().hasAuthCookie()) {
+        await ArkWebApiBridge.shared().clearAuthCookiesOnlyForAddAccount();
+      }
     }
     this.webModalIsChat = false;
     this.openWebModal('login', title, 'https://linux.do/login', false);
@@ -4867,35 +4870,64 @@ struct Index {
     }
   }
 
+  private accountSwitching: boolean = false;
+
   private async switchToSavedAccount(acc: SavedAccountEntry): Promise<void> {
-    const expectedGen: number = ArkWebApiBridge.shared().getSessionGen();
-    this.pendingBrowserOAuthUriAfterVerify = '';
-    this.pendingDirectChatRecipientAfterLogin = '';
-    SessionStore.clearPendingBrowserOAuth();
-    if (acc.needsLogin || acc.cookies.trim().length === 0) {
-      this.reloginSavedAccount(acc);
+    if (this.accountSwitching) {
       return;
     }
-    if (this.currentUser !== null) {
-      await this.persistCurrentUserAccount(this.currentUser);
+    this.accountSwitching = true;
+    try {
+      this.pendingBrowserOAuthUriAfterVerify = '';
+      this.pendingDirectChatRecipientAfterLogin = '';
+      SessionStore.clearPendingBrowserOAuth();
+      if (this.currentUser !== null) {
+        if (this.currentUser.username.toLowerCase() === acc.username.toLowerCase()) {
+          this.showAccountSwitcher = false;
+          return;
+        }
+        await this.persistCurrentUserAccount(this.currentUser);
+      }
+      // 重新读取最新持久化的多账号快照，确保后台轮换过的新 `_t` 被准确采用（LD-117）
+      const latestAccounts: SavedAccountEntry[] = await SessionStore.loadSavedAccounts();
+      this.savedAccounts = latestAccounts;
+      let targetAcc: SavedAccountEntry = acc;
+      for (let i = 0; i < latestAccounts.length; i++) {
+        if (latestAccounts[i].username.toLowerCase() === acc.username.toLowerCase()) {
+          targetAcc = latestAccounts[i];
+          break;
+        }
+      }
+      if (targetAcc.needsLogin || targetAcc.cookies.trim().length === 0) {
+        this.reloginSavedAccount(targetAcc);
+        return;
+      }
+      const expectedGen: number = ArkWebApiBridge.shared().getSessionGen();
+      const ok: boolean = await ArkWebApiBridge.shared().applyAccountCookies(targetAcc.cookies, expectedGen);
+      if (!ok) {
+        this.showToast('切换账号未完成，请重试');
+        return;
+      }
+      this.showAccountSwitcher = false;
+      this.showGuestGuide = false;
+      this.showWelcome = false;
+      this.resetAccountScopedState(false);
+      SessionStore.setActiveReadHistoryOwner(targetAcc.username);
+      this.syncPinnedTopicsOwner(true);
+      TopicLastViewedFloorStore.restore(targetAcc.lastViewedFloors);
+      SessionStore.saveLastViewedFloors(targetAcc.lastViewedFloors);
+      this.feedLoading = true;
+      this.feedInitialized = false;
+      this.showToast('正在切换至 @' + targetAcc.username);
+      await this.refreshSessionAndInitialData(true);
+      if (this.currentUser === null && !this.feedChallenge && !ArkWebApiBridge.shared().isVerifying()) {
+        await SessionStore.markSavedAccountNeedsLogin(targetAcc.username, true);
+        this.savedAccounts = await SessionStore.loadSavedAccounts();
+        this.showToast('@' + targetAcc.username + ' 登录已失效，请重新登录');
+      }
+    } finally {
+      this.accountSwitching = false;
     }
-    const ok: boolean = await ArkWebApiBridge.shared().applyAccountCookies(acc.cookies, expectedGen);
-    if (!ok) {
-      this.showToast('切换账号未完成，请重试');
-      return;
-    }
-    this.showAccountSwitcher = false;
-    this.showGuestGuide = false;
-    this.showWelcome = false;
-    this.resetAccountScopedState(false);
-    SessionStore.setActiveReadHistoryOwner(acc.username);
-    this.syncPinnedTopicsOwner(true);
-    TopicLastViewedFloorStore.restore(acc.lastViewedFloors);
-    SessionStore.saveLastViewedFloors(acc.lastViewedFloors);
-    this.feedLoading = true;
-    this.feedInitialized = false;
-    this.showToast('正在切换至 @' + acc.username);
-    await this.refreshSessionAndInitialData(true);
   }
 
   private async handleLogout(): Promise<void> {

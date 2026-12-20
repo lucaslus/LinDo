@@ -104,7 +104,7 @@ export class StoredPreferencesSnapshot {
   pendingFeedNewTopicsOnly: boolean = false;
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   discoverSectionOrder: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
-  echRoutingMode: string = 'smart_auto';
+  echRoutingMode: string = 'ech_force_direct';
   appIconArtwork: string = 'happy';
   appIconBg: string = 'system';
 }
@@ -159,6 +159,7 @@ export class SessionStore {
   private static readonly KEY_NAV_ORDER: string = 'nav_order_v1';
   private static readonly KEY_DISCOVER_SECTION_ORDER: string = 'discover_section_order_v1';
   private static readonly KEY_ENABLED_REACTIONS: string = 'enabled_reactions_v1';
+  private static readonly KEY_ECH_ROUTING_MODE_V3: string = 'ech_routing_mode_v3';
   private static readonly KEY_ECH_ROUTING_MODE: string = 'ech_routing_mode_v2';
   private static readonly KEY_ECH_ROUTING_MODE_LEGACY: string = 'ech_routing_mode_v1';
   private static readonly KEY_APP_ICON_ARTWORK: string = 'app_icon_artwork_v1';
@@ -356,6 +357,14 @@ export class SessionStore {
     SessionStore.putSyncAndFlush(SessionStore.KEY_LAST_USERNAME, username);
   }
 
+  static loadLastUsername(): string {
+    const p: preferences.Preferences | null = SessionStore.pref;
+    if (p === null) {
+      return '';
+    }
+    return SessionStore.readPart<string>('lastUsername', () => p.getSync(SessionStore.KEY_LAST_USERNAME, '') as string, '').trim();
+  }
+
   static saveCompactFeed(isCompact: boolean): void {
     SessionStore.putSyncAndFlush(SessionStore.KEY_COMPACT_FEED, isCompact);
   }
@@ -540,32 +549,36 @@ export class SessionStore {
 
   private static normalizeStoredEchMode(raw: string): string {
     const clean: string = raw.trim().toLowerCase();
+    if (clean === 'ech_force_direct' || clean === 'force_direct') {
+      return 'ech_force_direct';
+    }
     if (clean === 'system_default') {
       return 'system_default';
     }
-    return 'smart_auto';
+    if (clean === 'smart_auto' || clean === 'ech_priority' || clean === 'direct_only' || clean === 'smart_bypass') {
+      return 'smart_auto';
+    }
+    return 'ech_force_direct';
   }
 
   static loadEchRoutingMode(): string {
     const p: preferences.Preferences | null = SessionStore.pref;
     if (p === null) {
-      return 'smart_auto';
+      return 'ech_force_direct';
     }
-    const v2: string = SessionStore.readPart<string>('echRoutingModeV2', () => p.getSync(SessionStore.KEY_ECH_ROUTING_MODE, '') as string, '');
-    if (v2.trim().length > 0) {
-      return SessionStore.normalizeStoredEchMode(v2);
+    const v3: string = SessionStore.readPart<string>('echRoutingModeV3', () => p.getSync(SessionStore.KEY_ECH_ROUTING_MODE_V3, '') as string, '');
+    if (v3.trim().length > 0) {
+      return SessionStore.normalizeStoredEchMode(v3);
     }
-    const legacy: string = SessionStore.readPart<string>('echRoutingModeV1', () => p.getSync(SessionStore.KEY_ECH_ROUTING_MODE_LEGACY, '') as string, '');
-    if (legacy.trim().length > 0) {
-      const migrated: string = SessionStore.normalizeStoredEchMode(legacy);
-      SessionStore.putSyncAndFlush(SessionStore.KEY_ECH_ROUTING_MODE, migrated);
-      return migrated;
-    }
-    return 'smart_auto';
+    // v1.1.71 一次性自动迁移至默认内置直连（ech_force_direct），后续尊重用户在 v3 键中的显式选择
+    SessionStore.putSyncAndFlush(SessionStore.KEY_ECH_ROUTING_MODE_V3, 'ech_force_direct');
+    return 'ech_force_direct';
   }
 
   static saveEchRoutingMode(mode: string): void {
-    SessionStore.putSyncAndFlush(SessionStore.KEY_ECH_ROUTING_MODE, SessionStore.normalizeStoredEchMode(mode));
+    const normalized: string = SessionStore.normalizeStoredEchMode(mode);
+    SessionStore.putSyncAndFlush(SessionStore.KEY_ECH_ROUTING_MODE_V3, normalized);
+    SessionStore.putSyncAndFlush(SessionStore.KEY_ECH_ROUTING_MODE, normalized);
   }
 
   static saveAppIconArtwork(artwork: string): void {
@@ -1099,6 +1112,63 @@ export class SessionStore {
       }
       if (changed) {
         await SessionStore.writeAccountCookieSecret(cleanTarget, cleanCookies);
+        await SessionStore.persistSavedAccounts(list, false);
+      }
+    });
+  }
+
+  /**
+   * 冷启首拍（`csrfOwnerTag === 'guest'`）发生 `_t` 轮换时，按轮换前旧 `_t` 精确匹配并同步更新对应已保存账号槽位，
+   * 杜绝未调 `/session/current.json` 前被杀进程导致 `SavedAccounts` 仍持有已淘汰旧 `_t`。
+   */
+  static refreshSavedAccountCookiesMatchingOldT(
+    oldToken: string,
+    newCookies: string,
+    preferredUsername: string = ''
+  ): Promise<void> {
+    const cleanOldT: string = oldToken.trim();
+    const cleanCookies: string = accountCookieSnapshot(newCookies);
+    if (cleanOldT.length === 0 || cleanOldT === 'demo_session_token' || cleanCookies.length === 0) {
+      return Promise.resolve();
+    }
+    const cleanPref: string = preferredUsername.trim().toLowerCase();
+    return SessionStore.enqueueSavedAccountsOp(async () => {
+      const list: SavedAccountEntry[] = await SessionStore.loadSavedAccounts();
+      let matchedUser: string = '';
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].needsLogin || list[i].cookies.length === 0) {
+          continue;
+        }
+        const entryTMatch: RegExpExecArray | null = /(?:^|;\s*)_t=([^;]+)/.exec(list[i].cookies);
+        const entryT: string = entryTMatch !== null ? (entryTMatch[1] ?? '').trim() : '';
+        if (entryT === cleanOldT && (cleanPref.length === 0 || list[i].username.toLowerCase() === cleanPref)) {
+          if (list[i].cookies !== cleanCookies) {
+            list[i].cookies = cleanCookies;
+            list[i].savedAtMs = Date.now();
+            matchedUser = list[i].username;
+          }
+          break;
+        }
+      }
+      if (matchedUser.length === 0 && cleanPref.length > 0) {
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].needsLogin || list[i].cookies.length === 0) {
+            continue;
+          }
+          const entryTMatch: RegExpExecArray | null = /(?:^|;\s*)_t=([^;]+)/.exec(list[i].cookies);
+          const entryT: string = entryTMatch !== null ? (entryTMatch[1] ?? '').trim() : '';
+          if (entryT === cleanOldT) {
+            if (list[i].cookies !== cleanCookies) {
+              list[i].cookies = cleanCookies;
+              list[i].savedAtMs = Date.now();
+              matchedUser = list[i].username;
+            }
+            break;
+          }
+        }
+      }
+      if (matchedUser.length > 0) {
+        await SessionStore.writeAccountCookieSecret(matchedUser, cleanCookies);
         await SessionStore.persistSavedAccounts(list, false);
       }
     });

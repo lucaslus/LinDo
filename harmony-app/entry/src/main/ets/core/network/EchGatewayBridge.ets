@@ -18,15 +18,38 @@ import {
 
 export const APP_STORAGE_ECH_READY: string = 'lindoEchReady';
 
-export type EchRoutingMode = 'smart_auto' | 'system_default';
+export type EchRoutingMode = 'ech_force_direct' | 'smart_auto' | 'system_default';
 
 export function normalizeEchRoutingMode(raw: string): EchRoutingMode {
   const clean: string = raw.trim().toLowerCase();
+  if (clean === 'ech_force_direct' || clean === 'force_direct') {
+    return 'ech_force_direct';
+  }
   if (clean === 'system_default') {
     return 'system_default';
   }
-  // 简化为双模式（智能推荐 / 跟随系统网络），历史 ech_priority/direct_only/smart_bypass 兼容归并为 smart_auto
-  return 'smart_auto';
+  if (clean === 'smart_auto' || clean === 'ech_priority' || clean === 'direct_only' || clean === 'smart_bypass') {
+    return 'smart_auto';
+  }
+  return 'ech_force_direct';
+}
+
+export function parseChromiumMajorVersion(rawUaOrVersion: string): number {
+  const trimmed: string = rawUaOrVersion.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  const uaMatch: RegExpExecArray | null = /(?:Chrome|CriOS)\/(\d+)\./i.exec(trimmed);
+  if (uaMatch !== null) {
+    const n: number = Number(uaMatch[1] ?? '0');
+    return (Number.isFinite(n) && n >= 80 && n <= 300) ? Math.floor(n) : 0;
+  }
+  const verMatch: RegExpExecArray | null = /^(\d+)\./.exec(trimmed);
+  if (verMatch !== null) {
+    const n: number = Number(verMatch[1] ?? '0');
+    return (Number.isFinite(n) && n >= 80 && n <= 300) ? Math.floor(n) : 0;
+  }
+  return 0;
 }
 
 export function isFakeOrTunIpv4String(ip: string): boolean {
@@ -37,12 +60,13 @@ export class EchStatusSnapshot {
   supported: boolean = false;
   active: boolean = false;
   tlsBridgeOnly: boolean = false;
-  mode: EchRoutingMode = 'smart_auto';
+  mode: EchRoutingMode = 'ech_force_direct';
   routeMode: string = 'stopped';
   listenPort: number = 0;
   bridgePort: number = 0;
   stickyIp: string = '';
   vpnActive: boolean = false;
+  vpnLockdownYielded: boolean = false;
   upstreamFakeIpDetected: boolean = false;
   hasIpv4Route: boolean = true;
   echHandshakeCount: number = 0;
@@ -75,14 +99,56 @@ class ResolvedSystemProxy {
   }
 }
 
-class RouteDecision {
+export class RouteDecision {
   wantEchDirect: boolean;
   wantTlsBridge: boolean;
+  bypassVpn: boolean;
+  yielded: boolean;
 
-  constructor(wantEchDirect: boolean, wantTlsBridge: boolean) {
+  constructor(
+    wantEchDirect: boolean,
+    wantTlsBridge: boolean,
+    bypassVpn: boolean = false,
+    yielded: boolean = false
+  ) {
     this.wantEchDirect = wantEchDirect;
     this.wantTlsBridge = wantTlsBridge;
+    this.bypassVpn = bypassVpn;
+    this.yielded = yielded;
   }
+}
+
+export function decideHarmonyEchRoute(
+  mode: EchRoutingMode,
+  vpnNow: boolean,
+  sysProxyPresent: boolean,
+  sysProxySupportedForBridge: boolean,
+  fakeIpNow: boolean,
+  hasIpv4Route: boolean,
+  canBindPhys: boolean = false
+): RouteDecision {
+  if (mode === 'system_default') {
+    return new RouteDecision(false, false, false, false);
+  }
+  const wantBridge: boolean = hasIpv4Route && (!sysProxyPresent || sysProxySupportedForBridge);
+  if (mode === 'ech_force_direct') {
+    if (!hasIpv4Route) {
+      return new RouteDecision(false, false, false, false);
+    }
+    if (!vpnNow) {
+      return new RouteDecision(true, false, false, false);
+    }
+    if (canBindPhys) {
+      return new RouteDecision(true, false, true, false);
+    }
+    return new RouteDecision(false, wantBridge, false, true);
+  }
+  // smart_auto ("代理优先")
+  const hasProxyOrVpn: boolean = vpnNow || sysProxyPresent || fakeIpNow;
+  if (hasIpv4Route && !hasProxyOrVpn) {
+    return new RouteDecision(true, false, false, false);
+  }
+  return new RouteDecision(false, wantBridge, false, false);
 }
 
 class ResolvedNetworkProps {
@@ -245,6 +311,37 @@ export class EchGatewayBridge {
     return 'stopped';
   }
 
+  private static lastReportedBrowserMajor: number = -1;
+  private static lastAppliedPhysHandle: number = 0;
+  private static lastAppliedBypassVpn: boolean = false;
+
+  static syncBrowserUserAgent(userAgent: string): void {
+    const major: number = parseChromiumMajorVersion(userAgent);
+    if (major <= 0 || major === EchGatewayBridge.lastReportedBrowserMajor) {
+      return;
+    }
+    EchGatewayBridge.lastReportedBrowserMajor = major;
+    try {
+      if (typeof echNative.setBrowserMajorVersion === 'function') {
+        echNative.setBrowserMajorVersion(major);
+        DiagnosticLogger.info('NETWORK', 'EchBridge', 'Synced ArkWeb Chromium major=' + major.toString() + ' to native ECH TLS profile');
+      }
+    } catch (_err) {
+      // ignore on older mock shims
+    }
+  }
+
+  static async awaitReconcileAndProxyReady(timeoutMs: number = 2500): Promise<boolean> {
+    const budget: number = Math.max(200, timeoutMs);
+    await Promise.race<void>([
+      EchGatewayBridge.reconcileQueue.catch(() => {}),
+      new Promise<void>((resolve: () => void) => {
+        setTimeout(() => resolve(), budget);
+      })
+    ]);
+    return EchGatewayBridge.isEchDirectActive();
+  }
+
   static getStatusSubtitle(): string {
     const s: EchStatusSnapshot = EchGatewayBridge.snapshot;
     if (!s.supported) {
@@ -256,13 +353,16 @@ export class EchGatewayBridge {
     if (s.mode === 'system_default') {
       return '已关闭 · 跟随系统网络';
     }
-    if (s.mode === 'smart_auto' && (s.vpnActive || s.upstreamFakeIpDetected) && !s.active) {
-      if (s.upstreamFakeIpDetected) {
-        return '检测到旁路由/Fake-IP · 已自动跟随系统网络（关闭代理后自动启用直连）';
-      }
-      return '检测到代理/VPN · 已自动跟随系统网络（关闭代理后自动启用直连）';
+    if (s.mode === 'ech_force_direct' && s.vpnLockdownYielded && !s.active) {
+      return '当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）';
     }
-    if (s.mode === 'smart_auto' && !s.hasIpv4Route && !s.active) {
+    if (s.mode === 'smart_auto' && (s.vpnActive || s.upstreamFakeIpDetected || s.vpnLockdownYielded) && !s.active) {
+      if (s.upstreamFakeIpDetected) {
+        return '检测到旁路由/Fake-IP · 已自动使用代理通道（关闭代理或切内部默认启用直连）';
+      }
+      return '检测到代理/VPN · 已自动使用代理通道（关闭代理或切内部默认启用直连）';
+    }
+    if ((s.mode === 'smart_auto' || s.mode === 'ech_force_direct') && !s.hasIpv4Route && !s.active) {
       return '当前没有 IPv4 出站路由 · 跟随系统网络';
     }
     if (!s.active) {
@@ -486,17 +586,58 @@ export class EchGatewayBridge {
     vpnNow: boolean,
     sysProxy: ResolvedSystemProxy,
     fakeIpNow: boolean,
-    hasIpv4Route: boolean
+    hasIpv4Route: boolean,
+    canBindPhys: boolean = false
   ): RouteDecision {
-    if (mode === 'system_default') {
-      return new RouteDecision(false, false);
+    return decideHarmonyEchRoute(
+      mode,
+      vpnNow,
+      sysProxy.present,
+      sysProxy.supportedForBridge,
+      fakeIpNow,
+      hasIpv4Route,
+      canBindPhys
+    );
+  }
+
+  private static async findBestPhysicalNonVpnNetId(): Promise<number> {
+    try {
+      const nets: Array<connection.NetHandle> = await connection.getAllNets();
+      let bestNetId: number = 0;
+      let bestScore: number = -1;
+      for (let i = 0; i < nets.length; i++) {
+        const h: connection.NetHandle = nets[i];
+        if (!h || h.netId <= 0) {
+          continue;
+        }
+        try {
+          const caps: connection.NetCapabilities = await connection.getNetCapabilities(h);
+          const bearers: connection.NetBearType[] = caps.bearerTypes ?? [];
+          if (bearers.includes(connection.NetBearType.BEARER_VPN)) {
+            continue;
+          }
+          const netCaps: connection.NetCap[] = caps.networkCap ?? [];
+          if (netCaps.length > 0 && !netCaps.includes(connection.NetCap.NET_CAPABILITY_INTERNET)) {
+            continue;
+          }
+          let score: number = 1;
+          if (bearers.includes(connection.NetBearType.BEARER_WIFI)) {
+            score = 3;
+          } else if (bearers.includes(connection.NetBearType.BEARER_ETHERNET)) {
+            score = 2;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestNetId = h.netId;
+          }
+        } catch (_capErr) {
+          // ignore unqueryable handle
+        }
+      }
+      return bestNetId;
+    } catch (_err) {
+      return 0;
     }
-    const hasProxyOrVpn: boolean = vpnNow || sysProxy.present || fakeIpNow;
-    if (hasIpv4Route && !hasProxyOrVpn) {
-      return new RouteDecision(true, false);
-    }
-    const wantBridge: boolean = hasIpv4Route && (!sysProxy.present || sysProxy.supportedForBridge);
-    return new RouteDecision(false, wantBridge);
   }
 
   private static ensureNetworkHistory(ctx: common.Context | null): NetworkHistory | null {
@@ -580,8 +721,8 @@ export class EchGatewayBridge {
       }
     }
 
-    let fakeIpNow: boolean = EchGatewayBridge.dnsProbeHistory.detected;
-    if (mode !== 'system_default' && hasIpv4Route && !vpnNow && !sysProxy.present) {
+    let fakeIpNow: boolean = mode === 'smart_auto' ? EchGatewayBridge.dnsProbeHistory.detected : false;
+    if (mode === 'smart_auto' && hasIpv4Route && !vpnNow && !sysProxy.present) {
       fakeIpNow = await EchGatewayBridge.probeUpstreamFakeIpBounded(
         netProps.handle,
         reason === 'cold_start' ? EchGatewayBridge.NETWORK_DNS_WAIT_MS : 600,
@@ -590,8 +731,24 @@ export class EchGatewayBridge {
       );
     }
 
+    let physNetId: number = 0;
+    let canBindPhys: boolean = false;
+    if (mode === 'ech_force_direct' && vpnNow && hasIpv4Route) {
+      physNetId = await EchGatewayBridge.findBestPhysicalNonVpnNetId();
+      if (physNetId > 0) {
+        try {
+          canBindPhys = typeof echNative.canBindNetwork === 'function' && echNative.canBindNetwork(physNetId);
+        } catch (_bindErr) {
+          canBindPhys = false;
+        }
+      }
+    }
+
     const prevRouteMode: string = EchGatewayBridge.getActiveRouteMode();
-    const decision: RouteDecision = EchGatewayBridge.decideRoute(mode, vpnNow, sysProxy, fakeIpNow, hasIpv4Route);
+    const decision: RouteDecision = EchGatewayBridge.decideRoute(mode, vpnNow, sysProxy, fakeIpNow, hasIpv4Route, canBindPhys);
+    EchGatewayBridge.snapshot.vpnLockdownYielded = decision.yielded;
+    const targetPhysHandle: number = decision.bypassVpn ? physNetId : 0;
+    const targetBypassVpn: boolean = decision.bypassVpn && targetPhysHandle > 0;
     const desiredRouteMode: string = decision.wantEchDirect
       ? 'ech_direct'
       : (decision.wantTlsBridge ? 'system_tls_bridge' : 'stopped');
@@ -643,7 +800,9 @@ export class EchGatewayBridge {
           ca.keyPem,
           EchGatewayBridge.ROUTE_MODE_ECH_DIRECT,
           '',
-          0
+          0,
+          targetPhysHandle,
+          targetBypassVpn
         );
         if (port <= 0) {
           EchGatewayBridge.invalidateCachedCaFiles(ctx);
@@ -654,7 +813,9 @@ export class EchGatewayBridge {
               retryCa.keyPem,
               EchGatewayBridge.ROUTE_MODE_ECH_DIRECT,
               '',
-              0
+              0,
+              targetPhysHandle,
+              targetBypassVpn
             );
           }
         }
@@ -671,14 +832,18 @@ export class EchGatewayBridge {
         EchGatewayBridge.nativeListenPort = port;
         EchGatewayBridge.nativeRouteMode = 'ech_direct';
         EchGatewayBridge.lastBridgeProxyKey = '';
+        EchGatewayBridge.lastAppliedPhysHandle = targetPhysHandle;
+        EchGatewayBridge.lastAppliedBypassVpn = targetBypassVpn;
         routeFlipped = true;
-        DiagnosticLogger.info('NETWORK', 'EchBridge', 'Started BoringSSL ECH gateway on 127.0.0.1:' + port.toString() + ' (' + reason + ')');
+        DiagnosticLogger.info('NETWORK', 'EchBridge', 'Started BoringSSL ECH gateway on 127.0.0.1:' + port.toString() + ' (' + reason + ', bypassVpn=' + (targetBypassVpn ? 'true' : 'false') + ')');
       } else if (EchGatewayBridge.nativeRouteMode !== 'ech_direct') {
         const switched: boolean = echNative.setRouteMode(EchGatewayBridge.ROUTE_MODE_ECH_DIRECT, '', 0);
         if (switched) {
-          echNative.updateNetwork(0, false);
+          echNative.updateNetwork(targetPhysHandle, targetBypassVpn);
           EchGatewayBridge.nativeRouteMode = 'ech_direct';
           EchGatewayBridge.lastBridgeProxyKey = '';
+          EchGatewayBridge.lastAppliedPhysHandle = targetPhysHandle;
+          EchGatewayBridge.lastAppliedBypassVpn = targetBypassVpn;
           if (EchGatewayBridge.caCertPath.length === 0) {
             EchGatewayBridge.caCertPath = ctx.filesDir + '/ech_ca/ca_cert.pem';
           }
@@ -686,7 +851,7 @@ export class EchGatewayBridge {
           DiagnosticLogger.info(
             'NETWORK',
             'EchBridge',
-            'Promoted gateway SystemTlsBridge -> EchDirect on 127.0.0.1:' + EchGatewayBridge.nativeListenPort.toString() + ' (' + reason + ')'
+            'Promoted gateway SystemTlsBridge -> EchDirect on 127.0.0.1:' + EchGatewayBridge.nativeListenPort.toString() + ' (' + reason + ', bypassVpn=' + (targetBypassVpn ? 'true' : 'false') + ')'
           );
         } else {
           // 切换失败则重启到 EchDirect
@@ -705,7 +870,9 @@ export class EchGatewayBridge {
             ca.keyPem,
             EchGatewayBridge.ROUTE_MODE_ECH_DIRECT,
             '',
-            0
+            0,
+            targetPhysHandle,
+            targetBypassVpn
           );
           if (port <= 0) {
             EchGatewayBridge.started = false;
@@ -718,13 +885,28 @@ export class EchGatewayBridge {
           EchGatewayBridge.nativeListenPort = port;
           EchGatewayBridge.nativeRouteMode = 'ech_direct';
           EchGatewayBridge.lastBridgeProxyKey = '';
+          EchGatewayBridge.lastAppliedPhysHandle = targetPhysHandle;
+          EchGatewayBridge.lastAppliedBypassVpn = targetBypassVpn;
           routeFlipped = true;
         }
-      } else if (prevNetSig.length > 0 && prevNetSig !== netSig) {
+      } else if (
+        (prevNetSig.length > 0 && prevNetSig !== netSig) ||
+        EchGatewayBridge.lastAppliedPhysHandle !== targetPhysHandle ||
+        EchGatewayBridge.lastAppliedBypassVpn !== targetBypassVpn
+      ) {
         if (EchGatewayBridge.caCertPath.length === 0) {
           EchGatewayBridge.caCertPath = ctx.filesDir + '/ech_ca/ca_cert.pem';
         }
-        echNative.notifyNetworkChanged();
+        if (
+          EchGatewayBridge.lastAppliedPhysHandle !== targetPhysHandle ||
+          EchGatewayBridge.lastAppliedBypassVpn !== targetBypassVpn
+        ) {
+          echNative.updateNetwork(targetPhysHandle, targetBypassVpn);
+          EchGatewayBridge.lastAppliedPhysHandle = targetPhysHandle;
+          EchGatewayBridge.lastAppliedBypassVpn = targetBypassVpn;
+        } else {
+          echNative.notifyNetworkChanged();
+        }
         routeFlipped = true;
       }
 

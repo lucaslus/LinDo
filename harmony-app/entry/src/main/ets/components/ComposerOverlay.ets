@@ -1,3 +1,4 @@
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { ChatToolSheet } from '../ui/ChatComposerToolsSheet';
 import { fileIo } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
@@ -221,6 +222,11 @@ export struct ComposerOverlay {
     this.disposed = false;
     this.draftSuppressed = false;
     this.editMetaSavedPartially = false;
+    try {
+      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    } catch (_kbModeErr) {
+      // ignore in headless previewer/test contexts
+    }
     this.resolvedEditPostNumber = this.replyToPostNumber;
     this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.uploadController.onStripAndReset = () => {
@@ -1989,16 +1995,19 @@ export struct ComposerOverlay {
             .color(this.submitAttempted && this.titleValidationHint().length > 0 ? this.palette.dangerText : this.palette.hairline)
             .strokeWidth(this.submitAttempted && this.titleValidationHint().length > 0 ? 0.9 : 0.5)
         } else if (this.hasReplyBanner()) {
-          // 1:1 对齐 Android 回复目标折叠卡片（2vp 金线 + 头像 + 可展开摘录）
+          // 1:1 对齐 Android 回复目标折叠卡片（2vp 金线 + 头像 + 可展开摘录；软键盘弹起且未展开时自动收紧单行，预留充足输入视野 LD-116）
           Column() {
             Row({ space: 0 }) {
               Column()
                 .width(2)
-                .height(this.replyContextSnippet().length > 0 ? 36 : 20)
+                .height(this.replyContextSnippet().length > 0 ? (this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 24 : 36) : 20)
                 .backgroundColor(this.palette.brandGold)
-                .margin({ top: 8, bottom: 8 })
+                .margin({
+                  top: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 5 : 8,
+                  bottom: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 5 : 8
+                })
 
-              Column({ space: 4 }) {
+              Column({ space: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 2 : 4 }) {
                 Row({ space: 6 }) {
                   if (this.replyToUsername.trim().length > 0) {
                     SmartAvatar({
@@ -2034,17 +2043,22 @@ export struct ComposerOverlay {
 
                 if (this.replyContextSnippet().length > 0) {
                   Text(this.replyContextSnippet())
-                    .fontSize(13)
-                    .lineHeight(18.5)
+                    .fontSize(this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 12.2 : 13)
+                    .lineHeight(this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 16.5 : 18.5)
                     .fontColor(this.palette.inkPrimary)
                     .opacity(0.84)
-                    .maxLines(this.replyContextExpanded ? 6 : 2)
+                    .maxLines(this.replyContextExpanded ? 6 : (this.keyboardHeightVp > 0 ? 1 : 2))
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
                 }
               }
               .layoutWeight(1)
-              .padding({ left: 11, right: 11, top: 8, bottom: 8 })
+              .padding({
+                left: 11,
+                right: 11,
+                top: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 5 : 8,
+                bottom: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 5 : 8
+              })
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
@@ -2058,7 +2072,12 @@ export struct ComposerOverlay {
             })
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .padding({
+            left: 16,
+            right: 16,
+            top: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 4 : 8,
+            bottom: this.keyboardHeightVp > 0 && !this.replyContextExpanded ? 4 : 8
+          })
           .backgroundColor(this.palette.cardSurface)
           .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
         } else if (this.mode === 'new_pm') {

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1129,8 +1129,39 @@ struct EstablishedTls {
     network_gen: u64,
 }
 
+static CHROMIUM_MAJOR_VERSION: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_chromium_major_version(major: u32) {
+    CHROMIUM_MAJOR_VERSION.store(major, Ordering::Release);
+}
+
+pub fn chromium_major_version() -> u32 {
+    CHROMIUM_MAJOR_VERSION.load(Ordering::Acquire)
+}
+
+/// Selects `(permute_extensions, curves_list)` matching the host Chromium / ArkWeb major version.
+/// `0` means unspecified (modern default). Chrome enabled TLS extension permutation in M110 and
+/// shipped final `X25519MLKEM768` (`0x11EC`) in M131; older WebViews / HarmonyOS ArkWeb M114 must
+/// use classic curves so JA4 matches the reported `Chrome/<major>` UA and native Turnstile TLS.
+pub fn chromium_tls_profile(major: u32) -> (bool, &'static str) {
+    let permute = major == 0 || major >= 110;
+    let curves = if major == 0 || major >= 131 {
+        "X25519MLKEM768:X25519:P-256:P-384"
+    } else {
+        "X25519:P-256:P-384"
+    };
+    (permute, curves)
+}
+
 fn build_chromium_connector_builder(
     extra_ca: Option<&X509>,
+) -> Result<SslConnectorBuilder, String> {
+    build_chromium_connector_builder_for_major(extra_ca, chromium_major_version())
+}
+
+fn build_chromium_connector_builder_for_major(
+    extra_ca: Option<&X509>,
+    chromium_major: u32,
 ) -> Result<SslConnectorBuilder, String> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())
         .map_err(|e| format!("ssl connector builder: {e}"))?;
@@ -1158,6 +1189,7 @@ fn build_chromium_connector_builder(
 
     #[cfg(any(target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
     {
+        let _ = chromium_major;
         // WebKit (macOS WKWebView / Linux WebKit2GTK) TLS profile: fixed extension order (no permutation), P-521 included, 17+ Safari/WebKit ciphers.
         builder.set_permute_extensions(false);
         if builder
@@ -1183,12 +1215,10 @@ fn build_chromium_connector_builder(
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
     {
         // Chromium (Android System WebView / Windows WebView2 / HarmonyOS ArkWeb) TLS profile:
-        // extension permutation + PQ X25519MLKEM768 + full 15-cipher suite (`t13d1516h2`).
-        builder.set_permute_extensions(true);
-        if builder
-            .set_curves_list("X25519MLKEM768:X25519:P-256:P-384")
-            .is_err()
-        {
+        // adapt extension permutation & post-quantum curves to the reported Chromium major version.
+        let (permute, curves) = chromium_tls_profile(chromium_major);
+        builder.set_permute_extensions(permute);
+        if builder.set_curves_list(curves).is_err() {
             let _ = builder.set_curves_list("X25519:P-256:P-384");
         }
         let _ = builder.set_cipher_list(
@@ -1280,5 +1310,38 @@ fn normalize_for_h1(host: &str, req: &mut Request<BoxReqBody>) {
     strip_hop_by_hop_headers(headers, false);
     if let Ok(host_val) = http::HeaderValue::from_str(strip_default_https_port(host)) {
         headers.insert(http::header::HOST, host_val);
+    }
+}
+
+#[cfg(test)]
+mod tls_profile_tests {
+    use super::*;
+
+    #[test]
+    fn test_chromium_tls_profile_adapts_curves_and_extension_permutation() {
+        let (perm109, curves109) = chromium_tls_profile(109);
+        assert!(!perm109);
+        assert_eq!(curves109, "X25519:P-256:P-384");
+
+        // HarmonyOS 5.0 ArkWeb M114: permutes extensions (>=110), classic non-PQ curves (<131)
+        let (perm114, curves114) = chromium_tls_profile(114);
+        assert!(perm114);
+        assert_eq!(curves114, "X25519:P-256:P-384");
+
+        // HarmonyOS 6.0 ArkWeb M132 & default unknown (0): permutes extensions + X25519MLKEM768
+        let (perm132, curves132) = chromium_tls_profile(132);
+        assert!(perm132);
+        assert_eq!(curves132, "X25519MLKEM768:X25519:P-256:P-384");
+
+        let (perm0, curves0) = chromium_tls_profile(0);
+        assert!(perm0);
+        assert_eq!(curves0, "X25519MLKEM768:X25519:P-256:P-384");
+
+        set_chromium_major_version(114);
+        assert_eq!(chromium_major_version(), 114);
+        set_chromium_major_version(132);
+        assert_eq!(chromium_major_version(), 132);
+        set_chromium_major_version(0);
+        assert_eq!(chromium_major_version(), 0);
     }
 }

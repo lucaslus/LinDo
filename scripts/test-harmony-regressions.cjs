@@ -2168,6 +2168,7 @@ async function repro(){
   assert.ok(update.shouldAutoPrompt)
   await verifyPreviewUpdates()
   await verifyProtectedStorage()
+  await verifyLoginStabilityAndRoutingV1171()
   assert.equal(B.isActiveSessionInvalidationProbe('auth-denial'), true)
   assert.equal(B.isActiveSessionInvalidationProbe('confirm'), true)
   assert.equal(B.isActiveSessionInvalidationProbe('fallback'), true)
@@ -2264,6 +2265,201 @@ async function repro(){
   assert.equal(C.normalizeShortUploadKey('https://linux.do/uploads/short-url/abc123.xz'), 'upload://abc123.xz')
   assert.equal(C.normalizeShortUploadKey('upload://xyz987'), 'upload://xyz987')
   console.log('PASS Harmony offline regression checks')
+}
+
+async function verifyLoginStabilityAndRoutingV1171() {
+  const values = new Map(), assets = new Map()
+  const prefs = {
+    getAllSync: () => Object.fromEntries(values),
+    getSync: (k, d) => values.get(k) ?? d,
+    putSync: (k, v) => values.set(k, v),
+    deleteSync: k => values.delete(k),
+    flushSync: noop,
+    flush: async () => {}
+  }
+  const alias = attrs => Buffer.from(attrs.get('alias')).toString()
+  lib.asset = {
+    Tag: { ALIAS: 'alias', SECRET: 'secret' }, Accessibility: {}, ConflictResolution: {}, ReturnType: {},
+    query: async attrs => (assets.has(alias(attrs)) ? [assets.get(alias(attrs))] : []),
+    add: async attrs => { assets.set(alias(attrs), attrs) },
+    remove: async attrs => assets.delete(alias(attrs))
+  }
+  const { SessionStore: S, SavedAccountEntry } = load('core/storage/SessionStore')
+  S.pref = prefs
+  await S.initializeVault(prefs)
+
+  // 1. v71 one-time migration to 'ech_force_direct' + sticky user override
+  values.set('ech_routing_mode', 'smart_auto')
+  assert.equal(S.loadEchRoutingMode(), 'ech_force_direct')
+  assert.equal(values.get('ech_routing_mode_v3'), 'ech_force_direct')
+  S.saveEchRoutingMode('smart_auto')
+  assert.equal(S.loadEchRoutingMode(), 'smart_auto')
+  S.saveEchRoutingMode('system_default')
+  assert.equal(S.loadEchRoutingMode(), 'system_default')
+
+  const sharedOrig = B.shared
+  try {
+    const setupLiveBridge = initialJarEntries => {
+      const env = makeBrowser()
+      const bridge = env.bridge
+      const jar = new Map(initialJarEntries)
+      const readJar = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+      let saveCookieCalls = 0
+      lib.webview = {
+        WebCookieManager: {
+          clearAllCookiesSync: () => jar.clear(),
+          fetchCookieSync: readJar,
+          saveCookieAsync: async () => { saveCookieCalls += 1 },
+          configCookieSync: (_, spec) => {
+            const [name, value] = spec.split(';')[0].split('=')
+            value ? jar.set(name, value) : jar.delete(name)
+          }
+        }
+      }
+      for (const method of ['persistAuthCookiesToStore', 'readCookies', 'hasAuthCookie']) delete bridge[method]
+      bridge.clearSubdomainCookies = async () => {}
+      bridge.reloadOriginDocument = noop
+      return { ...env, jar, getSaveCookieCalls: () => saveCookieCalls }
+    }
+
+    // 2. Cold-start _t rotation while csrfOwnerTag === 'guest' persists immediately to SessionStore & SavedAccounts
+    {
+      const bootCookies = '_t=tok_boot; _forum_session=fs_boot'
+      await S.saveSessionCookies(bootCookies)
+      S.saveLastUsername('lucas')
+      await S.upsertSavedAccount(Object.assign(new SavedAccountEntry(), {
+        username: 'lucas',
+        cookies: bootCookies,
+        needsLogin: false
+      }))
+      const { bridge, wait, jar, getSaveCookieCalls } = setupLiveBridge([
+        ['_t', 'tok_boot'],
+        ['_forum_session', 'fs_boot']
+      ])
+      assert.equal(bridge.csrfOwnerTag, 'guest')
+      await bridge.restoreAuthCookiesFromStore()
+      const feedPromise = C.executeReadHttp('https://linux.do/latest.json')
+      const latestReq = await wait('/latest.json')
+      // Server rotates _t on cold-start /latest.json while csrfOwnerTag is still 'guest'
+      jar.set('_t', 'tok_rotated_cold')
+      jar.set('_forum_session', 'fs_cold_2')
+      latestReq.reply({ status: 200, body: '{"topic_list":{"topics":[]},"users":[]}' })
+      const feedRes = await feedPromise
+      assert.equal(feedRes.status, 200)
+      assert.equal(await S.loadSessionCookies(), '_t=tok_rotated_cold; _forum_session=fs_cold_2')
+      const savedLucas = (await S.loadSavedAccounts()).find(a => a.username === 'lucas')
+      assert.equal(savedLucas.cookies, '_t=tok_rotated_cold; _forum_session=fs_cold_2')
+      assert.equal(bridge.peekSameSessionRotatedFromToken(bridge.getSessionGen(), 'tok_rotated_cold'), 'tok_boot')
+      await bridge.flushCookiesOnLifecyclePause()
+      assert.ok(getSaveCookieCalls() >= 2)
+    }
+
+    // 3. Cold-start stale ArkWeb SQLite _t 404 automatically rescues from SessionStore backup without dropping login
+    {
+      const freshStoreCookies = '_t=tok_fresh_store; _forum_session=fs_fresh'
+      await S.saveSessionCookies(freshStoreCookies)
+      S.saveLastUsername('lucas')
+      await S.upsertSavedAccount(Object.assign(new SavedAccountEntry(), {
+        username: 'lucas',
+        cookies: freshStoreCookies,
+        needsLogin: false
+      }))
+      const { bridge, wait, jar } = setupLiveBridge([
+        ['cf_clearance', 'cf_keep_alive'],
+        ['_t', 'tok_stale_sqlite'],
+        ['_forum_session', 'fs_stale_sqlite']
+      ])
+      await bridge.restoreAuthCookiesFromStore()
+      // restoreAuthCookiesFromStore keeps WebCookieManager untouched initially, storing freshStoreCookies as fallback
+      assert.equal(jar.get('_t'), 'tok_stale_sqlite')
+      const userPromise = C.fetchCurrentUser()
+      const firstAttempt = await wait('/session/current.json')
+      firstAttempt.reply({ status: 404, body: '{"errors":["not found"]}' })
+      const rescuedAttempt = await wait('/session/current.json')
+      assert.equal(jar.get('_t'), 'tok_fresh_store')
+      assert.equal(jar.get('cf_clearance'), 'cf_keep_alive')
+      rescuedAttempt.reply({
+        status: 200,
+        body: '{"current_user":{"id":7,"username":"lucas","trust_level":2}}'
+      })
+      const userRes = await userPromise
+      assert.equal(userRes.ok, true)
+      assert.equal(userRes.data.username, 'lucas')
+
+      // 4. In-flight same-session _t rotation on /session/current.json does NOT bump sessionGen
+      bridge.setCsrfOwner('lucas')
+      const genBefore = bridge.getSessionGen()
+      const secondUserPromise = C.fetchCurrentUser()
+      const secondAttempt = await wait('/session/current.json')
+      jar.set('_t', 'tok_rotated_live')
+      jar.set('_forum_session', 'fs_rotated_live')
+      secondAttempt.reply({
+        status: 200,
+        body: '{"current_user":{"id":7,"username":"lucas","trust_level":2}}'
+      })
+      const secondRes = await secondUserPromise
+      assert.equal(secondRes.ok, true)
+      assert.equal(bridge.getSessionGen(), genBefore)
+      assert.equal(await S.loadSessionCookies(), '_t=tok_rotated_live; _forum_session=fs_rotated_live')
+
+      // 5. Background /topics/timings challenge & 429 do NOT poison cf_clearance or global foreground rate-limit gate
+      const t1Promise = C.sendTopicTimingsWithResult(123, 2000, new Map([[1, 2000]]))
+      if (!bridge.cachedCsrf) {
+        ;(await wait('/session/csrf.json')).reply({ status: 200, body: '{"csrf":"csrf_lucas"}' })
+      }
+      const t1Req = await wait('/topics/timings')
+      t1Req.reply({
+        status: 403,
+        headers: { 'cf-mitigated': 'challenge' },
+        body: '<html>Just a moment...</html>'
+      })
+      const t1Res = await t1Promise
+      assert.equal(t1Res.challengeRequired, true)
+      assert.equal(bridge.isClearanceChallenged('cf_keep_alive'), false)
+      assert.equal(bridge.isBackgroundChallengeCooldownActive(), false)
+      assert.equal(N.cfBlockUntilMs, 0)
+      assert.ok(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()) >= 100000)
+      assert.equal(N.isReadingSyncVerifyNeeded(), false)
+      N.noteTimingsHardChallenge('cf_keep_alive')
+      N.noteTimingsHardChallenge('cf_keep_alive')
+      assert.equal(N.isReadingSyncVerifyNeeded(), true)
+      N.resetReadingSyncChallengeState()
+      assert.equal(N.isReadingSyncVerifyNeeded(), false)
+
+      const t2Promise = C.sendTopicTimingsWithResult(124, 2000, new Map([[1, 2000]]))
+      const t2Req = await wait('/topics/timings')
+      t2Req.reply({
+        status: 429,
+        headers: { 'retry-after': '45' },
+        body: '{"error_type":"rate_limit"}'
+      })
+      const t2Res = await t2Promise
+      assert.equal(t2Res.rateLimited, true)
+      assert.equal(N.getServerRateLimitRemainingMs(), 0)
+
+      // 6. LD-154 continuous cross-paragraph text selection & plain-text extraction
+      const RP = load('core/render/DiscourseRichParser')
+      const blocks = RP.parseDiscourseCooked('<p>第一段内容</p><p>第二段内容</p><ul><li>条目A</li><li>条目B</li></ul>')
+      const runs = RP.groupBlocksForContinuousSelection(blocks, false)
+      assert.equal(runs.length, 1)
+      assert.equal(runs[0].isMergedText, true)
+      const dSpans = runs[0].mergedSpans.map(s => new RP.DisplayRichSpan(s.kind, s.text, s.url, s.bold))
+      const fullSelected = RP.extractSelectedPlainTextFromDisplaySpans(dSpans, 0, 999)
+      assert.equal(fullSelected, '第一段内容\n\n第二段内容\n\n• 条目A\n• 条目B')
+    }
+
+    Report('v1171_login_and_routing_stability', {
+      v71DefaultForceDirectMigration: true,
+      coldStartGuestRotationPersisted: true,
+      staleSqliteFallbackRescued: true,
+      sameSessionRotationZeroGenBump: true,
+      timingsChallengeAnd429Isolated: true,
+      ld154ContinuousSelectionMerged: true
+    })
+  } finally {
+    B.shared = sharedOrig
+    N.resetForTest()
+  }
 }
 let completed=false
 process.once('beforeExit',()=>{

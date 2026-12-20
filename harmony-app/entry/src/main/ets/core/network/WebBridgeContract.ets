@@ -261,6 +261,36 @@ export function isChallengeFramePageLoopingConsoleMessage(message: string): bool
   return lower.includes('/cdn-cgi/challenge-platform/') && lower.includes('page-looping');
 }
 
+export const CHALLENGE_LOOP_MIN_RESPONSES: number = 3;
+export const CHALLENGE_LOOP_IMMEDIATE_RESPONSES: number = 4;
+export const CHALLENGE_LOOP_MIN_ELAPSED_MS: number = 8_000;
+
+export function isVerificationChallengeLooping(
+  challengeResponses: number,
+  elapsedSinceFirstChallengeMs: number
+): boolean {
+  return challengeResponses >= CHALLENGE_LOOP_IMMEDIATE_RESPONSES ||
+    (challengeResponses >= CHALLENGE_LOOP_MIN_RESPONSES && elapsedSinceFirstChallengeMs >= CHALLENGE_LOOP_MIN_ELAPSED_MS);
+}
+
+export function canOfferForceDirectRecovery(
+  currentMode: string,
+  echSupported: boolean,
+  echActive: boolean,
+  vpnLockdownYielded: boolean = false,
+  hasIpv4Route: boolean = true,
+  lastError: string = ''
+): boolean {
+  const cleanMode: string = currentMode.trim().toLowerCase();
+  return cleanMode !== 'ech_force_direct' &&
+    cleanMode !== 'force_direct' &&
+    echSupported &&
+    !echActive &&
+    !vpnLockdownYielded &&
+    hasIpv4Route &&
+    !lastError.toLowerCase().includes('native library');
+}
+
 export function canOfferSmartAutoRecovery(
   currentMode: string,
   echSupported: boolean,

@@ -1,5 +1,6 @@
 import { decodeHtmlEntities, stripHtmlToPlainText } from '../model/LinuxDoModels';
 import { LinuxDoEmojiCatalog } from '../site/LinuxDoEmojiCatalog';
+import { ForumSpecialEmbedSpec, LinuxDoSiteRules } from '../site/LinuxDoSiteRules';
 import { normalizeAbsoluteLinuxDoUrl } from '../theme/LinDoPalette';
 
 export type RichInlineSpanKind =
@@ -28,6 +29,8 @@ export class RichInlineSpan {
   largeEmoji: boolean = false;
   colorHex: string = '';
   bgColorHex: string = '';
+  headingLevel: number = 0;
+  mutedSecondary: boolean = false;
   imageAlt: string = '';
   imageFullUrl: string = '';
   imageWidth: number = 0;
@@ -2263,6 +2266,356 @@ function parseMarkdownToRichBlocksDepth(markdown: string, mdDepth: number): Rich
     pn.kind = 'paragraph';
     pn.spans = parseInlineMarkdown(pLines.join('\n'));
     out.push(pn);
+  }
+  return out;
+}
+
+export class DisplayRichSpan {
+  kind: RichInlineSpanKind;
+  text: string;
+  url: string;
+  matched: boolean;
+  bold: boolean;
+  italic: boolean;
+  strike: boolean;
+  underline: boolean;
+  code: boolean;
+  largeEmoji: boolean;
+  colorHex: string;
+  bgColorHex: string;
+  spoilerKey: string;
+  spoilerRevealed: boolean;
+  emojiUri: string;
+  emojiFallback: string;
+  headingLevel: number;
+  mutedSecondary: boolean;
+
+  constructor(
+    kind: RichInlineSpanKind,
+    text: string,
+    url: string,
+    matched: boolean,
+    bold: boolean = false,
+    italic: boolean = false,
+    strike: boolean = false,
+    underline: boolean = false,
+    code: boolean = false,
+    largeEmoji: boolean = false,
+    colorHex: string = '',
+    bgColorHex: string = '',
+    spoilerKey: string = '',
+    spoilerRevealed: boolean = false,
+    emojiUri: string = '',
+    emojiFallback: string = '',
+    headingLevel: number = 0,
+    mutedSecondary: boolean = false
+  ) {
+    this.kind = kind;
+    this.text = text;
+    this.url = url;
+    this.matched = matched;
+    this.bold = bold;
+    this.italic = italic;
+    this.strike = strike;
+    this.underline = underline;
+    this.code = code;
+    this.largeEmoji = largeEmoji;
+    this.colorHex = colorHex;
+    this.bgColorHex = bgColorHex;
+    this.spoilerKey = spoilerKey;
+    this.spoilerRevealed = spoilerRevealed;
+    this.emojiUri = emojiUri;
+    this.emojiFallback = emojiFallback;
+    this.headingLevel = headingLevel;
+    this.mutedSecondary = mutedSecondary;
+  }
+}
+
+export class StandaloneSpecialLink {
+  url: string;
+  spec: ForumSpecialEmbedSpec;
+
+  constructor(url: string, spec: ForumSpecialEmbedSpec) {
+    this.url = url;
+    this.spec = spec;
+  }
+}
+
+export function extractStandaloneSpecialLink(spans: RichInlineSpan[]): StandaloneSpecialLink | null {
+  let firstHref: string = '';
+  let combinedText: string = '';
+  let count: number = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const sp: RichInlineSpan = spans[i];
+    if (sp.kind === 'emoji' || sp.kind === 'spoiler') {
+      return null;
+    }
+    if (sp.text.trim().length === 0) {
+      continue;
+    }
+    const href: string = sp.url.trim();
+    if (href.length === 0) {
+      return null;
+    }
+    if (firstHref.length === 0) {
+      firstHref = href;
+    } else if (href !== firstHref) {
+      return null;
+    }
+    combinedText += sp.text;
+    count += 1;
+  }
+  if (count === 0 || firstHref.length === 0) {
+    return null;
+  }
+  const spec: ForumSpecialEmbedSpec | null = LinuxDoSiteRules.classifyForumSpecialEmbed(firstHref, false, combinedText.trim());
+  if (spec === null) {
+    return null;
+  }
+  return new StandaloneSpecialLink(firstHref, spec);
+}
+
+function hasInlineImageSpanInList(spans: RichInlineSpan[]): boolean {
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i].kind === 'image' && spans[i].url.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function estimateSpansCharCount(spans: RichInlineSpan[]): number {
+  let total: number = 0;
+  for (let i = 0; i < spans.length; i++) {
+    total += spans[i].kind === 'emoji' ? 2 : spans[i].text.length;
+  }
+  return total;
+}
+
+function estimateSelectableBlockChars(block: RichBlockNode): number {
+  if (block.kind === 'list') {
+    let sum: number = 0;
+    for (let i = 0; i < block.listItems.length; i++) {
+      sum += 4 + estimateSpansCharCount(block.listItems[i]);
+    }
+    return sum;
+  }
+  if (block.spans.length > 0) {
+    return estimateSpansCharCount(block.spans);
+  }
+  return block.text.length;
+}
+
+function cloneInlineSpanForHeading(src: RichInlineSpan, level: number): RichInlineSpan {
+  const cp: RichInlineSpan = new RichInlineSpan(src.kind, src.text, src.url);
+  cp.bold = true;
+  cp.italic = src.italic;
+  cp.strike = src.strike;
+  cp.underline = src.underline;
+  cp.code = src.code;
+  cp.largeEmoji = src.largeEmoji;
+  cp.colorHex = src.colorHex;
+  cp.bgColorHex = src.bgColorHex;
+  cp.headingLevel = Math.max(1, Math.min(3, level));
+  cp.mutedSecondary = src.mutedSecondary;
+  return cp;
+}
+
+export function isBlockEligibleForContinuousSelection(block: RichBlockNode, inQuote: boolean = false): boolean {
+  if (block.kind === 'paragraph') {
+    if (block.spans.length === 0 || hasInlineImageSpanInList(block.spans)) {
+      return false;
+    }
+    if (!inQuote && extractStandaloneSpecialLink(block.spans) !== null) {
+      return false;
+    }
+    return true;
+  }
+  if (block.kind === 'heading') {
+    if (hasInlineImageSpanInList(block.spans)) {
+      return false;
+    }
+    return block.spans.length > 0 || block.text.trim().length > 0;
+  }
+  if (block.kind === 'list') {
+    if (block.listItems.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < block.listItems.length; i++) {
+      if (hasInlineImageSpanInList(block.listItems[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+export class RichSelectableRun {
+  readonly isMergedText: boolean;
+  readonly mergedSpans: RichInlineSpan[];
+  readonly singleBlock: RichBlockNode | null;
+  readonly firstBlockIndex: number;
+  readonly blockCount: number;
+
+  constructor(
+    isMergedText: boolean,
+    mergedSpans: RichInlineSpan[],
+    singleBlock: RichBlockNode | null,
+    firstBlockIndex: number,
+    blockCount: number
+  ) {
+    this.isMergedText = isMergedText;
+    this.mergedSpans = mergedSpans;
+    this.singleBlock = singleBlock;
+    this.firstBlockIndex = firstBlockIndex;
+    this.blockCount = blockCount;
+  }
+}
+
+export function groupBlocksForContinuousSelection(
+  blocks: RichBlockNode[],
+  inQuote: boolean = false,
+  maxMergedBlocks: number = 10,
+  maxMergedChars: number = 1600
+): RichSelectableRun[] {
+  const runs: RichSelectableRun[] = [];
+  let i: number = 0;
+  while (i < blocks.length) {
+    const first: RichBlockNode = blocks[i];
+    if (!isBlockEligibleForContinuousSelection(first, inQuote)) {
+      runs.push(new RichSelectableRun(false, [], first, i, 1));
+      i += 1;
+      continue;
+    }
+    let end: number = i + 1;
+    let charBudget: number = estimateSelectableBlockChars(first);
+    while (
+      end < blocks.length &&
+      (end - i) < maxMergedBlocks &&
+      isBlockEligibleForContinuousSelection(blocks[end], inQuote)
+    ) {
+      const nextChars: number = estimateSelectableBlockChars(blocks[end]);
+      if (charBudget > 0 && (charBudget + 2 + nextChars) > maxMergedChars) {
+        break;
+      }
+      charBudget += 2 + nextChars;
+      end += 1;
+    }
+    const count: number = end - i;
+    const singleMultiItemList: boolean = count === 1 && first.kind === 'list' && first.listItems.length >= 2;
+    if (count < 2 && !singleMultiItemList) {
+      runs.push(new RichSelectableRun(false, [], first, i, 1));
+      i += 1;
+      continue;
+    }
+    const merged: RichInlineSpan[] = [];
+    for (let k = i; k < end; k++) {
+      if (k > i) {
+        merged.push(new RichInlineSpan('text', '\n\n'));
+      }
+      const blk: RichBlockNode = blocks[k];
+      if (blk.kind === 'heading') {
+        const lvl: number = blk.level > 0 ? blk.level : 2;
+        if (blk.spans.length > 0) {
+          for (let s = 0; s < blk.spans.length; s++) {
+            merged.push(cloneInlineSpanForHeading(blk.spans[s], lvl));
+          }
+        } else if (blk.text.length > 0) {
+          const hSpan: RichInlineSpan = new RichInlineSpan('bold', blk.text);
+          hSpan.headingLevel = Math.max(1, Math.min(3, lvl));
+          merged.push(hSpan);
+        }
+      } else if (blk.kind === 'list') {
+        for (let li = 0; li < blk.listItems.length; li++) {
+          if (li > 0) {
+            merged.push(new RichInlineSpan('text', '\n'));
+          }
+          const prefixText: string = blk.ordered
+            ? ((blk.listStart + li).toString() + '. ')
+            : '• ';
+          const prefixSpan: RichInlineSpan = new RichInlineSpan('text', prefixText);
+          prefixSpan.mutedSecondary = true;
+          merged.push(prefixSpan);
+          const itemSpans: RichInlineSpan[] = blk.listItems[li];
+          for (let s = 0; s < itemSpans.length; s++) {
+            merged.push(itemSpans[s]);
+          }
+        }
+      } else {
+        for (let s = 0; s < blk.spans.length; s++) {
+          merged.push(blk.spans[s]);
+        }
+      }
+    }
+    runs.push(new RichSelectableRun(true, merged, null, i, count));
+    i = end;
+  }
+  return runs;
+}
+
+export function extractSelectedPlainTextFromDisplaySpans(
+  displaySpans: DisplayRichSpan[],
+  rawStart: number,
+  rawEnd: number
+): string {
+  const selStart: number = Math.max(0, Math.min(rawStart, rawEnd));
+  const selEnd: number = Math.max(selStart, Math.max(rawStart, rawEnd));
+  if (selEnd <= selStart) {
+    return '';
+  }
+  let cursor: number = 0;
+  let out: string = '';
+  for (let i = 0; i < displaySpans.length; i++) {
+    const sp: DisplayRichSpan = displaySpans[i];
+    if (sp.kind === 'emoji' && sp.emojiUri.length > 0) {
+      const segStart: number = cursor;
+      const segEnd: number = cursor + 1;
+      cursor = segEnd;
+      if (selEnd > segStart && selStart < segEnd) {
+        const uni: string = LinuxDoEmojiCatalog.shortcodeToUnicode(sp.text);
+        if (uni.length > 0) {
+          out += uni;
+        } else {
+          const cleanCode: string = sp.text.replace(/^:+|:+$/g, '').trim();
+          out += cleanCode.length > 0 ? (':' + cleanCode + ':') : '';
+        }
+      }
+      continue;
+    }
+    let rendered: string = sp.text;
+    let unrevealedSpoiler: boolean = false;
+    if (sp.kind === 'emoji') {
+      rendered = sp.emojiFallback;
+    } else if (sp.kind === 'spoiler') {
+      if (sp.spoilerRevealed) {
+        rendered = ' ' + sp.text + ' ';
+      } else {
+        rendered = ' [剧透内容 · 点击查看] ';
+        unrevealedSpoiler = true;
+      }
+    } else if (sp.kind === 'footnote' || sp.kind === 'code' || sp.code) {
+      rendered = ' ' + sp.text + ' ';
+    }
+    const segStart: number = cursor;
+    const segEnd: number = cursor + rendered.length;
+    cursor = segEnd;
+    if (selEnd <= segStart || selStart >= segEnd) {
+      continue;
+    }
+    if (unrevealedSpoiler) {
+      out += '［剧透内容］';
+    } else {
+      const localStart: number = Math.max(0, selStart - segStart);
+      const localEnd: number = Math.min(rendered.length, selEnd - segStart);
+      const slice: string = rendered.slice(localStart, localEnd);
+      if (sp.kind === 'emoji' && slice === '\u3000') {
+        const cleanCode: string = sp.text.replace(/^:+|:+$/g, '').trim();
+        out += cleanCode.length > 0 ? (':' + cleanCode + ':') : '';
+      } else {
+        out += slice;
+      }
+    }
   }
   return out;
 }

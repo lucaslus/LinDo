@@ -108,6 +108,10 @@ export struct SmartAvatar {
   aboutToDisappear(): void {
     this.disposed = true;
     this.lookupSeq += 1;
+    if (this.lookupTimerId >= 0) {
+      clearTimeout(this.lookupTimerId);
+      this.lookupTimerId = -1;
+    }
   }
 
   private avatarUrl(): string {
@@ -117,9 +121,14 @@ export struct SmartAvatar {
   }
 
   private lookupSeq: number = 0;
+  private lookupTimerId: number = -1;
   private disposed: boolean = false;
 
   private syncResolvedAvatar(): void {
+    if (this.lookupTimerId >= 0) {
+      clearTimeout(this.lookupTimerId);
+      this.lookupTimerId = -1;
+    }
     if (this.avatarTemplate.trim().length > 0) {
       if (this.resolvedTemplate) {
         this.resolvedTemplate = '';
@@ -142,12 +151,19 @@ export struct SmartAvatar {
       lower === 'discobot' || lower === 'l' || lower === '楼层' || lower.startsWith('user_')) {
       return;
     }
+    // 延迟 220ms 再补拉缺失头像模板，避免首屏挂载或快速划过卡片时并发抢占前台开帖请求配额（LD-158）
     const seq: number = ++this.lookupSeq;
-    DiscourseClient.resolveUserAvatarTemplate(clean).then((tpl: string) => {
-      if (!this.disposed && seq === this.lookupSeq && tpl.trim().length > 0) {
-        this.resolvedTemplate = tpl.trim();
+    this.lookupTimerId = setTimeout(() => {
+      this.lookupTimerId = -1;
+      if (this.disposed || seq !== this.lookupSeq) {
+        return;
       }
-    }).catch(() => {});
+      DiscourseClient.resolveUserAvatarTemplate(clean).then((tpl: string) => {
+        if (!this.disposed && seq === this.lookupSeq && tpl.trim().length > 0) {
+          this.resolvedTemplate = tpl.trim();
+        }
+      }).catch(() => {});
+    }, 220);
   }
 
   private resetThumbnail(): void {

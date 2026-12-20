@@ -21,11 +21,15 @@ import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import {
+  CHALLENGE_LOOP_MIN_ELAPSED_MS,
+  CHALLENGE_LOOP_MIN_RESPONSES,
+  canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   describeChallengeWidgetSubresourceBlocked,
   describeDirectFailedWithEchDisabled,
   isChallengeFramePageLoopingConsoleMessage,
-  isCriticalChallengeWidgetSubresourceFailure
+  isCriticalChallengeWidgetSubresourceFailure,
+  isVerificationChallengeLooping
 } from '../core/network/WebBridgeContract';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
@@ -134,6 +138,9 @@ export struct WebModalOverlay {
   private closingSalvageInFlight: boolean = false;
   private pendingErrorBeforeBegin: boolean = false;
   private pendingChallengeBeforeBegin: boolean = false;
+  private firstChallengeAtMs: number = 0;
+  private challengeLoopTimerId: number = -1;
+  @State private challengeLooping: boolean = false;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -189,6 +196,9 @@ export struct WebModalOverlay {
     this.closingSalvageInFlight = false;
     this.pendingErrorBeforeBegin = false;
     this.pendingChallengeBeforeBegin = false;
+    this.firstChallengeAtMs = 0;
+    this.challengeLooping = false;
+    this.clearChallengeLoopTimer();
     this.backInterceptorId = BackNavigationBridge.register(() => this.handleSystemBack(), 100);
     try {
       webview.WebCookieManager.putAcceptCookieEnabled(true);
@@ -234,6 +244,7 @@ export struct WebModalOverlay {
   }
 
   aboutToDisappear(): void {
+    this.clearChallengeLoopTimer();
     const visibleMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
     if (this.mode === 'verify') {
       const rawAfter: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
@@ -512,6 +523,47 @@ export struct WebModalOverlay {
     return EchGatewayBridge.isEchDirectActive() && this.hasSystemTunnel();
   }
 
+  private clearChallengeLoopTimer(): void {
+    if (this.challengeLoopTimerId >= 0) {
+      clearTimeout(this.challengeLoopTimerId);
+      this.challengeLoopTimerId = -1;
+    }
+  }
+
+  private noteChallengeResponseObserved(): void {
+    const nowMs: number = Date.now();
+    if (this.firstChallengeAtMs <= 0) {
+      this.firstChallengeAtMs = nowMs;
+    }
+    const elapsedMs: number = Math.max(0, nowMs - this.firstChallengeAtMs);
+    if (isVerificationChallengeLooping(this.challengeCount, elapsedMs)) {
+      this.challengeLooping = true;
+      this.clearChallengeLoopTimer();
+      return;
+    }
+    if (this.challengeCount >= CHALLENGE_LOOP_MIN_RESPONSES && this.challengeLoopTimerId < 0) {
+      const remainMs: number = Math.max(100, CHALLENGE_LOOP_MIN_ELAPSED_MS - elapsedMs);
+      this.challengeLoopTimerId = setTimeout(() => {
+        this.challengeLoopTimerId = -1;
+        if (!this.disposed && !this.completed && this.challengeCount >= CHALLENGE_LOOP_MIN_RESPONSES) {
+          this.challengeLooping = true;
+        }
+      }, remainMs);
+    }
+  }
+
+  private canOfferForceDirectSwitch(): boolean {
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    return canOfferForceDirectRecovery(
+      EchGatewayBridge.getRoutingMode(),
+      snap.supported,
+      snap.active,
+      snap.vpnLockdownYielded,
+      snap.hasIpv4Route,
+      snap.lastError
+    );
+  }
+
   private canOfferSmartEchSwitch(): boolean {
     const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
     return canOfferSmartAutoRecovery(
@@ -525,9 +577,20 @@ export struct WebModalOverlay {
   }
 
   private activeWidgetBlockedHint(): string {
-    if ((this.mode !== 'verify' && this.mode !== 'login') || !this.challengeWidgetBlocked ||
+    if ((this.mode !== 'verify' && this.mode !== 'login') || (!this.challengeWidgetBlocked && !this.challengeLooping) ||
       this.verifyNetworkErrorMsg.length > 0 || this.circuitBroken || this.noChallengePrompted) {
       return '';
+    }
+    if (this.challengeLooping && !this.challengeWidgetBlocked) {
+      if (this.canOfferForceDirectSwitch()) {
+        return '验证反复跳转，可一键切换内置直连重试';
+      }
+      return EchGatewayBridge.getSnapshot().vpnLockdownYielded
+        ? '验证反复跳转，当前 VPN 禁止绕过，可切换代理为全局模式后重试'
+        : '验证反复跳转，请检查代理节点或重新加载';
+    }
+    if (this.canOfferForceDirectSwitch()) {
+      return '验证码加载受阻，可一键切换内置直连绕过异常代理分流';
     }
     return describeChallengeWidgetSubresourceBlocked(
       this.hasSystemTunnel(),
@@ -644,6 +707,41 @@ export struct WebModalOverlay {
     }
   }
 
+  private async switchToForceDirectAndReload(): Promise<void> {
+    if (this.switchingToSystemNetwork) {
+      return;
+    }
+    this.switchingToSystemNetwork = true;
+    this.statusHint = '正在切换内置直连…';
+    try {
+      await EchGatewayBridge.setRoutingMode('ech_force_direct');
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+    } catch (_err) {
+      // ignore
+    } finally {
+      this.switchingToSystemNetwork = false;
+    }
+    if (!this.disposed) {
+      this.sawChallenge = false;
+      this.reloadedAfterChallenge = false;
+      this.challengeCount = 0;
+      this.firstChallengeAtMs = 0;
+      this.challengeLooping = false;
+      this.clearChallengeLoopTimer();
+      this.challengeWidgetBlocked = false;
+      this.notifyToast('已切换内置直连');
+      if (this.mode === 'verify') {
+        this.restartVerificationLoad();
+      } else {
+        try {
+          this.controller.loadUrl(this.resolvedInitialUrl());
+        } catch (_err) {
+          // ignore
+        }
+      }
+    }
+  }
+
   private async switchToSmartAutoAndReload(): Promise<void> {
     if (this.switchingToSystemNetwork) {
       return;
@@ -683,6 +781,9 @@ export struct WebModalOverlay {
     this.sawChallenge = false;
     this.escalatedToChallenge = false;
     this.challengeCount = 0;
+    this.firstChallengeAtMs = 0;
+    this.challengeLooping = false;
+    this.clearChallengeLoopTimer();
     this.circuitBroken = false;
     this.circuitBreakerDetail = '';
     this.noChallengePrompted = false;
@@ -1952,6 +2053,7 @@ export struct WebModalOverlay {
           this.sawChallenge = true;
           this.noChallengePrompted = false;
           this.challengeCount += 1;
+          this.noteChallengeResponseObserved();
           if (this.challengeCount >= 2) {
             this.revealVerifyCardNow();
           }
@@ -2376,7 +2478,18 @@ export struct WebModalOverlay {
                       .onClick(() => {
                         this.onOpenExternalGuide(VERIFY_LOOP_GUIDE_URL);
                       })
-                    if (this.canOfferSystemSwitch()) {
+                    if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
+                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette.onAccent)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(12)
+                    .backgroundColor(this.palette.brandGold)
+                    .onClick(() => {
+                      this.switchToForceDirectAndReload();
+                    })
+                } else if (this.canOfferSystemSwitch()) {
                       Text(this.switchingToSystemNetwork ? '切换中…' : '切换为跟随系统网络并重试')
                         .fontSize(12.5)
                         .fontWeight(600)
@@ -2457,7 +2570,18 @@ export struct WebModalOverlay {
                       .padding({ left: 18, right: 18 })
                   }
                   Row({ space: 10 }) {
-                    if (this.canOfferSystemSwitch()) {
+                    if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
+                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette.onAccent)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(12)
+                    .backgroundColor(this.palette.brandGold)
+                    .onClick(() => {
+                      this.switchToForceDirectAndReload();
+                    })
+                } else if (this.canOfferSystemSwitch()) {
                       Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
                         .fontSize(12.5)
                         .fontWeight(600)
@@ -2469,7 +2593,28 @@ export struct WebModalOverlay {
                           this.switchVerifyToSystemNetwork();
                         })
                     }
-                    if (this.canOfferSmartEchSwitch()) {
+                    if (this.canOfferForceDirectSwitch()) {
+                      Text('重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.inkSecondary)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.subtleSurface)
+                        .onClick(() => {
+                          this.restartVerificationLoad();
+                        })
+                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.onAccent)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.brandGold)
+                        .onClick(() => {
+                          this.switchToForceDirectAndReload();
+                        })
+                    } else if (this.canOfferSmartEchSwitch()) {
                       Text('重试')
                         .fontSize(12.5)
                         .fontWeight(600)
@@ -2575,7 +2720,18 @@ export struct WebModalOverlay {
 
                 Blank()
 
-                if (this.canOfferSystemSwitch()) {
+                if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
+                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette.onAccent)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(12)
+                    .backgroundColor(this.palette.brandGold)
+                    .onClick(() => {
+                      this.switchToForceDirectAndReload();
+                    })
+                } else if (this.canOfferSystemSwitch()) {
                   Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
@@ -2947,9 +3103,11 @@ export struct WebModalOverlay {
                 .fontColor(this.palette.inkSecondary)
                 .lineHeight(16)
                 .layoutWeight(1)
-              Text(this.canOfferSmartEchSwitch()
-                ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
-                : '重新加载')
+              Text(this.canOfferForceDirectSwitch()
+                ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                : (this.canOfferSmartEchSwitch()
+                  ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
+                  : '重新加载'))
                 .fontSize(11.5)
                 .fontWeight(600)
                 .fontColor(this.palette.onAccent)
@@ -2957,11 +3115,14 @@ export struct WebModalOverlay {
                 .borderRadius(12)
                 .backgroundColor(this.palette.brandGold)
                 .onClick(() => {
-                  if (this.canOfferSmartEchSwitch()) {
-                    this.switchToSmartAutoAndReload();
+                  if (this.canOfferForceDirectSwitch()) {
+                    this.switchToForceDirectAndReload();
+                  } else if (this.canOfferSmartEchSwitch()) {
+                    this.switchToForceDirectAndReload();
                   } else {
                     try {
                       this.challengeWidgetBlocked = false;
+                      this.challengeLooping = false;
                       this.controller.refresh();
                     } catch (_err) {
                       // ignore

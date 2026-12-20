@@ -5,10 +5,14 @@ export const startGatewayWithMode: (
   keyPem: string,
   routeMode: number,
   proxyHost: string,
-  proxyPort: number
+  proxyPort: number,
+  netHandle?: number,
+  bypassVpn?: boolean
 ) => number;
 export const setRouteMode: (routeMode: number, proxyHost: string, proxyPort: number) => boolean;
 export const updateNetwork: (netHandle: number, bypassVpn: boolean) => void;
+export const canBindNetwork: (netHandle: number) => boolean;
+export const setBrowserMajorVersion: (major: number) => void;
 export const notifyNetworkChanged: () => void;
 export const getRouteMode: () => string;
 export const stopGateway: () => void;

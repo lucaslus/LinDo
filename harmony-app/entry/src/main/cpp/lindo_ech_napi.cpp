@@ -18,6 +18,8 @@ int32_t lindo_ech_start_gateway_with_mode(
     int32_t proxy_port);
 int32_t lindo_ech_set_route_mode(int32_t route_mode, const char* proxy_host, int32_t proxy_port);
 void lindo_ech_update_network(uint64_t net_handle, int32_t bypass_vpn);
+int32_t lindo_ech_can_bind_network(uint64_t net_handle);
+void lindo_ech_set_browser_major_version(uint32_t major);
 void lindo_ech_notify_network_changed(void);
 char* lindo_ech_get_route_mode(void);
 void lindo_ech_stop_gateway(void);
@@ -74,8 +76,8 @@ static napi_value StartGateway(napi_env env, napi_callback_info info) {
 }
 
 static napi_value StartGatewayWithMode(napi_env env, napi_callback_info info) {
-    size_t argc = 5;
-    napi_value args[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+    size_t argc = 7;
+    napi_value args[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int32_t port = -1;
     if (argc >= 5) {
@@ -86,11 +88,20 @@ static napi_value StartGatewayWithMode(napi_env env, napi_callback_info info) {
         std::string proxy_host = ReadStringArg(env, args[3]);
         int32_t proxy_port = 0;
         napi_get_value_int32(env, args[4], &proxy_port);
+        int64_t net_handle_i64 = 0;
+        bool bypass_vpn = false;
+        if (argc >= 6 && args[5] != nullptr) {
+            napi_get_value_int64(env, args[5], &net_handle_i64);
+        }
+        if (argc >= 7 && args[6] != nullptr) {
+            napi_get_value_bool(env, args[6], &bypass_vpn);
+        }
+        uint64_t net_handle = net_handle_i64 > 0 ? static_cast<uint64_t>(net_handle_i64) : 0ULL;
         port = lindo_ech_start_gateway_with_mode(
             cert.c_str(),
             key.c_str(),
-            0,
-            0,
+            net_handle,
+            bypass_vpn ? 1 : 0,
             route_mode,
             proxy_host.c_str(),
             proxy_port);
@@ -132,6 +143,34 @@ static napi_value UpdateNetwork(napi_env env, napi_callback_info info) {
     }
     uint64_t handle_u64 = handle > 0 ? static_cast<uint64_t>(handle) : 0ULL;
     lindo_ech_update_network(handle_u64, bypass_vpn ? 1 : 0);
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+static napi_value CanBindNetwork(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int64_t handle = 0;
+    if (argc >= 1 && args[0] != nullptr) {
+        napi_get_value_int64(env, args[0], &handle);
+    }
+    bool ok = handle > 0 && lindo_ech_can_bind_network(static_cast<uint64_t>(handle)) != 0;
+    napi_value out = nullptr;
+    napi_get_boolean(env, ok, &out);
+    return out;
+}
+
+static napi_value SetBrowserMajorVersion(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t major = 0;
+    if (argc >= 1 && args[0] != nullptr) {
+        napi_get_value_int32(env, args[0], &major);
+    }
+    lindo_ech_set_browser_major_version(major > 0 ? static_cast<uint32_t>(major) : 0U);
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
     return undef;
@@ -218,6 +257,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "startGatewayWithMode", nullptr, StartGatewayWithMode, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setRouteMode", nullptr, SetRouteMode, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "updateNetwork", nullptr, UpdateNetwork, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "canBindNetwork", nullptr, CanBindNetwork, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setBrowserMajorVersion", nullptr, SetBrowserMajorVersion, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyNetworkChanged", nullptr, NotifyNetworkChanged, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getRouteMode", nullptr, GetRouteMode, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "stopGateway", nullptr, StopGateway, nullptr, nullptr, nullptr, napi_default, nullptr },

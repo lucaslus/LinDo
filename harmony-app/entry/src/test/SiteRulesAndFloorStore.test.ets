@@ -501,7 +501,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       const nowMs: number = 1_820_000_000_000;
       DiagnosticLogger.recordMediaObservation(200, 64, 'netstack_ech', nowMs - 1_000);
       const exported: string = DiagnosticLogger.exportPlainText('HOUR', nowMs);
-      expect(exported).assertContain('v1.1.65-beta.3 build 201');
+      expect(exported).assertContain(DiagnosticLogger.getRuntimeVersionLabel());
       expect(exported).assertContain('Media(60s)');
       expect(exported).assertContain('netstack_echx1');
       expect(DiagnosticLogger.secretTag('_t', '')).assertEqual('_t#none');

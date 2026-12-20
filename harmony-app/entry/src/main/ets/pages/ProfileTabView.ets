@@ -14,7 +14,7 @@ import {
   TopicUser,
   UserActivityRow
 } from '../core/model/LinuxDoModels';
-import { ApiResult, DiscourseClient, FeedPageResult } from '../core/network/DiscourseClient';
+import { ApiResult, DiscourseClient, FeedPageResult, UserSummaryStats } from '../core/network/DiscourseClient';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
 import { BookmarkTagHistoryStore } from '../core/site/BookmarkTagStore';
@@ -187,10 +187,49 @@ struct ProfileSubSheetHeader {
 }
 
 type ProfileSubSheet =
-  'none' | 'bookmarks' | 'history' | 'drafts' | 'activity' | 'badges' | 'follow' | 'about' | 'diagnostics';
+  'none' | 'bookmarks' | 'history' | 'drafts' | 'activity' | 'badges' | 'follow' | 'connect' | 'about' | 'diagnostics';
 type BadgeWallMode = 'earned' | 'all';
 type ActivityFilterTabKey = '1,4,5' | '4' | '5' | '1' | 'pending';
 type FollowSubTabKey = 'feed' | 'following' | 'followers';
+
+class ConnectProgressBarItem {
+  key: string;
+  label: string;
+  current: number;
+  target: number;
+  unit: string;
+
+  constructor(key: string, label: string, current: number, target: number, unit: string = '') {
+    this.key = key;
+    this.label = label;
+    this.current = current;
+    this.target = target;
+    this.unit = unit;
+  }
+
+  isMet(): boolean {
+    return this.target > 0 && this.current >= this.target;
+  }
+
+  ratio(): number {
+    if (this.target <= 0) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1, this.current / this.target));
+  }
+}
+
+class ConnectStatTileItem {
+  key: string;
+  label: string;
+  valueText: string;
+
+  constructor(key: string, label: string, valueText: string) {
+    this.key = key;
+    this.label = label;
+    this.valueText = valueText;
+  }
+}
 
 class ActivityTabOption {
   filter: ActivityFilterTabKey;
@@ -286,7 +325,7 @@ export struct ProfileTabView {
   @Prop previewChannel: boolean = false;
   @Prop latestVersion: string = '';
   @Prop betaChecking: boolean = false;
-  @Prop echRoutingMode: string = 'smart_auto';
+  @Prop echRoutingMode: string = 'ech_force_direct';
   @Prop echActiveRouteLabel: string = '';
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
@@ -406,6 +445,12 @@ export struct ProfileTabView {
   @State private followingUsers: TopicUser[] = [];
   @State private followerUsers: TopicUser[] = [];
 
+  // Connect 升级与积分成长子页状态 (LD-127)
+  @State private connectStats: UserSummaryStats | null = null;
+  @State private connectLoading: boolean = false;
+  @State private connectError: string = '';
+  @State private connectNeedsVerification: boolean = false;
+
   private backInterceptorId: number = 0;
   private mainScroller: Scroller = new Scroller();
   private disposed: boolean = false;
@@ -413,6 +458,7 @@ export struct ProfileTabView {
   private historyReqSeq: number = 0;
   private activityReqSeq: number = 0;
   private followReqSeq: number = 0;
+  private connectReqSeq: number = 0;
   private lastUserKey: string = '';
 
   aboutToAppear(): void {
@@ -436,6 +482,7 @@ export struct ProfileTabView {
     this.historyReqSeq += 1;
     this.activityReqSeq += 1;
     this.followReqSeq += 1;
+    this.connectReqSeq += 1;
     if (this.backInterceptorId > 0) {
       BackNavigationBridge.unregister(this.backInterceptorId);
       this.backInterceptorId = 0;
@@ -518,6 +565,7 @@ export struct ProfileTabView {
     this.historyReqSeq += 1;
     this.activityReqSeq += 1;
     this.followReqSeq += 1;
+    this.connectReqSeq += 1;
     this.bookmarks = [];
     this.bookmarksLoading = false;
     this.bookmarksError = '';
@@ -531,6 +579,11 @@ export struct ProfileTabView {
     this.followerUsers = [];
     this.followLoading = false;
     this.followError = '';
+    this.connectReqSeq += 1;
+    this.connectStats = null;
+    this.connectLoading = false;
+    this.connectError = '';
+    this.connectNeedsVerification = false;
     this.historyLoadingMore = false;
     this.selectedBadgeDetail = null;
     this.removingBookmarkId = 0;
@@ -539,6 +592,8 @@ export struct ProfileTabView {
       this.drafts = SessionStore.loadDrafts(nextKey);
     } else if (this.activeSheet === 'history') {
       this.openHistorySheet();
+    } else if (this.activeSheet === 'connect' && nextKey.length > 0) {
+      this.loadConnectSummary();
     } else if (
       nextKey.length === 0 &&
       (this.activeSheet === 'bookmarks' || this.activeSheet === 'activity' || this.activeSheet === 'follow')
@@ -1072,12 +1127,16 @@ export struct ProfileTabView {
     if (raw === 'system_default') {
       return 'system_default';
     }
-    return 'smart_auto';
+    if (raw === 'smart_auto') {
+      return 'smart_auto';
+    }
+    return 'ech_force_direct';
   }
 
   private echRoutingChoiceItems(): SettingsChoiceItem[] {
     return [
-      new SettingsChoiceItem('smart_auto', '智能推荐'),
+      new SettingsChoiceItem('ech_force_direct', '内部默认'),
+      new SettingsChoiceItem('smart_auto', '代理优先'),
       new SettingsChoiceItem('system_default', '跟随系统网络')
     ];
   }
@@ -1090,7 +1149,10 @@ export struct ProfileTabView {
     if (mode === 'system_default') {
       return '跟随系统网络';
     }
-    return '智能推荐';
+    if (mode === 'smart_auto') {
+      return '代理优先';
+    }
+    return '内部默认';
   }
 
   private currentEchRoutingDesc(): string {
@@ -1101,7 +1163,10 @@ export struct ProfileTabView {
     if (mode === 'system_default') {
       return '关闭内置 ECH 直连，完全沿用系统默认 DNS、代理与网络栈；切换实时生效，无需重启';
     }
-    return '无代理时自动启用 ECH 免代理直连；检测到系统代理、VPN Fake-IP 或纯 IPv6 时自动跟随系统网络；切换实时生效';
+    if (mode === 'smart_auto') {
+      return '检测到系统代理或 VPN 时优先走代理链路；无代理时自动启用内置 ECH 免代理直连；切换实时生效';
+    }
+    return '默认启用内置 ECH 免代理直连（开启代理或非锁定 VPN 时自动绑定物理网卡直连）；切换实时生效';
   }
 
   @Builder
@@ -1195,18 +1260,18 @@ export struct ProfileTabView {
           !EchGatewayBridge.isFakeIpDetected()
         ) {
           Row({ space: 8 }) {
-            Text('未检测到代理或 VPN，直连建议开启智能推荐')
+            Text('未检测到代理或 VPN，直连建议开启内部默认')
               .fontSize(11.5)
               .lineHeight(16)
               .fontColor(this.palette.inkSecondary)
               .layoutWeight(1)
-            Text('切回智能推荐')
+            Text('切回内部默认')
               .fontSize(11.8)
               .fontWeight(600)
               .fontColor(this.palette.accent)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .onClick(() => {
-                this.onEchRoutingModeChange('smart_auto');
+                this.onEchRoutingModeChange('ech_force_direct');
               })
           }
           .width('100%')
@@ -2380,6 +2445,442 @@ export struct ProfileTabView {
     .backgroundColor(this.palette.cardSurface)
   }
 
+  private connectRowValueText(): string {
+    if (this.currentUser !== null) {
+      if (this.currentUser.trustLevel >= 0 && this.currentUser.trustLevel <= 1) {
+        return 'Lv.' + this.currentUser.trustLevel.toString() + ' → Lv.' + (this.currentUser.trustLevel + 1).toString() + ' 进度';
+      }
+      return '保级 / 积分 / CDK';
+    }
+    return '升级进度 / 积分';
+  }
+
+  private openConnectSheet(): void {
+    this.activeSheet = 'connect';
+    if (this.currentUser !== null && this.connectStats === null && !this.connectLoading) {
+      this.loadConnectSummary();
+    }
+  }
+
+  private async loadConnectSummary(): Promise<void> {
+    if (this.currentUser === null) {
+      return;
+    }
+    const seq: number = ++this.connectReqSeq;
+    const owner: string = this.currentUser.username;
+    this.connectLoading = true;
+    this.connectError = '';
+    this.connectNeedsVerification = false;
+    const res: ApiResult<UserSummaryStats> = await DiscourseClient.fetchUserSummaryStats(owner);
+    if (this.disposed || seq !== this.connectReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+      return;
+    }
+    this.connectLoading = false;
+    if (res.ok && res.data !== null) {
+      this.connectStats = res.data;
+    } else {
+      this.connectError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载个人成长进度';
+      this.connectNeedsVerification = res.challengeRequired;
+    }
+  }
+
+  private connectPromotionBars(): ConnectProgressBarItem[] {
+    const tl: number = this.currentUser !== null ? this.currentUser.trustLevel : 1;
+    const stats: UserSummaryStats = this.connectStats !== null ? this.connectStats : new UserSummaryStats();
+    const readMinutes: number = Math.floor(Math.max(0, stats.timeReadSecs) / 60);
+    if (tl <= 0) {
+      return [
+        new ConnectProgressBarItem('topics', '浏览话题', stats.topicsEntered, 5),
+        new ConnectProgressBarItem('posts_read', '已读帖子', stats.postsReadCount, 30),
+        new ConnectProgressBarItem('read_time', '阅读时间', readMinutes, 10, ' 分钟')
+      ];
+    }
+    return [
+      new ConnectProgressBarItem('days', '访问天数', stats.daysVisited, 15, ' 天'),
+      new ConnectProgressBarItem('likes_given', '送出赞', stats.likesGiven, 1),
+      new ConnectProgressBarItem('likes_received', '获赞', stats.likesReceived, 1),
+      new ConnectProgressBarItem('replies', '发表回复', stats.postCount, 3),
+      new ConnectProgressBarItem('topics', '浏览话题', stats.topicsEntered, 20),
+      new ConnectProgressBarItem('posts_read', '已读帖子', stats.postsReadCount, 100),
+      new ConnectProgressBarItem('read_time', '阅读时间', readMinutes, 60, ' 分钟')
+    ];
+  }
+
+  private connectMetCount(bars: ConnectProgressBarItem[]): number {
+    let count: number = 0;
+    for (let i = 0; i < bars.length; i++) {
+      if (bars[i].isMet()) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private connectCumulativeStatTiles(): ConnectStatTileItem[] {
+    const stats: UserSummaryStats = this.connectStats !== null ? this.connectStats : new UserSummaryStats();
+    const readMinutes: number = Math.floor(Math.max(0, stats.timeReadSecs) / 60);
+    return [
+      new ConnectStatTileItem('days', '访问天数', stats.daysVisited.toString() + ' 天'),
+      new ConnectStatTileItem('topics', '浏览话题', stats.topicsEntered.toString()),
+      new ConnectStatTileItem('posts_read', '已读帖子', stats.postsReadCount.toString()),
+      new ConnectStatTileItem('topics_created', '创建话题', stats.topicCount.toString()),
+      new ConnectStatTileItem('posts_created', '发表回复', stats.postCount.toString()),
+      new ConnectStatTileItem('likes_given', '送出赞', stats.likesGiven.toString()),
+      new ConnectStatTileItem('likes_received', '获赞', stats.likesReceived.toString()),
+      new ConnectStatTileItem('read_time', '阅读时间', readMinutes.toString() + ' 分钟')
+    ];
+  }
+
+  @Builder
+  private profileAssetQuickChip(label: string, iconName: string, iconColor: string, onClickChip: () => void) {
+    Row({ space: 5 }) {
+      LinDoIcon({ name: iconName, sizeVp: 14.5, color: iconColor })
+      Text(label)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.inkPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 36 })
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .borderRadius(this.palette.isLightweight ? 0 : 10)
+    .backgroundColor(this.palette.subtleSurface)
+    .border({ width: 0.5, color: this.palette.hairline })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      onClickChip();
+    })
+  }
+
+  @Builder
+  private profileAssetQuickRow() {
+    Row({ space: 8 }) {
+      this.profileAssetQuickChip('Connect', 'ShieldCheck', '#3B82F6', () => {
+        this.openConnectSheet();
+      })
+      this.profileAssetQuickChip('Credit 积分', 'Coins', '#F59E0B', () => {
+        this.onOpenPortalUrl('https://credit.linux.do/', 'Credit 积分');
+      })
+      this.profileAssetQuickChip('CDK', 'Gift', '#EC4899', () => {
+        this.onOpenPortalUrl('https://cdk.linux.do/', 'CDK 分发');
+      })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private connectPortalEntryRow(iconName: string, iconColor: string, title: string, subtitle: string, action: () => void) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({ name: iconName, sizeVp: 18, color: iconColor })
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(10)
+      .backgroundColor(withHexAlpha(iconColor, '1A'))
+
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.inkPrimary)
+        Text(subtitle)
+          .fontSize(12)
+          .lineHeight(16.5)
+          .fontColor(this.palette.inkSecondary)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .onClick(() => {
+      action();
+    })
+  }
+
+  @Builder
+  private connectSubSheet() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: 'Connect 保级与成长',
+        rightLabel: this.currentUser !== null ? LinDoCopy.REFRESH : '网页版',
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.activeSheet = 'none';
+        },
+        onRightClick: () => {
+          if (this.currentUser !== null) {
+            this.loadConnectSummary();
+          } else {
+            this.activeSheet = 'none';
+            this.onOpenConnect();
+          }
+        }
+      })
+
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.currentUser === null) {
+            Column({ space: 10 }) {
+              Text('登录后查看实时升级进度与社区资产')
+                .fontSize(15.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.inkPrimary)
+                .width('100%')
+              Text('支持原生查看 Lv.0 → Lv.1（3 项）与 Lv.1 → Lv.2（7 维度进度条）晋升门槛，以及 Lv.2+ 的 Connect 100 天保级面板与 Credit 积分。')
+                .fontSize(12.8)
+                .lineHeight(18.5)
+                .fontColor(this.palette.inkSecondary)
+                .width('100%')
+              Button(LinDoCopy.IN_APP_WEB_LOGIN)
+                .type(ButtonType.Capsule)
+                .width('100%')
+                .height(40)
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .onClick(() => {
+                  this.activeSheet = 'none';
+                  this.onWebLogin();
+                })
+            }
+            .width('100%')
+            .padding(16)
+            .borderRadius(16)
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: 0.5, color: this.palette.hairline })
+          } else if (this.connectLoading && this.connectStats === null) {
+            Column() {
+              LinDoLoadingIndicator({
+                label: '正在同步个人成长数据…',
+                palette: this.palette,
+                enableAnimations: this.enableAnimations
+              })
+            }
+            .width('100%')
+            .padding({ top: 36, bottom: 36 })
+            .justifyContent(FlexAlign.Center)
+          } else if (this.connectError.length > 0 && this.connectStats === null) {
+            Column() {
+              LinDoStatusNotice({
+                message: this.connectError,
+                iconName: 'InfoCircle',
+                actionLabel: this.connectNeedsVerification ? '去验证' : LinDoCopy.RETRY,
+                actionIconName: 'Refresh',
+                emphasizeAction: this.connectNeedsVerification,
+                showAction: true,
+                palette: this.palette,
+                onAction: () => {
+                  if (this.connectNeedsVerification) {
+                    this.onTriggerVerify();
+                  } else {
+                    this.loadConnectSummary();
+                  }
+                }
+              })
+            }
+            .width('100%')
+            .padding({ top: 20, bottom: 20 })
+          } else if (this.currentUser.trustLevel <= 1) {
+            Column({ space: 12 }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('Lv.' + this.currentUser.trustLevel.toString() + ' → Lv.' + (this.currentUser.trustLevel + 1).toString() + ' 晋升进度')
+                    .fontSize(16)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.inkPrimary)
+                  Text('达到 Lv.2 后将解锁 LINUX DO Connect 100 天保级详情面板')
+                    .fontSize(12)
+                    .fontColor(this.palette.inkSecondary)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text(
+                  '已达标 ' +
+                  this.connectMetCount(this.connectPromotionBars()).toString() +
+                  ' / ' +
+                  this.connectPromotionBars().length.toString()
+                )
+                  .fontSize(11.5)
+                  .fontWeight(600)
+                  .fontColor(
+                    this.connectMetCount(this.connectPromotionBars()) >= this.connectPromotionBars().length
+                      ? '#10B981'
+                      : this.palette.activeChipText
+                  )
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .borderRadius(999)
+                  .backgroundColor(
+                    this.connectMetCount(this.connectPromotionBars()) >= this.connectPromotionBars().length
+                      ? withHexAlpha('#10B981', '1F')
+                      : this.palette.activeChipBg
+                  )
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              ForEach(this.connectPromotionBars(), (bar: ConnectProgressBarItem) => {
+                Column({ space: 5 }) {
+                  Row() {
+                    Text(bar.label)
+                      .fontSize(13.2)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.inkPrimary)
+                      .layoutWeight(1)
+                    Text(bar.current.toString() + bar.unit + ' / ' + bar.target.toString() + bar.unit)
+                      .fontSize(12.2)
+                      .fontWeight(600)
+                      .fontColor(bar.isMet() ? '#10B981' : this.palette.inkSecondary)
+                  }
+                  .width('100%')
+
+                  Stack({ alignContent: Alignment.Start }) {
+                    Row()
+                      .width('100%')
+                      .height(7)
+                      .borderRadius(3.5)
+                      .backgroundColor(this.palette.hairline)
+                    Row()
+                      .width((Math.round(bar.ratio() * 1000) / 10).toString() + '%')
+                      .height(7)
+                      .borderRadius(3.5)
+                      .backgroundColor(bar.isMet() ? '#10B981' : this.palette.accent)
+                  }
+                  .width('100%')
+                  .height(7)
+                }
+                .width('100%')
+              }, (bar: ConnectProgressBarItem) => 'conn_bar_' + bar.key + '_' + bar.current.toString())
+            }
+            .width('100%')
+            .padding(16)
+            .borderRadius(16)
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: 0.5, color: this.palette.hairline })
+          } else {
+            Column({ space: 12 }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('当前信任等级 Lv.' + this.currentUser.trustLevel.toString() + ' · @' + this.currentUser.username)
+                    .fontSize(15.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette.inkPrimary)
+                  Text('个人累计互动统计（100 天滚动保级指标可在 Connect 面板查看）')
+                    .fontSize(12)
+                    .fontColor(this.palette.inkSecondary)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+                ForEach(this.connectCumulativeStatTiles(), (tile: ConnectStatTileItem) => {
+                  Column({ space: 3 }) {
+                    Text(tile.valueText)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.palette.inkPrimary)
+                      .maxLines(1)
+                    Text(tile.label)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.inkTertiary)
+                      .maxLines(1)
+                  }
+                  .width('48%')
+                  .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                  .margin({ bottom: 8 })
+                  .borderRadius(12)
+                  .backgroundColor(this.palette.cardSurface)
+                  .border({ width: 0.5, color: this.palette.hairline })
+                  .alignItems(HorizontalAlign.Start)
+                }, (tile: ConnectStatTileItem) => 'conn_tile_' + tile.key + '_' + tile.valueText)
+              }
+              .width('100%')
+
+              Button('打开 Connect 100 天保级面板')
+                .type(ButtonType.Capsule)
+                .width('100%')
+                .height(40)
+                .backgroundColor(this.palette.publishBtnBg)
+                .fontColor(this.palette.publishBtnContent)
+                .fontSize(13.5)
+                .fontWeight(600)
+                .onClick(() => {
+                  this.activeSheet = 'none';
+                  this.onOpenConnect();
+                })
+            }
+            .width('100%')
+            .padding(16)
+            .borderRadius(16)
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: 0.5, color: this.palette.hairline })
+          }
+
+          Column() {
+            this.connectPortalEntryRow(
+              'ShieldCheck',
+              '#3B82F6',
+              'LINUX DO Connect',
+              '查看 100 天保级考核详情、DeepLX 密钥与社区授权',
+              () => {
+                this.activeSheet = 'none';
+                this.onOpenConnect();
+              }
+            )
+            Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 62, right: 14 })
+            this.connectPortalEntryRow(
+              'Coins',
+              '#F59E0B',
+              'Credit 社区积分',
+              '查看社区积分余额、流转记录与红包明细',
+              () => {
+                this.activeSheet = 'none';
+                this.onOpenPortalUrl('https://credit.linux.do/', 'Credit 积分');
+              }
+            )
+            Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 62, right: 14 })
+            this.connectPortalEntryRow(
+              'Gift',
+              '#EC4899',
+              'CDK 分发中心',
+              '领取与发布社区福利激活码',
+              () => {
+                this.activeSheet = 'none';
+                this.onOpenPortalUrl('https://cdk.linux.do/', 'CDK 分发');
+              }
+            )
+          }
+          .width('100%')
+          .borderRadius(16)
+          .backgroundColor(this.palette.subtleSurface)
+          .border({ width: 0.5, color: this.palette.hairline })
+
+          Row().height(this.bottomClearanceVp)
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 768 })
+        .padding({ left: 16, right: 16, top: 14 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
   @Builder
   private feedbackOption(icon: string, title: string, subtitle: string, action: () => void) {
     Row({ space: 13 }) {
@@ -2599,6 +3100,14 @@ export struct ProfileTabView {
               .padding({ left: 16, right: 16, top: 2, bottom: 10 })
             }
 
+            if (this.currentUser !== null) {
+              Column() {
+                this.profileAssetQuickRow()
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 0, bottom: 10 })
+            }
+
             // 3. 个人徽章横向滚动条（有徽章时显示，点击单枚打开徽章详情）
             if (this.userBadges.length > 0) {
               Row({ space: 8 }) {
@@ -2667,9 +3176,10 @@ export struct ProfileTabView {
             SettingsActionRow({
               iconName: 'Sparkles',
               title: 'Connect 保级与成长',
+              valueText: this.connectRowValueText(),
               palette: this.palette,
               onTap: () => {
-                this.onOpenConnect();
+                this.openConnectSheet();
               }
             })
             this.rowInsetDivider()
@@ -3122,6 +3632,13 @@ export struct ProfileTabView {
       } else if (this.activeSheet === 'follow') {
         Stack() {
           this.followSubSheet()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      } else if (this.activeSheet === 'connect') {
+        Stack() {
+          this.connectSubSheet()
         }
         .width('100%')
         .height('100%')

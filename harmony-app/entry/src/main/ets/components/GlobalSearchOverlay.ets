@@ -7,9 +7,12 @@ import {
   formatRelativeTime,
   SearchHitItem,
   SearchTagItem,
+  TopicDetail,
   TopicUser
 } from '../core/model/LinuxDoModels';
+import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, GlobalSearchBundle } from '../core/network/DiscourseClient';
+import { postPreviewText } from '../core/render/PostPreviewText';
 import { LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
 import { SessionStore } from '../core/storage/SessionStore';
 import {
@@ -74,6 +77,46 @@ const HOT_SEARCH_KEYWORD_ROWS: KeywordPairRow[] = [
 ];
 
 type TimeWindowFilter = '' | '7d' | '30d' | '1y';
+
+class DirectLinkTopicPreview {
+  topicId: number = 0;
+  postNumber: number = 1;
+  title: string = '';
+  authorUsername: string = '';
+  authorAvatarTemplate: string = '';
+  categoryName: string = '';
+  excerpt: string = '';
+  postsCount: number = 0;
+  likeCount: number = 0;
+}
+
+class SearchDirectLinkPreviewCache {
+  private static readonly MAX_ENTRIES: number = 48;
+  private static readonly cache: Map<string, DirectLinkTopicPreview> = new Map<string, DirectLinkTopicPreview>();
+
+  static get(key: string): DirectLinkTopicPreview | null {
+    const hit: DirectLinkTopicPreview | undefined = SearchDirectLinkPreviewCache.cache.get(key);
+    if (hit === undefined) {
+      return null;
+    }
+    SearchDirectLinkPreviewCache.cache.delete(key);
+    SearchDirectLinkPreviewCache.cache.set(key, hit);
+    return hit;
+  }
+
+  static put(key: string, value: DirectLinkTopicPreview): void {
+    if (SearchDirectLinkPreviewCache.cache.has(key)) {
+      SearchDirectLinkPreviewCache.cache.delete(key);
+    }
+    SearchDirectLinkPreviewCache.cache.set(key, value);
+    if (SearchDirectLinkPreviewCache.cache.size > SearchDirectLinkPreviewCache.MAX_ENTRIES) {
+      const oldest: string | undefined = SearchDirectLinkPreviewCache.cache.keys().next().value;
+      if (oldest !== undefined) {
+        SearchDirectLinkPreviewCache.cache.delete(oldest);
+      }
+    }
+  }
+}
 
 @Component
 struct SearchFilterChip {
@@ -179,8 +222,11 @@ export struct GlobalSearchOverlay {
 
   @State @Watch('updateDirectLink') private queryText: string = '';
   @State private directRoute: LinuxDoInternalRoute | null = null;
+  @State private directPreview: DirectLinkTopicPreview | null = null;
   @State private resolvingPost: boolean = false;
   private linkRequest: number = 0;
+  private directPreviewReqSeq: number = 0;
+  private directPreviewTimerId: number = -1;
   @State private committedQuery: string = '';
   @State private committedComposedQuery: string = '';
   @State private recentSearches: string[] = [];
@@ -226,6 +272,8 @@ export struct GlobalSearchOverlay {
 
   aboutToDisappear(): void {
     this.linkRequest += 1;
+    this.directPreviewReqSeq += 1;
+    this.clearDirectPreviewTimer();
     this.searchReqSeq += 1;
     try {
       inputMethod.getController().stopInputSession().catch(() => {});
@@ -436,10 +484,144 @@ export struct GlobalSearchOverlay {
     this.openedResultKeys = [];
   }
 
+  private clearDirectPreviewTimer(): void {
+    if (this.directPreviewTimerId >= 0) {
+      clearTimeout(this.directPreviewTimerId);
+      this.directPreviewTimerId = -1;
+    }
+  }
+
+  private directPreviewCacheKey(route: LinuxDoInternalRoute): string {
+    const scope: string = ArkWebApiBridge.shared().getSessionGen().toString() + ':' + this.currentUsername.trim().toLowerCase();
+    if (route.kind === 'post') {
+      return scope + '|p:' + route.postId.toString();
+    }
+    return scope + '|t:' + route.topicId.toString() + ':' + route.postNumber.toString();
+  }
+
+  private resolveCategoryNameById(catId: number): string {
+    if (catId <= 0) {
+      return '';
+    }
+    for (let i = 0; i < this.categories.length; i++) {
+      if (this.categories[i].id === catId) {
+        return this.categories[i].name;
+      }
+      for (let j = 0; j < this.categories[i].subcategories.length; j++) {
+        if (this.categories[i].subcategories[j].id === catId) {
+          return this.categories[i].subcategories[j].name;
+        }
+      }
+    }
+    const cachedCat: CategoryMeta | undefined = DiscourseClient.getCategoryById(catId);
+    return cachedCat !== undefined ? cachedCat.name : '';
+  }
+
+  private scheduleDirectLinkPreview(route: LinuxDoInternalRoute): void {
+    this.clearDirectPreviewTimer();
+    const cacheKey: string = this.directPreviewCacheKey(route);
+    const cached: DirectLinkTopicPreview | null = SearchDirectLinkPreviewCache.get(cacheKey);
+    if (cached !== null) {
+      this.directPreview = cached;
+      return;
+    }
+    this.directPreview = null;
+    const seq: number = ++this.directPreviewReqSeq;
+    this.directPreviewTimerId = setTimeout(() => {
+      this.directPreviewTimerId = -1;
+      this.fetchDirectLinkPreviewSilently(route, cacheKey, seq);
+    }, 260);
+  }
+
+  private async fetchDirectLinkPreviewSilently(
+    route: LinuxDoInternalRoute,
+    cacheKey: string,
+    seq: number
+  ): Promise<void> {
+    if (seq !== this.directPreviewReqSeq || DiscourseClient.getServerRateLimitUntilMs() > Date.now()) {
+      return;
+    }
+    try {
+      let targetTopicId: number = route.topicId;
+      let targetFloor: number = route.postNumber > 1 && route.postNumber < 999999 ? route.postNumber : 1;
+      let preloadedPost: PostItem | null = null;
+      if (route.kind === 'post' && route.postId > 0) {
+        const postRes: ApiResult<PostItem> = await DiscourseClient.fetchPostById(route.postId, true);
+        if (seq !== this.directPreviewReqSeq || !postRes.ok || postRes.data === null || postRes.data.topicId <= 0) {
+          return;
+        }
+        preloadedPost = postRes.data;
+        targetTopicId = postRes.data.topicId;
+        targetFloor = Math.max(1, postRes.data.postNumber);
+      }
+      if (targetTopicId <= 0) {
+        return;
+      }
+      const detailRes: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(
+        targetTopicId,
+        targetFloor,
+        '',
+        false,
+        false,
+        true
+      );
+      if (seq !== this.directPreviewReqSeq || !detailRes.ok || detailRes.data === null) {
+        return;
+      }
+      const detail: TopicDetail = detailRes.data;
+      let chosenPost: PostItem | null = preloadedPost;
+      if (chosenPost === null && detail.posts.length > 0) {
+        if (route.postNumber === 999999) {
+          chosenPost = detail.posts[detail.posts.length - 1];
+        } else {
+          for (let i = 0; i < detail.posts.length; i++) {
+            if (detail.posts[i].postNumber === targetFloor) {
+              chosenPost = detail.posts[i];
+              break;
+            }
+          }
+          if (chosenPost === null) {
+            chosenPost = detail.posts[0];
+          }
+        }
+      }
+      const pv: DirectLinkTopicPreview = new DirectLinkTopicPreview();
+      pv.topicId = detail.id > 0 ? detail.id : targetTopicId;
+      pv.postNumber = chosenPost !== null ? Math.max(1, chosenPost.postNumber) : targetFloor;
+      pv.title = detail.title.trim();
+      pv.authorUsername = chosenPost !== null ? chosenPost.username : '';
+      pv.authorAvatarTemplate = chosenPost !== null ? chosenPost.avatarTemplate : '';
+      pv.categoryName = detail.categoryName.trim().length > 0
+        ? detail.categoryName.trim()
+        : this.resolveCategoryNameById(detail.categoryId);
+      pv.excerpt = chosenPost !== null ? postPreviewText(chosenPost.cookedHtml, 120) : '';
+      pv.postsCount = detail.postsCount;
+      pv.likeCount = chosenPost !== null ? chosenPost.likeCount : 0;
+      if (pv.title.length > 0) {
+        SearchDirectLinkPreviewCache.put(cacheKey, pv);
+        if (seq === this.directPreviewReqSeq) {
+          this.directPreview = pv;
+        }
+      }
+    } catch (_err) {
+      // Silent fallback on background preview failures.
+    }
+  }
+
   private updateDirectLink(): void {
     this.linkRequest += 1;
+    this.directPreviewReqSeq += 1;
+    this.clearDirectPreviewTimer();
     this.resolvingPost = false;
-    this.directRoute = this.userScope || this.inputComposing ? null : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+    const nextRoute: LinuxDoInternalRoute | null = this.userScope || this.inputComposing
+      ? null
+      : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+    this.directRoute = nextRoute;
+    if (nextRoute !== null) {
+      this.scheduleDirectLinkPreview(nextRoute);
+    } else {
+      this.directPreview = null;
+    }
   }
 
   private directLabel(): string {
@@ -1192,31 +1374,118 @@ export struct GlobalSearchOverlay {
       .alignItems(VerticalAlign.Center)
 
       if (this.directRoute !== null) {
-        Row({ space: 10 }) {
-          Stack() {
-            LinDoIcon({ name: 'Link', sizeVp: 15, color: this.palette.activeChipText })
+        if (this.directPreview !== null && this.directPreview.title.length > 0) {
+          Column({ space: 7 }) {
+            Row({ space: 8 }) {
+              if (this.directPreview.authorUsername.length > 0) {
+                SmartAvatar({
+                  avatarTemplate: this.directPreview.authorAvatarTemplate,
+                  username: this.directPreview.authorUsername,
+                  sizeVp: 22,
+                  palette: this.palette
+                })
+                Text('@' + this.directPreview.authorUsername)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
+                  .maxLines(1)
+              } else {
+                LinDoIcon({ name: 'Link', sizeVp: 14, color: this.palette.activeChipText })
+              }
+              if (this.directPreview.categoryName.length > 0) {
+                Text(this.directPreview.categoryName)
+                  .fontSize(11)
+                  .fontColor(this.palette.onTonalPill)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(8)
+                  .backgroundColor(this.palette.tonalPill)
+                  .maxLines(1)
+              }
+              Text('#' + this.directPreview.postNumber.toString() + ' 楼')
+                .fontSize(11)
+                .fontColor(this.palette.inkTertiary)
+              Blank()
+              Text(this.resolvingPost ? '解析中' : '直达 ›')
+                .fontSize(11.8)
+                .fontWeight(600)
+                .fontColor(this.palette.activeChipText)
+                .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                .backgroundColor(this.palette.activeChipBg)
+                .borderRadius(14)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Text(this.directPreview.title)
+              .fontSize(14.5 * this.fontScale)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+
+            if (this.directPreview.excerpt.length > 0) {
+              Text(this.directPreview.excerpt)
+                .fontSize(12.5 * this.fontScale)
+                .lineHeight(17.5 * this.fontScale)
+                .fontColor(this.palette.inkSecondary)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+
+            Row({ space: 10 }) {
+              Text(this.directLabel())
+                .fontSize(11.2)
+                .fontColor(this.palette.inkTertiary)
+              if (this.directPreview.postsCount > 0) {
+                Text(Math.max(0, this.directPreview.postsCount - 1).toString() + ' 回复')
+                  .fontSize(11.2)
+                  .fontColor(this.palette.inkTertiary)
+              }
+              if (this.directPreview.likeCount > 0) {
+                Text(this.directPreview.likeCount.toString() + ' 赞')
+                  .fontSize(11.2)
+                  .fontColor(this.palette.inkTertiary)
+              }
+            }
+            .width('100%')
           }
-          .width(32).height(32).borderRadius(8).backgroundColor(this.palette.activeChipBg)
-          Column() {
-            Text(this.directLabel())
-              .fontSize(13.8).fontWeight(600).fontColor(this.palette.inkPrimary)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.queryText.trim())
-              .fontSize(11.5).fontColor(this.palette.inkTertiary)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ left: 14, right: 14, top: 6, bottom: 4 })
+          .padding({ left: 13, right: 13, top: 11, bottom: 11 })
+          .border({ width: 0.6, color: this.palette.hairline })
+          .borderRadius(12)
+          .backgroundColor(this.palette.subtleSurface)
+          .alignItems(HorizontalAlign.Start)
+          .enabled(!this.resolvingPost)
+          .onClick(() => { this.executeSearch(true); })
+        } else {
+          Row({ space: 10 }) {
+            Stack() {
+              LinDoIcon({ name: 'Link', sizeVp: 15, color: this.palette.activeChipText })
+            }
+            .width(32).height(32).borderRadius(8).backgroundColor(this.palette.activeChipBg)
+            Column() {
+              Text(this.directLabel())
+                .fontSize(13.8).fontWeight(600).fontColor(this.palette.inkPrimary)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.queryText.trim())
+                .fontSize(11.5).fontColor(this.palette.inkTertiary)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Text(this.resolvingPost ? '解析中' : '打开')
+              .fontSize(12).fontColor(this.palette.activeChipText)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .backgroundColor(this.palette.cardSurface).borderRadius(16)
           }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Text(this.resolvingPost ? '解析中' : '打开')
-            .fontSize(12).fontColor(this.palette.activeChipText)
-            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .backgroundColor(this.palette.cardSurface).borderRadius(16)
+          .margin({ left: 14, right: 14, top: 6, bottom: 4 })
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .border({ width: 0.6, color: this.palette.hairline }).borderRadius(12)
+          .backgroundColor(this.palette.subtleSurface)
+          .enabled(!this.resolvingPost)
+          .onClick(() => { this.executeSearch(true); })
         }
-        .margin({ left: 14, right: 14, top: 6, bottom: 4 })
-        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .border({ width: 0.6, color: this.palette.hairline }).borderRadius(12)
-        .backgroundColor(this.palette.subtleSurface)
-        .enabled(!this.resolvingPost)
-        .onClick(() => { this.executeSearch(true); })
       }
 
       Row({ space: 8 }) {

@@ -10,6 +10,7 @@ class NativeMockState {
   proxyPort: number = 0;
   netHandle: number = 0;
   bypassVpn: boolean = false;
+  browserMajor: number = 0;
   stickyRotations: number = 0;
   running: boolean = false;
 }
@@ -35,12 +36,16 @@ export function startGatewayWithMode(
   _keyPem: string,
   routeMode: number,
   proxyHost: string,
-  proxyPort: number
+  proxyPort: number,
+  netHandle: number = 0,
+  bypassVpn: boolean = false
 ): number {
   ensureAsyncPreviewerShimsInstalled();
   mockState.routeMode = routeMode;
   mockState.proxyHost = proxyHost;
   mockState.proxyPort = proxyPort;
+  mockState.netHandle = netHandle;
+  mockState.bypassVpn = bypassVpn;
   mockState.running = true;
   return mockState.port;
 }
@@ -55,6 +60,14 @@ export function setRouteMode(routeMode: number, proxyHost: string, proxyPort: nu
 export function updateNetwork(netHandle: number, bypassVpn: boolean): void {
   mockState.netHandle = netHandle;
   mockState.bypassVpn = bypassVpn;
+}
+
+export function canBindNetwork(netHandle: number): boolean {
+  return netHandle > 0;
+}
+
+export function setBrowserMajorVersion(major: number): void {
+  mockState.browserMajor = major > 0 ? major : 0;
 }
 
 export function notifyNetworkChanged(): void {
@@ -113,9 +126,11 @@ class LibLindoEchMockApi {
     keyPem: string,
     routeMode: number,
     proxyHost: string,
-    proxyPort: number
+    proxyPort: number,
+    netHandle: number = 0,
+    bypassVpn: boolean = false
   ): number {
-    return startGatewayWithMode(certPem, keyPem, routeMode, proxyHost, proxyPort);
+    return startGatewayWithMode(certPem, keyPem, routeMode, proxyHost, proxyPort, netHandle, bypassVpn);
   }
 
   setRouteMode(routeMode: number, proxyHost: string, proxyPort: number): boolean {
@@ -124,6 +139,14 @@ class LibLindoEchMockApi {
 
   updateNetwork(netHandle: number, bypassVpn: boolean): void {
     updateNetwork(netHandle, bypassVpn);
+  }
+
+  canBindNetwork(netHandle: number): boolean {
+    return canBindNetwork(netHandle);
+  }
+
+  setBrowserMajorVersion(major: number): void {
+    setBrowserMajorVersion(major);
   }
 
   notifyNetworkChanged(): void {

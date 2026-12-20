@@ -293,8 +293,8 @@ struct ChatMessageBubbleItem {
   @Prop message: ChatMessage = new ChatMessage(0, '', '', '');
   @Prop isSelf: boolean = false;
   @Prop grouped: boolean = false;
-  @Prop differentDay: boolean = false;
-  @Prop dayLabel: string = '';
+  @Prop showTimeGroupMarker: boolean = false;
+  @Prop timeGroupLabel: string = '';
   @Prop showAuthorHeader: boolean = false;
   @Prop peerFallbackAvatar: string = '';
   @Prop highlighted: boolean = false;
@@ -335,17 +335,19 @@ struct ChatMessageBubbleItem {
 
   build() {
     Column({ space: 0 }) {
-      if (this.differentDay && this.dayLabel.length > 0) {
-        Row({ space: 12 }) {
-          Divider().color(this.palette.hairline).strokeWidth(0.5).layoutWeight(1)
-          Text(this.dayLabel)
+      if (this.showTimeGroupMarker && this.timeGroupLabel.length > 0) {
+        Row() {
+          Text(this.timeGroupLabel)
             .fontSize(11.5)
-            .lineHeight(15)
+            .lineHeight(16)
             .fontColor(this.palette.inkTertiary)
-          Divider().color(this.palette.hairline).strokeWidth(0.5).layoutWeight(1)
+            .padding({ left: 10, right: 10, top: 2.5, bottom: 2.5 })
+            .borderRadius(10)
+            .backgroundColor(withHexAlpha(this.palette.subtleSurface, 'B8'))
         }
         .width('100%')
-        .padding({ top: 16, bottom: 6 })
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 14, bottom: 2 })
         .alignItems(VerticalAlign.Center)
       }
 
@@ -465,7 +467,7 @@ struct ChatMessageBubbleItem {
             }
 
             if (this.message.text.trim().length > 0) {
-              Row({ space: 9 }) {
+              Row() {
                 ChatMessageText({
                   raw: this.message.text,
                   rich: this.chatRich,
@@ -476,18 +478,9 @@ struct ChatMessageBubbleItem {
                   onOpenUrl: (url: string) => { this.onOpenUrl(url); }
                 })
                   .flexShrink(1)
-                if (formatChatTime(this.message.date).length > 0) {
-                  Text(formatChatTime(this.message.date))
-                    .fontSize(10.5).lineHeight(14).maxLines(1).fontColor(this.palette.inkSecondary)
-                    .margin({ bottom: 1 }).flexShrink(0)
-                }
               }
               .alignItems(VerticalAlign.Bottom)
               .constraintSize({ maxWidth: Math.max(0, this.maxBubbleVp - 24) })
-            } else if (formatChatTime(this.message.date).length > 0) {
-              Text(formatChatTime(this.message.date))
-                .fontSize(10.5).lineHeight(14).maxLines(1).fontColor(this.palette.inkSecondary)
-                .alignSelf(ItemAlign.End)
             }
           }
           .alignItems(HorizontalAlign.Start)
@@ -2238,8 +2231,8 @@ export struct ChatPanelOverlay {
                     message: msg,
                     isSelf: msg.author.toLowerCase() === this.currentUsername.trim().toLowerCase(),
                     grouped: this.isMessageGroupedAt(idx),
-                    differentDay: this.isMessageDifferentDayAt(idx),
-                    dayLabel: formatChatTime(msg.date, true, false),
+                    showTimeGroupMarker: this.isMessageTimeGroupBreakAt(idx),
+                    timeGroupLabel: this.resolveMessageTimeGroupLabelAt(idx),
                     showAuthorHeader: this.roomPeerUsername().length === 0,
                     peerFallbackAvatar: this.roomPeerAvatar(),
                     highlighted: this.highlightedMessageId === msg.id,
@@ -2405,6 +2398,37 @@ export struct ChatPanelOverlay {
     }
     const prevDayStr: string = formatChatTime(this.roomMessages[idx - 1].date, true, false);
     return prevDayStr !== dayStr;
+  }
+
+  private isMessageTimeGroupBreakAt(idx: number): boolean {
+    if (idx < 0 || idx >= this.roomMessages.length) {
+      return false;
+    }
+    if (idx === 0 || this.isMessageDifferentDayAt(idx)) {
+      return true;
+    }
+    const prev: ChatMessage = this.roomMessages[idx - 1];
+    const cur: ChatMessage = this.roomMessages[idx];
+    return !areChatMessagesGrouped(prev.date, cur.date);
+  }
+
+  private resolveMessageTimeGroupLabelAt(idx: number): string {
+    if (idx < 0 || idx >= this.roomMessages.length) {
+      return '';
+    }
+    const msg: ChatMessage = this.roomMessages[idx];
+    const clockPart: string = formatChatTime(msg.date, false, false);
+    if (clockPart.length === 0) {
+      return '';
+    }
+    const dayPart: string = formatChatTime(msg.date, true, false);
+    if (this.isMessageDifferentDayAt(idx)) {
+      if (dayPart === '今天' && idx === 0) {
+        return clockPart;
+      }
+      return dayPart.length > 0 ? (dayPart + ' ' + clockPart) : clockPart;
+    }
+    return clockPart;
   }
 
   private isMessageGroupedAt(idx: number): boolean {

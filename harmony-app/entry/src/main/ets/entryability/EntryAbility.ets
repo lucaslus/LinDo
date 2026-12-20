@@ -1,4 +1,4 @@
-import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, bundleManager, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
@@ -127,6 +127,17 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>(APP_STORAGE_EMOJI_CATALOG_VERSION, LinuxDoEmojiCatalog.catalogVersion);
 
     try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT
+      );
+      if (info && typeof info.versionName === 'string' && typeof info.versionCode === 'number') {
+        DiagnosticLogger.setRuntimeVersion(info.versionName, info.versionCode);
+      }
+    } catch (_verErr) {
+      // ignore in headless/mock tests
+    }
+
+    try {
       webview.WebviewController.initializeWebEngine();
       webview.WebCookieManager.putAcceptCookieEnabled(true);
       webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(true);
@@ -162,6 +173,7 @@ export default class EntryAbility extends UIAbility {
     this.lastBackgroundAtMs = Date.now();
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
     AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, 0);
+    ArkWebApiBridge.shared().flushCookiesOnLifecyclePause();
     ArkWebApiBridge.shared().abortPendingBackgroundRequests();
     ArkWebApiBridge.shared().setBridgePaused(true);
     TopicLastViewedFloorStore.flushPendingPersist();
@@ -215,6 +227,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     this.stageGeneration += 1;
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
+    ArkWebApiBridge.shared().flushCookiesOnLifecyclePause();
     TopicLastViewedFloorStore.flushPendingPersist();
     SessionStore.flushNowSync();
     if (this.foldListenerRegistered) {
@@ -246,13 +259,35 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     this.stageGeneration += 1;
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
+    ArkWebApiBridge.shared().flushCookiesOnLifecyclePause();
     TopicLastViewedFloorStore.flushPendingPersist();
     SessionStore.flushNowSync();
     EchGatewayBridge.destroy();
   }
 
   private captureIncomingWant(want: Want): void {
-    const uri: string = (want.uri ?? '').trim();
+    let uri: string = (want.uri ?? '').trim();
+    if (uri.length === 0 && want.parameters !== undefined) {
+      const params: Record<string, Object> = want.parameters as Record<string, Object>;
+      const candidateKeys: string[] = [
+        'ohos.extra.param.key.shareAbstract',
+        'ability.params.stream',
+        'shareContent',
+        'text',
+        'url',
+        'android.intent.extra.TEXT'
+      ];
+      for (let i = 0; i < candidateKeys.length; i++) {
+        const val: Object | undefined = params[candidateKeys[i]];
+        if (typeof val === 'string' && val.trim().length > 0) {
+          const urlMatch: RegExpExecArray | null = /https?:\/\/(?:www\.)?linux\.do\/[^\s"'<>]+/i.exec(val);
+          if (urlMatch !== null && urlMatch[0].length > 0) {
+            uri = urlMatch[0];
+            break;
+          }
+        }
+      }
+    }
     if (uri.length > 0) {
       DiagnosticLogger.info('AUTH', 'DeepLink', 'Captured incoming Want URI');
       AppStorage.setOrCreate<string>(APP_STORAGE_PENDING_DEEP_LINK, uri);
@@ -314,6 +349,11 @@ export default class EntryAbility extends UIAbility {
     } else if (areaType === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
       this.navBottomAvoidVp = this.pxToVpSafe(area.bottomRect.height, uiCtx);
       this.publishAvoidAreas();
+    } else if (areaType === window.AvoidAreaType.TYPE_KEYBOARD) {
+      if (AppStorage.get<boolean>(APP_STORAGE_APP_IN_FOREGROUND) !== false) {
+        const kbVp: number = area.bottomRect.height > 0 ? this.pxToVpSafe(area.bottomRect.height, uiCtx) : 0;
+        AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, kbVp);
+      }
     }
   }
 
@@ -379,6 +419,11 @@ export default class EntryAbility extends UIAbility {
       EntryAbility.activeMainWindow = win;
       if (deviceInfo.deviceType !== '2in1') {
         win.setWindowLayoutFullScreen(true).then(() => {
+          try {
+            win.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+          } catch (_kbRetryErr) {
+            // ignore
+          }
           this.refreshWindowMetrics();
         }).catch((err: BusinessError) => {
           DiagnosticLogger.warn('SYSTEM', 'EntryAbility', 'setWindowLayoutFullScreen failed: ' + JSON.stringify(err));
@@ -439,7 +484,19 @@ export default class EntryAbility extends UIAbility {
         if (this.mainWindow !== win || AppStorage.get<boolean>(APP_STORAGE_APP_IN_FOREGROUND) === false) {
           return;
         }
-        const kbVp: number = heightPx > 0 ? this.pxToVpSafe(heightPx, this.mainUiContext) : 0;
+        // 优先读取窗口级 TYPE_KEYBOARD 真实重叠高度，防止悬浮窗/分屏或折叠屏下屏幕级 heightPx 大于窗口重叠区导致输入框上移过多（LD-116）
+        let effectivePx: number = heightPx;
+        if (heightPx > 0) {
+          try {
+            const kbArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);
+            if (kbArea && kbArea.bottomRect && kbArea.bottomRect.height >= 0) {
+              effectivePx = Math.min(heightPx, kbArea.bottomRect.height > 0 ? kbArea.bottomRect.height : heightPx);
+            }
+          } catch (_kbAreaErr) {
+            // fallback to heightPx
+          }
+        }
+        const kbVp: number = effectivePx > 0 ? this.pxToVpSafe(effectivePx, this.mainUiContext) : 0;
         AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, kbVp);
       });
 

@@ -2,10 +2,14 @@ import { describe, it, expect } from '@ohos/hypium';
 import { stripHtmlToPlainText } from '../main/ets/core/model/LinuxDoModels';
 import { LinuxDoEmojiCatalog } from '../main/ets/core/site/LinuxDoEmojiCatalog';
 import {
+  DisplayRichSpan,
   RichBlockNode,
   RichImageItem,
   RichInlineSpan,
+  RichSelectableRun,
   extractAllGalleryImages,
+  extractSelectedPlainTextFromDisplaySpans,
+  groupBlocksForContinuousSelection,
   parseDiscourseCooked,
   parseMarkdownToRichBlocks,
   sanitizeSafeCssColor,
@@ -198,6 +202,44 @@ export default function discourseRichParserTest(): void {
       expect(articleCellImg !== undefined).assertTrue();
       expect((articleCellImg as RichInlineSpan).url).assertEqual('https://cdn.ldstatic.com/thumb2.png');
       expect((articleCellImg as RichInlineSpan).linkUrl).assertEqual('https://example.com/article/42');
+    });
+
+    it('ld154_mergesConsecutiveParagraphsHeadingsListsAndExtractsSelectionCleanly', 0, () => {
+      const html: string =
+        '<h2>更新重点</h2>' +
+        '<p>第一段支持长按跨段落连续选字。</p>' +
+        '<p>第二段不会再被单个段落截断。</p>' +
+        '<ul><li>列表项 A</li><li>列表项 B</li></ul>' +
+        '<p><a href="https://credit.linux.do/redenvelope/888888">https://credit.linux.do/redenvelope/888888</a></p>' +
+        '<p>红包卡片后的独立段落</p>';
+      const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+      const runs: RichSelectableRun[] = groupBlocksForContinuousSelection(blocks, false);
+      // Expected runs: [0] merged (heading + 2 paragraphs + list = 4 blocks), [1] special red-envelope paragraph, [2] trailing single paragraph
+      expect(runs.length).assertEqual(3);
+      expect(runs[0].isMergedText).assertTrue();
+      expect(runs[0].blockCount).assertEqual(4);
+      const joinedRunText: string = runs[0].mergedSpans.map((s: RichInlineSpan) => s.text).join('');
+      expect(joinedRunText).assertContain('更新重点\n\n第一段支持长按跨段落连续选字。\n\n第二段不会再被单个段落截断。\n\n• 列表项 A\n• 列表项 B');
+      expect(runs[1].isMergedText).assertFalse();
+      expect(runs[2].isMergedText).assertFalse();
+
+      // Verify exact UTF-16 offset mapping across ImageSpan emoji (1 slot) and unrevealed spoiler
+      const displaySpans: DisplayRichSpan[] = [
+        new DisplayRichSpan('text', '第一段', '', false),
+        new DisplayRichSpan('text', '\n\n', '', false),
+        new DisplayRichSpan('emoji', ':lark_008:', 'https://linux.do/images/emoji/lark_008.png', false,
+          false, false, false, false, false, false, '', '', '', false, 'file://cache/lark_008.png', ''),
+        new DisplayRichSpan('text', '第二段', '', false),
+        new DisplayRichSpan('spoiler', '机密口令123', '', false,
+          false, false, false, false, false, false, '', '', 'sp_0', false)
+      ];
+      // Offsets: "第一段" [0..3), "\n\n" [3..5), ImageSpan [5..6), "第二段" [6..9), unrevealed spoiler " [剧透内容 · 点击查看] " [9..24)
+      const sliceAcrossEmoji: string = extractSelectedPlainTextFromDisplaySpans(displaySpans, 1, 8);
+      expect(sliceAcrossEmoji).assertEqual('一段\n\n:lark_008:第二');
+
+      const sliceAcrossUnrevealedSpoiler: string = extractSelectedPlainTextFromDisplaySpans(displaySpans, 6, 20);
+      expect(sliceAcrossUnrevealedSpoiler).assertEqual('第二段［剧透内容］');
+      expect(sliceAcrossUnrevealedSpoiler.includes('机密口令123')).assertFalse();
     });
   });
 }

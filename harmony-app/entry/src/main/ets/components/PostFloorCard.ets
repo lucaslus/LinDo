@@ -17,7 +17,7 @@ import {
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
-import { buildDiscourseQuote, postPreviewText } from '../core/render/PostPreviewText';
+import { buildDiscourseQuote, buildDiscourseQuoteFromSelection, postPreviewText } from '../core/render/PostPreviewText';
 import {
   APP_STORAGE_EMOJI_CATALOG_VERSION,
   LinuxDoEmojiCatalog,
@@ -589,6 +589,32 @@ export struct PostFloorCard {
 
   private canReplyInTopic(): boolean {
     return !this.topicArchived && !this.topicClosedForReply;
+  }
+
+  private copyQuoteSelectionToClipboard(selectedText: string): void {
+    const quoteMd: string = buildDiscourseQuoteFromSelection(
+      this.post.username,
+      this.post.postNumber,
+      this.topicId,
+      selectedText
+    ).trim();
+    if (quoteMd.length === 0) {
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, quoteMd);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        if (!this.disposed) {
+          this.onToast('已复制引用内容');
+        }
+      }).catch(() => {
+        if (!this.disposed) {
+          this.onToast('复制引用失败');
+        }
+      });
+    } catch (_err) {
+      this.onToast('复制引用失败');
+    }
   }
 
   private onExpandDefaultChanged(): void {
@@ -1598,6 +1624,20 @@ export struct PostFloorCard {
             isLoggedIn: this.isLoggedIn,
             bottomAvoidVp: this.bottomAvoidVp,
             enableAnimations: this.enableAnimations,
+            enableQuoteSelectionMenu: this.topicId > 0 && this.post.postNumber > 0 && this.post.username.trim().length > 0,
+            canQuoteReply: this.canReplyInTopic(),
+            onQuoteReplySelection: (selectedText: string) => {
+              const quoteMd: string = buildDiscourseQuoteFromSelection(
+                this.post.username,
+                this.post.postNumber,
+                this.topicId,
+                selectedText
+              );
+              this.onReplyFloor(this.post, quoteMd);
+            },
+            onQuoteCopySelection: (selectedText: string) => {
+              this.copyQuoteSelectionToClipboard(selectedText);
+            },
             onOpenTopicFloor: (tid: number, pnum: number) => {
               this.onOpenTopicFloor(tid, pnum);
             },

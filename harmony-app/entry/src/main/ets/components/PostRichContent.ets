@@ -7,13 +7,20 @@ import { EchImageCache, ImageRequest, ImageLoadOutcome } from '../core/network/E
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
 import { CodeSyntaxHighlighter, HighlightSpan, MermaidPreviewModel } from '../core/render/CodeSyntaxHighlighter';
 import {
+  DisplayRichSpan,
   extractAllGalleryImages,
+  extractSelectedPlainTextFromDisplaySpans,
+  extractStandaloneSpecialLink,
+  groupBlocksForContinuousSelection,
+  isBlockEligibleForContinuousSelection,
   parseDiscourseCooked,
   parseMarkdownToRichBlocks,
   RichBlockNode,
   RichImageItem,
   RichInlineSpan,
-  RichInlineSpanKind
+  RichInlineSpanKind,
+  RichSelectableRun,
+  StandaloneSpecialLink
 } from '../core/render/DiscourseRichParser';
 import { APP_STORAGE_EMOJI_CATALOG_VERSION, LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import { ForumSpecialEmbedSpec, LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
@@ -37,61 +44,6 @@ import {
 } from '../ui/Wave2RichMediaViews';
 import { EchImage } from './EchImage';
 import { PollCardView } from './PollCardView';
-
-class DisplayRichSpan {
-  kind: RichInlineSpanKind;
-  text: string;
-  url: string;
-  matched: boolean;
-  bold: boolean;
-  italic: boolean;
-  strike: boolean;
-  underline: boolean;
-  code: boolean;
-  largeEmoji: boolean;
-  colorHex: string;
-  bgColorHex: string;
-  spoilerKey: string;
-  spoilerRevealed: boolean;
-  emojiUri: string;
-  emojiFallback: string;
-
-  constructor(
-    kind: RichInlineSpanKind,
-    text: string,
-    url: string,
-    matched: boolean,
-    bold: boolean = false,
-    italic: boolean = false,
-    strike: boolean = false,
-    underline: boolean = false,
-    code: boolean = false,
-    largeEmoji: boolean = false,
-    colorHex: string = '',
-    bgColorHex: string = '',
-    spoilerKey: string = '',
-    spoilerRevealed: boolean = false,
-    emojiUri: string = '',
-    emojiFallback: string = ''
-  ) {
-    this.kind = kind;
-    this.text = text;
-    this.url = url;
-    this.matched = matched;
-    this.bold = bold;
-    this.italic = italic;
-    this.strike = strike;
-    this.underline = underline;
-    this.code = code;
-    this.largeEmoji = largeEmoji;
-    this.colorHex = colorHex;
-    this.bgColorHex = bgColorHex;
-    this.spoilerKey = spoilerKey;
-    this.spoilerRevealed = spoilerRevealed;
-    this.emojiUri = emojiUri;
-    this.emojiFallback = emojiFallback;
-  }
-}
 
 class InlineRenderSegment {
   readonly isImage: boolean;
@@ -275,50 +227,6 @@ function isExternalArticleImageLink(img: RichImageItem): boolean {
     return false;
   }
   return !isPostImageAssetUrl(rawLink);
-}
-
-class StandaloneSpecialLink {
-  url: string;
-  spec: ForumSpecialEmbedSpec;
-
-  constructor(url: string, spec: ForumSpecialEmbedSpec) {
-    this.url = url;
-    this.spec = spec;
-  }
-}
-
-function extractStandaloneSpecialLink(spans: RichInlineSpan[]): StandaloneSpecialLink | null {
-  let firstHref: string = '';
-  let combinedText: string = '';
-  let count: number = 0;
-  for (let i = 0; i < spans.length; i++) {
-    const sp: RichInlineSpan = spans[i];
-    if (sp.kind === 'emoji' || sp.kind === 'spoiler') {
-      return null;
-    }
-    if (sp.text.trim().length === 0) {
-      continue;
-    }
-    const href: string = sp.url.trim();
-    if (href.length === 0) {
-      return null;
-    }
-    if (firstHref.length === 0) {
-      firstHref = href;
-    } else if (href !== firstHref) {
-      return null;
-    }
-    combinedText += sp.text;
-    count += 1;
-  }
-  if (count === 0 || firstHref.length === 0) {
-    return null;
-  }
-  const spec: ForumSpecialEmbedSpec | null = LinuxDoSiteRules.classifyForumSpecialEmbed(firstHref, false, combinedText.trim());
-  if (spec === null) {
-    return null;
-  }
-  return new StandaloneSpecialLink(firstHref, spec);
 }
 
 function extractHostWithoutWww(rawUrl: string): string {
@@ -949,6 +857,8 @@ export struct PostRichContent {
   @Prop isLoggedIn: boolean = true;
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
+  @Prop enableQuoteSelectionMenu: boolean = false;
+  @Prop canQuoteReply: boolean = false;
 
   onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};
   onOpenInternalRoute: (route: LinuxDoInternalRoute) => void = () => {};
@@ -958,6 +868,8 @@ export struct PostRichContent {
   onPollUpdated: (updated: PollModel) => void = () => {};
   onChallengeRequired: () => void = () => {};
   onRequireLogin: () => void = () => {};
+  onQuoteReplySelection: (selectedText: string) => void = () => {};
+  onQuoteCopySelection: (selectedText: string) => void = () => {};
   onToast: (msg: string) => void = () => {};
 
   @State private expandedDetailsKeys: string[] = [];
@@ -1381,7 +1293,13 @@ export struct PostRichContent {
       sp.code,
       sp.largeEmoji,
       sp.colorHex,
-      sp.bgColorHex
+      sp.bgColorHex,
+      '',
+      false,
+      '',
+      '',
+      sp.headingLevel,
+      sp.mutedSecondary
     );
   }
 
@@ -1395,7 +1313,7 @@ export struct PostRichContent {
         const skey: string = blockKey + '_spoiler_' + i.toString();
         const revealed: boolean = this.revealedSpoilerKeys.includes(skey);
         out.push(new DisplayRichSpan('spoiler', sp.text, sp.url, false, sp.bold, sp.italic, sp.strike, sp.underline,
-          sp.code, false, sp.colorHex, sp.bgColorHex, skey, revealed));
+          sp.code, false, sp.colorHex, sp.bgColorHex, skey, revealed, '', '', sp.headingLevel, sp.mutedSecondary));
         continue;
       }
       if (sp.kind === 'emoji') {
@@ -1404,7 +1322,7 @@ export struct PostRichContent {
         const isFailed: boolean = sp.url.length === 0 || this.failedEmojiUrls.has(sp.url);
         const fallback: string = uni.length > 0 ? uni : (isFailed ? sp.text : '\u3000');
         out.push(new DisplayRichSpan('emoji', sp.text, sp.url, false, false, false, false, false,
-          false, sp.largeEmoji, '', '', '', false, uri, fallback));
+          false, sp.largeEmoji, '', '', '', false, uri, fallback, sp.headingLevel, sp.mutedSecondary));
         continue;
       }
       if (sp.kind === 'footnote' || kwLower.length === 0 || sp.text.length === 0) {
@@ -1440,6 +1358,12 @@ export struct PostRichContent {
     if (sp.colorHex.length > 0) {
       return sp.colorHex;
     }
+    if (sp.mutedSecondary) {
+      return this.palette.inkSecondary;
+    }
+    if (sp.headingLevel > 0) {
+      return this.palette.inkPrimary;
+    }
     if (sp.strike && !sp.bold) {
       return this.palette.inkTertiary;
     }
@@ -1447,6 +1371,19 @@ export struct PostRichContent {
       return this.palette.inkPrimary;
     }
     return baseColor;
+  }
+
+  private resolveSpanFontSize(sp: DisplayRichSpan, fontSizeVp: number): number {
+    if (sp.headingLevel === 1) {
+      return this.effFontSize(18 * this.fontScale);
+    }
+    if (sp.headingLevel === 2) {
+      return this.effFontSize(16.5 * this.fontScale);
+    }
+    if (sp.headingLevel >= 3) {
+      return this.effFontSize(15.5 * this.fontScale);
+    }
+    return this.effFontSize(fontSizeVp);
   }
 
   private resolveSpanBgColor(sp: DisplayRichSpan): ResourceColor {
@@ -1611,6 +1548,97 @@ export struct PostRichContent {
     }
   }
 
+  private buildSpanEditMenuOptions(spans: RichInlineSpan[], blockKey: string): EditMenuOptions {
+    return {
+      onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
+        if (!this.enableQuoteSelectionMenu) {
+          return menuItems;
+        }
+        const customItems: Array<TextMenuItem> = [];
+        if (this.canQuoteReply) {
+          customItems.push({
+            id: TextMenuItemId.of('lindo_quote_reply'),
+            content: '引用回复'
+          });
+        }
+        customItems.push({
+          id: TextMenuItemId.of('lindo_quote_copy'),
+          content: '引用并复制'
+        });
+        return customItems.concat(menuItems);
+      },
+      onMenuItemClick: (menuItem: TextMenuItem, range: TextRange): boolean => {
+        if (!this.enableQuoteSelectionMenu) {
+          return false;
+        }
+        const isQuoteReply: boolean = menuItem.id.equals(TextMenuItemId.of('lindo_quote_reply'));
+        const isQuoteCopy: boolean = menuItem.id.equals(TextMenuItemId.of('lindo_quote_copy'));
+        if (!isQuoteReply && !isQuoteCopy) {
+          return false;
+        }
+        const startIdx: number = range.start !== undefined ? range.start : 0;
+        const endIdx: number = range.end !== undefined ? range.end : 0;
+        const displaySpans: DisplayRichSpan[] = this.expandDisplaySpans(spans, blockKey, this.emojiRefreshTick);
+        const selected: string = extractSelectedPlainTextFromDisplaySpans(displaySpans, startIdx, endIdx).trim();
+        if (selected.length === 0) {
+          return true;
+        }
+        if (isQuoteReply) {
+          this.onQuoteReplySelection(selected);
+        } else {
+          this.onQuoteCopySelection(selected);
+        }
+        return true;
+      }
+    };
+  }
+
+  private buildCodeEditMenuOptions(code: string, lang: string): EditMenuOptions {
+    return {
+      onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
+        if (!this.enableQuoteSelectionMenu) {
+          return menuItems;
+        }
+        const customItems: Array<TextMenuItem> = [];
+        if (this.canQuoteReply) {
+          customItems.push({
+            id: TextMenuItemId.of('lindo_quote_reply'),
+            content: '引用回复'
+          });
+        }
+        customItems.push({
+          id: TextMenuItemId.of('lindo_quote_copy'),
+          content: '引用并复制'
+        });
+        return customItems.concat(menuItems);
+      },
+      onMenuItemClick: (menuItem: TextMenuItem, range: TextRange): boolean => {
+        if (!this.enableQuoteSelectionMenu) {
+          return false;
+        }
+        const isQuoteReply: boolean = menuItem.id.equals(TextMenuItemId.of('lindo_quote_reply'));
+        const isQuoteCopy: boolean = menuItem.id.equals(TextMenuItemId.of('lindo_quote_copy'));
+        if (!isQuoteReply && !isQuoteCopy) {
+          return false;
+        }
+        const s: number = Math.max(0, Math.min(range.start !== undefined ? range.start : 0, range.end !== undefined ? range.end : 0));
+        const e: number = Math.min(code.length, Math.max(range.start !== undefined ? range.start : 0, range.end !== undefined ? range.end : 0));
+        const snippet: string = code.slice(s, e).trim();
+        if (snippet.length === 0) {
+          return true;
+        }
+        const cleanLang: string = lang.trim();
+        const fenced: string = '```' + cleanLang + '\n' + snippet + '\n```';
+        if (isQuoteReply) {
+          this.onQuoteReplySelection(fenced);
+        } else {
+          this.onQuoteCopySelection(fenced);
+        }
+        return true;
+      }
+    };
+  }
+
   @Builder
   private renderSpanText(
     spans: RichInlineSpan[],
@@ -1627,17 +1655,17 @@ export struct PostRichContent {
         if (sp.kind === 'emoji') {
           if (sp.emojiUri.length > 0) {
             ImageSpan(sp.emojiUri)
-              .width(this.effFontSize(fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
-              .height(this.effFontSize(fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
+              .width(this.resolveSpanFontSize(sp, fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
+              .height(this.resolveSpanFontSize(sp, fontSizeVp) * (sp.largeEmoji ? 1.65 : 1.25))
               .verticalAlign(ImageSpanAlignment.CENTER)
           } else {
             Span(sp.emojiFallback)
-              .fontSize(sp.largeEmoji ? this.effFontSize(fontSizeVp) * 1.45 : this.effFontSize(fontSizeVp))
+              .fontSize(sp.largeEmoji ? this.resolveSpanFontSize(sp, fontSizeVp) * 1.45 : this.resolveSpanFontSize(sp, fontSizeVp))
               .fontColor(baseColor)
           }
         } else if (sp.kind === 'spoiler') {
           Span(sp.spoilerRevealed ? (' ' + sp.text + ' ') : ' [剧透内容 · 点击查看] ')
-            .fontSize(sp.spoilerRevealed ? this.effFontSize(fontSizeVp) : this.effFontSize(fontSizeVp) * 0.88)
+            .fontSize(sp.spoilerRevealed ? this.resolveSpanFontSize(sp, fontSizeVp) : this.resolveSpanFontSize(sp, fontSizeVp) * 0.88)
             .fontColor(sp.spoilerRevealed ? baseColor : this.palette.brandGold)
             .fontWeight(sp.spoilerRevealed ? FontWeight.Normal : FontWeight.Medium)
             .textBackgroundStyle({
@@ -1651,7 +1679,7 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'footnote') {
           Span(' ' + sp.text + ' ')
-            .fontSize(this.effFontSize(fontSizeVp) * 0.82)
+            .fontSize(this.resolveSpanFontSize(sp, fontSizeVp) * 0.82)
             .fontWeight(600)
             .fontColor(this.palette.activeChipText)
             .textBackgroundStyle({ color: this.palette.activeChipBg, radius: 4 })
@@ -1660,8 +1688,8 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'link' || sp.kind === 'mention') {
           Span(sp.text)
-            .fontSize(this.effFontSize(fontSizeVp))
-            .fontWeight(sp.kind === 'mention' || sp.bold || defaultBold ? 600 : FontWeight.Normal)
+            .fontSize(this.resolveSpanFontSize(sp, fontSizeVp))
+            .fontWeight(sp.kind === 'mention' || sp.bold || sp.headingLevel > 0 || defaultBold ? 600 : FontWeight.Normal)
             .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontColor(sp.matched ? (this.palette.isDark ? '#FEF08A' : '#111827') : this.palette.accent)
             .decoration({
@@ -1683,7 +1711,7 @@ export struct PostRichContent {
             })
         } else if (sp.kind === 'code' || sp.code) {
           Span(' ' + sp.text + ' ')
-            .fontSize(this.effFontSize(fontSizeVp) * 0.9)
+            .fontSize(this.resolveSpanFontSize(sp, fontSizeVp) * 0.9)
             .fontFamily('monospace')
             .fontWeight(sp.bold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(sp.matched ? (this.palette.isDark ? '#FEF08A' : '#111827') : this.palette.inkPrimary)
@@ -1695,8 +1723,8 @@ export struct PostRichContent {
             })
         } else {
           Span(sp.text)
-            .fontSize(this.effFontSize(fontSizeVp))
-            .fontWeight(this.resolveSpanWeight(sp, defaultBold))
+            .fontSize(this.resolveSpanFontSize(sp, fontSizeVp))
+            .fontWeight(this.resolveSpanWeight(sp, defaultBold || sp.headingLevel > 0))
             .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontColor(this.resolveSpanTextColor(sp, baseColor, inQuote))
             .decoration({
@@ -1715,6 +1743,7 @@ export struct PostRichContent {
     .letterSpacing(this.palette.isDark ? 0.2 : 0.1)
     .width('100%')
     .copyOption(CopyOptions.LocalDevice)
+    .editMenuOptions(this.buildSpanEditMenuOptions(spans, blockKey))
   }
 
   @Builder
@@ -1927,6 +1956,7 @@ export struct PostRichContent {
           .fontFamily('monospace')
           .lineHeight(19 * this.fontScale)
           .copyOption(CopyOptions.LocalDevice)
+          .editMenuOptions(this.buildCodeEditMenuOptions(code, lang))
         }
         .scrollable(ScrollDirection.Horizontal)
         .friction(HARMONY_LIST_FRICTION)
@@ -2140,31 +2170,20 @@ export struct PostRichContent {
   @Builder
   private renderLeafBlock(block: RichBlockNode, key: string, allImgs: RichImageItem[], bodyColor: string, inQuote: boolean = false) {
     if (block.kind === 'heading') {
-      if (block.spans.length > 0) {
-        Column() {
-          this.renderSpanText(
-            block.spans,
-            (block.level === 1 ? 18 : (block.level === 2 ? 16.5 : 15.5)) * this.fontScale,
-            25 * this.fontScale,
-            this.palette.inkPrimary,
-            allImgs,
-            key + '_h',
-            true,
-            inQuote
-          )
-        }
-        .width('100%')
-        .padding({ top: 4 })
-      } else {
-        Text(block.text)
-          .fontSize((block.level === 1 ? 18 : (block.level === 2 ? 16.5 : 15.5)) * this.fontScale)
-          .fontWeight(600)
-          .fontColor(this.palette.inkPrimary)
-          .lineHeight(25 * this.fontScale)
-          .width('100%')
-          .padding({ top: 4 })
-          .copyOption(CopyOptions.LocalDevice)
+      Column() {
+        this.renderSpanText(
+          block.spans.length > 0 ? block.spans : [new RichInlineSpan('bold', block.text)],
+          (block.level === 1 ? 18 : (block.level === 2 ? 16.5 : 15.5)) * this.fontScale,
+          25 * this.fontScale,
+          this.palette.inkPrimary,
+          allImgs,
+          key + '_h',
+          true,
+          inQuote
+        )
       }
+      .width('100%')
+      .padding({ top: 4 })
     } else if (block.kind === 'paragraph') {
       if (!inQuote && this.standaloneSpecialLink(block.spans) !== null) {
         ForumSpecialEmbedCard({
@@ -2327,6 +2346,26 @@ export struct PostRichContent {
   }
 
   @Builder
+  private renderNestedBlockList(blocks: RichBlockNode[], keyPrefix: string, allImgs: RichImageItem[], bodyColor: string, inQuote: boolean) {
+    ForEach(groupBlocksForContinuousSelection(blocks, inQuote), (run: RichSelectableRun) => {
+      if (run.isMergedText) {
+        this.renderSpanText(
+          run.mergedSpans,
+          (inQuote ? 14.5 : 16) * this.fontScale,
+          (inQuote ? 22 : 25) * this.fontScale,
+          bodyColor,
+          allImgs,
+          keyPrefix + '_mrun_' + run.firstBlockIndex.toString(),
+          false,
+          inQuote
+        )
+      } else if (run.singleBlock !== null) {
+        this.renderNestedBlock(run.singleBlock, keyPrefix + '_' + run.firstBlockIndex.toString(), allImgs, bodyColor, inQuote)
+      }
+    }, (run: RichSelectableRun) => keyPrefix + '_run_' + run.firstBlockIndex.toString() + '_' + run.blockCount.toString())
+  }
+
+  @Builder
   private renderNestedBlock(block: RichBlockNode, key: string, allImgs: RichImageItem[], bodyColor: string, inQuote: boolean = false) {
     if (block.kind === 'quote') {
       Column({ space: 6 }) {
@@ -2361,9 +2400,7 @@ export struct PostRichContent {
           .width('100%')
           .alignItems(VerticalAlign.Center)
         }
-        ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-          this.renderLeafBlock(ib, key + '_nq_' + ii.toString(), allImgs, this.palette.inkSecondary, true)
-        }, (_ib: RichBlockNode, ii: number) => key + '_nq_' + ii.toString())
+        this.renderNestedBlockList(block.innerBlocks, key + '_nq', allImgs, this.palette.inkSecondary, true)
       }
       .width('100%')
       .padding({ left: 10, right: 8, top: 7, bottom: 7 })
@@ -2394,9 +2431,7 @@ export struct PostRichContent {
         })
 
         if (this.expandedDetailsKeys.includes(key)) {
-          ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-            this.renderLeafBlock(ib, key + '_nd_' + ii.toString(), allImgs, bodyColor, inQuote)
-          }, (_ib: RichBlockNode, ii: number) => key + '_nd_' + ii.toString())
+          this.renderNestedBlockList(block.innerBlocks, key + '_nd', allImgs, bodyColor, inQuote)
         }
       }
       .width('100%')
@@ -2414,9 +2449,7 @@ export struct PostRichContent {
             this.toggleSpoilerBlock(key);
           })
         if (this.revealedSpoilerBlockKeys.includes(key)) {
-          ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-            this.renderLeafBlock(ib, key + '_ns_' + ii.toString(), allImgs, bodyColor, inQuote)
-          }, (_ib: RichBlockNode, ii: number) => key + '_ns_' + ii.toString())
+          this.renderNestedBlockList(block.innerBlocks, key + '_ns', allImgs, bodyColor, inQuote)
         }
       }
       .width('100%')
@@ -2433,9 +2466,7 @@ export struct PostRichContent {
             .fontWeight(FontWeight.Bold)
             .fontColor(this.calloutAccentColor(block.calloutKind))
         }
-        ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-          this.renderLeafBlock(ib, key + '_nc_' + ii.toString(), allImgs, bodyColor, inQuote)
-        }, (_ib: RichBlockNode, ii: number) => key + '_nc_' + ii.toString())
+        this.renderNestedBlockList(block.innerBlocks, key + '_nc', allImgs, bodyColor, inQuote)
       }
       .width('100%')
       .padding({ left: 10, right: 8, top: 8, bottom: 8 })
@@ -2536,277 +2567,318 @@ export struct PostRichContent {
   }
 
   @Builder
-  private renderRichRoot() {
-    Column({ space: 9 }) {
-      ForEach(this.computeRichBlocks(), (block: RichBlockNode, idx: number) => {
-        if (block.kind === 'quote') {
-          Column({ space: 6 }) {
-            if (block.quoteUser.length > 0 || block.quoteTitle.length > 0 || block.quotePostNumber > 0) {
-              Row({ space: 6 }) {
-                if (block.quoteAvatar.length > 0) {
-                  EchImage({
-                    url: block.quoteAvatar,
-                    imgWidth: 18,
-                    imgHeight: 18,
-                    radiusVp: 9,
-                    fit: ImageFit.Cover,
-                    placeholderBg: this.palette.cardSurface
-                  })
-                }
-                Text(this.quoteTitleDisplay(block))
-                  .fontSize(12.5 * this.fontScale)
-                  .fontWeight(600)
-                  .fontColor(block.quoteTitleUrl.length > 0 ? this.palette.accent : this.palette.inkPrimary)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                  .onClick(() => {
-                    if (block.quoteTitleUrl.length > 0) {
-                      this.handleLinkTap(block.quoteTitleUrl);
-                    } else if (block.quoteUser.length > 0) {
-                      this.onInspectUser(block.quoteUser);
-                    }
-                  })
-                if (!block.quoteIsFull && block.quoteTopicId > 0 && block.quotePostNumber > 0) {
-                  Row({ space: 2 }) {
-                    LinDoIcon({
-                      name: this.expandedQuoteBlocks.has('q_' + idx.toString()) ? 'ChevronUp' : 'ChevronDown',
-                      sizeVp: 13,
-                      color: this.palette.accent
-                    })
-                    Text(
-                      this.loadingQuoteKeys.includes('q_' + idx.toString())
-                        ? '加载中…'
-                        : (this.expandedQuoteBlocks.has('q_' + idx.toString()) ? '收起引用' : '展开完整引用')
-                    )
-                      .fontSize(11.5)
-                      .fontColor(this.palette.accent)
-                  }
-                  .alignItems(VerticalAlign.Center)
-                  .onClick(() => {
-                    this.toggleFullQuote('q_' + idx.toString(), block.quoteTopicId, block.quotePostNumber);
-                  })
-                }
-                if (block.quotePostNumber > 0) {
-                  Text('#' + block.quotePostNumber.toString() + ' 楼 ›')
-                    .fontSize(11.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.brandGold)
-                    .onClick(() => {
-                      this.onOpenTopicFloor(block.quoteTopicId, block.quotePostNumber);
-                    })
-                }
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
+  private renderTopLevelSingleBlock(block: RichBlockNode, idx: number) {
+    if (block.kind === 'quote') {
+      Column({ space: 6 }) {
+        if (block.quoteUser.length > 0 || block.quoteTitle.length > 0 || block.quotePostNumber > 0) {
+          Row({ space: 6 }) {
+            if (block.quoteAvatar.length > 0) {
+              EchImage({
+                url: block.quoteAvatar,
+                imgWidth: 18,
+                imgHeight: 18,
+                radiusVp: 9,
+                fit: ImageFit.Cover,
+                placeholderBg: this.palette.cardSurface
+              })
             }
-
-            if (this.expandedQuoteBlocks.has('q_' + idx.toString())) {
-              Column({ space: 6 }) {
-                ForEach(this.expandedQuoteBlocks.get('q_' + idx.toString()) ?? [], (qb: RichBlockNode, qi: number) => {
-                  this.renderNestedBlock(qb, 'qe_' + idx.toString() + '_' + qi.toString(), this.quoteGalleryImages('q_' + idx.toString()), this.palette.inkSecondary, true)
-                }, (_qb: RichBlockNode, qi: number) => 'qe_' + idx.toString() + '_' + qi.toString())
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .transition(this.expandTransition())
-            } else {
-              ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-                this.renderNestedBlock(ib, 'qi_' + idx.toString() + '_' + ii.toString(), this.computeAllGalleryImages(), this.palette.inkSecondary, true)
-              }, (_ib: RichBlockNode, ii: number) => 'qi_' + idx.toString() + '_' + ii.toString())
-            }
-          }
-          .width('100%')
-          .padding({ left: 12, right: 10, top: 8, bottom: 8 })
-          .borderRadius({ topRight: 8, bottomRight: 8, topLeft: 2, bottomLeft: 2 })
-          .border({ width: { left: 2.5 }, color: withHexAlpha(this.palette.brandGold, '9E') })
-          .backgroundColor(this.palette.subtleSurface)
-        } else if (block.kind === 'callout') {
-          Column({ space: 6 }) {
-            if (block.calloutTitle.length > 0 || block.calloutCollapsible) {
-              Row({ space: 6 }) {
-                if (block.calloutCollapsible) {
-                  LinDoIcon({
-                    name: this.isCalloutExpanded(block, 'c_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
-                    sizeVp: 14,
-                    color: this.calloutAccentColor(block.calloutKind)
-                  })
+            Text(this.quoteTitleDisplay(block))
+              .fontSize(12.5 * this.fontScale)
+              .fontWeight(600)
+              .fontColor(block.quoteTitleUrl.length > 0 ? this.palette.accent : this.palette.inkPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .onClick(() => {
+                if (block.quoteTitleUrl.length > 0) {
+                  this.handleLinkTap(block.quoteTitleUrl);
+                } else if (block.quoteUser.length > 0) {
+                  this.onInspectUser(block.quoteUser);
                 }
-                Text(block.calloutTitle.length > 0 ? block.calloutTitle : block.calloutKind)
-                  .fontSize(13 * this.fontScale)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.calloutAccentColor(block.calloutKind))
-                  .layoutWeight(1)
+              })
+            if (!block.quoteIsFull && block.quoteTopicId > 0 && block.quotePostNumber > 0) {
+              Row({ space: 2 }) {
+                LinDoIcon({
+                  name: this.expandedQuoteBlocks.has('q_' + idx.toString()) ? 'ChevronUp' : 'ChevronDown',
+                  sizeVp: 13,
+                  color: this.palette.accent
+                })
+                Text(
+                  this.loadingQuoteKeys.includes('q_' + idx.toString())
+                    ? '加载中…'
+                    : (this.expandedQuoteBlocks.has('q_' + idx.toString()) ? '收起引用' : '展开完整引用')
+                )
+                  .fontSize(11.5)
+                  .fontColor(this.palette.accent)
               }
-              .width('100%')
               .alignItems(VerticalAlign.Center)
               .onClick(() => {
-                if (block.calloutCollapsible) {
-                  this.toggleCallout('c_' + idx.toString());
-                }
+                this.toggleFullQuote('q_' + idx.toString(), block.quoteTopicId, block.quotePostNumber);
               })
             }
-
-            if (this.isCalloutExpanded(block, 'c_' + idx.toString())) {
-              Column({ space: 6 }) {
-                ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-                  this.renderNestedBlock(ib, 'ci_' + idx.toString() + '_' + ii.toString(), this.computeAllGalleryImages(), this.palette.inkBody, false)
-                }, (_ib: RichBlockNode, ii: number) => 'ci_' + idx.toString() + '_' + ii.toString())
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .transition(block.calloutCollapsible ? this.expandTransition() : TransitionEffect.IDENTITY.animation({ duration: 0 }))
+            if (block.quotePostNumber > 0) {
+              Text('#' + block.quotePostNumber.toString() + ' 楼 ›')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.brandGold)
+                .onClick(() => {
+                  this.onOpenTopicFloor(block.quoteTopicId, block.quotePostNumber);
+                })
             }
           }
           .width('100%')
-          .padding({ left: 12, right: 10, top: 9, bottom: 9 })
-          .borderRadius(10)
-          .border({
-            width: { left: 3, top: 0.5, right: 0.5, bottom: 0.5 },
-            color: {
-              left: this.calloutAccentColor(block.calloutKind),
-              top: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55'),
-              right: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55'),
-              bottom: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55')
+          .alignItems(VerticalAlign.Center)
+        }
+
+        if (this.expandedQuoteBlocks.has('q_' + idx.toString())) {
+          Column({ space: 6 }) {
+            this.renderNestedBlockList(
+              this.expandedQuoteBlocks.get('q_' + idx.toString()) ?? [],
+              'qe_' + idx.toString(),
+              this.quoteGalleryImages('q_' + idx.toString()),
+              this.palette.inkSecondary,
+              true
+            )
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .transition(this.expandTransition())
+        } else {
+          this.renderNestedBlockList(
+            block.innerBlocks,
+            'qi_' + idx.toString(),
+            this.computeAllGalleryImages(),
+            this.palette.inkSecondary,
+            true
+          )
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .borderRadius({ topRight: 8, bottomRight: 8, topLeft: 2, bottomLeft: 2 })
+      .border({ width: { left: 2.5 }, color: withHexAlpha(this.palette.brandGold, '9E') })
+      .backgroundColor(this.palette.subtleSurface)
+    } else if (block.kind === 'callout') {
+      Column({ space: 6 }) {
+        if (block.calloutTitle.length > 0 || block.calloutCollapsible) {
+          Row({ space: 6 }) {
+            if (block.calloutCollapsible) {
+              LinDoIcon({
+                name: this.isCalloutExpanded(block, 'c_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
+                sizeVp: 14,
+                color: this.calloutAccentColor(block.calloutKind)
+              })
+            }
+            Text(block.calloutTitle.length > 0 ? block.calloutTitle : block.calloutKind)
+              .fontSize(13 * this.fontScale)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.calloutAccentColor(block.calloutKind))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            if (block.calloutCollapsible) {
+              this.toggleCallout('c_' + idx.toString());
             }
           })
-          .backgroundColor(withHexAlpha(this.calloutAccentColor(block.calloutKind), this.palette.isDark ? '18' : '10'))
-        } else if (block.kind === 'details') {
+        }
+
+        if (this.isCalloutExpanded(block, 'c_' + idx.toString())) {
           Column({ space: 6 }) {
-            Row({ space: 6 }) {
-              LinDoIcon({
-                name: this.expandedDetailsKeys.includes('d_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
-                sizeVp: 14,
-                color: this.isSpoilerDetails(block.summaryTitle) ? this.palette.brandGold : this.palette.inkSecondary
-              })
-              Text(
-                this.isSpoilerDetails(block.summaryTitle)
-                  ? (this.expandedDetailsKeys.includes('d_' + idx.toString()) ? '收起隐藏内容' : '显示隐藏内容')
-                  : (block.summaryTitle.length > 0 ? block.summaryTitle : '展开内容')
-              )
+            this.renderNestedBlockList(
+              block.innerBlocks,
+              'ci_' + idx.toString(),
+              this.computeAllGalleryImages(),
+              this.palette.inkBody,
+              false
+            )
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .transition(block.calloutCollapsible ? this.expandTransition() : TransitionEffect.IDENTITY.animation({ duration: 0 }))
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+      .borderRadius(10)
+      .border({
+        width: { left: 3, top: 0.5, right: 0.5, bottom: 0.5 },
+        color: {
+          left: this.calloutAccentColor(block.calloutKind),
+          top: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55'),
+          right: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55'),
+          bottom: withHexAlpha(this.calloutAccentColor(block.calloutKind), '55')
+        }
+      })
+      .backgroundColor(withHexAlpha(this.calloutAccentColor(block.calloutKind), this.palette.isDark ? '18' : '10'))
+    } else if (block.kind === 'details') {
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          LinDoIcon({
+            name: this.expandedDetailsKeys.includes('d_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
+            sizeVp: 14,
+            color: this.isSpoilerDetails(block.summaryTitle) ? this.palette.brandGold : this.palette.inkSecondary
+          })
+          Text(
+            this.isSpoilerDetails(block.summaryTitle)
+              ? (this.expandedDetailsKeys.includes('d_' + idx.toString()) ? '收起隐藏内容' : '显示隐藏内容')
+              : (block.summaryTitle.length > 0 ? block.summaryTitle : '展开内容')
+          )
+            .fontSize(13.5 * this.fontScale)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.isSpoilerDetails(block.summaryTitle) ? this.palette.brandGold : this.palette.inkPrimary)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .onClick(() => {
+          this.toggleDetails('d_' + idx.toString());
+        })
+
+        if (this.expandedDetailsKeys.includes('d_' + idx.toString())) {
+          Column({ space: 6 }) {
+            this.renderNestedBlockList(
+              block.innerBlocks,
+              'di_' + idx.toString(),
+              this.computeAllGalleryImages(),
+              this.palette.inkBody,
+              false
+            )
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .transition(this.expandTransition())
+        }
+      }
+      .width('100%')
+      .padding(10)
+      .borderRadius(8)
+      .backgroundColor(this.palette.subtleSurface)
+      .border({ width: 0.5, color: this.palette.hairline })
+    } else if (block.kind === 'spoiler_block') {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          LinDoIcon({
+            name: this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
+            sizeVp: 14,
+            color: this.palette.brandGold
+          })
+          Text(this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString()) ? '收起隐藏内容' : '显示隐藏内容')
+            .fontSize(13 * this.fontScale)
+            .fontWeight(600)
+            .fontColor(this.palette.brandGold)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.toggleSpoilerBlock('sb_' + idx.toString());
+        })
+
+        if (this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString())) {
+          Column({ space: 6 }) {
+            this.renderNestedBlockList(
+              block.innerBlocks,
+              'sbi_' + idx.toString(),
+              this.computeAllGalleryImages(),
+              this.palette.inkBody,
+              false
+            )
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .transition(this.expandTransition())
+        }
+      }
+      .width('100%')
+      .padding(10)
+      .borderRadius(10)
+      .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '14' : '0F'))
+      .border({ width: 0.6, color: withHexAlpha(this.palette.brandGold, '4D') })
+    } else if (block.kind === 'poll') {
+      if (this.findPoll(block.pollName) !== null) {
+        PollCardView({
+          postId: this.postId,
+          poll: this.findPoll(block.pollName) as PollModel,
+          pollTitle: block.pollTitle,
+          pollMin: block.pollMin,
+          pollMax: block.pollMax,
+          pollClosed: block.pollClosed,
+          isLoggedIn: this.isLoggedIn,
+          palette: this.palette,
+          fontScale: this.fontScale,
+          enableAnimations: this.enableAnimations,
+          onRequireLogin: () => {
+            this.onRequireLogin();
+          },
+          onInspectUser: (username: string) => {
+            this.onInspectUser(username);
+          },
+          onChallengeRequired: () => {
+            this.onChallengeRequired();
+          },
+          onPollUpdated: (updatedPoll: PollModel) => {
+            this.onPollUpdated(updatedPoll);
+          },
+          onToast: (msg: string) => {
+            this.onToast(msg);
+          }
+        })
+      } else if (block.pollFallbackOptions.length > 0) {
+        Column({ space: 6 }) {
+          Text(block.pollTitle.length > 0 ? block.pollTitle : (block.pollMultiple ? '多选投票' : '投票'))
+            .fontSize(14 * this.fontScale)
+            .fontWeight(600)
+            .fontColor(this.palette.inkPrimary)
+          ForEach(block.pollFallbackOptions, (optText: string, oi: number) => {
+            Row({ space: 8 }) {
+              Column()
+                .width(14)
+                .height(14)
+                .borderRadius(block.pollMultiple ? 3 : 7)
+                .border({ width: 1, color: this.palette.inkTertiary })
+              Text(optText)
                 .fontSize(13.5 * this.fontScale)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.isSpoilerDetails(block.summaryTitle) ? this.palette.brandGold : this.palette.inkPrimary)
+                .fontColor(this.palette.inkPrimary)
                 .layoutWeight(1)
             }
             .width('100%')
-            .onClick(() => {
-              this.toggleDetails('d_' + idx.toString());
-            })
-
-            if (this.expandedDetailsKeys.includes('d_' + idx.toString())) {
-              Column({ space: 6 }) {
-                ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-                  this.renderNestedBlock(ib, 'di_' + idx.toString() + '_' + ii.toString(), this.computeAllGalleryImages(), this.palette.inkBody, false)
-                }, (_ib: RichBlockNode, ii: number) => 'di_' + idx.toString() + '_' + ii.toString())
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .transition(this.expandTransition())
-            }
-          }
-          .width('100%')
-          .padding(10)
-          .borderRadius(8)
-          .backgroundColor(this.palette.subtleSurface)
-          .border({ width: 0.5, color: this.palette.hairline })
-        } else if (block.kind === 'spoiler_block') {
-          Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              LinDoIcon({
-                name: this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString()) ? 'ChevronDown' : 'ChevronRight',
-                sizeVp: 14,
-                color: this.palette.brandGold
-              })
-              Text(this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString()) ? '收起隐藏内容' : '显示隐藏内容')
-                .fontSize(13 * this.fontScale)
-                .fontWeight(600)
-                .fontColor(this.palette.brandGold)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              this.toggleSpoilerBlock('sb_' + idx.toString());
-            })
-
-            if (this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString())) {
-              Column({ space: 6 }) {
-                ForEach(block.innerBlocks, (ib: RichBlockNode, ii: number) => {
-                  this.renderNestedBlock(ib, 'sbi_' + idx.toString() + '_' + ii.toString(), this.computeAllGalleryImages(), this.palette.inkBody, false)
-                }, (_ib: RichBlockNode, ii: number) => 'sbi_' + idx.toString() + '_' + ii.toString())
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .transition(this.expandTransition())
-            }
-          }
-          .width('100%')
-          .padding(10)
-          .borderRadius(10)
-          .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '14' : '0F'))
-          .border({ width: 0.6, color: withHexAlpha(this.palette.brandGold, '4D') })
-        } else if (block.kind === 'poll') {
-          if (this.findPoll(block.pollName) !== null) {
-            PollCardView({
-              postId: this.postId,
-              poll: this.findPoll(block.pollName) as PollModel,
-              pollTitle: block.pollTitle,
-              pollMin: block.pollMin,
-              pollMax: block.pollMax,
-              pollClosed: block.pollClosed,
-              isLoggedIn: this.isLoggedIn,
-              palette: this.palette,
-              fontScale: this.fontScale,
-              enableAnimations: this.enableAnimations,
-              onRequireLogin: () => {
-                this.onRequireLogin();
-              },
-              onInspectUser: (username: string) => {
-                this.onInspectUser(username);
-              },
-              onChallengeRequired: () => {
-                this.onChallengeRequired();
-              },
-              onPollUpdated: (updatedPoll: PollModel) => {
-                this.onPollUpdated(updatedPoll);
-              },
-              onToast: (msg: string) => {
-                this.onToast(msg);
-              }
-            })
-          } else if (block.pollFallbackOptions.length > 0) {
-            Column({ space: 6 }) {
-              Text(block.pollTitle.length > 0 ? block.pollTitle : (block.pollMultiple ? '多选投票' : '投票'))
-                .fontSize(14 * this.fontScale)
-                .fontWeight(600)
-                .fontColor(this.palette.inkPrimary)
-              ForEach(block.pollFallbackOptions, (optText: string, oi: number) => {
-                Row({ space: 8 }) {
-                  Column()
-                    .width(14)
-                    .height(14)
-                    .borderRadius(block.pollMultiple ? 3 : 7)
-                    .border({ width: 1, color: this.palette.inkTertiary })
-                  Text(optText)
-                    .fontSize(13.5 * this.fontScale)
-                    .fontColor(this.palette.inkPrimary)
-                    .layoutWeight(1)
-                }
-                .width('100%')
-                .padding({ top: 4, bottom: 4 })
-              }, (optText: string, oi: number) => 'pfb_' + idx.toString() + '_' + oi.toString() + '_' + optText)
-            }
-            .width('100%')
-            .padding(12)
-            .borderRadius(10)
-            .backgroundColor(this.palette.subtleSurface)
-            .border({ width: 0.5, color: this.palette.hairline })
-            .alignItems(HorizontalAlign.Start)
-          }
-        } else {
-          this.renderLeafBlock(block, 'blk_' + idx.toString(), this.computeAllGalleryImages(), this.palette.inkBody, false)
+            .padding({ top: 4, bottom: 4 })
+          }, (optText: string, oi: number) => 'pfb_' + idx.toString() + '_' + oi.toString() + '_' + optText)
         }
-      }, (b: RichBlockNode, idx: number) => this.contentKeyDigest() + '_' + b.kind + '_' + idx.toString())
+        .width('100%')
+        .padding(12)
+        .borderRadius(10)
+        .backgroundColor(this.palette.subtleSurface)
+        .border({ width: 0.5, color: this.palette.hairline })
+        .alignItems(HorizontalAlign.Start)
+      }
+    } else {
+      this.renderLeafBlock(block, 'blk_' + idx.toString(), this.computeAllGalleryImages(), this.palette.inkBody, false)
+    }
+  }
+
+  @Builder
+  private renderRichRoot() {
+    Column({ space: 9 }) {
+      ForEach(groupBlocksForContinuousSelection(this.computeRichBlocks(), false), (run: RichSelectableRun) => {
+        if (run.isMergedText) {
+          this.renderSpanText(
+            run.mergedSpans,
+            16 * this.fontScale,
+            25 * this.fontScale,
+            this.palette.inkBody,
+            this.computeAllGalleryImages(),
+            'mblk_' + run.firstBlockIndex.toString(),
+            false,
+            false
+          )
+        } else if (run.singleBlock !== null) {
+          this.renderTopLevelSingleBlock(run.singleBlock, run.firstBlockIndex)
+        }
+      }, (run: RichSelectableRun) =>
+        this.contentKeyDigest() + '_' +
+        (run.isMergedText ? 'merged_' : ((run.singleBlock !== null ? run.singleBlock.kind : 'nil') + '_')) +
+        run.firstBlockIndex.toString() + '_' + run.blockCount.toString())
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

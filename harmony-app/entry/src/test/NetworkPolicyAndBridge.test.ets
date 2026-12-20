@@ -12,8 +12,15 @@ import {
   NetworkPolicyEngine,
   PriorityGate,
   PriorityPermit,
+  ReadingTimingBackoff,
   SlidingWindowPacer,
 } from '../main/ets/core/network/NetworkPolicyEngine';
+import {
+  RouteDecision,
+  decideHarmonyEchRoute,
+  normalizeEchRoutingMode,
+  parseChromiumMajorVersion,
+} from '../main/ets/core/network/EchGatewayBridge';
 import {
   AppUpdateManager,
   ReleaseCheckBackoff,
@@ -34,12 +41,14 @@ import {
   ClearanceSettleTracker,
   POST_CHALLENGE_SETTLE_404_BUDGET_MS,
   WebBridgeContract,
+  canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   describeChallengeWidgetSubresourceBlocked,
   describeCircuitBreakerRecovery,
   describeDirectFailedWithEchDisabled,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
+  isVerificationChallengeLooping,
 } from '../main/ets/core/network/WebBridgeContract';
 
 export default function networkPolicyAndBridgeTest(): void {
@@ -694,6 +703,67 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(describeChallengeWidgetSubresourceBlocked(true, false)).assertContain('challenges.cloudflare.com');
       expect(describeChallengeWidgetSubresourceBlocked(false, true)).assertContain('智能推荐');
       expect(describeDirectFailedWithEchDisabled()).assertContain('智能推荐');
+    });
+
+    it('v1171_defaultForceDirectRoutingChromiumMajorAndTimingBackoff', 0, () => {
+      // 1. Default routing mode normalization & 3-way modes
+      expect(normalizeEchRoutingMode('')).assertEqual('ech_force_direct');
+      expect(normalizeEchRoutingMode('ech_force_direct')).assertEqual('ech_force_direct');
+      expect(normalizeEchRoutingMode('force_direct')).assertEqual('ech_force_direct');
+      expect(normalizeEchRoutingMode('smart_auto')).assertEqual('smart_auto');
+      expect(normalizeEchRoutingMode('system_default')).assertEqual('system_default');
+
+      // 2. Chromium major version parser for HarmonyOS 5.0 (M114) vs HarmonyOS 6.0 (M132)
+      expect(parseChromiumMajorVersion('Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile')).assertEqual(114);
+      expect(parseChromiumMajorVersion('Mozilla/5.0 (Phone; OpenHarmony 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 ArkWeb/6.0.0.1 Mobile')).assertEqual(132);
+      expect(parseChromiumMajorVersion('114.0.5735.196')).assertEqual(114);
+      expect(parseChromiumMajorVersion('UnknownBrowser/1.0')).assertEqual(0);
+
+      // 3. decideHarmonyEchRoute: ech_force_direct bypasses VPN when physical NIC bind is permitted, yields cleanly on lockdown VPN
+      const directNoVpn: RouteDecision = decideHarmonyEchRoute('ech_force_direct', false, true, false, false, true, false);
+      expect(directNoVpn.wantEchDirect).assertTrue();
+      expect(directNoVpn.bypassVpn).assertFalse();
+      expect(directNoVpn.yielded).assertFalse();
+
+      const directVpnBindable: RouteDecision = decideHarmonyEchRoute('ech_force_direct', true, false, false, true, true, true);
+      expect(directVpnBindable.wantEchDirect).assertTrue();
+      expect(directVpnBindable.bypassVpn).assertTrue();
+      expect(directVpnBindable.yielded).assertFalse();
+
+      const directVpnLockdown: RouteDecision = decideHarmonyEchRoute('ech_force_direct', true, false, false, true, true, false);
+      expect(directVpnLockdown.wantEchDirect).assertFalse();
+      expect(directVpnLockdown.bypassVpn).assertFalse();
+      expect(directVpnLockdown.yielded).assertTrue();
+
+      const proxyPriorityWithVpn: RouteDecision = decideHarmonyEchRoute('smart_auto', true, false, false, false, true, true);
+      expect(proxyPriorityWithVpn.wantEchDirect).assertFalse();
+      expect(proxyPriorityWithVpn.yielded).assertFalse();
+
+      const proxyPriorityClean: RouteDecision = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, false);
+      expect(proxyPriorityClean.wantEchDirect).assertTrue();
+
+      // 4. Verification challenge loop detection & one-click force-direct rescue eligibility
+      expect(isVerificationChallengeLooping(2, 12_000)).assertFalse();
+      expect(isVerificationChallengeLooping(3, 7_500)).assertFalse();
+      expect(isVerificationChallengeLooping(3, 8_000)).assertTrue();
+      expect(isVerificationChallengeLooping(4, 1_000)).assertTrue();
+
+      expect(canOfferForceDirectRecovery('smart_auto', true, false, false, true, '')).assertTrue();
+      expect(canOfferForceDirectRecovery('system_default', true, false, false, true, '')).assertTrue();
+      expect(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, '')).assertFalse();
+      expect(canOfferForceDirectRecovery('smart_auto', true, false, true, true, '')).assertFalse();
+
+      // 5. ReadingTimingBackoff: 120s -> 240s -> 300s per sessionGen, resets on gen change
+      const tb: ReadingTimingBackoff = new ReadingTimingBackoff();
+      expect(tb.record(1, 10_000)).assertEqual(120_000);
+      // Deduped inside 4s window
+      expect(tb.record(1, 12_000)).assertEqual(118_000);
+      expect(tb.record(1, 20_000)).assertEqual(240_000);
+      expect(tb.record(1, 30_000)).assertEqual(300_000);
+      expect(tb.remainingMs(2, 35_000)).assertEqual(0);
+      expect(tb.record(2, 35_000)).assertEqual(120_000);
+      tb.reset();
+      expect(tb.remainingMs(2, 35_000)).assertEqual(0);
     });
   });
 }

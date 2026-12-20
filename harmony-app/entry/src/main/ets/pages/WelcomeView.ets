@@ -21,7 +21,7 @@ export struct WelcomeView {
   onRetrySessionRestore: () => void = () => {};
   @Prop savedAccountCount: number = 0;
   @Prop enableAnimations: boolean = true;
-  @Prop echRoutingMode: string = 'smart_auto';
+  @Prop echRoutingMode: string = 'ech_force_direct';
   @Prop networkTestRunning: boolean = false;
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
@@ -311,7 +311,9 @@ export struct WelcomeView {
                 ExpandableSettingRow({
                   iconName: 'Globe',
                   title: '网络设置',
-                  valueText: this.echRoutingMode === 'system_default' ? '跟随系统网络' : '智能推荐',
+                  valueText: this.echRoutingMode === 'system_default'
+                    ? '跟随系统网络'
+                    : (this.echRoutingMode === 'smart_auto' ? '代理优先' : '内部默认'),
                   palette: this.palette,
                   enableAnimations: this.enableAnimations,
                   contentBuilder: () => {
@@ -363,7 +365,7 @@ export struct WelcomeView {
 struct WelcomeNetworkControls {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop enableAnimations: boolean = true;
-  @Prop mode: string = 'smart_auto';
+  @Prop mode: string = 'ech_force_direct';
   @Prop testing: boolean = false;
   onSelect: (mode: string) => void = () => {};
   onTest: () => void = () => {};
@@ -386,7 +388,11 @@ struct WelcomeNetworkControls {
   build() {
     Column({ space: 4 }) {
       SettingsChoices({
-        options: [new SettingsChoiceItem('smart_auto', '智能推荐'), new SettingsChoiceItem('system_default', '跟随系统网络')],
+        options: [
+          new SettingsChoiceItem('ech_force_direct', '内部默认'),
+          new SettingsChoiceItem('smart_auto', '代理优先'),
+          new SettingsChoiceItem('system_default', '跟随系统网络')
+        ],
         selectedKey: this.mode,
         palette: this.palette,
         enableAnimations: this.enableAnimations,

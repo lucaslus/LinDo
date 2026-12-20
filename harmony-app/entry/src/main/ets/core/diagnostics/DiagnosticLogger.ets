@@ -173,8 +173,10 @@ class BreadcrumbEntry {
  * Turnstile/子资源噪音过滤、连续重复行折叠 `(×N)` 与崩溃上下文面包屑附带。
  */
 export class DiagnosticLogger {
-  static readonly DEFAULT_APP_VERSION_NAME: string = '1.1.65-beta.3';
-  static readonly DEFAULT_APP_BUILD: number = 201;
+  static readonly DEFAULT_APP_VERSION_NAME: string = '1.1.66-beta.4';
+  static readonly DEFAULT_APP_BUILD: number = 208;
+  private static runtimeVersionName: string = DiagnosticLogger.DEFAULT_APP_VERSION_NAME;
+  private static runtimeBuildNumber: number = DiagnosticLogger.DEFAULT_APP_BUILD;
   private static readonly DOMAIN: number = 0x1D00;
   private static readonly MAX_ENTRIES: number = 1500;
   private static readonly SLOW_HTTP_WARN_MS: number = 4000;
@@ -197,6 +199,23 @@ export class DiagnosticLogger {
 
   static setUiStateSnapshotProvider(provider: (() => string) | null): void {
     DiagnosticLogger.uiStateSnapshotProvider = provider;
+  }
+
+  static setRuntimeVersion(versionName: string, buildNumber: number): void {
+    const cleanVer: string = versionName.trim();
+    if (cleanVer.length > 0) {
+      DiagnosticLogger.runtimeVersionName = cleanVer;
+    }
+    if (Number.isFinite(buildNumber) && buildNumber > 0) {
+      const normalizedBuild: number = buildNumber >= 1_000_000 ? (buildNumber % 1000) : Math.floor(buildNumber);
+      if (normalizedBuild > 0) {
+        DiagnosticLogger.runtimeBuildNumber = normalizedBuild;
+      }
+    }
+  }
+
+  static getRuntimeVersionLabel(): string {
+    return 'v' + DiagnosticLogger.runtimeVersionName + ' build ' + DiagnosticLogger.runtimeBuildNumber.toString();
   }
 
   static setGuardStateSnapshotProvider(provider: ((nowMs: number) => string) | null): void {
@@ -750,9 +769,9 @@ export class DiagnosticLogger {
     }
     lines.push(
       '=== Lindo HarmonyOS Diagnostic Log (v' +
-        DiagnosticLogger.DEFAULT_APP_VERSION_NAME +
+        DiagnosticLogger.runtimeVersionName +
         ' build ' +
-        DiagnosticLogger.DEFAULT_APP_BUILD.toString() +
+        DiagnosticLogger.runtimeBuildNumber.toString() +
         ') ==='
     );
     lines.push('Time range   : ' + (range === 'ALL' ? 'all retained' : ('last ' + rangeHours.toString() + 'h')));

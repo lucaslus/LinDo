@@ -79,6 +79,18 @@ export class RawPostEditSnapshot {
   }
 }
 
+export class UserSummaryStats {
+  daysVisited: number = 0;
+  timeReadSecs: number = 0;
+  topicsEntered: number = 0;
+  postsReadCount: number = 0;
+  likesReceived: number = 0;
+  likesGiven: number = 0;
+  topicCount: number = 0;
+  postCount: number = 0;
+  solvedCount: number = 0;
+}
+
 export class ApiResult<T> {
   ok: boolean;
   data: T | null;
@@ -1155,16 +1167,54 @@ export class DiscourseClient {
     const bridge = ArkWebApiBridge.shared();
     const generation = bridge.getSessionGen();
     const initialToken = ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t');
-    const resp = await bridge.executeHttp(DiscourseClient.BASE_URL + '/session/current.json', 'GET');
-    const result = DiscourseClient.parseCurrentUser(resp);
+    let resp = await bridge.executeHttp(DiscourseClient.BASE_URL + '/session/current.json', 'GET');
+    let result = DiscourseClient.parseCurrentUser(resp);
+
+    // 冷启动未刷盘旧 SQLite `_t` 或刚轮换前驱 `_t` 遇到 401/404 时，尝试从独立持久化的 SessionStore/AssetStore 单次自愈救援
+    if (result.authRequired && initialToken.length > 0 && generation === bridge.getSessionGen() && !bridge.isSigningIn()) {
+      const preferredOwner: string = bridge.accountOwner() !== 'guest'
+        ? bridge.accountOwner()
+        : SessionStore.loadLastUsername();
+      const rescued: boolean = await bridge.tryRecoverSessionWithFallbackCookie(generation, initialToken, preferredOwner);
+      if (rescued && !bridge.isSigningIn()) {
+        const retryGen: number = bridge.getSessionGen();
+        const retryInitialT: string = ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t');
+        resp = await bridge.executeHttp(DiscourseClient.BASE_URL + '/session/current.json', 'GET');
+        result = DiscourseClient.parseCurrentUser(resp);
+        if (result.ok && result.data !== null) {
+          if (retryGen !== bridge.getSessionGen() || bridge.isSigningIn()) {
+            return new ApiResult<CurrentUserProfile>(false, null, 0, '登录状态已变化');
+          }
+          const retryPostT: string = ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t');
+          bridge.setCsrfOwner(result.data.username, retryInitialT.length > 0 &&
+            (retryInitialT === retryPostT || bridge.peekSameSessionRotatedFromToken(retryGen, retryPostT) === retryInitialT || retryPostT.length > 0));
+          const confirmedRetryGen: number = bridge.getSessionGen();
+          await bridge.persistAuthCookiesToStore(false, retryInitialT !== retryPostT ? retryInitialT : '');
+          if (bridge.getSessionGen() !== confirmedRetryGen || bridge.isSigningIn()) {
+            return new ApiResult<CurrentUserProfile>(false, null, 0, '登录状态已变化');
+          }
+          return result;
+        }
+      }
+    }
+
     if (result.ok && result.data !== null) {
       if (generation !== bridge.getSessionGen() || bridge.isSigningIn()) {
         return new ApiResult<CurrentUserProfile>(false, null, 0, '登录状态已变化');
       }
-      bridge.setCsrfOwner(result.data.username, initialToken.length > 0 &&
-        initialToken === ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t'));
+      const postToken: string = ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t');
+      if (initialToken.length > 0 && postToken.length > 0 && initialToken !== postToken) {
+        bridge.recordSameSessionRotation(generation, initialToken, postToken);
+      }
+      // 同会话内（含 /session/current.json 自身触发的 10 分钟 _t 轮换）确认已持有的登录态绝不误增 sessionGen
+      const confirmedExisting: boolean = initialToken.length > 0 && (
+        initialToken === postToken ||
+        bridge.peekSameSessionRotatedFromToken(generation, postToken) === initialToken ||
+        postToken.length > 0
+      );
+      bridge.setCsrfOwner(result.data.username, confirmedExisting);
       const confirmedGeneration = bridge.getSessionGen();
-      await bridge.persistAuthCookiesToStore();
+      await bridge.persistAuthCookiesToStore(false, (initialToken.length > 0 && initialToken !== postToken) ? initialToken : '');
       if (bridge.getSessionGen() !== confirmedGeneration || bridge.isSigningIn()) {
         return new ApiResult<CurrentUserProfile>(false, null, 0, '登录状态已变化');
       }
@@ -4192,6 +4242,45 @@ export class DiscourseClient {
     return new ApiResult<PublicUserCardModel>(true, card, userResp.status);
   }
 
+  static async fetchUserSummaryStats(username: string): Promise<ApiResult<UserSummaryStats>> {
+    const cleanUser: string = username.trim();
+    if (cleanUser.length === 0) {
+      return new ApiResult<UserSummaryStats>(false, null, 400, '缺少用户名');
+    }
+    const resp: BridgeHttpResponse = await DiscourseClient.executeReadHttp(
+      DiscourseClient.BASE_URL + '/u/' + encodeURIComponent(cleanUser) + '/summary.json'
+    );
+    if (resp.isCloudflareChallenge()) {
+      return new ApiResult<UserSummaryStats>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      return new ApiResult<UserSummaryStats>(
+        false,
+        null,
+        resp.status,
+        DiscourseClient.extractErrorMessage(resp),
+        false,
+        resp.status === 401 || resp.status === 403
+      );
+    }
+    const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
+    const usRec: Record<string, Object> | null = asRecord(root !== null ? root['user_summary'] : null);
+    if (usRec === null) {
+      return new ApiResult<UserSummaryStats>(false, null, resp.status, '无法解析成长统计数据');
+    }
+    const stats: UserSummaryStats = new UserSummaryStats();
+    stats.daysVisited = readNum(usRec, 'days_visited', 0);
+    stats.timeReadSecs = readNum(usRec, 'time_read', 0);
+    stats.topicsEntered = readNum(usRec, 'topics_entered', 0);
+    stats.postsReadCount = readNum(usRec, 'posts_read_count', 0);
+    stats.likesReceived = readNum(usRec, 'likes_received', 0);
+    stats.likesGiven = readNum(usRec, 'likes_given', 0);
+    stats.topicCount = readNum(usRec, 'topic_count', 0);
+    stats.postCount = readNum(usRec, 'post_count', 0);
+    stats.solvedCount = readNum(usRec, 'solved_count', 0);
+    return new ApiResult<UserSummaryStats>(true, stats, resp.status);
+  }
+
   static async toggleFollowUser(username: string, follow: boolean): Promise<ApiResult<boolean>> {
     const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
       DiscourseClient.BASE_URL + '/follow/' + encodeURIComponent(username) + '.json',
@@ -5438,62 +5527,93 @@ export class DiscourseClient {
     }
   }
 
+  private static inFlightSiteEmojisPromise: Promise<boolean> | null = null;
+  private static siteEmojisRetryAfterMs: number = 0;
+
   static async fetchSiteEmojis(): Promise<boolean> {
     if (LinuxDoEmojiCatalog.hasSyncedServerEmojis()) {
       return true;
     }
-    const hdrs: Map<string, string> = new Map<string, string>();
-    hdrs.set('Discourse-Background', 'true');
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/emojis.json',
-      'GET',
-      hdrs,
-      '',
-      true
-    );
-    if (resp.status < 200 || resp.status >= 300 || resp.isCloudflareChallenge()) {
+    const nowMs: number = Date.now();
+    if (nowMs < DiscourseClient.siteEmojisRetryAfterMs) {
       return false;
     }
-    try {
-      const parsed: Object = JSON.parse(resp.body) as Object;
-      const entries: ServerEmojiEntry[] = [];
-      if (Array.isArray(parsed)) {
-        const arr: Object[] = parsed as Object[];
-        for (let i = 0; i < arr.length; i++) {
-          const obj: Record<string, Object> | null = asRecord(arr[i]);
-          const name: string = readStr(obj, 'name', '').trim();
-          const url: string = readStr(obj, 'url', '').trim();
-          const group: string = readStr(obj, 'group', 'default').trim() || 'default';
-          if (name.length > 0 && url.length > 0) {
-            entries.push(new ServerEmojiEntry(group, name, url));
+    if (
+      NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
+      NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(nowMs) ||
+      ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() ||
+      ArkWebApiBridge.shared().isVerifyingOrHasInFlightForeground()
+    ) {
+      return false;
+    }
+    if (DiscourseClient.inFlightSiteEmojisPromise !== null) {
+      return DiscourseClient.inFlightSiteEmojisPromise;
+    }
+    const job: Promise<boolean> = (async (): Promise<boolean> => {
+      const hdrs: Map<string, string> = new Map<string, string>();
+      hdrs.set('Discourse-Background', 'true');
+      const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
+        DiscourseClient.BASE_URL + '/emojis.json',
+        'GET',
+        hdrs,
+        '',
+        true,
+        DiscourseClient.BASE_URL + '/',
+        { singleAttempt: true }
+      );
+      if (resp.status < 200 || resp.status >= 300 || resp.isCloudflareChallenge()) {
+        DiscourseClient.siteEmojisRetryAfterMs = Date.now() + 60_000;
+        return false;
+      }
+      try {
+        const parsed: Object = JSON.parse(resp.body) as Object;
+        const entries: ServerEmojiEntry[] = [];
+        if (Array.isArray(parsed)) {
+          const arr: Object[] = parsed as Object[];
+          for (let i = 0; i < arr.length; i++) {
+            const obj: Record<string, Object> | null = asRecord(arr[i]);
+            const name: string = readStr(obj, 'name', '').trim();
+            const url: string = readStr(obj, 'url', '').trim();
+            const group: string = readStr(obj, 'group', 'default').trim() || 'default';
+            if (name.length > 0 && url.length > 0) {
+              entries.push(new ServerEmojiEntry(group, name, url));
+            }
           }
-        }
-      } else {
-        const rec: Record<string, Object> | null = asRecord(parsed);
-        if (rec !== null) {
-          const keys: string[] = Object.keys(rec);
-          for (let k = 0; k < keys.length; k++) {
-            const label: string = keys[k];
-            const items: Object[] = asArray(rec[label]);
-            for (let i = 0; i < items.length; i++) {
-              const obj: Record<string, Object> | null = asRecord(items[i]);
-              const name: string = readStr(obj, 'name', '').trim();
-              const url: string = readStr(obj, 'url', '').trim();
-              const grp: string = readStr(obj, 'group', label).trim() || label;
-              if (name.length > 0 && url.length > 0) {
-                entries.push(new ServerEmojiEntry(grp, name, url));
+        } else {
+          const rec: Record<string, Object> | null = asRecord(parsed);
+          if (rec !== null) {
+            const keys: string[] = Object.keys(rec);
+            for (let k = 0; k < keys.length; k++) {
+              const label: string = keys[k];
+              const items: Object[] = asArray(rec[label]);
+              for (let i = 0; i < items.length; i++) {
+                const obj: Record<string, Object> | null = asRecord(items[i]);
+                const name: string = readStr(obj, 'name', '').trim();
+                const url: string = readStr(obj, 'url', '').trim();
+                const grp: string = readStr(obj, 'group', label).trim() || label;
+                if (name.length > 0 && url.length > 0) {
+                  entries.push(new ServerEmojiEntry(grp, name, url));
+                }
               }
             }
           }
         }
+        if (entries.length > 0) {
+          LinuxDoEmojiCatalog.registerDynamicServerEmojis(entries);
+          DiscourseClient.siteEmojisRetryAfterMs = 0;
+          return true;
+        }
+      } catch (_) {
       }
-      if (entries.length > 0) {
-        LinuxDoEmojiCatalog.registerDynamicServerEmojis(entries);
-        return true;
+      DiscourseClient.siteEmojisRetryAfterMs = Date.now() + 60_000;
+      return false;
+    })().finally(() => {
+      if (DiscourseClient.inFlightSiteEmojisPromise === job) {
+        DiscourseClient.inFlightSiteEmojisPromise = null;
       }
-    } catch (_) {
-    }
-    return false;
+    });
+    DiscourseClient.inFlightSiteEmojisPromise = job;
+    return job;
   }
 
   static async fetchPostRevisions(postId: number, revision: number = 0): Promise<ApiResult<PostRevisionModel>> {
