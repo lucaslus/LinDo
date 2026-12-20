@@ -10943,6 +10943,12 @@ internal fun CommunityTopicReaderPane(
             paperMode = customPrefs.readerPaperMode
         )
     }
+    ImmersiveFeedCollapseSyncEffect(
+        immersiveActive = immersiveReaderActive,
+        showBackButton = showBackButton,
+        isFeedPaneCollapsed = isFeedPaneCollapsed,
+        onToggleFeedPaneCollapse = onToggleFeedPaneCollapse
+    )
     val palette = remember(basePalette, immersiveStyle) {
         applyImmersivePaperPalette(basePalette, immersiveStyle)
     }
@@ -12174,6 +12180,7 @@ internal fun CommunityTopicReaderPane(
 
     val floatingActions = isAndroidRuntime
     val showReaderActions = detail?.unavailable != true && !isTopicImeVisible
+    val immersiveChromeVisible = rememberImmersiveChromeVisible(readerListState, immersiveStyle.active)
     val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val sharesNavigationRow = onFloatingActionsWidth != null
     val controlsBottom = systemBottom + if (sharesNavigationRow) NavigationBottomGap else 8.dp
@@ -12953,6 +12960,7 @@ internal fun CommunityTopicReaderPane(
                     onRequestLogin = onRequestLogin,
                     solutionBusy = solutionBusyPostId == post.id,
                     onToggleAcceptAnswer = { target, accept -> togglePostSolution(target, accept) },
+                    onCopyFeedback = { readerActionNotice = it },
                     highlightedInlineReplyId = replyJumpState.highlightedInlineReplyId,
                     forceExpandInlineReplies = replyJumpState.forceExpandInlineParentId == post.id &&
                         !CommunityCustomization.preferences.flatPostStreamLayout
@@ -13473,72 +13481,97 @@ internal fun CommunityTopicReaderPane(
 
     if (floatingActions) {
         AndroidTopStatusScrim(palette)
-        TopicReaderFloatingTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-            topicId = summary.id,
-            horizontalCenterInset = horizontalCenterInset,
-            showBackButton = showBackButton,
-            isFeedPaneCollapsed = isFeedPaneCollapsed,
-            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
-            expandTopBarTitle = expandTopBarTitle,
-            resolvedTitle = resolvedTitle,
-            pinMetadata = pinMetadata,
-            filterMode = filterMode,
-            hasLoadedDetail = detail != null,
-            hasLoadError = detail?.loadError != null,
-            isReaderRefreshing = isReaderRefreshing,
-            readerLastRefreshFailed = readerLastRefreshFailed,
-            isBookmarked = isBookmarked,
-            showTopMoreMenu = showTopMoreMenu,
-            onTopOverlayHeightPx = { readerTopOverlayHeightPx = it },
-            onBack = onBack,
-            onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
-            onTitlePillClick = {
-                if (showCollapsedTitleInTopBar) {
-                    expandTopBarTitle = !expandTopBarTitle
-                } else {
-                    scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
-                }
-            },
-            onCloseTopic = onCloseTopic,
-            onRefreshClick = { refreshTopicInPlace(fromPull = false) },
-            onBookmarkClick = ::handleTopBookmarkClick,
-            onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
-            secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
-        )
+        if (immersiveStyle.active) {
+            LindoImmersiveFloatingTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+                visible = immersiveChromeVisible || showTopMoreMenu,
+                showBackButton = showBackButton,
+                horizontalCenterInset = horizontalCenterInset,
+                style = immersiveStyle,
+                onBack = onBack,
+                onOpenSettings = { showImmersiveTypographySheet = true },
+                onExitImmersive = { immersiveReaderActive = false },
+                onTopOverlayHeightPx = { readerTopOverlayHeightPx = it }
+            )
+        } else {
+            TopicReaderFloatingTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+                topicId = summary.id,
+                horizontalCenterInset = horizontalCenterInset,
+                showBackButton = showBackButton,
+                isFeedPaneCollapsed = isFeedPaneCollapsed,
+                showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
+                expandTopBarTitle = expandTopBarTitle,
+                resolvedTitle = resolvedTitle,
+                pinMetadata = pinMetadata,
+                filterMode = filterMode,
+                hasLoadedDetail = detail != null,
+                hasLoadError = detail?.loadError != null,
+                isReaderRefreshing = isReaderRefreshing,
+                readerLastRefreshFailed = readerLastRefreshFailed,
+                isBookmarked = isBookmarked,
+                showTopMoreMenu = showTopMoreMenu,
+                onTopOverlayHeightPx = { readerTopOverlayHeightPx = it },
+                onBack = onBack,
+                onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
+                onTitlePillClick = {
+                    if (showCollapsedTitleInTopBar) {
+                        expandTopBarTitle = !expandTopBarTitle
+                    } else {
+                        scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
+                    }
+                },
+                onCloseTopic = onCloseTopic,
+                onRefreshClick = { refreshTopicInPlace(fromPull = false) },
+                onBookmarkClick = ::handleTopBookmarkClick,
+                onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
+                secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
+            )
+        }
     }
 
     if (floatingActions && showReaderActions) {
-        TopicReaderFloatingBottomActions(
-            modifier = Modifier.align(Alignment.BottomEnd),
-            controlsBottom = controlsBottom,
-            navigationPillHeight = navigationPillHeight,
-            resumedFloorBanner = resumedFloorBanner,
-            replyReturnFloor = floorJumpState.replyReturnFloor,
-            showJumpToFirstComment = showJumpToFirstComment && floatingActions,
-            canQuickEditMainPost = canQuickEditMainPost,
-            isDetailInitialLoading = isDetailInitialLoading,
-            loadingOpEdit = loadingOpEdit,
-            isReplyLocked = isReplyLocked,
-            isTopicArchived = isTopicArchived,
-            readerAuthorized = readerAuthorized,
-            lotteryReplyLabel = lotteryReplyLabel,
-            jumpControlsEnabled = !floorJumpState.fetchingJumpWindow && !changingReaderFilter,
-            onFloatingActionsWidth = onFloatingActionsWidth,
-            onFloatingActionsHeight = { floatingActionsHeight = it },
-            onBackToTopClick = {
-                resumedFloorBanner = null
-                jumpToFloor(1)
-            },
-            onReturnFloorClick = { jumpToFloor(it) },
-            onJumpToFirstCommentClick = {
-                resumedFloorBanner = null
-                jumpToFloor(firstReplyFloor, returnTo = 1)
-            },
-            onQuickEditMainPost = ::triggerQuickEditMainPost,
-            onOpenTopicReply = ::openTopicReply,
-            floorCounter = floorCounter
-        )
+        if (immersiveStyle.active) {
+            AnimatedVisibility(
+                visible = immersiveChromeVisible,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = ReaderActionMargin, bottom = controlsBottom)
+            ) {
+                floorCounter(Modifier.floatingGlass(palette))
+            }
+        } else {
+            TopicReaderFloatingBottomActions(
+                modifier = Modifier.align(Alignment.BottomEnd),
+                controlsBottom = controlsBottom,
+                navigationPillHeight = navigationPillHeight,
+                resumedFloorBanner = resumedFloorBanner,
+                replyReturnFloor = floorJumpState.replyReturnFloor,
+                showJumpToFirstComment = showJumpToFirstComment && floatingActions,
+                canQuickEditMainPost = canQuickEditMainPost,
+                isDetailInitialLoading = isDetailInitialLoading,
+                loadingOpEdit = loadingOpEdit,
+                isReplyLocked = isReplyLocked,
+                isTopicArchived = isTopicArchived,
+                readerAuthorized = readerAuthorized,
+                lotteryReplyLabel = lotteryReplyLabel,
+                jumpControlsEnabled = !floorJumpState.fetchingJumpWindow && !changingReaderFilter,
+                onFloatingActionsWidth = onFloatingActionsWidth,
+                onFloatingActionsHeight = { floatingActionsHeight = it },
+                onBackToTopClick = {
+                    resumedFloorBanner = null
+                    jumpToFloor(1)
+                },
+                onReturnFloorClick = { jumpToFloor(it) },
+                onJumpToFirstCommentClick = {
+                    resumedFloorBanner = null
+                    jumpToFloor(firstReplyFloor, returnTo = 1)
+                },
+                onQuickEditMainPost = ::triggerQuickEditMainPost,
+                onOpenTopicReply = ::openTopicReply,
+                floorCounter = floorCounter
+            )
+        }
     }
 
         if (showImmersiveTypographySheet) {
@@ -14718,6 +14751,7 @@ internal fun CommunityPostFloor(
     originalUrl: String? = null,
     solutionBusy: Boolean = false,
     onToggleAcceptAnswer: ((PostItemModel, Boolean) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
     highlightedInlineReplyId: Int? = null,
     forceExpandInlineReplies: Boolean = false
 ) {
@@ -15143,7 +15177,7 @@ internal fun CommunityPostFloor(
                     Modifier
                 }
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = if (LocalImmersiveReaderStyle.current.active) 14.dp else 10.dp)
     ) {
         // 昵称和楼层信息在首行，账号、头衔及设备合并为次行。
         val immersiveFloorActive = LocalImmersiveReaderStyle.current.active
@@ -15188,8 +15222,8 @@ internal fun CommunityPostFloor(
                     avatarTemplate = post.avatarTemplate,
                     animatedAvatar = post.animatedAvatar,
                     primaryGroupName = post.primaryGroupName,
-                    flair = post.flair,
-                    size = 42.dp,
+                    flair = if (immersiveFloorActive) null else post.flair,
+                    size = if (immersiveFloorActive) 28.dp else 42.dp,
                     enableAnimations = enableAnimations
                 )
             }
@@ -15233,7 +15267,7 @@ internal fun CommunityPostFloor(
                             )
                         }
 
-                        if (inlineBadges.isNotEmpty()) {
+                        if (!immersiveFloorActive && inlineBadges.isNotEmpty()) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -15247,7 +15281,7 @@ internal fun CommunityPostFloor(
                             }
                         }
 
-                        if (statusEmojiRaw != null) {
+                        if (!immersiveFloorActive && statusEmojiRaw != null) {
                             val cleanShortcode = statusEmojiRaw.removeSurrounding(":")
                             val unicodeEmoji = remember(cleanShortcode) {
                                 LinuxDoEmojiCatalog.shortcodeToUnicode(cleanShortcode)
@@ -15392,8 +15426,8 @@ internal fun CommunityPostFloor(
                     }
                 }
 
-                if (hasUserTitle || hasIosDevice || floorAwards.isNotEmpty() ||
-                    post.isTodayBirthday || post.isTodayCakeday
+                if (!immersiveFloorActive && (hasUserTitle || hasIosDevice || floorAwards.isNotEmpty() ||
+                    post.isTodayBirthday || post.isTodayCakeday)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 1.5.dp),
@@ -15494,7 +15528,7 @@ internal fun CommunityPostFloor(
         )
 
         // 2.2 官方小火箭 Boost 气泡列表 (`discourse-boosts`：气泡与 `+🚀` 统一 28dp 同高且严格垂直居中对齐)
-        if (localBoosts.isNotEmpty()) {
+        if (!immersiveFloorActive && localBoosts.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
@@ -15584,14 +15618,14 @@ internal fun CommunityPostFloor(
             }
         }
 
-        AnimatedVisibility(visible = showReactionPopover) {
+        AnimatedVisibility(visible = !immersiveFloorActive && showReactionPopover) {
             PostReactionPicker(myReactionId, { showReactionPopover = false }, ::toggleReaction)
         }
 
         // 2.8 独立极简「小火箭 Boost」单行输入条 (`discourse-boosts`：独立抽取至 PostFloorViews.kt 减轻 ART 字节码验证压力)
         PostInlineBoostComposerPanel(
             postId = post.id,
-            visible = showBoostComposer && canComposeBoost,
+            visible = !immersiveFloorActive && showBoostComposer && canComposeBoost,
             boostInputText = boostInputText,
             onBoostInputChange = { boostInputText = it },
             showBoostEmojiPicker = showBoostEmojiPicker,
@@ -15623,39 +15657,51 @@ internal fun CommunityPostFloor(
         } else {
             childReplies.size
         }
-        PostFloorFooterBar(
-            post = post,
-            localReactions = localReactions,
-            myReactionId = myReactionId,
-            effectiveChildReplyCount = effectiveChildReplyCount,
-            showInlineReplies = showInlineReplies,
-            onToggleInlineReplies = { setShowInlineReplies(!showInlineReplies) },
-            isReactionBlocked = isReactionBlocked,
-            isOwnPost = isOwnPost,
-            isDeletedPost = isDeletedPost,
-            canComposeBoost = canComposeBoost,
-            canDeleteThisPost = canDeleteThisPost,
-            solutionBusy = solutionBusy,
-            showReactionPopover = showReactionPopover,
-            onSetShowReactionPopover = { showReactionPopover = it },
-            showBoostComposer = showBoostComposer,
-            onSetShowBoostComposer = { showBoostComposer = it },
-            onDismissBoostEmojiPicker = { showBoostEmojiPicker = false },
-            selectedQuote = selectedQuote,
-            onClearSelectedQuote = { selectedQuote = null },
-            originalUrl = originalUrl,
-            onToggleReaction = ::toggleReaction,
-            onRequestLogin = onRequestLogin,
-            onOpenFlagDialog = { showFlagDialog = true },
-            onReplyFloor = onReplyFloor,
-            onQuoteFloor = onQuoteFloor,
-            onEditPost = onEditPost,
-            onDeletePost = onDeletePost,
-            onOpenBookmarkReminder = onOpenBookmarkReminder,
-            onInspectReactionUsers = onInspectReactionUsers,
-            onInspectRevisions = onInspectRevisions,
-            onToggleAcceptAnswer = onToggleAcceptAnswer
-        )
+        if (immersiveFloorActive) {
+            if (effectiveChildReplyCount > 0) {
+                PostFloorChildRepliesToggle(
+                    postNumber = post.postNumber,
+                    effectiveChildReplyCount = effectiveChildReplyCount,
+                    showInlineReplies = showInlineReplies,
+                    onClick = { setShowInlineReplies(!showInlineReplies) }
+                )
+            }
+        } else {
+            PostFloorFooterBar(
+                post = post,
+                localReactions = localReactions,
+                myReactionId = myReactionId,
+                effectiveChildReplyCount = effectiveChildReplyCount,
+                showInlineReplies = showInlineReplies,
+                onToggleInlineReplies = { setShowInlineReplies(!showInlineReplies) },
+                isReactionBlocked = isReactionBlocked,
+                isOwnPost = isOwnPost,
+                isDeletedPost = isDeletedPost,
+                canComposeBoost = canComposeBoost,
+                canDeleteThisPost = canDeleteThisPost,
+                solutionBusy = solutionBusy,
+                showReactionPopover = showReactionPopover,
+                onSetShowReactionPopover = { showReactionPopover = it },
+                showBoostComposer = showBoostComposer,
+                onSetShowBoostComposer = { showBoostComposer = it },
+                onDismissBoostEmojiPicker = { showBoostEmojiPicker = false },
+                selectedQuote = selectedQuote,
+                onClearSelectedQuote = { selectedQuote = null },
+                originalUrl = originalUrl,
+                onToggleReaction = ::toggleReaction,
+                onRequestLogin = onRequestLogin,
+                onOpenFlagDialog = { showFlagDialog = true },
+                onReplyFloor = onReplyFloor,
+                onQuoteFloor = onQuoteFloor,
+                onEditPost = onEditPost,
+                onDeletePost = onDeletePost,
+                onOpenBookmarkReminder = onOpenBookmarkReminder,
+                onInspectReactionUsers = onInspectReactionUsers,
+                onInspectRevisions = onInspectRevisions,
+                onToggleAcceptAnswer = onToggleAcceptAnswer,
+                onCopyFeedback = onCopyFeedback
+            )
+        }
 
         // 4. 点击左下角展开的本楼下属回复线程（已抽取至 PostFloorViews.kt，支持 Map 态点赞/取消点赞 + 远端补拉；平铺阅读模式下强制默认折叠，可按需原地展开）
         PostInlineChildRepliesSection(

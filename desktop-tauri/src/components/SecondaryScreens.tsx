@@ -123,6 +123,7 @@ import {
   type PrivateMessageSummary,
   fetchPublicUserProfile,
   getEchStatus,
+  recheckEchStatus,
   clearNetworkMemory,
   testForumConnection,
   markManualRetryIntent,
@@ -8865,8 +8866,15 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
           </button>
         </div>
         <VpnBypassAssistantPanel
+          mode={status?.mode ?? selected}
+          echActive={status?.active}
           tunActive={status?.tunActive}
           vpnYielded={status?.vpnYielded}
+          onRecheckRoute={async () => {
+            const next = await recheckEchStatus();
+            setStatus(next);
+            return next;
+          }}
         />
         <VerificationFaqPanel />
       </div>

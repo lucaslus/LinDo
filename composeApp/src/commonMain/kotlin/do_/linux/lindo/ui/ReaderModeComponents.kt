@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -176,7 +178,171 @@ internal fun applyImmersivePaperPalette(
             inkTertiary = Color(0xFF777E87),
             hairline = Color(0x24D5D8DC)
         )
-        else -> base
+        else -> if (!base.isDark) {
+            base.copy(
+                canvas = Color(0xFFF3EFE6),
+                groupedCanvas = Color(0xFFEDE8DC),
+                cardSurface = Color(0xFFFAF8F3),
+                feedSurface = Color(0xFFF3EFE6),
+                elevatedCardSurface = Color(0xFFFFFDFA),
+                subtleSurface = Color(0xFFEBE6DA),
+                tonalPill = Color(0xFFE2DCCD)
+            )
+        } else {
+            base.copy(
+                canvas = Color(0xFF15171A),
+                groupedCanvas = Color(0xFF15171A),
+                cardSurface = Color(0xFF1A1C20),
+                feedSurface = Color(0xFF15171A),
+                elevatedCardSurface = Color(0xFF23262B),
+                subtleSurface = Color(0xFF23262B),
+                inkBody = Color(0xFFDCE0E6)
+            )
+        }
+    }
+}
+
+/**
+ * Tracks whether mobile immersive floating chrome should stay visible based on scroll direction.
+ * Visible immediately upon entering immersive mode, near top of the topic, or while scrolling up.
+ */
+@Composable
+internal fun rememberImmersiveChromeVisible(
+    listState: LazyListState,
+    active: Boolean
+): Boolean {
+    var visible by remember(active, listState) { mutableStateOf(true) }
+    LaunchedEffect(active, listState) {
+        if (!active) {
+            visible = true
+            return@LaunchedEffect
+        }
+        visible = true
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (idx, off) ->
+            if (idx == 0 && off < 48) {
+                visible = true
+            } else if (idx > lastIndex || (idx == lastIndex && off > lastOffset + 24)) {
+                visible = false
+                lastIndex = idx
+                lastOffset = off
+                return@collect
+            } else if (idx < lastIndex || (idx == lastIndex && off < lastOffset - 16)) {
+                visible = true
+                lastIndex = idx
+                lastOffset = off
+                return@collect
+            }
+            if (idx != lastIndex) {
+                lastIndex = idx
+                lastOffset = off
+            }
+        }
+    }
+    return if (!active) true else visible
+}
+
+/**
+ * Automatically collapses the left feed pane when entering Immersive Reader Mode in split view,
+ * and restores it cleanly when exiting (or disposing) if this mode performed the collapse.
+ */
+@Composable
+internal fun ImmersiveFeedCollapseSyncEffect(
+    immersiveActive: Boolean,
+    showBackButton: Boolean,
+    isFeedPaneCollapsed: Boolean,
+    onToggleFeedPaneCollapse: (() -> Unit)?
+) {
+    var autoCollapsed by remember { mutableStateOf(false) }
+    var prevActive by remember { mutableStateOf(false) }
+    val latestCollapsed by rememberUpdatedState(isFeedPaneCollapsed)
+    val latestToggle by rememberUpdatedState(onToggleFeedPaneCollapse)
+    val latestShowBack by rememberUpdatedState(showBackButton)
+
+    LaunchedEffect(immersiveActive) {
+        val toggle = latestToggle
+        if (immersiveActive && !prevActive) {
+            if (!latestShowBack && !latestCollapsed && toggle != null) {
+                autoCollapsed = true
+                toggle()
+            }
+        } else if (!immersiveActive && prevActive) {
+            if (autoCollapsed && latestCollapsed && toggle != null) {
+                autoCollapsed = false
+                toggle()
+            } else {
+                autoCollapsed = false
+            }
+        }
+        prevActive = immersiveActive
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (autoCollapsed && latestCollapsed) {
+                latestToggle?.invoke()
+            }
+        }
+    }
+}
+
+/**
+ * Minimal single-row floating top bar rendered on mobile when Immersive Reader Mode is active.
+ */
+@Composable
+internal fun LindoImmersiveFloatingTopBar(
+    modifier: Modifier,
+    visible: Boolean,
+    showBackButton: Boolean,
+    horizontalCenterInset: Dp,
+    style: ImmersiveReaderStyle,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onExitImmersive: () -> Unit,
+    onTopOverlayHeightPx: (Int) -> Unit
+) {
+    val palette = LocalPalette.current
+    AnimatedVisibility(visible = visible, modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onTopOverlayHeightPx(it.height) }
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(
+                    start = 12.dp + horizontalCenterInset,
+                    end = 12.dp + horizontalCenterInset,
+                    top = 6.dp,
+                    bottom = 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (showBackButton) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .floatingGlass(palette, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.ArrowLeft,
+                        contentDescription = LinDoCommonCopy.BACK.text,
+                        modifier = Modifier.size(18.dp),
+                        tint = palette.inkPrimary
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                LindoImmersiveReaderActiveBar(
+                    style = style,
+                    inFloatingGlass = true,
+                    onOpenSettings = onOpenSettings,
+                    onExitImmersive = onExitImmersive
+                )
+            }
+        }
     }
 }
 
@@ -1026,7 +1192,9 @@ internal fun TopicReaderSecondaryStripsSection(
 ) {
     val palette = LocalPalette.current
     val requestGuestLogin = LocalRequestGuestLogin.current
-    openTopicsBar?.invoke(topicId)
+    if (!immersiveStyle.active) {
+        openTopicsBar?.invoke(topicId)
+    }
     val stripGlassShape = RoundedCornerShape(18.dp)
 
     if (immersiveStyle.active) {
@@ -1228,9 +1396,11 @@ private fun TopicReaderMoreMenuRow(
 ) {
     val palette = LocalPalette.current
     val moreActionChipMod = Modifier.pointerHoverIcon(PointerIcon.Hand)
-    Row(
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("topic_reader_more_menu_flow")
             .then(
                 if (inFloatingGlass) {
                     Modifier.floatingGlass(palette, shape = stripGlassShape).clip(stripGlassShape)
@@ -1238,10 +1408,10 @@ private fun TopicReaderMoreMenuRow(
                     Modifier.background(palette.subtleSurface)
                 }
             )
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically
     ) {
         if (canQuickEditMainPost) {
             Row(
@@ -1576,10 +1746,11 @@ internal fun TopicReaderFirstFloorExtrasSection(
     onSelectFilterMode: (TopicRepliesFilterMode) -> Unit
 ) {
     val palette = LocalPalette.current
+    val immersiveActive = LocalImmersiveReaderStyle.current.active
     val onlyOpFilter = filterMode == TopicRepliesFilterMode.ONLY_OP
     val summaryFilter = filterMode == TopicRepliesFilterMode.SUMMARY
 
-    if (detail != null && detail.archetype != "private_message") {
+    if (!immersiveActive && detail != null && detail.archetype != "private_message") {
         LindoTopicMapCard(
             detail = detail,
             postCount = postCount,

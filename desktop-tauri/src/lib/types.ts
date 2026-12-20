@@ -236,16 +236,6 @@ export interface VpnBypassScanReport {
   genericV2raynSnippet: string;
 }
 
-export interface VpnBypassMutationResult {
-  ok: boolean;
-  clientId: string;
-  applied: boolean;
-  restarted: boolean;
-  needsManualAction: boolean;
-  message: string;
-  report: VpnBypassScanReport;
-}
-
 export interface ChallengeLoopHintEvent {
   visible: boolean;
   env: "fake_ip" | "tun" | "system_proxy" | "direct";

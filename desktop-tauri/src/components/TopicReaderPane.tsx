@@ -1,5 +1,6 @@
 import type { GuestTarget } from "../lib/guestAndLinks";
 import { copyTextSafely } from "../lib/clipboard";
+import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
 import { MascotIllustration } from "./MascotIllustration";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1460,6 +1461,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     triggerFloorFlash,
   ]);
   const [activeReactionPickerPostId, setActiveReactionPickerPostId] = useState<number | null>(null);
+  const [activeFloorCopyPostId, setActiveFloorCopyPostId] = useState<number | null>(null);
   const [activeFloorMorePostId, setActiveFloorMorePostId] = useState<number | null>(null);
   const floorPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [floorPopoverAnchorRect, setFloorPopoverAnchorRect] = useState<DOMRect | null>(null);
@@ -1533,6 +1535,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [expandedBoostId, setExpandedBoostId] = useState<number | null>(null);
   const [expandedStatusPostId, setExpandedStatusPostId] = useState<number | null>(null);
   const [copiedFloorId, setCopiedFloorId] = useState<number | null>(null);
+  const [copiedContentFloorId, setCopiedContentFloorId] = useState<number | null>(null);
   const [deletingPost, setDeletingPost] = useState<PostItemModel | null>(null);
   const [loadingOpEdit, setLoadingOpEdit] = useState(false);
   const activeTopicIdRef = useRef<number>(summary?.id ?? 0);
@@ -1797,6 +1800,38 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [immersiveMode, setImmersiveMode] = useState(false);
+  const autoCollapsedFeedForImmersiveRef = useRef(false);
+  const prevImmersiveModeRef = useRef(false);
+  const feedCollapsedRef = useRef(feedCollapsed);
+  feedCollapsedRef.current = feedCollapsed;
+  const onToggleFeedCollapseRef = useRef(onToggleFeedCollapse);
+  onToggleFeedCollapseRef.current = onToggleFeedCollapse;
+  useEffect(() => {
+    const prev = prevImmersiveModeRef.current;
+    prevImmersiveModeRef.current = immersiveMode;
+    const toggle = onToggleFeedCollapseRef.current;
+    if (immersiveMode && !prev) {
+      if (!feedCollapsedRef.current && toggle) {
+        autoCollapsedFeedForImmersiveRef.current = true;
+        toggle();
+      }
+    } else if (!immersiveMode && prev) {
+      if (autoCollapsedFeedForImmersiveRef.current && feedCollapsedRef.current && toggle) {
+        autoCollapsedFeedForImmersiveRef.current = false;
+        toggle();
+      } else {
+        autoCollapsedFeedForImmersiveRef.current = false;
+      }
+    }
+  }, [immersiveMode]);
+  useEffect(() => {
+    return () => {
+      if (autoCollapsedFeedForImmersiveRef.current && feedCollapsedRef.current) {
+        autoCollapsedFeedForImmersiveRef.current = false;
+        onToggleFeedCollapseRef.current?.();
+      }
+    };
+  }, []);
   const [immersivePopoverOpen, setImmersivePopoverOpen] = useState(false);
   const [immersiveAnchorRect, setImmersiveAnchorRect] = useState<{
     top: number;
@@ -2477,6 +2512,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setFloorNavOpen(false);
     setSelectionQuote(null);
     setActiveReactionPickerPostId(null);
+    setActiveFloorCopyPostId(null);
     setActiveFloorMorePostId(null);
     setActiveBoostComposerPostId(null);
     setExpandedRepliesMap({});
@@ -2516,13 +2552,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [detail?.id, detail?.posts, summary?.id, onlyOpFilter, summaryFilter, isFilterSwitching]);
 
   useEffect(() => {
-    if (activeFloorMorePostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
+    if (activeFloorMorePostId === null && activeFloorCopyPostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
     const onDocDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (floorNavOpen && !target?.closest("[data-floor-navigation]")) setFloorNavOpen(false);
       if (target?.closest("[data-floor-popover]")) return;
       if (target?.closest("[data-ai-summary-popover]")) return;
       setActiveFloorMorePostId(null);
+      setActiveFloorCopyPostId(null);
       setActiveReactionPickerPostId(null);
       setAiSummaryOpen(false);
     };
@@ -2534,6 +2571,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           floorNavButtonRef.current?.focus();
         }
         setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
         setActiveReactionPickerPostId(null);
         setAiSummaryOpen(false);
       }
@@ -2542,6 +2580,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       const anchor = floorPopoverAnchorRef.current;
       if (!anchor || !anchor.isConnected) {
         setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
         setActiveReactionPickerPostId(null);
         setFloorPopoverAnchorRect(null);
         return;
@@ -2550,6 +2589,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       const vh = window.innerHeight || 768;
       if (r.bottom < 0 || r.top > vh) {
         setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
         setActiveReactionPickerPostId(null);
         setFloorPopoverAnchorRect(null);
       } else {
@@ -2567,7 +2607,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       window.removeEventListener("resize", onScrollOrResize);
       scroller?.removeEventListener("scroll", onScrollOrResize);
     };
-  }, [activeFloorMorePostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen]);
+  }, [activeFloorMorePostId, activeFloorCopyPostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen]);
 
   // Guard Linux WebKitGTK (and all desktops) against GTK's fatal image-missing.png loader when /tmp is full.
   useEffect(() => {
@@ -4605,15 +4645,21 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         </div>
       )}
 
-      {/* 二级更多操作条（no-scrollbar 绝无水平黑滚动槽！） */}
+      {/* 二级更多操作条（自适应多行换行，完整展示所有动作，无横向裁切） */}
       {moreMenuOpen && (
         <div
-          className="lindo-hairline-b no-scrollbar shrink-0 overflow-x-auto text-[12.2px] font-medium"
+          className="lindo-hairline-b shrink-0 text-[12.2px] font-medium"
           style={{ backgroundColor: "var(--subtle-surface)" }}
         >
           <div
-            className="lindo-reader-header-track flex items-center gap-3 px-4 py-2"
-            style={{ maxWidth: "940px" }}
+            data-testid="reader-more-toolbar-track"
+            className="lindo-reader-header-track mx-auto flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2"
+            style={{
+              maxWidth:
+                effectiveReaderWidthMode === "full" && immersiveMode
+                  ? "100%"
+                  : "min(100%, 1120px)",
+            }}
           >
           {canQuickEditMainPost && (
             <button
@@ -5349,8 +5395,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     avatarTemplate={post.avatarTemplate}
                     animatedAvatar={post.animatedAvatar}
                     primaryGroupName={post.primaryGroupName}
-                    flair={post.flair}
-                    sizePx={isReplyFloor ? 34 : 38}
+                    flair={immersiveMode ? null : post.flair}
+                    sizePx={immersiveMode ? 28 : isReplyFloor ? 34 : 38}
                   />
                 </button>
               );
@@ -5384,17 +5430,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         </span>
                       )}
 
-                      {(post.authorBadges ?? []).map((ab) => (
-                        <OfficialBadgeIcon
-                          key={`ab_${post.id}_${ab.id}`}
-                          badge={ab}
-                          size={13}
-                          title={`${ab.name}（点击查看徽章详情）`}
-                          onClick={() => onInspectBadge?.(ab)}
-                        />
-                      ))}
+                      {!immersiveMode &&
+                        (post.authorBadges ?? []).map((ab) => (
+                          <OfficialBadgeIcon
+                            key={`ab_${post.id}_${ab.id}`}
+                            badge={ab}
+                            size={13}
+                            title={`${ab.name}（点击查看徽章详情）`}
+                            onClick={() => onInspectBadge?.(ab)}
+                          />
+                        ))}
 
-                      {post.userStatus?.emoji && (
+                      {!immersiveMode && post.userStatus?.emoji && (
                         <button
                           type="button"
                           title={post.userStatus.description || "查看个人状态"}
@@ -5480,7 +5527,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   </div>
 
                   {/* 第二行：@handle + 社区头衔 +  Apple 设备机型 + 本楼首次解锁徽章 + 生辰/纪念日 */}
-                  {hasSubMetaRow && (
+                  {!immersiveMode && hasSubMetaRow && (
                     <div className="lindo-immersive-soft-meta mt-[1px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] leading-tight">
                       {showDistinctHandle && (
                         <span
@@ -5934,7 +5981,31 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     />
                   )}
 
-                  {/* 底部操作栏：固定基线高度（0 表态与 >=1 表态高度 0px 跳动）+ 表情胶囊 + 展开子回复 + 点赞/表情/小火箭/更多/回复 */}
+                  {/* 底部操作栏：沉浸阅读下仅保留极简子回复折叠入口，隐藏社交互动按钮与表情条 */}
+                  {immersiveMode ? (
+                    effectiveReplyCount > 0 ? (
+                      <div className="mt-2 flex items-center">
+                        <button
+                          type="button"
+                          aria-expanded={repliesOpen}
+                          onClick={() => setReplyExpansion(prev => ({ ...prev, [post.id]: !repliesOpen }))}
+                          className="lindo-interactive inline-flex h-[24px] items-center gap-1 rounded-md px-1.5 text-[11.8px] font-medium leading-none"
+                          style={{
+                            color: repliesOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
+                          }}
+                        >
+                          <span className="tabular-nums">
+                            {effectiveReplyCount} 条回复
+                          </span>
+                          {repliesOpen ? (
+                            <LinDoIcons.ChevronUp size={12} />
+                          ) : (
+                            <LinDoIcons.ChevronDown size={12} />
+                          )}
+                        </button>
+                      </div>
+                    ) : null
+                  ) : (
                   <div
                     data-floor-actions="1"
                     className={`relative flex min-h-[28px] flex-wrap items-center justify-between gap-2 select-none ${
@@ -6038,6 +6109,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       const showReactionBar =
                         !isReactionBlocked && activeReactionPickerPostId === post.id;
                       const isReactionBusy = pendingReactionPostIds.has(post.id);
+                      const isCopyOpen = activeFloorCopyPostId === post.id;
                       const isMoreOpen = activeFloorMorePostId === post.id;
                       const btnHCls = isReplyFloor ? "h-[26px]" : "h-[28px]";
                       const btnSqCls = isReplyFloor ? "h-[26px] w-[26px]" : "h-[28px] w-[28px]";
@@ -6222,6 +6294,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                         }
                                         const btnEl = e.currentTarget;
                                         setActiveFloorMorePostId(null);
+                                        setActiveFloorCopyPostId(null);
                                         setActiveReactionPickerPostId((prev) => {
                                           if (prev === post.id) {
                                             floorPopoverAnchorRef.current = null;
@@ -6369,6 +6442,101 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                             </button>
                           )}
 
+                          {/* 2.5 快捷复制本楼内容（纯文本 / Markdown，保留原 CDN 图片链接） */}
+                          <div data-floor-popover="true" className="relative">
+                            <button
+                              type="button"
+                              data-post-copy-btn={post.postNumber}
+                              title="复制本楼内容"
+                              aria-label="复制本楼内容"
+                              aria-expanded={isCopyOpen}
+                              onClick={(e) => {
+                                const btnEl = e.currentTarget;
+                                setActiveReactionPickerPostId(null);
+                                setActiveFloorMorePostId(null);
+                                setActiveFloorCopyPostId((prev) => {
+                                  if (prev === post.id) {
+                                    floorPopoverAnchorRef.current = null;
+                                    setFloorPopoverAnchorRect(null);
+                                    return null;
+                                  }
+                                  floorPopoverAnchorRef.current = btnEl;
+                                  setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                  return post.id;
+                                });
+                              }}
+                              className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full cursor-pointer ${
+                                isCopyOpen || copiedContentFloorId === post.id ? "" : mutedIdleCls
+                              }`}
+                              style={{
+                                color:
+                                  isCopyOpen || copiedContentFloorId === post.id
+                                    ? "var(--brand-gold)"
+                                    : "var(--ink-tertiary)",
+                              }}
+                            >
+                              {copiedContentFloorId === post.id ? (
+                                <LinDoIcons.Check size={14.5} />
+                              ) : (
+                                <LinDoIcons.Copy size={14.5} />
+                              )}
+                            </button>
+
+                            {isCopyOpen && typeof document !== "undefined" && createPortal(
+                              <div
+                                data-floor-popover="true"
+                                data-floor-copy-menu={post.id}
+                                className="w-[158px] rounded-xl p-1.5 shadow-2xl"
+                                style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 158),
+                                  height: "auto",
+                                  backgroundColor: "var(--card-surface)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="floor-copy-plain-btn"
+                                  onClick={() => {
+                                    setActiveFloorCopyPostId(null);
+                                    void copyTextSafely(cookedHtmlToPlainText(post.cookedHtml));
+                                    setCopiedContentFloorId(post.id);
+                                    setToastMsg("已复制本楼纯文本");
+                                    setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                  }}
+                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                  style={{ color: "var(--ink-primary)" }}
+                                >
+                                  <LinDoIcons.Copy
+                                    size={15}
+                                    style={{ color: "var(--ink-secondary)" }}
+                                  />
+                                  <span>复制纯文本</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="floor-copy-markdown-btn"
+                                  onClick={() => {
+                                    setActiveFloorCopyPostId(null);
+                                    void copyTextSafely(cookedHtmlToMarkdown(post.cookedHtml));
+                                    setCopiedContentFloorId(post.id);
+                                    setToastMsg("已复制本楼 Markdown");
+                                    setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                  }}
+                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                  style={{ color: "var(--ink-primary)" }}
+                                >
+                                  <LinDoIcons.FileText
+                                    size={15}
+                                    style={{ color: "var(--ink-secondary)" }}
+                                  />
+                                  <span>复制 Markdown</span>
+                                </button>
+                              </div>,
+                              document.body
+                            )}
+                          </div>
+
                           {/* 3. 更多操作 (`⋯`)：收纳表情回应、引用、收藏、复制链接、采纳、编辑、举报与删除 */}
                           <div data-floor-popover="true" className="relative">
                             <button
@@ -6377,6 +6545,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               onClick={(e) => {
                                 const btnEl = e.currentTarget;
                                 setActiveReactionPickerPostId(null);
+                                setActiveFloorCopyPostId(null);
                                 setActiveFloorMorePostId((prev) => {
                                   if (prev === post.id) {
                                     floorPopoverAnchorRef.current = null;
@@ -6692,6 +6861,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       );
                     })()}
                   </div>
+                  )}
 
                   {/* 内联展开的本楼下属回复线程（左侧竖向导引线 + AvatarWithFlair + 紧凑间距） */}
                   {repliesOpen && includeRemoteReplies && !isFilterSwitching && inlineReplies.length < post.replyCount &&
@@ -7503,7 +7673,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             ↓ {liveNotice.count} 条新回复
           </button>
         )}
-        {showJumpToCommentsPill && (
+        {!immersiveMode && showJumpToCommentsPill && (
           <button
             type="button"
             data-testid="reader-jump-to-comments-pill"
@@ -7523,7 +7693,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <span>返回 #{returnFloor} 楼</span>
           </button>
         )}
-        {canQuickEditMainPost && !hideQuickReplyBar && (
+        {!immersiveMode && canQuickEditMainPost && !hideQuickReplyBar && (
           <button
             type="button"
             disabled={loadingOpEdit}
@@ -7540,7 +7710,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         <div
           data-floor-navigation=""
           data-testid="reader-floor-capsule"
-          className="lindo-reader-glass overflow-hidden p-0 text-[12px] font-medium tabular-nums whitespace-nowrap w-max select-none"
+          className={`lindo-reader-glass overflow-hidden p-0 text-[12px] font-medium tabular-nums whitespace-nowrap w-max select-none ${
+            immersiveMode ? "opacity-65 transition-opacity hover:opacity-100" : ""
+          }`}
           style={
             floorScrubPreview !== null
               ? { borderColor: "color-mix(in srgb, var(--brand-gold) 72%, transparent)" }

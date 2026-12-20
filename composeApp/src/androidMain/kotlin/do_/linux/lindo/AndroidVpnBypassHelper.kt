@@ -22,70 +22,70 @@ internal object AndroidVpnBypassHelper {
             id = "cmfa",
             name = "Clash Meta for Android",
             packageName = "com.github.metacubex.clash.meta",
-            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单模式（绕过选中应用） → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连" },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "cfa",
             name = "Clash for Android",
             packageName = "com.github.kr328.clash",
-            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单模式 → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连" },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "flclash",
             name = "FlClash",
             packageName = "com.follow.clash",
-            guideBuilder = { "工具 → 访问控制 → 开启并选黑名单（排除） → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "工具 → 访问控制 → 黑名单勾选 Lindo 后重连" },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "clash_mi",
             name = "Clash Mi",
             packageName = "com.nebula.clashmi",
-            guideBuilder = { "设置 → 分应用代理 → 黑名单排除 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → 分应用代理 → 排除 Lindo 后重连" },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "v2rayng",
             name = "v2rayNG",
             packageName = "com.v2ray.ang",
-            guideBuilder = { "设置 → 分应用代理 → 开启并勾选绕过模式 → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连" },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "sfa",
             name = "sing-box",
             packageName = "io.nekohasekai.sfa",
-            guideBuilder = { "分应用代理选择 Exclude 勾选 Lindo；若使用配置请将 $it 加入 tun.exclude_package" },
+            guideBuilder = { "设置 → 分应用代理 → Exclude 勾选 Lindo 后重连" },
             snippetBuilder = { "\"exclude_package\": [\"$it\"]" }
         ),
         KnownVpnApp(
             id = "nekobox",
             name = "NekoBox",
             packageName = "moe.nb4a",
-            guideBuilder = { "设置 → 分应用代理 → 开启绕过模式 → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连" },
             snippetBuilder = { "\"package_name\": [\"$it\"], \"outbound\": \"direct\"" }
         ),
         KnownVpnApp(
             id = "surfboard",
             name = "Surfboard",
             packageName = "com.getsurfboard",
-            guideBuilder = { "设置 → VPN 设置 → 绕过列表 → 勾选 Lindo（$it）后重连 VPN" },
+            guideBuilder = { "设置 → VPN 设置 → 绕过列表勾选 Lindo 后重连" },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "wireguard",
             name = "WireGuard",
             packageName = "com.wireguard.android",
-            guideBuilder = { "编辑隧道 → 所有应用 → 排除 Lindo（$it）后保存重连" },
+            guideBuilder = { "编辑隧道 → 所有应用 → 排除 Lindo 后保存" },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "mullvad",
             name = "Mullvad VPN",
             packageName = "com.mullvad.mullvadvpn",
-            guideBuilder = { "设置 → Split tunneling → 排除 Lindo（$it）后自动生效" },
+            guideBuilder = { "设置 → Split tunneling → 排除 Lindo" },
             snippetBuilder = { it }
         )
     )
@@ -94,6 +94,10 @@ internal object AndroidVpnBypassHelper {
         val appContext = context.applicationContext
         VpnBypassAssistantBridge.scanProvider = { scan(appContext) }
         VpnBypassAssistantBridge.openAppHandler = { pkg -> openPackage(appContext, pkg) }
+        VpnBypassAssistantBridge.recheckHandler = {
+            do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady(2_500L)
+            scan(appContext)
+        }
     }
 
     private fun scan(context: Context): MobileVpnBypassSnapshot {

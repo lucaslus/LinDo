@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,14 +42,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import do_.linux.lindo.core.connect.UserPresenceService
+import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.MobileVpnBypassSnapshot
 import do_.linux.lindo.core.network.VpnBypassAssistantBridge
+import do_.linux.lindo.core.network.VpnBypassRouteState
+import do_.linux.lindo.core.network.resolveVpnBypassRouteState
 import do_.linux.lindo.ui.components.LinDoIcons
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal object VpnBypassTestTags {
     const val TOGGLE = "vpn_bypass_toggle"
     const val CONTENT = "vpn_bypass_content"
+    const val BADGE = "vpn_bypass_badge"
+    const val RECHECK = "vpn_bypass_recheck"
 }
 
 @Composable
@@ -60,18 +68,54 @@ internal fun VpnBypassAssistantCard(
     val p = LocalPalette.current
     val animations = LocalLinDoAnimations.current && !p.isLightweight
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val echSnap = EchRoutingPolicy.snapshot
+    val isForeground = UserPresenceService.isForegroundState
     var expanded by remember(initialExpanded) { mutableStateOf(initialExpanded) }
     var snapshot by remember(provider) { mutableStateOf<MobileVpnBypassSnapshot?>(null) }
+    var rechecking by remember { mutableStateOf(false) }
+    var awaitingReturnRecheck by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+
+    val routeState = resolveVpnBypassRouteState(echSnap, snapshot)
+
+    fun triggerRecheck() {
+        if (rechecking) return
+        rechecking = true
+        scope.launch {
+            try {
+                val updated = runCatching {
+                    VpnBypassAssistantBridge.recheckHandler?.invoke() ?: provider()
+                }.getOrNull()
+                if (updated != null) {
+                    snapshot = updated
+                }
+                val latestState = resolveVpnBypassRouteState(EchRoutingPolicy.snapshot, updated ?: snapshot)
+                feedback = when (latestState) {
+                    VpnBypassRouteState.BYPASSED -> "直连已生效"
+                    VpnBypassRouteState.BLOCKED -> "仍被拦截，请放行并重连 VPN"
+                    else -> "状态已更新"
+                }
+            } finally {
+                rechecking = false
+            }
+        }
+    }
 
     LaunchedEffect(expanded, provider) {
         if (expanded) {
             snapshot = runCatching { provider() }.getOrNull()
         }
     }
+    LaunchedEffect(isForeground, expanded) {
+        if (expanded && isForeground && awaitingReturnRecheck) {
+            awaitingReturnRecheck = false
+            triggerRecheck()
+        }
+    }
     LaunchedEffect(feedback) {
         if (feedback != null) {
-            delay(2000)
+            delay(2500)
             feedback = null
         }
     }
@@ -112,14 +156,26 @@ internal fun VpnBypassAssistantCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            val badge = if (snapshot?.vpnTransportActive == true) "VPN 已开启" else ""
-            if (badge.isNotEmpty()) {
+            val badgeSpec = when (routeState) {
+                VpnBypassRouteState.BYPASSED -> Triple("已绕过", p.onSuccessContainer, p.successContainer)
+                VpnBypassRouteState.BLOCKED -> Triple("需放行", p.accent, p.accent.copy(alpha = 0.14f))
+                VpnBypassRouteState.PROXY_MODE -> Triple("走代理", p.inkTertiary, p.cardSurface)
+                VpnBypassRouteState.NO_VPN -> null
+            }
+            if (badgeSpec != null) {
+                val badgeShape = if (p.isLightweight) RectangleShape else RoundedCornerShape(6.dp)
                 Text(
-                    text = badge,
+                    text = badgeSpec.first,
                     fontSize = 10.sp,
-                    color = p.accent,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(end = 8.dp)
+                    color = badgeSpec.second,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .testTag(VpnBypassTestTags.BADGE)
+                        .clip(badgeShape)
+                        .background(badgeSpec.third, badgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
             Text(
@@ -148,10 +204,11 @@ internal fun VpnBypassAssistantCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val pkg = snap?.appPackageName ?: "do_.linux.lindo"
-                    val statusLine = when {
-                        snap == null -> "正在检测本机代理应用…"
-                        snap.vpnTransportActive -> "检测到 VPN 活跃 · 包名 $pkg"
-                        else -> "包名 $pkg · 可提前在代理软件里设为绕过"
+                    val statusLine = when (routeState) {
+                        VpnBypassRouteState.BYPASSED -> "直连已生效，无需配置"
+                        VpnBypassRouteState.BLOCKED -> "直连被拦截，按步骤放行后点「重新检测」"
+                        VpnBypassRouteState.PROXY_MODE -> "当前走代理模式，切回「内部默认」可直连"
+                        VpnBypassRouteState.NO_VPN -> "未开启 VPN · 包名 $pkg"
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -161,34 +218,43 @@ internal fun VpnBypassAssistantCard(
                         Text(
                             text = statusLine,
                             fontSize = 11.2.sp,
-                            color = p.inkSecondary,
+                            color = when (routeState) {
+                                VpnBypassRouteState.BYPASSED -> p.onSuccessContainer
+                                VpnBypassRouteState.BLOCKED -> p.accent
+                                else -> p.inkSecondary
+                            },
                             lineHeight = 16.sp,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "刷新",
+                            text = if (rechecking) "检测中…" else "重新检测",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = p.accent,
+                            maxLines = 1,
                             modifier = Modifier
+                                .testTag(VpnBypassTestTags.RECHECK)
                                 .clip(btnShape)
-                                .clickable(role = Role.Button) {
-                                    snapshot = runCatching { provider() }.getOrNull()
-                                    feedback = "已刷新检测"
+                                .clickable(enabled = !rechecking, role = Role.Button) {
+                                    triggerRecheck()
                                 }
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         )
                     }
 
                     feedback?.let { msg ->
+                        val isWarn = msg.startsWith("仍被拦截")
                         Text(
                             text = msg,
                             fontSize = 11.sp,
-                            color = p.onSuccessContainer,
+                            color = if (isWarn) p.accent else p.onSuccessContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(btnShape)
-                                .background(p.successContainer, btnShape)
+                                .background(
+                                    if (isWarn) p.accent.copy(alpha = 0.14f) else p.successContainer,
+                                    btnShape
+                                )
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
@@ -258,6 +324,9 @@ internal fun VpnBypassAssistantCard(
                                     .clickable(role = Role.Button) {
                                         clipboard.setText(AnnotatedString(pkg))
                                         val opened = VpnBypassAssistantBridge.openAppHandler?.invoke(app.packageName) == true
+                                        if (opened) {
+                                            awaitingReturnRecheck = true
+                                        }
                                         feedback = if (opened) {
                                             "已复制包名并打开 ${app.name}"
                                         } else {

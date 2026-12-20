@@ -42,8 +42,17 @@ class VpnBypassAssistantUiTest {
     }
 
     @Test
-    fun expandsShowsDetectedAppsAndOpensSelectedPackage() = runDesktopComposeUiTest(width = 390, height = 640) {
+    fun expandsShowsBlockedStateRechecksToBypassedAndOpensApp() = runDesktopComposeUiTest(width = 390, height = 640) {
         val openedPackages = mutableListOf<String>()
+        var recheckCount = 0
+        EchRoutingPolicy.publishSnapshot(
+            EchRuntimeSnapshot(
+                supported = true,
+                active = false,
+                vpnActive = true,
+                vpnLockdownYielded = true
+            )
+        )
         VpnBypassAssistantBridge.scanProvider = {
             MobileVpnBypassSnapshot(
                 appPackageName = "do_.linux.lindo",
@@ -53,18 +62,31 @@ class VpnBypassAssistantUiTest {
                         id = "flclash",
                         name = "FlClash",
                         packageName = "com.follow.clash",
-                        guideZh = "工具 → 访问控制 → 黑名单排除 Lindo 后重连 VPN",
+                        guideZh = "工具 → 访问控制 → 黑名单勾选 Lindo 后重连",
                         ruleSnippet = "rules:\n  - PROCESS-NAME,do_.linux.lindo,DIRECT"
                     ),
                     DetectedMobileVpnApp(
                         id = "v2rayng",
                         name = "v2rayNG",
                         packageName = "com.v2ray.ang",
-                        guideZh = "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连 VPN",
+                        guideZh = "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连",
                         ruleSnippet = "do_.linux.lindo"
                     )
                 )
             )
+        }
+        VpnBypassAssistantBridge.recheckHandler = {
+            recheckCount++
+            EchRoutingPolicy.publishSnapshot(
+                EchRuntimeSnapshot(
+                    supported = true,
+                    active = true,
+                    vpnActive = true,
+                    bypassVpnBound = true,
+                    vpnLockdownYielded = false
+                )
+            )
+            VpnBypassAssistantBridge.scanProvider?.invoke()
         }
         VpnBypassAssistantBridge.openAppHandler = { pkg ->
             openedPackages += pkg
@@ -83,15 +105,25 @@ class VpnBypassAssistantUiTest {
         }
 
         onAllNodesWithTag(VpnBypassTestTags.CONTENT).assertCountEquals(0)
+        onNodeWithText("需放行").assertIsDisplayed()
         onNodeWithTag(VpnBypassTestTags.TOGGLE).performClick()
         waitForIdle()
 
         onNodeWithTag(VpnBypassTestTags.CONTENT).assertIsDisplayed()
+        onNodeWithText("直连被拦截，按步骤放行后点「重新检测」").assertIsDisplayed()
         onNodeWithText("FlClash").assertIsDisplayed()
         onNodeWithText("v2rayNG").assertIsDisplayed()
+
         onNodeWithText("复制包名并打开 FlClash").performClick()
         waitForIdle()
-
         assertEquals(listOf("com.follow.clash"), openedPackages)
+
+        onNodeWithTag(VpnBypassTestTags.RECHECK).performClick()
+        waitForIdle()
+
+        assertEquals(1, recheckCount)
+        onNodeWithText("已绕过").assertIsDisplayed()
+        onNodeWithText("直连已生效，无需配置").assertIsDisplayed()
+        onNodeWithText("直连已生效").assertIsDisplayed()
     }
 }
