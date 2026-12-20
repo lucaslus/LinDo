@@ -11114,6 +11114,7 @@ internal fun CommunityTopicReaderPane(
     val repliesByParent = remember(posts) {
         posts.filter { it.replyToPostNumber != null }.groupBy { it.replyToPostNumber }
     }
+    val inlineRepliesExpandedByPostId = remember(summary.id) { mutableStateMapOf<Int, Boolean>() }
     val effectiveOpUsername = remember(posts, op.username, detail?.originalPosterUsername) {
         detail?.originalPosterUsername ?: posts.firstOrNull { it.postNumber == 1 }?.username?.takeIf { it.isNotBlank() } ?: op.username
     }
@@ -12834,6 +12835,50 @@ internal fun CommunityTopicReaderPane(
                     !prevHasGap
                 val isFloorUnread = rememberFloorUnread(summary.id, post, isAuthorized)
                 val isReplyFloorDimmed = changingReaderFilter && post.postNumber > 1
+                val defaultExpandInline = CommunityCustomization.preferences.expandFloorRepliesByDefault &&
+                    !CommunityCustomization.preferences.flatPostStreamLayout
+                val expandedParentIds = remember(
+                    posts,
+                    inlineRepliesExpandedByPostId.toMap(),
+                    defaultExpandInline,
+                    replyJumpState.forceExpandInlineParentId
+                ) {
+                    buildSet {
+                        posts.forEach { p ->
+                            val forced = replyJumpState.forceExpandInlineParentId == p.id &&
+                                !CommunityCustomization.preferences.flatPostStreamLayout
+                            val open = forced || (inlineRepliesExpandedByPostId[p.id] ?: defaultExpandInline)
+                            if (open) add(p.id)
+                        }
+                    }
+                }
+                val renderedInlineIdsByParent = remember(posts, repliesByParent, inlineReplyCache.toMap()) {
+                    posts.associate { p ->
+                        val localIds = repliesByParent[p.postNumber].orEmpty().map { it.id }
+                        val remoteIds = inlineReplyCache[p.id]?.posts.orEmpty().map { it.id }
+                        p.id to (localIds + remoteIds).toSet()
+                    }
+                }
+                val activeJumpFloors = remember(floorJumpState.highlightedFloor, floorJumpState.pendingJumpFloor) {
+                    buildSet {
+                        floorJumpState.highlightedFloor?.let { add(it) }
+                        floorJumpState.pendingJumpFloor?.let { add(it) }
+                    }
+                }
+                val localChildCountByFloor = remember(repliesByParent) {
+                    repliesByParent.mapNotNull { (k, v) -> k?.let { it to v.size } }.toMap()
+                }
+                val hideAsInlinedChild = do_.linux.lindo.core.model.shouldHideInlinedChildFloor(
+                    post = post,
+                    flatPostStreamLayout = CommunityCustomization.preferences.flatPostStreamLayout,
+                    filtered = filterMode != TopicRepliesFilterMode.ALL || changingReaderFilter,
+                    expandedParentIds = expandedParentIds,
+                    parentPostByFloor = postsByNumber,
+                    localChildCountByFloor = localChildCountByFloor,
+                    renderedInlineReplyIdsByParent = renderedInlineIdsByParent,
+                    activeJumpFloors = activeJumpFloors
+                )
+                if (!hideAsInlinedChild) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -12844,8 +12889,9 @@ internal fun CommunityTopicReaderPane(
                     repliedPost = repliedPost,
                     streamIds = streamIds,
                     childReplies = childReplies,
-                    initiallyExpandInlineReplies = CommunityCustomization.preferences.expandFloorRepliesByDefault &&
-                        !CommunityCustomization.preferences.flatPostStreamLayout,
+                    initiallyExpandInlineReplies = defaultExpandInline,
+                    showInlineRepliesOverride = inlineRepliesExpandedByPostId[post.id],
+                    onSetShowInlineRepliesOverride = { next -> inlineRepliesExpandedByPostId[post.id] = next },
                     compactAdjacentReplyQuote = isCompactAdjacentReply,
                     includeRemoteReplies = filterMode == TopicRepliesFilterMode.ALL && !changingReaderFilter,
                     inlineReplyCache = inlineReplyCache,
@@ -12907,6 +12953,7 @@ internal fun CommunityTopicReaderPane(
                     forceExpandInlineReplies = replyJumpState.forceExpandInlineParentId == post.id &&
                         !CommunityCustomization.preferences.flatPostStreamLayout
                 )
+                }
                 }
 
                 if (post.postNumber == 1) {
@@ -13230,6 +13277,14 @@ internal fun CommunityTopicReaderPane(
                 }
             }
         }
+        VerticalFloorScrubber(
+            enabled = CommunityCustomization.preferences.verticalFloorScrubber &&
+                !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter && !floorJumpState.fetchingJumpWindow,
+            currentFloor = visibleFloorState.value,
+            totalFloors = totalFloorCount,
+            onJump = { target -> jumpToFloor(target, exact = target <= 1) },
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
         }
 
         // Keep actions hidden when the topic itself is unavailable or when inline floor keyboard (e.g. Boost) is open.
@@ -14632,6 +14687,8 @@ internal fun CommunityPostFloor(
     streamIds: List<Int> = emptyList(),
     childReplies: List<PostItemModel> = emptyList(),
     initiallyExpandInlineReplies: Boolean = false,
+    showInlineRepliesOverride: Boolean? = null,
+    onSetShowInlineRepliesOverride: ((Boolean) -> Unit)? = null,
     compactAdjacentReplyQuote: Boolean = false,
     includeRemoteReplies: Boolean = true,
     inlineReplyCache: MutableMap<Int, InlineReplyResult> = remember { mutableStateMapOf() },
@@ -14723,12 +14780,20 @@ internal fun CommunityPostFloor(
 
     var showReactionPopover by remember(post.id) { mutableStateOf(false) }
     var showBoostComposer by remember(post.id) { mutableStateOf(false) }
-    var showInlineReplies by rememberSaveable(post.id, initiallyExpandInlineReplies) {
+    var showInlineRepliesLocal by rememberSaveable(post.id, initiallyExpandInlineReplies) {
         mutableStateOf(initiallyExpandInlineReplies || forceExpandInlineReplies)
+    }
+    val showInlineReplies = showInlineRepliesOverride ?: showInlineRepliesLocal
+    fun setShowInlineReplies(next: Boolean) {
+        if (onSetShowInlineRepliesOverride != null) {
+            onSetShowInlineRepliesOverride(next)
+        } else {
+            showInlineRepliesLocal = next
+        }
     }
     LaunchedEffect(forceExpandInlineReplies, highlightedInlineReplyId) {
         if (forceExpandInlineReplies) {
-            showInlineReplies = true
+            setShowInlineReplies(true)
         }
     }
 
@@ -15560,7 +15625,7 @@ internal fun CommunityPostFloor(
             myReactionId = myReactionId,
             effectiveChildReplyCount = effectiveChildReplyCount,
             showInlineReplies = showInlineReplies,
-            onToggleInlineReplies = { showInlineReplies = !showInlineReplies },
+            onToggleInlineReplies = { setShowInlineReplies(!showInlineReplies) },
             isReactionBlocked = isReactionBlocked,
             isOwnPost = isOwnPost,
             isDeletedPost = isDeletedPost,

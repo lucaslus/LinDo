@@ -215,6 +215,7 @@ const DEFAULT_PREFS: UserPreferences = {
   showExactPostTime: false,
   compactAdjacentReplyQuote: true,
   floatingRefreshButton: false,
+  verticalFloorScrubber: false,
   showSidebarToggleButton: false,
   showTopHeaderToggleButton: false,
   floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
@@ -269,6 +270,7 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   }
   merged.rememberReadingFloor = true;
   merged.compactAdjacentReplyQuote = true;
+  merged.verticalFloorScrubber = Boolean(merged.verticalFloorScrubber);
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
@@ -5706,6 +5708,7 @@ export const App: React.FC = () => {
                       showExactPostTime={preferences.showExactPostTime === true}
                       expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
                       flatPostStreamLayout={preferences.flatPostStreamLayout === true}
+                      verticalFloorScrubber={preferences.verticalFloorScrubber === true}
                       quickSilentBookmark={preferences.quickSilentBookmark === true}
                       showPostSignatures={preferences.showPostSignatures !== false}
                       playAnimatedSignatures={
@@ -6057,6 +6060,7 @@ export const App: React.FC = () => {
                   showExactPostTime={preferences.showExactPostTime === true}
                   expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
                   flatPostStreamLayout={preferences.flatPostStreamLayout === true}
+                  verticalFloorScrubber={preferences.verticalFloorScrubber === true}
                   quickSilentBookmark={preferences.quickSilentBookmark === true}
                   showPostSignatures={preferences.showPostSignatures !== false}
                   playAnimatedSignatures={

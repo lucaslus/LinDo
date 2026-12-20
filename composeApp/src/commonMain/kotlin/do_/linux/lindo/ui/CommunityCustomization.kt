@@ -198,6 +198,7 @@ internal data class CustomizationPreferences(
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
     val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+    val verticalFloorScrubber: Boolean = false,
     val showExactPostTime: Boolean = false,
     val flatPostStreamLayout: Boolean = false,
     val quickSilentBookmark: Boolean = false,
@@ -230,6 +231,7 @@ internal object CommunityCustomization {
         floatingRefreshButton: Boolean = false,
         floatingRefreshOnRight: Boolean = true,
         floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+        verticalFloorScrubber: Boolean = false,
         expandFloorRepliesByDefault: Boolean = false,
         compactAdjacentReplyQuote: Boolean = true,
         showExactPostTime: Boolean = false,
@@ -261,6 +263,7 @@ internal object CommunityCustomization {
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
             floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio),
+            verticalFloorScrubber = verticalFloorScrubber,
             flatPostStreamLayout = flatPostStreamLayout,
             quickSilentBookmark = quickSilentBookmark,
             showPostSignatures = showPostSignatures,
@@ -437,6 +440,15 @@ internal fun NavigationInteractionSettingsSection() {
         info = "在屏幕边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，单手浏览或长帖阅读时刷新更顺手。"
     ) {
         CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Layers,
+        title = "右侧纵向楼层滑块",
+        checked = prefs.verticalFloorScrubber,
+        info = "在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留侧滑返回安全边距。"
+    ) {
+        CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
     }
 
     if (isAndroidRuntime) {

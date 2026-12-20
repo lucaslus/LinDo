@@ -1059,9 +1059,7 @@ private fun PostInlineChildReplyRow(
                     text = preview.text,
                     fontSize = 13.8.sp,
                     lineHeight = 20.5.sp,
-                    color = palette.inkPrimary.copy(alpha = 0.88f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+                    color = palette.inkPrimary.copy(alpha = 0.88f)
                 )
             }
             if (preview.media.isNotEmpty()) InlineReplyMedia(preview, child.id)

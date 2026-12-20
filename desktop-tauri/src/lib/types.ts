@@ -90,6 +90,7 @@ export interface UserPreferences {
   readerWidthMode?: ReaderWidthMode;
   readerPaperMode?: ReaderPaperMode;
   floatingRefreshButton?: boolean;
+  verticalFloorScrubber?: boolean;
   showSidebarToggleButton?: boolean;
   showTopHeaderToggleButton?: boolean;
   floatingRefreshEdge?: FloatingRefreshEdge;

@@ -66,6 +66,7 @@ internal object MacDesktopSettings {
             floatingRefreshButton = props.getProperty("ui_floating_refresh_button")?.toBooleanStrictOrNull() ?: false,
             floatingRefreshOnRight = props.getProperty("ui_floating_refresh_on_right")?.toBooleanStrictOrNull() ?: true,
             floatingRefreshYRatio = props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: FLOATING_REFRESH_DEFAULT_Y_RATIO,
+            verticalFloorScrubber = props.getProperty("ui_vertical_floor_scrubber")?.toBooleanStrictOrNull() ?: false,
             expandFloorRepliesByDefault = props.getProperty("ui_expand_floor_replies_by_default")?.toBooleanStrictOrNull() ?: false,
             compactAdjacentReplyQuote = true,
             showExactPostTime = props.getProperty("ui_show_exact_post_time")?.toBooleanStrictOrNull() ?: false,
@@ -99,6 +100,7 @@ internal object MacDesktopSettings {
         props.setProperty("ui_floating_refresh_button", custom.floatingRefreshButton.toString())
         props.setProperty("ui_floating_refresh_on_right", custom.floatingRefreshOnRight.toString())
         props.setProperty("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio.toString())
+        props.setProperty("ui_vertical_floor_scrubber", custom.verticalFloorScrubber.toString())
         props.setProperty("ui_flat_post_stream_layout", custom.flatPostStreamLayout.toString())
         props.setProperty("ui_quick_silent_bookmark", custom.quickSilentBookmark.toString())
         props.setProperty("ui_show_post_signatures", custom.showPostSignatures.toString())

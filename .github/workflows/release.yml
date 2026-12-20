@@ -357,6 +357,20 @@ jobs:
             exit 1
           }
 
+          $portableStage = Join-Path $targetReleaseDir "portable-stage/Lindo"
+          if (Test-Path $portableStage) {
+            Remove-Item -Recurse -Force $portableStage
+          }
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item $exePath (Join-Path $portableStage "lindo-desktop.exe") -Force
+          Get-ChildItem $targetReleaseDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $portableStage $_.Name) -Force
+          }
+          Set-Content -Path (Join-Path $portableStage "portable.txt") -Value "Lindo Portable Mode — user data is stored in ./data" -Encoding UTF8
+          $portableZip = "dist-release/Lindo-$ver-windows-$arch-portable.zip"
+          if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
+          Compress-Archive -Path $portableStage -DestinationPath $portableZip -Force
+
           Get-ChildItem dist-release | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4

@@ -1,4 +1,5 @@
 import { isPrivateNotice } from "../lib/messageUnread";
+import { copyTextSafely } from "../lib/clipboard";
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
 import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
@@ -6235,6 +6236,15 @@ export const ProfileSettingsView: React.FC<{
               }
             />
             <ToggleSettingRow
+              icon={<LinDoIcons.Layers size={19} />}
+              title="右侧纵向楼层滑块"
+              info="在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留边缘安全边距。"
+              checked={preferences.verticalFloorScrubber === true}
+              onChange={(verticalFloorScrubber) =>
+                onUpdatePreferences({ ...preferences, verticalFloorScrubber })
+              }
+            />
+            <ToggleSettingRow
               icon={<LinDoIcons.ArrowLeft size={19} />}
               title="鼠标侧键收起列表栏"
               info="双栏阅读时按一下鼠标侧边的返回键，即可快速收起或展开左侧话题列表，留出更宽的阅读视野。"
@@ -10038,10 +10048,15 @@ export const QrLoginModal: React.FC<{
                     onClick={async () => {
                       const seq = genSeqRef.current;
                       try {
-                        await navigator.clipboard.writeText(grant.uri);
+                        const ok = await copyTextSafely(grant.uri);
                         if (seq !== genSeqRef.current) return;
-                        setCopiedToken(true);
-                        setGenError(null);
+                        if (ok) {
+                          setCopiedToken(true);
+                          setGenError(null);
+                        } else {
+                          setCopiedToken(false);
+                          setGenError("复制失败，请检查剪贴板权限后重试");
+                        }
                       } catch {
                         if (seq !== genSeqRef.current) return;
                         setCopiedToken(false);
@@ -13088,7 +13103,7 @@ export const ImageLightboxModal: React.FC<{
     } catch {
       // fallback to URL copy below
     }
-    await navigator.clipboard.writeText(currentSrc).catch(() => {});
+    await copyTextSafely(currentSrc);
     setCopiedMode("link");
     setTimeout(() => setCopiedMode("none"), 1600);
   };
@@ -13319,7 +13334,7 @@ export const ImageLightboxModal: React.FC<{
         <button
           type="button"
           onClick={() => {
-            navigator.clipboard.writeText(currentSrc);
+            void copyTextSafely(currentSrc);
             setCopiedMode("link");
             setTimeout(() => setCopiedMode("none"), 1500);
           }}
@@ -13644,7 +13659,7 @@ export const DesktopUpdateModal: React.FC<{
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(fallbackReleaseUrl).catch(() => {});
+                    void copyTextSafely(fallbackReleaseUrl);
                   }}
                   className="text-[12px] font-medium hover:underline cursor-pointer"
                   style={{ color: "var(--ink-secondary)" }}
@@ -13774,7 +13789,7 @@ export const ExternalLinkSafetyModal: React.FC<{
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard.writeText(assessment.normalizedUrl);
+              void copyTextSafely(assessment.normalizedUrl);
               setCopied(true);
               setTimeout(() => setCopied(false), 1600);
             }}

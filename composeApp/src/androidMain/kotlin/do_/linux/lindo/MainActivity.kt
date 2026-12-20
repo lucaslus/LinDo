@@ -279,6 +279,7 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_floating_refresh_button", custom.floatingRefreshButton)
         .putBoolean("ui_floating_refresh_on_right", custom.floatingRefreshOnRight)
         .putFloat("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio)
+        .putBoolean("ui_vertical_floor_scrubber", custom.verticalFloorScrubber)
         .putBoolean("ui_flat_post_stream_layout", custom.flatPostStreamLayout)
         .putBoolean("ui_quick_silent_bookmark", custom.quickSilentBookmark)
         .putBoolean("ui_show_post_signatures", custom.showPostSignatures)
@@ -307,6 +308,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),
         floatingRefreshOnRight = prefs.getBoolean("ui_floating_refresh_on_right", true),
         floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO),
+        verticalFloorScrubber = prefs.getBoolean("ui_vertical_floor_scrubber", false),
         expandFloorRepliesByDefault = prefs.getBoolean("ui_expand_floor_replies_by_default", false),
         showExactPostTime = prefs.getBoolean("ui_show_exact_post_time", false),
         compactAdjacentReplyQuote = true,

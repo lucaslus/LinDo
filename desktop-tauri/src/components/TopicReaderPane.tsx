@@ -1,4 +1,5 @@
 import type { GuestTarget } from "../lib/guestAndLinks";
+import { copyTextSafely } from "../lib/clipboard";
 import { MascotIllustration } from "./MascotIllustration";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -81,6 +82,7 @@ import {
   describeRepliesFilterBar,
 } from "../lib/topicTransition";
 import { mergeIncrementalTailPosts } from "../lib/topicTailRefresh";
+import { shouldHideInlinedChildFloor } from "../lib/enhancedReading";
 import {
   BookmarkReminderModal,
   extractPostHeadings,
@@ -114,6 +116,7 @@ import {
   InlineParentFloorCard,
   TopicExportModal,
   TopicMapCard,
+  VerticalFloorScrubber,
   clampReaderFontStep,
   normalizeReaderFontFamily,
   normalizeReaderPaperMode,
@@ -131,6 +134,7 @@ import {
 interface TopicReaderPaneProps {
   expandFloorRepliesByDefault?: boolean;
   flatPostStreamLayout?: boolean;
+  verticalFloorScrubber?: boolean;
   quickSilentBookmark?: boolean;
   showPostSignatures?: boolean;
   playAnimatedSignatures?: boolean;
@@ -991,6 +995,7 @@ function ToolbarTopicTitle({ title }: { title: string }) {
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   expandFloorRepliesByDefault = false,
   flatPostStreamLayout = false,
+  verticalFloorScrubber = false,
   quickSilentBookmark = false,
   showPostSignatures = true,
   playAnimatedSignatures = true,
@@ -1456,6 +1461,23 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   ]);
   const [activeReactionPickerPostId, setActiveReactionPickerPostId] = useState<number | null>(null);
   const [activeFloorMorePostId, setActiveFloorMorePostId] = useState<number | null>(null);
+  const floorPopoverAnchorRef = useRef<HTMLElement | null>(null);
+  const [floorPopoverAnchorRect, setFloorPopoverAnchorRect] = useState<DOMRect | null>(null);
+  const computeFloorPopoverStyle = useCallback(
+    (rect: DOMRect | null, maxWidth: number): React.CSSProperties => {
+      if (!rect || typeof window === "undefined") {
+        return { position: "fixed", right: 16, bottom: 80, zIndex: 60 };
+      }
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const openBelow = rect.top < 220;
+      const right = Math.max(8, Math.min(vw - rect.right, vw - Math.min(maxWidth, vw - 16) - 8));
+      return openBelow
+        ? { position: "fixed", right, top: Math.min(vh - 48, rect.bottom + 6), zIndex: 60 }
+        : { position: "fixed", right, bottom: Math.max(8, vh - rect.top + 6), zIndex: 60 };
+    },
+    []
+  );
   const pendingReactionPostsRef = useRef<Set<number>>(new Set());
   const [pendingReactionPostIds, setPendingReactionPostIds] = useState<Set<number>>(() => new Set());
   const [activeBoostComposerPostId, setActiveBoostComposerPostId] = useState<number | null>(null);
@@ -1591,6 +1613,79 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }
     return map;
   }, [detail?.posts]);
+
+  const hiddenInlinedChildPostIds = useMemo(() => {
+    const hidden = new Set<number>();
+    if (!detail || flatPostStreamLayout || onlyOpFilter || summaryFilter) return hidden;
+    const loadedParentByFloor = new Map<number, PostItemModel>();
+    const localChildCountByFloor = new Map<number, number>();
+    for (const p of detail.posts) {
+      if (p.postNumber > 0 && !p.isDeletedTombstone && !p.isSmallAction) {
+        loadedParentByFloor.set(p.postNumber, p);
+      }
+      const children = directChildRepliesByFloor.get(p.postNumber);
+      if (children && children.length > 0) {
+        localChildCountByFloor.set(p.postNumber, children.length);
+      }
+    }
+    const expandedParentPostIds = new Set<number>();
+    const renderedInlineIdsByParent = new Map<number, Set<number>>();
+    for (const p of detail.posts) {
+      const forcedInline =
+        targetInlineReply &&
+        targetInlineReply.topicId === detail.id &&
+        targetInlineReply.parentPostId === p.id &&
+        targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
+          ? targetInlineReply.replyPost
+          : null;
+      const open = forcedInline ? true : (replyExpansion[p.id] ?? expandFloorRepliesByDefault);
+      if (!open) continue;
+      expandedParentPostIds.add(p.id);
+      const localKids = directChildRepliesByFloor.get(p.postNumber) ?? [];
+      const remoteKids = forcedInline
+        ? mergeInlineReplies(expandedRepliesMap[p.id] ?? [], [forcedInline])
+        : expandedRepliesMap[p.id];
+      const merged = mergeInlineReplies(localKids, remoteKids);
+      renderedInlineIdsByParent.set(
+        p.id,
+        new Set(merged.map((m) => m.id))
+      );
+    }
+    const activeJumpFloors = new Set<number>();
+    if (targetFloor && targetFloor > 0) activeJumpFloors.add(targetFloor);
+    if (flashTarget && flashTarget.topicId === detail.id && flashTarget.floor > 0) {
+      activeJumpFloors.add(flashTarget.floor);
+    }
+    for (const p of detail.posts) {
+      if (
+        shouldHideInlinedChildFloor({
+          post: p,
+          flatPostStreamLayout,
+          filtered: onlyOpFilter || summaryFilter,
+          loadedParentPostByFloor: loadedParentByFloor,
+          expandedParentPostIds,
+          localChildCountByFloor,
+          renderedInlineReplyIdsByParent: renderedInlineIdsByParent,
+          activeJumpFloors,
+        })
+      ) {
+        hidden.add(p.id);
+      }
+    }
+    return hidden;
+  }, [
+    detail,
+    flatPostStreamLayout,
+    onlyOpFilter,
+    summaryFilter,
+    directChildRepliesByFloor,
+    replyExpansion,
+    expandFloorRepliesByDefault,
+    expandedRepliesMap,
+    targetInlineReply,
+    targetFloor,
+    flashTarget,
+  ]);
 
   // Automatically resolve any unloaded parent `replyToPostNumber` floors in a single background batch
   // so every reply floor on PC always shows the parent floor's core content snippet!
@@ -2147,7 +2242,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         e.preventDefault();
         const origLabel = copyBtn.textContent || "复制";
         const codeText = copyBtn.parentElement?.querySelector("code")?.textContent || "";
-        navigator.clipboard.writeText(codeText);
+        void copyTextSafely(codeText);
         copyBtn.textContent = "已复制";
         setTimeout(() => {
           copyBtn.textContent = origLabel;
@@ -2443,13 +2538,68 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         setAiSummaryOpen(false);
       }
     };
+    const onScrollOrResize = () => {
+      const anchor = floorPopoverAnchorRef.current;
+      if (!anchor || !anchor.isConnected) {
+        setActiveFloorMorePostId(null);
+        setActiveReactionPickerPostId(null);
+        setFloorPopoverAnchorRect(null);
+        return;
+      }
+      const r = anchor.getBoundingClientRect();
+      const vh = window.innerHeight || 768;
+      if (r.bottom < 0 || r.top > vh) {
+        setActiveFloorMorePostId(null);
+        setActiveReactionPickerPostId(null);
+        setFloorPopoverAnchorRect(null);
+      } else {
+        setFloorPopoverAnchorRect(r);
+      }
+    };
+    const scroller = scrollContainerRef.current;
     document.addEventListener("mousedown", onDocDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScrollOrResize);
+    scroller?.addEventListener("scroll", onScrollOrResize, { passive: true });
     return () => {
       document.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScrollOrResize);
+      scroller?.removeEventListener("scroll", onScrollOrResize);
     };
   }, [activeFloorMorePostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen]);
+
+  // Guard Linux WebKitGTK (and all desktops) against GTK's fatal image-missing.png loader when /tmp is full.
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const BROKEN_IMG_SVG =
+      "data:image/svg+xml;utf8," +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="36" viewBox="0 0 48 36" fill="none">' +
+          '<rect x="1" y="1" width="46" height="34" rx="6" stroke="#9ca3af" stroke-opacity="0.45" stroke-width="1.5" fill="#9ca3af" fill-opacity="0.08"/>' +
+          '<circle cx="15" cy="12" r="3" fill="#9ca3af" fill-opacity="0.55"/>' +
+          '<path d="M8 28L18 18L25 25L31 19L40 28" stroke="#9ca3af" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+        "</svg>"
+      );
+    const onImgError = (ev: Event) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      if (!target.closest(".lindo-cooked")) return;
+      const rawSrc = (target.getAttribute("src") || "").trim();
+      if (target.dataset.brokenFallback === "1" || rawSrc.startsWith("data:image/svg+xml")) return;
+      // Only skip 1x1 transparent GIF placeholders still waiting on same-origin media bridge.
+      if (rawSrc.startsWith("data:image/gif") && target.dataset.lindoSrc) return;
+      if (target.classList.contains("emoji") || target.classList.contains("avatar")) return;
+      delete target.dataset.lindoLoading;
+      target.classList.remove("lindo-img-loading", "lindo-img-loading-fallback");
+      target.removeAttribute("srcset");
+      target.dataset.brokenFallback = "1";
+      target.src = BROKEN_IMG_SVG;
+    };
+    scroller.addEventListener("error", onImgError, true);
+    return () => scroller.removeEventListener("error", onImgError, true);
+  }, [Boolean(detail)]);
 
   const executeToggleReaction = useCallback(
     async (postId: number, reactionId: string, fallbackErrMsg: string) => {
@@ -4617,7 +4767,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard.writeText(`https://linux.do/t/topic/${summary.id}`);
+              void copyTextSafely(`https://linux.do/t/topic/${summary.id}`);
               setCopiedLink(true);
               setTimeout(() => setCopiedLink(false), 1800);
             }}
@@ -4973,6 +5123,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     }
                   }} />
                 ) : null;
+
+              if (hiddenInlinedChildPostIds.has(post.id)) {
+                return <React.Fragment key={post.id}>{middleGapBanner}</React.Fragment>;
+              }
 
               if (post.isDeletedTombstone) {
                 return (
@@ -6058,7 +6212,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                       type="button"
                                       disabled={isReactionBusy}
                                       title={customReactionId ? "切换或取消表情回应" : "选择表情回应"}
-                                      onClick={() => {
+                                      onClick={(e) => {
                                         if (!isAuthorized) {
                                           onRequestGuestLogin(
                                             "登录后表情回应",
@@ -6066,10 +6220,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           );
                                           return;
                                         }
+                                        const btnEl = e.currentTarget;
                                         setActiveFloorMorePostId(null);
-                                        setActiveReactionPickerPostId((prev) =>
-                                          prev === post.id ? null : post.id
-                                        );
+                                        setActiveReactionPickerPostId((prev) => {
+                                          if (prev === post.id) {
+                                            floorPopoverAnchorRef.current = null;
+                                            setFloorPopoverAnchorRect(null);
+                                            return null;
+                                          }
+                                          floorPopoverAnchorRef.current = btnEl;
+                                          setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                          return post.id;
+                                        });
                                       }}
                                       className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full ${
                                         showReactionBar || customReactionId ? "" : mutedIdleCls
@@ -6097,10 +6259,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               );
                             })()}
 
-                            {showReactionBar && (
+                            {showReactionBar && typeof document !== "undefined" && createPortal(
                               <div
-                                className="absolute bottom-9 right-0 z-30 w-max max-w-[300px] rounded-2xl p-2 shadow-xl"
+                                data-floor-popover="true"
+                                data-floor-reaction-popover={post.id}
+                                className="w-max max-w-[300px] rounded-2xl p-2 shadow-xl"
                                 style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 300),
                                   backgroundColor: "var(--subtle-surface)",
                                   border: "0.5px solid var(--hairline)",
                                 }}
@@ -6158,7 +6323,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     );
                                   })}
                                 </div>
-                              </div>
+                              </div>,
+                              document.body
                             )}
                           </div>
 
@@ -6208,11 +6374,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                             <button
                               type="button"
                               title="更多楼层操作"
-                              onClick={() => {
+                              onClick={(e) => {
+                                const btnEl = e.currentTarget;
                                 setActiveReactionPickerPostId(null);
-                                setActiveFloorMorePostId((prev) =>
-                                  prev === post.id ? null : post.id
-                                );
+                                setActiveFloorMorePostId((prev) => {
+                                  if (prev === post.id) {
+                                    floorPopoverAnchorRef.current = null;
+                                    setFloorPopoverAnchorRect(null);
+                                    return null;
+                                  }
+                                  floorPopoverAnchorRef.current = btnEl;
+                                  setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                  return post.id;
+                                });
                               }}
                               className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full ${
                                 isMoreOpen || copiedFloorId === post.id ? "" : mutedIdleCls
@@ -6231,10 +6405,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               )}
                             </button>
 
-                            {isMoreOpen && (
+                            {isMoreOpen && typeof document !== "undefined" && createPortal(
                               <div
-                                className="absolute bottom-8 right-0 z-30 w-[164px] rounded-xl p-1.5 shadow-2xl"
+                                data-floor-popover="true"
+                                data-floor-more-menu={post.id}
+                                className="w-[164px] rounded-xl p-1.5 shadow-2xl"
                                 style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 164),
                                   backgroundColor: "var(--card-surface)",
                                   border: "0.5px solid var(--hairline)",
                                 }}
@@ -6335,7 +6512,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                   type="button"
                                   onClick={() => {
                                     setActiveFloorMorePostId(null);
-                                    navigator.clipboard.writeText(
+                                    void copyTextSafely(
                                       `https://linux.do/t/topic/${summary.id}/${post.postNumber}`
                                     );
                                     setCopiedFloorId(post.id);
@@ -6467,7 +6644,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     <span>删除回复</span>
                                   </button>
                                 )}
-                              </div>
+                              </div>,
+                              document.body
                             )}
                           </div>
 
@@ -6852,11 +7030,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     data-accepted-answer={post.acceptedAnswer ? "true" : undefined}
                     className={`${isReplyFloor ? "py-2.5 transition-opacity duration-150" : "py-3.5"}${
                       post.acceptedAnswer ? " lindo-accepted-floor" : ""
-                    }${
-                      Math.abs(post.postNumber - currentVisibleFloor) > 3
-                        ? " lindo-offscreen-floor"
-                        : ""
-                    }${
+                    } lindo-offscreen-floor${
                       flashTarget !== null &&
                       flashTarget.topicId === detail?.id &&
                       flashTarget.floor === post.postNumber
@@ -7680,6 +7854,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           </button>
         )}
       </div>
+
+      <VerticalFloorScrubber
+        enabled={Boolean(verticalFloorScrubber && detail && !isLoading && lastFloor > 1)}
+        currentFloor={currentVisibleFloor}
+        totalFloors={lastFloor}
+        onJump={(target) => selectFloor(target, target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest")}
+      />
 
       {/* 删除回复二次确认 */}
       {deletingPost &&

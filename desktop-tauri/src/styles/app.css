@@ -2464,12 +2464,13 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 
 .lindo-accepted-floor {
   position: relative;
+  padding-left: 10px;
 }
 
 .lindo-accepted-floor::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: 0;
   top: 10px;
   bottom: 10px;
   width: 2.5px;
