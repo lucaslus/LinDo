@@ -2406,6 +2406,10 @@ internal fun LinDoApp(
                 }
             }
         }
+        do_.linux.lindo.core.network.EchRoutingPolicy.mode
+        do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+        CommunityCustomization.preferences
+        AppUpdateManager.checking
         true
     }
     var isDarkTheme by remember { mutableStateOf(UserApiKeyAuthManager.uiDarkTheme) }
@@ -25360,6 +25364,8 @@ internal fun PublicUserCardSheet(
     var manualRecoveryRequested by remember(username) { mutableStateOf(false) }
     var isLoading by remember(browse) { mutableStateOf(!browse.loaded) }
     var showProfileStats by browse.showProfileStats
+    val isViewingSelf = currentUsername.isNotBlank() && username.equals(currentUsername, ignoreCase = true)
+    var isFollowingUser by browse.isFollowingUser
 
     fun loadMoreCardActions() {
         val currentHasMore = when (activeTab) {
@@ -25429,6 +25435,15 @@ internal fun PublicUserCardSheet(
             cardProfile = LinuxDoRepository.fetchPublicUserCard(username)
                 ?: throw do_.linux.lindo.core.network.ApiReadException(do_.linux.lindo.core.network.ApiFailureKind.Connection)
             val loadedAll = LinuxDoRepository.fetchUserActivities(username, offset = 0)
+            if (!isViewingSelf && UserApiKeyAuthManager.isAuthorized() && currentUsername.isNotBlank()) {
+                runCatching {
+                    val myFollowing = LinuxDoRepository.fetchUserFollowList(currentUsername, followers = false)
+                    isFollowingUser = myFollowing.any { it.username.equals(username, ignoreCase = true) }
+                    browse.followCheckedForUser = currentUsername
+                }
+            } else {
+                browse.followCheckedForUser = currentUsername
+            }
             allActions = loadedAll
             hasMoreAll = loadedAll.size >= 20
             browse.loaded = true
@@ -25533,18 +25548,20 @@ internal fun PublicUserCardSheet(
         containerColor = palette.cardSurface
     ) {
         val p = cardProfile
-        val isViewingSelf = currentUsername.isNotBlank() && username.equals(currentUsername, ignoreCase = true)
         val requestGuestLogin = LocalRequestGuestLogin.current
-        var isFollowingUser by remember(username) { mutableStateOf(false) }
         var isTogglingFollow by remember(username) { mutableStateOf(false) }
         var followActionError by remember(username) { mutableStateOf<String?>(null) }
 
-        LaunchedEffect(username, currentUsername) {
+        LaunchedEffect(browse, username, currentUsername) {
+            if (!browse.loaded || browse.followCheckedForUser == currentUsername) return@LaunchedEffect
             if (!isViewingSelf && UserApiKeyAuthManager.isAuthorized() && currentUsername.isNotBlank()) {
                 runCatching {
                     val myFollowing = LinuxDoRepository.fetchUserFollowList(currentUsername, followers = false)
                     isFollowingUser = myFollowing.any { it.username.equals(username, ignoreCase = true) }
+                    browse.followCheckedForUser = currentUsername
                 }
+            } else {
+                browse.followCheckedForUser = currentUsername
             }
         }
         LaunchedEffect(followActionError) {
