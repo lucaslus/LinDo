@@ -5432,7 +5432,8 @@ object LinuxDoRepository {
             it.key.equals("Accept", ignoreCase = true) && it.value.startsWith("text/html", ignoreCase = true)
         }
         fun isExpectedResponse(status: Int, body: String): Boolean =
-            if (expectsHtml) status in 200..299 && !looksLikeCloudflareChallenge(body) && body.trimStart().startsWith("<")
+            // F2: a 2xx HTML page is never a CF challenge by body text alone (only a cf-mitigated tag counts).
+            if (expectsHtml) status in 200..299 && !looksLikeCloudflareChallengeResponse(status, body) && body.trimStart().startsWith("<")
             else isSuccessfulApiResponse(status, body)
         val mergedHeaders = buildMap {
             put("Accept", "application/json, text/javascript, */*; q=0.01")
@@ -5789,7 +5790,8 @@ object LinuxDoRepository {
             // Mutations need the browser session's CSRF token. Never retry a write through a second transport.
             if (!isReadMethod && UserApiKeyAuthManager.webViewHttpExecutor != null) {
                 val writeResult = callWebView()
-                val writeIsCfChallenge = writeResult != null && looksLikeCloudflareChallenge(writeResult.second)
+                // F2: status-aware — a 2xx write whose body mentions Turnstile must not falsify cf_clearance.
+                val writeIsCfChallenge = writeResult != null && looksLikeCloudflareChallengeResponse(writeResult.first, writeResult.second)
                 if (!UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                     if (!isSilentTiming && writeResult?.first == 429) {
                         NetworkPolicyEngine.apiTokenBucket.onTrue429()
@@ -5883,7 +5885,8 @@ object LinuxDoRepository {
                             }
                         }
                     }
-                    val candidateIsCfChallenge = candidate != null && looksLikeCloudflareChallenge(candidate.second)
+                    // F2: status-aware — only 403/429/503 (or a cf-mitigated tagged body) is a challenge, never a 2xx.
+                    val candidateIsCfChallenge = candidate != null && looksLikeCloudflareChallengeResponse(candidate.first, candidate.second)
                     if (!UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                         if (candidate?.first == 429) {
                             NetworkPolicyEngine.apiTokenBucket.onTrue429()
@@ -6068,7 +6071,7 @@ object LinuxDoRepository {
                     var status = response.status.value
                     var (text, cfMitigated, cfRay) = decorateOkHttpChallengeBody(status, response.headers, response.bodyAsText())
                     if (!isSilentTiming && status == 429 && !NetworkRecoveryPolicy.enabled) noteRateLimitHit()
-                    if (isForegroundRequest && status != 429 && looksLikeCloudflareChallenge(text)) noteChallengeHit()
+                    if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) noteChallengeHit()
                     if (isMutation && status in setOf(403, 422) && !looksLikeCloudflareChallenge(text) && text.contains("CSRF", ignoreCase = true) && hasWebCookie) {
                         val freshCsrf = fetchCsrfTokenViaSharedClient(forceRefresh = true)
                         if (!freshCsrf.isNullOrBlank()) {
@@ -6084,7 +6087,7 @@ object LinuxDoRepository {
                             text = decorated.first
                             cfMitigated = decorated.second
                             cfRay = decorated.third
-                            if (isForegroundRequest && status != 429 && looksLikeCloudflareChallenge(text)) noteChallengeHit()
+                            if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) noteChallengeHit()
                         }
                     }
                     // 若携带 Discourse-Logged-In 头遭遇非 Cloudflare 403（例如 Cookie 过期被 Discourse check_xhr 拦截），
@@ -6104,7 +6107,7 @@ object LinuxDoRepository {
                         }
                         val retryStatus = retryResponse.status.value
                         val retryDecorated = decorateOkHttpChallengeBody(retryStatus, retryResponse.headers, retryResponse.bodyAsText())
-                        if (isForegroundRequest && retryStatus != 429 && looksLikeCloudflareChallenge(retryDecorated.first)) noteChallengeHit()
+                        if (isForegroundRequest && retryStatus != 429 && looksLikeCloudflareChallengeResponse(retryStatus, retryDecorated.first)) noteChallengeHit()
                         if (isExpectedResponse(retryStatus, retryDecorated.first) ||
                             (NetworkRecoveryPolicy.enabled && retryStatus == 429)) {
                             response = retryResponse
@@ -6234,7 +6237,7 @@ object LinuxDoRepository {
 
             if (preserveFailure) {
                 val candidates = listOfNotNull(browserResult, lastResponse)
-                candidates.firstOrNull { looksLikeCloudflareChallenge(it.second) }
+                candidates.firstOrNull { looksLikeCloudflareChallengeResponse(it.first, it.second) }
                     ?: candidates.firstOrNull {
                         val stripped = it.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).trimStart()
                         stripped.startsWith("{") || stripped.startsWith("[")
@@ -7244,7 +7247,7 @@ object LinuxDoRepository {
             }
         }
 
-        val isCfChallenge = looksLikeCloudflareChallenge(res?.second)
+        val isCfChallenge = res != null && looksLikeCloudflareChallengeResponse(res.first, res.second)
         val isChallenge429 = statusCode == 429 &&
             !hasActiveServerRateLimitWait() &&
             (res === pausedChallengeRead || NetworkPolicyEngine.isNoRetryAfterChallenge429(status = statusCode, rawBody = res?.second))
@@ -8258,7 +8261,8 @@ object LinuxDoRepository {
                 extraHeaders = mapOf("Accept" to "text/plain"),
                 preserveFailure = true
             )
-            if (rawRes != null && rawRes.first in 200..299 && !looksLikeCloudflareChallenge(rawRes.second)) {
+            // F2: raw markdown may legitimately quote challenges.cloudflare.com / cf-turnstile; only a tagged body is a challenge.
+            if (rawRes != null && rawRes.first in 200..299 && !looksLikeCloudflareChallengeResponse(rawRes.first, rawRes.second)) {
                 val trimmedStart = rawRes.second.trimStart()
                 if (!trimmedStart.startsWith("<!DOCTYPE", ignoreCase = true) &&
                     !trimmedStart.startsWith("<html", ignoreCase = true)
@@ -10211,7 +10215,7 @@ object LinuxDoRepository {
             return LinDoNetworkCopy.CSRF_OR_CHANNEL_UNAVAILABLE.text
         }
         val (status, body) = res
-        val isCfChallenge = looksLikeCloudflareChallenge(body)
+        val isCfChallenge = looksLikeCloudflareChallengeResponse(status, body)
         if (isCfChallenge) {
             if (status == 429) return LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text
             return LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
@@ -12537,7 +12541,7 @@ object LinuxDoRepository {
         ) {
             return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         }
-        if (res != null && looksLikeCloudflareChallenge(res.second)) {
+        if (res != null && looksLikeCloudflareChallengeResponse(res.first, res.second)) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
             // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
             if (res.first != 429) {

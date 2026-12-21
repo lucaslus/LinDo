@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -166,6 +166,10 @@ type H2Sender = http2::SendRequest<BoxReqBody>;
 struct PooledH2Entry {
     sender: H2Sender,
     last_used_epoch_ms: Arc<AtomicU64>,
+    /// Cloudflare edge the session is connected to (EchDirect only). `PoolKey` deliberately has no
+    /// IP so a healthy session survives a sticky-IP change; sessions are dropped once their edge is
+    /// marked degraded (rotation / failed hedged primary) instead.
+    edge_ip: Option<Ipv4Addr>,
 }
 
 pub struct UpstreamPool {
@@ -173,6 +177,11 @@ pub struct UpstreamPool {
     doh: Arc<DohResolver>,
     h2_pool: SyncMutex<HashMap<PoolKey, PooledH2Entry>>,
     connect_locks: SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// Chromium major the connector's TLS profile was built for (`0` = unknown/modern). Kept so
+    /// per-connection ALPS codepoint selection matches the rest of the emulated ClientHello.
+    chromium_major: u32,
+    /// Single-flight guard for `spawn_hedged_primary_check`.
+    hedged_primary_check_in_flight: Arc<AtomicBool>,
     test_override: Option<TestTargetOverride>,
     #[cfg(test)]
     test_ip_port_map: Option<HashMap<std::net::Ipv4Addr, SocketAddr>>,
@@ -182,12 +191,15 @@ pub struct UpstreamPool {
 
 impl UpstreamPool {
     pub fn new(doh: Arc<DohResolver>) -> Result<Arc<Self>, String> {
-        let builder = build_chromium_connector_builder(None)?;
+        let chromium_major = chromium_major_version();
+        let builder = build_chromium_connector_builder_for_major(None, chromium_major)?;
         Ok(Arc::new(Self {
             connector: Arc::new(builder.build()),
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
+            chromium_major,
+            hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: None,
             #[cfg(test)]
             test_ip_port_map: None,
@@ -200,12 +212,15 @@ impl UpstreamPool {
         doh: Arc<DohResolver>,
         override_cfg: TestTargetOverride,
     ) -> Result<Arc<Self>, String> {
-        let builder = build_chromium_connector_builder(Some(&override_cfg.ca_cert))?;
+        let chromium_major = chromium_major_version();
+        let builder = build_chromium_connector_builder_for_major(Some(&override_cfg.ca_cert), chromium_major)?;
         Ok(Arc::new(Self {
             connector: Arc::new(builder.build()),
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
+            chromium_major,
+            hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: Some(override_cfg),
             #[cfg(test)]
             test_ip_port_map: None,
@@ -221,12 +236,15 @@ impl UpstreamPool {
         ip_port_map: HashMap<std::net::Ipv4Addr, SocketAddr>,
         tls_timeout: Duration,
     ) -> Result<Arc<Self>, String> {
-        let builder = build_chromium_connector_builder(Some(ca_cert))?;
+        let chromium_major = chromium_major_version();
+        let builder = build_chromium_connector_builder_for_major(Some(ca_cert), chromium_major)?;
         Ok(Arc::new(Self {
             connector: Arc::new(builder.build()),
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
+            chromium_major,
+            hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: None,
             test_ip_port_map: Some(ip_port_map),
             test_tls_timeout: Some(tls_timeout),
@@ -507,7 +525,9 @@ impl UpstreamPool {
             let expired = last_ms > 0
                 && (now_ms.saturating_sub(last_ms) >= H2_POOL_MAX_IDLE_MS
                     || last_ms.saturating_sub(now_ms) >= H2_POOL_MAX_IDLE_MS);
-            if !entry.sender.is_closed() && !expired {
+            let edge_degraded = !system_bridge
+                && entry.edge_ip.is_some_and(|ip| self.doh.is_ip_degraded(ip));
+            if !entry.sender.is_closed() && !expired && !edge_degraded {
                 return Some((entry.sender.clone(), Arc::clone(&entry.last_used_epoch_ms)));
             }
             guard.remove(&key);
@@ -515,8 +535,14 @@ impl UpstreamPool {
         None
     }
 
-    fn store_h2_sender(&self, host: &str, net_gen: u64, sender: H2Sender) -> Arc<AtomicU64> {
-        self.store_h2_sender_mode(host, net_gen, false, &SystemProxySpec::Direct, sender)
+    fn store_h2_sender(
+        &self,
+        host: &str,
+        net_gen: u64,
+        edge_ip: Option<Ipv4Addr>,
+        sender: H2Sender,
+    ) -> Arc<AtomicU64> {
+        self.store_h2_sender_entry(host, net_gen, false, &SystemProxySpec::Direct, edge_ip, sender)
     }
 
     fn store_h2_sender_mode(
@@ -525,6 +551,18 @@ impl UpstreamPool {
         net_gen: u64,
         system_bridge: bool,
         proxy_spec: &SystemProxySpec,
+        sender: H2Sender,
+    ) -> Arc<AtomicU64> {
+        self.store_h2_sender_entry(host, net_gen, system_bridge, proxy_spec, None, sender)
+    }
+
+    fn store_h2_sender_entry(
+        &self,
+        host: &str,
+        net_gen: u64,
+        system_bridge: bool,
+        proxy_spec: &SystemProxySpec,
+        edge_ip: Option<Ipv4Addr>,
         sender: H2Sender,
     ) -> Arc<AtomicU64> {
         let key = PoolKey {
@@ -539,6 +577,7 @@ impl UpstreamPool {
             PooledH2Entry {
                 sender,
                 last_used_epoch_ms: Arc::clone(&last_used),
+                edge_ip,
             },
         );
         last_used
@@ -574,6 +613,14 @@ impl UpstreamPool {
 
     pub fn clear_h2_pool(&self) {
         self.h2_pool.lock().clear();
+    }
+
+    /// Drops only the EchDirect pooled sessions pinned to `edge_ip` (a rotated-away sticky IP),
+    /// leaving sessions to other edges and every system-route session untouched.
+    pub fn evict_h2_senders_for_edge_ip(&self, edge_ip: Ipv4Addr) {
+        self.h2_pool
+            .lock()
+            .retain(|k, entry| k.system_bridge || entry.edge_ip != Some(edge_ip));
     }
 
     async fn connect_and_send_with_hedge(
@@ -625,6 +672,7 @@ impl UpstreamPool {
                     .establish_tls_ech_with_hedge(host, effective_hedge_delay)
                     .await?;
                 let net_gen = conn.network_gen;
+                let edge_ip = conn.edge_ip;
                 let alpn = conn
                     .tls
                     .ssl()
@@ -684,7 +732,8 @@ impl UpstreamPool {
                             return Err("h2 sender ready timeout".to_string());
                         }
                     }
-                    let last_used = self.store_h2_sender(&clean_host, net_gen, sender.clone());
+                    let last_used =
+                        self.store_h2_sender(&clean_host, net_gen, edge_ip, sender.clone());
                     EstablishedSender::H2(sender, last_used)
                 } else {
                     EstablishedSender::H1(conn)
@@ -705,8 +754,10 @@ impl UpstreamPool {
                         Err(format!("h2 send: {e}"))
                     }
                     Err(_) => {
+                        // TLS + H2 to this edge just succeeded, so a response-header timeout is a
+                        // slow origin (peak /search, big topics), not a dead edge: never rotate the
+                        // sticky IP for it. Only connect/TLS/session-setup failures rotate.
                         self.evict_h2_sender(&clean_host);
-                        self.rotate_sticky_on_failure(&req_path).await;
                         Err("h2 send timeout".to_string())
                     }
                 }
@@ -742,7 +793,7 @@ impl UpstreamPool {
                     Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
                     Ok(Err(e)) => Err(format!("http1 send: {e}")),
                     Err(_) => {
-                        self.rotate_sticky_on_failure(&req_path).await;
+                        // Slow origin on a freshly established connection; see the H2 branch.
                         Err("http1 send timeout".to_string())
                     }
                 }
@@ -923,7 +974,7 @@ impl UpstreamPool {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = cfg.add_application_settings(b"h2");
-            cfg.set_alps_use_new_codepoint(true);
+            cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(self.chromium_major));
         }
         cfg.set_enable_ech_grease(true);
 
@@ -952,6 +1003,7 @@ impl UpstreamPool {
         Ok(EstablishedTls {
             tls,
             network_gen: net_gen,
+            edge_ip: None,
         })
     }
 
@@ -968,65 +1020,67 @@ impl UpstreamPool {
     async fn connect_single_tls_ech(
         &self,
         host: &str,
+        edge_ip: Option<Ipv4Addr>,
         dial_addr: SocketAddr,
         ech_list: &[u8],
         tls_handshake_timeout: Duration,
     ) -> Result<EstablishedTls, SingleHandshakeError> {
-        let net_gen = net_bind::network_gen();
-        let (tcp, _bound) = net_bind::connect_tcp(dial_addr, UPSTREAM_TCP_CONNECT_TIMEOUT)
-            .await
-            .map_err(|e| SingleHandshakeError::Tcp(e.to_string()))?;
+        handshake_tls_ech(
+            &self.connector,
+            self.chromium_major,
+            host,
+            edge_ip,
+            dial_addr,
+            ech_list,
+            tls_handshake_timeout,
+            true,
+        )
+        .await
+    }
 
-        let mut cfg = self
-            .connector
-            .configure()
-            .map_err(|e| SingleHandshakeError::Tls(format!("connector configure: {e}")))?;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = cfg.add_application_settings(b"h2");
-            cfg.set_alps_use_new_codepoint(true);
+    /// After a hedged backup out-raced a still-pending primary, re-checks the primary edge with a
+    /// fresh handshake in the background (at most one at a time). Only a real failure or timeout
+    /// promotes the backup and degrades the primary; a slow-but-healthy primary keeps sticky.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_hedged_primary_check(
+        &self,
+        host: &str,
+        primary_v4: Ipv4Addr,
+        primary_dial: SocketAddr,
+        ech_list: &[u8],
+        tls_handshake_timeout: Duration,
+        backup_v4: Ipv4Addr,
+        lookup_gen: u64,
+    ) {
+        if self.hedged_primary_check_in_flight.swap(true, Ordering::AcqRel) {
+            return;
         }
-        if !ech_list.is_empty() {
-            cfg.set_ech_config_list(ech_list)
-                .map_err(|e| SingleHandshakeError::Tls(format!("set_ech_config_list: {e}")))?;
-        } else {
-            cfg.set_enable_ech_grease(true);
-        }
-
-        let ssl = cfg
-            .into_ssl(host)
-            .map_err(|e| SingleHandshakeError::Tls(format!("into_ssl({host}): {e}")))?;
-        let mut tls = SslStream::new(ssl, tcp)
-            .map_err(|e| SingleHandshakeError::Tls(format!("ssl stream: {e}")))?;
-
-        match timeout(tls_handshake_timeout, Pin::new(&mut tls).connect()).await {
-            Ok(Ok(())) => {
-                let accepted = tls.ssl().ech_accepted();
-                LAST_ECH_ACCEPTED.store(accepted, Ordering::Relaxed);
-                if accepted {
-                    ECH_HANDSHAKE_COUNT.fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(EstablishedTls {
-                    tls,
-                    network_gen: net_gen,
-                })
+        let connector = Arc::clone(&self.connector);
+        let doh = Arc::clone(&self.doh);
+        let in_flight = Arc::clone(&self.hedged_primary_check_in_flight);
+        let chromium_major = self.chromium_major;
+        let host = host.to_string();
+        let ech_list = ech_list.to_vec();
+        tokio::spawn(async move {
+            let res = handshake_tls_ech(
+                &connector,
+                chromium_major,
+                &host,
+                Some(primary_v4),
+                primary_dial,
+                &ech_list,
+                tls_handshake_timeout,
+                false,
+            )
+            .await;
+            // ECH_REJECTED proves the edge answers; config staleness is fixed via retry_configs.
+            let primary_failed =
+                matches!(res, Err(ref e) if !matches!(e, SingleHandshakeError::EchRejected { .. }));
+            if primary_failed && net_bind::network_gen() == lookup_gen {
+                doh.promote_sticky_ip(primary_v4, backup_v4).await;
             }
-            Ok(Err(err)) => {
-                // CRITICAL: BoringSSL asserts / returns a 5-byte syntax-error placeholder if
-                // `SSL_get0_ech_retry_configs` is called for anything other than `SSL_R_ECH_REJECTED`.
-                if is_ech_rejected_error(&err) && tls.ssl().get_ech_name_override().is_some() {
-                    if let Some(retry) = tls.ssl().get_ech_retry_configs() {
-                        if is_valid_ech_config_list(retry) {
-                            return Err(SingleHandshakeError::EchRejected {
-                                retry_configs: retry.to_vec(),
-                            });
-                        }
-                    }
-                }
-                Err(SingleHandshakeError::Tls(err.to_string()))
-            }
-            Err(_) => Err(SingleHandshakeError::TlsTimeout),
-        }
+            in_flight.store(false, Ordering::Release);
+        });
     }
 
     async fn establish_tls_ech_with_hedge(
@@ -1108,10 +1162,15 @@ impl UpstreamPool {
             };
 
             let outcome = if let Some(backup_v4) = hedged_backup_ip {
+                let primary_v4 = match target_addr.ip() {
+                    IpAddr::V4(v4) => v4,
+                    IpAddr::V6(_) => backup_v4,
+                };
                 let backup_dial = self.map_dial_addr(SocketAddr::new(IpAddr::V4(backup_v4), 443));
                 let ech_ref = ech_list.as_slice();
                 let mut primary_fut = Box::pin(self.connect_single_tls_ech(
                     host,
+                    Some(primary_v4),
                     dial_addr,
                     ech_ref,
                     tls_handshake_timeout,
@@ -1122,6 +1181,7 @@ impl UpstreamPool {
                         // Primary stalled past hedge delay: race ongoing primary against backup Anycast IP
                         let mut backup_fut = Box::pin(self.connect_single_tls_ech(
                             host,
+                            Some(backup_v4),
                             backup_dial,
                             ech_ref,
                             tls_handshake_timeout,
@@ -1129,9 +1189,10 @@ impl UpstreamPool {
                         tokio::select! {
                             primary_res = &mut primary_fut => match primary_res {
                                 Ok(conn) => Ok(conn),
+                                // The primary actually failed (error/timeout): the backup earns sticky.
                                 Err(primary_err) => match backup_fut.await {
                                     Ok(conn) => {
-                                        self.doh.promote_sticky_ip(backup_v4).await;
+                                        self.doh.promote_sticky_ip(primary_v4, backup_v4).await;
                                         Ok(conn)
                                     }
                                     Err(_) => Err(primary_err),
@@ -1139,7 +1200,18 @@ impl UpstreamPool {
                             },
                             backup_res = &mut backup_fut => match backup_res {
                                 Ok(conn) => {
-                                    self.doh.promote_sticky_ip(backup_v4).await;
+                                    // The backup was merely faster; the primary has not failed. Serve
+                                    // this connection from the backup but keep the sticky IP, and let
+                                    // an independent check decide whether the primary is really bad.
+                                    self.spawn_hedged_primary_check(
+                                        host,
+                                        primary_v4,
+                                        dial_addr,
+                                        &ech_list,
+                                        tls_handshake_timeout,
+                                        backup_v4,
+                                        lookup_gen,
+                                    );
                                     Ok(conn)
                                 }
                                 Err(_) => primary_fut.await,
@@ -1148,7 +1220,11 @@ impl UpstreamPool {
                     }
                 }
             } else {
-                self.connect_single_tls_ech(host, dial_addr, &ech_list, tls_handshake_timeout)
+                let edge_ip = match target_addr.ip() {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                };
+                self.connect_single_tls_ech(host, edge_ip, dial_addr, &ech_list, tls_handshake_timeout)
                     .await
             };
 
@@ -1205,6 +1281,79 @@ impl UpstreamPool {
     }
 }
 
+/// One TCP + BoringSSL TLS 1.3 (+ECH) handshake to `dial_addr`. `record_stats` is false for
+/// background edge-health verifications so they do not skew the ECH handshake counters.
+#[allow(clippy::too_many_arguments)]
+async fn handshake_tls_ech(
+    connector: &SslConnector,
+    #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_variables))]
+    chromium_major: u32,
+    host: &str,
+    edge_ip: Option<Ipv4Addr>,
+    dial_addr: SocketAddr,
+    ech_list: &[u8],
+    tls_handshake_timeout: Duration,
+    record_stats: bool,
+) -> Result<EstablishedTls, SingleHandshakeError> {
+    let net_gen = net_bind::network_gen();
+    let (tcp, _bound) = net_bind::connect_tcp(dial_addr, UPSTREAM_TCP_CONNECT_TIMEOUT)
+        .await
+        .map_err(|e| SingleHandshakeError::Tcp(e.to_string()))?;
+
+    let mut cfg = connector
+        .configure()
+        .map_err(|e| SingleHandshakeError::Tls(format!("connector configure: {e}")))?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = cfg.add_application_settings(b"h2");
+        cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(chromium_major));
+    }
+    if !ech_list.is_empty() {
+        cfg.set_ech_config_list(ech_list)
+            .map_err(|e| SingleHandshakeError::Tls(format!("set_ech_config_list: {e}")))?;
+    } else {
+        cfg.set_enable_ech_grease(true);
+    }
+
+    let ssl = cfg
+        .into_ssl(host)
+        .map_err(|e| SingleHandshakeError::Tls(format!("into_ssl({host}): {e}")))?;
+    let mut tls = SslStream::new(ssl, tcp)
+        .map_err(|e| SingleHandshakeError::Tls(format!("ssl stream: {e}")))?;
+
+    match timeout(tls_handshake_timeout, Pin::new(&mut tls).connect()).await {
+        Ok(Ok(())) => {
+            if record_stats {
+                let accepted = tls.ssl().ech_accepted();
+                LAST_ECH_ACCEPTED.store(accepted, Ordering::Relaxed);
+                if accepted {
+                    ECH_HANDSHAKE_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Ok(EstablishedTls {
+                tls,
+                network_gen: net_gen,
+                edge_ip,
+            })
+        }
+        Ok(Err(err)) => {
+            // CRITICAL: BoringSSL asserts / returns a 5-byte syntax-error placeholder if
+            // `SSL_get0_ech_retry_configs` is called for anything other than `SSL_R_ECH_REJECTED`.
+            if is_ech_rejected_error(&err) && tls.ssl().get_ech_name_override().is_some() {
+                if let Some(retry) = tls.ssl().get_ech_retry_configs() {
+                    if is_valid_ech_config_list(retry) {
+                        return Err(SingleHandshakeError::EchRejected {
+                            retry_configs: retry.to_vec(),
+                        });
+                    }
+                }
+            }
+            Err(SingleHandshakeError::Tls(err.to_string()))
+        }
+        Err(_) => Err(SingleHandshakeError::TlsTimeout),
+    }
+}
+
 enum SingleHandshakeError {
     Tcp(String),
     EchRejected { retry_configs: Vec<u8> },
@@ -1215,6 +1364,8 @@ enum SingleHandshakeError {
 struct EstablishedTls {
     tls: SslStream<tokio::net::TcpStream>,
     network_gen: u64,
+    /// Logical (pre test-mapping) IPv4 edge this connection reached, for EchDirect pooling.
+    edge_ip: Option<Ipv4Addr>,
 }
 
 static CHROMIUM_MAJOR_VERSION: AtomicU32 = AtomicU32::new(0);
@@ -1241,14 +1392,17 @@ pub fn chromium_tls_profile(major: u32) -> (bool, &'static str) {
     (permute, curves)
 }
 
-fn build_chromium_connector_builder(
-    extra_ca: Option<&X509>,
-) -> Result<SslConnectorBuilder, String> {
-    build_chromium_connector_builder_for_major(extra_ca, chromium_major_version())
+/// Whether the emulated Chromium sends ALPS with the new codepoint (`17613`) instead of the
+/// legacy one (`17513`). Chromium flipped the default in M134 (commit `90243a74`, "Enable Alps new
+/// codepoint as default"); a WebView 110–133 that advertised the new codepoint would produce a JA4
+/// that matches no real Chrome of the version its UA reports. `0` = unknown, treated as modern.
+pub fn chromium_alps_use_new_codepoint(major: u32) -> bool {
+    major == 0 || major >= 134
 }
 
 fn build_chromium_connector_builder_for_major(
     extra_ca: Option<&X509>,
+    #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_variables))]
     chromium_major: u32,
 ) -> Result<SslConnectorBuilder, String> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())
@@ -1412,6 +1566,13 @@ mod tests {
         assert_eq!(chromium_tls_profile(124), (true, "X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(116), (true, "X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(103), (false, "X25519:P-256:P-384"));
+
+        assert!(chromium_alps_use_new_codepoint(0));
+        assert!(chromium_alps_use_new_codepoint(134));
+        assert!(chromium_alps_use_new_codepoint(159));
+        assert!(!chromium_alps_use_new_codepoint(133));
+        assert!(!chromium_alps_use_new_codepoint(124));
+        assert!(!chromium_alps_use_new_codepoint(110));
 
         for major in [0u32, 159, 131, 124, 116, 103] {
             let builder = build_chromium_connector_builder_for_major(None, major);
