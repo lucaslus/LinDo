@@ -5714,10 +5714,27 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = handle.try_state::<Arc<BridgeEngine>>() {
-                    let (unread, saved_icon) = {
+                    let (unread, saved_icon, ech_mode_pref) = {
                         let st = eng.state.lock().unwrap();
-                        (message_badge(&st), normalize_app_icon(&st.preferences.app_icon))
+                        (
+                            message_badge(&st),
+                            normalize_app_icon(&st.preferences.app_icon),
+                            st.preferences.ech_routing_mode.clone(),
+                        )
                     };
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mode = ech_desktop::EchRoutingMode::from_pref(&ech_mode_pref);
+                        if let Ok(snap) = tauri::async_runtime::spawn_blocking(move || {
+                            ech_desktop::reconcile_with_mode(mode)
+                        })
+                        .await
+                        {
+                            ech_desktop::notify_ui_ech_updated(&handle, &snap);
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = ech_mode_pref;
                     if saved_icon != "classic_amber" {
                         if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
                             let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));

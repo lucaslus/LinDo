@@ -184,7 +184,7 @@ interface TopicReaderPaneProps {
   onToggleSummaryFilter?: () => void;
   onAppendPosts: (posts: PostItemModel[], position: "before" | "after" | "replace") => void;
   onUpdateDetail?: (updater: (prev: TopicDetailModel) => TopicDetailModel) => void;
-  onRemovePost?: (postId: number) => void;
+  onRemovePost?: (postId: number, parentFloor?: number) => void;
   onOpenComposer: (req: ComposerLaunchRequest) => void;
   onInspectUser: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
@@ -296,8 +296,21 @@ export function middleGapsByNextPost(stream: number[], posts: PostItemModel[], o
 
 function mergeInlineReplies(local: PostItemModel[], fetched?: PostItemModel[]): PostItemModel[] {
   if (!fetched?.length) return local;
-  const byId = new Map(local.map(reply => [reply.id, reply]));
-  for (const reply of fetched) byId.set(reply.id, reply);
+  const byId = new Map(fetched.map(reply => [reply.id, reply]));
+  for (const reply of local) {
+    const prev = byId.get(reply.id);
+    byId.set(
+      reply.id,
+      prev
+        ? {
+            ...prev,
+            ...reply,
+            canEdit: Boolean(reply.canEdit || prev.canEdit),
+            canDelete: Boolean(reply.canDelete || prev.canDelete),
+          }
+        : reply
+    );
+  }
   return [...byId.values()].sort((a, b) => a.postNumber - b.postNumber);
 }
 
@@ -1565,6 +1578,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [copiedFloorId, setCopiedFloorId] = useState<number | null>(null);
   const [copiedContentFloorId, setCopiedContentFloorId] = useState<number | null>(null);
   const [deletingPost, setDeletingPost] = useState<PostItemModel | null>(null);
+  const deletingParentFloorRef = useRef<number | undefined>(undefined);
   const [loadingOpEdit, setLoadingOpEdit] = useState(false);
   const activeTopicIdRef = useRef<number>(summary?.id ?? 0);
   activeTopicIdRef.current = summary?.id ?? 0;
@@ -7047,7 +7061,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                   className="lindo-cooked lindo-cooked-reply lindo-cooked-inline mt-1 text-[13.5px]"
                                 />
 
-                                <div className="mt-1.5 flex items-center justify-end gap-2">
+                                <div className="mt-1.5 flex items-center justify-end gap-1.5">
                                   {(() => {
                                     const repIsOwn = isPostOwnedByCurrentUser(rep, currentUser);
                                     const repReactionBlocked = isPostReactionBlocked({
@@ -7057,100 +7071,426 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     });
                                     const repDisabled =
                                       repReactionBlocked || pendingReactionPostIds.has(rep.id);
-                                    return (
-                                      <button
-                                        type="button"
-                                        data-reply-like-btn={rep.id}
-                                        title={
-                                          repIsOwn
-                                            ? "不能给自己的回复点赞"
-                                            : repReactionBlocked
-                                              ? "当前回复暂不可点赞"
-                                              : rep.liked
-                                                ? "取消赞"
-                                                : "赞"
-                                        }
-                                        disabled={repDisabled}
-                                        aria-disabled={repDisabled}
-                                        onClick={async () => {
-                                          if (repReactionBlocked) return;
-                                          if (!isAuthorized) {
-                                            onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
-                                            return;
+                                    const repIsCopyOpen = activeFloorCopyPostId === rep.id;
+                                    const repIsMoreOpen = activeFloorMorePostId === rep.id;
+                                    const repCanDelete =
+                                      rep.postNumber > 1 &&
+                                      !rep.isDeletedTombstone &&
+                                      Boolean(rep.canDelete);
+                                    const repCanEdit =
+                                      !rep.isDeletedTombstone &&
+                                      Boolean((rep.canEdit || repIsOwn) && rep.canEdit);
+                                    const quoteThisInlineReply = () => {
+                                      const repMeta = extractPostReplyPreview(rep.id, rep.cookedHtml);
+                                      const plain = repMeta.snippet.slice(0, 180);
+                                      if (!isAuthorized) {
+                                        onRequestGuestLogin(
+                                          "登录后引用并回复",
+                                          "登录后回到原楼层",
+                                          {
+                                            kind: "reply",
+                                            topic: summary.id,
+                                            floor: rep.postNumber,
+                                            post: rep.id,
+                                            quote: plain,
                                           }
-                                          if (pendingReactionPostsRef.current.has(rep.id)) return;
-                                          pendingReactionPostsRef.current.add(rep.id);
-                                          setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
-                                          const prevLiked = rep.liked;
-                                          const nextLiked = !prevLiked;
-                                          const delta = nextLiked ? 1 : -1;
-                                          setExpandedRepliesMap((prev) => ({
-                                            ...prev,
-                                            [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                              item.id === rep.id
-                                                ? {
-                                                    ...item,
-                                                    liked: nextLiked,
-                                                    likeCount: Math.max(0, item.likeCount + delta),
-                                                  }
-                                                : item
-                                            ),
-                                          }));
-                                          try {
-                                            const updated = await togglePostReaction(rep.id, "heart");
-                                            if (updated) {
-                                              onAppendPosts([updated], "after");
-                                              setExpandedRepliesMap((prev) => ({
-                                                ...prev,
-                                                [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                                  item.id === rep.id ? updated : item
-                                                ),
-                                              }));
+                                        );
+                                        return;
+                                      }
+                                      onOpenComposer({
+                                        action: "REPLY",
+                                        topicId: summary.id,
+                                        topicTitle: detail?.title || summary.title,
+                                        replyToPostNumber: rep.postNumber,
+                                        replyToUsername: rep.username,
+                                        replyToDisplayName: rep.displayName,
+                                        replyToAvatarTemplate: rep.avatarTemplate,
+                                        replyToAnimatedAvatar: rep.animatedAvatar,
+                                        replyToSnippet: plain,
+                                        replyQuote: `[quote="${rep.username}, post:${rep.postNumber}, topic:${summary.id}"]\n${plain}\n[/quote]\n`,
+                                      });
+                                    };
+                                    const openInlineBookmarkEditor = () => {
+                                      setBookmarkModalTarget({
+                                        postId: rep.id,
+                                        postNumber: rep.postNumber,
+                                        bookmarkableType: "Post",
+                                        isTopicLevel: false,
+                                        isCurrentlyBookmarked: Boolean(rep.bookmarked),
+                                        existingBookmarkId: rep.bookmarkId,
+                                        initialName: rep.bookmarkName,
+                                        initialReminderAt: rep.bookmarkReminderAt,
+                                        postSnapshot: rep,
+                                      });
+                                    };
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          data-reply-like-btn={rep.id}
+                                          title={
+                                            repIsOwn
+                                              ? "不能给自己的回复点赞"
+                                              : repReactionBlocked
+                                                ? "当前回复暂不可点赞"
+                                                : rep.liked
+                                                  ? "取消赞"
+                                                  : "赞"
+                                          }
+                                          disabled={repDisabled}
+                                          aria-disabled={repDisabled}
+                                          onClick={async () => {
+                                            if (repReactionBlocked) return;
+                                            if (!isAuthorized) {
+                                              onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
+                                              return;
                                             }
-                                          } catch (err) {
+                                            if (pendingReactionPostsRef.current.has(rep.id)) return;
+                                            pendingReactionPostsRef.current.add(rep.id);
+                                            setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
+                                            const prevLiked = rep.liked;
+                                            const nextLiked = !prevLiked;
+                                            const delta = nextLiked ? 1 : -1;
                                             setExpandedRepliesMap((prev) => ({
                                               ...prev,
                                               [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
                                                 item.id === rep.id
                                                   ? {
                                                       ...item,
-                                                      liked: prevLiked,
-                                                      likeCount: Math.max(0, item.likeCount - delta),
+                                                      liked: nextLiked,
+                                                      likeCount: Math.max(0, item.likeCount + delta),
                                                     }
                                                   : item
                                               ),
                                             }));
-                                            setToastMsg(
-                                              err instanceof Error ? err.message : "操作失败，请稍后重试"
-                                            );
-                                          } finally {
-                                            pendingReactionPostsRef.current.delete(rep.id);
-                                            setPendingReactionPostIds((prev) => {
-                                              const next = new Set(prev);
-                                              next.delete(rep.id);
-                                              return next;
-                                            });
-                                          }
-                                        }}
-                                        className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums ${
-                                          repReactionBlocked
-                                            ? "cursor-default opacity-35"
-                                            : "lindo-interactive cursor-pointer"
-                                        }`}
-                                        style={{
-                                          color:
-                                            rep.liked && !repReactionBlocked
-                                              ? "#F43F5E"
-                                              : "var(--ink-tertiary)",
-                                        }}
-                                      >
-                                        {rep.liked ? (
-                                          <LinDoIcons.HeartFilled size={13} />
-                                        ) : (
-                                          <LinDoIcons.Heart size={13} />
-                                        )}
-                                        {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
-                                      </button>
+                                            try {
+                                              const updated = await togglePostReaction(rep.id, "heart");
+                                              if (updated) {
+                                                onAppendPosts([updated], "after");
+                                                setExpandedRepliesMap((prev) => ({
+                                                  ...prev,
+                                                  [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                    item.id === rep.id ? updated : item
+                                                  ),
+                                                }));
+                                              }
+                                            } catch (err) {
+                                              setExpandedRepliesMap((prev) => ({
+                                                ...prev,
+                                                [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                  item.id === rep.id
+                                                    ? {
+                                                        ...item,
+                                                        liked: prevLiked,
+                                                        likeCount: Math.max(0, item.likeCount - delta),
+                                                      }
+                                                    : item
+                                                ),
+                                              }));
+                                              setToastMsg(
+                                                err instanceof Error ? err.message : "操作失败，请稍后重试"
+                                              );
+                                            } finally {
+                                              pendingReactionPostsRef.current.delete(rep.id);
+                                              setPendingReactionPostIds((prev) => {
+                                                const next = new Set(prev);
+                                                next.delete(rep.id);
+                                                return next;
+                                              });
+                                            }
+                                          }}
+                                          className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums ${
+                                            repReactionBlocked
+                                              ? "cursor-default opacity-35"
+                                              : "lindo-interactive cursor-pointer"
+                                          }`}
+                                          style={{
+                                            color:
+                                              rep.liked && !repReactionBlocked
+                                                ? "#F43F5E"
+                                                : "var(--ink-tertiary)",
+                                          }}
+                                        >
+                                          {rep.liked ? (
+                                            <LinDoIcons.HeartFilled size={13} />
+                                          ) : (
+                                            <LinDoIcons.Heart size={13} />
+                                          )}
+                                          {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
+                                        </button>
+
+                                        {/* 快捷复制此嵌套回复内容（纯文本 / Markdown） */}
+                                        <div data-floor-popover="true" className="relative">
+                                          <button
+                                            type="button"
+                                            data-inline-reply-copy-btn={rep.postNumber}
+                                            title="复制此回复内容"
+                                            aria-label="复制此回复内容"
+                                            aria-expanded={repIsCopyOpen}
+                                            onClick={(e) => {
+                                              const btnEl = e.currentTarget;
+                                              setActiveReactionPickerPostId(null);
+                                              setActiveFloorMorePostId(null);
+                                              setActiveFloorCopyPostId((prev) => {
+                                                if (prev === rep.id) {
+                                                  floorPopoverAnchorRef.current = null;
+                                                  setFloorPopoverAnchorRect(null);
+                                                  return null;
+                                                }
+                                                floorPopoverAnchorRef.current = btnEl;
+                                                setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                                return rep.id;
+                                              });
+                                            }}
+                                            className="lindo-interactive inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                                            style={{
+                                              color:
+                                                repIsCopyOpen || copiedContentFloorId === rep.id
+                                                  ? "var(--brand-gold)"
+                                                  : "var(--ink-tertiary)",
+                                            }}
+                                          >
+                                            {copiedContentFloorId === rep.id ? (
+                                              <LinDoIcons.Check size={13} />
+                                            ) : (
+                                              <LinDoIcons.Copy size={13} />
+                                            )}
+                                          </button>
+                                          {repIsCopyOpen && typeof document !== "undefined" && createPortal(
+                                            <div
+                                              data-floor-popover="true"
+                                              data-floor-copy-menu={rep.id}
+                                              className="w-[158px] rounded-xl p-1.5 shadow-2xl"
+                                              style={{
+                                                ...computeFloorPopoverStyle(floorPopoverAnchorRect, 158),
+                                                height: "auto",
+                                                backgroundColor: "var(--card-surface)",
+                                                border: "0.5px solid var(--hairline)",
+                                              }}
+                                            >
+                                              <button
+                                                type="button"
+                                                data-testid="floor-copy-plain-btn"
+                                                onClick={() => {
+                                                  setActiveFloorCopyPostId(null);
+                                                  void copyTextSafely(cookedHtmlToPlainText(rep.cookedHtml));
+                                                  setCopiedContentFloorId(rep.id);
+                                                  setToastMsg("已复制本楼纯文本");
+                                                  setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Copy size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制纯文本</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                data-testid="floor-copy-markdown-btn"
+                                                onClick={() => {
+                                                  setActiveFloorCopyPostId(null);
+                                                  void copyTextSafely(cookedHtmlToMarkdown(rep.cookedHtml));
+                                                  setCopiedContentFloorId(rep.id);
+                                                  setToastMsg("已复制本楼 Markdown");
+                                                  setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.FileText size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制 Markdown</span>
+                                              </button>
+                                            </div>,
+                                            document.body
+                                          )}
+                                        </div>
+
+                                        {/* 更多回复操作（`⋯`：引用 / 收藏 / 表态成员 / 复制链接 / 编辑 / 举报 / 删除） */}
+                                        <div data-floor-popover="true" className="relative">
+                                          <button
+                                            type="button"
+                                            data-inline-reply-more-btn={rep.postNumber}
+                                            title="更多回复操作"
+                                            aria-label="更多回复操作"
+                                            aria-expanded={repIsMoreOpen}
+                                            onClick={(e) => {
+                                              const btnEl = e.currentTarget;
+                                              setActiveReactionPickerPostId(null);
+                                              setActiveFloorCopyPostId(null);
+                                              setActiveFloorMorePostId((prev) => {
+                                                if (prev === rep.id) {
+                                                  floorPopoverAnchorRef.current = null;
+                                                  setFloorPopoverAnchorRect(null);
+                                                  return null;
+                                                }
+                                                floorPopoverAnchorRef.current = btnEl;
+                                                setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                                return rep.id;
+                                              });
+                                            }}
+                                            className="lindo-interactive inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                                            style={{
+                                              color:
+                                                repIsMoreOpen || copiedFloorId === rep.id
+                                                  ? "var(--brand-gold)"
+                                                  : "var(--ink-tertiary)",
+                                            }}
+                                          >
+                                            {copiedFloorId === rep.id ? (
+                                              <LinDoIcons.Check size={13.5} />
+                                            ) : (
+                                              <LinDoIcons.MoreHoriz size={14} />
+                                            )}
+                                          </button>
+                                          {repIsMoreOpen && typeof document !== "undefined" && createPortal(
+                                            <div
+                                              data-floor-popover="true"
+                                              data-floor-more-menu={rep.id}
+                                              className="w-[164px] rounded-xl p-1.5 shadow-2xl"
+                                              style={{
+                                                ...computeFloorPopoverStyle(floorPopoverAnchorRect, 164),
+                                                height: "auto",
+                                                backgroundColor: "var(--card-surface)",
+                                                border: "0.5px solid var(--hairline)",
+                                              }}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  quoteThisInlineReply();
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Quote size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>引用本楼</span>
+                                              </button>
+
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  if (!isAuthorized) {
+                                                    onRequestGuestLogin(
+                                                      "登录后收藏回复",
+                                                      "可在我的书签随时直达该楼层并设置提醒"
+                                                    );
+                                                    return;
+                                                  }
+                                                  openInlineBookmarkEditor();
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                {rep.bookmarked ? (
+                                                  <LinDoIcons.BookmarkFilled size={15} style={{ color: "var(--brand-gold)" }} />
+                                                ) : (
+                                                  <LinDoIcons.Bookmark size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                )}
+                                                <span>{rep.bookmarked ? "编辑书签提醒" : "收藏并设提醒"}</span>
+                                              </button>
+
+                                              {(rep.reactions.length > 0 || rep.likeCount > 0) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    setReactionUsersModal({
+                                                      postId: rep.id,
+                                                      initialReactionId: rep.reactions[0]?.id ?? "heart",
+                                                    });
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Users size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>查看表态成员</span>
+                                                </button>
+                                              )}
+
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  void copyTextSafely(
+                                                    `https://linux.do/t/topic/${summary.id}/${rep.postNumber}`
+                                                  );
+                                                  setCopiedFloorId(rep.id);
+                                                  setTimeout(() => setCopiedFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Link size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制链接</span>
+                                              </button>
+
+                                              {repCanEdit && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    onOpenComposer({
+                                                      action: "EDIT",
+                                                      topicId: summary.id,
+                                                      topicTitle: detail?.title || summary.title,
+                                                      postId: rep.id,
+                                                      postNumber: rep.postNumber,
+                                                      initialCategoryId: detail?.categoryId ?? summary.categoryId,
+                                                      isPrivateMessage: detail?.archetype === "private_message",
+                                                    });
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Edit size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>编辑回复</span>
+                                                </button>
+                                              )}
+
+                                              {!repIsOwn && !rep.isDeletedTombstone && !rep.isSmallAction && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    if (!isAuthorized) {
+                                                      onRequestGuestLogin(
+                                                        "登录后举报违规发言",
+                                                        "登录后可向社区版主反馈垃圾广告或不当内容"
+                                                      );
+                                                      return;
+                                                    }
+                                                    setFlaggingPost(rep);
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Flag size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>举报此楼</span>
+                                                </button>
+                                              )}
+
+                                              {repCanDelete && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    deletingParentFloorRef.current = post.postNumber;
+                                                    setDeletingPost(rep);
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "#EF4444" }}
+                                                >
+                                                  <LinDoIcons.Trash size={15} style={{ color: "#EF4444" }} />
+                                                  <span>删除回复</span>
+                                                </button>
+                                              )}
+                                            </div>,
+                                            document.body
+                                          )}
+                                        </div>
+                                      </>
                                     );
                                   })()}
 
@@ -8007,10 +8347,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               <div
                 data-testid="reader-vertical-floor-rail"
                 data-floor-navigation=""
-                className="pointer-events-auto flex w-[58px] flex-col items-center gap-1 px-1.5 py-2.5 select-none"
+                className="pointer-events-auto flex w-[64px] flex-col items-center gap-1.5 px-1.5 py-3 select-none"
                 style={{
                   height: "auto",
-                  borderRadius: 29,
+                  borderRadius: 32,
                   backdropFilter: "blur(18px) saturate(165%)",
                   WebkitBackdropFilter: "blur(18px) saturate(165%)",
                   backgroundColor: "color-mix(in srgb, var(--card-surface) 84%, transparent)",
@@ -8021,7 +8361,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => selectFloor(1)}
-                  className="lindo-interactive flex h-6 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
+                  className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11px] font-medium leading-none whitespace-nowrap cursor-pointer"
                   style={{
                     backgroundColor: "var(--subtle-surface)",
                     color: "var(--ink-secondary)",
@@ -8058,8 +8398,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         floorNavButtonRef.current?.focus();
                       }
                     }}
-                    className={`h-6 w-full min-w-0 rounded-lg bg-transparent px-1 text-center font-bold tabular-nums outline-none ${
-                      floorInputVal.length >= 5 ? "text-[9.5px]" : "text-[11px]"
+                    className={`h-[30px] w-full min-w-0 rounded-[10px] bg-transparent px-1 text-center font-bold leading-none tabular-nums outline-none ${
+                      floorInputVal.length >= 5
+                        ? "text-[10.5px]"
+                        : floorInputVal.length === 4
+                          ? "text-[11.5px]"
+                          : "text-[12.5px]"
                     }`}
                     style={{
                       backgroundColor: verticalRailInputFocused
@@ -8072,7 +8416,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     }}
                   />
                   <span
-                    className="text-[9.5px] leading-[11px]"
+                    className="mt-0.5 text-[10px] leading-[12px]"
                     style={{ color: "var(--ink-tertiary)" }}
                     aria-hidden="true"
                   >
@@ -8080,7 +8424,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   </span>
                   <span
                     data-testid="reader-vertical-floor-total"
-                    className={`${lastFloor >= 10000 ? "text-[9.5px]" : "text-[10.5px]"} leading-[13px] font-semibold tabular-nums whitespace-nowrap`}
+                    className={`${lastFloor >= 10000 ? "text-[10px]" : "text-[11px]"} leading-[14px] font-semibold tabular-nums whitespace-nowrap`}
                     style={{ color: "var(--ink-secondary)" }}
                   >
                     {lastFloor}
@@ -8093,7 +8437,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     data-testid="reader-vertical-floor-go-btn"
                     onClick={() => selectFloor(Number(floorInputVal))}
                     disabled={!validFloorTyped}
-                    className="lindo-interactive flex h-5 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10px] font-bold whitespace-nowrap cursor-pointer disabled:opacity-45"
+                    className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11.5px] font-bold leading-none whitespace-nowrap cursor-pointer disabled:opacity-45"
                     style={{
                       backgroundColor: "var(--active-chip-bg)",
                       color: "var(--active-chip-text)",
@@ -8215,7 +8559,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => selectFloor(lastFloor, "last")}
-                  className="lindo-interactive flex h-6 w-full min-w-0 items-center justify-center overflow-hidden rounded-full text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
+                  className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11px] font-medium leading-none whitespace-nowrap cursor-pointer"
                   style={{
                     backgroundColor: "var(--subtle-surface)",
                     color: "var(--ink-secondary)",
@@ -8346,13 +8690,52 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               detail="删除后将无法恢复该楼层内容。"
               confirmLabel="删除"
               destructive
-              onCancel={() => setDeletingPost(null)}
+              onCancel={() => {
+                deletingParentFloorRef.current = undefined;
+                setDeletingPost(null);
+              }}
               onConfirm={async () => {
                 const target = deletingPost;
+                const parentFloor =
+                  target.replyToPostNumber && target.replyToPostNumber > 0
+                    ? target.replyToPostNumber
+                    : deletingParentFloorRef.current;
+                deletingParentFloorRef.current = undefined;
                 setDeletingPost(null);
                 try {
                   await deletePostFloor(target.id);
-                  onRemovePost?.(target.id);
+                  const affectedParentIds = new Set<number>();
+                  setExpandedRepliesMap((prev) => {
+                    let changed = false;
+                    const next: Record<number, PostItemModel[]> = {};
+                    for (const [parentIdStr, list] of Object.entries(prev)) {
+                      const filtered = list.filter((item) => item.id !== target.id);
+                      if (filtered.length !== list.length) {
+                        changed = true;
+                        affectedParentIds.add(Number(parentIdStr));
+                      }
+                      next[Number(parentIdStr)] = filtered;
+                    }
+                    return changed ? next : prev;
+                  });
+                  if (parentFloor && parentFloor > 0) {
+                    const parentPost = detail?.posts.find((p) => p.postNumber === parentFloor);
+                    if (parentPost) affectedParentIds.add(parentPost.id);
+                  }
+                  if (affectedParentIds.size > 0) {
+                    setFetchedReplyCounts((prev) => {
+                      let changed = false;
+                      const next = { ...prev };
+                      for (const pid of affectedParentIds) {
+                        if (pid in next) {
+                          next[pid] = Math.max(0, next[pid] - 1);
+                          changed = true;
+                        }
+                      }
+                      return changed ? next : prev;
+                    });
+                  }
+                  onRemovePost?.(target.id, parentFloor);
                   setToastMsg("已删除该楼层");
                 } catch (e: any) {
                   setToastMsg(e?.message || "删除失败");
@@ -8510,18 +8893,30 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 ? detail?.posts.find((p) => p.id === bookmarkModalTarget.postId) ?? null
                 : firstPost);
             if (snap) {
-              onAppendPosts(
-                [
-                  {
-                    ...snap,
-                    bookmarked: Boolean(id),
-                    bookmarkId: id,
-                    bookmarkName: name,
-                    bookmarkReminderAt: reminderAt,
-                  },
-                ],
-                "after"
-              );
+              const updatedSnap: PostItemModel = {
+                ...snap,
+                bookmarked: Boolean(id),
+                bookmarkId: id,
+                bookmarkName: name,
+                bookmarkReminderAt: reminderAt,
+              };
+              onAppendPosts([updatedSnap], "after");
+              setExpandedRepliesMap((prev) => {
+                let changed = false;
+                const next: Record<number, PostItemModel[]> = {};
+                for (const [parentIdStr, list] of Object.entries(prev)) {
+                  const hasTarget = list.some((item) => item.id === updatedSnap.id);
+                  if (hasTarget) {
+                    changed = true;
+                    next[Number(parentIdStr)] = list.map((item) =>
+                      item.id === updatedSnap.id ? updatedSnap : item
+                    );
+                  } else {
+                    next[Number(parentIdStr)] = list;
+                  }
+                }
+                return changed ? next : prev;
+              });
             }
             if (bookmarkModalTarget.isTopicLevel || bookmarkModalTarget.postNumber === 1) {
               onUpdateDetail?.((prev) => ({

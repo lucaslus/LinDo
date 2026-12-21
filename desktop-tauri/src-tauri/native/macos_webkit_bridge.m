@@ -312,6 +312,74 @@ static void lindoWithHttpsRule(LindoHttpsRuleCallback callback) {
     }];
 }
 
+static NSSet<NSString *> *lindoWebKitTransportMetadataTypes(void) {
+    static NSSet<NSString *> *types = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SEL allPrivateSel = NSSelectorFromString(@"_allWebsiteDataTypesIncludingPrivate");
+        if ([WKWebsiteDataStore respondsToSelector:allPrivateSel]) {
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            id raw = [WKWebsiteDataStore performSelector:allPrivateSel];
+            #pragma clang diagnostic pop
+            if ([raw isKindOfClass:NSSet.class]) {
+                NSMutableSet<NSString *> *matched = [NSMutableSet new];
+                for (NSString *candidate in @[@"_WKWebsiteDataTypeHSTSCache", @"_WKWebsiteDataTypeAlternativeServices"]) {
+                    if ([(NSSet *)raw containsObject:candidate]) {
+                        [matched addObject:candidate];
+                    }
+                }
+                if (matched.count > 0) {
+                    types = [matched copy];
+                }
+            }
+        }
+    });
+    return types;
+}
+
+static void lindoPurgeWebKitHstsAndAltSvc(WKWebsiteDataStore *store, dispatch_block_t completion) {
+    NSSet<NSString *> *types = lindoWebKitTransportMetadataTypes();
+    if (!store || types.count == 0) {
+        if (completion) completion();
+        return;
+    }
+    [store removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{
+        if (!completion) return;
+        if ([NSThread isMainThread]) {
+            completion();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), completion);
+        }
+    }];
+}
+
+static BOOL gWebKitProxyBarrierPending = NO;
+static uint64_t gWebKitProxyBarrierGen = 0;
+static NSMutableArray<dispatch_block_t> *gWebKitProxyWaiters = nil;
+
+static void lindoFinishWebKitProxyBarrier(uint64_t gen) {
+    if (gen != gWebKitProxyBarrierGen) return;
+    gWebKitProxyBarrierPending = NO;
+    NSArray<dispatch_block_t> *waiters = gWebKitProxyWaiters;
+    gWebKitProxyWaiters = nil;
+    for (dispatch_block_t waiting in waiters) {
+        waiting();
+    }
+}
+
+static void lindoRunWhenWebKitProxyReady(dispatch_block_t block) {
+    if (!block) return;
+    if (!gWebKitProxyBarrierPending) {
+        block();
+        return;
+    }
+    if (!gWebKitProxyWaiters) {
+        gWebKitProxyWaiters = [NSMutableArray new];
+    }
+    [gWebKitProxyWaiters addObject:[block copy]];
+}
+
 static void lindoLoadProtectedRequest(WKWebView *view, NSURLRequest *request,
     void (^completed)(WKNavigation *, NSError *)) {
     lindoCancelProtectedRequest(view);
@@ -319,29 +387,40 @@ static void lindoLoadProtectedRequest(WKWebView *view, NSURLRequest *request,
         completed(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnsupportedURL userInfo:nil]);
         return;
     }
-    if ([request.URL.absoluteString isEqualToString:@"about:blank"] ||
-        objc_getAssociatedObject(view, &gHttpsRuleInstalledKey)) {
+    if ([request.URL.absoluteString isEqualToString:@"about:blank"]) {
         completed([view loadRequest:request], nil);
         return;
     }
     NSObject *token = [NSObject new];
     objc_setAssociatedObject(view, &gProtectedRequestKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak WKWebView *weakView = view;
-    lindoWithHttpsRule(^(WKContentRuleList *rule, NSError *error) {
-        WKWebView *current = weakView;
-        if (!current || objc_getAssociatedObject(current, &gProtectedRequestKey) != token) {
+    lindoRunWhenWebKitProxyReady(^{
+        WKWebView *readyView = weakView;
+        if (!readyView || objc_getAssociatedObject(readyView, &gProtectedRequestKey) != token) {
             completed(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]);
             return;
         }
-        lindoCancelProtectedRequest(current);
-        if (!rule) {
-            completed(nil, error ?: [NSError errorWithDomain:NSURLErrorDomain
-                code:NSURLErrorAppTransportSecurityRequiresSecureConnection userInfo:nil]);
+        if (objc_getAssociatedObject(readyView, &gHttpsRuleInstalledKey)) {
+            lindoCancelProtectedRequest(readyView);
+            completed([readyView loadRequest:request], nil);
             return;
         }
-        [current.configuration.userContentController addContentRuleList:rule];
-        objc_setAssociatedObject(current, &gHttpsRuleInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        completed([current loadRequest:request], nil);
+        lindoWithHttpsRule(^(WKContentRuleList *rule, NSError *error) {
+            WKWebView *current = weakView;
+            if (!current || objc_getAssociatedObject(current, &gProtectedRequestKey) != token) {
+                completed(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]);
+                return;
+            }
+            lindoCancelProtectedRequest(current);
+            if (!rule) {
+                completed(nil, error ?: [NSError errorWithDomain:NSURLErrorDomain
+                    code:NSURLErrorAppTransportSecurityRequiresSecureConnection userInfo:nil]);
+                return;
+            }
+            [current.configuration.userContentController addContentRuleList:rule];
+            objc_setAssociatedObject(current, &gHttpsRuleInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            completed([current loadRequest:request], nil);
+        });
     });
 }
 
@@ -372,10 +451,22 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];
                     gWebKitEchProxyPort = port;
+                    uint64_t seq = ++gWebKitProxyBarrierGen;
+                    gWebKitProxyBarrierPending = YES;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),
+                        dispatch_get_main_queue(), ^{
+                        lindoFinishWebKitProxyBarrier(seq);
+                    });
+                    lindoPurgeWebKitHstsAndAltSvc(store, ^{
+                        lindoFinishWebKitProxyBarrier(seq);
+                    });
+                    return;
                 }
             } else {
                 store.proxyConfigurations = @[];
             }
+            uint64_t seq = ++gWebKitProxyBarrierGen;
+            lindoFinishWebKitProxyBarrier(seq);
         }
     };
     if ([NSThread isMainThread]) {
@@ -1066,6 +1157,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property BOOL pendingHiddenRecoveryNeutralize;
 @property NSString *navigationError;
 @property WKNavigation *activeMainNavigation;
+@property NSURL *lastMainTargetUrl;
+@property BOOL retriedHstsSslOnce;
 @property BOOL observedMainFrameChallenge;
 // Navigation decisions only. Never collect frame URLs, query strings or page contents.
 @property NSUInteger subframeAllowed;
@@ -1670,6 +1763,10 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)nav {
     if (nav != self.activeMainNavigation) return;
     if (_progress) [_progress stopAnimation:nil];
+    if (gWebKitEchProxyPort > 0) {
+        // Clear any HSTS/Alt-Svc entry that an inherited pre-switch keep-alive socket may have written.
+        lindoPurgeWebKitHstsAndAltSvc(webView.configuration.websiteDataStore, nil);
+    }
     if (gEventReply) {
         sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"finished" }, nil);
     }
@@ -1722,12 +1819,40 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
     NSURL *recoverUrl = [NSURL URLWithString:@"https://linux.do/about"];
     if (recoverUrl) {
+        self.lastMainTargetUrl = recoverUrl;
+        self.retriedHstsSslOnce = NO;
         __weak typeof(self) weakSelf = self;
         lindoLoadProtectedRequest(webView, [NSURLRequest requestWithURL:recoverUrl], ^(WKNavigation *navigation, NSError *error) {
             if (navigation) weakSelf.activeMainNavigation = navigation;
             if (error && error.code != NSURLErrorCancelled) [weakSelf failNavigation:error];
         });
     }
+}
+- (BOOL)tryRecoverFromHstsSslError:(NSError *)error forNavigation:(WKNavigation *)nav webView:(WKWebView *)webView {
+    if (nav != self.activeMainNavigation || gWebKitEchProxyPort == 0 || self.retriedHstsSslOnce) {
+        return NO;
+    }
+    if (![error.domain isEqualToString:NSURLErrorDomain] || error.code != NSURLErrorSecureConnectionFailed) {
+        return NO;
+    }
+    NSURL *targetUrl = self.lastMainTargetUrl;
+    if (!targetUrl || !lindoIsProtectedNavigation(targetUrl) ||
+        [targetUrl.absoluteString isEqualToString:@"about:blank"]) {
+        return NO;
+    }
+    self.retriedHstsSslOnce = YES;
+    __weak typeof(self) weakSelf = self;
+    __weak WKWebView *weakWeb = webView;
+    lindoPurgeWebKitHstsAndAltSvc(webView.configuration.websiteDataStore, ^{
+        LindoBridgeHost *strongSelf = weakSelf;
+        WKWebView *strongWeb = weakWeb;
+        if (!strongSelf || !strongWeb || gWebKitEchProxyPort == 0) return;
+        lindoLoadProtectedRequest(strongWeb, [NSURLRequest requestWithURL:targetUrl], ^(WKNavigation *navigation, NSError *loadErr) {
+            if (navigation) strongSelf.activeMainNavigation = navigation;
+            if (loadErr && loadErr.code != NSURLErrorCancelled) [strongSelf failNavigation:loadErr];
+        });
+    });
+    return YES;
 }
 - (void)failNavigation:(NSError *)error {
     if (_progress) [_progress stopAnimation:nil];
@@ -1757,9 +1882,11 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
 }
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)nav withError:(NSError *)error {
+    if ([self tryRecoverFromHstsSslError:error forNavigation:nav webView:webView]) return;
     if (nav == self.activeMainNavigation) [self failNavigation:error];
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)nav withError:(NSError *)error {
+    if ([self tryRecoverFromHstsSslError:error forNavigation:nav webView:webView]) return;
     if (nav == self.activeMainNavigation) [self failNavigation:error];
 }
 
@@ -2551,11 +2678,19 @@ static void clearAccountSubdomains(WKWebsiteDataStore *data, dispatch_block_t do
 __attribute__((visibility("default"))) void lindo_bridge_command(long long request, const char *raw, LindoBridgeReply callback) {
     NSString *input = raw ? [NSString stringWithUTF8String:raw] : @"{}";
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gHost) gHost = [LindoBridgeHost new];
-        [gHost beginBridgeActivityForRequest:request];
         NSDictionary *c = [NSJSONSerialization JSONObjectWithData:[input dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         NSString *method = c[@"method"] ?: @"";
         NSDictionary *p = c[@"params"] ?: @{};
+
+        if ([method isEqualToString:@"setDockBadge"]) {
+            NSString *label = [p[@"label"] isKindOfClass:NSString.class] ? p[@"label"] : @"";
+            [NSApp.dockTile setBadgeLabel:label.length > 0 ? label : nil];
+            sendReply(callback, request, @{}, nil);
+            return;
+        }
+
+        if (!gHost) gHost = [LindoBridgeHost new];
+        [gHost beginBridgeActivityForRequest:request];
         WKWebsiteDataStore *dataStore = gHost.web.configuration.websiteDataStore;
         WKHTTPCookieStore *store = dataStore.httpCookieStore;
 
@@ -2565,8 +2700,10 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             purgeSharedStorageAuthCookies(NO);
             unlockAllAppWebViews();
             installNetworkPathMonitorOnce();
-            prepareBridgeCookieStore(dataStore, ^{
-                sendReply(callback, request, @{}, nil);
+            lindoRunWhenWebKitProxyReady(^{
+                prepareBridgeCookieStore(dataStore, ^{
+                    sendReply(callback, request, @{}, nil);
+                });
             });
         } else if ([method isEqualToString:@"resetAccountBrowser"]) {
             [gBrowser invalidate];
@@ -2624,10 +2761,6 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 @"bridgeUa": lindoFullSafariUserAgent(),
                 @"error": gHost.navigationError ?: @""
             }, nil);
-        } else if ([method isEqualToString:@"setDockBadge"]) {
-            NSString *label = [p[@"label"] isKindOfClass:NSString.class] ? p[@"label"] : @"";
-            [NSApp.dockTile setBadgeLabel:label.length > 0 ? label : nil];
-            sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"navigate"]) {
             NSURL *url = [NSURL URLWithString:p[@"url"] ?: @""];
             BOOL valid = ([url.scheme isEqualToString:@"https"] && isForumHost(url.host)) ||
@@ -2640,6 +2773,8 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.pendingHiddenRecoveryNeutralize = NO;
             gHost.navigationError = nil;
             gHost.activeMainNavigation = nil;
+            gHost.lastMainTargetUrl = url;
+            gHost.retriedHstsSslOnce = NO;
             gHost.observedMainFrameChallenge = NO;
             gHost.subframeAllowed = 0;
             gHost.subframeBlocked = 0;
@@ -2678,20 +2813,22 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             NSString *body = [NSString stringWithFormat:@"return await (%@);", p[@"script"] ?: @"null"];
             BOOL isolated = [p[@"isolated"] boolValue];
             WKContentWorld *world = isolated ? WKContentWorld.defaultClientWorld : WKContentWorld.pageWorld;
-            [gHost.web callAsyncJavaScript:body
-                                 arguments:@{}
-                                   inFrame:nil
-                            inContentWorld:world
-                         completionHandler:^(id result, NSError *error) {
-                NSString *failure = nil;
-                if (error) {
-                    NSString *jsMsg = error.userInfo[@"WKJavaScriptExceptionMessage"];
-                    failure = jsMsg.length > 0
-                        ? [NSString stringWithFormat:@"WebKit JS exception (%@:%ld): %@", error.domain, (long)error.code, jsMsg]
-                        : [NSString stringWithFormat:@"WebKit operation failed (%@:%ld)", error.domain, (long)error.code];
-                }
-                sendReply(callback, request, result, failure);
-            }];
+            lindoRunWhenWebKitProxyReady(^{
+                [gHost.web callAsyncJavaScript:body
+                                     arguments:@{}
+                                       inFrame:nil
+                                inContentWorld:world
+                             completionHandler:^(id result, NSError *error) {
+                    NSString *failure = nil;
+                    if (error) {
+                        NSString *jsMsg = error.userInfo[@"WKJavaScriptExceptionMessage"];
+                        failure = jsMsg.length > 0
+                            ? [NSString stringWithFormat:@"WebKit JS exception (%@:%ld): %@", error.domain, (long)error.code, jsMsg]
+                            : [NSString stringWithFormat:@"WebKit operation failed (%@:%ld)", error.domain, (long)error.code];
+                    }
+                    sendReply(callback, request, result, failure);
+                }];
+            });
         } else if ([method isEqualToString:@"cookies"]) {
             purgeSharedStorageAuthCookies(NO);
             readBridgeCookies(dataStore, ^(NSArray<NSHTTPCookie *> *cookies) {

@@ -253,7 +253,8 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             val totalBounds = onNodeWithTag("vertical_floor_nav_total").fetchSemanticsNode().boundsInRoot
 
             assertEquals(378f, rail.right, 1.5f, "Vertical floor rail must dock on right margin (390 - 12 = 378)")
-            assertTrue(rail.width <= 56f, "Vertical floor rail must stay slim, got ${rail.width}")
+            assertTrue(rail.width in 56f..64f, "Vertical floor rail must stay slim and readable, got ${rail.width}")
+            assertTrue(inputBounds.height >= 30f, "Floor edit input must be comfortably sized, got ${inputBounds.height}")
             assertTrue(rail.bottom <= capsule.top + 1f, "Vertical floor rail must sit above bottom action capsule")
             assertTrue(inputBounds.bottom < totalBounds.top, "Current floor input must sit strictly above total floors")
             assertEquals(0, onAllNodesWithText("末楼").fetchSemanticsNodes().size, "Bottom sheet must not open on Android floating UI")
@@ -274,7 +275,18 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             }
             onNodeWithTag("vertical_floor_nav_input").performTextReplacement("5")
             waitForIdle()
-            onNodeWithTag("vertical_floor_nav_go_btn").assertIsDisplayed().performClick()
+            val goBtnBounds = onNodeWithTag("vertical_floor_nav_go_btn").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val goTextBounds = onNodeWithText("前往", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(goBtnBounds.height >= 26f, "Go pill height must be >= 26dp, got ${goBtnBounds.height}")
+            assertTrue(
+                kotlin.math.abs(goTextBounds.center.x - goBtnBounds.center.x) <= 2f,
+                "前往 label must be horizontally centered (text=${goTextBounds.center.x}, btn=${goBtnBounds.center.x})"
+            )
+            assertTrue(
+                kotlin.math.abs(goTextBounds.center.y - goBtnBounds.center.y) <= 2f,
+                "前往 label must be vertically centered (text=${goTextBounds.center.y}, btn=${goBtnBounds.center.y})"
+            )
+            onNodeWithTag("vertical_floor_nav_go_btn").performClick()
             waitForIdle()
 
             onAllNodesWithTag("vertical_floor_nav_rail").assertCountEquals(0)

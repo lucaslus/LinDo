@@ -778,6 +778,11 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy {
         KeystorePreferences(applicationContext)
     }
+    private val screenTrackPrefs by lazy {
+        applicationContext.getSharedPreferences("lindo_screen_track_v1", MODE_PRIVATE)
+    }
+    @Volatile
+    private var lastRestoredTimingsOwnerKey: String? = null
     @Volatile
     private var savedAccountsDeferredForKeystore = false
     @Volatile private var sessionRestoreIncomplete = false
@@ -2000,7 +2005,24 @@ class MainActivity : ComponentActivity() {
         UserApiKeyAuthManager.onPersistQrClientId = { savedQrId ->
             runCatching { prefs.edit().putString("qr_client_id", savedQrId).apply() }
         }
+        ScreenTrackEngine.ownerUsernameProvider = {
+            UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+        }
+        ScreenTrackEngine.onPersistPendingQueue = { ownerKey, json ->
+            runCatching {
+                val storageKey = "pending_v1_${ownerKey.lowercase()}"
+                val editor = screenTrackPrefs.edit()
+                if (json.isNullOrBlank()) editor.remove(storageKey) else editor.putString(storageKey, json)
+                editor.apply()
+            }
+        }
         restoreSessionFromDisk()
+        restorePendingTimingsForActiveAccount()
+        val prevAuthChangedForTimings = UserApiKeyAuthManager.onAuthStateChanged
+        UserApiKeyAuthManager.onAuthStateChanged = {
+            prevAuthChangedForTimings?.invoke()
+            restorePendingTimingsForActiveAccount()
+        }
         // Device preference only, independent of account snapshots and login cookies.
         val startup = applicationContext.getSharedPreferences("lindo_startup", MODE_PRIVATE)
         val startupMode = restorePart("guest preference") { startup.getString("guest_v1", null) }
@@ -4865,13 +4887,16 @@ class MainActivity : ComponentActivity() {
                 unconfirmedRestoredTempCf = null
             }
         } else if (!completedFromJs) {
-            if (!NetworkRecoveryPolicy.androidVerifying && !NetworkPolicyEngine.verifyCoordinator.isActive()) {
-                do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
-            }
             // 仅在 JS 硬上限（jsHardCapMs）之后再过 6s 仍彻底无回调（Blink/渲染进程真挂死）时才重建 WebView；
             // 若当前为后台请求超时且存在在途前台请求（尤其写操作），严禁立即 rebuildApiWebView 腰斩在途前台请求！
             if (UserPresenceService.isForeground) {
-                consecutiveBridgeFailures.incrementAndGet()
+                val bridgeFailures = consecutiveBridgeFailures.incrementAndGet()
+                if (!isBackground && bridgeFailures >= 2 &&
+                    !NetworkRecoveryPolicy.androidVerifying &&
+                    !NetworkPolicyEngine.verifyCoordinator.isActive()
+                ) {
+                    do_.linux.lindo.ech.EchGatewayManager.rotateStickyIpAsync()
+                }
                 val hasInFlightForeground = pendingHttpMeta.values.any { !it.isBackground }
                 if (isBackground && hasInFlightForeground) {
                     armPendingTransportRecycle("bg_timeout_recycle")
@@ -4928,6 +4953,8 @@ class MainActivity : ComponentActivity() {
                 rawZero.startsWith("[BRIDGE_DIAG:js_fetch_err]") ||
                 rawZero.startsWith("[BRIDGE_DIAG:csrf_net_err]")
             if (isRealNetTimeoutOrDrop &&
+                !isBackground &&
+                fetchFailures.waveCount() >= 2 &&
                 do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active &&
                 !NetworkRecoveryPolicy.androidVerifying &&
                 !NetworkPolicyEngine.verifyCoordinator.isActive()
@@ -6011,6 +6038,27 @@ class MainActivity : ComponentActivity() {
         ).sanitized()
     } ?: AuthenticatedUserProfile(userId = 0, username = username, displayName = username)
 
+    private fun restorePendingTimingsForActiveAccount() {
+        val owner = UserApiKeyAuthManager.currentUser?.username?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            ?: run {
+                lastRestoredTimingsOwnerKey = null
+                return
+            }
+        val genKey = "${UserApiKeyAuthManager.sessionGeneration}:${owner.lowercase()}"
+        if (lastRestoredTimingsOwnerKey == genKey) return
+        lastRestoredTimingsOwnerKey = genKey
+        val raw = runCatching { screenTrackPrefs.getString("pending_v1_${owner.lowercase()}", null) }.getOrNull()
+        val restored = ScreenTrackEngine.restorePendingQueueJson(raw, owner)
+        if (restored > 0) {
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "ScreenTrack",
+                "Restored $restored pending Connect timing batch(es) for $owner"
+            )
+        }
+    }
+
     private fun restoreSessionFromDisk() {
         val userAgent = restorePart("WebView user agent") {
             val sanitizedUa = sanitizeAndroidWebViewUserAgent(WebSettings.getDefaultUserAgent(this))
@@ -6954,6 +7002,9 @@ class MainActivity : ComponentActivity() {
             parkedLoginWebView?.resumeTimers()
         }
         val pausedMs = if (pausedAt > 0L) (System.currentTimeMillis() - pausedAt).coerceAtLeast(0L) else 0L
+        if (pausedMs >= 30_000L) {
+            ScreenTrackEngine.deferSendingAfterResume(delayMs = 4_000L)
+        }
         var reapedStale = 0
         if (pausedMs >= 60_000L) {
             // 休眠满 60s（如通勤切网解锁）：清理休眠前暂存的旧网络 WebView 与挂起验证窗，杜绝拿着旧网络态反复卡盾
@@ -7041,6 +7092,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         GuestStartup.deferred = sessionRestoreIncomplete || prefs.hasAnyTransientlyUnreadable("raw_cookies", "api_key", "saved_accounts")
+        restorePendingTimingsForActiveAccount()
         LinuxDoRepository.resumePendingSessionCheck()
         val hadPendingInteractive = do_.linux.lindo.core.network.NetworkPolicyEngine.consumePendingInteractiveVerify()
         // 空闲临期（>= 10.5h）无感静默续期：即使当前票据仍“健康”也强制换新
@@ -7069,6 +7121,7 @@ class MainActivity : ComponentActivity() {
                 do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
                 do_.linux.lindo.core.compose.LocalComposerDrafts.flushPendingPersist()
                 do_.linux.lindo.core.site.TopicLastViewedFloorStore.flushPendingPersist()
+                ScreenTrackEngine.flushPendingPersist()
                 currentWebViewCookieManager().flush()
                 mirrorActiveCookiesToDefaultProfile()
             }

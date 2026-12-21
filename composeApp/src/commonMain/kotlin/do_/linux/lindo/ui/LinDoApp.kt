@@ -3100,7 +3100,7 @@ internal fun LinDoApp(
     var unreadSyncFailureStreak by remember { mutableStateOf(0) }
     var unreadSyncBackoffUntilMs by remember { mutableStateOf(0L) }
 
-    fun resetSessionUiState() {
+    fun resetSessionUiState(resetScreenTrack: Boolean = true) {
         feed.selectedCategoryId = null
         feed.selectedTag = null
         feed.currentSort = FeedSortFilter.LATEST
@@ -3130,7 +3130,7 @@ internal fun LinDoApp(
         unreadSyncFailureStreak = 0
         unreadSyncBackoffUntilMs = 0L
         serverConfirmedTopicFloors.clear()
-        ScreenTrackEngine.resetSessionState()
+        if (resetScreenTrack) ScreenTrackEngine.resetSessionState()
         overlays.resetSessionOverlays()
         feed.mobileDetailReturnSheet = null
         feed.messagesSubTab = MessagesSubTab.NOTIFICATIONS
@@ -4254,6 +4254,8 @@ internal fun LinDoApp(
     LaunchedEffect(SavedAccounts.busy) {
         if (SavedAccounts.busy) {
             guestReturn.clear()
+            ScreenTrackEngine.enqueueCurrentTopic()
+            ScreenTrackEngine.flushPendingPersist()
             resetSessionUiState()
             wasAuthorized = false
             lastAuthenticatedUsername = null
@@ -4287,7 +4289,7 @@ internal fun LinDoApp(
             !nowUsername.equals(lastAuthenticatedUsername, ignoreCase = true)
         if ((nowAuth && !wasAuthorized) || switchedUser) {
             if (switchedUser) {
-                resetSessionUiState()
+                resetSessionUiState(resetScreenTrack = false)
                 topics = emptyList()
                 feed.discoverHotTopics = emptyList()
                 savedGlobalSearchState = null
@@ -13791,8 +13793,25 @@ internal fun CommunityTopicReaderPane(
                     scope.launch {
                         try {
                             if (LinuxDoRepository.deletePost(target.id)) {
+                                val deletedParentFloor = target.replyToPostNumber?.takeIf { it > 0 }
+                                inlineReplyCache.keys.toList().forEach { parentId ->
+                                    inlineReplyCache[parentId]?.let { cached ->
+                                        if (cached.posts.any { it.id == target.id }) {
+                                            inlineReplyCache[parentId] = cached.copy(
+                                                count = (cached.count - 1).coerceAtLeast(0),
+                                                posts = cached.posts.filterNot { it.id == target.id }
+                                            )
+                                        }
+                                    }
+                                }
                                 latestDetail?.let { current -> onDetailUpdated(current.copy(
-                                    posts = current.posts.filterNot { it.id == target.id },
+                                    posts = current.posts
+                                        .filterNot { it.id == target.id }
+                                        .map { p ->
+                                            if (deletedParentFloor != null && p.postNumber == deletedParentFloor) {
+                                                p.copy(replyCount = (p.replyCount - 1).coerceAtLeast(0))
+                                            } else p
+                                        },
                                     streamIds = current.streamIds.filterNot { it == target.id },
                                     postsCount = (current.postsCount - 1).coerceAtLeast(1))) }
                                 pendingDeletePost = null
@@ -13901,6 +13920,19 @@ internal fun CommunityTopicReaderPane(
                             } else current.posts
                         )
                     )
+                }
+                if (updatedPost != null) {
+                    inlineReplyCache.keys.toList().forEach { parentId ->
+                        inlineReplyCache[parentId]?.let { cached ->
+                            if (cached.posts.any { it.id == target.id }) {
+                                inlineReplyCache[parentId] = cached.copy(
+                                    posts = cached.posts.map {
+                                        if (it.id == target.id) it.copy(cookedHtml = updatedPost.cookedHtml, raw = updatedPost.raw) else it
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
                 editingPost = null
             }
@@ -15706,7 +15738,13 @@ internal fun CommunityPostFloor(
             onReplyFloor = onReplyFloor,
             onRequestLogin = onRequestLogin,
             highlightedInlineReplyId = highlightedInlineReplyId,
-            forceExpandInlineReplies = forceExpandInlineReplies && !CommunityCustomization.preferences.flatPostStreamLayout
+            forceExpandInlineReplies = forceExpandInlineReplies && !CommunityCustomization.preferences.flatPostStreamLayout,
+            originalTopicUrl = originalUrl,
+            onQuoteFloor = onQuoteFloor,
+            onEditPost = onEditPost,
+            onDeletePost = onDeletePost,
+            onOpenBookmarkReminder = onOpenBookmarkReminder,
+            onCopyFeedback = onCopyFeedback
         )
         flagSubmittedHint?.let { msg ->
             Spacer(modifier = Modifier.height(6.dp))

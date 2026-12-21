@@ -63,6 +63,7 @@ import {
   clearExpiredNoticeInRust,
   deleteCloudDraft,
   deleteLocalDraftInRust,
+  desktopScreenTrack,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
   currentRecoveryEpoch,
@@ -2835,29 +2836,50 @@ export const App: React.FC = () => {
     []
   );
 
-  const removePostFromActiveReader = useCallback((postId: number) => {
+  const removePostFromActiveReader = useCallback((postId: number, fallbackParentFloor?: number) => {
     const updater = (prev: TopicDetailModel | null) => {
       if (!prev) return prev;
+      const removed = prev.posts.find((p) => p.id === postId);
+      const parentFloor =
+        removed?.replyToPostNumber && removed.replyToPostNumber > 0
+          ? removed.replyToPostNumber
+          : fallbackParentFloor;
       return {
         ...prev,
         postsCount: Math.max(1, prev.postsCount - 1),
-        posts: prev.posts.filter((p) => p.id !== postId),
+        posts: prev.posts
+          .filter((p) => p.id !== postId)
+          .map((p) =>
+            parentFloor && parentFloor > 0 && p.postNumber === parentFloor
+              ? { ...p, replyCount: Math.max(0, p.replyCount - 1) }
+              : p
+          ),
       };
     };
     if (currentTabRef.current === "MESSAGES") setMsgDetail(updater);
     else setActiveDetail(updater);
   }, []);
 
-  const removePostFromHomeReader = useCallback((postId: number) => {
-    setActiveDetail((prev) =>
-      prev
-        ? {
-            ...prev,
-            postsCount: Math.max(1, prev.postsCount - 1),
-            posts: prev.posts.filter((p) => p.id !== postId),
-          }
-        : prev
-    );
+  const removePostFromHomeReader = useCallback((postId: number, fallbackParentFloor?: number) => {
+    setActiveDetail((prev) => {
+      if (!prev) return prev;
+      const removed = prev.posts.find((p) => p.id === postId);
+      const parentFloor =
+        removed?.replyToPostNumber && removed.replyToPostNumber > 0
+          ? removed.replyToPostNumber
+          : fallbackParentFloor;
+      return {
+        ...prev,
+        postsCount: Math.max(1, prev.postsCount - 1),
+        posts: prev.posts
+          .filter((p) => p.id !== postId)
+          .map((p) =>
+            parentFloor && parentFloor > 0 && p.postNumber === parentFloor
+              ? { ...p, replyCount: Math.max(0, p.replyCount - 1) }
+              : p
+          ),
+      };
+    });
   }, []);
 
   // Keep latest callbacks in refs so the mount-only Tauri event listener subscription NEVER tears down on filter/tab re-renders!
@@ -2919,6 +2941,12 @@ export const App: React.FC = () => {
     if (currentTab === "HOME" && homeFeedVisible) await retryVerifiedHomeFeed();
   };
   const bootRanRef = useRef(false);
+
+  useEffect(() => {
+    desktopScreenTrack.setAccountScope(
+      isAuthorized && currentUser?.username ? currentUser.username : null
+    );
+  }, [isAuthorized, currentUser?.username]);
 
   // Initial bootstrap & Tauri event listeners (await listener registration BEFORE syncFromRustState so cold-start deep links never race)
   useEffect(() => {

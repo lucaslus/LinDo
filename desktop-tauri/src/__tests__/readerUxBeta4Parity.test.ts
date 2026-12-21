@@ -1,8 +1,10 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HomeFeedPane } from "../components/HomeFeedPane";
 import { ProfileSettingsView } from "../components/SecondaryScreens";
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { ScreenTrackController, type TimingSendOutcome } from "../lib/screenTrack";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -300,12 +302,13 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
 
       const rail = el.querySelector<HTMLElement>('[data-testid="reader-vertical-floor-rail"]')!;
       expect(rail).not.toBeNull();
-      expect(rail.className).toContain("w-[58px]");
+      expect(rail.className).toContain("w-[64px]");
       expect(rail.className).not.toContain("lindo-reader-glass");
 
       const input = rail.querySelector<HTMLInputElement>('[data-testid="reader-vertical-floor-input"]')!;
       const total = rail.querySelector<HTMLElement>('[data-testid="reader-vertical-floor-total"]')!;
       expect(input.getAttribute("aria-label")).toBe("楼层号");
+      expect(input.className).toContain("h-[30px]");
       expect(total.textContent).toBe("12");
 
       // Typing shows compact 前往 button and jumps cleanly
@@ -318,6 +321,8 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
       });
       const goBtn = rail.querySelector<HTMLButtonElement>('[data-testid="reader-vertical-floor-go-btn"]')!;
       expect(goBtn).not.toBeNull();
+      expect(goBtn.className).toContain("h-[26px]");
+      expect(goBtn.className).toContain("leading-none");
       await act(async () => goBtn.click());
       expect(scrolled.at(-1)).toBe("5");
 
@@ -402,5 +407,141 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     expect(onUpdatePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ defaultImmersiveReader: true })
     );
+  });
+
+  it("renders HomeFeedPane sort tabs with single-child .lindo-tab-label and sibling chevrons", async () => {
+    const el = mount(
+      React.createElement(HomeFeedPane, {
+        topics: [],
+        categories: [],
+        currentSort: "new",
+        latestSubFilter: "unanswered",
+        topPeriod: "daily",
+        selectedCategoryId: null,
+        selectedTag: null,
+        selectedTopicId: null,
+        isAuthorized: true,
+        currentUser: null,
+        unreadNotificationCount: 0,
+        pendingNewCount: 0,
+        isLoading: false,
+        isLoadingMore: false,
+        hasMore: false,
+        errorMessage: null,
+        loadMoreError: null,
+        isCompact: true,
+        readFloors: {},
+        onSelectSort: vi.fn(),
+        onSelectTopPeriod: vi.fn(),
+        onSelectCategory: vi.fn(),
+        onSelectTag: vi.fn(),
+        onSelectTopic: vi.fn(),
+        onRefresh: vi.fn(),
+        onApplyPendingNew: vi.fn(),
+        onLoadMore: vi.fn(),
+        onToggleCompact: vi.fn(),
+        onOpenNotifications: vi.fn(),
+        onOpenAuth: vi.fn(),
+        onTriggerVerify: vi.fn(),
+      })
+    );
+    await flush(2);
+
+    const newTab = el.querySelector<HTMLButtonElement>('[data-testid="feed-sort-tab-new"]');
+    const latestTab = el.querySelector<HTMLButtonElement>('[data-testid="feed-sort-tab-latest"]');
+    expect(newTab).toBeTruthy();
+    expect(latestTab).toBeTruthy();
+
+    const newTabLabel = newTab!.querySelector(".lindo-tab-label");
+    expect(newTabLabel).toBeTruthy();
+    expect(newTabLabel!.children.length).toBe(1);
+    expect(newTabLabel!.textContent).toBe("新帖");
+    expect(newTabLabel!.querySelector("svg")).toBeNull();
+    expect(newTab!.querySelector("svg")).toBeTruthy();
+    expect(newTab!.textContent).toContain("·零回复");
+    expect(newTabLabel!.parentElement?.className).toContain("inline-flex");
+  });
+
+  it("preserves queued ScreenTrack batches across verification pauses and long hidden resumes", async () => {
+    let now = 1_000_000;
+    const sendBatch = vi.fn<() => Promise<TimingSendOutcome>>(async () => "retryable");
+    const controller = new ScreenTrackController({ now: () => now, sendBatch, postVerifyQuietMs: 20_000 });
+
+    controller.onTopicEntered(8801, [1], 0, now);
+    now += 1_500;
+    controller.tick(now);
+    await flush(1);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
+    expect(controller.getPendingQueueLength()).toBe(1);
+
+    // Pause for Cloudflare verification -> queue MUST stay intact
+    controller.pauseAndDropPending();
+    expect(controller.getPendingQueueLength()).toBe(1);
+
+    // Hide > 10 minutes and return -> queue MUST still be preserved
+    controller.setDocumentVisible(false, now);
+    now += 15 * 60 * 1_000;
+    controller.setDocumentVisible(true, now);
+    controller.resumeAfterVerify(now);
+    expect(controller.getPendingQueueLength()).toBe(1);
+
+    // After post-verify quiet window, preserved batch drains and clears on ok
+    sendBatch.mockResolvedValueOnce("ok" as const);
+    now += 20_500;
+    await controller.flushNow(now);
+    expect(controller.getPendingQueueLength()).toBe(0);
+    expect(sendBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("persists pending ScreenTrack batches per account across reloads and clears on explicit removal", async () => {
+    let now = 2_000_000;
+    const store = new Map<string, string>();
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+        clear: () => { store.clear(); },
+      },
+    });
+    try {
+      const c1 = new ScreenTrackController({ now: () => now, sendBatch: async () => "retryable" });
+      c1.setAccountScope("Alice");
+      c1.recordManualTimings(7711, [1, 2], 1500, now);
+      await flush(1);
+      expect(c1.getPendingQueueLength()).toBe(1);
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(true);
+
+      // Simulate fresh app restart on same account
+      const sent: number[] = [];
+      let outcome: TimingSendOutcome = "ok";
+      const c2 = new ScreenTrackController({
+        now: () => now,
+        sendBatch: async (b) => {
+          sent.push(b.topicId);
+          return outcome;
+        },
+      });
+      // Different account does NOT restore Alice's queue
+      expect(c2.setAccountScope("Bob")).toBe(0);
+      expect(c2.setAccountScope("alice")).toBe(1);
+      expect(c2.getPendingQueueLength()).toBe(1);
+      await c2.flushNow(now + 10_000);
+      expect(sent).toEqual([7711]);
+      expect(c2.getPendingQueueLength()).toBe(0);
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
+
+      // Explicit removal clears persisted data for that account
+      outcome = "retryable";
+      c2.recordManualTimings(7722, [3], 1200, now);
+      await flush(1);
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(true);
+      c2.clearPersistedAccount("Alice");
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+    }
   });
 });

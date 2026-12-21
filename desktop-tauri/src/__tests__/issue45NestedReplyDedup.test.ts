@@ -37,6 +37,7 @@ vi.mock("../lib/richDecorators", () => ({
 }));
 
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { fetchPostReplies } from "../lib/api";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
@@ -268,5 +269,132 @@ describe("GitHub #45 nested inline reply deduplication", () => {
       );
     });
     expect(el.querySelector('[data-floor="3"]')).not.toBeNull();
+  });
+
+  it("exposes copy and more (edit/delete) actions on inlined leaf replies in non-flat mode and removes deleted reply", async () => {
+    const deleteCalls: Array<{ url: string; method: string }> = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "site_request") {
+        const url = String(args?.url ?? "");
+        const method = String(args?.method ?? "GET");
+        if (url.includes("/posts/4542/replies.json")) {
+          // Simulate Discourse /replies.json omitting can_delete while setting yours: true
+          return {
+            status: 200,
+            body: JSON.stringify([
+              {
+                id: 4543,
+                topic_id: 9045,
+                post_number: 3,
+                username: "me",
+                name: "Me",
+                cooked: "<p>我的嵌套回复</p>",
+                created_at: "2026-12-21T10:00:00Z",
+                reply_to_post_number: 2,
+                yours: true,
+              },
+              {
+                id: 4544,
+                topic_id: 9045,
+                post_number: 4,
+                username: "me",
+                name: "Me",
+                cooked: "<p>服务端明确禁止删除</p>",
+                created_at: "2026-12-21T10:01:00Z",
+                reply_to_post_number: 2,
+                yours: true,
+                can_delete: false,
+              },
+            ]),
+            isChallenge: false,
+            isUnauthenticated: false,
+          };
+        }
+        if (method === "DELETE" && url.includes("/posts/4543.json")) {
+          deleteCalls.push({ url, method });
+          return { status: 200, body: "{}", isChallenge: false, isUnauthenticated: false };
+        }
+        return { status: 200, body: "{}", isChallenge: false, isUnauthenticated: false };
+      }
+      return {};
+    });
+
+    // Verify parsePostModel via fetchPostReplies: omitted can_delete falls back to yours for postNumber > 1,
+    // while explicit can_delete: false stays false.
+    const parsedReplies = await fetchPostReplies(4542, 9045);
+    expect(parsedReplies.find((r) => r.id === 4543)?.canDelete).toBe(true);
+    expect(parsedReplies.find((r) => r.id === 4543)?.canEdit).toBe(true);
+    expect(parsedReplies.find((r) => r.id === 4544)?.canDelete).toBe(false);
+
+    const posts = [
+      makePost(4541, 1),
+      makePost(4542, 2, { replyCount: 1 }),
+      makePost(4543, 3, {
+        username: "me",
+        displayName: "Me",
+        replyToPostNumber: 2,
+        replyCount: 0,
+        canEdit: true,
+        canDelete: true,
+        yours: true,
+        cookedHtml: "<p>我的嵌套回复</p>",
+      }),
+    ];
+    const onRemovePost = vi.fn();
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+
+    act(() => {
+      root.render(
+        React.createElement(
+          TopicReaderPane,
+          baseProps(makeDetail(posts), {
+            flatPostStreamLayout: false,
+            expandFloorRepliesByDefault: true,
+            onRemovePost,
+          })
+        )
+      );
+    });
+
+    // In non-flat mode, #3 is deduplicated out of top-level floors and rendered ONLY inside #2's inline thread
+    expect(el.querySelector('[data-floor="3"]')).toBeNull();
+    const inlineCard = el.querySelector<HTMLElement>('[data-inline-reply-id="4543"]')!;
+    expect(inlineCard).not.toBeNull();
+    expect(inlineCard.querySelector('[data-inline-reply-copy-btn="3"]')).not.toBeNull();
+
+    const moreBtn = inlineCard.querySelector<HTMLButtonElement>('[data-inline-reply-more-btn="3"]')!;
+    expect(moreBtn).not.toBeNull();
+    act(() => {
+      moreBtn.click();
+    });
+
+    const moreMenu = document.body.querySelector<HTMLElement>('[data-floor-more-menu="4543"]')!;
+    expect(moreMenu).not.toBeNull();
+    expect(moreMenu.textContent).toContain("编辑回复");
+    expect(moreMenu.textContent).toContain("删除回复");
+
+    const deleteMenuBtn = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.includes("删除回复")
+    )!;
+    act(() => {
+      deleteMenuBtn.click();
+    });
+
+    // Confirm deletion in ConfirmDialog portal
+    const confirmDeleteBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "删除"
+    )!;
+    expect(confirmDeleteBtn).toBeTruthy();
+    await act(async () => {
+      confirmDeleteBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(deleteCalls).toHaveLength(1);
+    expect(onRemovePost).toHaveBeenCalledWith(4543, 2);
   });
 });

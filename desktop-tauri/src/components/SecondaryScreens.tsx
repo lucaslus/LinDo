@@ -3381,173 +3381,233 @@ export const MessagesView: React.FC<{
       ) : chat ? chat.list : (
         <div
           ref={msgScrollRef}
-          className="lindo-scroll flex-1 min-h-0"
+          className={
+            subTab === "COMPOSE_PM"
+              ? "lindo-scroll flex flex-1 min-h-0 flex-col"
+              : "lindo-scroll flex-1 min-h-0"
+          }
           onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
         >
-          <div className="lindo-feed-centered-track" style={centeredTrackStyle}>
-          {subTab === "COMPOSE_PM" ? (
-            <div className="space-y-3 p-4">
-              <div className="text-[14.5px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                站内私信
-              </div>
-              <div
-                className="flex items-center gap-2 py-2"
-                style={{
-                  borderBottom:
-                    pmAttempted && !pmRecipient.trim()
-                      ? "0.5px solid var(--error-border)"
-                      : "0.5px solid var(--hairline)",
-                }}
-              >
-                <input
-                  type="text"
-                  value={pmRecipient}
-                  onChange={(e) => setPmRecipient(e.target.value)}
-                  placeholder="接收人（用户名，多人用逗号分隔）"
-                  className="flex-1 bg-transparent text-[13.5px] outline-none"
-                  style={{ color: "var(--ink-primary)" }}
-                />
-                {pmAttempted && !pmRecipient.trim() && (
-                  <span className="text-[11.5px] font-medium" style={{ color: "var(--error-fg)" }}>
-                    必填
-                  </span>
-                )}
-              </div>
-
-              <div
-                className="flex items-center gap-2 py-2"
-                style={{
-                  borderBottom:
-                    pmAttempted && !pmTitle.trim()
-                      ? "0.5px solid var(--error-border)"
-                      : "0.5px solid var(--hairline)",
-                }}
-              >
-                <input
-                  type="text"
-                  value={pmTitle}
-                  onChange={(e) => setPmTitle(e.target.value)}
-                  placeholder="私信主题"
-                  className="flex-1 bg-transparent text-[14px] font-semibold outline-none"
-                  style={{ color: "var(--ink-primary)" }}
-                />
-                {pmAttempted && !pmTitle.trim() && (
-                  <span className="text-[11.5px] font-medium" style={{ color: "var(--error-fg)" }}>
-                    必填
-                  </span>
-                )}
-              </div>
-
-              {/* PM Markdown 工具栏 + 表情选择 + 编辑/预览切换 (`P1-7`) */}
-              <div className="flex min-w-0 flex-col">
-                <div role="group" aria-label="插入内容" className="lindo-composer-tools no-scrollbar">
-                  <input ref={pmImageInputRef} aria-label="选择图片文件" type="file" className="hidden"
-                    accept="image/*,.heic,.heif" multiple onChange={pickPmFiles} />
-                  <input ref={pmFileInputRef} aria-label="选择附件文件" type="file" className="hidden"
-                    multiple onChange={pickPmFiles} />
-                  <button type="button" title="上传图片" aria-label="上传图片" disabled={pmSending || pmUploading}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-full"
-                    style={{ color: "var(--ink-secondary)" }} onClick={() => pmImageInputRef.current?.click()}>
-                    <LinDoIcons.Image size={17} />
-                  </button>
-                  <button type="button" title="上传附件" aria-label="上传附件" disabled={pmSending || pmUploading}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-full"
-                    style={{ color: "var(--ink-secondary)" }} onClick={() => pmFileInputRef.current?.click()}>
-                    <LinDoIcons.FileUpload size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    title="插入表情"
-                    onClick={() => setPmEmojiOpen((v) => !v)}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{
-                      color: pmEmojiOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
-                    }}
-                  >
-                    <LinDoIcons.Smile size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    title="引用社区帖子或插入链接"
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      setPmEmojiOpen(false);
-                      if (pmLinkOpen && pmLinkMode !== "FEATURE") {
-                        setPmLinkOpen(false);
-                      } else {
-                        setPmLinkMode("TOPIC");
-                        setPmLinkOpen(true);
-                      }
-                    }}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{ color: pmLinkOpen && pmLinkMode !== "FEATURE" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-                  >
-                    <LinDoIcons.Link size={17} />
-                  </button>
-                  <button type="button" title="插入功能链接" aria-label="插入功能链接"
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{color:pmLinkOpen && pmLinkMode==="FEATURE"?"var(--brand-gold)":"var(--ink-secondary)"}}
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      setPmEmojiOpen(false);
-                      setPmLinkOpen(!pmLinkOpen || pmLinkMode !== "FEATURE");
-                      setPmLinkMode("FEATURE");
-                    }}>
-                    <LinDoIcons.AppsGrid size={17}/>
-                  </button>
+          <div
+            className={
+              subTab === "COMPOSE_PM"
+                ? "lindo-feed-centered-track flex flex-1 min-h-0 flex-col"
+                : "lindo-feed-centered-track"
+            }
+            style={centeredTrackStyle}
+          >
+          {subTab === "COMPOSE_PM" ? (() => {
+            const isNonMacPmPlatform =
+              (typeof document !== "undefined" &&
+                (document.documentElement.dataset.platform === "windows" ||
+                  document.documentElement.dataset.platform === "linux")) ||
+              (typeof document !== "undefined" &&
+                document.documentElement.dataset.platform !== "macos" &&
+                typeof navigator !== "undefined" &&
+                `${navigator.platform || ""} ${navigator.userAgent || ""}`
+                  .toLowerCase()
+                  .match(/win|linux/) !== null);
+            const pmModKey = isNonMacPmPlatform ? "Ctrl + " : "⌘ + ";
+            const submitPm = async () => {
+              if (pmSending || pmUploading) return;
+              if (!pmRecipient.trim() || !pmTitle.trim() || !pmBody.trim()) {
+                setPmAttempted(true);
+                return;
+              }
+              setPmSending(true);
+              setPmFeedback(null);
+              try {
+                const tid = await sendPrivateMessage({
+                  recipients: pmRecipient,
+                  title: pmTitle,
+                  raw: pmBody,
+                });
+                setPmRecipient("");
+                setPmTitle("");
+                setPmBody("");
+                pmResume.current = null;
+                setSubTab("PM");
+                if (tid > 0) onOpenNotificationTopic(tid, pmTitle, 1);
+                else setPmActionNotice("私信已提交审核");
+              } catch (err: any) {
+                setPmFeedback(err?.message || "发送失败，内容已保留");
+              } finally {
+                setPmSending(false);
+              }
+            };
+            return (
+            <div
+              data-testid="pm-compose-container"
+              className="flex flex-1 min-h-0 flex-col gap-2.5 px-4 pt-3 pb-3.5"
+            >
+              <div className="shrink-0 space-y-2">
+                <div className="text-[14px] font-bold" style={{ color: "var(--ink-primary)" }}>
+                  站内私信
                 </div>
-                <div role="group" aria-label="设置格式" className="lindo-composer-tools no-scrollbar">
-                  <button
-                    type="button"
-                    title="粗体"
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      wrapPmSelection("**", "**", "粗体文字");
-                    }}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    <LinDoIcons.Bold size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    title="斜体"
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      wrapPmSelection("*", "*", "斜体文字");
-                    }}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    <LinDoIcons.Italic size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    title="引用"
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      wrapPmSelection("\n> ", "", "引用内容");
-                    }}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    <LinDoIcons.Quote size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    title="代码"
-                    onClick={() => {
-                      setPmPreviewMode(false);
-                      wrapPmSelection("`", "`", "代码");
-                    }}
-                    className="lindo-interactive flex h-9 w-9 items-center justify-center rounded-md"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    <LinDoIcons.Code size={17} />
-                  </button>
+                <div
+                  className="flex items-center gap-2 py-1.5"
+                  style={{
+                    borderBottom:
+                      pmAttempted && !pmRecipient.trim()
+                        ? "0.5px solid var(--error-border)"
+                        : "0.5px solid var(--hairline)",
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={pmRecipient}
+                    onChange={(e) => setPmRecipient(e.target.value)}
+                    placeholder="接收人（用户名，多人用逗号分隔）"
+                    className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none"
+                    style={{ color: "var(--ink-primary)" }}
+                  />
+                  {pmAttempted && !pmRecipient.trim() && (
+                    <span className="shrink-0 text-[11.5px] font-medium" style={{ color: "var(--error-fg)" }}>
+                      必填
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className="flex items-center gap-2 py-1.5"
+                  style={{
+                    borderBottom:
+                      pmAttempted && !pmTitle.trim()
+                        ? "0.5px solid var(--error-border)"
+                        : "0.5px solid var(--hairline)",
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={pmTitle}
+                    onChange={(e) => setPmTitle(e.target.value)}
+                    placeholder="私信主题"
+                    className="min-w-0 flex-1 bg-transparent text-[14px] font-semibold outline-none"
+                    style={{ color: "var(--ink-primary)" }}
+                  />
+                  {pmAttempted && !pmTitle.trim() && (
+                    <span className="shrink-0 text-[11.5px] font-medium" style={{ color: "var(--error-fg)" }}>
+                      必填
+                    </span>
+                  )}
+                </div>
+
+                {/* PM Markdown 工具栏 + 表情选择 + 编辑/预览切换 (`P1-7`)：单行紧凑排布，窄屏自动折行 */}
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 pt-0.5">
+                  <div role="group" aria-label="插入内容" className="inline-flex min-w-0 items-center gap-0.5">
+                    <input ref={pmImageInputRef} aria-label="选择图片文件" type="file" className="hidden"
+                      accept="image/*,.heic,.heif" multiple onChange={pickPmFiles} />
+                    <input ref={pmFileInputRef} aria-label="选择附件文件" type="file" className="hidden"
+                      multiple onChange={pickPmFiles} />
+                    <button type="button" title="上传图片" aria-label="上传图片" disabled={pmSending || pmUploading}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }} onClick={() => pmImageInputRef.current?.click()}>
+                      <LinDoIcons.Image size={16} />
+                    </button>
+                    <button type="button" title="上传附件" aria-label="上传附件" disabled={pmSending || pmUploading}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }} onClick={() => pmFileInputRef.current?.click()}>
+                      <LinDoIcons.FileUpload size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      title="插入表情"
+                      onClick={() => setPmEmojiOpen((v) => !v)}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{
+                        color: pmEmojiOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
+                      }}
+                    >
+                      <LinDoIcons.Smile size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      title="引用社区帖子或插入链接"
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        setPmEmojiOpen(false);
+                        if (pmLinkOpen && pmLinkMode !== "FEATURE") {
+                          setPmLinkOpen(false);
+                        } else {
+                          setPmLinkMode("TOPIC");
+                          setPmLinkOpen(true);
+                        }
+                      }}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: pmLinkOpen && pmLinkMode !== "FEATURE" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+                    >
+                      <LinDoIcons.Link size={16} />
+                    </button>
+                    <button type="button" title="插入功能链接" aria-label="插入功能链接"
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{color:pmLinkOpen && pmLinkMode==="FEATURE"?"var(--brand-gold)":"var(--ink-secondary)"}}
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        setPmEmojiOpen(false);
+                        setPmLinkOpen(!pmLinkOpen || pmLinkMode !== "FEATURE");
+                        setPmLinkMode("FEATURE");
+                      }}>
+                      <LinDoIcons.AppsGrid size={16}/>
+                    </button>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="mx-0.5 h-4 w-[1px] shrink-0"
+                    style={{ backgroundColor: "var(--hairline)" }}
+                  />
+                  <div role="group" aria-label="设置格式" className="inline-flex min-w-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      title="粗体"
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        wrapPmSelection("**", "**", "粗体文字");
+                      }}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <LinDoIcons.Bold size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      title="斜体"
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        wrapPmSelection("*", "*", "斜体文字");
+                      }}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <LinDoIcons.Italic size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      title="引用"
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        wrapPmSelection("\n> ", "", "引用内容");
+                      }}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <LinDoIcons.Quote size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      title="代码"
+                      onClick={() => {
+                        setPmPreviewMode(false);
+                        wrapPmSelection("`", "`", "代码");
+                      }}
+                      className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <LinDoIcons.Code size={16} />
+                    </button>
+                  </div>
 
                   <div
-                    className="flex shrink-0 items-center rounded-md p-0.5 text-[11.5px]"
+                    className="ml-auto flex shrink-0 items-center rounded-md p-0.5 text-[11.5px]"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       border: "0.5px solid var(--hairline)",
@@ -3579,16 +3639,20 @@ export const MessagesView: React.FC<{
                 </div>
               </div>
 
-              {pmLinkOpen && pmLinkMode === "FEATURE" && <FeaturePicker
-                selected={() => {
-                  const field = pmTextareaRef.current;
-                  return field ? field.value.slice(field.selectionStart,field.selectionEnd) : "";
-                }}
-                select={text => { insertPmTextAtCursor(text); setPmLinkOpen(false); }}
-              />}
+              {pmLinkOpen && pmLinkMode === "FEATURE" && (
+                <div className="shrink-0">
+                  <FeaturePicker
+                    selected={() => {
+                      const field = pmTextareaRef.current;
+                      return field ? field.value.slice(field.selectionStart,field.selectionEnd) : "";
+                    }}
+                    select={text => { insertPmTextAtCursor(text); setPmLinkOpen(false); }}
+                  />
+                </div>
+              )}
               {pmLinkOpen && pmLinkMode !== "FEATURE" && (
                 <div
-                  className="space-y-2 rounded-xl p-2.5"
+                  className="shrink-0 space-y-2 rounded-xl p-2.5"
                   style={{
                     backgroundColor: "var(--subtle-surface)",
                     border: "0.5px solid var(--hairline)",
@@ -3740,7 +3804,7 @@ export const MessagesView: React.FC<{
 
               {pmEmojiOpen && (
                 <div
-                  className="space-y-1.5 rounded-xl p-2"
+                  className="shrink-0 space-y-1.5 rounded-xl p-2"
                   style={{
                     backgroundColor: "var(--subtle-surface)",
                     border: "0.5px solid var(--hairline)",
@@ -3793,11 +3857,15 @@ export const MessagesView: React.FC<{
                 </div>
               )}
 
-              <div className="relative">
+              <div
+                data-testid="pm-compose-body-region"
+                className="relative flex flex-1 min-h-[220px] flex-col"
+              >
                 {pmPreviewMode ? (
                   <div
                     ref={pmPreviewRef}
-                    className="lindo-cooked min-h-[144px] rounded-xl p-3 text-[13.5px] leading-relaxed"
+                    data-testid="pm-compose-preview"
+                    className="lindo-cooked lindo-scroll flex-1 min-h-[220px] w-full overflow-y-auto rounded-xl p-3.5 text-[13.5px] leading-relaxed"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       border: "0.5px solid var(--hairline)",
@@ -3810,8 +3878,19 @@ export const MessagesView: React.FC<{
                 ) : (
                   <textarea
                     ref={pmTextareaRef}
+                    data-testid="pm-compose-textarea"
                     value={pmBody}
                     onChange={(e) => setPmBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        (e.metaKey || e.ctrlKey) &&
+                        e.key === "Enter" &&
+                        !e.nativeEvent.isComposing
+                      ) {
+                        e.preventDefault();
+                        void submitPm();
+                      }
+                    }}
                     onPaste={(e) => {
                       const field = e.currentTarget;
                       const markup = pastedFeature(e.clipboardData.getData("text/plain"), field.value.slice(0,field.selectionStart),
@@ -3831,8 +3910,7 @@ export const MessagesView: React.FC<{
                       });
                     }}
                     placeholder="写下私信内容（支持 Markdown 与直接粘贴图片）..."
-                    rows={6}
-                    className="w-full rounded-xl bg-transparent p-3 text-[13.5px] outline-none resize-none"
+                    className="lindo-scroll flex-1 min-h-[220px] w-full rounded-xl bg-transparent p-3.5 text-[13.5px] leading-relaxed outline-none resize-none"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       border:
@@ -3845,57 +3923,43 @@ export const MessagesView: React.FC<{
                 )}
               </div>
 
-              {pmFeedback && (
-                <p className="text-[12.5px]" style={{ color: "var(--error-fg)" }}>
-                  {pmFeedback}
-                </p>
-              )}
+              <div className="shrink-0 space-y-1.5 pt-0.5">
+                {pmFeedback && (
+                  <p className="text-[12.5px]" style={{ color: "var(--error-fg)" }}>
+                    {pmFeedback}
+                  </p>
+                )}
 
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={pmSending || pmUploading}
-                  onClick={async () => {
-                    if (!pmRecipient.trim() || !pmTitle.trim() || !pmBody.trim()) {
-                      setPmAttempted(true);
-                      return;
-                    }
-                    setPmSending(true);
-                    setPmFeedback(null);
-                    try {
-                      const tid = await sendPrivateMessage({
-                        recipients: pmRecipient,
-                        title: pmTitle,
-                        raw: pmBody,
-                      });
-                      setPmRecipient("");
-                      setPmTitle("");
-                      setPmBody("");
-                      pmResume.current = null;
-                      setSubTab("PM");
-                      if (tid > 0) onOpenNotificationTopic(tid, pmTitle, 1);
-                      else setPmActionNotice("私信已提交审核");
-                    } catch (err: any) {
-                      setPmFeedback(err?.message || "发送失败，内容已保留");
-                    } finally {
-                      setPmSending(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-bold cursor-pointer disabled:opacity-50"
-                  style={{
-                    backgroundColor: "var(--publish-btn-bg)",
-                    color: "var(--publish-btn-fg)",
-                  }}
-                >
-                  <LinDoIcons.Send size={15} />
-                  <span>{pmSending ? "发送中..." : "发送私信"}</span>
-                </button>
-                {pmUploading && <span role="status" className="text-[12.5px]" style={{ color: "var(--brand-gold)" }}>
-                  上传中…
-                </span>}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={pmSending || pmUploading}
+                      onClick={() => void submitPm()}
+                      className="inline-flex min-w-0 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-bold cursor-pointer disabled:opacity-50"
+                      style={{
+                        backgroundColor: "var(--publish-btn-bg)",
+                        color: "var(--publish-btn-fg)",
+                      }}
+                    >
+                      <LinDoIcons.Send size={15} />
+                      <span>{pmSending ? "发送中..." : "发送私信"}</span>
+                    </button>
+                    {pmUploading && <span role="status" className="text-[12.5px]" style={{ color: "var(--brand-gold)" }}>
+                      上传中…
+                    </span>}
+                  </div>
+                  <span
+                    className="shrink-0 select-none text-[11.5px]"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    {pmModKey}Enter 发送
+                  </span>
+                </div>
               </div>
             </div>
-          ) : loading ? (
+            );
+          })() : loading ? (
             /* 温润线性流光骨架屏 + 0.5px 内缩细线 */
             <div>
               {Array.from({ length: 6 }).map((_, idx) => (

@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -328,7 +329,13 @@ internal fun TopicVerticalGlassFloorRail(
     var scrubFloor by remember(safeLastFloor) { mutableStateOf<Int?>(null) }
 
     val trackDefaultHeight = 168.dp
-    val thumbSize = 18.dp
+    val thumbSize = 20.dp
+    val centeredLineHeightStyle = remember {
+        LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
+    }
     var trackHeightPx by remember { mutableFloatStateOf(with(density) { trackDefaultHeight.toPx() }) }
 
     LaunchedEffect(visible) {
@@ -406,22 +413,34 @@ internal fun TopicVerticalGlassFloorRail(
                         }
                     }
 
-                    val railShape = RoundedCornerShape(25.dp)
+                    val railShape = RoundedCornerShape(30.dp)
                     Column(
                         modifier = Modifier
-                            .width(50.dp)
+                            .width(60.dp)
                             .testTag("vertical_floor_nav_rail")
                             .floatingGlass(palette, shape = railShape)
                             .clip(railShape)
                             .pointerInput(Unit) { detectTapGestures { } }
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .padding(horizontal = 7.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        val inputFontSize = when {
+                            inputField.text.length >= 5 -> 11.sp
+                            inputField.text.length == 4 -> 12.5.sp
+                            else -> 13.5.sp
+                        }
+                        val inputLineHeight = when {
+                            inputField.text.length >= 5 -> 13.sp
+                            inputField.text.length == 4 -> 14.5.sp
+                            else -> 16.sp
+                        }
                         val inputTextStyle = TextStyle(
                             color = palette.inkPrimary,
-                            fontSize = if (inputField.text.length >= 5) 9.8.sp else 11.sp,
+                            fontSize = inputFontSize,
+                            lineHeight = inputLineHeight,
                             fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.Center,
+                            lineHeightStyle = centeredLineHeightStyle
                         )
                         BasicTextField(
                             value = inputField,
@@ -444,14 +463,14 @@ internal fun TopicVerticalGlassFloorRail(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(24.dp)
+                                .height(32.dp)
                                 .testTag("vertical_floor_nav_input")
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(palette.subtleSurface.copy(alpha = if (inputFocused) 0.95f else 0.55f))
                                 .border(
-                                    width = 0.65.dp,
+                                    width = if (inputFocused) 0.85.dp else 0.65.dp,
                                     color = if (inputFocused) palette.brandGold else palette.hairline,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(10.dp)
                                 )
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { st ->
@@ -464,7 +483,7 @@ internal fun TopicVerticalGlassFloorRail(
                                 .semantics { contentDescription = LinDoReaderCopy.FLOOR_NUMBER_SEMANTICS.text },
                             decorationBox = { inner ->
                                 Box(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp),
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     inner()
@@ -472,19 +491,31 @@ internal fun TopicVerticalGlassFloorRail(
                             }
                         )
 
+                        Spacer(Modifier.height(3.dp))
+
                         Text(
                             text = "/",
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
-                            color = palette.inkTertiary
+                            style = TextStyle(
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp,
+                                color = palette.inkTertiary,
+                                textAlign = TextAlign.Center,
+                                lineHeightStyle = centeredLineHeightStyle
+                            ),
+                            maxLines = 1,
+                            softWrap = false
                         )
 
                         Text(
                             text = safeLastFloor.toString(),
-                            fontSize = if (safeLastFloor >= 10_000) 9.5.sp else 10.5.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
+                            style = TextStyle(
+                                fontSize = if (safeLastFloor >= 10_000) 10.5.sp else 11.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkSecondary,
+                                textAlign = TextAlign.Center,
+                                lineHeightStyle = centeredLineHeightStyle
+                            ),
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.testTag("vertical_floor_nav_total")
@@ -492,21 +523,21 @@ internal fun TopicVerticalGlassFloorRail(
 
                         if (inputFocused || inputDirty) {
                             val validTyped = inputField.text.toIntOrNull()?.takeIf { it > 0 }
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(22.dp)
+                                    .height(28.dp)
                                     .testTag("vertical_floor_nav_go_btn")
-                                    .clip(RoundedCornerShape(11.dp))
+                                    .clip(CircleShape)
                                     .background(
-                                        if (validTyped != null) palette.brandGold.copy(alpha = 0.20f)
+                                        if (validTyped != null) palette.brandGold.copy(alpha = 0.22f)
                                         else palette.subtleSurface
                                     )
                                     .border(
-                                        width = 0.6.dp,
-                                        color = if (validTyped != null) palette.brandGold.copy(alpha = 0.65f) else palette.hairline,
-                                        shape = RoundedCornerShape(11.dp)
+                                        width = 0.7.dp,
+                                        color = if (validTyped != null) palette.brandGold.copy(alpha = 0.72f) else palette.hairline,
+                                        shape = CircleShape
                                     )
                                     .clickable(enabled = validTyped != null, role = Role.Button) {
                                         commitTypedJump()
@@ -515,10 +546,16 @@ internal fun TopicVerticalGlassFloorRail(
                             ) {
                                 Text(
                                     text = "前往",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (validTyped != null) palette.brandGold else palette.inkTertiary,
-                                    maxLines = 1
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (validTyped != null) palette.brandGold else palette.inkTertiary,
+                                        textAlign = TextAlign.Center,
+                                        lineHeightStyle = centeredLineHeightStyle
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -544,7 +581,7 @@ internal fun TopicVerticalGlassFloorRail(
                             Box(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .width(36.dp)
+                                    .width(42.dp)
                                     .height(trackDefaultHeight)
                                     .testTag("vertical_floor_nav_track")
                                     .semantics { contentDescription = LinDoReaderCopy.TARGET_FLOOR_SEMANTICS.text }

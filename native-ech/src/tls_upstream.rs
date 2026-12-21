@@ -32,14 +32,29 @@ pub type BoxReqBody = BoxBody<Bytes, hyper::Error>;
 pub type BoxRespBody = BoxBody<Bytes, hyper::Error>;
 
 pub const H2_POOL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum wall-clock idle age for a pooled HTTP/2 sender before proactive eviction.
+/// Uses `SystemTime` (`CLOCK_REALTIME`) rather than `Instant` (`CLOCK_MONOTONIC`) because
+/// Linux/Android monotonic clocks pause during deep sleep while carrier NAT drops idle sockets.
+pub const H2_POOL_MAX_IDLE_MS: u64 = 45_000;
 /// Pooled ECH GET header failover budget: long enough that healthy 3–4.9s Discourse responses
 /// (`/latest.json`, `/t/:id.json`) are never falsely aborted/duplicated, while genuinely blackholed
-/// pooled sockets still fail over to a backup Cloudflare Anycast IP well before the 10s JS timeout.
+/// pooled sockets still fail over well before the 10s JS timeout.
 pub const H2_POOL_GET_FAILOVER_TIMEOUT: Duration = Duration::from_secs(5);
 pub const UPSTREAM_TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(3500);
 pub const UPSTREAM_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(4000);
 pub const HEDGED_TLS_BACKUP_DELAY: Duration = Duration::from_millis(1500);
+/// Shorter backup hedge delay used immediately after evicting a timed-out pooled H2 sender:
+/// if the current `sticky_ip` is healthy, fresh TLS+ECH reconnects in <800ms and preserves
+/// `sticky_ip` / `cf_clearance`; if the edge truly blackholed, backup promotes within ~5.8s.
+pub const HEDGED_TLS_AFTER_POOL_TIMEOUT_DELAY: Duration = Duration::from_millis(800);
 pub const UPSTREAM_GET_HEADER_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 /// Validates that `bytes` is a syntactically well-formed RFC 9849 `ECHConfigList` (`0xfe0d`),
 /// rejecting empty slices and BoringSSL's 5-byte `[0xfe, 0x0d, 0xff, 0xff, 0xff]` syntax-error placeholder.
@@ -147,10 +162,16 @@ struct PoolKey {
 
 type H2Sender = http2::SendRequest<BoxReqBody>;
 
+#[derive(Clone)]
+struct PooledH2Entry {
+    sender: H2Sender,
+    last_used_epoch_ms: Arc<AtomicU64>,
+}
+
 pub struct UpstreamPool {
     connector: Arc<SslConnector>,
     doh: Arc<DohResolver>,
-    h2_pool: SyncMutex<HashMap<PoolKey, H2Sender>>,
+    h2_pool: SyncMutex<HashMap<PoolKey, PooledH2Entry>>,
     connect_locks: SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     test_override: Option<TestTargetOverride>,
     #[cfg(test)]
@@ -250,6 +271,7 @@ impl UpstreamPool {
         let req_path = req.uri().path().to_string();
         let send_timeout = upstream_send_timeout_for_path(req.method(), &req_path);
 
+        let mut pooled_timed_out = false;
         if is_bodyless {
             let (parts, _incoming) = req.into_parts();
             let lower_path = req_path.to_ascii_lowercase();
@@ -260,7 +282,7 @@ impl UpstreamPool {
             } else {
                 H2_POOL_GET_FAILOVER_TIMEOUT
             };
-            if let Some(mut sender) = self.take_ready_h2_sender(host) {
+            if let Some((mut sender, last_used)) = self.take_ready_h2_sender(host) {
                 if !sender.is_closed() {
                     match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                         Ok(Ok(())) => {
@@ -269,13 +291,18 @@ impl UpstreamPool {
                             normalize_for_h2(host, &mut pooled_req);
                             match timeout(pooled_get_timeout, sender.send_request(pooled_req)).await
                             {
-                                Ok(Ok(resp)) => return Ok(resp.map(|b| b.boxed())),
+                                Ok(Ok(resp)) => {
+                                    last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                                    return Ok(resp.map(|b| b.boxed()));
+                                }
                                 Ok(Err(_)) => {
                                     self.evict_h2_sender(host);
                                 }
                                 Err(_) => {
+                                    // Evict the stale pooled socket WITHOUT rotating `sticky_ip`:
+                                    // reconnect to the same `sticky_ip` first so carrier CG-NAT egress stays pinned.
                                     self.evict_h2_sender(host);
-                                    self.rotate_sticky_on_failure(&req_path).await;
+                                    pooled_timed_out = true;
                                     if skip_short_failover {
                                         return Err("pooled h2 send timeout".to_string());
                                     }
@@ -287,31 +314,44 @@ impl UpstreamPool {
                         }
                         Err(_) => {
                             self.evict_h2_sender(host);
-                            self.rotate_sticky_on_failure(&req_path).await;
+                            pooled_timed_out = true;
                         }
                     }
                 } else {
                     self.evict_h2_sender(host);
                 }
             }
-            return self.connect_and_send(host, Request::from_parts(parts, empty_req_body())).await;
+            let hedge_delay = if pooled_timed_out {
+                HEDGED_TLS_AFTER_POOL_TIMEOUT_DELAY
+            } else {
+                HEDGED_TLS_BACKUP_DELAY
+            };
+            return self
+                .connect_and_send_with_hedge(
+                    host,
+                    Request::from_parts(parts, empty_req_body()),
+                    hedge_delay,
+                )
+                .await;
         }
 
         let mut boxed_req = req.map(|b| b.boxed());
-        if let Some(mut sender) = self.take_ready_h2_sender(host) {
+        if let Some((mut sender, last_used)) = self.take_ready_h2_sender(host) {
             if !sender.is_closed() {
                 match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                     Ok(Ok(())) => {
                         normalize_for_h2(host, &mut boxed_req);
                         return match timeout(send_timeout, sender.send_request(boxed_req)).await {
-                            Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
+                            Ok(Ok(resp)) => {
+                                last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                                Ok(resp.map(|b| b.boxed()))
+                            }
                             Ok(Err(e)) => {
                                 self.evict_h2_sender(host);
                                 Err(format!("pooled h2 send failed: {e}"))
                             }
                             Err(_) => {
                                 self.evict_h2_sender(host);
-                                self.rotate_sticky_on_failure(&req_path).await;
                                 Err("pooled h2 send timeout".to_string())
                             }
                         };
@@ -321,7 +361,7 @@ impl UpstreamPool {
                     }
                     Err(_) => {
                         self.evict_h2_sender(host);
-                        self.rotate_sticky_on_failure(&req_path).await;
+                        pooled_timed_out = true;
                     }
                 }
             } else {
@@ -329,7 +369,13 @@ impl UpstreamPool {
             }
         }
 
-        self.connect_and_send(host, boxed_req).await
+        let hedge_delay = if pooled_timed_out {
+            HEDGED_TLS_AFTER_POOL_TIMEOUT_DELAY
+        } else {
+            HEDGED_TLS_BACKUP_DELAY
+        };
+        self.connect_and_send_with_hedge(host, boxed_req, hedge_delay)
+            .await
     }
 
     /// Sends an HTTP request to `host` over BoringSSL TLS 1.3 + HTTP/2 using the host's normal
@@ -367,7 +413,7 @@ impl UpstreamPool {
 
         if is_bodyless {
             let (parts, _incoming) = req.into_parts();
-            if let Some(mut sender) = self.take_ready_h2_sender_mode(host, true, &proxy_spec) {
+            if let Some((mut sender, last_used)) = self.take_ready_h2_sender_mode(host, true, &proxy_spec) {
                 if !sender.is_closed() {
                     match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                         Ok(Ok(())) => {
@@ -377,7 +423,10 @@ impl UpstreamPool {
                             // On system-proxy/TUN routes there is no sticky_ip rotation; never abort and
                             // duplicate a healthy >3s GET while waiting for response headers.
                             match timeout(send_timeout, sender.send_request(pooled_req)).await {
-                                Ok(Ok(resp)) => return Ok(resp.map(|b| b.boxed())),
+                                Ok(Ok(resp)) => {
+                                    last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                                    return Ok(resp.map(|b| b.boxed()));
+                                }
                                 Ok(Err(_)) => {
                                     self.evict_h2_sender_mode(host, true, &proxy_spec);
                                 }
@@ -404,13 +453,16 @@ impl UpstreamPool {
         }
 
         let mut boxed_req = req.map(|b| b.boxed());
-        if let Some(mut sender) = self.take_ready_h2_sender_mode(host, true, &proxy_spec) {
+        if let Some((mut sender, last_used)) = self.take_ready_h2_sender_mode(host, true, &proxy_spec) {
             if !sender.is_closed() {
                 match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                     Ok(Ok(())) => {
                         normalize_for_h2(host, &mut boxed_req);
                         return match timeout(send_timeout, sender.send_request(boxed_req)).await {
-                            Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
+                            Ok(Ok(resp)) => {
+                                last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                                Ok(resp.map(|b| b.boxed()))
+                            }
                             Ok(Err(e)) => {
                                 self.evict_h2_sender_mode(host, true, &proxy_spec);
                                 Err(format!("pooled system h2 send failed: {e}"))
@@ -432,7 +484,7 @@ impl UpstreamPool {
             .await
     }
 
-    fn take_ready_h2_sender(&self, host: &str) -> Option<H2Sender> {
+    fn take_ready_h2_sender(&self, host: &str) -> Option<(H2Sender, Arc<AtomicU64>)> {
         self.take_ready_h2_sender_mode(host, false, &SystemProxySpec::Direct)
     }
 
@@ -441,25 +493,30 @@ impl UpstreamPool {
         host: &str,
         system_bridge: bool,
         proxy_spec: &SystemProxySpec,
-    ) -> Option<H2Sender> {
+    ) -> Option<(H2Sender, Arc<AtomicU64>)> {
         let key = PoolKey {
             host: crate::ca::normalize_host(host),
             network_gen: net_bind::network_gen(),
             system_bridge,
             proxy_spec: proxy_spec.clone(),
         };
+        let now_ms = now_epoch_ms();
         let mut guard = self.h2_pool.lock();
-        if let Some(sender) = guard.get(&key) {
-            if !sender.is_closed() {
-                return Some(sender.clone());
+        if let Some(entry) = guard.get(&key) {
+            let last_ms = entry.last_used_epoch_ms.load(Ordering::Relaxed);
+            let expired = last_ms > 0
+                && (now_ms.saturating_sub(last_ms) >= H2_POOL_MAX_IDLE_MS
+                    || last_ms.saturating_sub(now_ms) >= H2_POOL_MAX_IDLE_MS);
+            if !entry.sender.is_closed() && !expired {
+                return Some((entry.sender.clone(), Arc::clone(&entry.last_used_epoch_ms)));
             }
             guard.remove(&key);
         }
         None
     }
 
-    fn store_h2_sender(&self, host: &str, net_gen: u64, sender: H2Sender) {
-        self.store_h2_sender_mode(host, net_gen, false, &SystemProxySpec::Direct, sender);
+    fn store_h2_sender(&self, host: &str, net_gen: u64, sender: H2Sender) -> Arc<AtomicU64> {
+        self.store_h2_sender_mode(host, net_gen, false, &SystemProxySpec::Direct, sender)
     }
 
     fn store_h2_sender_mode(
@@ -469,14 +526,34 @@ impl UpstreamPool {
         system_bridge: bool,
         proxy_spec: &SystemProxySpec,
         sender: H2Sender,
-    ) {
+    ) -> Arc<AtomicU64> {
         let key = PoolKey {
             host: crate::ca::normalize_host(host),
             network_gen: net_gen,
             system_bridge,
             proxy_spec: proxy_spec.clone(),
         };
-        self.h2_pool.lock().insert(key, sender);
+        let last_used = Arc::new(AtomicU64::new(now_epoch_ms()));
+        self.h2_pool.lock().insert(
+            key,
+            PooledH2Entry {
+                sender,
+                last_used_epoch_ms: Arc::clone(&last_used),
+            },
+        );
+        last_used
+    }
+
+    #[cfg(test)]
+    pub fn backdate_pooled_h2_idle_for_test(&self, host: &str, age_ms: u64) {
+        let clean = crate::ca::normalize_host(host);
+        let target = now_epoch_ms().saturating_sub(age_ms);
+        let guard = self.h2_pool.lock();
+        for (k, entry) in guard.iter() {
+            if k.host == clean {
+                entry.last_used_epoch_ms.store(target, Ordering::Relaxed);
+            }
+        }
     }
 
     fn evict_h2_sender(&self, host: &str) {
@@ -499,13 +576,14 @@ impl UpstreamPool {
         self.h2_pool.lock().clear();
     }
 
-    async fn connect_and_send(
+    async fn connect_and_send_with_hedge(
         &self,
         host: &str,
         mut req: Request<BoxReqBody>,
+        initial_hedge_delay: Duration,
     ) -> Result<Response<BoxRespBody>, String> {
         enum EstablishedSender {
-            H2(http2::SendRequest<BoxReqBody>),
+            H2(http2::SendRequest<BoxReqBody>, Arc<AtomicU64>),
             H1(EstablishedTls),
         }
 
@@ -519,19 +597,20 @@ impl UpstreamPool {
         // instead of serializing behind a slow 25s/95s upstream response.
         let established = {
             let _guard = host_lock.lock().await;
-            let mut ready_h2: Option<http2::SendRequest<BoxReqBody>> = None;
-            if let Some(mut sender) = self.take_ready_h2_sender(host) {
+            let mut ready_h2: Option<(http2::SendRequest<BoxReqBody>, Arc<AtomicU64>)> = None;
+            let mut effective_hedge_delay = initial_hedge_delay;
+            if let Some((mut sender, last_used)) = self.take_ready_h2_sender(host) {
                 if !sender.is_closed() {
                     match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                         Ok(Ok(())) => {
-                            ready_h2 = Some(sender);
+                            ready_h2 = Some((sender, last_used));
                         }
                         Ok(Err(_)) => {
                             self.evict_h2_sender(host);
                         }
                         Err(_) => {
                             self.evict_h2_sender(host);
-                            self.rotate_sticky_on_failure(&req_path).await;
+                            effective_hedge_delay = HEDGED_TLS_AFTER_POOL_TIMEOUT_DELAY;
                         }
                     }
                 } else {
@@ -539,10 +618,12 @@ impl UpstreamPool {
                 }
             }
 
-            if let Some(sender) = ready_h2 {
-                EstablishedSender::H2(sender)
+            if let Some((sender, last_used)) = ready_h2 {
+                EstablishedSender::H2(sender, last_used)
             } else {
-                let conn = self.establish_tls_ech(host).await?;
+                let conn = self
+                    .establish_tls_ech_with_hedge(host, effective_hedge_delay)
+                    .await?;
                 let net_gen = conn.network_gen;
                 let alpn = conn
                     .tls
@@ -603,8 +684,8 @@ impl UpstreamPool {
                             return Err("h2 sender ready timeout".to_string());
                         }
                     }
-                    self.store_h2_sender(&clean_host, net_gen, sender.clone());
-                    EstablishedSender::H2(sender)
+                    let last_used = self.store_h2_sender(&clean_host, net_gen, sender.clone());
+                    EstablishedSender::H2(sender, last_used)
                 } else {
                     EstablishedSender::H1(conn)
                 }
@@ -612,10 +693,13 @@ impl UpstreamPool {
         };
 
         match established {
-            EstablishedSender::H2(mut sender) => {
+            EstablishedSender::H2(mut sender, last_used) => {
                 normalize_for_h2(host, &mut req);
                 match timeout(send_timeout, sender.send_request(req)).await {
-                    Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
+                    Ok(Ok(resp)) => {
+                        last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                        Ok(resp.map(|b| b.boxed()))
+                    }
                     Ok(Err(e)) => {
                         self.evict_h2_sender(&clean_host);
                         Err(format!("h2 send: {e}"))
@@ -674,7 +758,7 @@ impl UpstreamPool {
         listen_port: u16,
     ) -> Result<Response<BoxRespBody>, String> {
         enum EstablishedSender {
-            H2(http2::SendRequest<BoxReqBody>),
+            H2(http2::SendRequest<BoxReqBody>, Arc<AtomicU64>),
             H1(EstablishedTls),
         }
 
@@ -684,12 +768,12 @@ impl UpstreamPool {
 
         let established = {
             let _guard = host_lock.lock().await;
-            let mut ready_h2: Option<http2::SendRequest<BoxReqBody>> = None;
-            if let Some(mut sender) = self.take_ready_h2_sender_mode(host, true, proxy_spec) {
+            let mut ready_h2: Option<(http2::SendRequest<BoxReqBody>, Arc<AtomicU64>)> = None;
+            if let Some((mut sender, last_used)) = self.take_ready_h2_sender_mode(host, true, proxy_spec) {
                 if !sender.is_closed() {
                     match timeout(H2_POOL_PROBE_TIMEOUT, sender.ready()).await {
                         Ok(Ok(())) => {
-                            ready_h2 = Some(sender);
+                            ready_h2 = Some((sender, last_used));
                         }
                         _ => self.evict_h2_sender_mode(host, true, proxy_spec),
                     }
@@ -698,8 +782,8 @@ impl UpstreamPool {
                 }
             }
 
-            if let Some(sender) = ready_h2 {
-                EstablishedSender::H2(sender)
+            if let Some((sender, last_used)) = ready_h2 {
+                EstablishedSender::H2(sender, last_used)
             } else {
                 let conn = self
                     .establish_tls_system(host, proxy_spec, listen_port)
@@ -758,14 +842,14 @@ impl UpstreamPool {
                         Ok(Err(e)) => return Err(format!("system h2 sender ready: {e}")),
                         Err(_) => return Err("system h2 sender ready timeout".to_string()),
                     }
-                    self.store_h2_sender_mode(
+                    let last_used = self.store_h2_sender_mode(
                         &clean_host,
                         net_gen,
                         true,
                         proxy_spec,
                         sender.clone(),
                     );
-                    EstablishedSender::H2(sender)
+                    EstablishedSender::H2(sender, last_used)
                 } else {
                     EstablishedSender::H1(conn)
                 }
@@ -773,10 +857,13 @@ impl UpstreamPool {
         };
 
         match established {
-            EstablishedSender::H2(mut sender) => {
+            EstablishedSender::H2(mut sender, last_used) => {
                 normalize_for_h2(host, &mut req);
                 match timeout(send_timeout, sender.send_request(req)).await {
-                    Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
+                    Ok(Ok(resp)) => {
+                        last_used.store(now_epoch_ms(), Ordering::Relaxed);
+                        Ok(resp.map(|b| b.boxed()))
+                    }
                     Ok(Err(e)) => {
                         self.evict_h2_sender_mode(&clean_host, true, proxy_spec);
                         Err(format!("system h2 send: {e}"))
@@ -942,9 +1029,10 @@ impl UpstreamPool {
         }
     }
 
-    async fn establish_tls_ech(
+    async fn establish_tls_ech_with_hedge(
         &self,
         host: &str,
+        hedge_delay: Duration,
     ) -> Result<EstablishedTls, String> {
         let lookup_gen = net_bind::network_gen();
         let (mut os_fallback_addrs, mut target_addr, mut ech_list) =
@@ -1030,8 +1118,8 @@ impl UpstreamPool {
                 ));
                 tokio::select! {
                     primary_res = &mut primary_fut => primary_res,
-                    _ = tokio::time::sleep(HEDGED_TLS_BACKUP_DELAY) => {
-                        // Primary stalled >= 1.5s: race ongoing primary against backup Anycast IP
+                    _ = tokio::time::sleep(hedge_delay) => {
+                        // Primary stalled past hedge delay: race ongoing primary against backup Anycast IP
                         let mut backup_fut = Box::pin(self.connect_single_tls_ech(
                             host,
                             backup_dial,

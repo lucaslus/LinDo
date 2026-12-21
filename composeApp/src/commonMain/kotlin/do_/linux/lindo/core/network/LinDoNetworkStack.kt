@@ -2103,6 +2103,9 @@ object UserApiKeyAuthManager {
         notificationReads: String? = null,
         chatReads: String? = null
     ) {
+        // Persist any un-flushed in-topic reading dwell for the outgoing account before clearing session state.
+        ScreenTrackEngine.enqueueCurrentTopic()
+        ScreenTrackEngine.flushPendingPersist()
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
         activeUserApiKey = null
@@ -2152,7 +2155,11 @@ object UserApiKeyAuthManager {
             currentUser?.let {
                 SavedAccounts.forget(it.username)
                 do_.linux.lindo.core.connect.ConnectReportCache.remove(it.username)
+                ScreenTrackEngine.clearPersistedQueueForAccount(it.username)
             }
+        } else {
+            ScreenTrackEngine.enqueueCurrentTopic()
+            ScreenTrackEngine.flushPendingPersist()
         }
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
@@ -11346,7 +11353,8 @@ object LinuxDoRepository {
         val canEdit = pObj["can_edit"]?.jsonPrimitive?.booleanOrNull
             ?: pObj["yours"]?.jsonPrimitive?.booleanOrNull
             ?: false
-        val canDelete = pObj["can_delete"]?.jsonPrimitive?.booleanOrNull ?: false
+        val canDelete = pObj["can_delete"]?.jsonPrimitive?.booleanOrNull
+            ?: (postNumber > 1 && (pObj["yours"]?.jsonPrimitive?.booleanOrNull ?: false))
         val rawMarkdown = pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
         val pollsArr = pObj["polls"] as? JsonArray
@@ -12522,6 +12530,13 @@ object LinuxDoRepository {
             return@withContext null
         }
         if (res === localCooldownResponse) return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
+        if (res != null && res.first == 0 && (
+                res.second.contains("silent_blocked_during_verify") ||
+                    res.second.contains("app_paused")
+                )
+        ) {
+            return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
+        }
         if (res != null && looksLikeCloudflareChallenge(res.second)) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
             // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
