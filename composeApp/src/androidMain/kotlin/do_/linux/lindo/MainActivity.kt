@@ -4215,6 +4215,11 @@ class MainActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return@withContext VerificationDialogResult.Unavailable
         val opener = do_.linux.lindo.ui.PlatformSessionRecovery.openEmbeddedVerifyModal
             ?: return@withContext VerificationDialogResult.Unavailable
+        // native-ech #8: never start a Turnstile while a ProxyController override is still being applied, so the
+        // challenge cannot be solved on the pre-switch route (bounded wait; same pattern as the bridge origin load).
+        if (do_.linux.lindo.ech.EchGatewayManager.hasPendingProxyOverride()) {
+            do_.linux.lindo.ech.EchGatewayManager.awaitPendingProxyOverride(1_500L)
+        }
         val result = CompletableDeferred<VerificationDialogResult>()
         val detach = opener { result.complete(it) }
         try {
@@ -4288,30 +4293,23 @@ class MainActivity : ComponentActivity() {
                         abandoned = true
                         throw ce
                     } finally {
-                        if (passed) {
-                            withContext(kotlinx.coroutines.NonCancellable) {
-                                awaitVerifyCompletionCookieSync()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.resetReadingSyncChallengeState()
-                                do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
-                                do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
-                                LinuxDoRepository.clearChallengeCooldown()
-                                LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
-                                LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                                PlatformSessionRecovery.forumConnection.reset()
-                                refreshApiWebViewOriginAfterVerify(forceReload = false)
-                            }
-                        } else {
-                            do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                        // F3: finishFlight is guaranteed (try/finally inside the runner) and each side effect is isolated,
+                        // so a throwing step can never leave VerifyCoordinator.active set for the rest of the process.
+                        val round = decision.round
+                        withContext(kotlinx.coroutines.NonCancellable) {
+                            do_.linux.lindo.core.network.runVerifyFlightFinalization(
+                                steps = if (passed) postVerifyPassSteps() else postVerifyFailSteps(),
+                                onStepFailed = { stepName, error -> logPostVerifyStepFailure(stepName, error) },
+                                finishFlight = {
+                                    coordinator.finishFlight(
+                                        round = round,
+                                        passed = passed,
+                                        finalPresentation = presentation,
+                                        abandoned = abandoned && !passed
+                                    )
+                                }
+                            )
                         }
-                        coordinator.finishFlight(
-                            round = decision.round,
-                            passed = passed,
-                            finalPresentation = presentation,
-                            abandoned = abandoned && !passed
-                        )
                     }
                     if (passed) {
                         LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
@@ -4324,6 +4322,40 @@ class MainActivity : ComponentActivity() {
         } finally {
             callerDeadline?.resume()
         }
+    }
+
+    /** F3: post-pass side effects of a verify Leader, in their original order; each runs isolated. */
+    private fun postVerifyPassSteps(): List<do_.linux.lindo.core.network.VerifyFlightStep> {
+        val engine = do_.linux.lindo.core.network.NetworkPolicyEngine
+        fun step(name: String, action: suspend () -> Unit) = do_.linux.lindo.core.network.VerifyFlightStep(name, action)
+        return listOf(
+            step("cookie_sync") { awaitVerifyCompletionCookieSync() },
+            step("clear_attention") { engine.clearVerifyAttentionAndSnooze() },
+            step("reset_cf429") { engine.cf429Classifier.reset() },
+            step("reset_bg_challenge") { engine.backgroundChallengeTracker.reset() },
+            step("reset_reading_sync") { engine.resetReadingSyncChallengeState() },
+            step("clear_send_block") { do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock() },
+            step("note_pass_loop") { engine.noteVerifyPassedForLoop() },
+            step("clear_cooldown") { LinuxDoRepository.clearChallengeCooldown() },
+            step("clear_local_429") { LinuxDoRepository.clearLocalChallengeRateLimitCooldown() },
+            step("quiet_window") { LinuxDoRepository.armPostVerifyBackgroundQuietWindow() },
+            step("reset_forum_conn") { PlatformSessionRecovery.forumConnection.reset() },
+            step("refresh_origin") { refreshApiWebViewOriginAfterVerify(forceReload = false) }
+        )
+    }
+
+    private fun postVerifyFailSteps(): List<do_.linux.lindo.core.network.VerifyFlightStep> = listOf(
+        do_.linux.lindo.core.network.VerifyFlightStep("finished_without_pass") {
+            do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+        }
+    )
+
+    private fun logPostVerifyStepFailure(stepName: String, error: Throwable) {
+        LinDoDiagnosticLogger.warn(
+            DiagnosticCategory.NETWORK, "SiteVerify",
+            "Post-verify step failed step=$stepName; flight still finished",
+            throwable = error
+        )
     }
 
     private class BridgePreparedPayload(
@@ -4813,7 +4845,7 @@ class MainActivity : ComponentActivity() {
         val responseEdge = pendingHttpEdgeMeta[payload.reqId]
         val respStatusAtFinish = response?.first ?: 0
         val respChallengeAtFinish = responseEdge?.challengeHeader == true ||
-            (response != null && do_.linux.lindo.core.network.looksLikeCloudflareChallenge(response.second))
+            (response != null && do_.linux.lindo.core.network.looksLikeCloudflareChallengeResponse(response.first, response.second))
         val loggedOutHint = response != null && AndroidVerificationEnginePolicy.isTargetLogout(
             pendingHttpMeta[payload.reqId]?.loggedOut == true, respChallengeAtFinish,
             responseEdge?.responseSource, responseEdge?.targetDispatched
