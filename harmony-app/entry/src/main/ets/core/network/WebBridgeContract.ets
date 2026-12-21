@@ -367,6 +367,7 @@ const LOCAL_GATEWAY_502_NEEDS_EXTERNAL_ROTATE_PREFIXES: string[] = [
 export class WebBridgeContract {
   static readonly LINUX_DO_ORIGIN: string = 'https://linux.do';
   static readonly BRIDGE_BOOTSTRAP_URL: string = 'https://linux.do/__lindo_bridge__';
+  static readonly LOCAL_SVG_RASTER_PREFIX: string = 'https://linux.do/__lindo_svg_raster__/';
   static readonly BRIDGE_BOOTSTRAP_HTML: string =
     '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="origin"><title>LinDo Bridge</title></head><body></body></html>';
 

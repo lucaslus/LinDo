@@ -14,6 +14,30 @@ import {
   parseMarkdownToRichBlocks,
   sanitizeSafeCssColor,
 } from '../main/ets/core/render/DiscourseRichParser';
+import {
+  buildSvgRasterPlanFromBytes,
+  isSvgPayloadBytes,
+  MAX_RAW_SVG_FALLBACK_BYTES,
+  NormalizedSvgRasterPlan,
+  parseSvgCssLengthPx,
+} from '../main/ets/core/render/SvgRasterNormalizer';
+
+function asciiBytes(text: string): Uint8Array {
+  const out: Uint8Array = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    out[i] = text.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+function bytesToAsciiPrefix(bytes: Uint8Array, maxLen: number = 256): string {
+  const n: number = Math.min(bytes.length, maxLen);
+  let out: string = '';
+  for (let i = 0; i < n; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
 
 export default function discourseRichParserTest(): void {
   describe('DiscourseRichParserSuite', () => {
@@ -240,6 +264,97 @@ export default function discourseRichParserTest(): void {
       const sliceAcrossUnrevealedSpoiler: string = extractSelectedPlainTextFromDisplaySpans(displaySpans, 6, 20);
       expect(sliceAcrossUnrevealedSpoiler).assertEqual('第二段［剧透内容］');
       expect(sliceAcrossUnrevealedSpoiler.includes('机密口令123')).assertFalse();
+    });
+
+    it('svgRasterNormalizer_detectsPayloadsAndRejectsHtmlOrBinary', 0, () => {
+      expect(MAX_RAW_SVG_FALLBACK_BYTES).assertEqual(48 * 1024);
+      expect(isSvgPayloadBytes(asciiBytes('<svg viewBox="0 0 10 10"></svg>'))).assertTrue();
+      expect(isSvgPayloadBytes(asciiBytes(
+        '<?xml version="1.0" encoding="UTF-8"?><!-- poster --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><SVG xmlns="http://www.w3.org/2000/svg" viewBox="0 0 529 750"></SVG>'
+      ))).assertTrue();
+      const bomSvg: Uint8Array = new Uint8Array([0xef, 0xbb, 0xbf, 0x3c, 0x73, 0x76, 0x67, 0x3e, 0x3c, 0x2f, 0x73, 0x76, 0x67, 0x3e]);
+      expect(isSvgPayloadBytes(bomSvg)).assertTrue();
+
+      expect(isSvgPayloadBytes(asciiBytes('<!DOCTYPE html><html><body><svg></svg></body></html>'))).assertFalse();
+      expect(isSvgPayloadBytes(asciiBytes('<html><head><title>Just a moment</title></head></html>'))).assertFalse();
+      expect(isSvgPayloadBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).assertFalse();
+      expect(isSvgPayloadBytes(new Uint8Array([0x3c, 0x73]))).assertFalse();
+    });
+
+    it('svgRasterNormalizer_buildsDeterministicPlansAndRoutesCssFeatures', 0, () => {
+      expect(parseSvgCssLengthPx('529')).assertEqual(529);
+      expect(parseSvgCssLengthPx('529.5px')).assertEqual(529.5);
+      expect(Math.round(parseSvgCssLengthPx('72pt'))).assertEqual(96);
+      expect(parseSvgCssLengthPx('100%')).assertEqual(0);
+      expect(parseSvgCssLengthPx('')).assertEqual(0);
+      expect(parseSvgCssLengthPx('-20')).assertEqual(0);
+
+      // Floor 16 raster-to-SVG poster shape: viewBox-only 529x750
+      const posterBody: string = '<path d="M0 0 L529 750 Z" fill="#c8922d"/>';
+      const posterPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 529 750">' + posterBody + '</svg>')
+      );
+      expect(posterPlan !== null).assertTrue();
+      const p: NormalizedSvgRasterPlan = posterPlan as NormalizedSvgRasterPlan;
+      expect(p.intrinsicWidthCssPx).assertEqual(529);
+      expect(p.intrinsicHeightCssPx).assertEqual(750);
+      expect(p.targetWidthPx).assertEqual(1016);
+      expect(p.targetHeightPx).assertEqual(1440);
+      expect(p.prefersBrowserEngine).assertFalse();
+      const rewrittenPoster: string = bytesToAsciiPrefix(p.normalizedSvgBytes, 400);
+      expect(rewrittenPoster).assertContain('width="1016" height="1440"');
+      expect(rewrittenPoster).assertContain('viewBox="0 0 529 750"');
+      expect(rewrittenPoster).assertContain(posterBody);
+
+      // Percentage width/height falls back to viewBox and strips '%'
+      const pctPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg width="100%" height="100%" viewBox="0 0 800 400"><rect width="800" height="400"/></svg>')
+      );
+      expect(pctPlan !== null).assertTrue();
+      expect((pctPlan as NormalizedSvgRasterPlan).targetWidthPx).assertEqual(1440);
+      expect((pctPlan as NormalizedSvgRasterPlan).targetHeightPx).assertEqual(720);
+      const rewrittenPct: string = bytesToAsciiPrefix((pctPlan as NormalizedSvgRasterPlan).normalizedSvgBytes, 200);
+      expect(rewrittenPct.includes('100%')).assertFalse();
+      expect(rewrittenPct).assertContain('width="1440" height="720"');
+
+      // Missing viewBox injects viewBox="0 0 W H" so upscaling never clips
+      const noVbPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg width="200" height="100"><rect width="200" height="100"/></svg>')
+      );
+      expect(noVbPlan !== null).assertTrue();
+      expect((noVbPlan as NormalizedSvgRasterPlan).targetWidthPx).assertEqual(600);
+      expect((noVbPlan as NormalizedSvgRasterPlan).targetHeightPx).assertEqual(300);
+      const rewrittenNoVb: string = bytesToAsciiPrefix((noVbPlan as NormalizedSvgRasterPlan).normalizedSvgBytes, 200);
+      expect(rewrittenNoVb).assertContain('width="600" height="300"');
+      expect(rewrittenNoVb).assertContain('viewBox="0 0 200 100"');
+
+      // Small shield badge stays crisp at 3x density
+      const badgePlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg width="80" height="20" viewBox="0 0 80 20"><rect width="80" height="20"/></svg>')
+      );
+      expect(badgePlan !== null).assertTrue();
+      expect((badgePlan as NormalizedSvgRasterPlan).targetWidthPx).assertEqual(240);
+      expect((badgePlan as NormalizedSvgRasterPlan).targetHeightPx).assertEqual(60);
+
+      // CSS <style>, <filter>, <foreignObject>, currentColor, var(-- route to Chromium Stage B
+      const styledPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg viewBox="0 0 529 750"><style>.p{fill:#f00}</style><path class="p" d="M0 0"/></svg>')
+      );
+      expect(styledPlan !== null).assertTrue();
+      expect((styledPlan as NormalizedSvgRasterPlan).prefersBrowserEngine).assertTrue();
+
+      const filterPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg viewBox="0 0 100 100"><defs><filter id="b"></filter></defs></svg>')
+      );
+      expect(filterPlan !== null && filterPlan.prefersBrowserEngine).assertTrue();
+
+      const varPlan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(
+        asciiBytes('<svg viewBox="0 0 100 100"><path fill="var(--accent)" stroke="currentColor"/></svg>')
+      );
+      expect(varPlan !== null && varPlan.prefersBrowserEngine).assertTrue();
+
+      // HTML page rejected
+      expect(buildSvgRasterPlanFromBytes(asciiBytes('<!DOCTYPE html><html></html>')) === null).assertTrue();
     });
   });
 }

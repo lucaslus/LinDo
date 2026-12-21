@@ -77,6 +77,25 @@ export class BinaryFetchResult {
   }
 }
 
+export class SvgWebRasterOutcome {
+  ok: boolean;
+  base64: string;
+  transientFailure: boolean;
+  reason: string;
+
+  constructor(
+    ok: boolean,
+    base64: string = '',
+    transientFailure: boolean = false,
+    reason: string = ''
+  ) {
+    this.ok = ok;
+    this.base64 = base64;
+    this.transientFailure = transientFailure;
+    this.reason = reason;
+  }
+}
+
 export type ChallengeLoopNetworkEnv = 'side_router_fake_ip' | 'local_vpn' | 'system_proxy' | 'direct';
 export type ChallengeRejectionAction = 'none' | 'circuit_break';
 
@@ -371,6 +390,7 @@ export class ArkWebApiBridge {
   private originReadyWaiters: Array<(ok: boolean) => void> = [];
   private pendingCalls: Map<string, PendingHttpCall> = new Map<string, PendingHttpCall>();
   private pendingBinaryCalls: Map<string, PendingBinaryCall> = new Map<string, PendingBinaryCall>();
+  private localSvgRasterPayloads: Map<string, ArrayBuffer> = new Map<string, ArrayBuffer>();
   private reqSeq: number = 0;
   private sessionGen: number = 0;
   private cachedCsrf: string = '';
@@ -1258,6 +1278,7 @@ export class ArkWebApiBridge {
   detachController(controller: webview.WebviewController): void {
     if (this.controller === controller) {
       this.controller = null;
+      this.localSvgRasterPayloads.clear();
       this.markOriginFailed('controller_detached');
       this.abortAllPending('controller_detached');
     }
@@ -1267,6 +1288,7 @@ export class ArkWebApiBridge {
     if (ctrl !== this.controller) {
       return;
     }
+    this.localSvgRasterPayloads.clear();
     this.markOriginFailed('render_exited');
     this.abortAllPending('render_exited');
     if (this.isAppInForeground()) {
@@ -3716,6 +3738,91 @@ export class ArkWebApiBridge {
     return res.ok ? res.base64 : '';
   }
 
+  consumeLocalSvgRasterPayload(reqUrl: string): ArrayBuffer | null {
+    const clean: string = reqUrl.split('?')[0].split('#')[0];
+    const buf: ArrayBuffer | undefined = this.localSvgRasterPayloads.get(clean);
+    if (buf === undefined) {
+      return null;
+    }
+    this.localSvgRasterPayloads.delete(clean);
+    return buf;
+  }
+
+  async rasterizeSvgToPngBase64(
+    svgBuffer: ArrayBuffer,
+    targetW: number,
+    targetH: number,
+    abandoned?: () => boolean
+  ): Promise<SvgWebRasterOutcome> {
+    if (abandoned?.()) {
+      return new SvgWebRasterOutcome(false, '', true, 'cancelled');
+    }
+    const safeW: number = Math.max(1, Math.min(2048, Math.round(targetW)));
+    const safeH: number = Math.max(1, Math.min(2048, Math.round(targetH)));
+    if (!this.originReady && this.controller !== null) {
+      this.reloadOriginDocument();
+    }
+    const ready: boolean = await this.waitForOriginReady(6000);
+    if (abandoned?.()) {
+      return new SvgWebRasterOutcome(false, '', true, 'cancelled');
+    }
+    const ctrl: webview.WebviewController | null = this.controller;
+    if (!ready || !this.originReady || ctrl === null) {
+      return new SvgWebRasterOutcome(false, '', true, 'not_ready');
+    }
+    const reqId: string = 'svg_' + (++this.reqSeq).toString() + '_' + Date.now().toString();
+    const localUrl: string = WebBridgeContract.LOCAL_SVG_RASTER_PREFIX + reqId + '.svg';
+    this.localSvgRasterPayloads.set(localUrl, svgBuffer);
+    let rawOutcome: string = '';
+    try {
+      const script: string =
+        '(function(){var id=' + JSON.stringify(reqId) + ',u=' + JSON.stringify(localUrl) +
+        ',w=' + safeW.toString() + ',h=' + safeH.toString() + ';' +
+        'window.__lindoActiveHttp=window.__lindoActiveHttp||{};' +
+        'window.__lindoCancelHttp=window.__lindoCancelHttp||function(k){var fn=window.__lindoActiveHttp&&window.__lindoActiveHttp[k];if(fn){delete window.__lindoActiveHttp[k];try{fn();}catch(_){}}};' +
+        'var done=false;var img=null;var tId=-1;' +
+        'function fin(ok,payload){if(done)return;done=true;if(tId>=0){clearTimeout(tId);tId=-1;}' +
+        'if(img){try{img.onload=null;img.onerror=null;img.src="";}catch(_){}img=null;}' +
+        'if(window.__lindoActiveHttp)delete window.__lindoActiveHttp[id];' +
+        'try{window.LinDoJsBridge.onBinaryResult(id,ok,payload);}catch(_){}}' +
+        'window.__lindoActiveHttp[id]=function(){fin(false,"cancelled");};' +
+        'try{if(!window.location||window.location.origin!=="https://linux.do"){fin(false,"origin_lost");return;}' +
+        'tId=setTimeout(function(){fin(false,"timeout");},8500);' +
+        'img=new Image();img.decoding="async";' +
+        'img.onload=function(){try{var c=document.createElement("canvas");c.width=w;c.height=h;' +
+        'var ctx=c.getContext("2d");if(!ctx){fin(false,"svg_canvas_err:no_ctx");return;}' +
+        'ctx.clearRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);' +
+        'var d=c.toDataURL("image/png");var i=d.indexOf(",");var b64=i>=0?d.slice(i+1):"";' +
+        'c.width=1;c.height=1;if(!b64){fin(false,"svg_canvas_err:empty");return;}' +
+        'fin(true,b64);}catch(e){fin(false,"svg_canvas_err:"+String(e));}};' +
+        'img.onerror=function(){fin(false,"img_err");};' +
+        'img.src=u;}catch(e){fin(false,"svg_canvas_err:"+String(e));}})();';
+
+      rawOutcome = await new Promise<string>((resolve: (val: string) => void) => {
+        const timerId: number = setTimeout(() => {
+          this.pendingBinaryCalls.delete(reqId);
+          this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(reqId) + ');');
+          resolve('ERR:timeout');
+        }, 10_000);
+        this.pendingBinaryCalls.set(reqId, { resolve: resolve, timerId: timerId });
+        this.runBridgeScript(ctrl, script, reqId);
+      });
+    } finally {
+      this.localSvgRasterPayloads.delete(localUrl);
+    }
+
+    if (rawOutcome.startsWith('OK:')) {
+      const b64: string = rawOutcome.slice(3);
+      if (b64.length > 0) {
+        return new SvgWebRasterOutcome(true, b64, false, '');
+      }
+      return new SvgWebRasterOutcome(false, '', false, 'empty');
+    }
+    const reason: string = rawOutcome.startsWith('ERR:') ? rawOutcome.slice(4) : (rawOutcome.length > 0 ? rawOutcome : 'aborted');
+    const isPermanent: boolean = reason === 'img_err' || reason.startsWith('svg_canvas_err') || reason === 'empty';
+    return new SvgWebRasterOutcome(false, '', !isPermanent, reason);
+  }
+
   async uploadMultipartBase64(
     fileName: string,
     mimeType: string,
@@ -4052,6 +4159,7 @@ export class ArkWebApiBridge {
   }
 
   abortAllPending(reason: string): void {
+    this.localSvgRasterPayloads.clear();
     const ctrl: webview.WebviewController | null = this.controller;
     const keys: string[] = [];
     this.pendingCalls.forEach((_val: PendingHttpCall, key: string) => {

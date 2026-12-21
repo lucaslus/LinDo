@@ -263,13 +263,13 @@ export struct ImageLightboxOverlay {
     if (this.disposed) {
       return;
     }
-    let localPath: string = EchImageCache.getCachedFilePath(primaryUrl);
+    let localPath: string = EchImageCache.getCachedDisplayFilePath(primaryUrl);
     if (localPath.length === 0 && previewUrl.length > 0 && previewUrl !== primaryUrl) {
       await EchImageCache.resolveLocalUri(previewUrl);
       if (this.disposed) {
         return;
       }
-      localPath = EchImageCache.getCachedFilePath(previewUrl);
+      localPath = EchImageCache.getCachedDisplayFilePath(previewUrl);
       resolvedUrl = previewUrl;
     }
     if (localPath.length === 0) {
@@ -278,7 +278,9 @@ export struct ImageLightboxOverlay {
       return;
     }
     let ext: string = EchImageCache.inferExtension(resolvedUrl);
-    if (ext === 'img' || ext.length === 0) {
+    if (localPath.toLowerCase().endsWith('.png') && (ext === 'svg' || ext === 'img' || ext.length === 0)) {
+      ext = 'png';
+    } else if (ext === 'img' || ext.length === 0) {
       ext = 'jpg';
     }
     let srcFile: fileIo.File | null = null;

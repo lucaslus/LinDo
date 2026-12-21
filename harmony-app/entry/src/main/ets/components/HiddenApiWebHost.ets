@@ -116,6 +116,30 @@ export struct HiddenApiWebHost {
               resp.setResponseIsReady(true);
               return resp;
             }
+            if (reqUrl.startsWith(WebBridgeContract.LOCAL_SVG_RASTER_PREFIX)) {
+              const resp: WebResourceResponse = new WebResourceResponse();
+              const svgBuf: ArrayBuffer | null = this.bridge.consumeLocalSvgRasterPayload(reqUrl);
+              if (svgBuf !== null && svgBuf.byteLength > 0) {
+                resp.setResponseData(svgBuf);
+                resp.setResponseEncoding('utf-8');
+                resp.setResponseMimeType('image/svg+xml');
+                resp.setResponseCode(200);
+                resp.setReasonMessage('OK');
+                resp.setResponseHeader([
+                  { headerKey: 'Cache-Control', headerValue: 'no-store' },
+                  { headerKey: 'Content-Security-Policy', headerValue: "default-src 'none'; img-src data:; style-src 'unsafe-inline'" }
+                ]);
+              } else {
+                resp.setResponseData('');
+                resp.setResponseEncoding('utf-8');
+                resp.setResponseMimeType('text/plain');
+                resp.setResponseCode(404);
+                resp.setReasonMessage('Not Found');
+                resp.setResponseHeader([{ headerKey: 'Cache-Control', headerValue: 'no-store' }]);
+              }
+              resp.setResponseIsReady(true);
+              return resp;
+            }
           }
           return null;
         })

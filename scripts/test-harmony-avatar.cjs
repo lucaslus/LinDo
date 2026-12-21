@@ -38,23 +38,42 @@ const part = (src,start,end) => {
 }
 const tick=()=>new Promise(res=>setImmediate(res))
 const {resolveAvatarUrl}=load('core/theme/LinDoPalette')
-let store=new Map(), log=[], hook=[], counts={}, start=1700000000000, now=start, seq=0, tasks=new Map(), shortWrite=false,failDecode=false,delay=100,peak=0,active=0,peakHost=0,hosts=new Map()
+let store=new Map(), storeBytes=new Map(), log=[], hook=[], counts={}, start=1700000000000, now=start, seq=0, tasks=new Map(), shortWrite=false,failDecode=false,delay=100,peak=0,active=0,peakHost=0,hosts=new Map()
 const data=Buffer.alloc(1200,1)
+const fakePng=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(128,7)])
 const op=k=>counts[k]=(counts[k]||0)+1
+const writeStoreBytes=(p,a)=>{
+  const u8=a instanceof Uint8Array?new Uint8Array(a):new Uint8Array(a.slice(0))
+  store.set(p,u8.byteLength);storeBytes.set(p,u8)
+}
 lib.fileIo={accessSync:p=>{op('access');return store.has(p)}, statSync:p=>{op('stat');return {size:store.get(p)||0}},
-  openSync:p=>{op('open');return {fd:p}}, writeSync:(p,a)=>{op('write');store.set(p,a.byteLength);return a.byteLength},
-  closeSync:()=>op('close'),renameSync:(p,q)=>{op('rename');store.set(q,store.get(p));store.delete(p)}, OpenMode:{CREATE:1,TRUNC:2,WRITE_ONLY:4}}
+  openSync:p=>{op('open');return {fd:p}}, writeSync:(p,a)=>{op('write');writeStoreBytes(p,a);return a.byteLength},
+  closeSync:()=>op('close'),renameSync:(p,q)=>{op('rename');store.set(q,store.get(p));store.delete(p);if(storeBytes.has(p)){storeBytes.set(q,storeBytes.get(p));storeBytes.delete(p)}},
+  OpenMode:{READ_ONLY:0,CREATE:1,TRUNC:2,WRITE_ONLY:4}}
 Object.assign(lib.fileIo,{
   stat:async p=>{op('asyncStat'); if(!store.has(p))throw Error('ENOENT');return {size:store.get(p)}},
   open:async p=>{op('asyncOpen');return {fd:p}},
-  write:async (p,a)=>{op('asyncWrite');store.set(p,a.byteLength);return a.byteLength-Number(shortWrite)},
-  close:async()=>op('asyncClose'),rename:async(p,q)=>{op('asyncRename');store.set(q,store.get(p));store.delete(p)},
-  unlink:async p=>store.delete(p),listFileSync:()=>[...store.keys()].map(p=>path.basename(p)),unlinkSync:p=>store.delete(p)
+  read:async (p,buf,opts)=>{
+    op('asyncRead')
+    const raw=storeBytes.get(p)
+    if(!raw)return 0
+    const off=opts?.offset||0
+    const len=Math.min(opts?.length||buf.byteLength,buf.byteLength,Math.max(0,raw.byteLength-off))
+    if(len<=0)return 0
+    new Uint8Array(buf).set(raw.subarray(off,off+len),0)
+    return len
+  },
+  write:async (p,a)=>{op('asyncWrite');writeStoreBytes(p,a);return a.byteLength-Number(shortWrite)},
+  close:async()=>op('asyncClose'),rename:async(p,q)=>{op('asyncRename');store.set(q,store.get(p));store.delete(p);if(storeBytes.has(p)){storeBytes.set(q,storeBytes.get(p));storeBytes.delete(p)}},
+  unlink:async p=>{store.delete(p);storeBytes.delete(p)},listFileSync:()=>[...store.keys()].map(p=>path.basename(p)),unlinkSync:p=>{store.delete(p);storeBytes.delete(p)}
 })
 lib.image={createImageSource:()=>({
   getImageInfo:async()=>({size:{width:144,height:144}}),
-  createPixelMap:async()=>{op('decode');if(failDecode)throw Error('decode');return {getPixelBytesNumber:()=>144*144*4}},
+  createPixelMap:async()=>{op('decode');if(failDecode)throw Error('decode');return {getPixelBytesNumber:()=>144*144*4,release:async()=>{}}},
   release:async()=>op('release')
+}),createImagePacker:()=>({
+  packToFile:async(_pm,fd)=>{op('pack');writeStoreBytes(fd,fakePng)},
+  release:async()=>{}
 })}
 lib.fileUri={getUriFromPath:p=>{op('uri');return 'file://'+p}}
 lib.util.Base64Helper=class{decodeSync(s){return Buffer.from(s,'base64')}}
@@ -78,6 +97,7 @@ lib.http={createHttp:()=>({request:async(url,opts)=>{await mockReq(url);return {
 if(!legacy){
   load('core/network/AvatarMemoryCache')
   load('core/network/ImageDownloadQueue')
+  if(fs.existsSync(root+'core/render/SvgRasterNormalizer.ets'))load('core/render/SvgRasterNormalizer')
 }
 const {EchImageCache:K}=load('core/network/EchImageCache')
 const ui=read('components/EchImage')
@@ -127,8 +147,8 @@ function reset(warm='cold',fg=true) {
   assert.equal(tasks.size,0)
   start=now+=30000
   counts={};log=[];hook=[];peak=0;peakHost=0
-  if(warm!=='warm'){K.memoryUriMap.clear();K.pathMap.clear();lib.AvatarMemoryCache?.clear()}
-  if(warm==='cold')store.clear()
+  if(warm!=='warm'){K.memoryUriMap.clear();K.pathMap.clear();K.nonSvgImgPathSet?.clear();lib.AvatarMemoryCache?.clear()}
+  if(warm==='cold'){store.clear();storeBytes.clear()}
   K.writesSincePrune=0
   N.resetForTest()
   logger.clear()
@@ -578,6 +598,179 @@ process.once('beforeExit',()=>{
     }finally{
       lib.http.createHttp=origHttp
     }
+
+    // BDD Scenario: Topic 3379845 Floor 16 giant raster-to-SVG posters offscreen-rasterize once (Stage A + Stage B),
+    // warm scroll recycle does 0 re-rasterizations while keeping raw .svg for PostSignatureView,
+    // pre-upgrade cached .svg migrates locally with 0 network fetches, and >48KB corrupt SVG never falls back raw.
+    async function verifyGiantSvgRasterCache() {
+      const origHttp2 = lib.http.createHttp
+      const origImage2 = lib.image
+      const origCtrl2 = b.controller
+      const svgAUrl = 'https://cdn3.ldstatic.com/original/4X/7/b/d/7bddfe372c8035267f7b22aa520542e8dc92be3d.svg'
+      const svgBUrl = 'https://cdn3.ldstatic.com/original/4X/c/e/b/cebf630c0c4d6093bacb901d15ff10926752cc7b.svg'
+      const corruptSvgUrl = 'https://cdn3.ldstatic.com/original/4X/0/0/0/corrupt_giant_poster.svg'
+      const smallSvgUrl = 'https://cdn3.ldstatic.com/original/4X/1/1/1/small_badge.svg'
+      const padPath = '<path d="M0 0 L529 750 Z"/>'.repeat(26000) // ~700 KB
+      const svgABuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 529 750">' + padPath + '</svg>', 'utf8')
+      const svgBBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 529 750"><style>.p{fill:#c8922d}</style>' + padPath + '</svg>', 'utf8')
+      const corruptSvgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 529 750">' + padPath + '</svg>', 'utf8')
+      const smallSvgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 20"><rect width="80" height="20"/></svg>', 'utf8')
+      assert.ok(svgABuf.length > 500 * 1024 && svgBBuf.length > 500 * 1024)
+
+      let stageACalls = 0
+      let stageBCalls = 0
+      let stageANormHeader = ''
+      let stageBNormHeader = ''
+      let forceFailBothStages = false
+      let rasterBusyPeak = 0
+      let rasterBusyActive = 0
+
+      try {
+        lib.http.createHttp = () => ({
+          destroy: noop,
+          request: async (u) => {
+            await mockReq(u)
+            let payload = svgABuf
+            if (u === svgBUrl) payload = svgBBuf
+            else if (u === corruptSvgUrl) payload = corruptSvgBuf
+            else if (u === smallSvgUrl) payload = smallSvgBuf
+            return {
+              responseCode: 200,
+              result: payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+              header: { 'content-type': 'image/svg+xml' }
+            }
+          }
+        })
+        lib.image = {
+          createImageSource: (srcArg) => ({
+            getImageInfo: async () => ({ size: { width: 1016, height: 1440 } }),
+            createPixelMap: async (opts) => {
+              rasterBusyPeak = Math.max(rasterBusyPeak, ++rasterBusyActive)
+              try {
+                if (srcArg instanceof ArrayBuffer) {
+                  stageACalls++
+                  stageANormHeader = Buffer.from(srcArg.slice(0, 180)).toString('utf8')
+                }
+                if (forceFailBothStages) throw new Error('corrupt_svg_imagekit')
+                assert.equal(opts.desiredSize.width, 1016)
+                assert.equal(opts.desiredSize.height, 1440)
+                return { getPixelBytesNumber: () => 1016 * 1440 * 4, release: async () => {} }
+              } finally {
+                rasterBusyActive--
+              }
+            },
+            release: async () => {}
+          }),
+          createImagePacker: () => ({
+            packToFile: async (_pm, fd, opts) => {
+              assert.equal(opts.format, 'image/png')
+              writeStoreBytes(fd, fakePng)
+            },
+            release: async () => {}
+          })
+        }
+        b.controller = {
+          runJavaScript: async (script) => {
+            const location = { origin: 'https://linux.do' }
+            const window = { location, LinDoJsBridge: { onBinaryResult: (id, ok, msg) => b.completeBinaryRequest(id, ok, msg) } }
+            class MockImage {
+              set src(u) {
+                if (!u) return
+                setTimeout(() => {
+                  const buf = b.consumeLocalSvgRasterPayload(u)
+                  if (!buf || forceFailBothStages) {
+                    if (this.onerror) this.onerror()
+                    return
+                  }
+                  stageBCalls++
+                  stageBNormHeader = Buffer.from(buf.slice(0, 180)).toString('utf8')
+                  if (this.onload) this.onload()
+                }, 10)
+              }
+            }
+            const document = {
+              createElement: () => ({
+                width: 0,
+                height: 0,
+                getContext: () => ({ clearRect: noop, drawImage: noop }),
+                toDataURL: () => 'data:image/png;base64,' + fakePng.toString('base64')
+              })
+            }
+            new Function('window', 'location', 'Image', 'document', script)(window, location, MockImage, document)
+          }
+        }
+
+        // 1. Cold load Floor 16: two giant SVGs simultaneously (A -> Stage A ImageKit, B with <style> -> Stage B ArkWeb)
+        reset('cold', true)
+        const cellA = get(svgAUrl, noop, false)
+        const cellB = get(svgBUrl, noop, false)
+        await drain()
+        settled()
+        assert.equal(log.length, 2)
+        assert.equal(stageACalls, 1)
+        assert.equal(stageBCalls, 1)
+        assert.equal(rasterBusyPeak, 1)
+        assert.ok(stageANormHeader.includes('width="1016" height="1440"'))
+        assert.ok(stageBNormHeader.includes('width="1016" height="1440"'))
+        assert.ok(cellA.localUri.endsWith('.svg.raster.png'), cellA.localUri)
+        assert.ok(cellB.localUri.endsWith('.svg.raster.png'), cellB.localUri)
+        // Raw .svg stays intact for PostSignatureView.getCachedFilePath, while display/save path points to .raster.png
+        assert.ok(K.getCachedFilePath(svgAUrl).endsWith('.svg'))
+        assert.ok(K.getCachedDisplayFilePath(svgAUrl).endsWith('.svg.raster.png'))
+        assert.ok(K.getCachedFilePath(svgBUrl).endsWith('.svg'))
+        assert.ok(K.getCachedDisplayFilePath(svgBUrl).endsWith('.svg.raster.png'))
+
+        // 2. Warm LazyForEach scroll recycle: 0 network, 0 re-rasterizations, instant .svg.raster.png
+        reset('disk', true)
+        stageACalls = 0
+        stageBCalls = 0
+        const cellA2 = get(svgAUrl, noop, false)
+        const cellB2 = get(svgBUrl, noop, false)
+        await drain()
+        settled()
+        assert.equal(log.length, 0)
+        assert.equal(stageACalls, 0)
+        assert.equal(stageBCalls, 0)
+        assert.ok(cellA2.localUri.endsWith('.svg.raster.png'))
+        assert.ok(cellB2.localUri.endsWith('.svg.raster.png'))
+
+        // 3. Pre-upgrade warm .svg disk migration (raw .svg exists without sibling .raster.png): 0 network fetches!
+        reset('disk', true)
+        const rawPathA = K.getCachedFilePath(svgAUrl)
+        const rasterPathA = rawPathA + '.raster.png'
+        store.delete(rasterPathA)
+        storeBytes.delete(rasterPathA)
+        K.memoryUriMap.clear()
+        K.pathMap.clear()
+        stageACalls = 0
+        const cellMigrated = get(svgAUrl, noop, false)
+        await drain()
+        settled()
+        assert.equal(log.length, 0)
+        assert.equal(stageACalls, 1)
+        assert.ok(cellMigrated.localUri.endsWith('.svg.raster.png'))
+        assert.ok(store.has(rasterPathA))
+
+        // 4. Hard safety cap: corrupt >48KB SVG failing both Stage A & Stage B NEVER returns raw .svg;
+        //    small <=48KB SVG failing both stages safely falls back to raw .svg.
+        reset('cold', true)
+        forceFailBothStages = true
+        const corruptPromise = K.resolveLocalUriDetailed(corruptSvgUrl)
+        const smallPromise = K.resolveLocalUriDetailed(smallSvgUrl)
+        await drain()
+        const corruptOutcome = await corruptPromise
+        const smallOutcome = await smallPromise
+        assert.equal(corruptOutcome.uri, '')
+        assert.ok(smallOutcome.uri.endsWith('.svg'), smallOutcome.uri)
+        settled()
+        console.log('PASS giant SVG offscreen raster cache (Stage A + Stage B + warm migration + 48KB cap)')
+      } finally {
+        lib.http.createHttp = origHttp2
+        lib.image = origImage2
+        b.controller = origCtrl2
+      }
+    }
+    await verifyGiantSvgRasterCache()
   }
   completed=true
   console.log('PASS avatar replay')

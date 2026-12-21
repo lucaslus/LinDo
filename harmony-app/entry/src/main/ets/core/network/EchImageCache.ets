@@ -7,10 +7,16 @@ import { ImageDownloadQueue, ImageSlot } from './ImageDownloadQueue';
 import { AvatarMemoryCache } from './AvatarMemoryCache';
 import { AvatarTiming, DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { normalizeAbsoluteLinuxDoUrl } from '../theme/LinDoPalette';
-import { ArkWebApiBridge, BinaryFetchResult } from './ArkWebApiBridge';
+import { ArkWebApiBridge, BinaryFetchResult, SvgWebRasterOutcome } from './ArkWebApiBridge';
 import { DiscourseClient } from './DiscourseClient';
 import { EchGatewayBridge } from './EchGatewayBridge';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
+import {
+  buildSvgRasterPlanFromBytes,
+  isSvgPayloadBytes,
+  MAX_RAW_SVG_FALLBACK_BYTES,
+  NormalizedSvgRasterPlan
+} from '../render/SvgRasterNormalizer';
 
 // A file can outlive the job that served it. All views bound to that version
 // join its one replacement, including decode callbacks arriving after completion.
@@ -92,6 +98,16 @@ class NetStackImageAttempt {
   }
 }
 
+class SvgDiskRasterResult {
+  readonly rasterPath: string;
+  readonly transientFailure: boolean;
+
+  constructor(rasterPath: string, transientFailure: boolean = false) {
+    this.rasterPath = rasterPath;
+    this.transientFailure = transientFailure;
+  }
+}
+
 /**
  * ECH 感知的图片磁盘 + 内存缓存（解决 ArkUI `Image(httpsUrl)` 不走 ArkWeb `ProxyController` 导致无 VPN 超时的问题）：
  * - 对 ECH MITM 域名通过 `usingProxy: 127.0.0.1:<port>` + `caPath: <ech_ca/ca_cert.pem>` 下载并落盘到沙箱缓存；
@@ -121,6 +137,9 @@ export class EchImageCache {
   private static uriToPathMap: Map<string, string> = new Map<string, string>();
   private static animatedPosterMap: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
   private static singleFramePathSet: Set<string> = new Set<string>();
+  private static nonSvgImgPathSet: Set<string> = new Set<string>();
+  private static svgRasterBusy: boolean = false;
+  private static svgRasterWaiters: Array<() => void> = [];
   private static inFlightPosterMap: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
   private static readonly CHROME_MAJOR_REGEX: RegExp = /(?:Chrome|CriOS)\/(\d+)\./;
   private static readonly GREASE_CHARS: string[] = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
@@ -204,11 +223,14 @@ export class EchImageCache {
       EchImageCache.uriToPathMap.delete(oldUri);
     }
     if (targetPath.length > 0) {
+      const rasterPath: string = EchImageCache.buildSvgRasterPath(targetPath);
       EchImageCache.animatedPosterMap.delete(targetPath);
+      EchImageCache.animatedPosterMap.delete(rasterPath);
       EchImageCache.singleFramePathSet.delete(targetPath);
+      EchImageCache.singleFramePathSet.delete(rasterPath);
+      EchImageCache.nonSvgImgPathSet.delete(targetPath);
       EchImageCache.uriToPathMap.delete(fileUri.getUriFromPath(targetPath));
-    }
-    if (targetPath.length > 0) {
+      EchImageCache.uriToPathMap.delete(fileUri.getUriFromPath(rasterPath));
       try {
         if (fileIo.accessSync(targetPath)) {
           fileIo.unlinkSync(targetPath);
@@ -216,7 +238,40 @@ export class EchImageCache {
       } catch (_err) {
         // ignore
       }
+      try {
+        if (fileIo.accessSync(rasterPath)) {
+          fileIo.unlinkSync(rasterPath);
+        }
+      } catch (_err) {
+        // ignore
+      }
     }
+  }
+
+  static getCachedDisplayFilePath(rawUrl: string): string {
+    const norm: string = EchImageCache.normalizeImageUrl(rawUrl);
+    if (norm.length === 0) {
+      return '';
+    }
+    const cacheKey: string = ArkWebApiBridge.shared().mediaCacheKey(norm);
+    const rawPath: string = EchImageCache.getCachedFilePath(rawUrl);
+    const basePath: string = rawPath.length > 0
+      ? rawPath
+      : (EchImageCache.cacheDir.length > 0 ? EchImageCache.buildDiskPath(cacheKey) : '');
+    if (basePath.endsWith('.svg') || basePath.endsWith('.img')) {
+      const rasterPath: string = EchImageCache.buildSvgRasterPath(basePath);
+      try {
+        if (fileIo.accessSync(rasterPath)) {
+          const st: fileIo.Stat = fileIo.statSync(rasterPath);
+          if (st.size > 64) {
+            return rasterPath;
+          }
+        }
+      } catch (_err) {
+        // fall back to raw cached path
+      }
+    }
+    return rawPath;
   }
 
   static getCachedFilePath(rawUrl: string): string {
@@ -347,6 +402,7 @@ export class EchImageCache {
     EchImageCache.uriToPathMap.clear();
     EchImageCache.animatedPosterMap.clear();
     EchImageCache.singleFramePathSet.clear();
+    EchImageCache.nonSvgImgPathSet.clear();
     EchImageCache.inFlightPosterMap.clear();
     if (EchImageCache.cacheDir.length === 0) {
       return 0;
@@ -413,6 +469,10 @@ export class EchImageCache {
         EchImageCache.versions.delete(toRemove[i]);
         const evUri: string | undefined = EchImageCache.memoryUriMap.get(toRemove[i]);
         if (evUri !== undefined) {
+          const evDisplayPath: string | undefined = EchImageCache.uriToPathMap.get(evUri);
+          if (evDisplayPath !== undefined) {
+            EchImageCache.animatedPosterMap.delete(evDisplayPath);
+          }
           EchImageCache.uriToPathMap.delete(evUri);
         }
         EchImageCache.memoryUriMap.delete(toRemove[i]);
@@ -439,6 +499,10 @@ export class EchImageCache {
         }
         const evUri: string | undefined = EchImageCache.memoryUriMap.get(toRemovePath[i]);
         if (evUri !== undefined) {
+          const evDisplayPath: string | undefined = EchImageCache.uriToPathMap.get(evUri);
+          if (evDisplayPath !== undefined) {
+            EchImageCache.animatedPosterMap.delete(evDisplayPath);
+          }
           EchImageCache.uriToPathMap.delete(evUri);
         }
         EchImageCache.pathMap.delete(toRemovePath[i]);
@@ -457,14 +521,17 @@ export class EchImageCache {
     EchImageCache.evictMemoryLruIfNeeded();
   }
 
-  private static putMemoryUri(url: string, uri: string, path: string): void {
+  private static putMemoryUri(url: string, uri: string, rawPath: string, displayPath: string = rawPath): void {
     EchImageCache.memoryUriMap.delete(url);
     EchImageCache.memoryUriMap.set(url, uri);
-    if (path.length > 0) {
+    const effectiveDisplayPath: string = displayPath.length > 0 ? displayPath : rawPath;
+    if (effectiveDisplayPath.length > 0) {
       EchImageCache.uriToPathMap.delete(uri);
-      EchImageCache.uriToPathMap.set(uri, path);
+      EchImageCache.uriToPathMap.set(uri, effectiveDisplayPath);
+    }
+    if (rawPath.length > 0) {
       EchImageCache.pathMap.delete(url);
-      EchImageCache.pathMap.set(url, path);
+      EchImageCache.pathMap.set(url, rawPath);
     }
     EchImageCache.evictMemoryLruIfNeeded();
   }
@@ -591,6 +658,244 @@ export class EchImageCache {
     const hash: string = EchImageCache.hashUrl(url);
     const ext: string = EchImageCache.inferExtension(url);
     return EchImageCache.cacheDir + '/' + hash + '.' + ext;
+  }
+
+  private static buildSvgRasterPath(rawPath: string): string {
+    return rawPath + '.raster.png';
+  }
+
+  private static markNonSvgImgPath(path: string): void {
+    EchImageCache.nonSvgImgPathSet.delete(path);
+    EchImageCache.nonSvgImgPathSet.add(path);
+    while (EchImageCache.nonSvgImgPathSet.size > EchImageCache.MAX_SINGLE_FRAME_MEMO) {
+      const oldest = EchImageCache.nonSvgImgPathSet.values().next();
+      if (oldest.done) {
+        break;
+      }
+      EchImageCache.nonSvgImgPathSet.delete(oldest.value);
+    }
+  }
+
+  private static acquireSvgRasterLane(): Promise<void> {
+    if (!EchImageCache.svgRasterBusy) {
+      EchImageCache.svgRasterBusy = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      EchImageCache.svgRasterWaiters.push(resolve);
+    });
+  }
+
+  private static releaseSvgRasterLane(): void {
+    const next: (() => void) | undefined = EchImageCache.svgRasterWaiters.shift();
+    if (next !== undefined) {
+      next();
+    } else {
+      EchImageCache.svgRasterBusy = false;
+    }
+  }
+
+  private static sliceExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+    return bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer : new Uint8Array(bytes).buffer as ArrayBuffer;
+  }
+
+  private static isPngBytes(bytes: Uint8Array): boolean {
+    return bytes.length > 64 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  }
+
+  private static async readDiskBytes(path: string, maxBytes: number): Promise<Uint8Array | null> {
+    const limit: number = Math.max(0, Math.min(maxBytes, EchImageCache.MAX_IMAGE_DOWNLOAD_BYTES));
+    if (limit === 0) {
+      return null;
+    }
+    let file: fileIo.File | null = null;
+    try {
+      file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(limit);
+      const firstRead: number = await fileIo.read(file.fd, buf, { offset: 0, length: limit });
+      if (firstRead <= 0) {
+        return null;
+      }
+      if (firstRead >= limit) {
+        return new Uint8Array(buf);
+      }
+      const out: Uint8Array = new Uint8Array(buf);
+      let total: number = firstRead;
+      while (total < limit) {
+        const remain: number = limit - total;
+        const chunkBuf: ArrayBuffer = new ArrayBuffer(remain);
+        const n: number = await fileIo.read(file.fd, chunkBuf, { offset: total, length: remain });
+        if (n <= 0) {
+          break;
+        }
+        out.set(new Uint8Array(chunkBuf, 0, n), total);
+        total += n;
+      }
+      return total === limit ? out : out.subarray(0, total);
+    } catch (_err) {
+      return null;
+    } finally {
+      if (file !== null) {
+        try {
+          await fileIo.close(file);
+        } catch (_closeErr) {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private static async rasterizeSvgViaImageKit(
+    normBuf: ArrayBuffer,
+    targetW: number,
+    targetH: number,
+    rasterPath: string,
+    stale: () => boolean
+  ): Promise<boolean> {
+    let src: image.ImageSource | undefined = undefined;
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let tmpFile: fileIo.File | null = null;
+    const tmpPath: string = rasterPath + '.tmp_' + Date.now().toString() + '_' + Math.floor(Math.random() * 1000000).toString();
+    let published: boolean = false;
+    try {
+      src = image.createImageSource(normBuf);
+      if (src === undefined || src === null) {
+        return false;
+      }
+      const decodeOpts: image.DecodingOptions = {
+        desiredSize: { width: targetW, height: targetH }
+      };
+      pixelMap = await src.createPixelMap(decodeOpts);
+      if (stale()) {
+        return false;
+      }
+      packer = image.createImagePacker();
+      tmpFile = await fileIo.open(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      const packOpts: image.PackingOption = { format: 'image/png', quality: 100 };
+      await packer.packToFile(pixelMap, tmpFile.fd, packOpts);
+      await fileIo.close(tmpFile);
+      tmpFile = null;
+      const st: fileIo.Stat = await fileIo.stat(tmpPath);
+      if (st.size <= 64 || stale()) {
+        return false;
+      }
+      await fileIo.rename(tmpPath, rasterPath);
+      published = true;
+      return true;
+    } catch (_err) {
+      return false;
+    } finally {
+      if (tmpFile !== null) {
+        try {
+          await fileIo.close(tmpFile);
+        } catch (_closeErr) {
+          // ignore
+        }
+      }
+      if (!published) {
+        try {
+          await fileIo.unlink(tmpPath);
+        } catch (_unlinkErr) {
+          // ignore
+        }
+      }
+      if (packer !== undefined) {
+        try {
+          await packer.release();
+        } catch (_relErr) {
+          // ignore
+        }
+      }
+      if (pixelMap !== undefined) {
+        try {
+          await pixelMap.release();
+        } catch (_relErr) {
+          // ignore
+        }
+      }
+      if (src !== undefined) {
+        try {
+          await src.release();
+        } catch (_relErr) {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private static async rasterizeSvgBytesToDisk(
+    rawBytes: Uint8Array,
+    rasterPath: string,
+    stale: () => boolean
+  ): Promise<SvgDiskRasterResult> {
+    const plan: NormalizedSvgRasterPlan | null = buildSvgRasterPlanFromBytes(rawBytes);
+    if (plan === null) {
+      return new SvgDiskRasterResult('', false);
+    }
+    await EchImageCache.acquireSvgRasterLane();
+    try {
+      if (stale()) {
+        return new SvgDiskRasterResult('', true);
+      }
+      try {
+        const existing: fileIo.Stat = await fileIo.stat(rasterPath);
+        if (existing.size > 64) {
+          return new SvgDiskRasterResult(rasterPath, false);
+        }
+      } catch (_missErr) {
+        // sibling PNG not yet materialized
+      }
+
+      const normBuf: ArrayBuffer = EchImageCache.sliceExactArrayBuffer(plan.normalizedSvgBytes);
+
+      if (!plan.prefersBrowserEngine) {
+        const stageAOk: boolean = await EchImageCache.rasterizeSvgViaImageKit(
+          normBuf,
+          plan.targetWidthPx,
+          plan.targetHeightPx,
+          rasterPath,
+          stale
+        );
+        if (stageAOk) {
+          return new SvgDiskRasterResult(rasterPath, false);
+        }
+        if (stale()) {
+          return new SvgDiskRasterResult('', true);
+        }
+      }
+
+      const webRes: SvgWebRasterOutcome = await ArkWebApiBridge.shared().rasterizeSvgToPngBase64(
+        normBuf,
+        plan.targetWidthPx,
+        plan.targetHeightPx,
+        stale
+      );
+      if (stale()) {
+        return new SvgDiskRasterResult('', true);
+      }
+      if (webRes.ok && webRes.base64.length > 0) {
+        try {
+          const pngBytes: Uint8Array = EchImageCache.base64Helper.decodeSync(webRes.base64);
+          if (EchImageCache.isPngBytes(pngBytes)) {
+            const pngBuf: ArrayBuffer = EchImageCache.sliceExactArrayBuffer(pngBytes);
+            await EchImageCache.writeFile(rasterPath, pngBuf, stale);
+            if (!stale()) {
+              return new SvgDiskRasterResult(rasterPath, false);
+            }
+            return new SvgDiskRasterResult('', true);
+          }
+        } catch (_decErr) {
+          DiagnosticLogger.warn('RENDER', 'EchImageCache', 'SVG Stage B PNG decode/persist failed');
+        }
+      }
+      return new SvgDiskRasterResult('', webRes.transientFailure);
+    } finally {
+      EchImageCache.releaseSvgRasterLane();
+    }
   }
 
   static inferExtension(url: string): string {
@@ -724,22 +1029,132 @@ export class EchImageCache {
       return new ImageLoadOutcome('');
     }
     const path = EchImageCache.pathMap.get(key) ?? EchImageCache.buildDiskPath(key);
+    const isSvgExt: boolean = path.endsWith('.svg');
+    const isImgExt: boolean = path.endsWith('.img');
+    const rasterPath: string = (isSvgExt || isImgExt) ? EchImageCache.buildSvgRasterPath(path) : '';
     const timing = job.timing;
     const lookupStart: number = Date.now();
-    let size: number = 0;
-    try {
-      size = (await fileIo.stat(path)).size;
-    } catch (_) {
-      // A cold cache or an OS-evicted file is a miss.
-    }
-    timing.diskMs = Math.max(0, Date.now() - lookupStart);
-    if (stale()) {
-      return new ImageLoadOutcome('');
-    }
     const thumbnail: boolean = EchImageCache.isPublicThumbnail(url);
-    if (size > 32) {
-      timing.source = 'disk';
-      return EchImageCache.ready(key, path, job, thumbnail && size <= 1024 * 1024, stale);
+
+    if (isSvgExt) {
+      let rasterSize: number = 0;
+      try {
+        rasterSize = (await fileIo.stat(rasterPath)).size;
+      } catch (_) {
+        // Sibling raster PNG not yet generated.
+      }
+      timing.diskMs = Math.max(0, Date.now() - lookupStart);
+      if (stale()) {
+        return new ImageLoadOutcome('');
+      }
+      if (rasterSize > 64) {
+        timing.source = 'disk';
+        return EchImageCache.ready(key, path, rasterPath, job, thumbnail && rasterSize <= 1024 * 1024, stale);
+      }
+      let rawSize: number = 0;
+      try {
+        rawSize = (await fileIo.stat(path)).size;
+      } catch (_) {
+        // Cold miss.
+      }
+      if (stale()) {
+        return new ImageLoadOutcome('');
+      }
+      if (rawSize > 32) {
+        const rawBytes: Uint8Array | null = await EchImageCache.readDiskBytes(path, rawSize);
+        if (stale()) {
+          return new ImageLoadOutcome('');
+        }
+        if (rawBytes !== null && rawBytes.length > 32) {
+          if (isSvgPayloadBytes(rawBytes)) {
+            const rasterized: SvgDiskRasterResult = await EchImageCache.rasterizeSvgBytesToDisk(rawBytes, rasterPath, stale);
+            if (stale()) {
+              return new ImageLoadOutcome('');
+            }
+            if (rasterized.rasterPath.length > 0) {
+              timing.source = 'disk';
+              return EchImageCache.ready(key, path, rasterized.rasterPath, job, false, stale);
+            }
+            if (rawBytes.length <= MAX_RAW_SVG_FALLBACK_BYTES) {
+              timing.source = 'disk';
+              return EchImageCache.ready(key, path, path, job, false, stale);
+            }
+            DiagnosticLogger.warn(
+              'RENDER',
+              'EchImageCache',
+              'Blocked oversized raw SVG (>48KB) after warm migration raster failure bytes=' + rawBytes.length.toString()
+            );
+            return new ImageLoadOutcome('', rasterized.transientFailure, 0, false);
+          }
+          timing.source = 'disk';
+          return EchImageCache.ready(key, path, path, job, thumbnail && rawSize <= 1024 * 1024, stale);
+        }
+      }
+    } else {
+      let size: number = 0;
+      try {
+        size = (await fileIo.stat(path)).size;
+      } catch (_) {
+        // A cold cache or an OS-evicted file is a miss.
+      }
+      timing.diskMs = Math.max(0, Date.now() - lookupStart);
+      if (stale()) {
+        return new ImageLoadOutcome('');
+      }
+      if (size > 32) {
+        if (isImgExt && !EchImageCache.nonSvgImgPathSet.has(path)) {
+          let imgRasterSize: number = 0;
+          try {
+            imgRasterSize = (await fileIo.stat(rasterPath)).size;
+          } catch (_) {
+            // Check payload header below.
+          }
+          if (stale()) {
+            return new ImageLoadOutcome('');
+          }
+          if (imgRasterSize > 64) {
+            timing.source = 'disk';
+            return EchImageCache.ready(key, path, rasterPath, job, false, stale);
+          }
+          const sniffLen: number = Math.min(size, 8192);
+          const headBytes: Uint8Array | null = await EchImageCache.readDiskBytes(path, sniffLen);
+          if (stale()) {
+            return new ImageLoadOutcome('');
+          }
+          if (headBytes !== null && isSvgPayloadBytes(headBytes)) {
+            const fullBytes: Uint8Array | null = sniffLen >= size
+              ? headBytes
+              : await EchImageCache.readDiskBytes(path, size);
+            if (stale()) {
+              return new ImageLoadOutcome('');
+            }
+            if (fullBytes !== null && fullBytes.length > 32) {
+              const rasterized: SvgDiskRasterResult = await EchImageCache.rasterizeSvgBytesToDisk(fullBytes, rasterPath, stale);
+              if (stale()) {
+                return new ImageLoadOutcome('');
+              }
+              if (rasterized.rasterPath.length > 0) {
+                timing.source = 'disk';
+                return EchImageCache.ready(key, path, rasterized.rasterPath, job, false, stale);
+              }
+              if (fullBytes.length <= MAX_RAW_SVG_FALLBACK_BYTES) {
+                timing.source = 'disk';
+                return EchImageCache.ready(key, path, path, job, false, stale);
+              }
+              DiagnosticLogger.warn(
+                'RENDER',
+                'EchImageCache',
+                'Blocked oversized raw SVG (.img >48KB) after warm migration raster failure bytes=' + fullBytes.length.toString()
+              );
+              return new ImageLoadOutcome('', rasterized.transientFailure, 0, false);
+            }
+          } else if (headBytes !== null) {
+            EchImageCache.markNonSvgImgPath(path);
+          }
+        }
+        timing.source = 'disk';
+        return EchImageCache.ready(key, path, path, job, thumbnail && size <= 1024 * 1024, stale);
+      }
     }
     EchImageCache.pathMap.delete(key);
     EchImageCache.memoryUriMap.delete(key);
@@ -748,6 +1163,7 @@ export class EchImageCache {
       return new ImageLoadOutcome('');
     }
     timing.queueMs = Math.max(0, Date.now() - queuedAt);
+    let queueHeld: boolean = true;
     try {
       if (stale()) {
         return new ImageLoadOutcome('');
@@ -782,9 +1198,7 @@ export class EchImageCache {
       if (bytes === null || !EchImageCache.isValidImagePayload(bytes)) {
         return new ImageLoadOutcome('', attempt.transientFailure, attempt.status, attempt.cfChallenge);
       }
-      const buffer: ArrayBuffer = bytes.buffer instanceof ArrayBuffer &&
-        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer : new Uint8Array(bytes).buffer as ArrayBuffer;
+      const buffer: ArrayBuffer = EchImageCache.sliceExactArrayBuffer(bytes);
       const writeStart = Date.now();
       await EchImageCache.writeFile(path, buffer, stale);
       timing.diskMs += Math.max(0, Date.now() - writeStart);
@@ -796,25 +1210,56 @@ export class EchImageCache {
         EchImageCache.writesSincePrune = 0;
         EchImageCache.pruneDiskCacheIfNeeded();
       }
-      return EchImageCache.ready(key, path, job, thumbnail && buffer.byteLength <= 1024 * 1024, stale, buffer);
+      EchImageCache.queue.release(job.slot);
+      queueHeld = false;
+
+      const isSvgPayload: boolean = isSvgPayloadBytes(bytes);
+      if (isSvgExt || isSvgPayload) {
+        if (isSvgPayload) {
+          const targetRasterPath: string = rasterPath.length > 0 ? rasterPath : EchImageCache.buildSvgRasterPath(path);
+          const rasterized: SvgDiskRasterResult = await EchImageCache.rasterizeSvgBytesToDisk(bytes, targetRasterPath, stale);
+          if (stale()) {
+            return new ImageLoadOutcome('');
+          }
+          if (rasterized.rasterPath.length > 0) {
+            return EchImageCache.ready(key, path, rasterized.rasterPath, job, false, stale, undefined, false);
+          }
+          if (bytes.length <= MAX_RAW_SVG_FALLBACK_BYTES) {
+            return EchImageCache.ready(key, path, path, job, false, stale, undefined, false);
+          }
+          DiagnosticLogger.warn(
+            'RENDER',
+            'EchImageCache',
+            'Blocked oversized raw SVG (>48KB) after cold download raster failure bytes=' + bytes.length.toString()
+          );
+          return new ImageLoadOutcome('', rasterized.transientFailure, 0, false);
+        }
+        return EchImageCache.ready(key, path, path, job, thumbnail && buffer.byteLength <= 1024 * 1024, stale, buffer);
+      }
+      if (isImgExt) {
+        EchImageCache.markNonSvgImgPath(path);
+      }
+      return EchImageCache.ready(key, path, path, job, thumbnail && buffer.byteLength <= 1024 * 1024, stale, buffer);
     } catch (_) {
       DiagnosticLogger.warn('NETWORK', 'EchImageCache', 'Image load failed host=' + job.slot.host);
       return new ImageLoadOutcome('', true);
     } finally {
-      EchImageCache.queue.release(job.slot);
+      if (queueHeld) {
+        EchImageCache.queue.release(job.slot);
+      }
     }
   }
 
-  private static async ready(key: string, path: string, job: ImageJob, decode: boolean,
-    stale: () => boolean, bytes?: ArrayBuffer): Promise<ImageLoadOutcome> {
-    const uri = fileUri.getUriFromPath(path);
+  private static async ready(key: string, rawPath: string, displayPath: string, job: ImageJob, decode: boolean,
+    stale: () => boolean, bytes?: ArrayBuffer, fromCacheOverride?: boolean): Promise<ImageLoadOutcome> {
+    const uri = fileUri.getUriFromPath(displayPath);
     const result = new ImageLoadOutcome(uri, false, 200);
-    result.fromCache = bytes === undefined;
+    result.fromCache = fromCacheOverride !== undefined ? fromCacheOverride : (bytes === undefined);
     const version = (result.fromCache ? EchImageCache.versions.get(key) : undefined) ?? new ImageFileVersion();
     if (decode && job.avatarConsumers > 0) {
       job.timing.decoded = true;
       const start = Date.now();
-      result.pixels = await AvatarMemoryCache.decode(path, bytes);
+      result.pixels = await AvatarMemoryCache.decode(displayPath, bytes);
       job.timing.decodeMs = Math.max(0, Date.now() - start);
     }
     if (stale()) {
@@ -825,7 +1270,7 @@ export class EchImageCache {
     if (result.pixels && job.avatarConsumers > 0) {
       AvatarMemoryCache.put(key, result.pixels);
     }
-    EchImageCache.putMemoryUri(key, uri, path);
+    EchImageCache.putMemoryUri(key, uri, rawPath, displayPath);
     return result;
   }
 
