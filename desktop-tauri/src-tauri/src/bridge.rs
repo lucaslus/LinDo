@@ -1474,14 +1474,35 @@ pub(crate) fn is_reprobeable_challenge_url(method: &str, url: &str) -> bool {
 pub(crate) enum ChallengedPathReprobeDecision {
     /// The originally blocked URL answers normally (or the probe was inconclusive): complete as today.
     Complete,
-    /// The blocked URL is still 429 / challenged while `/session/csrf.json` passed: a path-scoped or
-    /// rate-rule challenge that another verification cannot clear. Cool down instead of looping.
+    /// `/session/csrf.json` passed on an unchallenged HTML page, the blocked URL hit a non-429 hard
+    /// challenge (e.g. 403/503), and `/challenge` has not been attempted yet -> escalate once to
+    /// `https://linux.do/challenge` so the user can solve Turnstile on the first try.
+    EscalateToChallengeRoute,
+    /// The blocked URL is 429 (rate-rule challenge) or still challenged after `/challenge` was
+    /// already attempted: another verification cannot clear it. Cool down instead of looping.
     PathScopedRateLimit,
 }
 
-pub(crate) fn decide_challenged_path_reprobe(probe_status: u16, probe_challenged: bool) -> ChallengedPathReprobeDecision {
-    if probe_challenged || probe_status == 429 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReprobeChallengedPathOutcome {
+    Complete,
+    EscalateToChallengeRoute { status: u16 },
+    RateLimited(u64),
+}
+
+pub(crate) fn decide_challenged_path_reprobe(
+    probe_status: u16,
+    probe_challenged: bool,
+    challenge_route_attempted: bool,
+) -> ChallengedPathReprobeDecision {
+    if probe_status == 429 {
         ChallengedPathReprobeDecision::PathScopedRateLimit
+    } else if probe_challenged {
+        if !challenge_route_attempted {
+            ChallengedPathReprobeDecision::EscalateToChallengeRoute
+        } else {
+            ChallengedPathReprobeDecision::PathScopedRateLimit
+        }
     } else {
         ChallengedPathReprobeDecision::Complete
     }
@@ -7279,8 +7300,15 @@ impl BridgeEngine {
         // A pending background sync must see either the old account or the committed new identity.
         let _cookies = if changes_account { Some(self.cookie_lock.lock().await) } else { None };
         let previous = if changes_account { Some(self.begin_account_change().await?) } else { None };
+        let pre_verify_cf = if !changes_account {
+            let raw = self.state.lock().unwrap().raw_cookies.clone();
+            Self::parse_cookie_map(&raw).remove("cf_clearance")
+        } else {
+            None
+        };
         let started = Instant::now();
         let outcome = self.run_verify_loop(app, window, is_dark, effective_force_refresh).await;
+        let outcome_was_closed = matches!(outcome, Ok(SiteWindowResult::Closed));
         let reason = match &outcome {
             Ok(SiteWindowResult::Completed) => "completed",
             Ok(SiteWindowResult::TransportStalled) => "transport_stalled",
@@ -7356,9 +7384,73 @@ impl BridgeEngine {
                     result = Err(format!("无法恢复原账号会话，请重新选择账号。{error}"));
                 }
             } else {
-                if self.restore_about_origin_context().await == OriginRecovery::Challenged {
+                let recovery = self.restore_about_origin_context().await;
+                if recovery == OriginRecovery::Challenged {
                     self.inner.lock().unwrap().cf_attention_notified = true;
                     let _ = app.emit("lindo://cf-attention-needed", true);
+                } else if outcome_was_closed && recovery == OriginRecovery::Ready {
+                    // Defense-in-depth: if the user manually closed the sheet after Turnstile had already
+                    // minted a fresh unchallenged `cf_clearance` in WebKit (and `/about` confirmed clean
+                    // origin access), persist that cookie and salvage verification instead of leaving
+                    // `cf_clearance=false` in state.
+                    if let Ok((_, snapshot)) = self
+                        .sync_cookies_from_webkit_verified_with_snapshot(false, false)
+                        .await
+                    {
+                        let post_verify_cf = {
+                            let raw = self.state.lock().unwrap().raw_cookies.clone();
+                            Self::parse_cookie_map(&raw).remove("cf_clearance")
+                        };
+                        let post_cf_challenged = post_verify_cf
+                            .as_deref()
+                            .is_some_and(|cf| self.cf_authority.lock().unwrap().is_challenged(cf));
+                        if Self::should_salvage_closed_verification_clearance(
+                            outcome_was_closed,
+                            true,
+                            pre_verify_cf.as_deref(),
+                            post_verify_cf.as_deref(),
+                            post_cf_challenged,
+                        ) {
+                            let window_id = uuid::Uuid::new_v4().to_string();
+                            let _ = native_call(
+                                "evaluate",
+                                json!({
+                                    "script": format!(
+                                        "(() => {{ try {{ sessionStorage.setItem('__lindoUserWindow', {}); }} catch (_) {{}} return true; }})()",
+                                        json!(window_id)
+                                    )
+                                }),
+                                3,
+                            )
+                            .await;
+                            let cookies = reply_cookie_digests(&snapshot);
+                            self.apply_verified_site_window_cooldown_reset(false, true);
+                            self.clear_reading_sync_challenge_state(Some(app));
+                            {
+                                let mut rt = self.inner.lock().unwrap();
+                                rt.origin_ready = true;
+                                rt.bootstrap_challenged = false;
+                                rt.cf_attention_notified = false;
+                                rt.bg_challenge_until = None;
+                                rt.last_challenge_url = None;
+                                rt.last_user_window = Some(ReplySessionSnapshot {
+                                    window: window_id,
+                                    generation: self.session_generation.load(Ordering::Acquire),
+                                    cookies,
+                                });
+                            }
+                            let _ = app.emit("lindo://cf-attention-needed", false);
+                            emit_diag(
+                                app,
+                                "INFO",
+                                "AUTH",
+                                "SiteWindow",
+                                "关窗后检测到新签发 cf_clearance 且站点已放行，已回写并完成验证",
+                                None,
+                            );
+                            result = Ok(true);
+                        }
+                    }
                 }
             }
         }
@@ -7492,10 +7584,35 @@ impl BridgeEngine {
         if target.trim().trim_end_matches('/') == "https://linux.do" {
             return false;
         }
-        if status["loading"] == true || status["mainFrameChallenge"] == true {
+        if status["mainFrameChallenge"] == true {
             return false;
         }
-        matches!(status["mainFrameStatus"].as_u64(), Some(403 | 404 | 410))
+        // Cloudflare challenges never use HTTP 404/410. Once Discourse origin returns a
+        // non-challenge 404/410 on `/challenge` (`origin404=true`) or a deleted topic subpath,
+        // `cf_clearance` has already passed Cloudflare; redirect to `https://linux.do/`
+        // immediately without waiting for 404 error-page subresources (`loading == false`).
+        match status["mainFrameStatus"].as_u64() {
+            Some(404 | 410) => true,
+            Some(403) => status["loading"] != true,
+            _ => status["origin404"] == true && status["documentPending"] != true,
+        }
+    }
+
+    pub(crate) fn should_salvage_closed_verification_clearance(
+        outcome_was_closed: bool,
+        origin_recovered_ready: bool,
+        pre_verify_cf: Option<&str>,
+        post_verify_cf: Option<&str>,
+        post_cf_challenged: bool,
+    ) -> bool {
+        if !outcome_was_closed || !origin_recovered_ready || post_cf_challenged {
+            return false;
+        }
+        let Some(post) = post_verify_cf.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let pre = pre_verify_cf.map(str::trim).filter(|s| !s.is_empty());
+        pre != Some(post)
     }
 
     fn build_post_verify_finalize_script(
@@ -7530,11 +7647,17 @@ impl BridgeEngine {
     }
 
     /// P1-3: re-probes the originally challenged forum JSON URL from the verify window document
-    /// (same fetch style as the `/session/csrf.json` probe). Returns `Some(wait_ms)` when it is still
-    /// 429 / challenged: the existing 429 cooldown (30 s, then 60 s for the same read) is armed for
-    /// every request, the banner is replaced by a cooldown notice, and the caller reports
-    /// `RateLimited` instead of success, so the verify window is not reopened in a loop.
-    async fn reprobe_challenged_path(&self, app: &AppHandle, blocked_url: &str) -> Option<u64> {
+    /// (same fetch style as the `/session/csrf.json` probe). When the blocked URL still hits a
+    /// non-429 hard challenge (`403`/`503`) and `/challenge` has not been attempted yet, escalates
+    /// once to `/challenge` so the user can clear it on the first try; otherwise (429 or still
+    /// challenged after `/challenge`) arms the 30 s -> 60 s path-scoped cooldown so the verify
+    /// window is not reopened in a loop.
+    async fn reprobe_challenged_path(
+        &self,
+        app: &AppHandle,
+        blocked_url: &str,
+        challenge_route_attempted: bool,
+    ) -> ReprobeChallengedPathOutcome {
         let probe_js = format!(
             r#"(async () => {{
                 const ctrl = new AbortController();
@@ -7569,12 +7692,28 @@ impl BridgeEngine {
             .unwrap_or(Value::Null);
         let status = probe["status"].as_u64().unwrap_or(0) as u16;
         let challenged = probe["challenged"] == true;
-        let decision = decide_challenged_path_reprobe(status, challenged);
+        let decision = decide_challenged_path_reprobe(status, challenged, challenge_route_attempted);
         emit_diag(app, "INFO", "NETWORK", "SiteWindow", "验证窗口复测原受阻接口",
-            Some(&format!("status={status} challenged={challenged} decision={decision:?}")));
-        if decision == ChallengedPathReprobeDecision::Complete {
-            return None;
+            Some(&format!("status={status} challenged={challenged} challengeAttempted={challenge_route_attempted} decision={decision:?}")));
+        match decision {
+            ChallengedPathReprobeDecision::Complete => ReprobeChallengedPathOutcome::Complete,
+            ChallengedPathReprobeDecision::EscalateToChallengeRoute => {
+                ReprobeChallengedPathOutcome::EscalateToChallengeRoute { status }
+            }
+            ChallengedPathReprobeDecision::PathScopedRateLimit => {
+                ReprobeChallengedPathOutcome::RateLimited(
+                    self.arm_challenged_path_cooldown(app, blocked_url, Some(&probe)).await,
+                )
+            }
         }
+    }
+
+    async fn arm_challenged_path_cooldown(
+        &self,
+        app: &AppHandle,
+        blocked_url: &str,
+        probe: Option<&Value>,
+    ) -> u64 {
         let now = Instant::now();
         let session_gen = self.session_generation.load(Ordering::Acquire);
         let read_key = Self::challenge_read_key(session_gen, "GET", blocked_url);
@@ -7584,7 +7723,9 @@ impl BridgeEngine {
             let until = classifier.for_operation(now, Some(read_key), true);
             (until, classifier.consecutive_hits())
         };
-        let server_wait = server_wait_hint(&probe, (now_epoch_ms() / 1000) as i64).map(|(ms, _)| ms);
+        let server_wait = probe
+            .and_then(|p| server_wait_hint(p, (now_epoch_ms() / 1000) as i64))
+            .map(|(ms, _)| ms);
         // The classifier returns the still-running window of the original challenge when the user
         // verified quickly; never cool down for less than the first 429 backoff (30 s).
         let wait_ms = (until.saturating_duration_since(now).as_millis() as u64)
@@ -7614,7 +7755,7 @@ impl BridgeEngine {
         let _ = app.emit("lindo://cf-attention-needed", false);
         emit_diag(app, "WARN", "NETWORK", "SiteWindow", "原受阻接口仍被限流/挑战，按路径限流冷却，不判定验证成功",
             Some(&format!("waitMs={wait_ms} hits={hits} serverWait={server_wait:?}")));
-        Some(wait_ms)
+        wait_ms
     }
 
     fn verification_page(challenged_url: Option<&str>) -> String {
@@ -7690,6 +7831,7 @@ impl BridgeEngine {
                 .filter(|url| is_reprobeable_challenge_url("GET", url))
         };
         let mut challenged_path_reprobed = false;
+        let mut escalated_from_challenged_reprobe = false;
         let mut target = match window {
             SiteWindow::Login | SiteWindow::Otp(_) => {
                 native_call("sweepAuthCookies", json!({"mode":"clear"}), 8).await?;
@@ -7847,6 +7989,8 @@ impl BridgeEngine {
                 saw_challenge = false;
                 challenge_active = false;
                 settled_subpath_non_forum_ticks = 0;
+                challenged_path_reprobed = false;
+                escalated_from_challenged_reprobe = false;
                 let _ = app.emit("lindo://site-window-rescue", json!({ "visible": false }));
                 let _ = native_call(
                     "setRescueButton",
@@ -7894,6 +8038,12 @@ impl BridgeEngine {
             // returned a non-challenge HTTP 403/404/410 after Turnstile passed, redirect once to forum root
             // so verification completes cleanly on a genuine 200 OK Discourse document instead of trapping the user.
             if !needs_user && Self::is_unchallenged_fallback_404(&status, saw_challenge) {
+                if escalated_from_challenged_reprobe {
+                    if let Some(blocked_url) = challenged_reprobe_url.as_deref() {
+                        let ms = self.arm_challenged_path_cooldown(app, blocked_url, None).await;
+                        return Ok(SiteWindowResult::RateLimited(ms));
+                    }
+                }
                 return Ok(SiteWindowResult::OriginReachedWithoutChallenge);
             }
             if Self::should_fallback_verify_subpath_to_root(&target, &status, needs_user, fallback_to_root_attempted) {
@@ -8199,12 +8349,48 @@ impl BridgeEngine {
                     ) {
                         UnchallengedVerifyOriginDecision::CompleteAsHealthyApi => {
                             // P1-3: `/session/csrf.json` passing does not prove the read that was actually
-                            // blocked passes. Re-probe it once; a path-scoped / rate-rule challenge would
-                            // otherwise be reported as solved and loop straight back into verification.
+                            // blocked passes. Re-probe it once:
+                            // - 429 or still challenged after `/challenge` -> cool down instead of looping.
+                            // - Non-429 hard challenge (403/503) before `/challenge` -> escalate once to `/challenge`.
                             if let Some(blocked_url) = challenged_reprobe_url.as_deref().filter(|_| !challenged_path_reprobed) {
-                                challenged_path_reprobed = true;
-                                if let Some(ms) = self.reprobe_challenged_path(app, blocked_url).await {
-                                    return Ok(SiteWindowResult::RateLimited(ms));
+                                match self
+                                    .reprobe_challenged_path(app, blocked_url, challenge_fallback_attempted)
+                                    .await
+                                {
+                                    ReprobeChallengedPathOutcome::Complete => {
+                                        challenged_path_reprobed = true;
+                                    }
+                                    ReprobeChallengedPathOutcome::RateLimited(ms) => {
+                                        return Ok(SiteWindowResult::RateLimited(ms));
+                                    }
+                                    ReprobeChallengedPathOutcome::EscalateToChallengeRoute { status: blocked_status } => {
+                                        challenge_fallback_attempted = true;
+                                        escalated_from_challenged_reprobe = true;
+                                        settled_subpath_non_forum_ticks = 0;
+                                        let carried_cf = {
+                                            let raw = self.state.lock().unwrap().raw_cookies.clone();
+                                            Self::parse_cookie_map(&raw).remove("cf_clearance")
+                                        };
+                                        self.cf_authority
+                                            .lock()
+                                            .unwrap()
+                                            .note_challenged(carried_cf.as_deref());
+                                        target = "https://linux.do/challenge".to_string();
+                                        leaving = self.next_nav_nonce();
+                                        self.stamp_leaving_nonce(&leaving).await;
+                                        check = make_login_check(&leaving);
+                                        emit_diag(
+                                            app,
+                                            "INFO",
+                                            "AUTH",
+                                            "SiteWindow",
+                                            "站点首页与会话探针免盾但原受阻接口仍受挑战，升级至 /challenge 触发验证",
+                                            Some(&format!("blockedStatus={blocked_status}")),
+                                        );
+                                        native_call("navigate", json!({ "url": target }), 10).await?;
+                                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                                        continue;
+                                    }
                                 }
                             }
                             self.reset_challenge_429_state();
@@ -11279,6 +11465,116 @@ mod tests {
             false,
             false
         ));
+        // Window 11 regression: after solving Turnstile (`saw_challenge=true`), `/challenge` returns
+        // non-challenge HTTP 404 from Discourse origin while 404 subresources are still loading.
+        // Must NOT bail out as `OriginReachedWithoutChallenge` and MUST immediately redirect to root.
+        let post_turnstile_challenge_404 = json!({
+            "loading": true,
+            "origin404": true,
+            "mainFrameChallenge": false,
+            "mainFrameStatus": 404,
+            "observedMainFrameChallenge": true
+        });
+        assert!(!BridgeEngine::is_unchallenged_fallback_404(
+            &post_turnstile_challenge_404,
+            true
+        ));
+        assert!(BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/challenge",
+            &post_turnstile_challenge_404,
+            false,
+            false
+        ));
+        // Non-challenge 410 while loading also redirects immediately; 403 conservatively waits for !loading.
+        assert!(BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/t/3304843",
+            &json!({ "loading": true, "mainFrameChallenge": false, "mainFrameStatus": 410 }),
+            false,
+            false
+        ));
+        assert!(!BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/t/3304843",
+            &json!({ "loading": true, "mainFrameChallenge": false, "mainFrameStatus": 403 }),
+            false,
+            false
+        ));
+        assert!(!BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/challenge",
+            &json!({ "loading": true, "origin404": true, "mainFrameChallenge": true, "mainFrameStatus": 404 }),
+            false,
+            false
+        ));
+        // WebView2 / WebKitGTK fallback when mainFrameStatus is unavailable (0) and origin404 came from DOM probe.
+        assert!(BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/challenge",
+            &json!({ "loading": true, "origin404": true, "documentPending": false, "mainFrameChallenge": false, "mainFrameStatus": 0 }),
+            false,
+            false
+        ));
+        assert!(!BridgeEngine::should_fallback_verify_subpath_to_root(
+            "https://linux.do/challenge",
+            &json!({ "loading": true, "origin404": true, "documentPending": true, "mainFrameChallenge": false, "mainFrameStatus": 0 }),
+            false,
+            false
+        ));
+
+        // Post-challenge manual-close salvage requires Closed + OriginRecovery::Ready + freshly rotated unchallenged cf_clearance.
+        assert!(BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            None,
+            Some("cf_new_token"),
+            false
+        ));
+        assert!(BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            Some("cf_old_token"),
+            Some("cf_new_token"),
+            false
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            Some("cf_same"),
+            Some("cf_same"),
+            false
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            None,
+            None,
+            false
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            None,
+            Some("   "),
+            false
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            true,
+            None,
+            Some("cf_new_token"),
+            true
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            true,
+            false,
+            None,
+            Some("cf_new_token"),
+            false
+        ));
+        assert!(!BridgeEngine::should_salvage_closed_verification_clearance(
+            false,
+            true,
+            None,
+            Some("cf_new_token"),
+            false
+        ));
         assert!(DESKTOP_HTTP_BRIDGE_TEMPLATE_JS.contains("isAuthOnlyReadUrl"));
         let confirm_js = include_str!("confirm-session-expiry.js");
         assert!(confirm_js.contains("not_logged_in"));
@@ -12075,14 +12371,22 @@ mod tests {
 
     #[test]
     fn challenged_path_reprobe_keeps_path_scoped_rate_limit_out_of_verify_success() {
-        // #21: csrf.json passes but `/latest.json` is still 429 cf-mitigated=challenge.
-        assert_eq!(decide_challenged_path_reprobe(429, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
-        assert_eq!(decide_challenged_path_reprobe(429, false), ChallengedPathReprobeDecision::PathScopedRateLimit);
-        assert_eq!(decide_challenged_path_reprobe(403, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
-        assert_eq!(decide_challenged_path_reprobe(200, false), ChallengedPathReprobeDecision::Complete);
-        // Inconclusive probe (abort/timeout) or a non-challenge error completes as before.
-        assert_eq!(decide_challenged_path_reprobe(0, false), ChallengedPathReprobeDecision::Complete);
-        assert_eq!(decide_challenged_path_reprobe(404, false), ChallengedPathReprobeDecision::Complete);
+        // #21: csrf.json passes but `/latest.json` is still 429 cf-mitigated=challenge -> always cool down.
+        assert_eq!(decide_challenged_path_reprobe(429, true, false), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(429, true, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(429, false, false), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(429, false, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        // Non-429 hard challenges (403/503) escalate once to `/challenge` when not yet attempted,
+        // then cool down if still challenged after `/challenge` was already attempted.
+        assert_eq!(decide_challenged_path_reprobe(403, true, false), ChallengedPathReprobeDecision::EscalateToChallengeRoute);
+        assert_eq!(decide_challenged_path_reprobe(503, true, false), ChallengedPathReprobeDecision::EscalateToChallengeRoute);
+        assert_eq!(decide_challenged_path_reprobe(403, true, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(503, true, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        // Normal / unchallenged responses or inconclusive probes complete as before.
+        assert_eq!(decide_challenged_path_reprobe(200, false, false), ChallengedPathReprobeDecision::Complete);
+        assert_eq!(decide_challenged_path_reprobe(0, false, false), ChallengedPathReprobeDecision::Complete);
+        assert_eq!(decide_challenged_path_reprobe(403, false, false), ChallengedPathReprobeDecision::Complete);
+        assert_eq!(decide_challenged_path_reprobe(404, false, false), ChallengedPathReprobeDecision::Complete);
     }
 
     #[test]

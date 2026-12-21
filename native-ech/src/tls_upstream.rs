@@ -1402,6 +1402,7 @@ pub fn chromium_alps_use_new_codepoint(major: u32) -> bool {
 
 fn build_chromium_connector_builder_for_major(
     extra_ca: Option<&X509>,
+    #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_variables))]
     chromium_major: u32,
 ) -> Result<SslConnectorBuilder, String> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())
