@@ -26,6 +26,15 @@ use crate::doh::DohResolver;
 use crate::net_bind;
 use crate::tls_upstream::{BoxRespBody, UpstreamPool};
 
+/// Strip transport-level downgrade/pinning headers (`Strict-Transport-Security`, `Alt-Svc`)
+/// before delivering a local TLS MITM response to WebKit / WebView so the embedded engine
+/// never persists HSTS entries (which trigger RFC 6797 `-1200` aborts against the local MITM
+/// CA on macOS WebKit) or HTTP/3 `Alt-Svc` bypass hints.
+pub(crate) fn sanitize_local_mitm_response_headers(headers: &mut http::HeaderMap) {
+    headers.remove(http::header::STRICT_TRANSPORT_SECURITY);
+    headers.remove(http::header::ALT_SVC);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpstreamProxyScheme {
     Http,
@@ -1077,7 +1086,10 @@ async fn handle_proxy_client(
                     crate::session_evidence::observe(sent, response.status().as_u16(), response.headers());
                 }
                 let res = match send_res {
-                    Ok(resp) => resp,
+                    Ok(mut resp) => {
+                        sanitize_local_mitm_response_headers(resp.headers_mut());
+                        resp
+                    }
                     Err(err_msg) => {
                         let body: BoxRespBody = Full::new(Bytes::from(err_msg))
                             .map_err(|never| match never {})

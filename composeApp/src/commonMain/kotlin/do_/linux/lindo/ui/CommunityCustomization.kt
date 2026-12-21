@@ -198,6 +198,7 @@ internal data class CustomizationPreferences(
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
     val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+    val verticalFloorScrubber: Boolean = false,
     val showExactPostTime: Boolean = false,
     val flatPostStreamLayout: Boolean = false,
     val quickSilentBookmark: Boolean = false,
@@ -211,7 +212,9 @@ internal data class CustomizationPreferences(
     val lockPhonePortrait: Boolean = false,
     val pendingFeedNewTopicsOnly: Boolean = false,
     val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT,
-    val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey
+    val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey,
+    val quickImmersiveReader: Boolean = true,
+    val defaultImmersiveReader: Boolean = false
 )
 
 internal object CommunityCustomization {
@@ -230,6 +233,7 @@ internal object CommunityCustomization {
         floatingRefreshButton: Boolean = false,
         floatingRefreshOnRight: Boolean = true,
         floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+        verticalFloorScrubber: Boolean = false,
         expandFloorRepliesByDefault: Boolean = false,
         compactAdjacentReplyQuote: Boolean = true,
         showExactPostTime: Boolean = false,
@@ -245,7 +249,9 @@ internal object CommunityCustomization {
         lockPhonePortrait: Boolean = false,
         pendingFeedNewTopicsOnly: Boolean = false,
         colorSchemePreset: String? = null,
-        defaultFeedSort: String? = null
+        defaultFeedSort: String? = null,
+        quickImmersiveReader: Boolean = true,
+        defaultImmersiveReader: Boolean = false
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -261,6 +267,7 @@ internal object CommunityCustomization {
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
             floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio),
+            verticalFloorScrubber = verticalFloorScrubber,
             flatPostStreamLayout = flatPostStreamLayout,
             quickSilentBookmark = quickSilentBookmark,
             showPostSignatures = showPostSignatures,
@@ -273,7 +280,9 @@ internal object CommunityCustomization {
             lockPhonePortrait = lockPhonePortrait,
             pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly,
             colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset),
-            defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort)
+            defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort),
+            quickImmersiveReader = quickImmersiveReader,
+            defaultImmersiveReader = defaultImmersiveReader
         )
     }
 
@@ -350,6 +359,24 @@ internal fun AppearanceMotionSwitchesSection(
 internal fun ReadingPreferencesSwitchesSection() {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
+
+    SettingsToggleRow(
+        icon = LinDoIcons.BookOpen,
+        title = "快捷沉浸阅读",
+        checked = prefs.quickImmersiveReader,
+        info = "在帖子右下角评论按钮左侧提供沉浸阅读快捷开关（共用同一胶囊按钮区），单手即可一键进入或退出；关闭后仍可在顶栏「更多」菜单中使用沉浸阅读。"
+    ) {
+        CommunityCustomization.update(prefs.copy(quickImmersiveReader = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Sparkles,
+        title = "默认沉浸阅读",
+        checked = prefs.defaultImmersiveReader,
+        info = "打开帖子时默认进入沉浸阅读模式，自动收折周边操作栏专注正文阅读；阅读过程中仍可随时退出。"
+    ) {
+        CommunityCustomization.update(prefs.copy(defaultImmersiveReader = it))
+    }
 
     SettingsToggleRow(
         icon = LinDoIcons.LayoutCompact,
@@ -437,6 +464,15 @@ internal fun NavigationInteractionSettingsSection() {
         info = "在屏幕边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，单手浏览或长帖阅读时刷新更顺手。"
     ) {
         CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Layers,
+        title = "右侧纵向楼层滑块",
+        checked = prefs.verticalFloorScrubber,
+        info = "在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留侧滑返回安全边距。"
+    ) {
+        CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
     }
 
     if (isAndroidRuntime) {

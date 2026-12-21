@@ -2147,6 +2147,216 @@ mod tests {
         server.stop();
     }
 
+    async fn run_pooled_h2_sticky_preservation_case(backdate_idle_ms: Option<u64>, expected_body: &'static str, max_elapsed_ms: u64) {
+        let _serial = global_test_lock().lock().await;
+        net_bind::set_test_force_bind_errno(0);
+        net_bind::update_network(0, false);
+
+        let ech_cfg = base64::engine::general_purpose::STANDARD
+            .decode("/g0AOgAAIAAguy8p4+MFfgQZ1S/F9EEYd2+NthzqT992B5uTYGxaYkgACAABAAEAAQADAAdlY2guY29tAAA=")
+            .unwrap();
+        let ech_key = base64::engine::general_purpose::STANDARD
+            .decode("nx3rjPVWNbMfaatuM+8AnorXKBktqxI3lEvHfD+pH4I=")
+            .unwrap();
+        let ech_list = base64::engine::general_purpose::STANDARD
+            .decode("AD7+DQA6AAAgACC7Lynj4wV+BBnVL8X0QRh3b422HOpP33YHm5NgbFpiSAAIAAEAAQABAAMAB2VjaC5jb20AAA==")
+            .unwrap();
+
+        let (up_ca_pem, up_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let up_ca = CaAuthority::from_pem(&up_ca_pem, &up_ca_key).unwrap();
+        let up_leaf = up_ca.leaf_for_host("linux.do").unwrap();
+        let mut up_acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        up_acc_builder.set_certificate(&up_leaf.cert).unwrap();
+        up_acc_builder.set_private_key(&up_leaf.key).unwrap();
+        up_acc_builder.set_alpn_select_callback(|_, protos| {
+            let mut p = 0usize;
+            while p < protos.len() {
+                let l = protos[p] as usize;
+                p += 1;
+                if p + l <= protos.len() && &protos[p..p + l] == b"h2" {
+                    return Ok(&protos[p..p + l]);
+                }
+                p += l;
+            }
+            Err(boring2::ssl::AlpnError::NOACK)
+        });
+        let up_acceptor = Arc::new(up_acc_builder.build());
+        unsafe {
+            boring_sys2::init();
+            let hpke_key = boring_sys2::EVP_HPKE_KEY_new();
+            assert_eq!(
+                boring_sys2::EVP_HPKE_KEY_init(
+                    hpke_key,
+                    boring_sys2::EVP_hpke_x25519_hkdf_sha256(),
+                    ech_key.as_ptr(),
+                    ech_key.len(),
+                ),
+                1
+            );
+            let ech_keys = boring_sys2::SSL_ECH_KEYS_new();
+            assert_eq!(
+                boring_sys2::SSL_ECH_KEYS_add(ech_keys, 1, ech_cfg.as_ptr(), ech_cfg.len(), hpke_key),
+                1
+            );
+            assert_eq!(
+                boring_sys2::SSL_CTX_set1_ech_keys(up_acceptor.context().as_ptr() as *mut _, ech_keys),
+                1
+            );
+            boring_sys2::SSL_ECH_KEYS_free(ech_keys);
+            boring_sys2::EVP_HPKE_KEY_free(hpke_key);
+        }
+
+        // Listener 1 (ip1): healthy edge whose first pooled socket stalls on /req2 (simulating carrier NAT drop).
+        // Second connection on the SAME ip1 answers immediately.
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l1_addr = l1.local_addr().unwrap();
+        let acc1 = Arc::clone(&up_acceptor);
+        tokio::spawn(async move {
+            for conn_idx in 0..2 {
+                if let Ok((tcp, _)) = l1.accept().await {
+                    let acc = Arc::clone(&acc1);
+                    tokio::spawn(async move {
+                        let ssl = Ssl::new(acc.context()).unwrap();
+                        let mut tls = SslStream::new(ssl, tcp).unwrap();
+                        if Pin::new(&mut tls).accept().await.is_err() {
+                            return;
+                        }
+                        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| async move {
+                            if conn_idx == 0 && req.uri().path() == "/req2" {
+                                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            }
+                            let body = if conn_idx == 0 { "ip1-ok" } else { expected_body };
+                            Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                                http_body_util::Full::new(bytes::Bytes::from_static(body.as_bytes())),
+                            ))
+                        });
+                        let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                            .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+                            .await;
+                    });
+                }
+            }
+        });
+
+        // Listener 2 (ip2): must NOT be used when ip1 is still healthy.
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l2_addr = l2.local_addr().unwrap();
+        let acc2 = Arc::clone(&up_acceptor);
+        tokio::spawn(async move {
+            if let Ok((tcp, _)) = l2.accept().await {
+                let ssl = Ssl::new(acc2.context()).unwrap();
+                let mut tls = SslStream::new(ssl, tcp).unwrap();
+                if Pin::new(&mut tls).accept().await.is_err() {
+                    return;
+                }
+                let svc = hyper::service::service_fn(|_req: hyper::Request<hyper::body::Incoming>| async move {
+                    Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                        http_body_util::Full::new(bytes::Bytes::from_static(b"ip2-unexpected-rotation")),
+                    ))
+                });
+                let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                    .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+                    .await;
+            }
+        });
+
+        let ip1 = Ipv4Addr::new(104, 18, 10, 118);
+        let ip2 = Ipv4Addr::new(172, 66, 166, 61);
+        let doh = DohResolver::new().unwrap();
+        doh.seed_ech_cache_for_test(ech_list, vec![ip1, ip2]).await;
+
+        let mut ip_map = std::collections::HashMap::new();
+        ip_map.insert(ip1, l1_addr);
+        ip_map.insert(ip2, l2_addr);
+
+        let up_ca_x509 = boring2::x509::X509::from_pem(up_ca_pem.as_bytes()).unwrap();
+        let upstream = UpstreamPool::new_for_doh_rotation_test(
+            Arc::clone(&doh),
+            &up_ca_x509,
+            ip_map,
+            std::time::Duration::from_secs(4),
+        )
+        .unwrap();
+
+        let (gw_ca_pem, gw_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let gw_ca = CaAuthority::from_pem(&gw_ca_pem, &gw_ca_key).unwrap();
+        let gw_ca_cert = boring2::x509::X509::from_pem(gw_ca_pem.as_bytes()).unwrap();
+        let mut server = GatewayServer::start(gw_ca, Arc::clone(&doh), Arc::clone(&upstream))
+            .await
+            .unwrap();
+        let proxy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.listen_port);
+
+        let mut cli_tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        cli_tcp
+            .write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut conn_resp = [0u8; 64];
+        let _ = cli_tcp.read(&mut conn_resp).await.unwrap();
+
+        let mut b = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        b.set_verify(SslVerifyMode::PEER);
+        let mut s = X509StoreBuilder::new().unwrap();
+        s.add_cert(gw_ca_cert).unwrap();
+        b.set_verify_cert_store(s.build()).unwrap();
+        let _ = b.set_alpn_protos(b"\x08http/1.1");
+        let ssl = b.build().configure().unwrap().into_ssl("linux.do").unwrap();
+        let mut cli_tls = SslStream::new(ssl, cli_tcp).unwrap();
+        Pin::new(&mut cli_tls).connect().await.unwrap();
+
+        // Warm h2_pool on ip1.
+        cli_tls
+            .write_all(b"GET /req1 HTTP/1.1\r\nHost: linux.do\r\nProxy-Connection: keep-alive\r\n\r\n")
+            .await
+            .unwrap();
+        let mut r1 = Vec::new();
+        let mut tmp = [0u8; 256];
+        loop {
+            let n = cli_tls.read(&mut tmp).await.unwrap();
+            assert!(n > 0);
+            r1.extend_from_slice(&tmp[..n]);
+            if String::from_utf8_lossy(&r1).contains("ip1-ok") {
+                break;
+            }
+        }
+        assert_eq!(doh.cached_sticky_ip_sync(), Some(ip1));
+
+        if let Some(idle_ms) = backdate_idle_ms {
+            upstream.backdate_pooled_h2_idle_for_test("linux.do", idle_ms);
+        }
+
+        let t0 = std::time::Instant::now();
+        cli_tls
+            .write_all(b"GET /req2 HTTP/1.1\r\nHost: linux.do\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut r2 = Vec::new();
+        cli_tls.read_to_end(&mut r2).await.unwrap();
+        let elapsed = t0.elapsed();
+        let r2_text = String::from_utf8_lossy(&r2);
+        assert!(
+            r2_text.contains("200 OK") && r2_text.contains(expected_body),
+            "expected {expected_body}, got: {r2_text}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(max_elapsed_ms),
+            "expected reconnect under {max_elapsed_ms}ms, took {elapsed:?}"
+        );
+        assert_eq!(doh.cached_sticky_ip_sync(), Some(ip1));
+
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn test_idle_pooled_h2_sender_evicted_by_wall_clock_without_rotating_sticky_ip() {
+        run_pooled_h2_sticky_preservation_case(Some(46_000), "ip1-fresh-after-idle", 1_500).await;
+    }
+
+    #[tokio::test]
+    async fn test_pooled_h2_get_timeout_reconnects_to_same_sticky_ip_when_edge_healthy() {
+        run_pooled_h2_sticky_preservation_case(None, "ip1-reconnected", 6_500).await;
+    }
+
     #[tokio::test]
     async fn test_ech_config_validator_rejects_boringssl_placeholder_and_protects_doh_cache() {
         let _serial = global_test_lock().lock().await;
@@ -3222,5 +3432,160 @@ mod tests {
         stop_gateway();
         assert_eq!(tls_upstream::ech_handshake_count(), 0);
         assert!(!tls_upstream::last_ech_accepted());
+    }
+
+    #[tokio::test]
+    async fn test_local_mitm_gateway_strips_hsts_and_alt_svc_headers() {
+        let _serial = global_test_lock().lock().await;
+        net_bind::set_test_force_bind_errno(0);
+        net_bind::update_network(0, false);
+
+        // 1. Direct unit check on header sanitizer
+        let mut hdrs = http::HeaderMap::new();
+        hdrs.insert(
+            http::header::STRICT_TRANSPORT_SECURITY,
+            http::HeaderValue::from_static("max-age=31536000; includeSubDomains; preload"),
+        );
+        hdrs.insert(
+            http::header::ALT_SVC,
+            http::HeaderValue::from_static("h3=\":443\"; ma=86400"),
+        );
+        hdrs.insert("x-custom-keep", http::HeaderValue::from_static("ok"));
+        proxy::sanitize_local_mitm_response_headers(&mut hdrs);
+        assert!(!hdrs.contains_key(http::header::STRICT_TRANSPORT_SECURITY));
+        assert!(!hdrs.contains_key(http::header::ALT_SVC));
+        assert_eq!(hdrs.get("x-custom-keep").unwrap(), "ok");
+
+        // 2. End-to-end local MITM gateway check
+        let ech_cfg = base64::engine::general_purpose::STANDARD
+            .decode("/g0AOgAAIAAguy8p4+MFfgQZ1S/F9EEYd2+NthzqT992B5uTYGxaYkgACAABAAEAAQADAAdlY2guY29tAAA=")
+            .unwrap();
+        let ech_key = base64::engine::general_purpose::STANDARD
+            .decode("nx3rjPVWNbMfaatuM+8AnorXKBktqxI3lEvHfD+pH4I=")
+            .unwrap();
+        let ech_list = base64::engine::general_purpose::STANDARD
+            .decode("AD7+DQA6AAAgACC7Lynj4wV+BBnVL8X0QRh3b422HOpP33YHm5NgbFpiSAAIAAEAAQABAAMAB2VjaC5jb20AAA==")
+            .unwrap();
+
+        let (up_ca_pem, up_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let up_ca = CaAuthority::from_pem(&up_ca_pem, &up_ca_key).unwrap();
+        let up_leaf = up_ca.leaf_for_host("linux.do").unwrap();
+        let mut up_acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        up_acc_builder.set_certificate(&up_leaf.cert).unwrap();
+        up_acc_builder.set_private_key(&up_leaf.key).unwrap();
+        let up_acceptor = Arc::new(up_acc_builder.build());
+        unsafe {
+            boring_sys2::init();
+            let hpke_key = boring_sys2::EVP_HPKE_KEY_new();
+            assert_eq!(
+                boring_sys2::EVP_HPKE_KEY_init(
+                    hpke_key,
+                    boring_sys2::EVP_hpke_x25519_hkdf_sha256(),
+                    ech_key.as_ptr(),
+                    ech_key.len(),
+                ),
+                1
+            );
+            let ech_keys = boring_sys2::SSL_ECH_KEYS_new();
+            assert_eq!(
+                boring_sys2::SSL_ECH_KEYS_add(ech_keys, 1, ech_cfg.as_ptr(), ech_cfg.len(), hpke_key),
+                1
+            );
+            assert_eq!(
+                boring_sys2::SSL_CTX_set1_ech_keys(up_acceptor.context().as_ptr() as *mut _, ech_keys),
+                1
+            );
+            boring_sys2::SSL_ECH_KEYS_free(ech_keys);
+            boring_sys2::EVP_HPKE_KEY_free(hpke_key);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = listener.local_addr().unwrap();
+        let acc = Arc::clone(&up_acceptor);
+        tokio::spawn(async move {
+            if let Ok((tcp, _)) = listener.accept().await {
+                let ssl = Ssl::new(acc.context()).unwrap();
+                let mut tls = SslStream::new(ssl, tcp).unwrap();
+                if Pin::new(&mut tls).accept().await.is_err() {
+                    return;
+                }
+                let svc = hyper::service::service_fn(|_req: hyper::Request<hyper::body::Incoming>| async move {
+                    let resp = hyper::Response::builder()
+                        .status(200)
+                        .header("strict-transport-security", "max-age=31536000; includeSubDomains; preload")
+                        .header("alt-svc", "h3=\":443\"; ma=86400")
+                        .header("x-custom-keep", "ok")
+                        .header("set-cookie", "_t=keep; Path=/; HttpOnly")
+                        .body(http_body_util::Full::new(bytes::Bytes::from_static(b"mitm-hsts-stripped")))
+                        .unwrap();
+                    Ok::<_, std::convert::Infallible>(resp)
+                });
+                let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+                    .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+                    .await;
+            }
+        });
+
+        let ip1 = Ipv4Addr::new(104, 18, 10, 118);
+        let doh = DohResolver::new().unwrap();
+        doh.seed_ech_cache_for_test(ech_list, vec![ip1]).await;
+        let mut ip_map = std::collections::HashMap::new();
+        ip_map.insert(ip1, up_addr);
+        let up_ca_x509 = boring2::x509::X509::from_pem(up_ca_pem.as_bytes()).unwrap();
+        let upstream = UpstreamPool::new_for_doh_rotation_test(
+            Arc::clone(&doh),
+            &up_ca_x509,
+            ip_map,
+            std::time::Duration::from_secs(4),
+        )
+        .unwrap();
+
+        let (gw_ca_pem, gw_ca_key) = ca::generate_root_ca_pem().unwrap();
+        let gw_ca = CaAuthority::from_pem(&gw_ca_pem, &gw_ca_key).unwrap();
+        let gw_ca_cert = boring2::x509::X509::from_pem(gw_ca_pem.as_bytes()).unwrap();
+        let mut server = GatewayServer::start(gw_ca, Arc::clone(&doh), Arc::clone(&upstream))
+            .await
+            .unwrap();
+        let proxy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.listen_port);
+
+        let mut cli_tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        cli_tcp
+            .write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut conn_resp = [0u8; 64];
+        let _ = cli_tcp.read(&mut conn_resp).await.unwrap();
+
+        let mut b = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        b.set_verify(SslVerifyMode::PEER);
+        let mut s = X509StoreBuilder::new().unwrap();
+        s.add_cert(gw_ca_cert).unwrap();
+        b.set_verify_cert_store(s.build()).unwrap();
+        let _ = b.set_alpn_protos(b"\x08http/1.1");
+        let ssl = b.build().configure().unwrap().into_ssl("linux.do").unwrap();
+        let mut cli_tls = SslStream::new(ssl, cli_tcp).unwrap();
+        Pin::new(&mut cli_tls).connect().await.unwrap();
+
+        cli_tls
+            .write_all(b"GET /about HTTP/1.1\r\nHost: linux.do\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut raw_resp = Vec::new();
+        cli_tls.read_to_end(&mut raw_resp).await.unwrap();
+        let text = String::from_utf8_lossy(&raw_resp);
+        let lower = text.to_ascii_lowercase();
+        assert!(text.contains("200 OK") && text.contains("mitm-hsts-stripped"), "got: {text}");
+        assert!(lower.contains("x-custom-keep: ok"), "expected x-custom-keep header, got: {text}");
+        assert!(lower.contains("set-cookie: _t=keep"), "expected set-cookie preserved, got: {text}");
+        assert!(
+            !lower.contains("strict-transport-security"),
+            "Strict-Transport-Security must be stripped by local MITM gateway, got: {text}"
+        );
+        assert!(
+            !lower.contains("alt-svc"),
+            "Alt-Svc must be stripped by local MITM gateway, got: {text}"
+        );
+
+        server.stop();
     }
 }

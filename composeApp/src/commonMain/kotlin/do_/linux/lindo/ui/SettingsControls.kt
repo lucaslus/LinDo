@@ -453,6 +453,7 @@ internal fun NetworkRoutingSetting(
                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }
             )
+            VpnBypassAssistantCard()
             VerificationFaqCollapsibleCard()
         }
     }

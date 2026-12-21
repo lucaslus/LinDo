@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.GuestGateScenario
 import do_.linux.lindo.core.copy.LinDoReaderCopy
+import do_.linux.lindo.core.export.TopicExportEngine
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.PostReactionItem
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
@@ -79,7 +80,8 @@ internal fun PostFloorFooterBar(
     onOpenBookmarkReminder: ((PostItemModel) -> Unit)? = null,
     onInspectReactionUsers: ((Int) -> Unit)? = null,
     onInspectRevisions: ((Int) -> Unit)? = null,
-    onToggleAcceptAnswer: ((PostItemModel, Boolean) -> Unit)? = null
+    onToggleAcceptAnswer: ((PostItemModel, Boolean) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null
 ) {
     val palette = LocalPalette.current
     val requestGuestLogin = LocalRequestGuestLogin.current
@@ -87,9 +89,12 @@ internal fun PostFloorFooterBar(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var showFloorMoreMenu by remember(post.id) { mutableStateOf(false) }
+    var showFloorCopyMenu by remember(post.id) { mutableStateOf(false) }
     var copiedFloorLink by remember(post.id) { mutableStateOf(false) }
+    var copiedFloorContent by remember(post.id) { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val narrowFooter = maxWidth < 360.dp
         val stackReactionsAbove = localReactions.isNotEmpty() &&
             effectiveChildReplyCount > 0 &&
             (maxWidth < 460.dp || (maxWidth < 560.dp && localReactions.size >= 3))
@@ -128,13 +133,39 @@ internal fun PostFloorFooterBar(
                         canComposeBoost = canComposeBoost,
                         canDeleteThisPost = canDeleteThisPost,
                         solutionBusy = solutionBusy,
+                        narrowFooter = narrowFooter,
                         showReactionPopover = showReactionPopover,
                         onSetShowReactionPopover = onSetShowReactionPopover,
                         showBoostComposer = showBoostComposer,
                         onSetShowBoostComposer = onSetShowBoostComposer,
                         onDismissBoostEmojiPicker = onDismissBoostEmojiPicker,
+                        showFloorCopyMenu = showFloorCopyMenu,
+                        onSetShowFloorCopyMenu = {
+                            showFloorCopyMenu = it
+                            if (it) showFloorMoreMenu = false
+                        },
+                        copiedFloorContent = copiedFloorContent,
+                        onCopyFloorContent = { asMarkdown ->
+                            val copiedText = if (asMarkdown) {
+                                TopicExportEngine.cookedHtmlToMarkdown(post.cookedHtml)
+                            } else {
+                                TopicExportEngine.cookedHtmlToPlainText(post.cookedHtml)
+                            }
+                            clipboardManager.setText(AnnotatedString(copiedText))
+                            copiedFloorContent = true
+                            onCopyFeedback?.invoke(
+                                if (asMarkdown) "已复制本楼 Markdown" else "已复制本楼纯文本"
+                            )
+                            scope.launch {
+                                delay(1500L)
+                                copiedFloorContent = false
+                            }
+                        },
                         showFloorMoreMenu = showFloorMoreMenu,
-                        onSetShowFloorMoreMenu = { showFloorMoreMenu = it },
+                        onSetShowFloorMoreMenu = {
+                            showFloorMoreMenu = it
+                            if (it) showFloorCopyMenu = false
+                        },
                         copiedFloorLink = copiedFloorLink,
                         onCopyFloorLink = { url ->
                             clipboardManager.setText(AnnotatedString(url))
@@ -208,13 +239,39 @@ internal fun PostFloorFooterBar(
                     canComposeBoost = canComposeBoost,
                     canDeleteThisPost = canDeleteThisPost,
                     solutionBusy = solutionBusy,
+                    narrowFooter = narrowFooter,
                     showReactionPopover = showReactionPopover,
                     onSetShowReactionPopover = onSetShowReactionPopover,
                     showBoostComposer = showBoostComposer,
                     onSetShowBoostComposer = onSetShowBoostComposer,
                     onDismissBoostEmojiPicker = onDismissBoostEmojiPicker,
+                    showFloorCopyMenu = showFloorCopyMenu,
+                    onSetShowFloorCopyMenu = {
+                        showFloorCopyMenu = it
+                        if (it) showFloorMoreMenu = false
+                    },
+                    copiedFloorContent = copiedFloorContent,
+                    onCopyFloorContent = { asMarkdown ->
+                        val copiedText = if (asMarkdown) {
+                            TopicExportEngine.cookedHtmlToMarkdown(post.cookedHtml)
+                        } else {
+                            TopicExportEngine.cookedHtmlToPlainText(post.cookedHtml)
+                        }
+                        clipboardManager.setText(AnnotatedString(copiedText))
+                        copiedFloorContent = true
+                        onCopyFeedback?.invoke(
+                            if (asMarkdown) "已复制本楼 Markdown" else "已复制本楼纯文本"
+                        )
+                        scope.launch {
+                            delay(1500L)
+                            copiedFloorContent = false
+                        }
+                    },
                     showFloorMoreMenu = showFloorMoreMenu,
-                    onSetShowFloorMoreMenu = { showFloorMoreMenu = it },
+                    onSetShowFloorMoreMenu = {
+                        showFloorMoreMenu = it
+                        if (it) showFloorCopyMenu = false
+                    },
                     copiedFloorLink = copiedFloorLink,
                     onCopyFloorLink = { url ->
                         clipboardManager.setText(AnnotatedString(url))
@@ -317,7 +374,7 @@ private fun PostFloorReactionStrip(
 }
 
 @Composable
-private fun PostFloorChildRepliesToggle(
+internal fun PostFloorChildRepliesToggle(
     postNumber: Int,
     effectiveChildReplyCount: Int,
     showInlineReplies: Boolean,
@@ -365,11 +422,16 @@ private fun PostFloorActionButtons(
     canComposeBoost: Boolean,
     canDeleteThisPost: Boolean,
     solutionBusy: Boolean,
+    narrowFooter: Boolean,
     showReactionPopover: Boolean,
     onSetShowReactionPopover: (Boolean) -> Unit,
     showBoostComposer: Boolean,
     onSetShowBoostComposer: (Boolean) -> Unit,
     onDismissBoostEmojiPicker: () -> Unit,
+    showFloorCopyMenu: Boolean,
+    onSetShowFloorCopyMenu: (Boolean) -> Unit,
+    copiedFloorContent: Boolean,
+    onCopyFloorContent: (Boolean) -> Unit,
     showFloorMoreMenu: Boolean,
     onSetShowFloorMoreMenu: (Boolean) -> Unit,
     copiedFloorLink: Boolean,
@@ -391,6 +453,7 @@ private fun PostFloorActionButtons(
     onToggleAcceptAnswer: ((PostItemModel, Boolean) -> Unit)?
 ) {
     val palette = LocalPalette.current
+    val btnSize = if (narrowFooter) 44.dp else 48.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(0.dp)
@@ -398,7 +461,7 @@ private fun PostFloorActionButtons(
         // 1. 点赞 / 表情表态
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(btnSize)
                 .testTag("post_like_btn_${post.postNumber}")
                 .clip(CircleShape)
                 .then(if (!isReactionBlocked) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
@@ -458,7 +521,7 @@ private fun PostFloorActionButtons(
         if (canComposeBoost) {
             IconButton(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(btnSize)
                     .testTag("post_boost_btn_${post.postNumber}"),
                 onClick = {
                     val next = !showBoostComposer
@@ -476,7 +539,57 @@ private fun PostFloorActionButtons(
             }
         }
 
-        if (post.bookmarkedByMe && post.postNumber > 1 && onOpenBookmarkReminder != null) {
+        // 2.5 快捷复制本楼内容（纯文本 / Markdown，保留原 CDN 图片链接）
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(btnSize)
+                    .testTag("post_copy_btn_${post.postNumber}")
+                    .clip(CircleShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { onSetShowFloorCopyMenu(true) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (copiedFloorContent) LinDoIcons.Check else LinDoIcons.Copy,
+                    contentDescription = "复制本楼内容",
+                    modifier = Modifier.size(17.5.dp),
+                    tint = if (showFloorCopyMenu || copiedFloorContent) palette.brandGold else palette.inkSecondary
+                )
+            }
+            DropdownMenu(
+                expanded = showFloorCopyMenu,
+                onDismissRequest = { onSetShowFloorCopyMenu(false) },
+                modifier = Modifier
+                    .testTag("post_copy_menu_${post.postNumber}")
+                    .background(palette.cardSurface)
+            ) {
+                LinDoScaledPopupContent {
+                    Column {
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("post_copy_plain_${post.postNumber}"),
+                            text = { Text("复制纯文本", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = { Icon(LinDoIcons.Copy, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                            onClick = {
+                                onSetShowFloorCopyMenu(false)
+                                onCopyFloorContent(false)
+                            }
+                        )
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("post_copy_markdown_${post.postNumber}"),
+                            text = { Text("复制 Markdown", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = { Icon(LinDoIcons.FileText, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                            onClick = {
+                                onSetShowFloorCopyMenu(false)
+                                onCopyFloorContent(true)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (post.bookmarkedByMe && post.postNumber > 1 && onOpenBookmarkReminder != null && !(narrowFooter && canComposeBoost)) {
             IconButton(onClick = { onOpenBookmarkReminder(post) }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = LinDoIcons.BookmarkFilled,
@@ -491,7 +604,7 @@ private fun PostFloorActionButtons(
         Box {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(btnSize)
                     .testTag("post_more_btn_${post.postNumber}")
                     .clip(CircleShape)
                     .clickable { onSetShowFloorMoreMenu(true) },
@@ -657,7 +770,7 @@ private fun PostFloorActionButtons(
         // 4. 回复本楼 (`↩`)
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(btnSize)
                 .testTag("post_reply_btn_${post.postNumber}")
                 .clip(CircleShape)
                 .clickable {
