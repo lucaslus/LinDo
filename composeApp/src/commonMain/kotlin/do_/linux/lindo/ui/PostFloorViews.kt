@@ -798,7 +798,7 @@ internal fun PostInlineChildRepliesSection(
         if (loadingRemoteReplies) {
             val useBackgroundLane = !manualRetryRequested
             manualRetryRequested = false
-            cache[post.id] = try {
+            val updatedEntry = try {
                 val fetched = LinuxDoRepository.fetchPostReplies(
                     postId = post.id,
                     topicId = post.topicId,
@@ -817,6 +817,9 @@ internal fun PostInlineChildRepliesSection(
                     error = error.message ?: "回复加载失败",
                     isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
                 )
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                cache[post.id] = updatedEntry
             }
         }
     }

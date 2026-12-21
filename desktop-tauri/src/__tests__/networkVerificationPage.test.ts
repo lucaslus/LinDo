@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(new URL("../../src-tauri/src/bridge.rs", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../../crates/lindo-core/src/bridge.rs", import.meta.url), "utf8");
 const inspect = source.match(/const DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"(.+?)"#;/s)?.[1];
 if (!inspect) throw new Error("Desktop verification probe is missing");
 

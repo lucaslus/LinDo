@@ -314,3 +314,41 @@ if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
     kotlin.sourceSets.getByName("desktopMain").resources.srcDir(webKitResources)
     tasks.named("desktopProcessResources") { dependsOn(buildMacWebKit) }
 }
+
+// Build host crates/lindo-core shared library automatically before JVM unit/desktop tests
+// so NativeLindoCoreBridge is ALWAYS loaded with zero Kotlin fallback drift.
+val buildHostLindoCore by tasks.registering(Exec::class) {
+    val hostOs = org.gradle.internal.os.OperatingSystem.current()
+    val isWindows = hostOs.isWindows
+    val cargoName = if (isWindows) "cargo.exe" else "cargo"
+    val homeCargo = File(System.getProperty("user.home"), ".cargo/bin/$cargoName")
+    val cargoBin = listOf(homeCargo, File("/opt/homebrew/bin/$cargoName"), File("/usr/local/bin/$cargoName"))
+        .firstOrNull { it.canExecute() }?.absolutePath ?: cargoName
+    val hostLibName = when {
+        hostOs.isMacOsX -> "liblindo_core.dylib"
+        isWindows -> "lindo_core.dll"
+        else -> "liblindo_core.so"
+    }
+    val cargoManifest = rootProject.file("crates/lindo-core/Cargo.toml")
+    val hostLibOut = rootProject.file("crates/lindo-core/target/debug/$hostLibName")
+    inputs.dir(rootProject.file("crates/lindo-core/src"))
+    inputs.file(cargoManifest)
+    inputs.dir(rootProject.file("native-ech/src"))
+    inputs.file(rootProject.file("native-ech/Cargo.toml"))
+    val cargoLock = rootProject.file("crates/lindo-core/Cargo.lock")
+    if (cargoLock.isFile) {
+        inputs.file(cargoLock)
+    }
+    outputs.file(hostLibOut)
+    workingDir = rootProject.projectDir
+    val currentPath = System.getenv("PATH").orEmpty()
+    val extraBin = File(System.getProperty("user.home"), ".cargo/bin").absolutePath
+    if (currentPath.isNotEmpty() && !currentPath.contains(extraBin)) {
+        environment("PATH", "$extraBin${File.pathSeparator}$currentPath")
+    }
+    commandLine(cargoBin, "build", "--manifest-path", cargoManifest.absolutePath, "--locked", "--lib")
+}
+
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "desktopTest" }.configureEach {
+    dependsOn(buildHostLindoCore)
+}

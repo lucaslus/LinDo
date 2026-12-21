@@ -779,7 +779,7 @@ private fun ComposerSheetImpl(
                     finishExit()
                 } else {
                     state.submitting = true
-                    scope.launch {
+                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                         try {
                             active.closeClearedDraft()
                             finishExit()
@@ -849,7 +849,7 @@ private fun ComposerSheetImpl(
             } else {
                 state.submitting = true
                 state.submitError = null
-                scope.launch {
+                scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     try {
                         when (val result = publishComposerDraft(state, snapshot)) {
                             is PostSubmission.Published -> {
@@ -2130,7 +2130,7 @@ private fun ComposerSheetDialogs(
                     onFinishExit()
                 } else {
                     state.submitting = true
-                    scope.launch {
+                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                         try {
                             active.closeClearedDraft()
                             onFinishExit()
@@ -2158,7 +2158,7 @@ private fun ComposerSheetDialogs(
                     if (state.submitting) return@TextButton
                     state.discardError = null
                     state.submitting = true
-                    scope.launch {
+                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                         try {
                             if (state.session?.discard() == true) {
                                 val after = state.pendingAfterExit

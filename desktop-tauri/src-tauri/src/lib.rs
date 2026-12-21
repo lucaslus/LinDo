@@ -1,15 +1,15 @@
-pub mod bridge;
-pub(crate) mod forum_recovery;
-pub mod crypto_rsa;
-pub mod ech_desktop;
-mod network_memory;
-pub mod legacy;
+pub use lindo_core::{
+    bridge, crypto_rsa, ech_desktop, forum_recovery, host, legacy, net_policy, network_memory,
+    platform_bridge,
+};
+mod tauri_host;
+#[cfg(target_os = "linux")]
+pub(crate) use tauri_host::global_tauri_app;
+pub(crate) use tauri_host::{bind_tauri_app, tauri_host};
 #[cfg(target_os = "macos")]
 mod macos_update;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_bridge;
-pub mod net_policy;
-pub mod platform_bridge;
 pub mod vpn_bypass;
 #[cfg(target_os = "windows")]
 pub mod win_webview_bridge;
@@ -212,7 +212,8 @@ async fn site_request(
     headers: Option<HashMap<String, String>>,
     expected_session: Option<bridge::ExpectedSession>,
 ) -> Result<SiteHttpResponse, String> {
-    engine.request_for_session(&app, &url, &method, form, headers, expected_session.as_ref()).await
+    let host = tauri_host(&app);
+    engine.request_for_session(&host, &url, &method, form, headers, expected_session.as_ref()).await
 }
 
 #[tauri::command]
@@ -226,9 +227,10 @@ async fn site_upload(
     upload_type: Option<String>,
     upload_id: Option<String>,
 ) -> Result<SiteHttpResponse, String> {
+    let host = tauri_host(&app);
     engine
         .upload(
-            &app,
+            &host,
             &filename,
             &mime,
             &data_base64,
@@ -338,9 +340,10 @@ async fn site_verify(
     manual: Option<bool>,
     force_refresh: Option<bool>,
 ) -> Result<bool, String> {
+    let host = tauri_host(&app);
     engine
         .verify_or_login_with_options(
-            &app,
+            &host,
             login,
             is_dark,
             manual.unwrap_or(true),
@@ -354,7 +357,7 @@ async fn start_browser_auth(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<String, String> {
-    engine.start_browser_one_click_auth(&app)
+    engine.start_browser_one_click_auth(&tauri_host(&app))
 }
 
 #[tauri::command]
@@ -379,7 +382,7 @@ async fn switch_account(
     engine: State<'_, Arc<BridgeEngine>>,
     username: String,
 ) -> Result<bool, String> {
-    engine.switch_saved_account(&app, &username).await
+    engine.switch_saved_account(&tauri_host(&app), &username).await
 }
 
 #[tauri::command]
@@ -388,7 +391,7 @@ async fn logout_account(
     engine: State<'_, Arc<BridgeEngine>>,
     remove_saved: bool,
 ) -> Result<(), String> {
-    engine.logout(&app, remove_saved).await
+    engine.logout(&tauri_host(&app), remove_saved).await
 }
 
 #[tauri::command]
@@ -397,7 +400,7 @@ async fn remove_saved_account(
     engine: State<'_, Arc<BridgeEngine>>,
     username: String,
 ) -> Result<(), String> {
-    engine.remove_saved_account(&app, &username).await
+    engine.remove_saved_account(&tauri_host(&app), &username).await
 }
 
 #[tauri::command]
@@ -406,7 +409,7 @@ async fn add_account_web_login(
     engine: State<'_, Arc<BridgeEngine>>,
     is_dark: bool,
 ) -> Result<bool, String> {
-    engine.add_account_via_web(&app, is_dark).await
+    engine.add_account_via_web(&tauri_host(&app), is_dark).await
 }
 
 #[tauri::command]
@@ -417,7 +420,7 @@ async fn import_manual_credential(
     is_dark: bool,
 ) -> Result<bool, String> {
     engine
-        .import_manual_credential(&app, &raw_input, is_dark)
+        .import_manual_credential(&tauri_host(&app), &raw_input, is_dark)
         .await
 }
 
@@ -426,7 +429,7 @@ async fn generate_qr_login(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<QrLoginGrantDto, String> {
-    engine.create_qr_login(&app).await
+    engine.create_qr_login(&tauri_host(&app)).await
 }
 
 #[tauri::command]
@@ -446,7 +449,7 @@ async fn switch_to_force_direct_and_retry_site_window(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<ech_desktop::EchDesktopSnapshot, String> {
-    Ok(engine.switch_site_window_to_force_direct(&app).await)
+    Ok(engine.switch_site_window_to_force_direct(&tauri_host(&app)).await)
 }
 
 #[tauri::command]
@@ -471,11 +474,12 @@ async fn save_preferences(
         save_state(&st);
         changed
     };
+    let host = tauri_host(&app);
     if ech_changed {
-        engine.on_ech_mode_switched(&app).await;
+        engine.on_ech_mode_switched(&host).await;
     } else {
         let snap = ech_desktop::refresh_status_snapshot(&next_ech_mode);
-        ech_desktop::notify_ui_ech_updated(&app, &snap);
+        ech_desktop::notify_ui_ech_updated(&host, &snap);
     }
     if let Some(w) = app.get_webview_window("main") {
         let theme_opt = match appearance.as_str() {
@@ -3050,7 +3054,7 @@ async fn recheck_ech_status(
     })
     .await
     .map_err(|e| format!("重新检测网络路由失败：{e}"))?;
-    ech_desktop::notify_ui_ech_updated(&app, &snap);
+    ech_desktop::notify_ui_ech_updated(&tauri_host(&app), &snap);
     Ok(snap)
 }
 
@@ -3059,7 +3063,7 @@ async fn dismiss_challenge_loop_hint(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<(), String> {
-    engine.dismiss_challenge_loop_hint(&app);
+    engine.dismiss_challenge_loop_hint(&tauri_host(&app));
     Ok(())
 }
 
@@ -3621,7 +3625,7 @@ async fn download_and_install_update(
 
     let pkg_path = base_dir.join(&pkg_filename);
     bridge::emit_diag(
-        &app,
+        &tauri_host(&app),
         "INFO",
         "SYSTEM",
         "Updater",
@@ -3663,7 +3667,7 @@ async fn download_and_install_update(
         Ok(res) => res,
         Err(err) => {
             bridge::emit_diag(
-                &app,
+                &tauri_host(&app),
                 "ERROR",
                 "SYSTEM",
                 "Updater",
@@ -3676,7 +3680,7 @@ async fn download_and_install_update(
     };
     let sha_prefix: String = verified_sha.chars().take(12).collect();
     bridge::emit_diag(
-        &app,
+        &tauri_host(&app),
         "INFO",
         "SYSTEM",
         "Updater",
@@ -3704,7 +3708,7 @@ async fn download_and_install_update(
                 .arg(format!("/select,{}", pkg_path.display()))
                 .spawn();
             bridge::emit_diag(
-                &app,
+                &tauri_host(&app),
                 "INFO",
                 "SYSTEM",
                 "Updater",
@@ -3726,7 +3730,7 @@ async fn download_and_install_update(
         let is_msi = lower_url.ends_with(".msi");
         if let Err(err) = launch_windows_installer(&pkg_path, is_msi).await {
             bridge::emit_diag(
-                &app,
+                &tauri_host(&app),
                 "ERROR",
                 "SYSTEM",
                 "Updater",
@@ -3737,7 +3741,7 @@ async fn download_and_install_update(
             return Err(err);
         }
         bridge::emit_diag(
-            &app,
+            &tauri_host(&app),
             "INFO",
             "SYSTEM",
             "Updater",
@@ -3757,10 +3761,10 @@ async fn download_and_install_update(
             let status = tokio::process::Command::new("/usr/bin/open").arg(&pkg_path)
                 .status().await.map_err(|e| format!("无法打开安装包: {e}"))?;
             if !status.success() {
-                bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "打开 macOS DMG 安装包失败", None);
+                bridge::emit_diag(&tauri_host(&app), "ERROR", "SYSTEM", "Updater", "打开 macOS DMG 安装包失败", None);
                 return Err("无法打开安装包".into());
             }
-            bridge::emit_diag(&app, "INFO", "SYSTEM", "Updater", "已打开 macOS DMG 安装包", Some(&pkg_filename));
+            bridge::emit_diag(&tauri_host(&app), "INFO", "SYSTEM", "Updater", "已打开 macOS DMG 安装包", Some(&pkg_filename));
             return Ok("opened_dmg".to_string());
         }
 
@@ -3791,7 +3795,7 @@ async fn download_and_install_update(
             .args(["-x", "-k"]).arg(&pkg_path).arg(&extract_dir).status().await
             .map_err(|e| format!("解压安装包失败: {e}"))?;
         if !status.success() {
-            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "解压 macOS 更新包失败 (ditto)", None);
+            bridge::emit_diag(&tauri_host(&app), "ERROR", "SYSTEM", "Updater", "解压 macOS 更新包失败 (ditto)", None);
             return Err("解压 Lindo.app 失败".into());
         }
         let extracted = extract_dir.join("Lindo.app");
@@ -3799,7 +3803,7 @@ async fn download_and_install_update(
             .args(["--verify", "--deep", "--strict"]).arg(&extracted).status().await
             .map_err(|e| format!("无法检查应用签名: {e}"))?;
         if !signature.success() {
-            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新包签名校验未通过 (codesign)", None);
+            bridge::emit_diag(&tauri_host(&app), "ERROR", "SYSTEM", "Updater", "macOS 更新包签名校验未通过 (codesign)", None);
             return Err("更新包的应用签名无效".into());
         }
 
@@ -3808,7 +3812,7 @@ async fn download_and_install_update(
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let relative = executable.strip_prefix(&target).map_err(|e| e.to_string())?;
             if !extracted.join(relative).is_file() {
-                bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新包缺少主可执行文件", None);
+                bridge::emit_diag(&tauri_host(&app), "ERROR", "SYSTEM", "Updater", "macOS 更新包缺少主可执行文件", None);
                 return Err("更新包缺少应用程序".into());
             }
             record_startup(&format!(
@@ -3816,7 +3820,7 @@ async fn download_and_install_update(
                 target.display()
             ));
             bridge::emit_diag(
-                &app,
+                &tauri_host(&app),
                 "INFO",
                 "SYSTEM",
                 "Updater",
@@ -3828,7 +3832,7 @@ async fn download_and_install_update(
             // exec keeps the running process intact on failure. On success its old
             // single-instance listener closes before the replacement initializes.
             let err = macos_update::replace_and_restart(stage, &target, || restart.exec());
-            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新替换或重启失败", Some(&err));
+            bridge::emit_diag(&tauri_host(&app), "ERROR", "SYSTEM", "Updater", "macOS 更新替换或重启失败", Some(&err));
             record_startup(&format!("macos update swap/exec failed: {err}"));
             return Err(err);
         }
@@ -3836,7 +3840,7 @@ async fn download_and_install_update(
         app.opener().reveal_item_in_dir(&extracted)
             .map_err(|e| format!("无法在访达中显示更新包: {e}"))?;
         bridge::emit_diag(
-            &app,
+            &tauri_host(&app),
             "INFO",
             "SYSTEM",
             "Updater",
@@ -3889,7 +3893,7 @@ async fn download_and_install_update(
             }
         }
         bridge::emit_diag(
-            &app,
+            &tauri_host(&app),
             "INFO",
             "SYSTEM",
             "Updater",
@@ -5328,7 +5332,8 @@ async fn download_and_open_site_attachment(
     );
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
-    let lookup_app = &app;
+    let lookup_host = tauri_host(&app);
+    let lookup_app = &lookup_host;
     let mut http_result =
         download_attachment_with_lookup(&client, &parsed_url, &snapshot, &stage_dir, |key| async move {
             engine.resolve_upload_short_url(lookup_app, &key).await
@@ -5539,6 +5544,7 @@ fn record_rust_log_message(level: log::Level, target: &str, message: &str, persi
     if persist_startup
         && (level == log::Level::Error
             || target.starts_with("lindo_desktop")
+            || target.starts_with("lindo_core")
             || target.starts_with("lindo_ech"))
     {
         record_startup(&format!("[{level_str}/{tag}] {safe_msg}"));
@@ -5608,14 +5614,15 @@ pub fn run() {
                     let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Some(eng) = app_clone.try_state::<Arc<BridgeEngine>>() {
+                            let host = tauri_host(&app_clone);
                             #[cfg(target_os = "linux")]
-                            if let Err(err) = eng.handle_auth_redirect(&app_clone, &arg).await {
+                            if let Err(err) = eng.handle_auth_redirect(&host, &arg).await {
                                 let _ = app_clone.emit("lindo://auth-completing", false);
                                 let _ = app_clone.emit("lindo://auth-notice", err);
                             }
                             #[cfg(not(target_os = "linux"))]
                             {
-                                let _ = eng.handle_auth_redirect(&app_clone, &arg).await;
+                                let _ = eng.handle_auth_redirect(&host, &arg).await;
                             }
                         }
                     });
@@ -5625,7 +5632,7 @@ pub fn run() {
         .manage(engine)
         .setup(|app| {
             record_startup("native window setup");
-            BridgeEngine::bind_app_handle(app.handle());
+            bind_tauri_app(app.handle());
             bridge::enable_high_refresh();
             if let Some(main_win) = app.get_webview_window("main") {
                 #[cfg(target_os = "macos")]
@@ -5738,7 +5745,7 @@ pub fn run() {
                         })
                         .await
                         {
-                            ech_desktop::notify_ui_ech_updated(&handle, &snap);
+                            ech_desktop::notify_ui_ech_updated(&tauri_host(&handle), &snap);
                         }
                     }
                     #[cfg(not(target_os = "macos"))]
@@ -5754,7 +5761,8 @@ pub fn run() {
                         if lower.starts_with("discourse://")
                             || lower.starts_with("lindo://")
                         {
-                            let _ = eng.handle_auth_redirect(&handle, &arg).await;
+                            let host = tauri_host(&handle);
+                            let _ = eng.handle_auth_redirect(&host, &arg).await;
                         }
                     }
                 }
@@ -5881,7 +5889,8 @@ pub fn run() {
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Some(eng) = app_clone.try_state::<Arc<BridgeEngine>>() {
-                            if let Err(err) = eng.handle_auth_redirect(&app_clone, &raw).await {
+                            let host = tauri_host(&app_clone);
+                            if let Err(err) = eng.handle_auth_redirect(&host, &raw).await {
                                 let _ = app_clone.emit("lindo://auth-completing", false);
                                 let _ = app_clone.emit("lindo://auth-notice", err);
                             }

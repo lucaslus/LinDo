@@ -69,9 +69,9 @@ fi
 export PATH="$TOOLCHAIN_BIN:$PATH"
 
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN_BIN/aarch64-linux-android24-clang"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:--C link-arg=-Wl,-z,max-page-size=16384}"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:--C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,liblindo_ech.so}"
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN_BIN/x86_64-linux-android24-clang"
-export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS:--C link-arg=-Wl,-z,max-page-size=16384}"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS:--C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,liblindo_ech.so}"
 
 echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME ($HOST_TAG)"
 
@@ -83,25 +83,27 @@ if command -v rustup >/dev/null 2>&1; then
   fi
 fi
 
-cargo build --manifest-path "$ROOT_DIR/native-ech/Cargo.toml" --release --target aarch64-linux-android
+cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target aarch64-linux-android
 
 ARM_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/arm64-v8a"
 mkdir -p "$ARM_OUT"
-cp "$ROOT_DIR/native-ech/target/aarch64-linux-android/release/liblindo_ech.so" "$ARM_OUT/liblindo_ech.so"
+cp "$ROOT_DIR/crates/lindo-core/target/aarch64-linux-android/release/liblindo_core.so" "$ARM_OUT/liblindo_ech.so"
 cp "$SYSROOT_LIB/aarch64-linux-android/libc++_shared.so" "$ARM_OUT/libc++_shared.so"
 "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/libc++_shared.so"
 
 if [ "$ARM64_ONLY" != "true" ]; then
-  cargo build --manifest-path "$ROOT_DIR/native-ech/Cargo.toml" --release --target x86_64-linux-android
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target x86_64-linux-android
   X86_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64"
   mkdir -p "$X86_OUT"
-  cp "$ROOT_DIR/native-ech/target/x86_64-linux-android/release/liblindo_ech.so" "$X86_OUT/liblindo_ech.so"
+  cp "$ROOT_DIR/crates/lindo-core/target/x86_64-linux-android/release/liblindo_core.so" "$X86_OUT/liblindo_ech.so"
   cp "$SYSROOT_LIB/x86_64-linux-android/libc++_shared.so" "$X86_OUT/libc++_shared.so"
   "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/libc++_shared.so"
 fi
 
-echo "=== Exported JNI symbols (arm64-v8a) ==="
+echo "=== Exported JNI & Core symbols (arm64-v8a) ==="
 "$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_ech_NativeEchBridge"
+"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_core_NativeLindoCoreBridge"
+"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "lindo_core_"
 echo "=== Output sizes ==="
 if [ "$ARM64_ONLY" = "true" ]; then
   ls -lh "$ARM_OUT"

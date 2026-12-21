@@ -26,6 +26,19 @@ jobs:
           java-version: "21"
       - uses: ./.github/actions/gradle-dependencies
 
+      - name: Ensure NASM for Windows BoringSSL host core build
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if (Test-Path "C:\Program Files\NASM") {
+              $env:PATH += ";C:\Program Files\NASM"
+              "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Ensure WiX Toolset v3.14 is available for jpackage MSI
         shell: pwsh
         run: |
@@ -46,6 +59,7 @@ jobs:
         shell: pwsh
         env:
           LINDO_PREVIEW_DIR: ${{ runner.temp }}\lindo-windows-previews
+          LINDO_REQUIRE_CORE_JNI: "1"
         run: |
           New-Item -ItemType Directory -Force -Path "$env:LINDO_PREVIEW_DIR" | Out-Null
           ./gradlew.bat :composeApp:desktopTest --no-daemon --console=plain

@@ -1,0 +1,106 @@
+use lindo_core::domains::verify_routing::{
+    decide_rescue_banner, resolve_vpn_bypass_route_state, RescueBannerDecision, RescueReason,
+    VpnBypassRouteState,
+};
+use lindo_core::unified_net_guard::dispatch_sync_command;
+use serde_json::json;
+
+#[test]
+fn bdd_force_direct_mode_suppresses_empty_widget_blocked_banner_while_preserving_actionable_rescues() {
+    // Given: user is already in `ech_force_direct` (or active direct gateway) without VPN lockdown yield
+    // When: Turnstile widget stall check fires
+    // Then: empty "验证码加载受阻" banner with no action button is suppressed
+    assert_eq!(
+        decide_rescue_banner(RescueReason::WidgetBlocked, true, true, "ech_force_direct", false),
+        RescueBannerDecision::SuppressEmptyBanner
+    );
+    assert_eq!(
+        decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "ech_force_direct", false),
+        RescueBannerDecision::SuppressEmptyBanner
+    );
+    let ffi_suppressed = dispatch_sync_command(
+        "ug_decide_rescue_banner",
+        &json!({
+            "reason": "widget_blocked",
+            "echSupported": true,
+            "echActive": true,
+            "echMode": "ech_force_direct",
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(ffi_suppressed["emit"], false);
+    assert_eq!(ffi_suppressed["suppressed"], true);
+
+    // Given: user is on `smart_auto` through a split-tunnel proxy (`ech_active == false`)
+    // Then: actionable "切换内置直连" rescue banner IS emitted
+    assert_eq!(
+        decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "smart_auto", false),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: true,
+            show_native_button: true,
+            vpn_yielded: false,
+        }
+    );
+
+    // Given: OS VPN lockdown blocked physical NIC binding (`vpn_yielded == true`)
+    // Then: proxy global-mode guidance banner IS emitted (`can_force_direct = false, vpn_yielded = true`)
+    assert_eq!(
+        decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "ech_force_direct", true),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            show_native_button: false,
+            vpn_yielded: true,
+        }
+    );
+
+    // Given: challenge loop detected even in direct mode -> loop notice remains visible
+    assert!(matches!(
+        decide_rescue_banner(RescueReason::ChallengeLoop, true, true, "ech_force_direct", false),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::ChallengeLoop,
+            can_force_direct: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn bdd_vpn_bypass_route_state_resolves_consistently_across_all_platforms() {
+    assert_eq!(
+        resolve_vpn_bypass_route_state(true, false, true, true, true),
+        VpnBypassRouteState::Bypassed
+    );
+    assert_eq!(
+        resolve_vpn_bypass_route_state(true, true, true, false, true),
+        VpnBypassRouteState::Blocked
+    );
+    assert_eq!(
+        resolve_vpn_bypass_route_state(true, false, true, false, true),
+        VpnBypassRouteState::Blocked
+    );
+    assert_eq!(
+        resolve_vpn_bypass_route_state(true, false, false, false, true),
+        VpnBypassRouteState::ProxyMode
+    );
+    assert_eq!(
+        resolve_vpn_bypass_route_state(false, false, true, true, true),
+        VpnBypassRouteState::NoVpn
+    );
+
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_vpn_bypass_resolve_route_state",
+            &json!({
+                "vpnActive": true,
+                "vpnLockdownYielded": false,
+                "modeIsForceDirect": true,
+                "echActive": true,
+                "echSupported": true
+            })
+        ),
+        Some(json!("BYPASSED"))
+    );
+}

@@ -41,7 +41,7 @@ test('macOS site panel keeps its tab and sends its own confirmed session on both
     await run('xcrun', ['clang','-fobjc-arc','-Wno-deprecated-declarations',source,'-framework','Cocoa','-framework','WebKit','-framework','Security','-framework','Network','-framework','CFNetwork','-framework','SystemConfiguration','-o',binary]);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
-    const rust = await readFile(new URL('../desktop-tauri/src-tauri/src/bridge.rs', import.meta.url), 'utf8');
+    const rust = await readFile(new URL('../crates/lindo-core/src/bridge.rs', import.meta.url), 'utf8');
     const [, template] = rust.match(/const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"([\s\S]*?)"#;/);
     const script = template.replaceAll('https://linux.do', origin).replace('__LINDO_CFG_JSON__',
       "({method:'POST',url:'/posts.json',headers:{},form:[['raw', raw]],csrfOwner:'local'})");

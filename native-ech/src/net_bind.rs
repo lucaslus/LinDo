@@ -6,9 +6,7 @@ use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::timeout;
 
-#[cfg(target_os = "android")]
-use std::os::unix::io::AsRawFd;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "android", target_os = "macos", all(target_os = "linux", target_env = "ohos")))]
 use std::os::unix::io::AsRawFd;
 #[cfg(target_os = "windows")]
 use std::os::windows::io::AsRawSocket;
@@ -63,6 +61,68 @@ const WIN_IP_UNICAST_IF: i32 = 31;
 const WIN_IPPROTO_IPV6: i32 = 41;
 #[cfg(target_os = "windows")]
 const WIN_IPV6_UNICAST_IF: i32 = 31;
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+#[repr(C)]
+struct OhosNetConnNetHandle {
+    net_id: i32,
+}
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+type OhosBindSocketFn = unsafe extern "C" fn(i32, *mut OhosNetConnNetHandle) -> i32;
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+extern "C" {
+    fn dlopen(
+        filename: *const std::os::raw::c_char,
+        flags: std::os::raw::c_int,
+    ) -> *mut std::os::raw::c_void;
+    fn dlsym(
+        handle: *mut std::os::raw::c_void,
+        symbol: *const std::os::raw::c_char,
+    ) -> *mut std::os::raw::c_void;
+}
+
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+fn ohos_bind_socket(fd: i32, net_handle: u64) -> Result<(), i32> {
+    use std::sync::OnceLock;
+    const RTLD_LAZY: std::os::raw::c_int = 1;
+    const ERR_EINVAL: i32 = 22;
+    const ERR_ENOSYS: i32 = 38;
+    static BIND_FN: OnceLock<Option<OhosBindSocketFn>> = OnceLock::new();
+    let Some(func) = *BIND_FN.get_or_init(|| unsafe {
+        let lib_name = b"libnet_connection.so\0";
+        let sym_name = b"OH_NetConn_BindSocket\0";
+        let handle = dlopen(
+            lib_name.as_ptr() as *const std::os::raw::c_char,
+            RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        let sym = dlsym(handle, sym_name.as_ptr() as *const std::os::raw::c_char);
+        if sym.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut std::os::raw::c_void, OhosBindSocketFn>(sym))
+        }
+    }) else {
+        return Err(ERR_ENOSYS);
+    };
+    let Ok(net_id) = i32::try_from(net_handle) else {
+        return Err(ERR_EINVAL);
+    };
+    if net_id <= 0 {
+        return Err(ERR_EINVAL);
+    }
+    let mut handle = OhosNetConnNetHandle { net_id };
+    let rc = unsafe { func(fd, &mut handle as *mut OhosNetConnNetHandle) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(rc)
+    }
+}
 
 static PHYSICAL_NET_HANDLE: AtomicU64 = AtomicU64::new(0);
 static BYPASS_VPN: AtomicBool = AtomicBool::new(false);
@@ -203,7 +263,27 @@ pub fn can_bind_network(net_handle: u64) -> bool {
             false
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    {
+        let Ok(sock) = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        ) else {
+            return false;
+        };
+        match ohos_bind_socket(sock.as_raw_fd(), net_handle) {
+            Ok(()) => {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                true
+            }
+            Err(err) => {
+                LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         let _ = net_handle;
         // Unprivileged desktop Linux lacks CAP_NET_RAW for SO_BINDTODEVICE; fail closed
@@ -296,7 +376,12 @@ async fn connect_with_handle(
     let _ = sock.set_nodelay(true);
 
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "macos", target_os = "windows")),
+        not(any(
+            target_os = "android",
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", target_env = "ohos")
+        )),
         allow(unused_mut)
     )]
     let mut bound = false;
@@ -372,7 +457,23 @@ async fn connect_with_handle(
             return Err(io::Error::from_raw_os_error(code));
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    if let Some(handle) = net_handle {
+        match ohos_bind_socket(sock.as_raw_fd(), handle) {
+            Ok(()) => {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                bound = true;
+            }
+            Err(err) => {
+                LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("OH_NetConn_BindSocket failed: {err}"),
+                ));
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     if net_handle.is_some() {
         LAST_BIND_ERRNO.store(1, Ordering::Relaxed);
         return Err(io::Error::from_raw_os_error(1));

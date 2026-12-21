@@ -1,7 +1,12 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 data class AndroidBridgeTimeoutBudget(
@@ -46,81 +51,47 @@ object AndroidWebViewBridgeContract {
         nowMs: Long = System.currentTimeMillis()
     ): String = NetworkPolicyEngine.effectiveRetryAfter(status, retryAfter, rateLimitReset, nowMs)
 
-    private val forbiddenJsHeaders = setOf(
-        "accept-charset", "accept-encoding", "access-control-request-headers",
-        "access-control-request-method", "connection", "content-length",
-        "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
-        "origin", "referer", "te", "trailer", "transfer-encoding", "upgrade",
-        "upgrade-insecure-requests", "user-agent", "via"
+    fun isValidLinuxDoDocumentUrl(url: String?): Boolean = NativeLindoCoreBridge.callSyncBool(
+        "ug_is_valid_linux_do_doc_url",
+        buildJsonObject { put("url", url.orEmpty()) }
     )
 
-    private fun isBrowserManagedHeader(lowerName: String): Boolean =
-        lowerName in forbiddenJsHeaders ||
-            lowerName.startsWith("sec-") ||
-            lowerName.startsWith("proxy-")
-
-    fun isValidLinuxDoDocumentUrl(url: String?): Boolean {
-        val clean = url?.trim().orEmpty()
-        if (clean.isEmpty()) return false
-        return clean.equals("https://linux.do", ignoreCase = true) ||
-            clean.startsWith("https://linux.do/", ignoreCase = true)
-    }
-
-    /**
-     * 单一数学公式推导 JS 分阶段超时、JS 总死线硬上限 (`jsHardCapMs`) 与 Kotlin 桥接超时 (`kotlinTimeoutMs`)：
-     * 恒定保证 `kotlinTimeoutMs >= jsHardCapMs + 5_000ms`，杜绝慢网 / CSRF 刷新重试比 Kotlin `bridgeTimeoutMs` 晚返回，
-     * 从而彻底根除把普通网络抖动误判为 `js_bridge_no_callback` 连环销毁重建 `apiWebView` 的顽疾。
-     */
-    fun computeTimeouts(isRead: Boolean, isBackground: Boolean): AndroidBridgeTimeoutBudget = when {
-        isBackground && isRead -> AndroidBridgeTimeoutBudget(
-            csrfHeaderTimeoutMs = 0L,
-            csrfBodyTimeoutMs = 0L,
-            csrfMaxAttempts = 0,
-            headerTimeoutMs = 7_500L,
-            bodyTimeoutMs = 5_000L,
-            jsHardCapMs = 13_000L,
-            kotlinTimeoutMs = 19_000L
+    fun computeTimeouts(isRead: Boolean, isBackground: Boolean): AndroidBridgeTimeoutBudget {
+        val obj = NativeLindoCoreBridge.callSyncObject(
+            "ug_bridge_compute_timeouts",
+            buildJsonObject {
+                put("isRead", isRead)
+                put("isBackground", isBackground)
+            }
         )
-        isBackground && !isRead -> AndroidBridgeTimeoutBudget(
-            csrfHeaderTimeoutMs = 3_500L,
-            csrfBodyTimeoutMs = 2_500L,
-            csrfMaxAttempts = 1,
-            headerTimeoutMs = 6_500L,
-            bodyTimeoutMs = 4_500L,
-            jsHardCapMs = 16_000L,
-            kotlinTimeoutMs = 22_000L
-        )
-        !isBackground && isRead -> AndroidBridgeTimeoutBudget(
-            csrfHeaderTimeoutMs = 0L,
-            csrfBodyTimeoutMs = 0L,
-            csrfMaxAttempts = 0,
-            headerTimeoutMs = 10_000L,
-            bodyTimeoutMs = 12_000L,
-            jsHardCapMs = 22_500L,
-            kotlinTimeoutMs = 28_500L
-        )
-        else -> AndroidBridgeTimeoutBudget(
-            csrfHeaderTimeoutMs = 4_000L,
-            csrfBodyTimeoutMs = 3_000L,
-            csrfMaxAttempts = 2,
-            headerTimeoutMs = 14_000L,
-            bodyTimeoutMs = 10_000L,
-            jsHardCapMs = 30_000L,
-            kotlinTimeoutMs = 36_000L
+        return AndroidBridgeTimeoutBudget(
+            csrfHeaderTimeoutMs = obj["csrfHeaderTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            csrfBodyTimeoutMs = obj["csrfBodyTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            csrfMaxAttempts = obj["csrfMaxAttempts"]?.jsonPrimitive?.intOrNull ?: 0,
+            headerTimeoutMs = obj["headerTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 10_000L,
+            bodyTimeoutMs = obj["bodyTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 12_000L,
+            jsHardCapMs = obj["jsHardCapMs"]?.jsonPrimitive?.longOrNull ?: 22_500L,
+            kotlinTimeoutMs = obj["nativeTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 28_500L
         )
     }
 
     fun sanitizeJsHeaders(
         rawHeaders: Map<String, String>,
         hasBrowserSessionCookie: Boolean
-    ): Map<String, String> = buildMap {
-        rawHeaders.forEach { (k, v) ->
-            val lower = k.trim().lowercase()
-            if (lower.isNotEmpty() &&
-                !isBrowserManagedHeader(lower) &&
-                (lower != "discourse-logged-in" || hasBrowserSessionCookie)
-            ) {
-                put(k, v)
+    ): Map<String, String> {
+        val obj = NativeLindoCoreBridge.callSyncObject(
+            "ug_bridge_sanitize_headers",
+            buildJsonObject {
+                put("headers", buildJsonObject {
+                    rawHeaders.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                })
+                put("hasSessionCookie", hasBrowserSessionCookie)
+                put("stripDiscoursePresent", false)
+            }
+        )
+        return buildMap {
+            obj.forEach { (k, v) ->
+                v.jsonPrimitive.contentOrNull?.let { put(k, it) }
             }
         }
     }

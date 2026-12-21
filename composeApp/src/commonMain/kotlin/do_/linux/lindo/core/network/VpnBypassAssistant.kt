@@ -1,5 +1,9 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
 internal data class DetectedMobileVpnApp(
     val id: String,
     val name: String,
@@ -26,16 +30,17 @@ internal fun resolveVpnBypassRouteState(
     mobileSnapshot: MobileVpnBypassSnapshot?
 ): VpnBypassRouteState {
     val vpnActive = echSnapshot.vpnActive || mobileSnapshot?.vpnTransportActive == true
-    return when {
-        echSnapshot.vpnLockdownYielded ||
-            (vpnActive && echSnapshot.mode == EchRoutingMode.FORCE_DIRECT && !echSnapshot.active && echSnapshot.supported) ->
-            VpnBypassRouteState.BLOCKED
-        vpnActive && echSnapshot.mode == EchRoutingMode.FORCE_DIRECT && echSnapshot.active ->
-            VpnBypassRouteState.BYPASSED
-        vpnActive && echSnapshot.mode != EchRoutingMode.FORCE_DIRECT ->
-            VpnBypassRouteState.PROXY_MODE
-        else -> VpnBypassRouteState.NO_VPN
-    }
+    val raw = NativeLindoCoreBridge.callSyncString(
+        "ug_vpn_bypass_resolve_route_state",
+        buildJsonObject {
+            put("vpnActive", vpnActive)
+            put("vpnLockdownYielded", echSnapshot.vpnLockdownYielded)
+            put("modeIsForceDirect", echSnapshot.mode == EchRoutingMode.FORCE_DIRECT)
+            put("echActive", echSnapshot.active)
+            put("echSupported", echSnapshot.supported)
+        }
+    )
+    return runCatching { VpnBypassRouteState.valueOf(raw) }.getOrDefault(VpnBypassRouteState.NO_VPN)
 }
 
 internal object VpnBypassAssistantBridge {

@@ -70,27 +70,31 @@ class PostReplyJumpUiTest {
     }
 
     private fun resetGlobals() {
-        SavedAccounts.resetForTest()
-        UserApiKeyAuthManager.webViewHttpExecutor = null
-        UserApiKeyAuthManager.webViewBinaryFetcher = null
-        UserApiKeyAuthManager.requireBrowserTransportOnly = false
-        UserApiKeyAuthManager.onAuthStateChanged = null
-        UserApiKeyAuthManager.clearExpiredSessionNotice()
-        UserApiKeyAuthManager.logout()
-        CookieSentinel.clearAll()
-        LocalComposerDrafts.clearAll()
-        LinuxDoRepository.clearUserSessionCaches()
-        LinuxDoRepository.clearAllLocalCaches()
-        LinuxDoRepository.clearChallengeCooldown()
-        LinuxDoRepository.clearTransientRateLimit()
-        do_.linux.lindo.core.network.NetworkPolicyEngine.resetForTesting()
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.enabled = false
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.verifying = false
-        do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidEnabled = false
-        do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying = false
-        ScreenTrackEngine.resetSessionState()
-        UserPresenceService.setAppForeground(true)
-        edt { BackNavigationBridge.resetForTest() }
+        edt {
+            SavedAccounts.resetForTest()
+            UserApiKeyAuthManager.webViewHttpExecutor = null
+            UserApiKeyAuthManager.webViewBinaryFetcher = null
+            UserApiKeyAuthManager.requireBrowserTransportOnly = false
+            UserApiKeyAuthManager.onAuthStateChanged = null
+            UserApiKeyAuthManager.clearExpiredSessionNotice()
+            UserApiKeyAuthManager.logout()
+            CookieSentinel.clearAll()
+            LocalComposerDrafts.clearAll()
+            LinuxDoRepository.clearUserSessionCaches()
+            LinuxDoRepository.clearAllLocalCaches()
+            LinuxDoRepository.clearChallengeCooldown()
+            LinuxDoRepository.clearTransientRateLimit()
+            do_.linux.lindo.core.network.NetworkPolicyEngine.resetForTesting()
+            do_.linux.lindo.core.network.DesktopNetworkPolicy.enabled = false
+            do_.linux.lindo.core.network.DesktopNetworkPolicy.verifying = false
+            do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidEnabled = false
+            do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying = false
+            ScreenTrackEngine.resetSessionState()
+            UserPresenceService.setAppForeground(true)
+            BackNavigationBridge.resetForTest()
+        }
+        // Drain any coalesced Snapshot.sendApplyNotifications() posted by runUiSafeStateWrite.
+        edt { }
     }
 
     private fun <T> edt(block: () -> T): T {

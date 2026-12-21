@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
 use boring2::ssl::{CertificateCompressionAlgorithm, CertificateCompressor};
 use boring2::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
 use boring2::x509::store::X509StoreBuilder;
@@ -117,10 +117,10 @@ pub fn reset_ech_handshake_stats() {
     LAST_ECH_ACCEPTED.store(false, Ordering::Relaxed);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
 struct BrotliCertDecompressor;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
 impl CertificateCompressor for BrotliCertDecompressor {
     const ALGORITHM: CertificateCompressionAlgorithm = CertificateCompressionAlgorithm::BROTLI;
     const CAN_COMPRESS: bool = false;
@@ -682,7 +682,7 @@ impl UpstreamPool {
                 if alpn.as_slice() == b"h2" {
                     let io = TokioIo::new(conn.tls);
                     let mut h2_builder = http2::Builder::new(TokioExecutor::new());
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))))]
                     {
                         h2_builder
                             .timer(TokioTimer::new())
@@ -694,7 +694,7 @@ impl UpstreamPool {
                             .keep_alive_timeout(Duration::from_secs(5))
                             .keep_alive_while_idle(true);
                     }
-                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
                     {
                         h2_builder
                             .timer(TokioTimer::new())
@@ -849,7 +849,7 @@ impl UpstreamPool {
                 if alpn.as_slice() == b"h2" {
                     let io = TokioIo::new(conn.tls);
                     let mut h2_builder = http2::Builder::new(TokioExecutor::new());
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))))]
                     {
                         h2_builder
                             .timer(TokioTimer::new())
@@ -861,7 +861,7 @@ impl UpstreamPool {
                             .keep_alive_timeout(Duration::from_secs(5))
                             .keep_alive_while_idle(true);
                     }
-                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
                     {
                         h2_builder
                             .timer(TokioTimer::new())
@@ -971,7 +971,7 @@ impl UpstreamPool {
             .connector
             .configure()
             .map_err(|e| format!("system bridge connector configure: {e}"))?;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
         {
             let _ = cfg.add_application_settings(b"h2");
             cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(self.chromium_major));
@@ -1286,7 +1286,7 @@ impl UpstreamPool {
 #[allow(clippy::too_many_arguments)]
 async fn handshake_tls_ech(
     connector: &SslConnector,
-    #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_variables))]
+    #[cfg_attr(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))), allow(unused_variables))]
     chromium_major: u32,
     host: &str,
     edge_ip: Option<Ipv4Addr>,
@@ -1303,7 +1303,7 @@ async fn handshake_tls_ech(
     let mut cfg = connector
         .configure()
         .map_err(|e| SingleHandshakeError::Tls(format!("connector configure: {e}")))?;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
     {
         let _ = cfg.add_application_settings(b"h2");
         cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(chromium_major));
@@ -1402,7 +1402,7 @@ pub fn chromium_alps_use_new_codepoint(major: u32) -> bool {
 
 fn build_chromium_connector_builder_for_major(
     extra_ca: Option<&X509>,
-    #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_variables))]
+    #[cfg_attr(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))), allow(unused_variables))]
     chromium_major: u32,
 ) -> Result<SslConnectorBuilder, String> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())
@@ -1429,9 +1429,9 @@ fn build_chromium_connector_builder_for_major(
     let _ = builder.set_min_proto_version(Some(SslVersion::TLS1_2));
     let _ = builder.set_max_proto_version(Some(SslVersion::TLS1_3));
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))))]
     {
-        // WebKit (macOS WKWebView / Linux WebKit2GTK) TLS profile: fixed extension order (no permutation), P-521 included, 17+ Safari/WebKit ciphers.
+        // WebKit (macOS/iOS WKWebView / Linux WebKit2GTK) TLS profile: fixed extension order (no permutation), P-521 included, 17+ Safari/WebKit ciphers.
         builder.set_permute_extensions(false);
         if builder
             .set_curves_list("X25519MLKEM768:X25519:P-256:P-384:P-521")
@@ -1453,9 +1453,9 @@ fn build_chromium_connector_builder_for_major(
         );
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
     {
-        // Chromium (Android System WebView / Windows WebView2) TLS profile:
+        // Chromium (Android System WebView / Windows WebView2 / HarmonyOS ArkWeb) TLS profile:
         // adapt extension permutation & post-quantum curves to the reported Chromium major version.
         let (permute, curves) = chromium_tls_profile(chromium_major);
         builder.set_permute_extensions(permute);
@@ -1554,6 +1554,14 @@ fn normalize_for_h1(host: &str, req: &mut Request<BoxReqBody>) {
     }
 }
 
+pub const fn uses_webkit_tls_profile() -> bool {
+    cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1562,9 +1570,12 @@ mod tests {
     fn chromium_tls_profile_adapts_legacy_webview_versions() {
         assert_eq!(chromium_tls_profile(0), (true, "X25519MLKEM768:X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(159), (true, "X25519MLKEM768:X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(132), (true, "X25519MLKEM768:X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(131), (true, "X25519MLKEM768:X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(124), (true, "X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(116), (true, "X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(114), (true, "X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(109), (false, "X25519:P-256:P-384"));
         assert_eq!(chromium_tls_profile(103), (false, "X25519:P-256:P-384"));
 
         assert!(chromium_alps_use_new_codepoint(0));
@@ -1574,9 +1585,35 @@ mod tests {
         assert!(!chromium_alps_use_new_codepoint(124));
         assert!(!chromium_alps_use_new_codepoint(110));
 
-        for major in [0u32, 159, 131, 124, 116, 103] {
+        for major in [0u32, 159, 132, 131, 124, 116, 114, 109, 103] {
             let builder = build_chromium_connector_builder_for_major(None, major);
             assert!(builder.is_ok(), "connector builder failed for major={major}");
+        }
+
+        set_chromium_major_version(114);
+        assert_eq!(chromium_major_version(), 114);
+        set_chromium_major_version(132);
+        assert_eq!(chromium_major_version(), 132);
+        set_chromium_major_version(0);
+        assert_eq!(chromium_major_version(), 0);
+    }
+
+    #[test]
+    fn platform_tls_profile_isolates_ohos_chromium_from_desktop_linux_webkit() {
+        let expected_webkit = cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ));
+        assert_eq!(uses_webkit_tls_profile(), expected_webkit);
+        if cfg!(target_env = "ohos") {
+            assert!(!uses_webkit_tls_profile());
+        }
+        if cfg!(any(target_os = "windows", target_os = "android")) {
+            assert!(!uses_webkit_tls_profile());
+        }
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            assert!(uses_webkit_tls_profile());
         }
     }
 }

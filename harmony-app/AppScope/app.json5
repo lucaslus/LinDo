@@ -1,0 +1,84 @@
+{
+  "app": {
+    "bundleName": "do.linux.lindo",
+    "vendor": "lindo",
+    "versionCode": 1001231,
+    "versionName": "1.1.76",
+    "icon": "$media:app_layered_image",
+    "label": "$string:app_name",
+    "alternateIcons": [
+      {
+        "name": "happy_white",
+        "icon": "$media:launcher_happy_white"
+      },
+      {
+        "name": "happy_black",
+        "icon": "$media:launcher_happy_black"
+      },
+      {
+        "name": "classic_system",
+        "icon": "$media:launcher_classic_system"
+      },
+      {
+        "name": "classic_white",
+        "icon": "$media:launcher_classic_white"
+      },
+      {
+        "name": "classic_black",
+        "icon": "$media:launcher_classic_black"
+      },
+      {
+        "name": "classic_amber",
+        "icon": "$media:launcher_classic_amber"
+      },
+      {
+        "name": "wink_system",
+        "icon": "$media:launcher_wink_system"
+      },
+      {
+        "name": "wink_white",
+        "icon": "$media:launcher_wink_white"
+      },
+      {
+        "name": "wink_black",
+        "icon": "$media:launcher_wink_black"
+      },
+      {
+        "name": "surprised_system",
+        "icon": "$media:launcher_surprised_system"
+      },
+      {
+        "name": "surprised_white",
+        "icon": "$media:launcher_surprised_white"
+      },
+      {
+        "name": "surprised_black",
+        "icon": "$media:launcher_surprised_black"
+      },
+      {
+        "name": "sleepy_system",
+        "icon": "$media:launcher_sleepy_system"
+      },
+      {
+        "name": "sleepy_white",
+        "icon": "$media:launcher_sleepy_white"
+      },
+      {
+        "name": "sleepy_black",
+        "icon": "$media:launcher_sleepy_black"
+      },
+      {
+        "name": "official_system",
+        "icon": "$media:launcher_official_system"
+      },
+      {
+        "name": "official_white",
+        "icon": "$media:launcher_official_white"
+      },
+      {
+        "name": "official_black",
+        "icon": "$media:launcher_official_black"
+      }
+    ]
+  }
+}

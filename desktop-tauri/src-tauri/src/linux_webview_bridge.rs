@@ -205,7 +205,7 @@ pub fn set_webkit_proxy_port(port: u16) {
             g.1.clear();
         }
     }
-    let Some(app) = crate::bridge::global_app_handle() else {
+    let Some(app) = crate::global_tauri_app() else {
         return;
     };
     for label in [BRIDGE_WINDOW_LABEL, BROWSER_WINDOW_LABEL] {
@@ -249,7 +249,7 @@ pub async fn ensure_host_cert_pinned_for_url(raw_url: &str) {
     let Some(pem) = lindo_ech::mint_active_gateway_leaf_pem(&host) else {
         return;
     };
-    let Some(app) = crate::bridge::global_app_handle() else {
+    let Some(app) = crate::global_tauri_app() else {
         return;
     };
     let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) else {
@@ -502,7 +502,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             }
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = app_clone.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
-                    let _ = eng.handle_window_redirect(&app_clone, &raw, left_site_window).await;
+                    let host = crate::tauri_host(&app_clone);
+                    let _ = eng.handle_window_redirect(&host, &raw, left_site_window).await;
                 }
             });
             return false;

@@ -1,0 +1,38 @@
+[package]
+name = "lindo-core"
+version = "1.1.76"
+description = "Lindo — Unified Cross-Platform Network, Verification, Session & ECH Core Engine"
+authors = ["Lindo Community"]
+license = "GPL-3.0-only"
+edition = "2021"
+
+[lib]
+name = "lindo_core"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[build-dependencies]
+cc = "1.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+cookie = "0.18"
+dirs = "6.0"
+jni = "0.21"
+lindo_ech = { path = "../../native-ech" }
+log = "0.4"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+url = "2.5"
+uuid = { version = "1.11", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_NetworkManagement_Ndis"] }

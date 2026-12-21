@@ -11880,7 +11880,7 @@ internal fun CommunityTopicReaderPane(
         }
 
         changingReaderFilter = true
-        scope.launch {
+        scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             try {
                 if (retryingAfterFilterError) {
                     LinuxDoRepository.prepareForManualRecovery()

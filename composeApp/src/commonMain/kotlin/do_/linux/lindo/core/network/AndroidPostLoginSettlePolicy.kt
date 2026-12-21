@@ -1,16 +1,18 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
 /**
  * Pure state-machine policy governing how long an authenticated Android login `WebView`
  * stays parked offscreen after the visible login dialog closes.
  *
- * Why this exists:
- * After `POST /session` or `/session/otp/...` redirects `302 -> https://linux.do/`, the forum's
- * front-end initializers (such as `initializers/fingerprint` and `/srv/pv`) execute asynchronously
- * *after* `onPageFinished` / `#d-splash` dismissal to bind the newly minted `_t` session and rotate
- * `_rt`. Immediately calling `WebView.stopLoading()` + `loadUrl("about:blank")` + `destroy()` when
- * the modal closes aborts those in-flight requests, causing the server's 5-minute background sweep
- * to revoke the un-initialized `_t` session ~2–4.5 minutes later.
+ * Delegated to `crates/lindo-core` (`ug_post_login_settle_evaluate`) for cross-platform parity.
  */
 object AndroidPostLoginSettlePolicy {
     const val POLL_INTERVAL_MS: Long = 750L
@@ -36,20 +38,19 @@ object AndroidPostLoginSettlePolicy {
         rtRotatedWhileParked: Boolean,
         sessionStillMatches: Boolean
     ): Decision {
-        if (!sessionStillMatches) {
-            return Decision.AbortSessionChanged
+        val res = NativeLindoCoreBridge.callSyncObject(
+            "ug_post_login_settle_evaluate",
+            buildJsonObject {
+                put("parkedElapsedMs", parkedElapsedMs)
+                put("pageFinishedElapsedMs", pageFinishedElapsedMs?.let(::JsonPrimitive) ?: JsonNull)
+                put("rtRotatedWhileParked", rtRotatedWhileParked)
+                put("sessionStillMatches", sessionStillMatches)
+            }
+        )
+        return when (res["decision"]?.jsonPrimitive?.contentOrNull) {
+            "abort_session_changed" -> Decision.AbortSessionChanged
+            "complete" -> Decision.Complete(res["reason"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            else -> Decision.Continue
         }
-        val safeParkedMs = parkedElapsedMs.coerceAtLeast(0L)
-        val safeFinishedMs = pageFinishedElapsedMs?.coerceAtLeast(0L)
-        if (rtRotatedWhileParked && safeFinishedMs != null && safeFinishedMs >= MIN_POST_FINISH_SETTLE_MS) {
-            return Decision.Complete("rt_rotated_and_settled")
-        }
-        if (safeFinishedMs != null && safeFinishedMs >= UNROTATED_POST_FINISH_SETTLE_MS) {
-            return Decision.Complete("post_finish_settled")
-        }
-        if (safeParkedMs >= HARD_MAX_PARK_MS) {
-            return Decision.Complete("hard_cap_reached")
-        }
-        return Decision.Continue
     }
 }

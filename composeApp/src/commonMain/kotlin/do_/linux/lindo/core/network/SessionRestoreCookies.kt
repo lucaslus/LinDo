@@ -1,24 +1,31 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.Job
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Only these cookies have a disk restore path. Keep live browser cookies in their original profile. */
-internal fun accountCookieSnapshot(raw: String): String = raw.split(';')
-    .map { it.trim() }
-    .filter { (it.startsWith("_t=") || it.startsWith("_forum_session=")) && it.substringAfter('=').isNotBlank() }
-    .joinToString("; ")
+internal fun accountCookieSnapshot(raw: String): String =
+    NativeLindoCoreBridge.callSyncString(
+        "ug_account_cookie_snapshot",
+        buildJsonObject { put("raw", raw) }
+    )
 
 /** One attempt per process, shared by Activity recreation, the bridge and the login window. */
 internal class StartupClearance {
     @Volatile private var cleanup: Job? = null
 
-    // An APK update alone says nothing about a live browser ticket. A missing marker is
-    // expected on first migration from 1.1.64. Only a known WebView UA change invalidates it.
-    fun userAgentChanged(previous: String?, current: String): Boolean {
-        val oldUa = previous?.substringAfter('|', "")?.trim()
-        val newUa = current.substringAfter('|', "").trim()
-        return !oldUa.isNullOrEmpty() && newUa.isNotEmpty() && oldUa != newUa
-    }
+    fun userAgentChanged(previous: String?, current: String): Boolean =
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_user_agent_changed",
+            buildJsonObject {
+                put("previous", previous?.let(::JsonPrimitive) ?: JsonNull)
+                put("current", current)
+            }
+        )
 
     @Synchronized
     fun prepare(
@@ -45,25 +52,11 @@ internal class StartupClearance {
 }
 
 /** Browser cookies win. Only missing account cookies may be restored from encrypted storage. */
-internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
-    fun pairs(raw: String) = raw.split(';').mapNotNull {
-        val pair = it.trim(); val split = pair.indexOf('=')
-        if (split <= 0) return@mapNotNull null
-        val name = pair.substring(0, split).trim()
-        val value = pair.substring(split + 1).trim()
-        // An empty or placeholder duplicate must not shadow a rotated browser token.
-        if (name == "_t" && (value.isBlank() || value == "demo_session_token")) null else name to value
-    }.toMap()
-    val live = pairs(browserCookies).toMutableMap()
-    if (live["_t"].isNullOrBlank() || live["_t"] == "demo_session_token") {
-        val saved = pairs(savedCookies)
-        val token = saved["_t"]?.takeIf { it.isNotBlank() && it != "demo_session_token" }
-        if (token != null) {
-            live["_t"] = token
-            if (live["_forum_session"].isNullOrBlank()) {
-                saved["_forum_session"]?.takeIf { it.isNotBlank() }?.let { live["_forum_session"] = it }
-            }
+internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String =
+    NativeLindoCoreBridge.callSyncString(
+        "ug_session_cookies_for_restore",
+        buildJsonObject {
+            put("browserCookies", browserCookies)
+            put("savedCookies", savedCookies)
         }
-    }
-    return live.entries.joinToString("; ") { "${it.key}=${it.value}" }
-}
+    )

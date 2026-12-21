@@ -195,6 +195,9 @@ check_desktop_ts() {
 }
 
 check_desktop_rust() {
+  cd "$ROOT_DIR/crates/lindo-core" || return 1
+  cargo test --locked --lib || return 1
+  cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1
 }
@@ -229,6 +232,8 @@ task_status() {
 
 check_android_unit() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   local log rc=0 rerun=()
   log="$(mktemp "${TMPDIR:-/tmp}/lindo-unit.XXXXXX")"
   if [[ "$FRESH" == "true" ]]; then rerun=(--rerun); fi
@@ -241,6 +246,8 @@ check_android_unit() {
 
 check_compose_ui_tests() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   local args=()
   local parts=()
   local pattern

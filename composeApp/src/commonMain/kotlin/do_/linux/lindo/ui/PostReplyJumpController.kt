@@ -691,7 +691,7 @@ internal fun handleTopicReplyPublished(
     )
 
     if (plan.needsTailFetch && plan.tailFetchIds.isNotEmpty()) {
-        scope.launch {
+        scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val fetchedTail = try {
                 val knownAuthorBadges = plan.updatedDetail.posts.associate { it.userId to it.authorBadges }
                 LinuxDoRepository.fetchMoreTopicPosts(topicId, plan.tailFetchIds, knownAuthorBadges)
@@ -714,7 +714,7 @@ internal fun handleTopicReplyPublished(
             onDetailUpdated(mergedDetail)
         }
     } else if (wasFiltered && !hasCachedAll) {
-        scope.launch {
+        scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val refreshed = try {
                 LinuxDoRepository.fetchTopicDetail(
                     topicId = topicId,

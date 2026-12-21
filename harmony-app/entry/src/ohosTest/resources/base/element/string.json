@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_test_desc",
+      "value": "LinDo HarmonyOS Instrumentation Test Module"
+    },
+    {
+      "name": "TestAbility_desc",
+      "value": "LinDo Hypium & UiTest Runner Ability"
+    },
+    {
+      "name": "TestAbility_label",
+      "value": "LinDoTest"
+    }
+  ]
+}

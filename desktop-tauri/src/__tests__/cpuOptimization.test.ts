@@ -486,7 +486,7 @@ describe("Desktop CPU optimization regressions", () => {
     expect(linuxSrc).toContain('inner.load_uri("about:blank");');
 
     const echSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../src-tauri/src/ech_desktop.rs"),
+      path.resolve(__dirname, "../../../crates/lindo-core/src/ech_desktop.rs"),
       "utf8"
     );
     expect(echSrc).toContain("parse_proc_net_route_for_ipv4");
