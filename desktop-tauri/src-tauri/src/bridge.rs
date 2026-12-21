@@ -1461,11 +1461,61 @@ pub(crate) fn decide_unchallenged_verify_origin_action(
     }
 }
 
+/// P1-3: the challenged request worth re-probing after a verify window completes: a same-origin
+/// forum JSON GET (e.g. `/latest.json`, `/t/1/posts.json`). Session/auth endpoints are excluded.
+pub(crate) fn is_reprobeable_challenge_url(method: &str, url: &str) -> bool {
+    if !method.eq_ignore_ascii_case("GET") { return false; }
+    let Some(rest) = url.strip_prefix("https://linux.do/") else { return false };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    path.ends_with(".json") && !path.starts_with("session/") && !path.starts_with("user-api-key/")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChallengedPathReprobeDecision {
+    /// The originally blocked URL answers normally (or the probe was inconclusive): complete as today.
+    Complete,
+    /// The blocked URL is still 429 / challenged while `/session/csrf.json` passed: a path-scoped or
+    /// rate-rule challenge that another verification cannot clear. Cool down instead of looping.
+    PathScopedRateLimit,
+}
+
+pub(crate) fn decide_challenged_path_reprobe(probe_status: u16, probe_challenged: bool) -> ChallengedPathReprobeDecision {
+    if probe_challenged || probe_status == 429 {
+        ChallengedPathReprobeDecision::PathScopedRateLimit
+    } else {
+        ChallengedPathReprobeDecision::Complete
+    }
+}
+
 type BootstrapKey = (u64, u64);
 const BOOTSTRAP_FAILURE_COALESCE: Duration = Duration::from_secs(4);
 const BOOTSTRAP_BG_FAILURE_COALESCE: Duration = Duration::from_secs(45);
 const BOOTSTRAP_NON_INTERACTIVE_CHALLENGE_WAIT_MS: u64 = 3_000;
 const BOOTSTRAP_VISIBLE_WIDGET_CHALLENGE_WAIT_MS: u64 = 900;
+/// P1-2: a non-interactive `/about` challenge often passes on its own shortly after the 3 s
+/// first-paint budget expires. Requests re-probe the still-loaded hidden document at most this often.
+const BOOTSTRAP_CHALLENGE_RECHECK_MIN_INTERVAL: Duration = Duration::from_millis(2_000);
+/// P1-3: minimum cooldown when the originally blocked read is still challenged after verification
+/// (matches `Cf429AdaptiveClassifier::FIRST_BACKOFF`; repeats escalate to 60 s there).
+const CHALLENGED_PATH_MIN_COOLDOWN_MS: u64 = 30_000;
+/// Bounded background re-checks after a non-interactive bootstrap challenge is declared,
+/// measured from the moment the 3 s budget expired (+5 s, then +12 s).
+const BOOTSTRAP_CHALLENGE_BACKGROUND_RECHECKS_MS: [u64; 2] = [5_000, 12_000];
+
+/// Whether a (re-)probe of the parked bridge document may clear a sticky bootstrap challenge.
+/// Pure so the throttling rule is unit-testable.
+fn bootstrap_recheck_due(
+    bootstrap_challenged: bool,
+    verifying: bool,
+    login_window_open: bool,
+    last_recheck: Option<Instant>,
+    now: Instant,
+) -> bool {
+    bootstrap_challenged
+        && !verifying
+        && !login_window_open
+        && last_recheck.is_none_or(|at| now.saturating_duration_since(at) >= BOOTSTRAP_CHALLENGE_RECHECK_MIN_INTERVAL)
+}
 
 struct BootstrapResult {
     finished_at: Instant,
@@ -2466,6 +2516,9 @@ struct BridgeRuntime {
     origin_ready: bool,
     bridge_evicted_idle: bool,
     bootstrap_challenged: bool,
+    // Last time the parked hidden WebView was re-probed while `bootstrap_challenged` was set
+    // (also stamped when the challenge is declared), so bursts of requests share one probe.
+    bootstrap_recheck_at: Option<Instant>,
     pending_interactive_challenge: bool,
     ui_composer_open: bool,
     ui_ime_composing: bool,
@@ -2704,6 +2757,7 @@ impl BridgeEngine {
                 origin_ready: false,
                 bridge_evicted_idle: false,
                 bootstrap_challenged: false,
+                bootstrap_recheck_at: None,
                 pending_interactive_challenge: false,
                 ui_composer_open: false,
                 ui_ime_composing: false,
@@ -4007,38 +4061,7 @@ impl BridgeEngine {
                 if let Some(ref obj) = boot_state {
                     match obj.get("state").and_then(|v| v.as_str()) {
                         Some("ready") => {
-                            let tok_val = obj.get("csrf").and_then(|v| v.as_str()).unwrap_or("");
-                            let unauth_bootstrap_mismatch = obj["guest"] == true && self.state.lock().unwrap().current_user.is_some();
-                            if unauth_bootstrap_mismatch {
-                                // Cold-start WKHTTPCookieStore propagation race: `/about` loaded before `_t` flushed to Networking XPC.
-                                // Re-verify & flush `_t` now and discard anonymous DOM CSRF so the first API call runs authenticated!
-                                let _ = self.seed_session_verified(true).await;
-                            }
-                            let fallback_csrf = if unauth_bootstrap_mismatch {
-                                String::new()
-                            } else {
-                                self.matching_verified_csrf().unwrap_or_default()
-                            };
-                            let eff_tok = if unauth_bootstrap_mismatch {
-                                ""
-                            } else if !tok_val.is_empty() {
-                                tok_val
-                            } else {
-                                fallback_csrf.as_str()
-                            };
-                            let csrf_owner = self.current_csrf_owner();
-                            let quiet_js = format!(
-                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
-                                tok = json!(eff_tok),
-                                owner = json!(csrf_owner),
-                                clear = unauth_bootstrap_mismatch,
-                                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
-                            );
-                            let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
-                            Self::park_hidden_bridge_frame().await;
-                            let mut rt = self.inner.lock().unwrap();
-                            rt.origin_ready = true;
-                            rt.bootstrap_challenged = false;
+                            self.adopt_ready_bootstrap_document(obj).await;
                             break;
                         }
                         Some("challenge") => {
@@ -4059,6 +4082,8 @@ impl BridgeEngine {
                                     let mut rt = self.inner.lock().unwrap();
                                     rt.origin_ready = false;
                                     rt.bootstrap_challenged = true;
+                                    // P1-2: the first request re-probe waits a full interval after the budget.
+                                    rt.bootstrap_recheck_at = Some(Instant::now());
                                     if !rt.cf_attention_notified {
                                         rt.cf_attention_notified = true;
                                         true
@@ -4070,6 +4095,12 @@ impl BridgeEngine {
                                     if let Some(app) = GLOBAL_APP_HANDLE.get() {
                                         let _ = app.emit("lindo://cf-attention-needed", true);
                                     }
+                                }
+                                // P1-2: the hidden WebView keeps running the managed challenge after we stop
+                                // waiting. Only an interactive Turnstile needs the user; a JS challenge is
+                                // re-checked in the background so it never stays "challenged" by accident.
+                                if !is_interactive && !has_widget {
+                                    Self::schedule_bootstrap_challenge_rechecks(key);
                                 }
                                 break;
                             }
@@ -4085,6 +4116,139 @@ impl BridgeEngine {
             return Err("站点连接尚未恢复，请稍后重试".to_string());
         }
         Ok(())
+    }
+
+    /// Adopts a hidden-bridge document that reached the forum (`state:'ready'` from the bootstrap
+    /// probe): installs the CSRF token, neutralizes the SPA, parks the frame and marks the origin ready.
+    /// Caller holds `nav_lock` for writing.
+    async fn adopt_ready_bootstrap_document(&self, obj: &Value) {
+        let tok_val = obj.get("csrf").and_then(|v| v.as_str()).unwrap_or("");
+        let unauth_bootstrap_mismatch = obj["guest"] == true && self.state.lock().unwrap().current_user.is_some();
+        if unauth_bootstrap_mismatch {
+            // Cold-start WKHTTPCookieStore propagation race: `/about` loaded before `_t` flushed to Networking XPC.
+            // Re-verify & flush `_t` now and discard anonymous DOM CSRF so the first API call runs authenticated!
+            let _ = self.seed_session_verified(true).await;
+        }
+        let fallback_csrf = if unauth_bootstrap_mismatch {
+            String::new()
+        } else {
+            self.matching_verified_csrf().unwrap_or_default()
+        };
+        let eff_tok = if unauth_bootstrap_mismatch {
+            ""
+        } else if !tok_val.is_empty() {
+            tok_val
+        } else {
+            fallback_csrf.as_str()
+        };
+        let csrf_owner = self.current_csrf_owner();
+        let quiet_js = format!(
+            "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
+            tok = json!(eff_tok),
+            owner = json!(csrf_owner),
+            clear = unauth_bootstrap_mismatch,
+            neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
+        );
+        let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
+        Self::park_hidden_bridge_frame().await;
+        let mut rt = self.inner.lock().unwrap();
+        rt.origin_ready = true;
+        rt.bootstrap_challenged = false;
+    }
+
+    /// P1-2: re-probes the parked hidden bridge document after `/about` was declared challenged.
+    /// A non-interactive managed challenge keeps running in the hidden WebView and usually lands on
+    /// the real `/about` page (with a fresh `cf_clearance`) a few seconds after the 3 s budget.
+    /// No navigation is issued: this only reads the current document and, when it is a clean forum
+    /// page, adopts it exactly like `bootstrap_once` would. Returns true when the challenge was cleared.
+    async fn recheck_bootstrap_challenge(&self) -> bool {
+        {
+            let mut rt = self.inner.lock().unwrap();
+            let now = Instant::now();
+            if !rt.initialized
+                || !bootstrap_recheck_due(rt.bootstrap_challenged, rt.verifying, rt.login_window_open, rt.bootstrap_recheck_at, now)
+            {
+                return false;
+            }
+            rt.bootstrap_recheck_at = Some(now);
+        }
+        // Never race a bootstrap, a verify window or an in-flight navigation: skip and let the
+        // next request / scheduled tick try again.
+        let Ok(_boot) = self.bootstrap_lock.try_lock() else { return false };
+        let Ok(_nav) = self.nav_lock.try_write() else { return false };
+        let key = self.bootstrap_key();
+        let probe_script = format!(
+            r#"(() => {{
+                if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
+                if (window.__lindoLeavingNonce) return {{ state: 'waiting' }};
+                if (document.readyState === 'loading') return {{ state: 'waiting' }};
+                const page = ({FORUM_DOCUMENT})(document);
+                if (page.challenge) return {{ state: 'challenge' }};
+                if (page.forum || page.csrf ||
+                    document.querySelector('header.d-header, #main-outlet, #d-splash, meta[name="lindo-bridge-document"]')) {{
+                    return {{ state: 'ready', csrf: page.csrf, guest: page.guest }};
+                }}
+                return {{ state: 'waiting' }};
+            }})()"#
+        );
+        let probe = native_call("evaluate", json!({ "isolated": true, "script": probe_script }), 4)
+            .await
+            .ok();
+        let Some(obj) = probe.filter(|v| v["state"] == "ready") else { return false };
+        {
+            let rt = self.inner.lock().unwrap();
+            if self.bootstrap_key() != key || !rt.bootstrap_challenged || rt.verifying || rt.login_window_open {
+                return false;
+            }
+        }
+        self.adopt_ready_bootstrap_document(&obj).await;
+        let clear_banner = {
+            let mut rt = self.inner.lock().unwrap();
+            let fg_challenge_active = rt.fg_challenge_until.is_some_and(|until| until > Instant::now());
+            let unresolved_writes = self.verify_coord.lock().unwrap().has_unresolved_write_challenge();
+            if rt.cf_attention_notified && !fg_challenge_active && !unresolved_writes && !rt.pending_interactive_challenge {
+                rt.cf_attention_notified = false;
+                true
+            } else {
+                false
+            }
+        };
+        if let Some(app) = GLOBAL_APP_HANDLE.get() {
+            if clear_banner {
+                let _ = app.emit("lindo://cf-attention-needed", false);
+            }
+            emit_diag(app, "INFO", "NETWORK", "Bootstrap", "后台站点挑战已自动通过，恢复连接",
+                Some(&format!("bannerCleared={clear_banner}")));
+        }
+        true
+    }
+
+    /// P1-2: bounded background re-checks (+5 s, +12 s) after a non-interactive bootstrap challenge,
+    /// so views blocked by the local synthetic challenge recover without a user-initiated request.
+    fn schedule_bootstrap_challenge_rechecks(key: BootstrapKey) {
+        let Some(app) = GLOBAL_APP_HANDLE.get() else { return };
+        let Some(engine) = app.try_state::<Arc<BridgeEngine>>() else { return };
+        let engine = Arc::clone(&engine);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut elapsed_ms = 0u64;
+            for at_ms in BOOTSTRAP_CHALLENGE_BACKGROUND_RECHECKS_MS {
+                tokio::time::sleep(Duration::from_millis(at_ms.saturating_sub(elapsed_ms))).await;
+                elapsed_ms = at_ms;
+                if engine.bootstrap_key() != key || !engine.inner.lock().unwrap().bootstrap_challenged {
+                    return;
+                }
+                if engine.recheck_bootstrap_challenge().await {
+                    // Let views that already rendered the local challenge reload themselves, unless a
+                    // real foreground challenge / write still keeps the banner up (then it stays owned
+                    // by that flow and must not be reported as verified).
+                    if !engine.inner.lock().unwrap().cf_attention_notified {
+                        let _ = app.emit("lindo://verified", json!({ "refreshBlocked": true }));
+                    }
+                    return;
+                }
+            }
+        });
     }
 
     async fn seed_session(&self) -> Result<(), String> {
@@ -4995,10 +5159,20 @@ impl BridgeEngine {
                     }
                     (rt.verifying, rt.bootstrap_challenged)
                 };
+                // P1-2: the hidden page may have passed its non-interactive challenge after bootstrap
+                // stopped waiting. Re-check (throttled) before answering with the local challenge.
+                let boot_challenged = boot_challenged
+                    && !(!verifying_now && self.recheck_bootstrap_challenge().await);
                 if verifying_now || boot_challenged {
-                    if boot_challenged && !is_background && method_upper == "GET" {
+                    if boot_challenged && method_upper == "GET" {
                         if !url.contains("/session/") && !url.contains("/user-api-key/") {
-                            self.inner.lock().unwrap().last_challenge_url = Some(url.to_string());
+                            let mut rt = self.inner.lock().unwrap();
+                            // P1-3: background reads only fill an empty slot (never override a foreground URL).
+                            if !is_background
+                                || (rt.last_challenge_url.is_none() && is_reprobeable_challenge_url(&method_upper, url))
+                            {
+                                rt.last_challenge_url = Some(url.to_string());
+                            }
                         }
                     }
                     let _ = (is_timings_req, boot_challenged, verifying_now);
@@ -5619,9 +5793,17 @@ impl BridgeEngine {
             }
         }
 
-        if !in_verification && !is_background && is_challenge && method_upper == "GET" {
+        if !in_verification && is_challenge && method_upper == "GET" {
             if !url.contains("/session/") && !url.contains("/user-api-key/") {
-                self.inner.lock().unwrap().last_challenge_url = Some(url.to_string());
+                let mut rt = self.inner.lock().unwrap();
+                // P1-3: record background challenges too (e.g. `/latest.json` 429 cf-mitigated=challenge),
+                // so verify completion can re-probe the URL that was actually blocked. A background
+                // read only fills an empty slot and never overrides the foreground URL.
+                if !is_background
+                    || (rt.last_challenge_url.is_none() && is_reprobeable_challenge_url(&method_upper, url))
+                {
+                    rt.last_challenge_url = Some(url.to_string());
+                }
             }
         }
 
@@ -7347,6 +7529,94 @@ impl BridgeEngine {
         )
     }
 
+    /// P1-3: re-probes the originally challenged forum JSON URL from the verify window document
+    /// (same fetch style as the `/session/csrf.json` probe). Returns `Some(wait_ms)` when it is still
+    /// 429 / challenged: the existing 429 cooldown (30 s, then 60 s for the same read) is armed for
+    /// every request, the banner is replaced by a cooldown notice, and the caller reports
+    /// `RateLimited` instead of success, so the verify window is not reopened in a loop.
+    async fn reprobe_challenged_path(&self, app: &AppHandle, blocked_url: &str) -> Option<u64> {
+        let probe_js = format!(
+            r#"(async () => {{
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 3200);
+                try {{
+                    const r = await fetch({url}, {{
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                        headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }},
+                        signal: ctrl.signal
+                    }});
+                    const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
+                    const ct = (r.headers.get('content-type') || '').toLowerCase();
+                    const txt = await r.text();
+                    const bodyChl = /cf-turnstile|challenges\.cloudflare\.com|_cf_chl_opt|Just a moment/i.test(txt);
+                    const challenged = cf.includes('challenge') || ((r.status === 403 || r.status === 429 || r.status === 503) && (bodyChl || (r.status !== 429 && ct.includes('text/html'))));
+                    return {{ status: r.status, challenged,
+                        retryAfter: r.headers.get('retry-after'),
+                        rateLimitReset: r.headers.get('x-ratelimit-reset') || r.headers.get('ratelimit-reset') || r.headers.get('x-rate-limit-reset'),
+                        body: r.status === 429 && txt.trim().startsWith('{{') ? txt.slice(0, 4096) : '' }};
+                }} catch (_) {{
+                    return {{ status: 0, challenged: false }};
+                }} finally {{
+                    clearTimeout(t);
+                }}
+            }})()"#,
+            url = json!(blocked_url)
+        );
+        let probe = native_call("evaluate", json!({ "script": probe_js }), 5)
+            .await
+            .unwrap_or(Value::Null);
+        let status = probe["status"].as_u64().unwrap_or(0) as u16;
+        let challenged = probe["challenged"] == true;
+        let decision = decide_challenged_path_reprobe(status, challenged);
+        emit_diag(app, "INFO", "NETWORK", "SiteWindow", "验证窗口复测原受阻接口",
+            Some(&format!("status={status} challenged={challenged} decision={decision:?}")));
+        if decision == ChallengedPathReprobeDecision::Complete {
+            return None;
+        }
+        let now = Instant::now();
+        let session_gen = self.session_generation.load(Ordering::Acquire);
+        let read_key = Self::challenge_read_key(session_gen, "GET", blocked_url);
+        // Escalates 30 s -> 60 s when the same read is still blocked after another verification.
+        let (until, hits) = {
+            let mut classifier = self.cf_429_classifier.lock().unwrap();
+            let until = classifier.for_operation(now, Some(read_key), true);
+            (until, classifier.consecutive_hits())
+        };
+        let server_wait = server_wait_hint(&probe, (now_epoch_ms() / 1000) as i64).map(|(ms, _)| ms);
+        // The classifier returns the still-running window of the original challenge when the user
+        // verified quickly; never cool down for less than the first 429 backoff (30 s).
+        let wait_ms = (until.saturating_duration_since(now).as_millis() as u64)
+            .max(server_wait.unwrap_or(0))
+            .max(CHALLENGED_PATH_MIN_COOLDOWN_MS);
+        {
+            let mut rt = self.inner.lock().unwrap();
+            let until = now + Duration::from_millis(wait_ms);
+            rt.fg_challenge_until = Some(rt.fg_challenge_until.map_or(until, |old| old.max(until)));
+            // No owning operation: every read gets a plain cooldown, none re-offers verification.
+            rt.fg_challenge_operation = None;
+            rt.rate_limit_epoch = rt.rate_limit_epoch.wrapping_add(1);
+            rt.challenge_429_streak = hits;
+            rt.pause_background(now + Duration::from_millis(wait_ms));
+            // The HTML origin and the csrf probe both passed, so the hidden origin itself is not challenged.
+            rt.bootstrap_challenged = false;
+            rt.cf_attention_notified = false;
+        }
+        // Same as the no-challenge exit: don't leave the full forum SPA (MessageBus polling) running
+        // in the hidden WebView while the site is rate limiting us.
+        let _ = native_call(
+            "evaluate",
+            json!({ "script": format!("(() => {{ if (location.origin === 'https://linux.do') {{ {NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS} }} return true; }})()") }),
+            3,
+        )
+        .await;
+        let _ = app.emit("lindo://cf-attention-needed", false);
+        emit_diag(app, "WARN", "NETWORK", "SiteWindow", "原受阻接口仍被限流/挑战，按路径限流冷却，不判定验证成功",
+            Some(&format!("waitMs={wait_ms} hits={hits} serverWait={server_wait:?}")));
+        Some(wait_ms)
+    }
+
     fn verification_page(challenged_url: Option<&str>) -> String {
         challenged_url.and_then(Self::extract_topic_id_from_url)
             .map(|id| format!("https://linux.do/t/{id}"))
@@ -7407,6 +7677,19 @@ impl BridgeEngine {
         }
         self.init_browser().await?;
         let needs_user = !matches!(window, SiteWindow::Verification);
+        // P1-3: the blocked forum JSON read that opened this verification. Captured up front because
+        // the loop may clear `last_challenge_url` (root fallback) before the csrf probe runs.
+        let challenged_reprobe_url = if needs_user {
+            None
+        } else {
+            self.inner
+                .lock()
+                .unwrap()
+                .last_challenge_url
+                .clone()
+                .filter(|url| is_reprobeable_challenge_url("GET", url))
+        };
+        let mut challenged_path_reprobed = false;
         let mut target = match window {
             SiteWindow::Login | SiteWindow::Otp(_) => {
                 native_call("sweepAuthCookies", json!({"mode":"clear"}), 8).await?;
@@ -7915,6 +8198,15 @@ impl BridgeEngine {
                         challenge_fallback_attempted,
                     ) {
                         UnchallengedVerifyOriginDecision::CompleteAsHealthyApi => {
+                            // P1-3: `/session/csrf.json` passing does not prove the read that was actually
+                            // blocked passes. Re-probe it once; a path-scoped / rate-rule challenge would
+                            // otherwise be reported as solved and loop straight back into verification.
+                            if let Some(blocked_url) = challenged_reprobe_url.as_deref().filter(|_| !challenged_path_reprobed) {
+                                challenged_path_reprobed = true;
+                                if let Some(ms) = self.reprobe_challenged_path(app, blocked_url).await {
+                                    return Ok(SiteWindowResult::RateLimited(ms));
+                                }
+                            }
                             self.reset_challenge_429_state();
                             connection_result = Some(true);
                             emit_diag(
@@ -11765,6 +12057,62 @@ mod tests {
             decide_unchallenged_verify_origin_action(0, false, false, false),
             UnchallengedVerifyOriginDecision::ReportOriginWithoutChallenge
         );
+    }
+
+    #[test]
+    fn challenged_path_reprobe_only_targets_forum_json_reads() {
+        assert!(is_reprobeable_challenge_url("GET", "https://linux.do/latest.json"));
+        assert!(is_reprobeable_challenge_url("get", "https://linux.do/latest.json?order=created&page=2"));
+        assert!(is_reprobeable_challenge_url("GET", "https://linux.do/t/123/posts.json?post_ids[]=1"));
+        assert!(!is_reprobeable_challenge_url("POST", "https://linux.do/posts.json"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://linux.do/session/csrf.json"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://linux.do/session/current.json"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://linux.do/user-api-key/new.json"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://linux.do/t/123"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://linux.do.evil.example/latest.json"));
+        assert!(!is_reprobeable_challenge_url("GET", "https://cdn.ldstatic.com/latest.json"));
+    }
+
+    #[test]
+    fn challenged_path_reprobe_keeps_path_scoped_rate_limit_out_of_verify_success() {
+        // #21: csrf.json passes but `/latest.json` is still 429 cf-mitigated=challenge.
+        assert_eq!(decide_challenged_path_reprobe(429, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(429, false), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(403, true), ChallengedPathReprobeDecision::PathScopedRateLimit);
+        assert_eq!(decide_challenged_path_reprobe(200, false), ChallengedPathReprobeDecision::Complete);
+        // Inconclusive probe (abort/timeout) or a non-challenge error completes as before.
+        assert_eq!(decide_challenged_path_reprobe(0, false), ChallengedPathReprobeDecision::Complete);
+        assert_eq!(decide_challenged_path_reprobe(404, false), ChallengedPathReprobeDecision::Complete);
+    }
+
+    #[test]
+    fn bootstrap_challenge_recheck_is_throttled_and_never_races_verification() {
+        let now = Instant::now();
+        assert!(bootstrap_recheck_due(true, false, false, None, now));
+        assert!(!bootstrap_recheck_due(false, false, false, None, now));
+        assert!(!bootstrap_recheck_due(true, true, false, None, now));
+        assert!(!bootstrap_recheck_due(true, false, true, None, now));
+        assert!(!bootstrap_recheck_due(true, false, false, Some(now), now + Duration::from_millis(500)));
+        assert!(bootstrap_recheck_due(
+            true, false, false, Some(now), now + BOOTSTRAP_CHALLENGE_RECHECK_MIN_INTERVAL,
+        ));
+        // Background ticks land after the 3 s budget at +5 s and +12 s, i.e. strictly increasing.
+        assert!(BOOTSTRAP_CHALLENGE_BACKGROUND_RECHECKS_MS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_challenge_recheck_skips_without_probe_when_throttled() {
+        let engine = BridgeEngine::new(PersistedState::default());
+        {
+            let mut rt = engine.inner.lock().unwrap();
+            rt.initialized = true;
+            rt.bootstrap_challenged = true;
+            rt.bootstrap_recheck_at = Some(Instant::now());
+        }
+        // Throttled: returns before any native call and keeps the challenge state untouched.
+        assert!(!engine.recheck_bootstrap_challenge().await);
+        let rt = engine.inner.lock().unwrap();
+        assert!(rt.bootstrap_challenged && !rt.origin_ready);
     }
 
     #[test]

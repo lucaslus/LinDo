@@ -5318,6 +5318,14 @@ async fn download_and_open_site_attachment(
     // macOS detaches WebKit before its gateway finishes draining.
     #[cfg(target_os = "macos")]
     let ech_active = ech_active && ech_desktop::current_snapshot().active;
+    // Windows: WebView2's `--proxy-server` is pinned at its first launch. Follow the route it was
+    // actually launched with, so `cf_clearance` minted by WebView2 is never replayed from another
+    // exit IP (see `ech_desktop::attachment_route_via_gateway`).
+    #[cfg(target_os = "windows")]
+    let ech_active = ech_desktop::attachment_route_via_gateway(
+        lindo_ech::current_gateway_port(),
+        ech_desktop::windows_webview_gateway_port(),
+    );
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
     let lookup_app = &app;

@@ -436,6 +436,17 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
         if (@available(macOS 14.0, *)) {
             WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
             if (!store) return;
+            // Idempotent: every macOS reconcile calls this while ECH is in use. The match/excluded
+            // domains are fixed, so the installed config only depends on the port. Re-setting an
+            // identical config resets WebKit's proxy state (and re-arms the barrier + HSTS purge),
+            // which can break a bootstrap / Turnstile navigation already in flight. Skip it.
+            // A barrier armed by the earlier apply still finishes via its own timer / purge callback.
+            if (port > 0 && gWebKitEchProxyPort == port && store.proxyConfigurations.count == 1) {
+                return;
+            }
+            if (port == 0 && gWebKitEchProxyPort == 0 && store.proxyConfigurations.count == 0) {
+                return;
+            }
             gWebKitEchProxyPort = 0;
             if (port > 0) {
                 char portBuf[16];
