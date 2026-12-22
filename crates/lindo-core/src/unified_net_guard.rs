@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::SafeMutex as Mutex;
+use std::sync::{Arc, OnceLock};
 
 pub const CF_MITIGATED_CHALLENGE_PREFIX: &str = "<!--lindo-cf-challenge-->";
 pub const MAX_RETRY_AFTER_MS: i64 = 604_800_000;
@@ -308,6 +309,22 @@ pub fn is_critical_challenge_widget_subresource_failure_with_path(
     path: &str,
     error_code: Option<i32>,
 ) -> bool {
+    is_critical_challenge_widget_subresource_failure_for_platform(
+        host,
+        description,
+        path,
+        error_code,
+        false,
+    )
+}
+
+pub fn is_critical_challenge_widget_subresource_failure_for_platform(
+    host: &str,
+    description: &str,
+    path: &str,
+    error_code: Option<i32>,
+    is_chromium_net_error: bool,
+) -> bool {
     let clean = host.trim().to_ascii_lowercase();
     let clean = clean.trim_end_matches('.');
     if clean.is_empty() {
@@ -324,7 +341,7 @@ pub fn is_critical_challenge_widget_subresource_failure_with_path(
     }
     let desc = description.trim();
     let desc_upper = desc.to_ascii_uppercase();
-    if error_code == Some(-3)
+    if (is_chromium_net_error && error_code == Some(-3))
         || desc_upper.contains("ERR_ABORTED")
         || desc_upper.contains("ERR_BLOCKED_BY_ORB")
     {
@@ -423,10 +440,12 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
 
 fn parse_cn_wait_secs(body: &str) -> Option<i64> {
     let prefixes = ["等待", "请稍候", "再试", "间隔"];
+    let mut best_prefix_match: Option<(usize, i64)> = None;
     for prefix in prefixes {
         let mut idx = 0usize;
         while let Some(rel) = body[idx..].find(prefix) {
-            let after_prefix = body[idx + rel + prefix.len()..].trim_start();
+            let match_start = idx + rel;
+            let after_prefix = body[match_start + prefix.len()..].trim_start();
             let digit_len = after_prefix
                 .bytes()
                 .take_while(|b| b.is_ascii_digit())
@@ -447,13 +466,20 @@ fn parse_cn_wait_secs(body: &str) -> Option<i64> {
                             None
                         };
                         if let Some(s) = secs {
-                            return Some(s.clamp(1, MAX_RETRY_AFTER_SECS));
+                            let clamped = s.clamp(1, MAX_RETRY_AFTER_SECS);
+                            if best_prefix_match.is_none_or(|(pos, _)| match_start < pos) {
+                                best_prefix_match = Some((match_start, clamped));
+                            }
+                            break;
                         }
                     }
                 }
             }
-            idx += rel + prefix.len();
+            idx = match_start + prefix.len();
         }
+    }
+    if let Some((_, secs)) = best_prefix_match {
+        return Some(secs);
     }
 
     // Reverse pattern: <digits> <unit> [后|之后] (再试|重试)
@@ -507,10 +533,12 @@ fn parse_cn_wait_secs(body: &str) -> Option<i64> {
 fn parse_en_wait_secs(body: &str) -> Option<i64> {
     let lower = body.to_ascii_lowercase();
     let prefixes = ["wait", "try again in", "retry in", "again in"];
+    let mut best_match: Option<(usize, i64)> = None;
     for prefix in prefixes {
         let mut idx = 0usize;
         while let Some(rel) = lower[idx..].find(prefix) {
-            let after_pos = idx + rel + prefix.len();
+            let match_start = idx + rel;
+            let after_pos = match_start + prefix.len();
             let rest = &lower[after_pos..];
             let ws_len = rest.bytes().take_while(|b| b.is_ascii_whitespace()).count();
             if ws_len > 0 {
@@ -532,7 +560,11 @@ fn parse_en_wait_secs(body: &str) -> Option<i64> {
                                 None
                             };
                             if let Some(s) = secs {
-                                return Some(s.clamp(1, MAX_RETRY_AFTER_SECS));
+                                let clamped = s.clamp(1, MAX_RETRY_AFTER_SECS);
+                                if best_match.is_none_or(|(pos, _)| match_start < pos) {
+                                    best_match = Some((match_start, clamped));
+                                }
+                                break;
                             }
                         }
                     }
@@ -541,7 +573,7 @@ fn parse_en_wait_secs(body: &str) -> Option<i64> {
             idx = after_pos;
         }
     }
-    None
+    best_match.map(|(_, s)| s)
 }
 
 pub fn server_retry_after_ms(
@@ -762,7 +794,7 @@ impl AdaptiveTokenBucketState {
             return self.max_burst;
         }
         let scaled = self.max_burst * (self.rate / self.initial_rate.max(0.1));
-        scaled.clamp(2.0, self.max_burst)
+        scaled.min(self.max_burst).max(2.0)
     }
 
     pub fn reserve_delay_ms(&mut self, now_ms: i64, cost: f64) -> i64 {
@@ -2800,7 +2832,7 @@ pub fn parse_chromium_major_version(raw: &str) -> i32 {
             let after = &trimmed[pos + marker.len()..];
             let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(major) = digits.parse::<i32>() {
-                if (80..=300).contains(&major) {
+                if (1..=999).contains(&major) {
                     return major;
                 }
             }
@@ -2812,9 +2844,9 @@ pub fn parse_chromium_major_version(raw: &str) -> i32 {
         .chars()
         .take_while(|c| c.is_ascii_digit())
         .collect();
-    if !digits.is_empty() && digits.len() == first_token.len() {
+    if !digits.is_empty() {
         if let Ok(major) = digits.parse::<i32>() {
-            if (80..=300).contains(&major) {
+            if (1..=999).contains(&major) {
                 return major;
             }
         }
@@ -2889,38 +2921,25 @@ pub fn evaluate_post_login_settle(
     rt_rotated_while_parked: bool,
     session_still_matches: bool,
 ) -> Value {
-    if !session_still_matches {
-        return json!({
+    match crate::domains::session_auth::SessionAuthStateMachine::evaluate_post_login_settle_tick(
+        parked_elapsed_ms,
+        page_finished_elapsed_ms,
+        rt_rotated_while_parked,
+        session_still_matches,
+    ) {
+        crate::domains::session_auth::PostLoginSettleDecision::AbortSessionChanged => json!({
             "decision": "abort_session_changed",
             "reason": "session_changed"
-        });
-    }
-    let safe_parked_ms = parked_elapsed_ms.max(0);
-    let safe_finished_ms = page_finished_elapsed_ms.map(|v| v.max(0));
-    if rt_rotated_while_parked
-        && safe_finished_ms.is_some_and(|ms| ms >= POST_LOGIN_MIN_POST_FINISH_SETTLE_MS)
-    {
-        return json!({
+        }),
+        crate::domains::session_auth::PostLoginSettleDecision::Complete(reason) => json!({
             "decision": "complete",
-            "reason": "rt_rotated_and_settled"
-        });
+            "reason": reason
+        }),
+        crate::domains::session_auth::PostLoginSettleDecision::Continue => json!({
+            "decision": "continue",
+            "reason": "settling"
+        }),
     }
-    if safe_finished_ms.is_some_and(|ms| ms >= POST_LOGIN_UNROTATED_POST_FINISH_SETTLE_MS) {
-        return json!({
-            "decision": "complete",
-            "reason": "post_finish_settled"
-        });
-    }
-    if safe_parked_ms >= POST_LOGIN_HARD_MAX_PARK_MS {
-        return json!({
-            "decision": "complete",
-            "reason": "hard_cap_reached"
-        });
-    }
-    json!({
-        "decision": "continue",
-        "reason": "settling"
-    })
 }
 
 /// Chromium low-entropy Client Hints generator (`v1.1.73` `ClientHints.kt` GREASE algorithm).
@@ -3266,7 +3285,7 @@ pub fn reset_scope_forum_unread(scope_name: Option<&str>) {
     let reg = registry();
     let name = scope_name.unwrap_or("default").trim();
     let key = if name.is_empty() { "default" } else { name };
-    let scope_opt = reg.scopes.lock().unwrap().get(key).copied();
+    let scope_opt = reg.scopes.lock().unwrap().get(key).cloned();
     if let Some(scope) = scope_opt {
         scope.forum_unread.lock().unwrap().reset();
     }
@@ -3925,7 +3944,7 @@ pub fn resolve_topic_open_floor(
     if !remember_reading_floor {
         return (None, false);
     }
-    if let Some(local_floor) = local_last_viewed_floor.filter(|&f| f > 0) {
+    if let Some(local_floor) = local_last_viewed_floor {
         if local_floor <= 1 {
             return (None, false);
         }
@@ -4735,6 +4754,7 @@ struct ScopeEngines {
     api_bucket: Mutex<AdaptiveTokenBucketState>,
     media_bucket: Mutex<AdaptiveTokenBucketState>,
     forum_unread: Mutex<ForumUnreadState>,
+    session_auth: Mutex<crate::domains::session_auth::SessionAuthStateMachine>,
     net: Mutex<UnifiedNetEngineState>,
 }
 
@@ -4769,14 +4789,27 @@ impl ScopeEngines {
             }),
             media_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.8, 2.5, 3.0, now_ms)),
             forum_unread: Mutex::new(ForumUnreadState::default()),
+            session_auth: Mutex::new(crate::domains::session_auth::SessionAuthStateMachine::default()),
             net: Mutex::new(UnifiedNetEngineState::default()),
         }
     }
 }
 
+const MAX_DYNAMIC_HANDLES: usize = 256;
+
+fn insert_bounded<T>(map: &mut HashMap<u64, T>, id: u64, val: T) {
+    while map.len() >= MAX_DYNAMIC_HANDLES {
+        let Some(&oldest) = map.keys().min() else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    map.insert(id, val);
+}
+
 struct Registry {
     next_id: AtomicU64,
-    scopes: Mutex<HashMap<String, &'static ScopeEngines>>,
+    scopes: Mutex<HashMap<String, Arc<ScopeEngines>>>,
     buckets: Mutex<HashMap<u64, AdaptiveTokenBucketState>>,
     pacers: Mutex<HashMap<u64, SlidingWindowPacerState>>,
     ech_pacers: Mutex<HashMap<u64, EchDirectMicroPacerState>>,
@@ -4827,19 +4860,19 @@ impl Registry {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn scope(&self, args: &Value) -> &'static ScopeEngines {
+    fn scope(&self, args: &Value) -> Arc<ScopeEngines> {
         let name = args
             .get("scope")
             .and_then(Value::as_str)
             .unwrap_or("default")
             .trim();
         let mut map = self.scopes.lock().unwrap();
-        if let Some(&ptr) = map.get(name) {
-            return ptr;
+        if let Some(existing) = map.get(name) {
+            return Arc::clone(existing);
         }
-        let leaked: &'static ScopeEngines = Box::leak(Box::new(ScopeEngines::new(name)));
-        map.insert(name.to_string(), leaked);
-        leaked
+        let created = Arc::new(ScopeEngines::new(name));
+        map.insert(name.to_string(), Arc::clone(&created));
+        created
     }
 }
 
@@ -4857,7 +4890,7 @@ fn arg_i64(args: &Value, key: &str, default: i64) -> i64 {
 }
 
 fn arg_i32(args: &Value, key: &str, default: i32) -> i32 {
-    arg_i64(args, key, default as i64) as i32
+    arg_i64(args, key, default as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 fn arg_f64(args: &Value, key: &str, default: f64) -> f64 {
@@ -5011,6 +5044,37 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 );
             json!(decision)
         }
+        "ug_session_auth_note_login" => {
+            let scope = reg.scope(args);
+            scope
+                .session_auth
+                .lock()
+                .unwrap()
+                .note_login_committed(now_arg(args));
+            json!(true)
+        }
+        "ug_session_auth_clear_login" => {
+            let scope = reg.scope(args);
+            scope.session_auth.lock().unwrap().clear_login_settle();
+            json!(true)
+        }
+        "ug_session_auth_eval_server_expiry" => {
+            let scope = reg.scope(args);
+            let decision = scope
+                .session_auth
+                .lock()
+                .unwrap()
+                .evaluate_server_expiry_evidence(
+                    arg_bool(args, "hasCurrentUser", false),
+                    arg_bool(args, "accountChangePending", false),
+                    arg_bool(args, "tokenVerifiedSeeded", false),
+                    arg_i32(args, "httpStatus", 0).clamp(0, u16::MAX as i32) as u16,
+                    arg_bool(args, "isCfChallenge", false),
+                    arg_bool(args, "confirmedGuestPayload", false),
+                    now_arg(args),
+                );
+            json!(decision)
+        }
         "ug_is_bridge_cf_challenge" => json!(is_bridge_cloudflare_challenge(
             arg_i32(args, "status", 0),
             arg_str(args, "body").unwrap_or(""),
@@ -5041,12 +5105,14 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let error_code = args
                 .get("errorCode")
                 .and_then(Value::as_i64)
-                .map(|v| v as i32);
-            json!(is_critical_challenge_widget_subresource_failure_with_path(
+                .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+            let is_chromium_net_err = arg_bool(args, "isChromiumNetError", false);
+            json!(is_critical_challenge_widget_subresource_failure_for_platform(
                 arg_str(args, "host").unwrap_or(""),
                 arg_str(args, "description").unwrap_or(""),
                 arg_str(args, "path").unwrap_or(""),
-                error_code
+                error_code,
+                is_chromium_net_err
             ))
         }
         "ug_is_challenge_frame_looping_console" => {
@@ -5324,25 +5390,30 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             })
         }
         "ug_cf_is_challenged" => {
-            let auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let auth = scope.cf_auth.lock().unwrap();
             json!(auth.is_challenged(arg_str(args, "value").unwrap_or("")))
         }
         "ug_cf_is_hard_challenged" => {
-            let auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let auth = scope.cf_auth.lock().unwrap();
             json!(auth.is_hard_challenged(arg_str(args, "value").unwrap_or("")))
         }
         "ug_cf_confirm_healthy" => {
-            let mut auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut auth = scope.cf_auth.lock().unwrap();
             auth.confirm_healthy(arg_str(args, "value").unwrap_or(""), now_arg(args));
             json!(true)
         }
         "ug_cf_note_verify_rotated" => {
-            let mut auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut auth = scope.cf_auth.lock().unwrap();
             auth.note_verify_rotated(arg_str(args, "value").unwrap_or(""), now_arg(args));
             json!(true)
         }
         "ug_cf_is_freshly_rotated_within" => {
-            let auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let auth = scope.cf_auth.lock().unwrap();
             json!(auth.is_freshly_rotated_within(
                 arg_str(args, "value").unwrap_or(""),
                 arg_i64(args, "maxAgeMs", 30_000),
@@ -5350,7 +5421,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             ))
         }
         "ug_cf_note_challenged" => {
-            let mut auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut auth = scope.cf_auth.lock().unwrap();
             let extra = arg_str_vec(args, "cookieValues");
             auth.note_challenged(
                 arg_str(args, "carriedValue"),
@@ -5360,7 +5432,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             json!(true)
         }
         "ug_cf_rehabilitate_soft_429" => {
-            let mut auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut auth = scope.cf_auth.lock().unwrap();
             json!(auth.rehabilitate_soft_429_if_confirmed(
                 arg_str(args, "healthyValue"),
                 now_arg(args)
@@ -5374,7 +5447,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             ))
         }
         "ug_cf_select_rotated_candidate" => {
-            let auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let auth = scope.cf_auth.lock().unwrap();
             json!(auth.select_rotated_verify_candidate(
                 &arg_str_vec(args, "observedClearances"),
                 &arg_str_vec(args, "initialClearances"),
@@ -5383,7 +5457,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             ))
         }
         "ug_cf_select_winner" => {
-            let mut auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut auth = scope.cf_auth.lock().unwrap();
             let winner = auth.select_winner(
                 &arg_str_vec(args, "observedValues"),
                 arg_bool(args, "verified", false),
@@ -5405,7 +5480,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             json!(true)
         }
         "ug_cf_inspect_values" => {
-            let auth = reg.scope(args).cf_auth.lock().unwrap();
+            let scope = reg.scope(args);
+            let auth = scope.cf_auth.lock().unwrap();
             let values = arg_str_vec(args, "values");
             let first_challenged = values
                 .iter()
@@ -5427,10 +5503,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         // --- VerifyCoordinator State Core (handle=0 => scoped singleton) ---
         "ug_verify_create" => {
             let id = reg.alloc_id();
-            reg.verify_coords
-                .lock()
-                .unwrap()
-                .insert(id, VerifyCoordinatorState::default());
+            insert_bounded(
+                &mut reg.verify_coords.lock().unwrap(),
+                id,
+                VerifyCoordinatorState::default(),
+            );
             json!(id)
         }
         "ug_verify_join_or_start" => {
@@ -5671,10 +5748,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         // --- Cf429AdaptiveClassifier ---
         "ug_cf429_create" => {
             let id = reg.alloc_id();
-            reg.classifiers
-                .lock()
-                .unwrap()
-                .insert(id, Cf429AdaptiveClassifierState::default());
+            insert_bounded(
+                &mut reg.classifiers.lock().unwrap(),
+                id,
+                Cf429AdaptiveClassifierState::default(),
+            );
             json!(id)
         }
         "ug_cf429_mark_manual_retry" => {
@@ -5766,7 +5844,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     .map(snapshot_fn)
                     .unwrap_or(Value::Null)
             } else {
-                let c = reg.scope(args).classifier.lock().unwrap();
+                let scope = reg.scope(args);
+                let c = scope.classifier.lock().unwrap();
                 snapshot_fn(&c)
             }
         }
@@ -5791,7 +5870,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_f64(args, "maxBurst", 4.5),
                 now_arg(args),
             );
-            reg.buckets.lock().unwrap().insert(id, b);
+            insert_bounded(&mut reg.buckets.lock().unwrap(), id, b);
             json!(id)
         }
         "ug_bucket_reserve_delay_ms" => {
@@ -5808,12 +5887,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 json!(delay)
             } else {
                 let scope = reg.scope(args);
-                let mutex = if arg_str(args, "bucket") == Some("media") {
-                    &scope.media_bucket
+                let delay = if arg_str(args, "bucket") == Some("media") {
+                    scope.media_bucket.lock().unwrap().reserve_delay_ms(now, cost)
                 } else {
-                    &scope.api_bucket
+                    scope.api_bucket.lock().unwrap().reserve_delay_ms(now, cost)
                 };
-                json!(mutex.lock().unwrap().reserve_delay_ms(now, cost))
+                json!(delay)
             }
         }
         "ug_bucket_on_true_429" => {
@@ -5883,12 +5962,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     .unwrap_or(Value::Null)
             } else {
                 let scope = reg.scope(args);
-                let mutex = if arg_str(args, "bucket") == Some("media") {
-                    &scope.media_bucket
+                let out = if arg_str(args, "bucket") == Some("media") {
+                    status_fn(&scope.media_bucket.lock().unwrap())
                 } else {
-                    &scope.api_bucket
+                    status_fn(&scope.api_bucket.lock().unwrap())
                 };
-                status_fn(&mutex.lock().unwrap())
+                out
             }
         }
 
@@ -5899,7 +5978,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "maxPerWindow", 6).max(1) as usize,
                 arg_i64(args, "windowMs", 3_000),
             );
-            reg.pacers.lock().unwrap().insert(id, p);
+            insert_bounded(&mut reg.pacers.lock().unwrap(), id, p);
             json!(id)
         }
         "ug_pacer_reserve_delay_ms" => {
@@ -5936,7 +6015,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "stepSpacingMs", 280),
                 arg_i64(args, "maxWaitMs", 1_400),
             );
-            reg.ech_pacers.lock().unwrap().insert(id, p);
+            insert_bounded(&mut reg.ech_pacers.lock().unwrap(), id, p);
             json!(id)
         }
         "ug_ech_pacer_reserve_delay_ms" => {
@@ -5977,7 +6056,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "postForegroundHoldMs", 2_000),
                 arg_i64(args, "maxWaitMs", 4_500),
             );
-            reg.bg_pacers.lock().unwrap().insert(id, p);
+            insert_bounded(&mut reg.bg_pacers.lock().unwrap(), id, p);
             json!(id)
         }
         "ug_bg_pacer_note_fg" => {
@@ -6028,10 +6107,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         // --- ForumUnread ---
         "ug_forum_unread_create" => {
             let id = reg.alloc_id();
-            reg.forum_unreads
-                .lock()
-                .unwrap()
-                .insert(id, ForumUnreadState::default());
+            insert_bounded(&mut reg.forum_unreads.lock().unwrap(), id, ForumUnreadState::default());
             json!(id)
         }
         "ug_forum_unread_on_summary" => {
@@ -6185,7 +6261,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "readWaveWindowMs", 5_000),
                 arg_bool(args, "writeBypassesHealthyClearance", false),
             );
-            reg.bg_trackers.lock().unwrap().insert(id, t);
+            insert_bounded(&mut reg.bg_trackers.lock().unwrap(), id, t);
             json!(id)
         }
         "ug_bg_tracker_on_challenge" => {
@@ -6269,7 +6345,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "recent429CountWindowMs", 10 * 60_000),
                 arg_i64(args, "dismissTtlMs", 24 * 3_600_000),
             );
-            reg.loop_detectors.lock().unwrap().insert(id, d);
+            insert_bounded(&mut reg.loop_detectors.lock().unwrap(), id, d);
             json!(id)
         }
         "ug_loop_note_verify_passed" => {
@@ -6371,7 +6447,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     })
                     .unwrap_or(Value::Null)
             } else {
-                let mut d = reg.scope(args).loop_detector.lock().unwrap();
+                let scope = reg.scope(args);
+                let mut d = scope.loop_detector.lock().unwrap();
                 json!({
                     "recentChallenge429Count": d.recent_challenge_429_count(now),
                     "lastPassAgeSecs": d.last_pass_age_secs(now)
@@ -6443,7 +6520,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "rotateCooldownMs", 300_000),
                 arg_i64(args, "maxGapMs", 60_000),
             );
-            reg.blackholes.lock().unwrap().insert(id, b);
+            insert_bounded(&mut reg.blackholes.lock().unwrap(), id, b);
             json!(id)
         }
         "ug_blackhole_wave_count" => {
@@ -6543,7 +6620,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i32(args, "maxCfReplays", 1),
             );
             let is_idem = b.is_idempotent;
-            reg.budgets.lock().unwrap().insert(id, b);
+            insert_bounded(&mut reg.budgets.lock().unwrap(), id, b);
             json!({ "handle": id, "isIdempotent": is_idem })
         }
         "ug_budget_can_retry_transient" => json!(arg_handle(args).is_some_and(|h| {
@@ -6570,7 +6647,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_deadline_create" => {
             let id = reg.alloc_id();
             let d = CallDeadlineState::new(arg_i64(args, "budgetMs", 28_000), now_arg(args));
-            reg.deadlines.lock().unwrap().insert(id, d);
+            insert_bounded(&mut reg.deadlines.lock().unwrap(), id, d);
             json!(id)
         }
         "ug_deadline_for_request" => {
@@ -6580,7 +6657,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_bool(args, "isBackground", false),
                 now_arg(args),
             );
-            reg.deadlines.lock().unwrap().insert(id, d);
+            insert_bounded(&mut reg.deadlines.lock().unwrap(), id, d);
             json!(id)
         }
         "ug_deadline_pause" => {
@@ -6625,7 +6702,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_i64(args, "settleWindowMs", POST_CHALLENGE_SETTLE_WINDOW_MS),
                 arg_i64(args, "maxBudgetMs", POST_CHALLENGE_SETTLE_MAX_BUDGET_MS),
             );
-            reg.settle_trackers.lock().unwrap().insert(id, t);
+            insert_bounded(&mut reg.settle_trackers.lock().unwrap(), id, t);
             json!(id)
         }
         "ug_settle_evaluate" => {
@@ -6643,7 +6720,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_rejection_create" => {
             let id = reg.alloc_id();
             let t = ClearanceRejectionTrackerState::new(arg_i32(args, "rejectionsBeforeAction", 2));
-            reg.rejection_trackers.lock().unwrap().insert(id, t);
+            insert_bounded(&mut reg.rejection_trackers.lock().unwrap(), id, t);
             json!(id)
         }
         "ug_rejection_seed" => {
@@ -6693,7 +6770,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_fakeip_create" => {
             let id = reg.alloc_id();
             let f = FakeIpProbeHistoryState::new(arg_bool(args, "provisional", false));
-            reg.fake_ip_histories.lock().unwrap().insert(id, f);
+            insert_bounded(&mut reg.fake_ip_histories.lock().unwrap(), id, f);
             json!(id)
         }
         "ug_fakeip_discard" => {
@@ -6743,7 +6820,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 now_arg(args),
                 arg_i64(args, "appBuild", 0),
             );
-            reg.net_histories.lock().unwrap().insert(id, nh);
+            insert_bounded(&mut reg.net_histories.lock().unwrap(), id, nh);
             json!(id)
         }
         "ug_nethist_identity_android" => json!(NetworkHistoryState::identity_android(
@@ -6829,9 +6906,14 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let retry_after = arg_str(args, "retryAfterHeader");
             let rl_reset = arg_str(args, "rateLimitResetHeader");
             let now = now_arg(args);
-            let target = arg_str(args, "operation").unwrap_or("default");
+            let target: Option<&str> = match args.get("operation") {
+                Some(Value::Null) => None,
+                Some(v) => v.as_str(),
+                None => Some("default"),
+            };
             let manual = arg_bool(args, "manualRetry", true);
             let require_html = arg_bool(args, "requireChallengeHtml", true);
+            let record_loop = arg_bool(args, "recordLoopDetector", true);
 
             let eligible = if require_html {
                 is_no_retry_after_challenge_429(status, raw_body, retry_after, rl_reset, now)
@@ -6855,13 +6937,17 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 })
             } else {
                 let bg = arg_bool(args, "background", false);
-                let loop_det = scope
-                    .loop_detector
-                    .lock()
-                    .unwrap()
-                    .note_challenge_429(now, bg);
+                let loop_det = if record_loop {
+                    scope
+                        .loop_detector
+                        .lock()
+                        .unwrap()
+                        .note_challenge_429(now, bg)
+                } else {
+                    false
+                };
                 let mut cls = scope.classifier.lock().unwrap();
-                let wait_ms = cls.challenge_backoff(now, Some(target), manual);
+                let wait_ms = cls.challenge_backoff(now, target, manual);
                 let hits = cls.consecutive_hits;
                 let session_hits = cls.session_hits;
                 drop(cls);
@@ -7048,7 +7134,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             json!(true)
         }
         "ug_net_consume_pending_interactive_bg" => {
-            let mut net = reg.scope(args).net.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut net = scope.net.lock().unwrap();
             let had = net.pending_interactive_verify_from_background;
             net.pending_interactive_verify_from_background = false;
             json!(had)
@@ -7084,13 +7171,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .proactive_verify_snooze_remain_ms(sig, now))
         }
         "ug_net_clear_user_dismiss_verify" => {
-            let mut net = reg.scope(args).net.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut net = scope.net.lock().unwrap();
             net.user_dismissed_until_ms = 0;
             net.user_dismissed_net_sig.clear();
             json!(true)
         }
         "ug_net_note_user_typing" => {
-            let mut net = reg.scope(args).net.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut net = scope.net.lock().unwrap();
             net.last_user_typing_at_ms = now_arg(args);
             net.ime_composing_active = arg_bool(args, "imeComposing", false);
             json!(true)
@@ -7098,7 +7187,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_net_set_composer_open" => {
             let open = arg_bool(args, "open", false);
             let now = now_arg(args);
-            let mut net = reg.scope(args).net.lock().unwrap();
+            let scope = reg.scope(args);
+            let mut net = scope.net.lock().unwrap();
             if open {
                 if net.active_composer_opened_at_ms <= 0 {
                     net.active_composer_opened_at_ms = now;
@@ -7184,7 +7274,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_net_reading_sync_status" => {
             let scope = reg.scope(args);
-            scope.net.lock().unwrap().reading_sync_status()
+            let out = scope.net.lock().unwrap().reading_sync_status();
+            out
         }
         "ug_net_defer_reading_timings" => {
             let scope = reg.scope(args);
@@ -7194,7 +7285,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
             let now = now_arg(args);
-            json!(scope.net.lock().unwrap().screentrack.timing_backoff.record(account, now))
+            let out = scope.net.lock().unwrap().screentrack.timing_backoff.record(account, now);
+            json!(out)
         }
         "ug_net_reading_timings_remaining_ms" => {
             let scope = reg.scope(args);
@@ -7204,7 +7296,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
             let now = now_arg(args);
-            json!(scope.net.lock().unwrap().screentrack.timing_backoff.remaining(account, now))
+            let out = scope.net.lock().unwrap().screentrack.timing_backoff.remaining(account, now);
+            json!(out)
         }
         "ug_net_reset_reading_timings" => {
             let scope = reg.scope(args);
@@ -7343,14 +7436,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let scope = reg.scope(args);
             let now = now_arg(args);
             let keep_rate_limit = arg_bool(args, "keepRateLimit", true);
+            let reset_reading_sync = arg_bool(args, "resetReadingSync", true);
             scope.verify_coord.lock().unwrap().reset_on_healthy_response();
             scope.blackhole.lock().unwrap().note_healthy_response();
             scope.bg_tracker.lock().unwrap().reset();
             scope.loop_detector.lock().unwrap().reset(false);
-            scope.pacer.lock().unwrap().reset();
             scope.ech_pacer.lock().unwrap().reset();
             scope.bg_pacer.lock().unwrap().reset();
             if !keep_rate_limit {
+                scope.pacer.lock().unwrap().reset();
                 scope.api_bucket.lock().unwrap().reset(now);
             }
             if arg_bool(args, "resetCfAuth", true) {
@@ -7361,9 +7455,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             net.csrf_cooldown_until_ms = 0;
             net.media_cooldown_until_ms = 0;
             net.fg_probe_exhausted = false;
-            net.reset_reading_sync_challenge_state(true);
-            if !keep_rate_limit {
-                scope.api_bucket.lock().unwrap().reset(now);
+            if reset_reading_sync {
+                net.reset_reading_sync_challenge_state(true);
             }
             json!({ "networkChangeEpoch": net.network_change_epoch })
         }
@@ -7380,8 +7473,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             scope.blackhole.lock().unwrap().reset();
             scope.bg_tracker.lock().unwrap().reset();
             scope.loop_detector.lock().unwrap().reset(true);
-            scope.cf_auth.lock().unwrap().reset();
+            if arg_bool(args, "resetCfAuth", false) {
+                scope.cf_auth.lock().unwrap().reset();
+            }
             scope.forum_unread.lock().unwrap().reset();
+            scope.session_auth.lock().unwrap().clear_login_settle();
             *scope.net.lock().unwrap() = UnifiedNetEngineState::default();
             json!(true)
         }
@@ -7569,7 +7665,36 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             })
         }
 
-        // --- Test Handle Hygiene ---
+        // --- Explicit Handle Cleanup & Test Handle Hygiene ---
+        "ug_handle_destroy"
+        | "ug_budget_destroy"
+        | "ug_deadline_destroy"
+        | "ug_fakeip_destroy"
+        | "ug_settle_destroy"
+        | "ug_rejection_destroy"
+        | "ug_blackhole_destroy"
+        | "ug_nethist_destroy"
+        | "ug_forum_unread_destroy" => {
+            let removed = arg_handle(args).is_some_and(|h| {
+                reg.budgets.lock().unwrap().remove(&h).is_some()
+                    || reg.deadlines.lock().unwrap().remove(&h).is_some()
+                    || reg.fake_ip_histories.lock().unwrap().remove(&h).is_some()
+                    || reg.settle_trackers.lock().unwrap().remove(&h).is_some()
+                    || reg.rejection_trackers.lock().unwrap().remove(&h).is_some()
+                    || reg.blackholes.lock().unwrap().remove(&h).is_some()
+                    || reg.net_histories.lock().unwrap().remove(&h).is_some()
+                    || reg.forum_unreads.lock().unwrap().remove(&h).is_some()
+                    || reg.buckets.lock().unwrap().remove(&h).is_some()
+                    || reg.pacers.lock().unwrap().remove(&h).is_some()
+                    || reg.ech_pacers.lock().unwrap().remove(&h).is_some()
+                    || reg.bg_pacers.lock().unwrap().remove(&h).is_some()
+                    || reg.classifiers.lock().unwrap().remove(&h).is_some()
+                    || reg.bg_trackers.lock().unwrap().remove(&h).is_some()
+                    || reg.loop_detectors.lock().unwrap().remove(&h).is_some()
+                    || reg.verify_coords.lock().unwrap().remove(&h).is_some()
+            });
+            json!(removed)
+        }
         "ug_reset_all_handles" => {
             reg.buckets.lock().unwrap().clear();
             reg.pacers.lock().unwrap().clear();
@@ -7891,7 +8016,9 @@ mod tests {
         assert_eq!(parse_chromium_major_version("Mozilla/5.0 CriOS/132.0.6834.100 Mobile"), 132);
         assert_eq!(parse_chromium_major_version("131.0.6778.135"), 131);
         assert_eq!(parse_chromium_major_version("UnknownBrowser/1.0"), 0);
-        assert_eq!(parse_chromium_major_version("70.0.0.0"), 0);
+        assert_eq!(parse_chromium_major_version("70.0.0.0"), 70);
+        assert_eq!(parse_chromium_major_version("116-beta.0.1"), 116);
+        assert_eq!(parse_chromium_major_version("0.1.0"), 0);
 
         assert!(can_offer_force_direct_recovery("smart_auto", true, false, false, true, ""));
         assert!(!can_offer_force_direct_recovery("force_direct", true, false, false, true, ""));
@@ -7965,6 +8092,9 @@ mod tests {
         assert_eq!(net.screentrack.timing_backoff.record(1, 20_000), 240_000);
         assert_eq!(net.screentrack.timing_backoff.record(1, 30_000), 300_000);
         net.reset_reading_sync_challenge_state(true);
+        // P1-3 invariant: reset_reading_sync_challenge_state NEVER wipes an active timings backoff!
+        assert_eq!(net.screentrack.timing_backoff.remaining(1, 31_000), 299_000);
+        net.screentrack.timing_backoff.reset();
         assert_eq!(net.screentrack.timing_backoff.remaining(1, 31_000), 0);
 
         // BackgroundChallengeTracker telemetry never rotates sticky IP

@@ -299,29 +299,45 @@ export function describeCircuitBreakerRecovery(echActive: boolean, vpnOrProxyAct
 export function isCriticalChallengeWidgetSubresourceFailure(
   host: string,
   description: string = '',
-  errorCode: number = 0
+  errorCode: number = 0,
+  path: string = ''
 ): boolean {
   if (LindoCoreSyncDispatcher.hasInvoker()) {
     return HarmonyRustSync.callBool(
       'ug_is_critical_challenge_widget_failure',
       '{"host":' + HarmonyRustSync.encodeStr(host) +
         ',"description":' + HarmonyRustSync.encodeStr(description) +
-        ',"errorCode":' + HarmonyRustSync.encodeInt(errorCode) + '}'
+        ',"path":' + HarmonyRustSync.encodeStr(path) +
+        ',"errorCode":' + HarmonyRustSync.encodeInt(errorCode) +
+        ',"isChromiumNetError":true}'
     );
   }
   const cleanHost: string = host.trim().toLowerCase().replace(/\.+$/, '');
   if (cleanHost.length === 0) {
     return false;
   }
-  if (errorCode === -3 || description.toUpperCase().includes('ERR_ABORTED')) {
-    return false;
-  }
-  return cleanHost === 'challenges.cloudflare.com' ||
+  const isWidgetHost: boolean = cleanHost === 'challenges.cloudflare.com' ||
     cleanHost.endsWith('.challenges.cloudflare.com') ||
     cleanHost === 'hcaptcha.com' ||
     cleanHost.endsWith('.hcaptcha.com') ||
     cleanHost === 'recaptcha.net' ||
     cleanHost.endsWith('.recaptcha.net');
+  if (!isWidgetHost) {
+    return false;
+  }
+  const descTrimmed: string = description.trim();
+  const descUpper: string = descTrimmed.toUpperCase();
+  if (errorCode === -3 || descUpper.includes('ERR_ABORTED') || descUpper.includes('ERR_BLOCKED_BY_ORB')) {
+    return false;
+  }
+  const cleanPath: string = path.trim().toLowerCase();
+  if (cleanPath.includes('/cdn-cgi/challenge-platform/') && (cleanPath.includes('/fo/') || cleanPath.includes('/pat/'))) {
+    return false;
+  }
+  if (errorCode === -1 && descTrimmed.toLowerCase() === 'net::err_failed' && !cleanPath.includes('/turnstile/')) {
+    return false;
+  }
+  return true;
 }
 
 export function isChallengeFramePageLoopingConsoleMessage(message: string): boolean {

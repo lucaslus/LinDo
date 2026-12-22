@@ -36,11 +36,43 @@ pub struct SessionAuthStateMachine {
     pub consecutive_post_login_unauth_hits: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PostLoginSettleDecision {
+    Continue,
+    AbortSessionChanged,
+    Complete(&'static str),
+}
+
 impl SessionAuthStateMachine {
     pub const POST_LOGIN_HARD_IMMUNITY_MS: i64 = 750;
     pub const POST_LOGIN_TRANSIENT_TOLERANCE_MS: i64 = 3_000;
     pub const POST_LOGIN_EXTENDED_SETTLE_MS: i64 = 6_500;
     pub const POST_LOGIN_MAX_WINDOW_MS: i64 = 18_000;
+
+    pub fn evaluate_post_login_settle_tick(
+        parked_elapsed_ms: i64,
+        page_finished_elapsed_ms: Option<i64>,
+        rt_rotated_while_parked: bool,
+        session_still_matches: bool,
+    ) -> PostLoginSettleDecision {
+        if !session_still_matches {
+            return PostLoginSettleDecision::AbortSessionChanged;
+        }
+        let safe_parked_ms = parked_elapsed_ms.max(0);
+        let safe_finished_ms = page_finished_elapsed_ms.map(|v| v.max(0));
+        if rt_rotated_while_parked
+            && safe_finished_ms.is_some_and(|ms| ms >= Self::POST_LOGIN_TRANSIENT_TOLERANCE_MS)
+        {
+            return PostLoginSettleDecision::Complete("rt_rotated_and_settled");
+        }
+        if safe_finished_ms.is_some_and(|ms| ms >= Self::POST_LOGIN_EXTENDED_SETTLE_MS) {
+            return PostLoginSettleDecision::Complete("post_finish_settled");
+        }
+        if safe_parked_ms >= Self::POST_LOGIN_MAX_WINDOW_MS {
+            return PostLoginSettleDecision::Complete("hard_cap_reached");
+        }
+        PostLoginSettleDecision::Continue
+    }
 
     pub fn note_login_committed(&mut self, now_ms: i64) {
         self.login_confirmed_at_ms = Some(now_ms);

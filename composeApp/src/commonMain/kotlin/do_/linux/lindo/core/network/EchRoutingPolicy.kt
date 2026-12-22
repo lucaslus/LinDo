@@ -28,7 +28,11 @@ fun resolveOrMigrateAndroidRoutingMode(
     val prefValue = res["prefValue"]?.jsonPrimitive?.contentOrNull
         ?: res["mode"]?.jsonPrimitive?.contentOrNull
         ?: EchRoutingMode.FORCE_DIRECT.prefValue
-    val mode = EchRoutingMode.fromPref(prefValue)
+    val mode = when (prefValue) {
+        "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
+        "smart_auto" -> EchRoutingMode.SMART_AUTO
+        else -> EchRoutingMode.FORCE_DIRECT
+    }
     if (res["persist"]?.jsonPrimitive?.booleanOrNull == true) {
         persistV3Pref(prefValue)
     }
@@ -99,31 +103,54 @@ internal class FakeIpProbeHistory(provisional: Boolean = false) {
         "ug_fakeip_create",
         buildJsonObject { put("provisional", provisional) }
     )
+    @Volatile private var cachedDetected: Boolean = provisional
+    @Volatile private var cachedConfirmed: Boolean = !provisional
+    @Volatile private var cachedAwaitingSecondPublic: Boolean = false
+    @Volatile private var closed: Boolean = false
 
-    private fun snap() = NativeLindoCoreBridge.callSyncObject(
-        "ug_fakeip_snapshot",
-        buildJsonObject { put("handle", handleId) }
-    )
+    private fun applySnapshot(snap: kotlinx.serialization.json.JsonObject) {
+        if (snap.isEmpty()) return
+        cachedDetected = snap["detected"]?.jsonPrimitive?.booleanOrNull ?: cachedDetected
+        cachedConfirmed = snap["confirmed"]?.jsonPrimitive?.booleanOrNull ?: cachedConfirmed
+        cachedAwaitingSecondPublic = snap["awaitingSecondPublic"]?.jsonPrimitive?.booleanOrNull ?: cachedAwaitingSecondPublic
+    }
 
-    val detected: Boolean get() = snap()["detected"]?.jsonPrimitive?.booleanOrNull ?: false
-    val confirmed: Boolean get() = snap()["confirmed"]?.jsonPrimitive?.booleanOrNull ?: true
-    val awaitingSecondPublic: Boolean get() = snap()["awaitingSecondPublic"]?.jsonPrimitive?.booleanOrNull ?: false
+    val detected: Boolean get() = cachedDetected
+    val confirmed: Boolean get() = cachedConfirmed
+    val awaitingSecondPublic: Boolean get() = cachedAwaitingSecondPublic
 
     fun discardHint() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (closed) return
+        val snap = NativeLindoCoreBridge.callSyncObject(
             "ug_fakeip_discard",
             buildJsonObject { put("handle", handleId) }
         )
+        applySnapshot(snap)
     }
 
     fun observe(result: SystemDnsClassification) {
-        NativeLindoCoreBridge.requireCallSync(
+        if (closed) return
+        val snap = NativeLindoCoreBridge.callSyncObject(
             "ug_fakeip_observe",
             buildJsonObject {
                 put("handle", handleId)
                 put("result", result.name)
             }
         )
+        applySnapshot(snap)
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        if (handleId > 0L) {
+            runCatching {
+                NativeLindoCoreBridge.callSync(
+                    "ug_fakeip_destroy",
+                    buildJsonObject { put("handle", handleId) }
+                )
+            }
+        }
     }
 }
 
@@ -161,8 +188,9 @@ data class EchRouteDecision(
  */
 fun isFakeOrTunIpv4Bytes(bytes: ByteArray?): Boolean {
     if (bytes == null || bytes.size != 4) return false
-    val ip = "${bytes[0].toInt() and 0xFF}.${bytes[1].toInt() and 0xFF}.${bytes[2].toInt() and 0xFF}.${bytes[3].toInt() and 0xFF}"
-    return isFakeOrTunIpv4String(ip)
+    val o0 = bytes[0].toInt() and 0xFF
+    val o1 = bytes[1].toInt() and 0xFF
+    return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
 }
 
 fun isFakeOrTunIpv4String(ip: String?): Boolean =
@@ -260,10 +288,16 @@ object EchRoutingPolicy {
      * `challenges.cloudflare.com` and third-party domains intentionally return `false`
      * so Turnstile always runs end-to-end without TLS termination.
      */
-    fun shouldMitmHost(host: String?): Boolean = NativeLindoCoreBridge.callSyncBool(
-        "ug_should_mitm_host",
-        buildJsonObject { put("host", host.orEmpty()) }
-    )
+    fun shouldMitmHost(host: String?): Boolean {
+        val clean = host?.trim()?.trimEnd('.')?.lowercase().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean == "linux.do" ||
+            clean.endsWith(".linux.do") ||
+            clean == "ldstatic.com" ||
+            clean.endsWith(".ldstatic.com") ||
+            clean == "idcflare.com" ||
+            clean.endsWith(".idcflare.com")
+    }
 
     /**
      * Returns the local BoringSSL gateway port to use for OkHttp requests to `shouldMitmHost` targets:

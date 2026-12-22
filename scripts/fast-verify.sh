@@ -196,7 +196,7 @@ check_desktop_ts() {
 
 check_desktop_rust() {
   cd "$ROOT_DIR/crates/lindo-core" || return 1
-  cargo test --locked --lib || return 1
+  cargo test --locked --lib --tests || return 1
   cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1

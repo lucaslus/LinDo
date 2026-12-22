@@ -75,4 +75,78 @@ fn bdd_server_session_expiry_ignores_challenges_5xx_unseeded_jar_and_post_login_
         auth.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 30_000),
         ServerSessionExpiryDecision::ConfirmServerExpired
     );
+
+    // FFI single-track wiring for post-login settle & server expiry
+    let settle_done = dispatch_sync_command(
+        "ug_post_login_settle_evaluate",
+        &json!({
+            "parkedElapsedMs": 4_000,
+            "pageFinishedElapsedMs": 3_000,
+            "rtRotatedWhileParked": true,
+            "sessionStillMatches": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(settle_done["decision"], "complete");
+    assert_eq!(settle_done["reason"], "rt_rotated_and_settled");
+
+    let scope = "bdd_auth_ffi_scope";
+    dispatch_sync_command("ug_session_auth_note_login", &json!({ "scope": scope, "nowMs": 10_000 }));
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_session_auth_eval_server_expiry",
+            &json!({
+                "scope": scope,
+                "hasCurrentUser": true,
+                "accountChangePending": false,
+                "tokenVerifiedSeeded": true,
+                "httpStatus": 200,
+                "isCfChallenge": false,
+                "confirmedGuestPayload": true,
+                "nowMs": 10_500
+            })
+        ),
+        Some(json!("IgnoreNonAuthoritative"))
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_session_auth_eval_server_expiry",
+            &json!({
+                "scope": scope,
+                "hasCurrentUser": true,
+                "accountChangePending": false,
+                "tokenVerifiedSeeded": true,
+                "httpStatus": 200,
+                "isCfChallenge": false,
+                "confirmedGuestPayload": true,
+                "nowMs": 30_000
+            })
+        ),
+        Some(json!("ConfirmServerExpired"))
+    );
+}
+
+#[test]
+fn bdd_qr_login_uri_enforces_explicit_exp_and_strict_percent_encoding() {
+    let missing_exp: serde_json::Value = serde_json::from_str(&lindo_core::ffi::call_sync_str(
+        "parse_qr_login_uri",
+        r#"{"uri":"lindo://qr-login?v=2&k=ak_1&o=otp_1&u=alice","nowMs":1000}"#,
+    ))
+    .unwrap();
+    assert_eq!(missing_exp["ok"], false);
+
+    let bad_pct: serde_json::Value = serde_json::from_str(&lindo_core::ffi::call_sync_str(
+        "parse_qr_login_uri",
+        r#"{"uri":"lindo://qr-login?v=2&k=ak_%ZZ&o=otp_1&u=alice&exp=0","nowMs":1000}"#,
+    ))
+    .unwrap();
+    assert_eq!(bad_pct["ok"], false);
+
+    let valid: serde_json::Value = serde_json::from_str(&lindo_core::ffi::call_sync_str(
+        "parse_qr_login_uri",
+        r#"{"uri":"lindo://qr-login?v=2&k=ak_1&o=otp_1&u=alice&exp=0","nowMs":1000}"#,
+    ))
+    .unwrap();
+    assert_eq!(valid["ok"], true);
+    assert_eq!(valid["value"]["username"], "alice");
 }

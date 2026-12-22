@@ -177,3 +177,80 @@ fn bdd_blocked_path_reprobe_and_manual_close_salvage_prevent_verify_loops() {
         Some(json!(false))
     );
 }
+
+#[test]
+fn bdd_challenge_route_settled_non_forum_dom_stays_bounded_and_falls_back_once() {
+    // Given: verification hit `/challenge`, saw a challenge, and the settled DOM is not a forum page
+    let mut sm = VerifySessionStateMachine::new(
+        "https://linux.do/challenge",
+        false,
+        true,
+        Some("cf_old".to_string()),
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(403), true, true, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+
+    // When: settled non-forum DOM ticks arrive (e.g. a silent /challenge 404 where status wasn't delivered)
+    for _ in 0..5 {
+        assert_eq!(
+            sm.step_settled_non_forum_dom(false, false, true, false, false, false),
+            VerifyMainFrameAction::ContinuePolling
+        );
+    }
+    // Then: on the 6th settled tick it enters in-place clearance settle rather than hanging forever
+    assert_eq!(
+        sm.step_settled_non_forum_dom(false, false, true, false, false, false),
+        VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
+    );
+}
+
+#[test]
+fn bdd_null_operation_cf429_and_harmony_loop_isolation_and_malformed_ffi_json() {
+    let scope = "bdd_verify_cf429_scope";
+    dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": 1_000 }));
+
+    // Given: an anonymous foreground 429 (`operation: null`) with `recordLoopDetector: false` (HarmonyOS)
+    let hit = dispatch_sync_command(
+        "ug_net_fg_handle_challenge_429",
+        &json!({
+            "scope": scope,
+            "status": 429,
+            "rawBody": "<html><title>Just a moment...</title></html>",
+            "retryAfterHeader": "",
+            "rateLimitResetHeader": "",
+            "nowMs": 10_000,
+            "operation": null,
+            "manualRetry": false,
+            "requireChallengeHtml": false,
+            "recordLoopDetector": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit["kind"], "short_cooldown");
+    assert_eq!(hit["cooldownMs"], 30_000);
+
+    // Then: null operation never locks out confirm() with a literal "null" target, and loop detector stays clean
+    let st = dispatch_sync_command("ug_cf429_status", &json!({ "scope": scope, "nowMs": 11_000 })).unwrap();
+    assert_eq!(st["hasPendingRead"], false);
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_cf429_confirm",
+            &json!({ "scope": scope, "target": "GET /latest.json", "nowMs": 45_000, "manualRetry": false })
+        ),
+        Some(json!(true))
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_loop_should_rotate_sticky_ip",
+            &json!({ "scope": scope, "echActive": true, "verifying": false, "nowMs": 12_000 })
+        ),
+        Some(json!(false))
+    );
+
+    // And When: malformed non-empty JSON is passed across the C-ABI sync dispatcher
+    let raw = lindo_core::ffi::call_sync_str("ug_cf429_status", "{not-valid-json");
+    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("FFI error envelope must be valid JSON");
+    assert_eq!(parsed["ok"], false);
+}

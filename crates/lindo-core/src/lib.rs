@@ -7,14 +7,51 @@ pub mod ffi;
 pub mod forum_recovery;
 pub mod host;
 pub mod host_webview_ffi;
+#[cfg(not(any(target_os = "ios", all(target_os = "linux", target_env = "ohos"))))]
 pub mod jni_android;
 pub mod legacy;
 pub mod net_policy;
 pub mod network_memory;
 pub mod platform_bridge;
+pub mod sync;
 pub mod unified_net_guard;
 
 pub use lindo_ech;
+
+/// Anchors every pure C-ABI (`lindo_ech_*` and `lindo_core_*`) symbol across all targets
+/// (Android, HarmonyOS NEXT, iOS 15.0+, Desktop) so link-time GC under LTO never strips them.
+#[no_mangle]
+pub extern "C" fn lindo_core_c_abi_symbol_anchor() -> usize {
+    let ptrs: [usize; 22] = [
+        lindo_ech::lindo_ech_free_string as *const () as usize,
+        lindo_ech::lindo_ech_generate_ca_json as *const () as usize,
+        lindo_ech::lindo_ech_start_gateway as *const () as usize,
+        lindo_ech::lindo_ech_start_gateway_with_mode as *const () as usize,
+        lindo_ech::lindo_ech_set_route_mode as *const () as usize,
+        lindo_ech::lindo_ech_update_network as *const () as usize,
+        lindo_ech::lindo_ech_can_bind_network as *const () as usize,
+        lindo_ech::lindo_ech_set_browser_major_version as *const () as usize,
+        lindo_ech::lindo_ech_notify_network_changed as *const () as usize,
+        lindo_ech::lindo_ech_get_route_mode as *const () as usize,
+        lindo_ech::lindo_ech_stop_gateway as *const () as usize,
+        lindo_ech::lindo_ech_verify_leaf_der as *const () as usize,
+        lindo_ech::lindo_ech_should_mitm_host as *const () as usize,
+        lindo_ech::lindo_ech_rotate_sticky_ip as *const () as usize,
+        lindo_ech::lindo_ech_rotate_sticky_ip_for_challenge as *const () as usize,
+        lindo_ech::lindo_ech_get_status_json as *const () as usize,
+        ffi::lindo_core_start as *const () as usize,
+        ffi::lindo_core_invoke as *const () as usize,
+        ffi::lindo_core_set_foreground as *const () as usize,
+        ffi::lindo_core_notify_ui_activity as *const () as usize,
+        ffi::lindo_core_call_sync as *const () as usize,
+        ffi::lindo_core_free_string as *const () as usize,
+    ];
+    let mut sum = 0usize;
+    for addr in ptrs {
+        sum ^= std::hint::black_box(addr);
+    }
+    sum
+}
 
 pub fn is_linux_do_host(host: &str) -> bool {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();

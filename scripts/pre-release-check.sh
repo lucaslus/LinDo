@@ -228,6 +228,8 @@ VERSION_LINE_PATTERNS = {
     "desktop-tauri/src-tauri/tauri.conf.json": re.compile(r'^\s*"(version|bundleVersion)"\s*:\s*"[^"]+",?\s*$'),
     "desktop-tauri/src-tauri/Cargo.toml": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
     "desktop-tauri/src-tauri/Cargo.lock": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
+    "crates/lindo-core/Cargo.toml": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
+    "crates/lindo-core/Cargo.lock": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
     "desktop-tauri/src/lib/diagnostics.ts": re.compile(r'^\s*export const DESKTOP_APP_VERSION\s*=\s*"[^"]+";\s*$'),
     "composeApp/build.gradle.kts": re.compile(r'^\s*(versionCode\s*=\s*\d+|versionName\s*=\s*"[^"]+"|package(Build)?Version\s*=\s*"[^"]+")\s*$'),
     "composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt":
@@ -266,12 +268,12 @@ desktop_ts = all_stacks or any(
     for f in substantive
 )
 desktop_rust = all_stacks or any(
-    f.startswith(("desktop-tauri/src-tauri/", "crates/lindo-core/"))
+    f.startswith(("desktop-tauri/src-tauri/", "crates/lindo-core/", "native-ech/"))
     for f in substantive
 )
 native_ech = all_stacks or any(f.startswith("native-ech/") for f in substantive)
 compose = all_stacks or any(
-    f.startswith(("composeApp/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
+    f.startswith(("composeApp/", "crates/lindo-core/", "native-ech/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
     for f in substantive
 )
 
@@ -545,7 +547,7 @@ check_desktop_frontend() {
 
 check_desktop_rust() {
   cd "$ROOT_DIR/crates/lindo-core" || return 1
-  cargo test --locked --lib || return 1
+  cargo test --locked --lib --tests || return 1
   cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1

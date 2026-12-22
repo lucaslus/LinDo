@@ -9,6 +9,7 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <stdatomic.h>
 #include <string.h>
 
 extern int lindo_ech_verify_leaf_der(const uint8_t *der_ptr, size_t der_len, const char *host_utf8);
@@ -213,6 +214,9 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
         if (@available(iOS 17.0, *)) {
             WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
             if (!store) return;
+            if (gWebKitEchProxyPort == port) {
+                return;
+            }
             gWebKitEchProxyPort = 0;
             if (port > 0) {
                 char portBuf[16];
@@ -228,6 +232,12 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];
                     gWebKitEchProxyPort = port;
+                    NSSet<NSString *> *types = [NSSet setWithObjects:
+                        WKWebsiteDataTypeFetchCache,
+                        WKWebsiteDataTypeDiskCache,
+                        WKWebsiteDataTypeMemoryCache,
+                        nil];
+                    [store removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
                 }
             } else {
                 store.proxyConfigurations = @[];
@@ -285,9 +295,11 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(
         }
 
         NSString *routeIface = @"";
+        NSString *physIface = @"";
+        unsigned int physIfIndex = 0;
         BOOL hasTunIface = NO;
         NSString *targetIp = (local_ip_utf8 && local_ip_utf8[0] != '\0')
-            ? [NSString stringWithUTF8String:local_ip_utf8]
+            ? ([NSString stringWithUTF8String:local_ip_utf8] ?: @"")
             : @"";
         struct ifaddrs *ifap = NULL;
         if (getifaddrs(&ifap) == 0 && ifap != NULL) {
@@ -304,12 +316,12 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(
                             if (targetIp.length > 0 && [targetIp isEqualToString:ipStr]) {
                                 routeIface = ifName;
                             }
-                            if ([lowerName hasPrefix:@"utun"] ||
-                                [lowerName hasPrefix:@"ppp"] ||
-                                [lowerName hasPrefix:@"ipsec"] ||
-                                [ipStr hasPrefix:@"198.18."] ||
-                                [ipStr hasPrefix:@"198.19."]) {
-                                hasTunIface = YES;
+                            if (physIface.length == 0 &&
+                                ([lowerName hasPrefix:@"en"] || [lowerName hasPrefix:@"pdp_ip"]) &&
+                                ![ipStr hasPrefix:@"127."] && ![ipStr hasPrefix:@"169.254."] &&
+                                ![ipStr hasPrefix:@"198.18."] && ![ipStr hasPrefix:@"198.19."]) {
+                                physIface = ifName;
+                                physIfIndex = if_nametoindex(ifa->ifa_name);
                             }
                         }
                     }
@@ -330,6 +342,8 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(
             @"sysProxy": @(sysProxy),
             @"httpProxy": httpProxy,
             @"routeIface": routeIface,
+            @"physIface": physIface,
+            @"physIfIndex": @(physIfIndex),
             @"hasTunIface": @(hasTunIface),
             @"dnsConfiguration": @"",
             @"networkIdentity": routeIface,
@@ -344,7 +358,8 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(
 }
 
 typedef void (*LindoBridgeReply)(long long request, const char *json);
-static LindoBridgeReply gEventReply = NULL;
+static _Atomic(LindoBridgeReply) gEventReplyAtomic = NULL;
+#define gEventReply atomic_load_explicit(&gEventReplyAtomic, memory_order_acquire)
 
 static void sendReply(LindoBridgeReply callback, long long request, id value, NSString *error) {
     if (!callback) return;
@@ -523,13 +538,18 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 
 @interface LindoIosSheetController : UIViewController
 @property (copy) dispatch_block_t onDismissedByUser;
+@property BOOL programmaticDismissInFlight;
 @end
 
 @implementation LindoIosSheetController
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    if (self.isBeingDismissed && self.onDismissedByUser) {
-        self.onDismissedByUser();
+    if (self.isBeingDismissed) {
+        BOOL programmatic = self.programmaticDismissInFlight;
+        self.programmaticDismissInFlight = NO;
+        if (!programmatic && self.onDismissedByUser) {
+            self.onDismissedByUser();
+        }
     }
 }
 @end
@@ -561,6 +581,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 @property BOOL userReloading;
 @property NSUInteger reloadEpoch;
 @property NSUInteger postChallengeNavs;
+@property NSUInteger mainFrameChallengeCount;
+@property BOOL rescueBtnVisible;
 @property NSTimeInterval lastPostChallengeNavAt;
 @property NSUInteger subframeAllowed;
 @property NSUInteger subframeBlocked;
@@ -778,6 +800,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 
         [_headerTitleLabel.centerXAnchor constraintEqualToAnchor:_headerBar.centerXAnchor],
         [_headerTitleLabel.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_headerTitleLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_closeBtn.trailingAnchor constant:8],
+        [_headerTitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_browserAuthBtn.leadingAnchor constant:-8],
 
         [_reloadBtn.trailingAnchor constraintEqualToAnchor:_headerBar.trailingAnchor constant:-16],
         [_reloadBtn.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
@@ -839,6 +863,7 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
     _browserAuthBtn.hidden = !self.loginModeState;
     _maskView.backgroundColor = bg;
     _maskView.hidden = !self.maskVisibleState;
+    _web.alpha = (self.maskVisibleState && self.challengeOriginReached) ? 0.0 : 1.0;
     _maskLabel.textColor = ink;
     _maskLabel.text = self.maskMessageState ?: @"校验连接中…";
     if (self.maskVisibleState) {
@@ -849,7 +874,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 }
 
 - (void)setVerifyMask:(BOOL)visible dark:(BOOL)dark message:(NSString *)message {
-    self.maskVisibleState = visible;
+    self.maskVisibleState = visible && !self.loginModeState &&
+        (!self.showingForumConnection || self.challengeOriginReached || self.postChallengeNavs > 0);
     self.maskDarkState = dark;
     if (message.length > 0) self.maskMessageState = message;
     [self applyVisualTheme];
@@ -883,12 +909,12 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 - (void)hide {
     self.sheetVisible = NO;
     self.showingForumConnection = NO;
+    self.rescueBtnVisible = NO;
     if (_sheetVC && _sheetVC.presentingViewController) {
         LindoIosSheetController *vc = _sheetVC;
-        dispatch_block_t savedDismiss = vc.onDismissedByUser;
-        vc.onDismissedByUser = nil;
+        vc.programmaticDismissInFlight = YES;
         [vc dismissViewControllerAnimated:YES completion:^{
-            vc.onDismissedByUser = savedDismiss;
+            vc.programmaticDismissInFlight = NO;
         }];
     }
     [self parkHiddenFrame];
@@ -1080,6 +1106,9 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
         BOOL isCfChallenge = (cfRaw != nil && [cfRaw rangeOfString:@"challenge"].location != NSNotFound);
         self.lastMainFrameHttpStatus = http.statusCode;
         self.lastMainFrameWasCfChallenge = isCfChallenge;
+        if (isForumHost(host) && isCfChallenge && (http.statusCode == 403 || http.statusCode == 429)) {
+            self.mainFrameChallengeCount += 1;
+        }
         if (!self.loginModeState && isForumHost(host)) {
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
@@ -1290,7 +1319,7 @@ static NSHTTPCookie *makeHostOnlyForumCookie(NSString *name, NSString *value, BO
 }
 
 __attribute__((visibility("default"))) void lindo_bridge_set_event_callback(LindoBridgeReply callback) {
-    gEventReply = callback;
+    atomic_store_explicit(&gEventReplyAtomic, callback, memory_order_release);
 }
 
 __attribute__((visibility("default"))) const char *lindo_network_build_id(void) {
@@ -1355,11 +1384,91 @@ static void clearAccountSubdomains(WKWebsiteDataStore *data, dispatch_block_t do
 
 __attribute__((visibility("default"))) void lindo_bridge_command(long long request, const char *raw, LindoBridgeReply callback) {
     NSString *input = raw ? [NSString stringWithUTF8String:raw] : @"{}";
+    if (!input) {
+        sendReply(callback, request, nil, @"Invalid UTF-8 command payload");
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSData *inputData = [input dataUsingEncoding:NSUTF8StringEncoding];
+        id parsedObj = inputData ? [NSJSONSerialization JSONObjectWithData:inputData options:0 error:nil] : nil;
+        if (![parsedObj isKindOfClass:NSDictionary.class]) {
+            sendReply(callback, request, nil, @"Invalid command JSON object");
+            return;
+        }
+        NSDictionary *c = (NSDictionary *)parsedObj;
+        NSString *method = [c[@"method"] isKindOfClass:NSString.class] ? c[@"method"] : @"";
+        NSDictionary *p = [c[@"params"] isKindOfClass:NSDictionary.class] ? c[@"params"] : @{};
+        if ([method isEqualToString:@"rsaGenerate"]) {
+            NSDictionary *attrs = @{
+                (id)kSecAttrKeyType: (id)kSecAttrKeyTypeRSA,
+                (id)kSecAttrKeySizeInBits: @2048
+            };
+            CFErrorRef err = NULL;
+            SecKeyRef privKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)attrs, &err);
+            if (!privKey) {
+                NSString *msg = err ? [(__bridge NSError *)err localizedDescription] : @"RSA keygen failed";
+                if (err) CFRelease(err);
+                sendReply(callback, request, nil, msg);
+                return;
+            }
+            SecKeyRef pubKey = SecKeyCopyPublicKey(privKey);
+            CFErrorRef privErr = NULL;
+            NSData *privData = (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(privKey, &privErr);
+            CFErrorRef pubErr = NULL;
+            NSData *pubPkcs1 = pubKey ? (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(pubKey, &pubErr) : nil;
+            if (pubKey) CFRelease(pubKey);
+            CFRelease(privKey);
+            if (privErr) CFRelease(privErr);
+            if (pubErr) CFRelease(pubErr);
+            if (!privData || !pubPkcs1) {
+                sendReply(callback, request, nil, @"RSA key export failed");
+                return;
+            }
+            NSData *spki = wrapPkcs1PublicKeyInSpki(pubPkcs1);
+            NSString *b64Pub = [spki base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed];
+            NSString *pem = [NSString stringWithFormat:@"-----BEGIN PUBLIC KEY-----\n%@\n-----END PUBLIC KEY-----", b64Pub];
+            NSString *privB64 = [privData base64EncodedStringWithOptions:0];
+            sendReply(callback, request, @{@"publicPem": pem, @"privateBase64": privB64}, nil);
+            return;
+        }
+        if ([method isEqualToString:@"rsaDecrypt"]) {
+            NSString *privB64 = [p[@"privateBase64"] isKindOfClass:NSString.class] ? p[@"privateBase64"] : @"";
+            NSString *cipherB64 = [p[@"cipherBase64"] isKindOfClass:NSString.class] ? p[@"cipherBase64"] : @"";
+            NSData *privData = [[NSData alloc] initWithBase64EncodedString:privB64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            NSData *cipherData = [[NSData alloc] initWithBase64EncodedString:cipherB64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            if (!privData.length || !cipherData.length) {
+                sendReply(callback, request, nil, @"Invalid RSA base64 input");
+                return;
+            }
+            NSDictionary *attrs = @{
+                (id)kSecAttrKeyType: (id)kSecAttrKeyTypeRSA,
+                (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPrivate
+            };
+            CFErrorRef err = NULL;
+            SecKeyRef privKey = SecKeyCreateWithData((__bridge CFDataRef)privData, (__bridge CFDictionaryRef)attrs, &err);
+            if (!privKey) {
+                NSString *msg = err ? [(__bridge NSError *)err localizedDescription] : @"Invalid RSA private key";
+                if (err) CFRelease(err);
+                sendReply(callback, request, nil, msg);
+                return;
+            }
+            NSData *plain = (__bridge_transfer NSData *)SecKeyCreateDecryptedData(
+                privKey,
+                kSecKeyAlgorithmRSAEncryptionPKCS1,
+                (__bridge CFDataRef)cipherData,
+                &err
+            );
+            CFRelease(privKey);
+            if (!plain) {
+                if (err) CFRelease(err);
+                sendReply(callback, request, nil, @"RSA decrypt failed");
+                return;
+            }
+            NSString *text = [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding] ?: @"";
+            sendReply(callback, request, @{@"plain": text}, nil);
+            return;
+        }
         if (!gHost) gHost = [LindoIosBridgeHost new];
-        NSDictionary *c = [NSJSONSerialization JSONObjectWithData:[input dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        NSString *method = c[@"method"] ?: @"";
-        NSDictionary *p = c[@"params"] ?: @{};
         WKWebsiteDataStore *dataStore = gHost.web.configuration.websiteDataStore;
         WKHTTPCookieStore *store = dataStore.httpCookieStore;
 
@@ -1394,6 +1503,9 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
         } else if ([method isEqualToString:@"parkHiddenFrame"]) {
             [gHost parkHiddenFrame];
             sendReply(callback, request, @{}, nil);
+        } else if ([method isEqualToString:@"setRescueButton"]) {
+            gHost.rescueBtnVisible = [p[@"visible"] boolValue];
+            sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"setVerifyMask"]) {
             BOOL visible = [p[@"visible"] boolValue];
             BOOL dark = p[@"dark"] ? [p[@"dark"] boolValue] : YES;
@@ -1409,6 +1521,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 @"interactiveRequired": @(gHost.challengeInteractiveRequired),
                 @"mainFrameStatus": @(gHost.lastMainFrameHttpStatus),
                 @"mainFrameChallenge": @(gHost.lastMainFrameWasCfChallenge),
+                @"mainFrameChallengeCount": @(gHost.mainFrameChallengeCount),
                 @"observedMainFrameChallenge": @(gHost.observedMainFrameChallenge),
                 @"subframeAllowed": @(gHost.subframeAllowed),
                 @"subframeBlocked": @(gHost.subframeBlocked),
@@ -1451,6 +1564,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;
             gHost.postChallengeNavs = 0;
+            gHost.mainFrameChallengeCount = 0;
             gHost.lastPostChallengeNavAt = 0.0;
             gHost.userReloading = [url.path hasPrefix:@"/challenge"];
             if ([url.path hasPrefix:@"/login"] || [url.path hasPrefix:@"/session/otp/"]) {

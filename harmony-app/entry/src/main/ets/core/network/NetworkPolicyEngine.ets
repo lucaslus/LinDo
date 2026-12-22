@@ -305,10 +305,6 @@ export class BackgroundChallengeTracker {
     this.lastHitAtMs = nowMs;
     if (isTelemetryPoll) {
       this.consecutiveTelemetryHits += 1;
-      const rotateSticky: boolean = this.consecutiveTelemetryHits >= 3;
-      if (rotateSticky) {
-        this.consecutiveTelemetryHits = 0;
-      }
       if (!hasHealthyClearance) {
         this.telemetryHitsWithoutCf += 1;
       } else {
@@ -319,7 +315,7 @@ export class BackgroundChallengeTracker {
         !hasHealthyClearance && this.telemetryHitsWithoutCf === 1,
         this.readWaves + this.consecutiveWriteHits + this.telemetryHitsWithoutCf,
         this.consecutiveWriteHits,
-        rotateSticky
+        false
       );
     }
     if (isWrite) {
@@ -335,6 +331,15 @@ export class BackgroundChallengeTracker {
     if (this.lastReadWaveAtMs === 0 || (nowMs - this.lastReadWaveAtMs) >= BackgroundChallengeTracker.READ_WAVE_COOLDOWN_MS) {
       this.readWaves += 1;
       this.lastReadWaveAtMs = nowMs;
+    }
+    if (!hasHealthyClearance) {
+      return new BackgroundChallengeDecision(
+        false,
+        true,
+        this.readWaves + this.consecutiveWriteHits,
+        this.consecutiveWriteHits,
+        (this.readWaves + this.consecutiveWriteHits) >= 2
+      );
     }
     const shouldEscalate: boolean = this.consecutiveWriteHits >= 2 || this.readWaves >= 3;
     return new BackgroundChallengeDecision(
@@ -358,18 +363,15 @@ export class BackgroundChallengeTracker {
       );
       return;
     }
+    this.telemetryHitsWithoutCf = 0;
+    this.consecutiveTelemetryHits = 0;
+    this.readWaves = 0;
+    this.lastReadWaveAtMs = 0;
     if (isWrite) {
-      this.readWaves = 0;
-      this.lastReadWaveAtMs = 0;
       this.consecutiveWriteHits = 0;
-      this.consecutiveTelemetryHits = 0;
       this.lastHitAtMs = 0;
-    } else {
-      this.readWaves = 0;
-      this.lastReadWaveAtMs = 0;
-      if (this.consecutiveWriteHits === 0 && this.consecutiveTelemetryHits === 0) {
-        this.lastHitAtMs = 0;
-      }
+    } else if (this.consecutiveWriteHits === 0) {
+      this.lastHitAtMs = 0;
     }
   }
 
@@ -1156,59 +1158,20 @@ export class Cf429AdaptiveClassifier {
  */
 export class AttemptBudget {
   readonly isIdempotent: boolean;
-  private readonly method: string;
   private readonly maxTransientRetries: number;
   private transientUsed: number = 0;
-  private rustHandle: number = -1;
 
   constructor(method: string, maxTransientRetries: number = 1) {
-    this.method = method;
-    const upper: string = method.toUpperCase();
+    const upper: string = method.trim().toUpperCase();
     this.isIdempotent = upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
-    this.maxTransientRetries = maxTransientRetries;
-    this.ensureHandle();
-  }
-
-  private ensureHandle(): number {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return -1;
-    }
-    if (this.rustHandle <= 0) {
-      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
-        'ug_budget_create',
-        HarmonyRustSync.scopedPrefix() +
-          ',"method":' + HarmonyRustSync.encodeStr(this.method) +
-          ',"maxTransientRetries":' + HarmonyRustSync.encodeInt(this.maxTransientRetries) +
-          ',"maxCfReplays":1}',
-        0
-      ));
-    }
-    return this.rustHandle;
+    this.maxTransientRetries = Math.max(0, maxTransientRetries);
   }
 
   canRetryTransient(): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const h: number = this.ensureHandle();
-      if (h > 0) {
-        return HarmonyRustSync.callBool(
-          'ug_budget_can_retry_transient',
-          HarmonyRustSync.scopedPrefix() + ',"handle":' + h.toString() + '}'
-        );
-      }
-    }
     return this.isIdempotent && this.transientUsed < this.maxTransientRetries;
   }
 
   consumeTransient(): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const h: number = this.ensureHandle();
-      if (h > 0) {
-        return HarmonyRustSync.callBool(
-          'ug_budget_consume_transient',
-          HarmonyRustSync.scopedPrefix() + ',"handle":' + h.toString() + '}'
-        );
-      }
-    }
     if (!this.canRetryTransient()) {
       return false;
     }
@@ -2073,7 +2036,8 @@ export class NetworkPolicyEngine {
           ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
           ',"operation":' + HarmonyRustSync.encodeStr(op) +
           ',"manualRetry":' + (hasHealthyIncumbentOrManual ? 'true' : 'false') +
-          ',"requireChallengeHtml":false}'
+          ',"requireChallengeHtml":false' +
+          ',"recordLoopDetector":false}'
       );
       if (res !== null) {
         const rawKind: string = readStr(res, 'kind', 'ignore');
@@ -2213,7 +2177,7 @@ export class NetworkPolicyEngine {
         'ug_net_reset_on_network_change',
         HarmonyRustSync.scopedPrefix() +
           ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) +
-          ',"keepRateLimit":true,"resetCfAuth":false}'
+          ',"keepRateLimit":false,"resetCfAuth":false,"resetReadingSync":false}'
       );
       epochLog = Math.floor(readNum(res, 'networkChangeEpoch', 1));
     } else {

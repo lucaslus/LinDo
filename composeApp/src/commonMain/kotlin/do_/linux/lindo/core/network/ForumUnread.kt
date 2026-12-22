@@ -25,61 +25,101 @@ internal data class ForumCounts(val notifications: Int, val privateMessages: Int
  * State transitions are delegated to `crates/lindo-core` (`ug_forum_unread_*`) while retaining the
  * reactive `MutableStateFlow<ForumCounts?>` facade for Compose / Android callers.
  */
-internal class ForumUnread(private val onChange: (Int) -> Unit = {}) {
-    private val handleId: Long = NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create")
+internal class ForumUnread(
+    private val useScopeSingleton: Boolean = false,
+    private val onChange: (Int) -> Unit = {}
+) {
+    private val handleId: Long = if (useScopeSingleton) {
+        0L
+    } else {
+        NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create")
+    }
+    private val stateLock = Any()
     private val state = MutableStateFlow<ForumCounts?>(null)
     val counts = state.asStateFlow()
+    private var latestVersion: Long = 0L
+    private var latestCounts: ForumCounts? = null
     @Volatile var version = 0L
         private set
 
-    private fun applySnapshot(res: JsonObject): Int {
-        version = res["version"]?.jsonPrimitive?.longOrNull ?: version
-        val hasValue = res["hasValue"]?.jsonPrimitive?.booleanOrNull ?: false
-        val changed = res["changed"]?.jsonPrimitive?.booleanOrNull ?: false
-        if (!hasValue) {
-            state.value = null
-            return 0
+    private fun targetArgs(builder: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) =
+        buildJsonObject {
+            if (useScopeSingleton) {
+                put("scope", "android")
+            } else {
+                put("handle", handleId)
+            }
+            builder()
         }
-        val next = ForumCounts(
-            notifications = res["notifications"]?.jsonPrimitive?.intOrNull ?: 0,
-            privateMessages = res["privateMessages"]?.jsonPrimitive?.intOrNull ?: 0
-        )
-        if (changed || state.value != next) {
-            state.value = next
-            if (changed) {
-                onChange(next.total)
+
+    fun close() {
+        if (!useScopeSingleton && handleId > 0L) {
+            runCatching {
+                NativeLindoCoreBridge.callSync("ug_forum_unread_destroy", buildJsonObject { put("handle", handleId) })
             }
         }
-        return next.total
     }
 
-    @Synchronized fun reset() {
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_forum_unread_clear",
-            buildJsonObject { put("handle", handleId) }
-        )
-        applySnapshot(res)
+    private fun mutateAndPublish(cmd: String, args: JsonObject): Int {
+        var shouldPublish = false
+        var notifyTotal: Int? = null
+        var resultTotal = 0
+        // Leaf lock only around Rust JNI + monotonic snapshot tracking; NEVER hold across
+        // MutableStateFlow.value or onChange() because StateFlow collectors dispatch onto
+        // Compose's FlushCoroutineDispatcher (which may concurrently call readThrough()).
+        synchronized(stateLock) {
+            val res = NativeLindoCoreBridge.callSyncObject(cmd, args)
+            val nextVersion = res["version"]?.jsonPrimitive?.longOrNull ?: version
+            val hasValue = res["hasValue"]?.jsonPrimitive?.booleanOrNull ?: false
+            val changed = res["changed"]?.jsonPrimitive?.booleanOrNull ?: false
+            val next = if (!hasValue) {
+                null
+            } else {
+                ForumCounts(
+                    notifications = res["notifications"]?.jsonPrimitive?.intOrNull ?: 0,
+                    privateMessages = res["privateMessages"]?.jsonPrimitive?.intOrNull ?: 0
+                )
+            }
+            resultTotal = next?.total ?: 0
+            if (nextVersion >= latestVersion) {
+                latestVersion = nextVersion
+                version = nextVersion
+                if (changed || latestCounts != next) {
+                    latestCounts = next
+                    shouldPublish = true
+                    if (changed && next != null) {
+                        notifyTotal = next.total
+                    }
+                }
+            }
+        }
+        if (shouldPublish) {
+            val snapshotToPublish = synchronized(stateLock) { latestCounts }
+            state.value = snapshotToPublish
+            notifyTotal?.let(onChange)
+        }
+        return resultTotal
+    }
+
+    fun reset() {
+        mutateAndPublish("ug_forum_unread_clear", targetArgs())
     }
 
     // A profile can finish after a newer first page or a local read. Only use its
     // aggregate for categories without row-level evidence.
-    @Synchronized fun session(total: Int, privateMessages: Int?): Int {
-        val res = NativeLindoCoreBridge.callSyncObject(
+    fun session(total: Int, privateMessages: Int?): Int =
+        mutateAndPublish(
             "ug_forum_unread_on_summary",
-            buildJsonObject {
-                put("handle", handleId)
+            targetArgs {
                 put("total", total)
                 put("privateMessages", privateMessages?.let(::JsonPrimitive) ?: JsonNull)
             }
         )
-        return applySnapshot(res)
-    }
 
-    @Synchronized fun page(items: List<UserNotificationItem>, previous: Int): Int {
-        val res = NativeLindoCoreBridge.callSyncObject(
+    fun page(items: List<UserNotificationItem>, previous: Int): Int =
+        mutateAndPublish(
             "ug_forum_unread_on_notifications",
-            buildJsonObject {
-                put("handle", handleId)
+            targetArgs {
                 put("previous", previous)
                 put(
                     "items",
@@ -99,22 +139,15 @@ internal class ForumUnread(private val onChange: (Int) -> Unit = {}) {
                 )
             }
         )
-        return applySnapshot(res)
+
+    fun markNotificationsRead() {
+        mutateAndPublish("ug_forum_unread_mark_all_read", targetArgs())
     }
 
-    @Synchronized fun markNotificationsRead() {
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_forum_unread_mark_all_read",
-            buildJsonObject { put("handle", handleId) }
-        )
-        applySnapshot(res)
-    }
-
-    @Synchronized fun inboxPage(rows: List<TopicSummary>, complete: Boolean, fallback: Int) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+    fun inboxPage(rows: List<TopicSummary>, complete: Boolean, fallback: Int) {
+        mutateAndPublish(
             "ug_forum_unread_on_inbox",
-            buildJsonObject {
-                put("handle", handleId)
+            targetArgs {
                 put("complete", complete)
                 put("fallback", fallback)
                 put(
@@ -135,31 +168,26 @@ internal class ForumUnread(private val onChange: (Int) -> Unit = {}) {
                 )
             }
         )
-        applySnapshot(res)
     }
 
-    @Synchronized fun readThrough(topicId: Int, floor: Int) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+    fun readThrough(topicId: Int, floor: Int) {
+        mutateAndPublish(
             "ug_forum_unread_mark_topic_read",
-            buildJsonObject {
-                put("handle", handleId)
+            targetArgs {
                 put("topicId", topicId)
                 put("floor", floor)
             }
         )
-        applySnapshot(res)
     }
 
-    @Synchronized fun readOne(fallback: Int) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+    fun readOne(fallback: Int) {
+        mutateAndPublish(
             "ug_forum_unread_mark_notification_read",
-            buildJsonObject {
-                put("handle", handleId)
+            targetArgs {
                 put("fallback", fallback)
             }
         )
-        applySnapshot(res)
     }
 }
 
-internal val forumUnread = ForumUnread { UserApiKeyAuthManager.updateCachedUnreadNotifications(it) }
+internal val forumUnread = ForumUnread(useScopeSingleton = true) { UserApiKeyAuthManager.updateCachedUnreadNotifications(it) }

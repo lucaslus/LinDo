@@ -136,6 +136,9 @@ android {
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -172,6 +175,7 @@ android {
             // 复用 debug 签名以便直接覆盖升级现有安装，同时获得 Release 模式下的 ART AOT 编译与 Compose 高帧率跳过优化（消除 Debug 模式 3~5 倍的列表重组开销）
             signingConfig = signingConfigs.getByName("debug")
             ndk {
+                abiFilters.clear()
                 abiFilters += "arm64-v8a"
             }
         }
@@ -212,89 +216,6 @@ compose.desktop {
                 add("-Dapple.awt.enableTemplateImages=true")
             }
         }
-
-        nativeDistributions {
-            modules("java.net.http", "jdk.crypto.ec")
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "Lindo"
-            packageVersion = "1.1.63"
-            description = "Lindo — High-Performance Native Linux.do Client for Android, macOS, and Windows"
-            vendor = "Lindo Community"
-
-            macOS {
-                packageBuildVersion = "1.1.63"
-                bundleID = "do.linux.lindo"
-                iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
-                infoPlist {
-                    extraKeysRawXml = """
-                        <key>CFBundleURLTypes</key>
-                        <array>
-                            <dict>
-                                <key>CFBundleURLName</key>
-                                <string>Lindo Auth Redirect</string>
-                                <key>CFBundleURLSchemes</key>
-                                <array>
-                                    <string>discourse</string>
-                                    <string>lindo</string>
-                                </array>
-                            </dict>
-                        </array>
-                        <key>CADisableMinimumFrameDuration</key>
-                        <true/>
-                        <key>CADisableMinimumFrameDurationOnPhone</key>
-                        <true/>
-                        <key>NSHighResolutionCapable</key>
-                        <true/>
-                    """.trimIndent()
-                }
-            }
-
-            windows {
-                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
-                menuGroup = "Lindo"
-                shortcut = true
-                dirChooser = true
-                perUserInstall = true
-                upgradeUuid = "9a4e7c31-62b8-4d95-b7f2-8c1e3409a520"
-            }
-
-            linux {
-                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
-                shortcut = true
-                menuGroup = "Network"
-            }
-        }
-    }
-}
-
-tasks.matching { it.name == "packageDmg" }.configureEach {
-    dependsOn("createDistributable")
-    doLast {
-        val uvBin = listOf(
-            File(System.getProperty("user.home"), ".local/bin/uv").absolutePath,
-            "/opt/homebrew/bin/uv",
-            "/usr/local/bin/uv"
-        ).firstOrNull { File(it).canExecute() } ?: "uv"
-        val scriptFile = rootProject.file("scripts/build_macos_dmg.py")
-        val pkgVer = compose.desktop.application.nativeDistributions.packageVersion ?: "1.0.29"
-        val appDir = layout.buildDirectory.dir("compose/binaries/main/app/Lindo.app").get().asFile
-        val dmgOut = layout.buildDirectory.file("compose/binaries/main/dmg/Lindo-$pkgVer.dmg").get().asFile
-        val iconFile = project.file("src/desktopMain/resources/icon.icns")
-        val markFile = rootProject.file("design/brand-v3/sources/mark-transparent.png")
-        if (scriptFile.isFile && appDir.isDirectory) {
-            val proc = ProcessBuilder(
-                uvBin, "run", "--with", "dmgbuild,pillow",
-                "python3", scriptFile.absolutePath,
-                "--app", appDir.absolutePath,
-                "--icon", iconFile.absolutePath,
-                "--mark", markFile.absolutePath,
-                "--out", dmgOut.absolutePath
-            ).inheritIO().start()
-            val code = proc.waitFor()
-            if (code != 0) {
-                throw GradleException("Best-practice macOS DMG packaging failed with exit code $code")
-            }
-        }
     }
 }
 
@@ -332,6 +253,9 @@ val buildHostLindoCore by tasks.registering(Exec::class) {
     val cargoManifest = rootProject.file("crates/lindo-core/Cargo.toml")
     val hostLibOut = rootProject.file("crates/lindo-core/target/debug/$hostLibName")
     inputs.dir(rootProject.file("crates/lindo-core/src"))
+    inputs.file(rootProject.file("crates/lindo-core/build.rs"))
+    inputs.dir(rootProject.file("crates/lindo-core/native"))
+    inputs.file(rootProject.file("desktop-tauri/src-tauri/native/macos_webkit_bridge.m"))
     inputs.file(cargoManifest)
     inputs.dir(rootProject.file("native-ech/src"))
     inputs.file(rootProject.file("native-ech/Cargo.toml"))

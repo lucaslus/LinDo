@@ -14,8 +14,21 @@ import kotlinx.serialization.json.put
  * `sec-ch-ua`、`sec-ch-ua-mobile`、`sec-ch-ua-platform`。
  */
 object ClientHints {
+    private class CacheEntry(
+        val userAgent: String,
+        val productBrandOverride: String?,
+        val headers: Map<String, String>
+    )
+
+    @Volatile
+    private var lastCache: CacheEntry? = null
+
     fun fromUserAgent(userAgent: String?, productBrandOverride: String? = null): Map<String, String> {
         if (userAgent.isNullOrBlank()) return emptyMap()
+        val cached = lastCache
+        if (cached != null && cached.userAgent == userAgent && cached.productBrandOverride == productBrandOverride) {
+            return cached.headers
+        }
         val res = NativeLindoCoreBridge.callSyncObject(
             "ug_client_hints_from_ua",
             buildJsonObject {
@@ -23,12 +36,17 @@ object ClientHints {
                 put("productBrandOverride", productBrandOverride?.let(::JsonPrimitive) ?: JsonNull)
             }
         )
-        if (res.isEmpty()) return emptyMap()
-        return buildMap(res.size) {
-            for ((k, v) in res) {
-                v.jsonPrimitive.contentOrNull?.let { put(k, it) }
+        val headers = if (res.isEmpty()) {
+            emptyMap()
+        } else {
+            buildMap(res.size) {
+                for ((k, v) in res) {
+                    v.jsonPrimitive.contentOrNull?.let { put(k, it) }
+                }
             }
         }
+        lastCache = CacheEntry(userAgent, productBrandOverride, headers)
+        return headers
     }
 }
 

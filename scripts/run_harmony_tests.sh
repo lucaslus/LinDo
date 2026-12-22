@@ -48,8 +48,21 @@ ensure_x86_64_ech() {
 }
 
 ensure_host_core_napi() {
-  if [ ! -f "$ROOT_DIR/crates/lindo-core/target/host-napi/lindo_core_host.node" ]; then
-    echo "=== Missing host lindo_core_host.node; building via build_host_core_napi.sh ==="
+  local addon="$ROOT_DIR/crates/lindo-core/target/host-napi/lindo_core_host.node"
+  local needs_build=false
+  if [ ! -f "$addon" ]; then
+    needs_build=true
+  elif [ -n "$(find \
+      "$ROOT_DIR/crates/lindo-core/src" \
+      "$ROOT_DIR/crates/lindo-core/Cargo.toml" \
+      "$ROOT_DIR/crates/lindo-core/Cargo.lock" \
+      "$ROOT_DIR/native-ech/src" \
+      "$ROOT_DIR/scripts/host_lindo_core_napi.cpp" \
+      -type f -newer "$addon" -print -quit 2>/dev/null || true)" ]; then
+    needs_build=true
+  fi
+  if [ "$needs_build" = "true" ]; then
+    echo "=== Building/refreshing host lindo_core_host.node via build_host_core_napi.sh ==="
     bash "$ROOT_DIR/scripts/build_host_core_napi.sh"
   fi
 }

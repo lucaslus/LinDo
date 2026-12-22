@@ -1,0 +1,383 @@
+package do_.linux.lindo.core
+
+import do_.linux.lindo.core.links.AndroidDeepLinkPolicy
+import do_.linux.lindo.core.model.TopicSummary
+import do_.linux.lindo.core.model.TopicUser
+import do_.linux.lindo.core.model.UserNotificationItem
+import do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy
+import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.network.AttemptBudget
+import do_.linux.lindo.core.network.CallDeadline
+import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
+import do_.linux.lindo.core.network.CfClearanceAuthority
+import do_.linux.lindo.core.network.ClientHints
+import do_.linux.lindo.core.network.EchRouteDecision
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
+import do_.linux.lindo.core.network.FakeIpProbeHistory
+import do_.linux.lindo.core.network.ForumUnread
+import do_.linux.lindo.core.network.NetworkPolicyEngine
+import do_.linux.lindo.core.network.NotificationReadCoordinator
+import do_.linux.lindo.core.network.QrLoginManager
+import do_.linux.lindo.core.network.QrParseResult
+import do_.linux.lindo.core.network.ReadingTimingBackoff
+import do_.linux.lindo.core.network.SystemDnsClassification
+import do_.linux.lindo.core.network.VerifyJoin
+import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.network.decideEchGatewayRoute
+import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
+import do_.linux.lindo.core.network.parseChromiumMajorVersion
+import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode
+import do_.linux.lindo.core.site.PinnedTopicsStore
+import do_.linux.lindo.core.site.TopicLastViewedFloorStore
+import do_.linux.lindo.core.site.resolveTopicOpenFloor
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Behavioral contract tests for Android's Kotlin facades over `crates/lindo-core`.
+ * Protects user-visible invariants without shadow reference mirrors or version-bucket suites.
+ */
+class CoreDomainBddContractTest {
+
+    @BeforeTest
+    fun setUp() {
+        assertTrue(
+            NativeLindoCoreBridge.loaded,
+            "Live Rust lindo-core JNI library must load (err=${NativeLindoCoreBridge.loadError})"
+        )
+        NetworkPolicyEngine.resetForTesting()
+        CfClearanceAuthority.reset()
+        EchRoutingPolicy.resetForTest()
+        NotificationReadCoordinator.clear()
+        PinnedTopicsStore.resetForTest()
+        TopicLastViewedFloorStore.resetForTest()
+    }
+
+    @AfterTest
+    fun tearDown() {
+        NetworkPolicyEngine.resetForTesting()
+        CfClearanceAuthority.reset()
+        EchRoutingPolicy.resetForTest()
+        NotificationReadCoordinator.clear()
+        PinnedTopicsStore.resetForTest()
+        TopicLastViewedFloorStore.resetForTest()
+    }
+
+    @Test
+    fun givenAnonymousChallenge429_whenConfirmedAfterBackoff_thenClassifierClearsWithoutNullLockout() {
+        val classifier = Cf429AdaptiveClassifier()
+        val waitMs = classifier.challengeBackoff(nowMs = 10_000L, target = null, manual = false)
+        assertEquals(30_000L, waitMs)
+        assertFalse(classifier.hasPendingRead(), "null target must not arm a literal \"null\" pending operation")
+        assertTrue(classifier.confirm(target = "GET /latest.json", nowMs = 45_000L))
+        assertFalse(classifier.isBackingOff(nowMs = 45_000L))
+    }
+
+    @Test
+    fun givenHundredsOfRequests_whenCreatingAttemptBudgetAndCallDeadline_thenPureValueBudgetNeverExhaustsHandles() {
+        repeat(600) { idx ->
+            val readBudget = AttemptBudget("GET", maxTransientRetries = 1, maxCfReplays = 1)
+            assertTrue(readBudget.isIdempotent)
+            assertTrue(readBudget.canRetryTransient())
+            assertTrue(readBudget.consumeTransient())
+            assertFalse(readBudget.consumeTransient())
+            assertTrue(readBudget.consumeCfReplay())
+            assertFalse(readBudget.consumeCfReplay())
+
+            val writeBudget = AttemptBudget("POST", maxTransientRetries = 2, maxCfReplays = 1)
+            assertFalse(writeBudget.isIdempotent)
+            assertFalse(writeBudget.consumeTransient())
+
+            val deadline = CallDeadline(budgetMs = 5_000L, startedAtMs = 1_000L + idx)
+            assertEquals(3_500L, deadline.remainingMs(2_500L + idx))
+            assertFalse(deadline.isExpired(2_500L + idx))
+            assertTrue(deadline.isExpired(6_000L + idx))
+        }
+    }
+
+    @Test
+    fun givenActiveReadingTimingBackoff_whenReadingSyncResetOrSeparateInstanceUsed_thenBackoffIsIsolatedAndPreserved() {
+        val backoffA = ReadingTimingBackoff()
+        val backoffB = ReadingTimingBackoff()
+        assertEquals(120_000L, backoffA.record(account = 1L, now = 10_000L))
+        assertEquals(0L, backoffB.remaining(account = 1L, now = 11_000L), "instances must stay isolated")
+
+        assertEquals(
+            120_000L,
+            NativeLindoCoreBridge.callSyncLong(
+                "ug_net_defer_reading_timings",
+                buildJsonObject {
+                    put("scope", "android")
+                    put("sessionGen", 7)
+                    put("nowMs", 20_000L)
+                }
+            )
+        )
+        NetworkPolicyEngine.noteTimingsHealthy()
+        assertEquals(
+            119_000L,
+            NativeLindoCoreBridge.callSyncLong(
+                "ug_net_reading_timings_remaining_ms",
+                buildJsonObject {
+                    put("scope", "android")
+                    put("sessionGen", 7)
+                    put("nowMs", 21_000L)
+                }
+            ),
+            "noteTimingsHealthy must not wipe an active timings backoff"
+        )
+        NetworkPolicyEngine.resetReadingSyncChallengeState()
+        assertEquals(
+            118_000L,
+            NativeLindoCoreBridge.callSyncLong(
+                "ug_net_reading_timings_remaining_ms",
+                buildJsonObject {
+                    put("scope", "android")
+                    put("sessionGen", 7)
+                    put("nowMs", 22_000L)
+                }
+            ),
+            "resetReadingSyncChallengeState must not wipe an active timings backoff"
+        )
+        NativeLindoCoreBridge.requireCallSync(
+            "ug_net_reset_reading_timings",
+            buildJsonObject { put("scope", "android") }
+        )
+    }
+
+    @Test
+    fun givenHealthyClearanceAndAttentionFlag_whenResetForTestingRuns_thenClearanceSurvivesAndAttentionResets() {
+        CfClearanceAuthority.confirmHealthy("cf_live_ticket", nowMs = 10_000L)
+        NetworkPolicyEngine.updateVerifyAttentionNeeded(true)
+        NetworkPolicyEngine.resetForTesting()
+
+        assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
+        val snap = CfClearanceAuthority.snapshot(nowMs = 11_000L)
+        assertTrue(snap.hasHealthyIncumbent)
+        assertEquals("cf_live_ticket", snap.incumbent)
+        // Blank inputs short-circuit cleanly without corrupting state
+        CfClearanceAuthority.confirmHealthy(null, nowMs = 12_000L)
+        CfClearanceAuthority.noteVerifyRotated("   ", nowMs = 12_000L)
+        assertEquals("cf_live_ticket", CfClearanceAuthority.snapshot(nowMs = 12_000L).incumbent)
+    }
+
+    @Test
+    fun givenAndroidErrorCodesAndChromiumVersions_whenClassified_thenLegacyChromeAndAndroidAuthSchemeAreNotDropped() {
+        assertEquals(70, parseChromiumMajorVersion("70.0.0.0"))
+        assertEquals(116, parseChromiumMajorVersion("116-beta.0.1"))
+        assertEquals(0, parseChromiumMajorVersion("invalid"))
+
+        // Android WebView ERROR_UNSUPPORTED_AUTH_SCHEME (-3) is NOT Chromium ERR_ABORTED (-3)
+        assertTrue(
+            AndroidVerificationEnginePolicy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "ERROR_UNSUPPORTED_AUTH_SCHEME",
+                path = "/turnstile/v0/api.js",
+                errorCode = -3
+            )
+        )
+        assertFalse(
+            AndroidVerificationEnginePolicy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "net::ERR_ABORTED",
+                path = "/turnstile/v0/api.js",
+                errorCode = -3
+            )
+        )
+        assertFalse(
+            AndroidVerificationEnginePolicy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "net::ERR_FAILED",
+                path = "/cdn-cgi/challenge-platform/h/g/fo/123",
+                errorCode = -1
+            )
+        )
+    }
+
+    @Test
+    fun givenDeepLinksAndQrPayloads_whenParsed_thenStrictEncodingAndExpiryRulesAreEnforced() {
+        // Plus sign in path is preserved literally, while encoded backslash and illegal URI chars are rejected
+        assertEquals(
+            "https://linux.do/t/c++17/12345",
+            AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/t/c++17/12345")
+        )
+        assertNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/t/foo%5cbar/123"))
+        assertNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/t/bad space/123"))
+        // CJK deep link with 800 Chinese characters (~2400 UTF-8 bytes, < 2048 UTF-16 code units) is allowed
+        val cjkSlug = "测".repeat(800)
+        assertNotNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/t/$cjkSlug/42"))
+
+        // Missing exp, malformed %ZZ, opaque URI, and negative version are rejected
+        assertIs<QrParseResult.Invalid>(
+            QrLoginManager.parsePayload("lindo://qr-login?v=2&k=ak_1&o=otp_1&u=alice", nowMs = 1_000L)
+        )
+        assertIs<QrParseResult.Invalid>(
+            QrLoginManager.parsePayload("lindo://qr-login?v=2&k=ak_%ZZ&o=otp_1&u=alice&exp=0", nowMs = 1_000L)
+        )
+        assertIs<QrParseResult.Invalid>(
+            QrLoginManager.parsePayload("lindo:qr-login?v=2&k=ak_1&o=otp_1&u=alice&exp=0", nowMs = 1_000L)
+        )
+        assertIs<QrParseResult.Invalid>(
+            QrLoginManager.parsePayload("lindo://qr-login?v=-1&k=ak_1&o=otp_1&u=alice&exp=0", nowMs = 1_000L)
+        )
+        val valid = QrLoginManager.parsePayload(
+            QrLoginManager.encodePayload("ak_ok", "otp_ok", "alice", 0L),
+            nowMs = 1_000L
+        )
+        assertIs<QrParseResult.Valid>(valid)
+        assertEquals("alice", valid.payload.username)
+    }
+
+    @Test
+    fun givenHotPathHelpers_whenQueriedRepeatedly_thenCachingBatchingAndLruContractsHold() {
+        // NotificationReadCoordinator batch filter & floor callback short-circuit
+        NotificationReadCoordinator.ensureOwner("alice")
+        NotificationReadCoordinator.acknowledgeSingleRead(101, wasUnreadOnServer = true)
+        assertEquals(setOf(101), NotificationReadCoordinator.filterLocallyReadIds(listOf(-1, 0, 101, 102)))
+
+        var floorLookupCalls = 0
+        NotificationReadCoordinator.overlayNotifications(
+            items = listOf(
+                UserNotificationItem(id = 201, notificationType = 5, read = false, createdAtText = "1m", topicId = 10, postNumber = 2, count = 1, title = "like"),
+                UserNotificationItem(id = 202, notificationType = 2, read = false, createdAtText = "1m", topicId = 11, postNumber = 3, count = 2, title = "grouped"),
+                UserNotificationItem(id = 203, notificationType = 2, read = false, createdAtText = "1m", topicId = 12, postNumber = 4, count = 1, title = "reply")
+            ),
+            confirmedFloorForTopic = {
+                floorLookupCalls++
+                5
+            }
+        )
+        assertEquals(1, floorLookupCalls, "confirmedFloorForTopic must only be called for auto-readable single notifications")
+
+        // PinnedTopicsStore thread-safe pin + resetForTest clears onPersist
+        var persistedCount = 0
+        PinnedTopicsStore.onPersist = { persistedCount++ }
+        PinnedTopicsStore.toggle(topicId = 999, title = "Pin Test", categoryName = "Dev", nowMs = 1_000L)
+        assertTrue(PinnedTopicsStore.isPinned(999))
+        assertEquals(1, persistedCount)
+        PinnedTopicsStore.resetForTest()
+        assertFalse(PinnedTopicsStore.isPinned(999))
+        assertNull(PinnedTopicsStore.onPersist)
+
+        // TopicLastViewedFloorStore touchOnSame=true keeps revisited topic fresh in LRU
+        TopicLastViewedFloorStore.record(1, 5)
+        for (id in 2..TopicLastViewedFloorStore.MAX_ENTRIES) {
+            TopicLastViewedFloorStore.record(id, 1)
+        }
+        TopicLastViewedFloorStore.record(1, 5) // touch same floor
+        TopicLastViewedFloorStore.record(TopicLastViewedFloorStore.MAX_ENTRIES + 1, 1)
+        assertEquals(5, TopicLastViewedFloorStore.get(1), "revisiting same floor must refresh LRU recency")
+        assertNull(TopicLastViewedFloorStore.get(2), "oldest unvisited topic should be evicted")
+
+        // resolveTopicOpenFloor (P3-3): localLastViewedFloor <= 0 does not fall through to serverLastReadFloor
+        assertEquals(
+            null,
+            resolveTopicOpenFloor(
+                explicitTargetFloor = null,
+                isManualRetry = false,
+                bypassCache = false,
+                openTabFloor = null,
+                rememberReadingFloor = true,
+                localLastViewedFloor = 0,
+                serverLastReadFloor = 10,
+                topicHighestPostNumber = 20
+            ).targetFloor
+        )
+
+        // Routing hot paths + FakeIpProbeHistory snapshot caching & close
+        assertTrue(EchRoutingPolicy.shouldMitmHost("linux.do."))
+        assertTrue(EchRoutingPolicy.shouldMitmHost("cdn.ldstatic.com"))
+        assertFalse(EchRoutingPolicy.shouldMitmHost("challenges.cloudflare.com"))
+        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 0, 1)))
+        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(172.toByte(), 19, 0, 2)))
+        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(1, 1, 1, 1)))
+
+        val persistedModes = mutableListOf<String>()
+        assertEquals(EchRoutingMode.FORCE_DIRECT, resolveOrMigrateAndroidRoutingMode(null) { persistedModes += it })
+        assertEquals(listOf("ech_force_direct"), persistedModes)
+        assertEquals(
+            EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false),
+            decideEchGatewayRoute(EchRoutingMode.FORCE_DIRECT, vpnNow = true, hasSysProxy = false, canBindPhys = true)
+        )
+
+        val fakeIp = FakeIpProbeHistory(provisional = true)
+        assertTrue(fakeIp.detected)
+        assertFalse(fakeIp.confirmed)
+        // First PUBLIC immediately discards provisional hint
+        fakeIp.observe(SystemDnsClassification.PUBLIC)
+        assertFalse(fakeIp.detected)
+        assertTrue(fakeIp.confirmed)
+        // Confirmed FAKE_IP requires 2 consecutive PUBLIC observations to clear
+        fakeIp.observe(SystemDnsClassification.FAKE_IP)
+        assertTrue(fakeIp.detected)
+        fakeIp.observe(SystemDnsClassification.PUBLIC)
+        assertTrue(fakeIp.detected)
+        assertTrue(fakeIp.awaitingSecondPublic)
+        fakeIp.observe(SystemDnsClassification.PUBLIC)
+        assertFalse(fakeIp.detected)
+        assertFalse(fakeIp.awaitingSecondPublic)
+        fakeIp.close()
+
+        val ua = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
+        val ch1 = ClientHints.fromUserAgent(ua)
+        val ch2 = ClientHints.fromUserAgent(ua)
+        assertTrue(ch1.isNotEmpty())
+        assertEquals(ch1, ch2)
+    }
+
+    @Test
+    fun givenVerifyCoordinatorPostLoginSettleAndForumUnread_whenDrivenThroughLifecycle_thenStateTransitionsHold() {
+        val leader = assertIs<VerifyJoin.Leader>(
+            NetworkPolicyEngine.verifyCoordinator.joinOrStart(VerifyPresentation.BLOCKING)
+        )
+        assertTrue(NetworkPolicyEngine.verifyCoordinator.snapshot().active)
+        NetworkPolicyEngine.verifyCoordinator.finishFlight(leader.round, passed = true, finalPresentation = VerifyPresentation.BLOCKING)
+        assertFalse(NetworkPolicyEngine.verifyCoordinator.snapshot().active)
+
+        assertEquals(
+            AndroidPostLoginSettlePolicy.Decision.AbortSessionChanged,
+            AndroidPostLoginSettlePolicy.evaluateSettleTick(1_000L, 1_000L, false, sessionStillMatches = false)
+        )
+        assertEquals(
+            AndroidPostLoginSettlePolicy.Decision.Complete("rt_rotated_and_settled"),
+            AndroidPostLoginSettlePolicy.evaluateSettleTick(4_000L, 3_000L, rtRotatedWhileParked = true, sessionStillMatches = true)
+        )
+        assertEquals(
+            AndroidPostLoginSettlePolicy.Decision.Complete("hard_cap_reached"),
+            AndroidPostLoginSettlePolicy.evaluateSettleTick(18_000L, null, rtRotatedWhileParked = false, sessionStillMatches = true)
+        )
+
+        val unread = ForumUnread()
+        unread.session(total = 4, privateMessages = 1)
+        assertEquals(3, unread.counts.value?.notifications)
+        assertEquals(1, unread.counts.value?.privateMessages)
+        unread.inboxPage(
+            rows = listOf(
+                TopicSummary(
+                    id = 88,
+                    title = "PM",
+                    postsCount = 2,
+                    highestPostNumber = 2,
+                    unseen = true,
+                    unreadPosts = 1,
+                    originalPoster = TopicUser(id = 1, username = "u")
+                )
+            ),
+            complete = true,
+            fallback = 3
+        )
+        unread.readThrough(topicId = 88, floor = 2)
+        assertEquals(0, unread.counts.value?.privateMessages)
+        unread.close()
+    }
+}

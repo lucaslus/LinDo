@@ -56,6 +56,13 @@ fn optional_cstr_to_string(ptr: *const c_char) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+pub fn has_webview_executor() -> bool {
+    executor_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some()
+}
+
 /// Registers (or clears when `cmd_cb` is `None`) the host WebView command callback used by FFI hosts.
 /// Returns `0` on success.
 #[no_mangle]

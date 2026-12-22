@@ -58,15 +58,29 @@ export function parseChromiumMajorVersion(rawUaOrVersion: string): number {
   if (trimmed.length === 0) {
     return 0;
   }
-  const uaMatch: RegExpExecArray | null = /(?:Chrome|CriOS)\/(\d+)\./i.exec(trimmed);
-  if (uaMatch !== null) {
-    const n: number = Number(uaMatch[1] ?? '0');
-    return (Number.isFinite(n) && n >= 80 && n <= 300) ? Math.floor(n) : 0;
+  const lower: string = trimmed.toLowerCase();
+  const markers: string[] = ['chrome/', 'crios/'];
+  for (let i = 0; i < markers.length; i++) {
+    const pos: number = lower.indexOf(markers[i]);
+    if (pos >= 0) {
+      const after: string = trimmed.slice(pos + markers[i].length);
+      const m: RegExpExecArray | null = /^(\d+)/.exec(after);
+      if (m !== null) {
+        const n: number = Number(m[1] ?? '0');
+        if (Number.isFinite(n) && n >= 1 && n <= 999) {
+          return Math.floor(n);
+        }
+      }
+      return 0;
+    }
   }
-  const verMatch: RegExpExecArray | null = /^(\d+)\./.exec(trimmed);
-  if (verMatch !== null) {
-    const n: number = Number(verMatch[1] ?? '0');
-    return (Number.isFinite(n) && n >= 80 && n <= 300) ? Math.floor(n) : 0;
+  const firstToken: string = trimmed.split('.')[0] ?? '';
+  const leadMatch: RegExpExecArray | null = /^(\d+)/.exec(firstToken);
+  if (leadMatch !== null) {
+    const n: number = Number(leadMatch[1] ?? '0');
+    if (Number.isFinite(n) && n >= 1 && n <= 999) {
+      return Math.floor(n);
+    }
   }
   return 0;
 }

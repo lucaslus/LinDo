@@ -6,7 +6,12 @@ use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::timeout;
 
-#[cfg(any(target_os = "android", target_os = "macos", all(target_os = "linux", target_env = "ohos")))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    all(target_os = "linux", target_env = "ohos")
+))]
 use std::os::unix::io::AsRawFd;
 #[cfg(target_os = "windows")]
 use std::os::windows::io::AsRawSocket;
@@ -20,7 +25,7 @@ extern "C" {
     ) -> std::os::raw::c_int;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 extern "C" {
     fn setsockopt(
         socket: std::os::raw::c_int,
@@ -31,13 +36,13 @@ extern "C" {
     ) -> std::os::raw::c_int;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MACOS_IPPROTO_IP: std::os::raw::c_int = 0;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MACOS_IP_BOUND_IF: std::os::raw::c_int = 25;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MACOS_IPPROTO_IPV6: std::os::raw::c_int = 41;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MACOS_IPV6_BOUND_IF: std::os::raw::c_int = 125;
 
 #[cfg(target_os = "windows")]
@@ -199,7 +204,7 @@ pub fn can_bind_network(net_handle: u64) -> bool {
             false
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let Ok(if_idx) = u32::try_from(net_handle) else {
             LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
@@ -294,6 +299,7 @@ pub fn can_bind_network(net_handle: u64) -> bool {
     #[cfg(not(any(
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         target_os = "linux"
     )))]
@@ -379,6 +385,7 @@ async fn connect_with_handle(
         not(any(
             target_os = "android",
             target_os = "macos",
+            target_os = "ios",
             target_os = "windows",
             all(target_os = "linux", target_env = "ohos")
         )),
@@ -397,11 +404,11 @@ async fn connect_with_handle(
             return Err(os_err);
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if let Some(handle) = net_handle {
         let if_idx = u32::try_from(handle).map_err(|_| {
             LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid macOS interface index")
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Darwin interface index")
         })?;
         let (level, opt) = if addr.is_ipv4() {
             (MACOS_IPPROTO_IP, MACOS_IP_BOUND_IF)

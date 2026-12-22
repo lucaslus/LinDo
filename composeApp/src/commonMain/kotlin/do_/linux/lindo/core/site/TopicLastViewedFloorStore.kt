@@ -37,7 +37,7 @@ object TopicLastViewedFloorStore {
             buildJsonObject {
                 put("topicId", topicId)
                 put("floor", floor)
-                put("touchOnSame", false)
+                put("touchOnSame", true)
             }
         )
 

@@ -88,6 +88,7 @@ cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --
 ARM_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/arm64-v8a"
 mkdir -p "$ARM_OUT"
 cp "$ROOT_DIR/crates/lindo-core/target/aarch64-linux-android/release/liblindo_core.so" "$ARM_OUT/liblindo_ech.so"
+"$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/liblindo_ech.so"
 cp "$SYSROOT_LIB/aarch64-linux-android/libc++_shared.so" "$ARM_OUT/libc++_shared.so"
 "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/libc++_shared.so"
 
@@ -96,12 +97,14 @@ if [ "$ARM64_ONLY" != "true" ]; then
   X86_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64"
   mkdir -p "$X86_OUT"
   cp "$ROOT_DIR/crates/lindo-core/target/x86_64-linux-android/release/liblindo_core.so" "$X86_OUT/liblindo_ech.so"
+  "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/liblindo_ech.so"
   cp "$SYSROOT_LIB/x86_64-linux-android/libc++_shared.so" "$X86_OUT/libc++_shared.so"
   "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/libc++_shared.so"
 fi
 
 echo "=== Exported JNI & Core symbols (arm64-v8a) ==="
 "$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_ech_NativeEchBridge"
+"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence"
 "$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_core_NativeLindoCoreBridge"
 "$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "lindo_core_"
 echo "=== Output sizes ==="

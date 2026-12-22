@@ -21,11 +21,28 @@ use crate::legacy::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use crate::sync::SafeMutex;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+fn sanitize_cstring(s: &str) -> CString {
+    if s.as_bytes().contains(&0) {
+        CString::new(s.replace('\0', "")).unwrap_or_else(|_| CString::new("").unwrap())
+    } else {
+        CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
+    }
+}
+
+#[inline]
+fn arg_i32_clamped(args: &Value, key: &str, default: i32) -> i32 {
+    args.get(key)
+        .and_then(Value::as_i64)
+        .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+        .unwrap_or(default)
+}
 
 pub type LindoCoreEventCallback = extern "C" fn(
     user_ctx: *mut c_void,
@@ -41,10 +58,14 @@ struct SendUserCtx(*mut c_void);
 unsafe impl Send for SendUserCtx {}
 unsafe impl Sync for SendUserCtx {}
 
-struct NativeFfiHost {
+struct FfiCallbacks {
     user_ctx: SendUserCtx,
     event_cb: LindoCoreEventCallback,
     open_url_cb: Option<LindoCoreOpenUrlCallback>,
+}
+
+struct NativeFfiHost {
+    callbacks: SafeMutex<FfiCallbacks>,
     app_version: Option<String>,
     foreground_visible: AtomicBool,
     engine: Arc<BridgeEngine>,
@@ -52,11 +73,14 @@ struct NativeFfiHost {
 
 impl NativeFfiHost {
     fn invoke_callback(&self, call_id: u64, event_or_error: Option<&str>, payload_json: &str) {
-        let evt_c = event_or_error.and_then(|s| CString::new(s).ok());
-        let payload_c =
-            CString::new(payload_json).unwrap_or_else(|_| CString::new("null").unwrap());
+        let evt_c = event_or_error.map(sanitize_cstring);
+        let payload_c = sanitize_cstring(payload_json);
         let evt_ptr = evt_c.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-        (self.event_cb)(self.user_ctx.0, call_id, evt_ptr, payload_c.as_ptr());
+        let (cb, ctx) = {
+            let guard = self.callbacks.lock().unwrap();
+            (guard.event_cb, guard.user_ctx.0)
+        };
+        cb(ctx, call_id, evt_ptr, payload_c.as_ptr());
     }
 }
 
@@ -67,11 +91,15 @@ impl CoreHostBackend for NativeFfiHost {
     }
 
     fn open_external_url(&self, url: &str) -> Result<(), String> {
-        let Some(cb) = self.open_url_cb else {
+        let (open_url_cb, ctx) = {
+            let guard = self.callbacks.lock().unwrap();
+            (guard.open_url_cb, guard.user_ctx.0)
+        };
+        let Some(cb) = open_url_cb else {
             return Err("未配置系统浏览器打开回调".to_string());
         };
         let url_c = CString::new(url).map_err(|_| "无效的授权链接".to_string())?;
-        let rc = cb(self.user_ctx.0, url_c.as_ptr());
+        let rc = cb(ctx, url_c.as_ptr());
         if rc == 0 {
             Ok(())
         } else {
@@ -168,40 +196,49 @@ pub extern "C" fn lindo_core_start(
     event_cb: Option<LindoCoreEventCallback>,
     open_url_cb: Option<LindoCoreOpenUrlCallback>,
 ) -> i32 {
-    let Some(event_cb) = event_cb else {
-        return -1;
-    };
-    if NATIVE_FFI_HOST.get().is_some() {
-        return 0;
-    }
-    if let Some(dir) = cstr_to_string(app_data_dir_utf8)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        set_lindo_home_dir(PathBuf::from(dir));
-    }
-    let rt_handle = ensure_tokio_runtime_handle();
-    register_tokio_handle(rt_handle);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(event_cb) = event_cb else {
+            return -1;
+        };
+        if let Some(existing) = NATIVE_FFI_HOST.get() {
+            let mut guard = existing.callbacks.lock().unwrap();
+            guard.user_ctx = SendUserCtx(user_ctx);
+            guard.event_cb = event_cb;
+            guard.open_url_cb = open_url_cb;
+            return 0;
+        }
+        if let Some(dir) = cstr_to_string(app_data_dir_utf8)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            set_lindo_home_dir(PathBuf::from(dir));
+        }
+        let rt_handle = ensure_tokio_runtime_handle();
+        register_tokio_handle(rt_handle);
 
-    let initial_state = load_or_migrate_state();
-    let engine = BridgeEngine::new(initial_state);
-    let app_version = cstr_to_string(app_version_utf8)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        let initial_state = load_or_migrate_state();
+        let engine = BridgeEngine::new(initial_state);
+        let app_version = cstr_to_string(app_version_utf8)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
-    let ffi_host = Arc::new(NativeFfiHost {
-        user_ctx: SendUserCtx(user_ctx),
-        event_cb,
-        open_url_cb,
-        app_version,
-        foreground_visible: AtomicBool::new(true),
-        engine,
-    });
-    let _ = NATIVE_FFI_HOST.set(Arc::clone(&ffi_host));
-    let host_handle = CoreHostHandle::from_arc(ffi_host);
-    BridgeEngine::bind_core_host(host_handle);
-    crate::bridge::enable_high_refresh();
-    0
+        let ffi_host = Arc::new(NativeFfiHost {
+            callbacks: SafeMutex::new(FfiCallbacks {
+                user_ctx: SendUserCtx(user_ctx),
+                event_cb,
+                open_url_cb,
+            }),
+            app_version,
+            foreground_visible: AtomicBool::new(true),
+            engine,
+        });
+        let _ = NATIVE_FFI_HOST.set(Arc::clone(&ffi_host));
+        let host_handle = CoreHostHandle::from_arc(ffi_host);
+        BridgeEngine::bind_core_host(host_handle);
+        crate::bridge::enable_high_refresh();
+        0
+    }))
+    .unwrap_or(-99)
 }
 
 #[derive(Deserialize)]
@@ -714,69 +751,102 @@ pub extern "C" fn lindo_core_invoke(
     cmd_utf8: *const c_char,
     args_json_utf8: *const c_char,
 ) -> i32 {
-    let (Some(ffi_host), Some(host_handle)) =
-        (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
-    else {
-        return -1;
-    };
-    let Some(cmd) = cstr_to_string(cmd_utf8) else {
-        return -2;
-    };
-    let args: Value = cstr_to_string(args_json_utf8)
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_else(|| json!({}));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (Some(ffi_host), Some(host_handle)) =
+            (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
+        else {
+            return -1;
+        };
+        let Some(cmd) = cstr_to_string(cmd_utf8) else {
+            return -2;
+        };
+        let args: Value = match cstr_to_string(args_json_utf8) {
+            None => json!({}),
+            Some(raw) if raw.trim().is_empty() => json!({}),
+            Some(raw) => match serde_json::from_str(&raw) {
+                Ok(val) => val,
+                Err(err) => {
+                    ffi_host.invoke_callback(
+                        call_id,
+                        Some(&format!("invalid args_json: {err}")),
+                        "null",
+                    );
+                    return -3;
+                }
+            },
+        };
 
-    spawn_async(async move {
-        match dispatch_ffi_command(&host_handle, &ffi_host.engine, &cmd, args).await {
-            Ok(val) => {
-                let text = serde_json::to_string(&val).unwrap_or_else(|_| "null".to_string());
-                ffi_host.invoke_callback(call_id, None, &text);
+        spawn_async(async move {
+            match dispatch_ffi_command(&host_handle, &ffi_host.engine, &cmd, args).await {
+                Ok(val) => {
+                    let text = serde_json::to_string(&val).unwrap_or_else(|_| "null".to_string());
+                    ffi_host.invoke_callback(call_id, None, &text);
+                }
+                Err(err) => {
+                    ffi_host.invoke_callback(call_id, Some(&err), "null");
+                }
             }
-            Err(err) => {
-                ffi_host.invoke_callback(call_id, Some(&err), "null");
-            }
-        }
-    });
-    0
+        });
+        0
+    }))
+    .unwrap_or(-99)
 }
 
 #[no_mangle]
 pub extern "C" fn lindo_core_set_foreground(active: i32) {
-    let is_active = active != 0;
-    if let Some(ffi_host) = NATIVE_FFI_HOST.get() {
-        ffi_host
-            .foreground_visible
-            .store(is_active, Ordering::Release);
-    }
-    crate::bridge::set_main_window_active(is_active);
-    if let (Some(ffi_host), Some(host_handle)) =
-        (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
-    {
-        let now_ms = now_epoch_ms();
-        spawn_async(async move {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let is_active = active != 0;
+        if let Some(ffi_host) = NATIVE_FFI_HOST.get() {
             ffi_host
-                .engine
-                .handle_foreground_transition(&host_handle, is_active, now_ms)
-                .await;
-        });
-    }
+                .foreground_visible
+                .store(is_active, Ordering::Release);
+        }
+        crate::bridge::set_main_window_active(is_active);
+        if let (Some(ffi_host), Some(host_handle)) =
+            (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
+        {
+            let now_ms = now_epoch_ms();
+            spawn_async(async move {
+                ffi_host
+                    .engine
+                    .handle_foreground_transition(&host_handle, is_active, now_ms)
+                    .await;
+            });
+        }
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn lindo_core_notify_ui_activity(activity_json_utf8: *const c_char) {
-    let (Some(ffi_host), Some(host_handle)) = (NATIVE_FFI_HOST.get(), global_core_host()) else {
-        return;
-    };
-    let Some(raw) = cstr_to_string(activity_json_utf8) else {
-        return;
-    };
-    if let Ok(payload) = serde_json::from_str::<UiActivityEventPayload>(&raw) {
-        ffi_host.engine.handle_ui_activity_event(host_handle, payload);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (Some(ffi_host), Some(host_handle)) = (NATIVE_FFI_HOST.get(), global_core_host())
+        else {
+            return;
+        };
+        let Some(raw) = cstr_to_string(activity_json_utf8) else {
+            return;
+        };
+        if let Ok(payload) = serde_json::from_str::<UiActivityEventPayload>(&raw) {
+            ffi_host.engine.handle_ui_activity_event(host_handle, payload);
+        }
+    }));
 }
 
 pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
-    let args: Value = serde_json::from_str(args_json).unwrap_or_else(|_| json!({}));
+    let args: Value = if args_json.trim().is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str(args_json) {
+            Ok(v) => v,
+            Err(err) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("invalid args_json: {err}")
+                }))
+                .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"invalid args_json\"}".to_string());
+            }
+        }
+    };
 
     let out = match cmd {
         "is_qr_login_uri" => {
@@ -785,10 +855,14 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
         }
         "parse_qr_login_uri" => {
             let uri = args.get("uri").and_then(Value::as_str).unwrap_or_default();
-            let now = args
-                .get("nowMs")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(now_epoch_ms);
+            let now = match args.get("nowMs") {
+                Some(v) => v
+                    .as_i64()
+                    .map(|n| n.max(0) as u64)
+                    .or_else(|| v.as_u64())
+                    .unwrap_or_else(now_epoch_ms),
+                None => now_epoch_ms(),
+            };
             match parse_qr_login_uri(uri, now) {
                 Ok(payload) => json!({ "ok": true, "value": payload }),
                 Err(err) => json!({ "ok": false, "error": err }),
@@ -828,7 +902,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
         }
         "chat_read_ack_local" => {
             let username = args.get("username").and_then(Value::as_str);
-            let channel_id = args.get("channelId").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let channel_id = arg_i32_clamped(&args, "channelId", 0);
             let through_message_id = args
                 .get("throughMessageId")
                 .and_then(Value::as_i64)
@@ -848,7 +922,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
         }
         "chat_read_confirm_server" => {
             let username = args.get("username").and_then(Value::as_str);
-            let channel_id = args.get("channelId").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let channel_id = arg_i32_clamped(&args, "channelId", 0);
             let through_message_id = args
                 .get("throughMessageId")
                 .and_then(Value::as_i64)
@@ -860,7 +934,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
         }
         "chat_read_discard_pending" => {
             let username = args.get("username").and_then(Value::as_str);
-            let channel_id = args.get("channelId").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let channel_id = arg_i32_clamped(&args, "channelId", 0);
             let mut guard = global_chat_read_coordinator().lock().unwrap();
             let changed = guard.discard_pending_channel(username, channel_id);
             let exported = changed.then(|| guard.export());
@@ -919,7 +993,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             json!({ "ok": true, "value": { "changed": changed, "exported": exported } })
         }
         "notif_read_ack_single" => {
-            let id = args.get("id").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let id = arg_i32_clamped(&args, "id", 0);
             let was_unread = args
                 .get("wasUnreadOnServer")
                 .and_then(Value::as_bool)
@@ -944,14 +1018,14 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             json!({ "ok": true, "value": { "changed": changed, "exported": exported } })
         }
         "notif_read_confirm_server" => {
-            let id = args.get("id").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let id = arg_i32_clamped(&args, "id", 0);
             let mut guard = global_notification_read_coordinator().lock().unwrap();
             let changed = guard.on_server_mark_read_confirmed(id);
             let exported = changed.then(|| guard.export());
             json!({ "ok": true, "value": { "changed": changed, "exported": exported } })
         }
         "notif_read_discard_pending" => {
-            let id = args.get("id").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let id = arg_i32_clamped(&args, "id", 0);
             let mut guard = global_notification_read_coordinator().lock().unwrap();
             let changed = guard.discard_pending_id(id);
             let exported = changed.then(|| guard.export());
@@ -990,18 +1064,12 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             })
         }
         "notif_read_adjust_unread" => {
-            let server_reported = args
-                .get("serverReportedUnread")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
+            let server_reported = arg_i32_clamped(&args, "serverReportedUnread", 0);
             let guard = global_notification_read_coordinator().lock().unwrap();
             json!({ "ok": true, "value": guard.adjust_external_server_unread_count(server_reported) })
         }
         "notif_read_resolve_unread" => {
-            let prev_cached = args
-                .get("previousCachedCount")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
+            let prev_cached = arg_i32_clamped(&args, "previousCachedCount", 0);
             let page_size_limit = args
                 .get("pageSizeLimit")
                 .and_then(Value::as_u64)
@@ -1057,9 +1125,29 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             json!({ "ok": true, "value": guard.snapshot_pending_ids() })
         }
         "notif_read_is_locally_read" => {
-            let id = args.get("id").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let id = arg_i32_clamped(&args, "id", 0);
             let guard = global_notification_read_coordinator().lock().unwrap();
             json!({ "ok": true, "value": guard.is_locally_read(id) })
+        }
+        "notif_read_filter_locally_read" => {
+            let ids: Vec<i32> = args
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.as_i64()
+                                .map(|n| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let guard = global_notification_read_coordinator().lock().unwrap();
+            let matched: Vec<i32> = ids
+                .into_iter()
+                .filter(|&id| id > 0 && guard.is_locally_read(id))
+                .collect();
+            json!({ "ok": true, "value": matched })
         }
         "notif_read_export" => {
             let guard = global_notification_read_coordinator().lock().unwrap();
@@ -1099,12 +1187,16 @@ pub extern "C" fn lindo_core_call_sync(
     cmd_utf8: *const c_char,
     args_json_utf8: *const c_char,
 ) -> *mut c_char {
-    let cmd = cstr_to_string(cmd_utf8).unwrap_or_default();
-    let args_str = cstr_to_string(args_json_utf8).unwrap_or_else(|| "{}".to_string());
-    let serialized = call_sync_str(&cmd, &args_str);
-    CString::new(serialized)
-        .map(CString::into_raw)
-        .unwrap_or(ptr::null_mut())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cmd = cstr_to_string(cmd_utf8).unwrap_or_default();
+        let args_str = cstr_to_string(args_json_utf8).unwrap_or_else(|| "{}".to_string());
+        let serialized = call_sync_str(&cmd, &args_str);
+        sanitize_cstring(&serialized).into_raw()
+    }))
+    .unwrap_or_else(|_| {
+        sanitize_cstring("{\"ok\":false,\"error\":\"internal panic in lindo_core_call_sync\"}")
+            .into_raw()
+    })
 }
 
 /// Releases an owned C string previously returned by [`lindo_core_call_sync`].
@@ -1117,9 +1209,11 @@ pub extern "C" fn lindo_core_call_sync(
 ///   [`LindoCoreOpenUrlCallback`] or pointers allocated outside Rust's allocator.
 #[no_mangle]
 pub unsafe extern "C" fn lindo_core_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        let _ = unsafe { CString::from_raw(ptr) };
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !ptr.is_null() {
+            let _ = unsafe { CString::from_raw(ptr) };
+        }
+    }));
 }
 
 #[cfg(test)]

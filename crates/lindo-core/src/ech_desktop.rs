@@ -13,7 +13,8 @@ use std::ffi::c_char;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use crate::sync::SafeMutex as Mutex;
+use std::sync::{Condvar, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1237,10 +1238,10 @@ pub fn windows_webview_proxy_args(_initial_mode: &str) -> Option<(String, std::p
 }
 
 pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
-    let _guard = reconcile_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = reconcile_mutex().lock().unwrap();
     let prev_mode = last_snapshot_lock()
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap()
         .mode
         .clone();
     let mode_changed = !prev_mode.is_empty() && prev_mode != mode.as_str();

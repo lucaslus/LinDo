@@ -39,6 +39,7 @@ data class PinnedTopicEntry(
  */
 object PinnedTopicsStore {
     internal const val MAX_ITEMS = 20
+    private val lock = Any()
 
     var entries by mutableStateOf<List<PinnedTopicEntry>>(emptyList())
         private set
@@ -78,12 +79,9 @@ object PinnedTopicsStore {
         )
 
     fun isPinned(topicId: Int): Boolean {
-        // Read Compose snapshot state so @Composable callers recompose when entries change.
-        entries
-        return NativeLindoCoreBridge.callSyncBool(
-            "ug_pinned_is_pinned",
-            buildJsonObject { put("topicId", topicId) }
-        )
+        if (topicId <= 0) return false
+        // Read Compose snapshot state directly (kept in lockstep with Rust under `lock`); 0 JNI calls per recomposition.
+        return entries.any { it.topicId == topicId }
     }
 
     fun toggle(
@@ -99,25 +97,27 @@ object PinnedTopicsStore {
         opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_toggle",
-            buildJsonObject {
-                put("topicId", topicId)
-                put("title", title)
-                put("categoryName", categoryName)
-                put("nowMs", nowMs)
-                put("categoryColorHex", categoryColorHex)
-                put("categoryRestricted", categoryRestricted)
-                put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
-                put("authorUsername", authorUsername)
-                put("authorAvatarTemplate", authorAvatarTemplate)
-                put("opVerified", opVerified)
-            }
-        )
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-        persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
-        return res["nowPinned"]?.jsonPrimitive?.booleanOrNull ?: false
+        return synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_toggle",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("title", title)
+                    put("categoryName", categoryName)
+                    put("nowMs", nowMs)
+                    put("categoryColorHex", categoryColorHex)
+                    put("categoryRestricted", categoryRestricted)
+                    put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+                    put("authorUsername", authorUsername)
+                    put("authorAvatarTemplate", authorAvatarTemplate)
+                    put("opVerified", opVerified)
+                }
+            )
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+            persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            res["nowPinned"]?.jsonPrimitive?.booleanOrNull ?: false
+        }
     }
 
     fun pin(
@@ -133,26 +133,28 @@ object PinnedTopicsStore {
         opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_pin",
-            buildJsonObject {
-                put("topicId", topicId)
-                put("title", title)
-                put("categoryName", categoryName)
-                put("nowMs", nowMs)
-                put("categoryColorHex", categoryColorHex)
-                put("categoryRestricted", categoryRestricted)
-                put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
-                put("authorUsername", authorUsername)
-                put("authorAvatarTemplate", authorAvatarTemplate)
-                put("opVerified", opVerified)
-            }
-        )
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-        val encoded = res["encoded"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull ?: return false
-        persistSafe(encoded)
-        return true
+        return synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_pin",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("title", title)
+                    put("categoryName", categoryName)
+                    put("nowMs", nowMs)
+                    put("categoryColorHex", categoryColorHex)
+                    put("categoryRestricted", categoryRestricted)
+                    put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+                    put("authorUsername", authorUsername)
+                    put("authorAvatarTemplate", authorAvatarTemplate)
+                    put("opVerified", opVerified)
+                }
+            )
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+            val encoded = res["encoded"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull ?: return@synchronized false
+            persistSafe(encoded)
+            true
+        }
     }
 
     fun updateMetadataIfPinned(
@@ -167,87 +169,97 @@ object PinnedTopicsStore {
         opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_update_meta",
-            buildJsonObject {
-                put("topicId", topicId)
-                put("title", title)
-                put("categoryName", categoryName)
-                put("categoryColorHex", categoryColorHex)
-                put("categoryRestricted", categoryRestricted)
-                put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
-                put("authorUsername", authorUsername)
-                put("authorAvatarTemplate", authorAvatarTemplate)
-                put("opVerified", opVerified)
-            }
-        )
-        val updated = res["updated"]?.jsonPrimitive?.booleanOrNull ?: false
-        if (!updated) return false
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-        persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
-        return true
+        return synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_update_meta",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("title", title)
+                    put("categoryName", categoryName)
+                    put("categoryColorHex", categoryColorHex)
+                    put("categoryRestricted", categoryRestricted)
+                    put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+                    put("authorUsername", authorUsername)
+                    put("authorAvatarTemplate", authorAvatarTemplate)
+                    put("opVerified", opVerified)
+                }
+            )
+            val updated = res["updated"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!updated) return@synchronized false
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+            persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            true
+        }
     }
 
     fun unpin(topicId: Int): Boolean {
         if (topicId <= 0) return false
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_unpin",
-            buildJsonObject { put("topicId", topicId) }
-        )
-        val removed = res["removed"]?.jsonPrimitive?.booleanOrNull ?: false
-        if (!removed) return false
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-        persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
-        return true
+        return synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_unpin",
+                buildJsonObject { put("topicId", topicId) }
+            )
+            val removed = res["removed"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!removed) return@synchronized false
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+            persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            true
+        }
     }
 
     fun move(topicId: Int, moveUp: Boolean): Boolean {
         if (topicId <= 0) return false
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_move",
-            buildJsonObject {
-                put("topicId", topicId)
-                put("moveUp", moveUp)
-            }
-        )
-        val moved = res["moved"]?.jsonPrimitive?.booleanOrNull ?: false
-        if (!moved) return false
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-        persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
-        return true
-    }
-
-    fun export(): String = NativeLindoCoreBridge.callSyncString("ug_pinned_export")
-
-    fun restore(encoded: String?) {
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_restore",
-            buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
-        )
-        val nextEntries = decodeEntries(res["entries"]?.jsonArray)
-        runUiSafeStateWrite { entries = nextEntries }
-    }
-
-    fun clear(persist: Boolean = true) {
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_pinned_clear",
-            buildJsonObject { put("persist", persist) }
-        )
-        runUiSafeStateWrite { entries = emptyList() }
-        if (res["shouldPersist"]?.jsonPrimitive?.booleanOrNull == true) {
-            persistSafe("")
+        return synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_move",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("moveUp", moveUp)
+                }
+            )
+            val moved = res["moved"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!moved) return@synchronized false
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+            persistSafe(res["encoded"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            true
         }
     }
 
-    internal fun resetForTest() {
-        NativeLindoCoreBridge.requireCallSync(
-            "ug_pinned_clear",
-            buildJsonObject { put("persist", false) }
-        )
-        runUiSafeStateWrite { entries = emptyList() }
-        onPersist = null
+    fun export(): String = synchronized(lock) {
+        NativeLindoCoreBridge.callSyncString("ug_pinned_export")
+    }
+
+    fun restore(encoded: String?) {
+        synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_restore",
+                buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
+            )
+            val nextEntries = decodeEntries(res["entries"]?.jsonArray)
+            runUiSafeStateWrite { entries = nextEntries }
+        }
+    }
+
+    fun clear(persist: Boolean = true) {
+        synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_pinned_clear",
+                buildJsonObject { put("persist", persist) }
+            )
+            runUiSafeStateWrite { entries = emptyList() }
+            if (res["shouldPersist"]?.jsonPrimitive?.booleanOrNull == true) {
+                persistSafe("")
+            }
+        }
+    }
+
+    fun resetForTest() {
+        synchronized(lock) {
+            onPersist = null
+            clear(persist = false)
+        }
     }
 }

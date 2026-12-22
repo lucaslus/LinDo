@@ -35,6 +35,13 @@ void lindo_ech_free_string(char* ptr);
 }
 
 static std::string ReadStringArg(napi_env env, napi_value value) {
+    if (value == nullptr) {
+        return "";
+    }
+    napi_valuetype val_type = napi_undefined;
+    if (napi_typeof(env, value, &val_type) != napi_ok || val_type != napi_string) {
+        return "";
+    }
     size_t len = 0;
     if (napi_get_value_string_utf8(env, value, nullptr, 0, &len) != napi_ok || len == 0) {
         return "";
@@ -300,11 +307,28 @@ uint64_t ReadUInt64Arg(napi_env env, napi_value value) {
     return 0ULL;
 }
 
-void ReleaseTsfnLocked(napi_threadsafe_function* slot) {
-    if (slot != nullptr && *slot != nullptr) {
-        napi_release_threadsafe_function(*slot, napi_tsfn_abort);
-        *slot = nullptr;
+void ReleaseTsfnUnlocked(napi_threadsafe_function tsfn) {
+    if (tsfn != nullptr) {
+        napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
     }
+}
+
+void CleanupCoreTsfns(void* /*arg*/) {
+    napi_threadsafe_function old_event = nullptr;
+    napi_threadsafe_function old_open_url = nullptr;
+    napi_threadsafe_function old_webview = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
+        old_event = g_core_event_tsfn;
+        old_open_url = g_core_open_url_tsfn;
+        old_webview = g_core_webview_tsfn;
+        g_core_event_tsfn = nullptr;
+        g_core_open_url_tsfn = nullptr;
+        g_core_webview_tsfn = nullptr;
+    }
+    ReleaseTsfnUnlocked(old_event);
+    ReleaseTsfnUnlocked(old_open_url);
+    ReleaseTsfnUnlocked(old_webview);
 }
 
 void CallCoreEventJs(napi_env env, napi_value js_cb, void* /*context*/, void* data) {
@@ -470,19 +494,40 @@ static napi_value StartCore(napi_env env, napi_callback_info info) {
         napi_threadsafe_function open_url_tsfn = argc >= 4
             ? CreateTsfn(env, args[3], "lindo_core_open_url", CallCoreOpenUrlJs)
             : nullptr;
+        napi_threadsafe_function old_event = nullptr;
+        napi_threadsafe_function old_open_url = nullptr;
         {
             std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-            ReleaseTsfnLocked(&g_core_event_tsfn);
-            ReleaseTsfnLocked(&g_core_open_url_tsfn);
+            old_event = g_core_event_tsfn;
+            old_open_url = g_core_open_url_tsfn;
             g_core_event_tsfn = event_tsfn;
             g_core_open_url_tsfn = open_url_tsfn;
         }
+        ReleaseTsfnUnlocked(old_event);
+        ReleaseTsfnUnlocked(old_open_url);
         rc = lindo_core_start(
             data_dir.c_str(),
             version.c_str(),
             nullptr,
             event_tsfn != nullptr ? OnCoreEvent : nullptr,
             open_url_tsfn != nullptr ? OnCoreOpenUrl : nullptr);
+        if (rc < 0) {
+            napi_threadsafe_function fail_event = nullptr;
+            napi_threadsafe_function fail_open_url = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
+                if (g_core_event_tsfn == event_tsfn) {
+                    fail_event = g_core_event_tsfn;
+                    g_core_event_tsfn = nullptr;
+                }
+                if (g_core_open_url_tsfn == open_url_tsfn) {
+                    fail_open_url = g_core_open_url_tsfn;
+                    g_core_open_url_tsfn = nullptr;
+                }
+            }
+            ReleaseTsfnUnlocked(fail_event);
+            ReleaseTsfnUnlocked(fail_open_url);
+        }
     }
     napi_value out = nullptr;
     napi_create_int32(env, rc, &out);
@@ -557,14 +602,27 @@ static napi_value RegisterCoreWebViewExecutor(napi_env env, napi_callback_info i
     napi_threadsafe_function wv_tsfn = argc >= 1
         ? CreateTsfn(env, args[0], "lindo_core_webview", CallCoreWebViewJs)
         : nullptr;
+    napi_threadsafe_function old_wv = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-        ReleaseTsfnLocked(&g_core_webview_tsfn);
+        old_wv = g_core_webview_tsfn;
         g_core_webview_tsfn = wv_tsfn;
     }
+    ReleaseTsfnUnlocked(old_wv);
     int32_t rc = lindo_core_register_webview_executor(
         nullptr,
         wv_tsfn != nullptr ? OnCoreWebViewCommand : nullptr);
+    if (rc < 0) {
+        napi_threadsafe_function fail_wv = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
+            if (g_core_webview_tsfn == wv_tsfn) {
+                fail_wv = g_core_webview_tsfn;
+                g_core_webview_tsfn = nullptr;
+            }
+        }
+        ReleaseTsfnUnlocked(fail_wv);
+    }
     napi_value out = nullptr;
     napi_create_int32(env, rc, &out);
     return out;
@@ -617,6 +675,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "completeCoreWebViewCommand", nullptr, CompleteCoreWebViewCommand, nullptr, nullptr, nullptr, napi_default, nullptr }
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+    napi_add_env_cleanup_hook(env, CleanupCoreTsfns, nullptr);
     return exports;
 }
 EXTERN_C_END

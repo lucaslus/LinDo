@@ -1154,6 +1154,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property NSInteger lastMainFrameHttpStatus;
 @property BOOL lastMainFrameWasCfChallenge;
 @property BOOL lastMainFrameOriginCommitted;
+@property BOOL documentPending;
 @property BOOL userReloading;
 @property NSUInteger reloadEpoch;
 @property NSUInteger postChallengeNavs;
@@ -1272,6 +1273,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         _lastMainFrameHttpStatus = 0;
         _lastMainFrameWasCfChallenge = NO;
         _lastMainFrameOriginCommitted = NO;
+        _documentPending = NO;
         _userReloading = NO;
         _reloadEpoch = 0;
         _postChallengeNavs = 0;
@@ -1588,7 +1590,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
 }
 - (void)setVerifyMask:(BOOL)visible dark:(BOOL)dark message:(NSString *)msg {
-    _maskVisibleState = visible && self.panel.isVisible && !self.loginModeState && !self.showingForumConnection;
+    _maskVisibleState = visible && self.panel.isVisible && !self.loginModeState &&
+        (!self.showingForumConnection || self.challengeOriginReached || self.postChallengeNavs > 0);
     _maskDarkState = dark;
     if (!visible) {
         _lastPostChallengeNavAt = 0.0;
@@ -1600,6 +1603,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)parkHiddenFrame {
     lindoCancelProtectedRequest(_web);
+    _documentPending = NO;
     if (_panel && _panel.isVisible) return;
     if (_web.superview) {
         [_web removeFromSuperview];
@@ -1608,6 +1612,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)hide {
     _maskVisibleState = NO;
+    _documentPending = NO;
     _loginModeState = NO;
     _showingForumConnection = NO;
     _rescueBtnVisible = NO;
@@ -1718,6 +1723,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)nav {
     self.activeMainNavigation = nav;
+    self.documentPending = YES;
     self.navigationError = nil;
     self.processTerminated = NO;
     self.lastMainFrameHttpStatus = 0;
@@ -1729,6 +1735,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)nav {
     if (nav != self.activeMainNavigation) return;
+    self.documentPending = NO;
     self.userReloading = NO;
     NSString *host = webView.URL.host ?: @"";
     if (isForumHost(host) && !self.lastMainFrameWasCfChallenge &&
@@ -1773,6 +1780,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)nav {
     if (nav != self.activeMainNavigation) return;
+    self.documentPending = NO;
     if (_progress) [_progress stopAnimation:nil];
     if (gWebKitEchProxyPort > 0) {
         // Clear any HSTS/Alt-Svc entry that an inherited pre-switch keep-alive socket may have written.
@@ -1801,6 +1809,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (_progress) [_progress stopAnimation:nil];
     self.processTerminated = YES;
+    self.documentPending = NO;
     BOOL isHidden = (!_panel || !_panel.isVisible);
     self.pendingHiddenRecoveryNeutralize = isHidden;
     if (gEventReply) {
@@ -1834,7 +1843,12 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         self.retriedHstsSslOnce = NO;
         __weak typeof(self) weakSelf = self;
         lindoLoadProtectedRequest(webView, [NSURLRequest requestWithURL:recoverUrl], ^(WKNavigation *navigation, NSError *error) {
-            if (navigation) weakSelf.activeMainNavigation = navigation;
+            if (navigation && !error) {
+                weakSelf.activeMainNavigation = navigation;
+                weakSelf.documentPending = YES;
+            } else {
+                weakSelf.documentPending = NO;
+            }
             if (error && error.code != NSURLErrorCancelled) [weakSelf failNavigation:error];
         });
     }
@@ -1857,15 +1871,25 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     lindoPurgeWebKitHstsAndAltSvc(webView.configuration.websiteDataStore, ^{
         LindoBridgeHost *strongSelf = weakSelf;
         WKWebView *strongWeb = weakWeb;
-        if (!strongSelf || !strongWeb || gWebKitEchProxyPort == 0) return;
+        if (!strongSelf) return;
+        if (!strongWeb || gWebKitEchProxyPort == 0) {
+            strongSelf.documentPending = NO;
+            return;
+        }
         lindoLoadProtectedRequest(strongWeb, [NSURLRequest requestWithURL:targetUrl], ^(WKNavigation *navigation, NSError *loadErr) {
-            if (navigation) strongSelf.activeMainNavigation = navigation;
-            if (loadErr && loadErr.code != NSURLErrorCancelled) [strongSelf failNavigation:loadErr];
+            if (navigation && !loadErr) {
+                strongSelf.activeMainNavigation = navigation;
+                strongSelf.documentPending = YES;
+            } else {
+                strongSelf.documentPending = NO;
+                if (loadErr && loadErr.code != NSURLErrorCancelled) [strongSelf failNavigation:loadErr];
+            }
         });
     });
     return YES;
 }
 - (void)failNavigation:(NSError *)error {
+    self.documentPending = NO;
     if (_progress) [_progress stopAnimation:nil];
     self.pendingHiddenRecoveryNeutralize = NO;
     if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
@@ -2754,6 +2778,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             sendReply(callback, request, @{
                 @"cancelled": @(gHost.cancelled),
                 @"loading": @(gHost.web.loading),
+                @"documentPending": @(gHost.documentPending),
                 @"processTerminated": @(gHost.processTerminated),
                 @"origin404": @(gHost.challengeOriginReached),
                 @"interactiveRequired": @(gHost.challengeInteractiveRequired),
@@ -2795,6 +2820,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.lastMainFrameHttpStatus = 0;
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;
+            gHost.documentPending = NO;
             gHost.postChallengeNavs = 0;
             gHost.mainFrameChallengeCount = 0;
             gHost.lastPostChallengeNavAt = 0.0;
@@ -2816,7 +2842,12 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             }
             lindoLoadProtectedRequest(gHost.web, [NSURLRequest requestWithURL:url],
                 ^(WKNavigation *navigation, NSError *error) {
-                if (navigation) gHost.activeMainNavigation = navigation;
+                if (navigation && !error) {
+                    gHost.activeMainNavigation = navigation;
+                    gHost.documentPending = ![url.absoluteString isEqualToString:@"about:blank"];
+                } else {
+                    gHost.documentPending = NO;
+                }
                 if (error && error.code != NSURLErrorCancelled) [gHost failNavigation:error];
                 sendReply(callback, request, error ? nil : @{}, error.localizedDescription);
             });

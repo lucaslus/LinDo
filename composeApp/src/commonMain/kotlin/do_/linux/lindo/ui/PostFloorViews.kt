@@ -798,28 +798,37 @@ internal fun PostInlineChildRepliesSection(
         if (loadingRemoteReplies) {
             val useBackgroundLane = !manualRetryRequested
             manualRetryRequested = false
-            val updatedEntry = try {
-                val fetched = LinuxDoRepository.fetchPostReplies(
-                    postId = post.id,
-                    topicId = post.topicId,
-                    background = useBackgroundLane
-                )
-                InlineReplyResult(
-                    count = post.replyCount,
-                    posts = mergeInlineReplyPosts(fetched, cache[post.id]?.posts.orEmpty())
+            val fetchedResult = try {
+                Result.success(
+                    LinuxDoRepository.fetchPostReplies(
+                        postId = post.id,
+                        topicId = post.topicId,
+                        background = useBackgroundLane
+                    )
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                InlineReplyResult(
-                    count = post.replyCount,
-                    posts = cache[post.id]?.posts.orEmpty(),
-                    error = error.message ?: "回复加载失败",
-                    isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
-                )
+                Result.failure(error)
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                cache[post.id] = updatedEntry
+                val existingPosts = cache[post.id]?.posts.orEmpty()
+                cache[post.id] = fetchedResult.fold(
+                    onSuccess = { fetched ->
+                        InlineReplyResult(
+                            count = post.replyCount,
+                            posts = mergeInlineReplyPosts(fetched, existingPosts)
+                        )
+                    },
+                    onFailure = { error ->
+                        InlineReplyResult(
+                            count = post.replyCount,
+                            posts = existingPosts,
+                            error = error.message ?: "回复加载失败",
+                            isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
+                        )
+                    }
+                )
             }
         }
     }

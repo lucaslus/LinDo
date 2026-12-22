@@ -51,6 +51,7 @@ object ChatReadCoordinator {
 
     @Synchronized
     fun acknowledgeLocalRead(username: String?, channelId: Int, throughMessageId: Long): Boolean {
+        if (channelId <= 0 || throughMessageId <= 0L) return false
         val res = NativeLindoCoreBridge.callSyncObject(
             "chat_read_ack_local",
             buildJsonObject {
@@ -65,6 +66,7 @@ object ChatReadCoordinator {
 
     @Synchronized
     fun onServerMarkReadConfirmed(username: String?, channelId: Int, throughMessageId: Long) {
+        if (channelId <= 0 || throughMessageId <= 0L) return
         val res = NativeLindoCoreBridge.callSyncObject(
             "chat_read_confirm_server",
             buildJsonObject {
@@ -78,6 +80,7 @@ object ChatReadCoordinator {
 
     @Synchronized
     fun discardPendingChannel(username: String?, channelId: Int) {
+        if (channelId <= 0) return
         val res = NativeLindoCoreBridge.callSyncObject(
             "chat_read_discard_pending",
             buildJsonObject {

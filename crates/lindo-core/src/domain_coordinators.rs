@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::SafeMutex as Mutex;
+use std::sync::OnceLock;
 
 // ============================================================================
 // ChatReadCoordinator — 1:1 parity with Android `ChatReadCoordinator.kt`
@@ -913,16 +914,12 @@ struct ParsedBasicUri<'a> {
     raw_fragment: &'a str,
 }
 
-fn percent_plus_decode_utf8(input: &str) -> Option<String> {
+fn percent_decode_utf8(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
             b'%' => {
                 if i + 2 >= bytes.len() {
                     return None;
@@ -939,6 +936,15 @@ fn percent_plus_decode_utf8(input: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+fn contains_rfc2396_illegal_char(s: &str) -> bool {
+    s.bytes().any(|b| {
+        matches!(
+            b,
+            b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | b'|' | b'^' | b'[' | b']' | b'\\'
+        )
+    })
 }
 
 fn parse_basic_uri(raw: &str) -> Option<ParsedBasicUri<'_>> {
@@ -972,7 +978,10 @@ fn parse_basic_uri(raw: &str) -> Option<ParsedBasicUri<'_>> {
         ""
     };
 
-    if rest.contains('\\') {
+    if rest.contains('\\')
+        || contains_rfc2396_illegal_char(raw_query)
+        || contains_rfc2396_illegal_char(raw_fragment)
+    {
         return None;
     }
 
@@ -982,7 +991,7 @@ fn parse_basic_uri(raw: &str) -> Option<ParsedBasicUri<'_>> {
         (rest, "")
     };
 
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty() || authority.contains('@') || contains_rfc2396_illegal_char(raw_path) {
         return None;
     }
 
@@ -1007,10 +1016,14 @@ fn parse_basic_uri(raw: &str) -> Option<ParsedBasicUri<'_>> {
     if host_raw.is_empty() {
         return None;
     }
+    let is_ipv6_literal = host_raw.starts_with('[') && host_raw.ends_with(']');
+    if !is_ipv6_literal && contains_rfc2396_illegal_char(host_raw) {
+        return None;
+    }
     let decoded_path = if raw_path.is_empty() {
         String::new()
     } else {
-        percent_plus_decode_utf8(raw_path)?
+        percent_decode_utf8(raw_path)?
     };
 
     Some(ParsedBasicUri {
@@ -1063,7 +1076,9 @@ fn is_allowed_https_content_path(raw_path: &str, decoded_path: &str) -> bool {
     if raw_path.starts_with("//") || raw_path.contains("//") {
         return false;
     }
-    if decoded_path.split('/').any(|seg| seg == ".." || seg == ".") {
+    if decoded_path.contains('\\')
+        || decoded_path.split('/').any(|seg| seg == ".." || seg == ".")
+    {
         return false;
     }
 
@@ -1254,7 +1269,7 @@ pub fn extract_first_shared_in_app_route_url(shared_text: Option<&str>) -> Optio
 
 pub fn extract_in_app_route_url(raw_uri: Option<&str>) -> Option<String> {
     let trimmed = raw_uri.unwrap_or("").trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 {
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > 2048 {
         return None;
     }
     if trimmed

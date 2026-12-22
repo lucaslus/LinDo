@@ -160,7 +160,14 @@ pub extern "C" fn lindo_core_abi_symbol_anchor() -> usize {
         lindo_ech::lindo_ech_rotate_sticky_ip_for_challenge as *const () as usize,
         lindo_ech::lindo_ech_get_status_json as *const () as usize,
     ];
-    let mut sum = 0usize;
+    let mut sum = crate::lindo_core_c_abi_symbol_anchor();
+    #[cfg(target_os = "android")]
+    {
+        sum ^= std::hint::black_box(
+            lindo_ech::Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence
+                as *const () as usize,
+        );
+    }
     for addr in ptrs {
         sum ^= std::hint::black_box(addr);
     }

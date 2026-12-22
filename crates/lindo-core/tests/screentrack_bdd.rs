@@ -110,4 +110,26 @@ fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snooz
     assert_eq!(verification_block_delay_ms_for_streak(3), 90_000);
     assert_eq!(verification_block_delay_ms_for_streak(4), 180_000);
     assert_eq!(verification_block_delay_ms_for_streak(6), 600_000);
+
+    // Invariant (P1-3): an active `ReadingTimingBackoff` survives `note_timings_healthy` and
+    // `reset_reading_sync_challenge_state` until explicitly reset or expired.
+    let defer_ms = dispatch_sync_command(
+        "ug_net_defer_reading_timings",
+        &json!({ "scope": scope, "sessionGen": 42, "nowMs": 200_000 }),
+    )
+    .unwrap();
+    assert_eq!(defer_ms, json!(120_000));
+
+    dispatch_sync_command("ug_net_note_reading_sync_healthy", &json!({ "scope": scope }));
+    dispatch_sync_command(
+        "ug_net_reset_reading_sync_challenge",
+        &json!({ "scope": scope, "clearDismiss": true }),
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_net_reading_timings_remaining_ms",
+            &json!({ "scope": scope, "sessionGen": 42, "nowMs": 205_000 })
+        ),
+        Some(json!(115_000))
+    );
 }

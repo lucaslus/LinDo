@@ -165,7 +165,6 @@ impl ScreenTrackStateMachine {
         self.reading_sync_snoozed_until_ms = 0;
         self.reading_sync_snoozed_net_sig.clear();
         self.reading_sync_verify_needed = false;
-        self.timing_backoff.reset();
     }
 
     pub fn dismiss_verify_hint(
@@ -219,7 +218,6 @@ impl ScreenTrackStateMachine {
             self.last_non_empty_timings_cf_key = None;
             self.reading_sync_snoozed_until_ms = 0;
             self.reading_sync_snoozed_net_sig.clear();
-            self.timing_backoff.reset();
         }
         self.reading_sync_verify_needed = false;
     }

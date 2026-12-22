@@ -129,7 +129,13 @@ pub fn ensure_tokio_runtime_handle() -> tokio::runtime::Handle {
             .thread_name("lindo-core-rt")
             .enable_all()
             .build()
-            .expect("failed to initialize lindo-core tokio runtime")
+            .or_else(|err| {
+                log::error!("lindo-core multi-thread runtime init failed ({err}); falling back to current-thread runtime");
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+            })
+            .expect("failed to initialize fallback tokio runtime")
     });
     rt.handle().clone()
 }

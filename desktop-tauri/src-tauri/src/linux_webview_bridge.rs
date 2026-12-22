@@ -409,7 +409,20 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                 LoadEvent::Committed => {
                     use webkit2gtk::{WebResourceExt, URIResponseExt};
                     if let Some(response) = web_view.main_resource().and_then(|r| r.response()) {
-                        if response.uri() == web_view.uri() {
+                        let same_main_doc = match (
+                            response.uri().and_then(|s| Url::parse(&s).ok()),
+                            web_view.uri().and_then(|s| Url::parse(&s).ok()),
+                        ) {
+                            (Some(ru), Some(wu)) => {
+                                ru.scheme().eq_ignore_ascii_case(wu.scheme())
+                                    && ru.host_str().map(|h| h.to_ascii_lowercase())
+                                        == wu.host_str().map(|h| h.to_ascii_lowercase())
+                                    && ru.path().trim_end_matches('/')
+                                        == wu.path().trim_end_matches('/')
+                            }
+                            _ => response.uri() == web_view.uri(),
+                        };
+                        if same_main_doc {
                             let forum = response.uri().and_then(|s| Url::parse(&s).ok())
                                 .is_some_and(|url| crate::platform_bridge::is_verification_origin(&url));
                             if forum && response.http_headers().and_then(|h| h.one("cf-mitigated"))

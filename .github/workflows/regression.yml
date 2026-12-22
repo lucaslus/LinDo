@@ -64,7 +64,8 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             cmake \
-            ninja-build
+            ninja-build \
+            libclang-dev
 
       - name: Ensure NASM for Windows BoringSSL Rust tests
         if: runner.os == 'Windows'
@@ -88,8 +89,16 @@ jobs:
             native-ech -> target
           key: regression-${{ matrix.os }}
 
-      - name: Run lindo-core Rust unit tests & platform compile gate
-        run: cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib
+      - name: Run lindo-core Rust unit & BDD contract tests
+        run: cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib --tests
+
+      - name: Verify iOS 15.0+ C-ABI compile gate for lindo-core (macOS)
+        if: runner.os == 'macOS'
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          cargo check --manifest-path crates/lindo-core/Cargo.toml --locked --target aarch64-apple-ios-sim
 
       - name: Run Desktop Rust unit tests & platform compile gate
         run: cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib
@@ -124,13 +133,14 @@ jobs:
           PKG_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/package.json'))['version'])")
           TAURI_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/src-tauri/tauri.conf.json'))['version'])")
           CARGO_VER=$(grep -E '^version = "' desktop-tauri/src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          CORE_VER=$(grep -E '^version = "' crates/lindo-core/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           DIAG_VER=$(grep -E 'DESKTOP_APP_VERSION = "' desktop-tauri/src/lib/diagnostics.ts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           GRADLE_VER=$(grep -E 'versionName = "' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           GRADLE_CODE=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
           KT_VER=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           KT_CODE=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
-          for v in "$TAURI_VER" "$CARGO_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
+          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER core=$CORE_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
+          for v in "$TAURI_VER" "$CARGO_VER" "$CORE_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
             if [ "$v" != "$PKG_VER" ]; then
               echo "ERROR: Version mismatch detected across manifests ($v != $PKG_VER)" >&2
               exit 1

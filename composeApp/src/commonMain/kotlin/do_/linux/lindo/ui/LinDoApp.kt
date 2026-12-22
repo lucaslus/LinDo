@@ -7745,19 +7745,33 @@ internal fun mergeLiveCachedNotifications(
     cached: List<UserNotificationItem>
 ): List<UserNotificationItem> {
     if (cached.isEmpty()) {
+        val unreadIds = ArrayList<Int>(current.size)
+        for (item in current) {
+            if (!item.read) unreadIds.add(item.id)
+        }
+        val locallyReadIds = NotificationReadCoordinator.filterLocallyReadIds(unreadIds)
+        if (locallyReadIds.isEmpty()) return current
         return current.map { item ->
-            if (!item.read && NotificationReadCoordinator.isLocallyRead(item.id)) item.copy(read = true)
+            if (!item.read && item.id in locallyReadIds) item.copy(read = true)
             else item
         }
     }
     val freshIds = cached.mapTo(HashSet(cached.size)) { it.id }
+    val unreadIds = ArrayList<Int>(cached.size + current.size)
+    for (item in cached) {
+        if (!item.read) unreadIds.add(item.id)
+    }
+    for (item in current) {
+        if (item.id !in freshIds && !item.read) unreadIds.add(item.id)
+    }
+    val locallyReadIds = NotificationReadCoordinator.filterLocallyReadIds(unreadIds)
     val normalizedCached = cached.map { item ->
-        if (!item.read && NotificationReadCoordinator.isLocallyRead(item.id)) item.copy(read = true)
+        if (!item.read && item.id in locallyReadIds) item.copy(read = true)
         else item
     }
     val olderTail = current.mapNotNull { item ->
         if (item.id in freshIds) null
-        else if (!item.read && NotificationReadCoordinator.isLocallyRead(item.id)) item.copy(read = true)
+        else if (!item.read && item.id in locallyReadIds) item.copy(read = true)
         else item
     }
     return normalizedCached + olderTail

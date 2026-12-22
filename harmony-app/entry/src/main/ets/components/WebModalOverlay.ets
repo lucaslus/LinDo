@@ -2126,13 +2126,18 @@ export struct WebModalOverlay {
           if ((this.mode === 'verify' || this.mode === 'login') && !this.completed) {
             const reqUrl: string = event.request.getRequestUrl();
             const reqHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl).toLowerCase();
+            const queryIdx: number = reqUrl.indexOf('?');
+            const cleanReqUrl: string = queryIdx >= 0 ? reqUrl.slice(0, queryIdx) : reqUrl;
+            const schemeIdx: number = cleanReqUrl.indexOf('://');
+            const slashIdx: number = schemeIdx >= 0 ? cleanReqUrl.indexOf('/', schemeIdx + 3) : cleanReqUrl.indexOf('/');
+            const reqPath: string = slashIdx >= 0 ? cleanReqUrl.slice(slashIdx) : '';
             const errCode: number = event.error.getErrorCode();
             const desc: string = event.error.getErrorInfo().trim().slice(0, 80);
             const relevant: boolean = reqHost.includes('cloudflare.com') ||
               reqHost.includes('hcaptcha.com') ||
               reqHost.includes('recaptcha.net') ||
               reqHost.endsWith('linux.do');
-            if (isCriticalChallengeWidgetSubresourceFailure(reqHost, desc, errCode)) {
+            if (isCriticalChallengeWidgetSubresourceFailure(reqHost, desc, errCode, reqPath)) {
               this.challengeWidgetBlocked = true;
               if (this.mode === 'verify') {
                 this.revealVerifyCardNow();

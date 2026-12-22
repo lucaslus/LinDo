@@ -664,6 +664,17 @@ internal object AndroidVerificationEnginePolicy {
             settledClearance = res["settledClearance"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
             return res["done"]?.jsonPrimitive?.booleanOrNull ?: false
         }
+
+        fun close() {
+            if (handleId > 0L) {
+                runCatching {
+                    do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
+                        "ug_settle_destroy",
+                        buildJsonObject { put("handle", handleId) }
+                    )
+                }
+            }
+        }
     }
 
     enum class ForumDocumentVerificationDecision {
@@ -5917,15 +5928,16 @@ object LinuxDoRepository {
                         NetworkPolicyEngine.timeoutBlackholeDetector.noteHealthyResponse()
                         val hasIneffectiveBreaker =
                             NetworkPolicyEngine.verifyCoordinator.hasUnresolvedIneffectiveClearance()
+                        val cfSnap = CfClearanceAuthority.snapshot()
                         val hasChallengedClearance =
-                            (CfClearanceAuthority.challenged != null && !CfClearanceAuthority.hasHealthyIncumbent()) ||
+                            (cfSnap.challenged != null && !cfSnap.hasHealthyIncumbent) ||
                                 NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge()
                         if (!hasIneffectiveBreaker && !hasChallengedClearance &&
                             !NetworkPolicyEngine.cf429Classifier.isBackingOff() &&
                             !NetworkPolicyEngine.cf429Classifier.hasPendingRead()) {
                             NetworkPolicyEngine.verifyCoordinator.resetOnHealthyResponse()
                             if (!NetworkPolicyEngine.isProactiveVerifySnoozed() &&
-                                (CfClearanceAuthority.hasHealthyIncumbent() || isForegroundRequest)
+                                (cfSnap.hasHealthyIncumbent || isForegroundRequest)
                             ) {
                                 NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                             } else if (isForegroundRequest) {

@@ -117,12 +117,11 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
     fun isActive(): Boolean = active != null
 
     @Synchronized
-    fun currentRound(): Long = snapshot()["round"]?.jsonPrimitive?.longOrNull ?: 0L
+    fun currentRound(): Long = rawSnapshot()["round"]?.jsonPrimitive?.longOrNull ?: 0L
 
     @Synchronized
     fun lastPassedRound(): Long =
-        NativeLindoCoreBridge.callSyncObject("ug_verify_snapshot", baseArgs())["lastPassedRound"]
-            ?.jsonPrimitive?.longOrNull ?: 0L
+        rawSnapshot()["lastPassedRound"]?.jsonPrimitive?.longOrNull ?: 0L
 
     @Synchronized
     fun recentPassRoundForReply(nowMs: Long = System.currentTimeMillis()): Long? =
@@ -239,27 +238,33 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
         abandoned: Boolean = false
     ): VerifyOutcome {
         val flight = active?.takeIf { it.round == round } ?: return VerifyOutcome(false, round)
-        active = null
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_verify_finish_flight",
-            buildJsonObject {
-                put("scope", ANDROID_SCOPE)
-                put("handle", handleId)
-                put("round", round)
-                put("passed", passed)
-                put("finalLevel", finalPresentation.level)
-                put("nowMs", nowMs)
-                put("abandoned", abandoned)
+        var outcome = VerifyOutcome(passed = passed, round = round)
+        try {
+            val res = NativeLindoCoreBridge.callSyncObject(
+                "ug_verify_finish_flight",
+                buildJsonObject {
+                    put("scope", ANDROID_SCOPE)
+                    put("handle", handleId)
+                    put("round", round)
+                    put("passed", passed)
+                    put("finalLevel", finalPresentation.level)
+                    put("nowMs", nowMs)
+                    put("abandoned", abandoned)
+                }
+            )
+            outcome = VerifyOutcome(
+                passed = res["passed"]?.jsonPrimitive?.booleanOrNull ?: passed,
+                round = res["round"]?.jsonPrimitive?.longOrNull ?: round,
+                ineffectiveBlocked = res["ineffectiveBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
+                cooldownRemainMs = res["cooldownRemainMs"]?.jsonPrimitive?.longOrNull ?: 0L
+            )
+            return outcome
+        } finally {
+            if (active === flight) {
+                active = null
             }
-        )
-        val outcome = VerifyOutcome(
-            passed = res["passed"]?.jsonPrimitive?.booleanOrNull ?: passed,
-            round = res["round"]?.jsonPrimitive?.longOrNull ?: round,
-            ineffectiveBlocked = res["ineffectiveBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
-            cooldownRemainMs = res["cooldownRemainMs"]?.jsonPrimitive?.longOrNull ?: 0L
-        )
-        flight.deferred.complete(outcome)
-        return outcome
+            flight.deferred.complete(outcome)
+        }
     }
 
     @Synchronized
@@ -322,12 +327,12 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
         )
     }
 
-    private fun snapshot(nowMs: Long = System.currentTimeMillis()): JsonObject =
+    private fun rawSnapshot(nowMs: Long = System.currentTimeMillis()): JsonObject =
         NativeLindoCoreBridge.callSyncObject("ug_verify_snapshot", baseArgs(nowMs))
 
     @Synchronized
-    fun snapshot(nowMs: Long = System.currentTimeMillis(), @Suppress("UNUSED_PARAMETER") unused: Unit = Unit): VerifyHealthSnapshot =
-        snapshot(nowMs).let { s ->
+    fun snapshot(nowMs: Long = System.currentTimeMillis()): VerifyHealthSnapshot =
+        rawSnapshot(nowMs).let { s ->
             VerifyHealthSnapshot(
                 active = active != null || (s["active"]?.jsonPrimitive?.booleanOrNull == true),
                 round = s["round"]?.jsonPrimitive?.longOrNull ?: 0L,
@@ -793,106 +798,83 @@ class PriorityGate(
     }
 }
 
+/**
+ * Pure per-request retry budget (zero global FFI handles per HTTP request — eliminates P0-2 handle leaks).
+ */
 class AttemptBudget(
     method: String,
-    maxTransientRetries: Int = 2,
-    maxCfReplays: Int = 1
+    private val maxTransientRetries: Int = 2,
+    private val maxCfReplays: Int = 1
 ) {
-    private val handleId: Long
-    val isIdempotent: Boolean
+    val isIdempotent: Boolean = when (method.trim().uppercase()) {
+        "GET", "HEAD", "OPTIONS" -> true
+        else -> false
+    }
+    private var transientUsed: Int = 0
+    private var cfReplaysUsed: Int = 0
 
-    init {
-        val res = NativeLindoCoreBridge.callSyncObject(
-            "ug_budget_create",
-            buildJsonObject {
-                put("method", method)
-                put("maxTransientRetries", maxTransientRetries)
-                put("maxCfReplays", maxCfReplays)
-            }
-        )
-        handleId = res["handle"]?.jsonPrimitive?.longOrNull ?: 0L
-        isIdempotent = res["isIdempotent"]?.jsonPrimitive?.booleanOrNull ?: false
+    fun canRetryTransient(): Boolean = isIdempotent && transientUsed < maxTransientRetries
+
+    fun consumeTransient(): Boolean {
+        if (!canRetryTransient()) return false
+        transientUsed += 1
+        return true
     }
 
-    fun canRetryTransient(): Boolean = NativeLindoCoreBridge.callSyncBool(
-        "ug_budget_can_retry_transient",
-        buildJsonObject { put("handle", handleId) }
-    )
-
-    fun consumeTransient(): Boolean = NativeLindoCoreBridge.callSyncBool(
-        "ug_budget_consume_transient",
-        buildJsonObject { put("handle", handleId) }
-    )
-
-    fun consumeCfReplay(): Boolean = NativeLindoCoreBridge.callSyncBool(
-        "ug_budget_consume_cf_replay",
-        buildJsonObject { put("handle", handleId) }
-    )
+    fun consumeCfReplay(): Boolean {
+        if (!isIdempotent || cfReplaysUsed >= maxCfReplays) return false
+        cfReplaysUsed += 1
+        return true
+    }
 }
 
-class CallDeadline private constructor(private val handleId: Long) {
-    constructor(
-        budgetMs: Long,
-        startedAtMs: Long = System.currentTimeMillis()
-    ) : this(
-        NativeLindoCoreBridge.callSyncLong(
-            "ug_deadline_create",
-            buildJsonObject {
-                put("budgetMs", budgetMs)
-                put("nowMs", startedAtMs)
-            }
-        )
-    )
+/**
+ * Pure per-request active deadline (zero global FFI handles per HTTP request — eliminates P0-2 handle leaks).
+ */
+class CallDeadline(
+    private val budgetMs: Long,
+    private val startedAtMs: Long = System.currentTimeMillis()
+) {
+    private var pausedAtMs: Long? = null
+    private var pausedTotalMs: Long = 0L
 
+    @Synchronized
     fun pause(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
-            "ug_deadline_pause",
-            buildJsonObject {
-                put("handle", handleId)
-                put("nowMs", nowMs)
-            }
-        )
-    }
-
-    fun resume(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
-            "ug_deadline_resume",
-            buildJsonObject {
-                put("handle", handleId)
-                put("nowMs", nowMs)
-            }
-        )
-    }
-
-    private fun query(nowMs: Long): JsonObject = NativeLindoCoreBridge.callSyncObject(
-        "ug_deadline_query",
-        buildJsonObject {
-            put("handle", handleId)
-            put("nowMs", nowMs)
+        if (pausedAtMs == null) {
+            pausedAtMs = nowMs
         }
-    )
+    }
 
-    fun elapsedActiveMs(nowMs: Long = System.currentTimeMillis()): Long =
-        query(nowMs)["elapsedActiveMs"]?.jsonPrimitive?.longOrNull ?: 0L
+    @Synchronized
+    fun resume(nowMs: Long = System.currentTimeMillis()) {
+        val pausedAt = pausedAtMs ?: return
+        if (nowMs > pausedAt) {
+            pausedTotalMs += (nowMs - pausedAt)
+        }
+        pausedAtMs = null
+    }
+
+    @Synchronized
+    fun elapsedActiveMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val activePaused = pausedAtMs?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L
+        return ((nowMs - startedAtMs) - pausedTotalMs - activePaused).coerceAtLeast(0L)
+    }
 
     fun remainingMs(nowMs: Long = System.currentTimeMillis()): Long =
-        query(nowMs)["remainingMs"]?.jsonPrimitive?.longOrNull ?: 0L
+        (budgetMs - elapsedActiveMs(nowMs)).coerceAtLeast(0L)
 
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
-        query(nowMs)["isExpired"]?.jsonPrimitive?.booleanOrNull ?: false
+        remainingMs(nowMs) <= 0L
 
     companion object {
-        fun forRequest(isRead: Boolean, isBackground: Boolean, nowMs: Long = System.currentTimeMillis()): CallDeadline =
-            CallDeadline(
-                NativeLindoCoreBridge.callSyncLong(
-                    "ug_deadline_for_request",
-                    buildJsonObject {
-                        put("isRead", isRead)
-                        put("isBackground", isBackground)
-                        put("nowMs", nowMs)
-                    }
-                )
-            )
+        fun forRequest(isRead: Boolean, isBackground: Boolean, nowMs: Long = System.currentTimeMillis()): CallDeadline {
+            val budget = when {
+                isBackground -> 18_000L
+                isRead -> 28_000L
+                else -> 32_000L
+            }
+            return CallDeadline(budgetMs = budget, startedAtMs = nowMs)
+        }
     }
 }
 
@@ -1299,36 +1281,51 @@ internal fun bridgeConnectionFailurePhase(diag: String): String? {
     }
 }
 
-/** Per-session, timings-only pressure, delegated to `crates/lindo-core` (`ug_net_*_reading_timings`). */
+/**
+ * Instance-isolated per-session `POST /topics/timings` backoff (`120s -> 240s -> 300s`, `<4s` dedupe,
+ * `600s` idle reset; matches `crates/lindo-core/src/domains/screentrack.rs::ReadingTimingBackoffDomain`).
+ * Kept isolated per instance so constructing a test instance never clobbers global state and passing
+ * verification never prematurely clears an active timings backoff (P1-3).
+ */
 internal class ReadingTimingBackoff {
-    init {
-        reset()
+    private var owner: Long = -1L
+    private var untilMs: Long = 0L
+    private var durationMs: Long = 0L
+    private var lastHitAtMs: Long = 0L
+
+    @Synchronized
+    fun record(account: Long, now: Long): Long {
+        val elapsed = now - lastHitAtMs
+        if (durationMs == 0L || owner != account || elapsed !in 0L..IDLE_RESET_MS) {
+            durationMs = 0L
+        } else if (elapsed < DEDUPE_MS) {
+            return remaining(account, now)
+        }
+        owner = account
+        lastHitAtMs = now
+        durationMs = (durationMs * 2L).coerceIn(MIN_BACKOFF_MS, MAX_BACKOFF_MS)
+        untilMs = now + durationMs
+        return durationMs
     }
 
-    fun record(account: Long, now: Long): Long = NativeLindoCoreBridge.callSyncLong(
-        "ug_net_defer_reading_timings",
-        buildJsonObject {
-            put("scope", ANDROID_SCOPE)
-            put("account", account)
-            put("nowMs", now)
-        }
-    )
-
+    @Synchronized
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
-            "ug_net_reset_reading_timings",
-            buildJsonObject { put("scope", ANDROID_SCOPE) }
-        )
+        owner = -1L
+        untilMs = 0L
+        durationMs = 0L
+        lastHitAtMs = 0L
     }
 
-    fun remaining(account: Long, now: Long): Long = NativeLindoCoreBridge.callSyncLong(
-        "ug_net_reading_timings_remaining_ms",
-        buildJsonObject {
-            put("scope", ANDROID_SCOPE)
-            put("account", account)
-            put("nowMs", now)
-        }
-    )
+    @Synchronized
+    fun remaining(account: Long, now: Long): Long =
+        if (owner == account && now >= lastHitAtMs) (untilMs - now).coerceAtLeast(0L) else 0L
+
+    companion object {
+        private const val MIN_BACKOFF_MS = 120_000L
+        private const val MAX_BACKOFF_MS = 300_000L
+        private const val IDLE_RESET_MS = 600_000L
+        private const val DEDUPE_MS = 4_000L
+    }
 }
 
 enum class SilentVerifyTrigger { FOREGROUND, PREWARM }
@@ -2127,12 +2124,18 @@ object NetworkPolicyEngine {
     }
 
     fun resetForTesting() {
-        verifyCoordinator.resetForTesting()
-        NativeLindoCoreBridge.requireCallSync(
-            "ug_net_reset_for_testing",
-            buildJsonObject { put("scope", ANDROID_SCOPE) }
-        )
-        priorityGate.resetForTesting()
+        synchronized(verifyCoordinator) {
+            clearVerifyAttentionAndSnooze()
+            verifyCoordinator.resetForTesting()
+            NativeLindoCoreBridge.requireCallSync(
+                "ug_net_reset_for_testing",
+                buildJsonObject {
+                    put("scope", ANDROID_SCOPE)
+                    put("resetCfAuth", false)
+                }
+            )
+            priorityGate.resetForTesting()
+        }
         runUiSafeStateWrite {
             challengeLoopHintVisible = false
             verifyAttentionNeeded = false

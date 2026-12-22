@@ -28,16 +28,10 @@ class LindoCoreJniContractTest {
 
     @Test
     fun jniHostSharedLibraryLoadsWhenRequiredAndMatchesQrV2Contract() {
-        val requireJni = System.getenv("LINDO_REQUIRE_CORE_JNI") == "1"
-        if (requireJni) {
-            assertTrue(
-                NativeLindoCoreBridge.loaded,
-                "Expected NativeLindoCoreBridge JNI library to load when LINDO_REQUIRE_CORE_JNI=1 (err=${NativeLindoCoreBridge.loadError})"
-            )
-        }
-        if (!NativeLindoCoreBridge.loaded) {
-            return
-        }
+        assertTrue(
+            NativeLindoCoreBridge.loaded,
+            "Expected NativeLindoCoreBridge JNI library to load (err=${NativeLindoCoreBridge.loadError})"
+        )
 
         val encoded = NativeLindoCoreBridge.callSync(
             "encode_qr_login_uri",

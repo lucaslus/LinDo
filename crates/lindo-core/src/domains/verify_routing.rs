@@ -120,7 +120,7 @@ pub fn decide_rescue_banner(
         && !vpn_yielded
         && !ech_mode.eq_ignore_ascii_case("ech_force_direct")
         && !ech_mode.eq_ignore_ascii_case("FORCE_DIRECT");
-    if reason == RescueReason::WidgetBlocked && !can_force_direct && !vpn_yielded {
+    if ech_supported && reason == RescueReason::WidgetBlocked && !can_force_direct && !vpn_yielded {
         return RescueBannerDecision::SuppressEmptyBanner;
     }
     RescueBannerDecision::Emit {
@@ -307,7 +307,23 @@ impl VerifySessionStateMachine {
             if self.saw_challenge && dom_origin404 {
                 return VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace;
             }
-            self.settled_subpath_non_forum_ticks = 0;
+            if !loading && is_object && !is_forum {
+                self.settled_subpath_non_forum_ticks =
+                    self.settled_subpath_non_forum_ticks.saturating_add(1);
+                if self.settled_subpath_non_forum_ticks >= 6 {
+                    self.settled_subpath_non_forum_ticks = 0;
+                    if self.saw_challenge {
+                        return VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace;
+                    }
+                    if !self.fallback_to_root_attempted {
+                        self.fallback_to_root_attempted = true;
+                        self.target_url = "https://linux.do/".to_string();
+                        return VerifyMainFrameAction::RedirectDeletedSubpathToRoot;
+                    }
+                }
+            } else {
+                self.settled_subpath_non_forum_ticks = 0;
+            }
             return VerifyMainFrameAction::ContinuePolling;
         }
         if !loading

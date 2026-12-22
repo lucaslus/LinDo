@@ -659,7 +659,8 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 31_000)).assertFalse();
       expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 91_000)).assertTrue();
 
-      // BackgroundChallengeTracker: 3 consecutive telemetry challenges trigger sticky rotate without poisoning clearance
+      // BackgroundChallengeTracker: telemetry challenges never poison clearance or rotate sticky IP;
+      // real non-telemetry writes and missing-clearance reads still prewarm/rotate per Rust canonical contract.
       const bg: BackgroundChallengeTracker = new BackgroundChallengeTracker();
       const bd1: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0, true);
       const bd2: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 90_000, true);
@@ -667,9 +668,22 @@ export default function networkPolicyAndBridgeTest(): void {
       const bd3: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 180_000, true);
       expect(bd1.rotateEchStickyIp).assertFalse();
       expect(bd2.rotateEchStickyIp).assertFalse();
-      expect(bd3.rotateEchStickyIp).assertTrue();
+      expect(bd3.rotateEchStickyIp).assertFalse();
       expect(bd3.invalidateClearance).assertFalse();
       expect(bd3.requestPrewarm).assertFalse();
+
+      const rw1: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 200_000, false);
+      const rw2: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 210_000, false);
+      expect(rw1.rotateEchStickyIp).assertFalse();
+      expect(rw2.rotateEchStickyIp).assertTrue();
+
+      const bgNoCf: BackgroundChallengeTracker = new BackgroundChallengeTracker();
+      const nc1: BackgroundChallengeDecision = bgNoCf.onBackgroundChallenge(false, false, t0, false);
+      const nc2: BackgroundChallengeDecision = bgNoCf.onBackgroundChallenge(false, false, t0 + 30_000, false);
+      expect(nc1.requestPrewarm).assertTrue();
+      expect(nc1.rotateEchStickyIp).assertFalse();
+      expect(nc2.requestPrewarm).assertTrue();
+      expect(nc2.rotateEchStickyIp).assertTrue();
 
       // 4. First soft challenge-429 cross-op guard caps at 6s when holding clearance; escalates on >=2 or cold miss
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, false)).assertEqual(6_000);
@@ -694,6 +708,8 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'ERR_CONNECTION_RESET', -101)).assertTrue();
       expect(isCriticalChallengeWidgetSubresourceFailure('static.challenges.cloudflare.com', 'ERR_BLOCKED', -20)).assertTrue();
       expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'net::ERR_ABORTED', -3)).assertFalse();
+      expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'net::ERR_FAILED', -1, '/cdn-cgi/challenge-platform/h/b/fo/abc')).assertFalse();
+      expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'net::ERR_FAILED', -1, '/turnstile/v0/api.js')).assertTrue();
       expect(isCriticalChallengeWidgetSubresourceFailure('cdn.ldstatic.com', 'ERR_TIMED_OUT', -7)).assertFalse();
 
       expect(isChallengeFramePageLoopingConsoleMessage('https://linux.do/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1 page-looping')).assertTrue();

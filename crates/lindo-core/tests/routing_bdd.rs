@@ -104,3 +104,59 @@ fn bdd_vpn_bypass_route_state_resolves_consistently_across_all_platforms() {
         Some(json!("BYPASSED"))
     );
 }
+
+#[test]
+fn bdd_unsupported_ech_platform_keeps_widget_blocked_banner_and_separates_android_vs_chromium_err_minus_3() {
+    // Given: macOS < 14 (`ech_supported == false`) with `ech_force_direct` stored mode
+    // When: Turnstile widget is blocked
+    // Then: banner MUST NOT be suppressed because ECH direct is unavailable on that OS
+    assert_eq!(
+        decide_rescue_banner(RescueReason::WidgetBlocked, false, false, "ech_force_direct", false),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            show_native_button: false,
+            vpn_yielded: false,
+        }
+    );
+
+    // Given: legacy Chrome < 100 or pre-release version strings
+    assert_eq!(
+        dispatch_sync_command("ug_parse_chromium_major_version", &json!({ "versionName": "70.0.0.0" })),
+        Some(json!(70))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_parse_chromium_major_version", &json!({ "versionName": "116-beta.0.1" })),
+        Some(json!(116))
+    );
+
+    // Given: errorCode -3 on challenges.cloudflare.com
+    // When: Android WebView reports ERROR_UNSUPPORTED_AUTH_SCHEME (-3, isChromiumNetError=false) -> critical!
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_is_critical_challenge_widget_failure",
+            &json!({
+                "host": "challenges.cloudflare.com",
+                "description": "ERROR_UNSUPPORTED_AUTH_SCHEME",
+                "path": "/turnstile/v0/api.js",
+                "errorCode": -3,
+                "isChromiumNetError": false
+            })
+        ),
+        Some(json!(true))
+    );
+    // When: Chromium/ArkWeb reports ERR_ABORTED (-3, isChromiumNetError=true) -> non-critical abort
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_is_critical_challenge_widget_failure",
+            &json!({
+                "host": "challenges.cloudflare.com",
+                "description": "",
+                "path": "/turnstile/v0/api.js",
+                "errorCode": -3,
+                "isChromiumNetError": true
+            })
+        ),
+        Some(json!(false))
+    );
+}

@@ -27,6 +27,16 @@ object CfClearanceAuthority {
     const val CF_COLD_SEED_MAX_AGE_MS: Long = 12L * 3600L * 1000L
     const val CF_NATURAL_ROTATION_AGE_MS: Long = 11L * 3600L * 1000L
 
+    data class Snapshot(
+        val incumbent: String?,
+        val challenged: String?,
+        val updatedAtEpochMs: Long,
+        val totalRotations: Int,
+        val hasHealthyIncumbent: Boolean,
+        val ageSecs: Long?,
+        val freshVerifyRotatedAgeSecs: Long?
+    )
+
     private fun snap(nowMs: Long = System.currentTimeMillis()) =
         NativeLindoCoreBridge.callSyncObject(
             "ug_cf_snapshot",
@@ -35,6 +45,19 @@ object CfClearanceAuthority {
                 put("nowMs", nowMs)
             }
         )
+
+    fun snapshot(nowMs: Long = System.currentTimeMillis()): Snapshot {
+        val s = snap(nowMs)
+        return Snapshot(
+            incumbent = s["incumbent"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            challenged = s["challenged"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            updatedAtEpochMs = s["updatedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+            totalRotations = s["totalRotations"]?.jsonPrimitive?.intOrNull ?: 0,
+            hasHealthyIncumbent = s["hasHealthyIncumbent"]?.jsonPrimitive?.booleanOrNull ?: false,
+            ageSecs = s["ageSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull,
+            freshVerifyRotatedAgeSecs = s["freshVerifyRotatedAgeSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
+        )
+    }
 
     val incumbent: String?
         get() = snap()["incumbent"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
@@ -79,22 +102,26 @@ object CfClearanceAuthority {
         snap(nowMs)["ageSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
 
     fun confirmHealthy(value: String?, nowMs: Long = System.currentTimeMillis()) {
+        val clean = value?.trim().orEmpty()
+        if (clean.isEmpty()) return
         NativeLindoCoreBridge.requireCallSync(
             "ug_cf_confirm_healthy",
             buildJsonObject {
                 put("scope", SCOPE)
-                put("value", value.orEmpty())
+                put("value", clean)
                 put("nowMs", nowMs)
             }
         )
     }
 
     fun noteVerifyRotated(value: String?, nowMs: Long = System.currentTimeMillis()) {
+        val clean = value?.trim().orEmpty()
+        if (clean.isEmpty()) return
         NativeLindoCoreBridge.requireCallSync(
             "ug_cf_note_verify_rotated",
             buildJsonObject {
                 put("scope", SCOPE)
-                put("value", value.orEmpty())
+                put("value", clean)
                 put("nowMs", nowMs)
             }
         )

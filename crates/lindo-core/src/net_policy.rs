@@ -2,7 +2,8 @@ use chrono::DateTime;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use crate::sync::SafeMutex as StdMutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch, Notify};
 
@@ -1570,9 +1571,8 @@ impl Drop for VerifyFlightGuard {
     fn drop(&mut self) {
         if !self.finished {
             let final_pres = VerifyPresentation::from_u8(self.presentation.load(Ordering::SeqCst));
-            if let Ok(mut c) = self.coord.lock() {
-                let _ = c.finish_flight(self.round, false, true, final_pres, Instant::now());
-            }
+            let mut c = self.coord.lock().unwrap();
+            let _ = c.finish_flight(self.round, false, true, final_pres, Instant::now());
         }
     }
 }

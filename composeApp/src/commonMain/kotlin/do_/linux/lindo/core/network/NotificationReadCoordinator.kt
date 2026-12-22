@@ -36,7 +36,6 @@ object NotificationReadCoordinator {
         }
     }
 
-    @Synchronized
     fun ensureOwner(username: String?) {
         val res = NativeLindoCoreBridge.callSyncObject(
             "notif_read_ensure_owner",
@@ -51,8 +50,8 @@ object NotificationReadCoordinator {
         persistFromNative(res)
     }
 
-    @Synchronized
     fun acknowledgeSingleRead(id: Int, wasUnreadOnServer: Boolean = true): Boolean {
+        if (id <= 0) return false
         val res = NativeLindoCoreBridge.callSyncObject(
             "notif_read_ack_single",
             buildJsonObject {
@@ -64,7 +63,6 @@ object NotificationReadCoordinator {
         return res["added"]?.jsonPrimitive?.booleanOrNull ?: false
     }
 
-    @Synchronized
     fun acknowledgeAllRead(knownIds: Collection<Int> = emptyList()) {
         val res = NativeLindoCoreBridge.callSyncObject(
             "notif_read_ack_all",
@@ -75,8 +73,8 @@ object NotificationReadCoordinator {
         persistFromNative(res)
     }
 
-    @Synchronized
     fun onServerMarkReadConfirmed(id: Int) {
+        if (id <= 0) return
         val res = NativeLindoCoreBridge.callSyncObject(
             "notif_read_confirm_server",
             buildJsonObject { put("id", id) }
@@ -84,8 +82,8 @@ object NotificationReadCoordinator {
         persistFromNative(res)
     }
 
-    @Synchronized
     fun discardPendingId(id: Int) {
+        if (id <= 0) return
         val res = NativeLindoCoreBridge.callSyncObject(
             "notif_read_discard_pending",
             buildJsonObject { put("id", id) }
@@ -93,7 +91,6 @@ object NotificationReadCoordinator {
         persistFromNative(res)
     }
 
-    @Synchronized
     fun overlayNotifications(
         items: List<UserNotificationItem>,
         fromAuthoritativeServerPayload: Boolean = true,
@@ -121,7 +118,7 @@ object NotificationReadCoordinator {
                                     put("count", item.count)
                                     put(
                                         "confirmedTopicFloor",
-                                        if (!item.read && item.topicId > 0) confirmedFloorForTopic(item.topicId) else 0
+                                        if (!item.read && isAutoReadableByTopicFloor(item)) confirmedFloorForTopic(item.topicId) else 0
                                     )
                                 }
                             )
@@ -138,24 +135,44 @@ object NotificationReadCoordinator {
         }
     }
 
-    @Synchronized
     fun adjustExternalServerUnreadCount(serverReportedUnread: Int): Int =
         NativeLindoCoreBridge.callSyncInt(
             "notif_read_adjust_unread",
             buildJsonObject { put("serverReportedUnread", serverReportedUnread) }
         )
 
-    @Synchronized
     fun snapshotPendingIds(): List<Int> =
         NativeLindoCoreBridge.callSyncArray("notif_read_snapshot_pending")
             .mapNotNull { it.jsonPrimitive.intOrNull }
 
-    @Synchronized
-    fun isLocallyRead(id: Int): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+    fun isLocallyRead(id: Int): Boolean {
+        if (id <= 0) return false
+        return NativeLindoCoreBridge.callSyncBool(
             "notif_read_is_locally_read",
             buildJsonObject { put("id", id) }
         )
+    }
+
+    fun filterLocallyReadIds(ids: Collection<Int>): Set<Int> {
+        if (ids.isEmpty()) return emptySet()
+        val uniquePositive = LinkedHashSet<Int>(ids.size)
+        for (id in ids) {
+            if (id > 0) uniquePositive.add(id)
+        }
+        if (uniquePositive.isEmpty()) return emptySet()
+        val arr = NativeLindoCoreBridge.callSyncArray(
+            "notif_read_filter_locally_read",
+            buildJsonObject {
+                put("ids", buildJsonArray { uniquePositive.forEach { add(JsonPrimitive(it)) } })
+            }
+        )
+        if (arr.isEmpty()) return emptySet()
+        return buildSet(arr.size) {
+            for (el in arr) {
+                el.jsonPrimitive.intOrNull?.let(::add)
+            }
+        }
+    }
 
     fun resolveAuthoritativeUnreadCount(
         pageZeroItems: List<UserNotificationItem>,
@@ -182,10 +199,8 @@ object NotificationReadCoordinator {
         }
     )
 
-    @Synchronized
     fun export(): String = NativeLindoCoreBridge.callSyncString("notif_read_export")
 
-    @Synchronized
     fun restore(encoded: String?) {
         forumUnread.reset()
         NativeLindoCoreBridge.requireCallSync(
@@ -197,7 +212,6 @@ object NotificationReadCoordinator {
         )
     }
 
-    @Synchronized
     fun clear(persist: Boolean = false) {
         forumUnread.reset()
         NativeLindoCoreBridge.requireCallSync(

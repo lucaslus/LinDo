@@ -814,6 +814,7 @@ object EchGatewayManager {
         dnsNetworkKey = nextKey
         dnsProbe = null
         waitedForDnsStartup = false
+        fakeIpHistory.close()
         fakeIpHistory = FakeIpProbeHistory()
         lastFakeIpProbeAtMs = 0L
         pendingDnsAdjustment = false
@@ -824,6 +825,7 @@ object EchGatewayManager {
             if (network.key != dnsNetworkKey) {
                 resetDnsProbeLocked(network.key)
                 historyKey = network.stableIdentity?.let { identity -> runCatching { history.key(identity) }.getOrNull() }
+                fakeIpHistory.close()
                 fakeIpHistory = FakeIpProbeHistory(historyKey?.let { history.hint(it, System.currentTimeMillis()) } == true)
             }
             if (!fakeIpHistory.confirmed && historyKey?.let { history.hint(it, System.currentTimeMillis()) } != true) {
