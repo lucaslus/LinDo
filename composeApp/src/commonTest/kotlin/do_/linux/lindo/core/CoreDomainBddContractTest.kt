@@ -7,6 +7,8 @@ import do_.linux.lindo.core.model.UserNotificationItem
 import do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy
 import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
 import do_.linux.lindo.core.network.AttemptBudget
+import do_.linux.lindo.core.network.BackgroundRequestPacer
+import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CallDeadline
 import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
 import do_.linux.lindo.core.network.CfClearanceAuthority
@@ -21,11 +23,13 @@ import do_.linux.lindo.core.network.NotificationReadCoordinator
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.QrParseResult
 import do_.linux.lindo.core.network.ReadingTimingBackoff
+import do_.linux.lindo.core.network.SlidingWindowPacer
 import do_.linux.lindo.core.network.SystemDnsClassification
 import do_.linux.lindo.core.network.VerifyJoin
 import do_.linux.lindo.core.network.VerifyPresentation
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
+import do_.linux.lindo.core.network.looksLikeCloudflareChallengeResponse
 import do_.linux.lindo.core.network.parseChromiumMajorVersion
 import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode
 import do_.linux.lindo.core.site.PinnedTopicsStore
@@ -236,6 +240,27 @@ class CoreDomainBddContractTest {
         )
         assertIs<QrParseResult.Valid>(valid)
         assertEquals("alice", valid.payload.username)
+
+        // Explicit empty exp= remains non-expiring (0L) matching v1.1.76
+        val emptyExp = QrLoginManager.parsePayload("lindo://qr-login?v=2&k=ak_1&o=otp_1&u=alice&exp=", nowMs = 1_000L)
+        assertIs<QrParseResult.Valid>(emptyExp)
+        assertEquals(0L, emptyExp.payload.expiresAtEpochMs)
+
+        // P1: Non-ASCII deep links & shares must never panic across JNI
+        assertNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/中文"))
+        assertNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/%E4%B8%AD%E6%96%87"))
+        assertNull(AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/é"))
+        assertEquals("https://linux.do/u/张三", AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/u/张三"))
+        assertEquals("https://linux.do/tag/中文", AndroidDeepLinkPolicy.extractInAppRouteUrl("https://linux.do/tag/中文"))
+        assertEquals(
+            "https://linux.do/u/张三",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("分享 https://linux.do/中文 和 https://linux.do/u/张三！")
+        )
+
+        // P2: 200 OK large body without synthetic challenge tag short-circuits without crossing JNI
+        val largeJson = "{\"topic_list\":\"" + "x".repeat(32_768) + "challenges.cloudflare.com\"}"
+        assertFalse(looksLikeCloudflareChallengeResponse(200, largeJson))
+        assertTrue(looksLikeCloudflareChallengeResponse(200, CF_MITIGATED_CHALLENGE_PREFIX + "paused"))
     }
 
     @Test
@@ -357,9 +382,19 @@ class CoreDomainBddContractTest {
             AndroidPostLoginSettlePolicy.evaluateSettleTick(18_000L, null, rtRotatedWhileParked = false, sessionStillMatches = true)
         )
 
-        val unread = ForumUnread()
+        val unreadNotified = mutableListOf<Int>()
+        val unread = ForumUnread(onChange = { unreadNotified += it })
         unread.session(total = 4, privateMessages = 1)
         assertEquals(3, unread.counts.value?.notifications)
+        assertEquals(1, unread.counts.value?.privateMessages)
+        unread.page(
+            items = listOf(
+                UserNotificationItem(id = 1, notificationType = 2, read = false, createdAtText = "1m", topicId = 50, postNumber = 2, title = "r1"),
+                UserNotificationItem(id = 2, notificationType = 6, read = false, createdAtText = "1m", topicId = 88, postNumber = 1, title = "pm")
+            ),
+            previous = 4
+        )
+        assertEquals(1, unread.counts.value?.notifications)
         assertEquals(1, unread.counts.value?.privateMessages)
         unread.inboxPage(
             rows = listOf(
@@ -378,6 +413,56 @@ class CoreDomainBddContractTest {
         )
         unread.readThrough(topicId = 88, floor = 2)
         assertEquals(0, unread.counts.value?.privateMessages)
+        unread.readOne(fallback = 1)
+        assertEquals(0, unread.counts.value?.notifications)
+        unread.markNotificationsRead()
+        unread.reset()
+        assertNull(unread.counts.value)
+        assertTrue(unreadNotified.isNotEmpty() && unreadNotified.last() == 0)
         unread.close()
+
+        // Kotlin<->Rust JSON field contract for BackgroundRequestPacer & SlidingWindowPacer
+        val bgPacer = BackgroundRequestPacer()
+        bgPacer.noteForegroundNavigation(10_000L)
+        assertEquals(0L, bgPacer.reserveDelayMs(10_000L, isExemptInteractiveBg = true))
+        assertEquals(2_000L, bgPacer.reserveDelayMs(10_000L))
+        assertEquals(3_500L, bgPacer.reserveDelayMs(10_000L))
+        assertEquals(4_500L, bgPacer.reserveDelayMs(10_000L))
+        bgPacer.reset()
+
+        val swPacer = SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
+        repeat(6) { assertEquals(0L, swPacer.reserveDelayMs(50_000L)) }
+        assertEquals(3_000L, swPacer.reserveDelayMs(50_000L))
+        swPacer.reset()
+
+        // Shared singleton BackgroundRequestPacer visibility across ug_net_pace_outgoing_delay_ms
+        NetworkPolicyEngine.resetForTesting()
+        NetworkPolicyEngine.backgroundPacer.noteForegroundNavigation(500_000L)
+        assertEquals(2_000L, NetworkPolicyEngine.backgroundPacer.reserveDelayMs(500_000L))
+        val sharedDelay = NativeLindoCoreBridge.callSyncLong(
+            "ug_net_pace_outgoing_delay_ms",
+            buildJsonObject {
+                put("scope", "android")
+                put("isBackground", true)
+                put("echDirectActive", false)
+                put("isExemptInteractiveBg", false)
+                put("includeBgPacer", true)
+                put("nowMs", 500_000L)
+            }
+        )
+        assertEquals(3_500L, sharedDelay)
+
+        // P2: FakeIpProbeHistory survives >256 handle LRU eviction without throwing
+        val firstFakeIp = FakeIpProbeHistory(provisional = false)
+        firstFakeIp.observe(SystemDnsClassification.FAKE_IP)
+        val overflow = List(270) { FakeIpProbeHistory(provisional = false) }
+        // First handle is now evicted from Rust's 256-entry pool; observe/discardHint must rehydrate cleanly
+        firstFakeIp.observe(SystemDnsClassification.PUBLIC)
+        assertTrue(firstFakeIp.detected)
+        assertTrue(firstFakeIp.awaitingSecondPublic)
+        firstFakeIp.observe(SystemDnsClassification.PUBLIC)
+        assertFalse(firstFakeIp.detected)
+        firstFakeIp.close()
+        overflow.forEach { it.close() }
     }
 }

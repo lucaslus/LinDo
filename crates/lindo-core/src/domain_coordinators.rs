@@ -87,7 +87,7 @@ pub struct ChatReadCoordinatorState {
 }
 
 fn clean_owner(username: Option<&str>) -> String {
-    let clean = username.unwrap_or("").trim().to_ascii_lowercase();
+    let clean = username.unwrap_or("").trim().to_lowercase();
     if clean.is_empty() || clean == "linuxdo_user" {
         String::new()
     } else {
@@ -1063,10 +1063,14 @@ fn matches_path_segment_prefix(lower_path: &str, prefix: &str) -> bool {
 }
 
 fn has_non_empty_tail(path: &str, prefix: &str) -> bool {
-    if path.len() < prefix.len() || !path[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    let Some(head) = path.get(..prefix.len()) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(prefix) {
         return false;
     }
-    !path[prefix.len()..].trim_matches('/').is_empty()
+    path.get(prefix.len()..)
+        .is_some_and(|tail| !tail.trim_matches('/').is_empty())
 }
 
 fn is_allowed_https_content_path(raw_path: &str, decoded_path: &str) -> bool {

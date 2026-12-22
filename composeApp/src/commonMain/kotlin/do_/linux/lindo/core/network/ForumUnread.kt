@@ -35,9 +35,12 @@ internal class ForumUnread(
         NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create")
     }
     private val stateLock = Any()
+    private val notifyLock = Any()
     private val state = MutableStateFlow<ForumCounts?>(null)
     val counts = state.asStateFlow()
     private var latestVersion: Long = 0L
+    private var pendingNotifyVersion: Long = 0L
+    private var lastNotifiedVersion: Long = 0L
     private var latestCounts: ForumCounts? = null
     @Volatile var version = 0L
         private set
@@ -62,7 +65,7 @@ internal class ForumUnread(
 
     private fun mutateAndPublish(cmd: String, args: JsonObject): Int {
         var shouldPublish = false
-        var notifyTotal: Int? = null
+        var shouldNotify = false
         var resultTotal = 0
         // Leaf lock only around Rust JNI + monotonic snapshot tracking; NEVER hold across
         // MutableStateFlow.value or onChange() because StateFlow collectors dispatch onto
@@ -88,7 +91,8 @@ internal class ForumUnread(
                     latestCounts = next
                     shouldPublish = true
                     if (changed && next != null) {
-                        notifyTotal = next.total
+                        pendingNotifyVersion = maxOf(pendingNotifyVersion + 1L, nextVersion)
+                        shouldNotify = true
                     }
                 }
             }
@@ -96,7 +100,19 @@ internal class ForumUnread(
         if (shouldPublish) {
             val snapshotToPublish = synchronized(stateLock) { latestCounts }
             state.value = snapshotToPublish
-            notifyTotal?.let(onChange)
+            if (shouldNotify) {
+                synchronized(notifyLock) {
+                    val totalToEmit = synchronized(stateLock) {
+                        if (pendingNotifyVersion > lastNotifiedVersion) {
+                            lastNotifiedVersion = pendingNotifyVersion
+                            latestCounts?.total
+                        } else {
+                            null
+                        }
+                    }
+                    totalToEmit?.let(onChange)
+                }
+            }
         }
         return resultTotal
     }

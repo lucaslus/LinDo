@@ -99,20 +99,118 @@ internal enum class SystemDnsClassification {
 }
 
 internal class FakeIpProbeHistory(provisional: Boolean = false) {
-    private val handleId: Long = NativeLindoCoreBridge.callSyncLong(
-        "ug_fakeip_create",
-        buildJsonObject { put("provisional", provisional) }
-    )
+    @Volatile private var handleId: Long = createNativeHandle(provisional)
     @Volatile private var cachedDetected: Boolean = provisional
     @Volatile private var cachedConfirmed: Boolean = !provisional
     @Volatile private var cachedAwaitingSecondPublic: Boolean = false
+    @Volatile private var fallbackConsecutivePublic: Int = 0
     @Volatile private var closed: Boolean = false
+
+    private fun createNativeHandle(provisionalFlag: Boolean): Long {
+        if (!NativeLindoCoreBridge.loaded) return 0L
+        return runCatching {
+            NativeLindoCoreBridge.callSyncLong(
+                "ug_fakeip_create",
+                buildJsonObject { put("provisional", provisionalFlag) }
+            )
+        }.getOrDefault(0L)
+    }
 
     private fun applySnapshot(snap: kotlinx.serialization.json.JsonObject) {
         if (snap.isEmpty()) return
         cachedDetected = snap["detected"]?.jsonPrimitive?.booleanOrNull ?: cachedDetected
         cachedConfirmed = snap["confirmed"]?.jsonPrimitive?.booleanOrNull ?: cachedConfirmed
         cachedAwaitingSecondPublic = snap["awaitingSecondPublic"]?.jsonPrimitive?.booleanOrNull ?: cachedAwaitingSecondPublic
+        fallbackConsecutivePublic = if (cachedAwaitingSecondPublic) 1 else 0
+    }
+
+    private fun applyDiscardFallback() {
+        if (!cachedConfirmed) {
+            cachedDetected = false
+            cachedConfirmed = true
+            cachedAwaitingSecondPublic = false
+            fallbackConsecutivePublic = 0
+        }
+    }
+
+    private fun applyObserveFallback(result: SystemDnsClassification) {
+        if (result != SystemDnsClassification.UNKNOWN) {
+            applyDiscardFallback()
+        }
+        when (result) {
+            SystemDnsClassification.FAKE_IP -> {
+                cachedDetected = true
+                fallbackConsecutivePublic = 0
+                cachedAwaitingSecondPublic = false
+            }
+            SystemDnsClassification.UNKNOWN -> {
+                fallbackConsecutivePublic = 0
+                cachedAwaitingSecondPublic = false
+            }
+            SystemDnsClassification.PUBLIC -> {
+                if (cachedDetected) {
+                    fallbackConsecutivePublic += 1
+                    if (fallbackConsecutivePublic >= 2) {
+                        cachedDetected = false
+                        fallbackConsecutivePublic = 0
+                        cachedAwaitingSecondPublic = false
+                    } else {
+                        cachedAwaitingSecondPublic = true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun invokeNativeOrRehydrate(
+        cmd: String,
+        extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}
+    ): kotlinx.serialization.json.JsonObject? {
+        if (!NativeLindoCoreBridge.loaded) return null
+        if (handleId <= 0L) {
+            handleId = createNativeHandle(!cachedConfirmed)
+        }
+        if (handleId <= 0L) return null
+        val first = NativeLindoCoreBridge.callSync(
+            cmd,
+            buildJsonObject {
+                put("handle", handleId)
+                extra()
+            }
+        )
+        if (first is kotlinx.serialization.json.JsonObject) {
+            return first
+        }
+        // Handle was evicted by the bounded 256-entry LRU pool: rehydrate cleanly and retry once.
+        val nextHandle = createNativeHandle(!cachedConfirmed)
+        handleId = nextHandle
+        if (nextHandle <= 0L) return null
+        if (cachedConfirmed && cachedDetected) {
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_observe",
+                buildJsonObject {
+                    put("handle", nextHandle)
+                    put("result", SystemDnsClassification.FAKE_IP.name)
+                }
+            )
+            if (cachedAwaitingSecondPublic) {
+                NativeLindoCoreBridge.callSync(
+                    "ug_fakeip_observe",
+                    buildJsonObject {
+                        put("handle", nextHandle)
+                        put("result", SystemDnsClassification.PUBLIC.name)
+                    }
+                )
+            }
+        }
+        val retried = NativeLindoCoreBridge.callSync(
+            cmd,
+            buildJsonObject {
+                put("handle", nextHandle)
+                extra()
+            }
+        )
+        return retried as? kotlinx.serialization.json.JsonObject
     }
 
     val detected: Boolean get() = cachedDetected
@@ -121,33 +219,28 @@ internal class FakeIpProbeHistory(provisional: Boolean = false) {
 
     fun discardHint() {
         if (closed) return
-        val snap = NativeLindoCoreBridge.callSyncObject(
-            "ug_fakeip_discard",
-            buildJsonObject { put("handle", handleId) }
-        )
-        applySnapshot(snap)
+        val snap = invokeNativeOrRehydrate("ug_fakeip_discard")
+        if (snap != null) applySnapshot(snap) else applyDiscardFallback()
     }
 
     fun observe(result: SystemDnsClassification) {
         if (closed) return
-        val snap = NativeLindoCoreBridge.callSyncObject(
-            "ug_fakeip_observe",
-            buildJsonObject {
-                put("handle", handleId)
-                put("result", result.name)
-            }
-        )
-        applySnapshot(snap)
+        val snap = invokeNativeOrRehydrate("ug_fakeip_observe") {
+            put("result", result.name)
+        }
+        if (snap != null) applySnapshot(snap) else applyObserveFallback(result)
     }
 
     fun close() {
         if (closed) return
         closed = true
-        if (handleId > 0L) {
+        val h = handleId
+        handleId = 0L
+        if (h > 0L) {
             runCatching {
                 NativeLindoCoreBridge.callSync(
                     "ug_fakeip_destroy",
-                    buildJsonObject { put("handle", handleId) }
+                    buildJsonObject { put("handle", h) }
                 )
             }
         }

@@ -149,6 +149,8 @@ pub(crate) fn should_defer_passive_poll_for_lazy_or_evicted_bridge(
 }
 
 static MAIN_WINDOW_ACTIVE: AtomicBool = AtomicBool::new(true);
+static DOCK_BADGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DOCK_BADGE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static NET_ENV_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static SYSTEM_DNS_CHANGED: OnceLock<Notify> = OnceLock::new();
 
@@ -2451,11 +2453,17 @@ pub fn parse_qr_login_uri(raw: &str, now_ms: u64) -> Result<QrLoginPayload, Stri
         .get("u")
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let Some(exp_raw) = params.get("exp").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+    let Some(raw_exp_param) = params.get("exp") else {
         return Err("无效的登录二维码".to_string());
     };
-    let Some(exp_val) = exp_raw.parse::<i64>().ok().filter(|&v| v >= 0) else {
-        return Err("无效的登录二维码".to_string());
+    let trimmed_exp = raw_exp_param.trim();
+    let exp_val = if trimmed_exp.is_empty() {
+        0i64
+    } else {
+        let Some(v) = trimmed_exp.parse::<i64>().ok().filter(|&v| v >= 0) else {
+            return Err("无效的登录二维码".to_string());
+        };
+        v
     };
     if api_key.is_empty() || otp.is_empty() {
         return Err("无效的登录二维码".to_string());
@@ -3583,8 +3591,19 @@ impl BridgeEngine {
     }
 
     pub async fn set_dock_badge(&self, count: i32) {
+        let epoch = DOCK_BADGE_EPOCH
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        Self::apply_dock_badge_with_epoch(count, epoch).await;
+    }
+
+    async fn apply_dock_badge_with_epoch(count: i32, epoch: u64) {
+        let _guard = DOCK_BADGE_LOCK.lock().await;
+        if DOCK_BADGE_EPOCH.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         let label = if count <= 0 {
-            "".to_string()
+            String::new()
         } else if count > 99 {
             "99+".to_string()
         } else {
@@ -9263,22 +9282,19 @@ impl BridgeEngine {
             rt.pending_verified_csrf = None;
             rt.last_challenge_url = None;
         }
-        {
+        let total_badge = {
             let mut st = self.state.lock().unwrap();
             Self::apply_authenticated_session(&mut st, profile, cookies);
             st.unread_notifications = unread;
             snapshot_active_account_state(&mut st);
             save_state(&st);
-        }
-        let badge_label = if unread <= 0 {
-            String::new()
-        } else if unread > 99 {
-            "99+".to_string()
-        } else {
-            unread.to_string()
+            Self::effective_badge_total(&st)
         };
+        let badge_epoch = DOCK_BADGE_EPOCH
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         spawn_async(async move {
-            let _ = native_call("setDockBadge", json!({ "label": badge_label }), 5).await;
+            Self::apply_dock_badge_with_epoch(total_badge, badge_epoch).await;
         });
         self.note_browser_login(Instant::now());
         emit_diag(

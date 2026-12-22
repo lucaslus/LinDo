@@ -310,7 +310,7 @@ impl VerifySessionStateMachine {
             if !loading && is_object && !is_forum {
                 self.settled_subpath_non_forum_ticks =
                     self.settled_subpath_non_forum_ticks.saturating_add(1);
-                if self.settled_subpath_non_forum_ticks >= 6 {
+                if self.settled_subpath_non_forum_ticks >= 3 {
                     self.settled_subpath_non_forum_ticks = 0;
                     if self.saw_challenge {
                         return VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace;

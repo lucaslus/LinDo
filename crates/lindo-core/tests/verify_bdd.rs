@@ -193,13 +193,13 @@ fn bdd_challenge_route_settled_non_forum_dom_stays_bounded_and_falls_back_once()
     );
 
     // When: settled non-forum DOM ticks arrive (e.g. a silent /challenge 404 where status wasn't delivered)
-    for _ in 0..5 {
+    for _ in 0..2 {
         assert_eq!(
             sm.step_settled_non_forum_dom(false, false, true, false, false, false),
             VerifyMainFrameAction::ContinuePolling
         );
     }
-    // Then: on the 6th settled tick it enters in-place clearance settle rather than hanging forever
+    // Then: on the 3rd settled tick it enters in-place clearance settle rather than hanging forever
     assert_eq!(
         sm.step_settled_non_forum_dom(false, false, true, false, false, false),
         VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace

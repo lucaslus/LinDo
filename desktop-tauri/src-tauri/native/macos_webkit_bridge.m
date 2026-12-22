@@ -1979,6 +1979,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
                 self.observedMainFrameChallenge = YES;
                 self.challengeOriginReached = NO;
                 self.lastMainFrameOriginCommitted = NO;
+                self.postChallengeNavs = 0;
+                self.lastPostChallengeNavAt = 0.0;
                 if (_maskVisibleState && [_maskMessageState isEqualToString:@"正在确认验证结果…"] && ![self isHoldingPostChallengeMask]) {
                     [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
                 }

@@ -149,4 +149,23 @@ fn bdd_qr_login_uri_enforces_explicit_exp_and_strict_percent_encoding() {
     .unwrap();
     assert_eq!(valid["ok"], true);
     assert_eq!(valid["value"]["username"], "alice");
+
+    // Explicit empty `exp=` preserves v1.1.76 non-expiring (`0`) semantics while missing `exp` stays rejected
+    let empty_exp: serde_json::Value = serde_json::from_str(&lindo_core::ffi::call_sync_str(
+        "parse_qr_login_uri",
+        r#"{"uri":"lindo://qr-login?v=2&k=ak_1&o=otp_1&u=alice&exp=","nowMs":1000}"#,
+    ))
+    .unwrap();
+    assert_eq!(empty_exp["ok"], true);
+    assert_eq!(empty_exp["value"]["expiresAtEpochMs"], 0);
+
+    // Unicode username normalization matches Kotlin lowercase(): same user in different
+    // Unicode case must NOT be treated as an account switch or clear read state.
+    let mut notif = lindo_core::domain_coordinators::NotificationReadCoordinatorState::default();
+    assert!(!notif.ensure_owner(Some("ÜberUser")));
+    assert_eq!(notif.acknowledge_single_read(77, true), (true, true));
+    assert!(!notif.ensure_owner(Some("überuser")));
+    assert!(notif.is_locally_read(77));
+    assert!(notif.ensure_owner(Some("alice")));
+    assert!(!notif.is_locally_read(77));
 }

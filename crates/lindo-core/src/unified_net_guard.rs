@@ -424,12 +424,41 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Some(dt.timestamp());
     }
+    // Minute-precision ISO-8601 without seconds (e.g. `2026-12-22T10:30Z`, `2026-12-22T10:30+08:00`, `2026-12-22T10:30+0800`)
+    if raw.len() >= 16 && raw.is_ascii() {
+        let bytes = raw.as_bytes();
+        if bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && (bytes[10] == b'T' || bytes[10] == b't' || bytes[10] == b' ')
+            && bytes[13] == b':'
+            && bytes.get(16).is_none_or(|&b| b != b':')
+        {
+            let tail = &raw[16..];
+            let norm_tz = if tail.is_empty() {
+                "Z".to_string()
+            } else if tail.len() == 5
+                && (tail.starts_with('+') || tail.starts_with('-'))
+                && tail[1..].bytes().all(|b| b.is_ascii_digit())
+            {
+                format!("{}:{}", &tail[..3], &tail[3..])
+            } else if tail.eq_ignore_ascii_case("z") {
+                "Z".to_string()
+            } else {
+                tail.to_string()
+            };
+            let normalized = format!("{}T{}:00{}", &raw[..10], &raw[11..16], norm_tz);
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
+                return Some(dt.timestamp());
+            }
+        }
+    }
     let clean_gmt = raw.strip_suffix(" GMT").or_else(|| raw.strip_suffix(" UTC")).unwrap_or(raw);
     for fmt in [
         "%a, %d %b %Y %H:%M:%S",
         "%a %b %d %Y %H:%M:%S",
         "%d %b %Y %H:%M:%S",
         "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
     ] {
         if let Ok(ndt) = NaiveDateTime::parse_from_str(clean_gmt, fmt) {
             return Some(ndt.and_utc().timestamp());
@@ -440,7 +469,7 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
 
 fn parse_cn_wait_secs(body: &str) -> Option<i64> {
     let prefixes = ["等待", "请稍候", "再试", "间隔"];
-    let mut best_prefix_match: Option<(usize, i64)> = None;
+    let mut best_match: Option<(usize, i64)> = None;
     for prefix in prefixes {
         let mut idx = 0usize;
         while let Some(rel) = body[idx..].find(prefix) {
@@ -467,8 +496,8 @@ fn parse_cn_wait_secs(body: &str) -> Option<i64> {
                         };
                         if let Some(s) = secs {
                             let clamped = s.clamp(1, MAX_RETRY_AFTER_SECS);
-                            if best_prefix_match.is_none_or(|(pos, _)| match_start < pos) {
-                                best_prefix_match = Some((match_start, clamped));
+                            if best_match.is_none_or(|(pos, _)| match_start < pos) {
+                                best_match = Some((match_start, clamped));
                             }
                             break;
                         }
@@ -478,12 +507,12 @@ fn parse_cn_wait_secs(body: &str) -> Option<i64> {
             idx = match_start + prefix.len();
         }
     }
-    if let Some((_, secs)) = best_prefix_match {
-        return Some(secs);
-    }
 
-    // Reverse pattern: <digits> <unit> [后|之后] (再试|重试)
+    // Reverse pattern: <digits> <unit> [后|之后] (再试|重试) — compare start offset with prefix match
     for (byte_idx, ch) in body.char_indices() {
+        if best_match.is_some_and(|(pos, _)| byte_idx >= pos) {
+            break;
+        }
         if !ch.is_ascii_digit() {
             continue;
         }
@@ -524,10 +553,14 @@ fn parse_cn_wait_secs(body: &str) -> Option<i64> {
             .unwrap_or(after_unit)
             .trim_start();
         if after_post.starts_with("再试") || after_post.starts_with("重试") {
-            return Some(n.saturating_mul(mult).clamp(1, MAX_RETRY_AFTER_SECS));
+            let clamped = n.saturating_mul(mult).clamp(1, MAX_RETRY_AFTER_SECS);
+            if best_match.is_none_or(|(pos, _)| byte_idx < pos) {
+                best_match = Some((byte_idx, clamped));
+            }
+            break;
         }
     }
-    None
+    best_match.map(|(_, secs)| secs)
 }
 
 fn parse_en_wait_secs(body: &str) -> Option<i64> {
@@ -3811,6 +3844,7 @@ impl TopicLastViewedFloorStoreState {
                 if touch_on_same && pos + 1 != self.entries.len() {
                     let item = self.entries.remove(pos);
                     self.entries.push(item);
+                    self.dirty = true;
                 }
                 return false;
             }

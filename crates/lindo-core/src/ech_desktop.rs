@@ -1198,8 +1198,7 @@ pub fn windows_webview_gateway_port() -> Option<u16> {
 /// `cf_clearance` minted by WebView2 is replayed from another exit IP. When WebView2 goes through
 /// the gateway, the gateway applies the same upstream route (ECH, proxy or PAC-resolved system
 /// route) to both, so always use it while it is running. Pure so it is testable on every OS.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn attachment_route_via_gateway(gateway_port: u16, webview_launch_port: Option<u16>) -> bool {
+pub fn attachment_route_via_gateway(gateway_port: u16, webview_launch_port: Option<u16>) -> bool {
     gateway_port > 0 && webview_launch_port != Some(0)
 }
 

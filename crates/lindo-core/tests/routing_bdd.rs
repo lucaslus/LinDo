@@ -160,3 +160,81 @@ fn bdd_unsupported_ech_platform_keeps_widget_blocked_banner_and_separates_androi
         Some(json!(false))
     );
 }
+
+#[test]
+fn bdd_non_ascii_deep_links_iso_retry_after_and_windows_cross_crate_exports() {
+    // P0: external crate (tests/) compiles directly against Windows desktop-tauri cross-crate exports
+    assert!(lindo_core::ech_desktop::attachment_route_via_gateway(18443, Some(18443)));
+    assert!(!lindo_core::ech_desktop::attachment_route_via_gateway(18443, Some(0)));
+    assert!(lindo_core::platform_bridge::should_block_hidden_bridge_subresource(
+        true,
+        "script",
+        "https://linux.do/assets/chunk.abc.js"
+    ));
+    assert!(!lindo_core::platform_bridge::should_block_hidden_bridge_subresource(
+        false,
+        "script",
+        "https://linux.do/assets/chunk.abc.js"
+    ));
+
+    // P1: non-ASCII decoded paths must never panic on UTF-8 byte boundaries
+    for rejected in [
+        "https://linux.do/中文",
+        "https://linux.do/%E4%B8%AD%E6%96%87",
+        "https://linux.do/é",
+        "https://linux.do/%C3%A9",
+    ] {
+        assert_eq!(
+            lindo_core::domain_coordinators::extract_in_app_route_url(Some(rejected)),
+            None,
+            "unexpected accept for {rejected}"
+        );
+    }
+    for allowed in [
+        "https://linux.do/u/张三",
+        "https://linux.do/u/%E5%BC%A0%E4%B8%89",
+        "https://linux.do/tag/中文",
+        "https://linux.do/tag/%E4%B8%AD%E6%96%87",
+    ] {
+        assert_eq!(
+            lindo_core::domain_coordinators::extract_in_app_route_url(Some(allowed)),
+            Some(allowed.to_string()),
+            "expected valid non-ASCII content link for {allowed}"
+        );
+    }
+    assert_eq!(
+        lindo_core::domain_coordinators::extract_first_shared_in_app_route_url(Some(
+            "看看这个页面 https://linux.do/中文 以及 https://linux.do/u/张三！"
+        )),
+        Some("https://linux.do/u/张三".to_string())
+    );
+
+    // P2: minute-precision ISO-8601 Retry-After without seconds
+    // 2026-12-22T10:30Z = 1797935400s; nowMs = 1797935340_000 -> 60_000ms
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "2026-12-22T10:30Z",
+                "rateLimitResetHeader": "",
+                "bodyText": "",
+                "nowMs": 1_797_935_340_000_i64
+            })
+        ),
+        Some(json!(60_000))
+    );
+
+    // P2: CN wait text picks earliest match across reverse & prefix patterns
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "",
+                "rateLimitResetHeader": "",
+                "bodyText": "请15秒后重试，或等待 2 分钟",
+                "nowMs": 1_000_i64
+            })
+        ),
+        Some(json!(15_000))
+    );
+}

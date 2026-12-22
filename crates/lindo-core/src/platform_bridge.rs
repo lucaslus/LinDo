@@ -158,8 +158,7 @@ pub fn is_verification_origin(url: &url::Url) -> bool {
 /// - Blocks Discourse's ~35 MB Ember SPA bundles (`/assets/`, `/stylesheets/`, `/theme-javascripts/`,
 ///   `/extra-locales/`, `/svg-sprite/`, `/javascripts/`, `/service-worker`) before V8 compiles them
 ///   into an 800 MB+ renderer heap.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn should_block_hidden_bridge_subresource(
+pub fn should_block_hidden_bridge_subresource(
     hidden_bootstrap_only: bool,
     resource_kind: &str,
     raw_url: &str,

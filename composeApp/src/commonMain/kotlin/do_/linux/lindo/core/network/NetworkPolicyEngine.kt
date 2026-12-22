@@ -259,6 +259,18 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
                 cooldownRemainMs = res["cooldownRemainMs"]?.jsonPrimitive?.longOrNull ?: 0L
             )
             return outcome
+        } catch (t: Throwable) {
+            // Ensure Rust's active_round never stays stranded if ug_verify_finish_flight failed.
+            runCatching {
+                NativeLindoCoreBridge.callSync(
+                    "ug_verify_reset_testing",
+                    buildJsonObject {
+                        put("scope", ANDROID_SCOPE)
+                        put("handle", handleId)
+                    }
+                )
+            }
+            throw t
         } finally {
             if (active === flight) {
                 active = null

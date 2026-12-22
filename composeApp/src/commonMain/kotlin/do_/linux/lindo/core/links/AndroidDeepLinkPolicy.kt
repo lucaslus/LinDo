@@ -17,17 +17,25 @@ object AndroidDeepLinkPolicy {
      * Safely extracts the first allow-listed LINUX DO content link from `Intent.ACTION_SEND` plain text
      * (supporting mixed "title + URL" shares and trailing Chinese/ASCII punctuation).
      */
-    fun extractFirstSharedInAppRouteUrl(sharedText: String?): String? =
-        NativeLindoCoreBridge.callSyncNullableString(
-            "extract_first_shared_in_app_route_url",
-            buildJsonObject { put("sharedText", sharedText?.let(::JsonPrimitive) ?: JsonNull) }
-        )
+    fun extractFirstSharedInAppRouteUrl(sharedText: String?): String? {
+        if (sharedText.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return null
+        return runCatching {
+            NativeLindoCoreBridge.callSyncNullableString(
+                "extract_first_shared_in_app_route_url",
+                buildJsonObject { put("sharedText", JsonPrimitive(sharedText)) }
+            )
+        }.getOrNull()
+    }
 
-    fun extractInAppRouteUrl(rawUri: String?): String? =
-        NativeLindoCoreBridge.callSyncNullableString(
-            "extract_in_app_route_url",
-            buildJsonObject { put("uri", rawUri?.let(::JsonPrimitive) ?: JsonNull) }
-        )
+    fun extractInAppRouteUrl(rawUri: String?): String? {
+        if (rawUri.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return null
+        return runCatching {
+            NativeLindoCoreBridge.callSyncNullableString(
+                "extract_in_app_route_url",
+                buildJsonObject { put("uri", JsonPrimitive(rawUri)) }
+            )
+        }.getOrNull()
+    }
 }
 
 /**

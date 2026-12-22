@@ -1597,6 +1597,17 @@ internal object AndroidVerificationEnginePolicy {
                 "ug_rejection_is_broken",
                 buildJsonObject { put("handle", handleId) }
             )
+
+        fun close() {
+            if (handleId > 0L) {
+                runCatching {
+                    do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
+                        "ug_rejection_destroy",
+                        buildJsonObject { put("handle", handleId) }
+                    )
+                }
+            }
+        }
     }
 }
 

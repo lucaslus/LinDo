@@ -96,9 +96,11 @@ internal fun tagWebViewChallengeBody(status: Int, body: String, cfMitigated: Str
 
 internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {
     if (rawBody.isNullOrBlank()) return false
+    if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
+    val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
     return NativeLindoCoreBridge.callSyncBool(
         "ug_looks_like_cf_challenge",
-        buildJsonObject { put("rawBody", rawBody) }
+        buildJsonObject { put("rawBody", sample) }
     )
 }
 
@@ -119,11 +121,14 @@ internal val CLOUDFLARE_CHALLENGE_STATUSES: Set<Int> = setOf(403, 429, 503)
  */
 internal fun looksLikeCloudflareChallengeResponse(status: Int, rawBody: String?): Boolean {
     if (rawBody.isNullOrBlank()) return false
+    if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
+    if (status !in CLOUDFLARE_CHALLENGE_STATUSES) return false
+    val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
     return NativeLindoCoreBridge.callSyncBool(
         "ug_looks_like_cf_challenge_response",
         buildJsonObject {
             put("status", status)
-            put("rawBody", rawBody)
+            put("rawBody", sample)
         }
     )
 }

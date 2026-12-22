@@ -6266,7 +6266,9 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(Intent.EXTRA_TEXT)
             intent.clipData = null
             intent.action = Intent.ACTION_MAIN
-            val inAppRoute = do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(sharedText)
+            val inAppRoute = runCatching {
+                do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(sharedText)
+            }.getOrNull()
             if (inAppRoute != null) {
                 pendingIncomingDeepLinkUrl.value = inAppRoute
                 LinDoDiagnosticLogger.info(
@@ -6301,7 +6303,7 @@ class MainActivity : ComponentActivity() {
                     persistSession = ::persistSessionToDisk
                 )
             }
-        } else if (QrLoginManager.isQrLoginUri(dataUri)) {
+        } else if (runCatching { QrLoginManager.isQrLoginUri(dataUri) }.getOrDefault(false)) {
             val accepted = QrLoginManager.acceptScannedQrPayload(dataUri)
             intent.data = null
             if (accepted.isSuccess) {
@@ -6319,7 +6321,9 @@ class MainActivity : ComponentActivity() {
                 )
             }
         } else {
-            val inAppRoute = do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractInAppRouteUrl(intent.dataString)
+            val inAppRoute = runCatching {
+                do_.linux.lindo.core.links.AndroidDeepLinkPolicy.extractInAppRouteUrl(intent.dataString)
+            }.getOrNull()
             if (inAppRoute != null) {
                 pendingIncomingDeepLinkUrl.value = inAppRoute
                 // Clear intent.data immediately so screen rotation never replays the deep link
@@ -7847,6 +7851,9 @@ internal fun AndroidWebLoginModal(
 
     val epochGate = remember(initialUrl) { AndroidVerificationEnginePolicy.VerificationEpochGate() }
     val rejectionTracker = remember(initialUrl) { AndroidVerificationEnginePolicy.ClearanceRejectionTracker() }
+    androidx.compose.runtime.DisposableEffect(rejectionTracker) {
+        onDispose { rejectionTracker.close() }
+    }
     val probeEvents = remember(initialUrl) { Channel<Long>(Channel.CONFLATED) }
     val modalScope = androidx.compose.runtime.rememberCoroutineScope()
     val challengeCheckMutex = remember(initialUrl) { kotlinx.coroutines.sync.Mutex() }
@@ -8078,17 +8085,21 @@ internal fun AndroidWebLoginModal(
                         AndroidVerificationEnginePolicy.POST_CHALLENGE_SETTLE_404_BUDGET_MS
                         else AndroidVerificationEnginePolicy.POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
                 )
-                while (canStillFinish()) {
-                    val currentValues = MainActivity.readCurrentClearanceValues()
-                    if (!canStillFinish()) return false
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                    val candidates = if (requireFresh) currentValues.filterNot(CfClearanceAuthority::isChallenged)
-                        else currentValues
-                    if (tracker.evaluateAll(candidates, nowMs)) {
-                        settledClearance = tracker.settledClearance
-                        break
+                try {
+                    while (canStillFinish()) {
+                        val currentValues = MainActivity.readCurrentClearanceValues()
+                        if (!canStillFinish()) return false
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        val candidates = if (requireFresh) currentValues.filterNot(CfClearanceAuthority::isChallenged)
+                            else currentValues
+                        if (tracker.evaluateAll(candidates, nowMs)) {
+                            settledClearance = tracker.settledClearance
+                            break
+                        }
+                        delay(AndroidVerificationEnginePolicy.POST_CHALLENGE_SETTLE_POLL_MS)
                     }
-                    delay(AndroidVerificationEnginePolicy.POST_CHALLENGE_SETTLE_POLL_MS)
+                } finally {
+                    tracker.close()
                 }
                 if (!canStillFinish()) return false
                 LinDoDiagnosticLogger.info(
