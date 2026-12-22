@@ -29,19 +29,31 @@ internal class ForumUnread(
     private val useScopeSingleton: Boolean = false,
     private val onChange: (Int) -> Unit = {}
 ) {
-    private val handleId: Long = if (useScopeSingleton) {
+    @Volatile
+    private var handleId: Long = createNativeHandle()
+    private val stateLock = Any()
+
+    private fun createNativeHandle(): Long = if (useScopeSingleton || !NativeLindoCoreBridge.loaded) {
         0L
     } else {
-        NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create")
+        runCatching { NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create") }.getOrDefault(0L)
     }
-    private val stateLock = Any()
-    private val notifyLock = Any()
+    @Volatile private var closed: Boolean = false
+    private val draining = java.util.concurrent.atomic.AtomicBoolean(false)
     private val state = MutableStateFlow<ForumCounts?>(null)
     val counts = state.asStateFlow()
     private var latestVersion: Long = 0L
+    private var versionOffset: Long = 0L
+    private var pendingPublishVersion: Long = 0L
+    private var publishedVersion: Long = 0L
     private var pendingNotifyVersion: Long = 0L
     private var lastNotifiedVersion: Long = 0L
     private var latestCounts: ForumCounts? = null
+    private var cachedPageItems: List<UserNotificationItem>? = null
+    private var cachedPagePrevious: Int = 0
+    private var cachedInboxRows: List<TopicSummary>? = null
+    private var cachedInboxComplete: Boolean = false
+    private var cachedInboxFallback: Int = 0
     @Volatile var version = 0L
         private set
 
@@ -56,23 +68,164 @@ internal class ForumUnread(
         }
 
     fun close() {
-        if (!useScopeSingleton && handleId > 0L) {
+        val shouldDestroy = synchronized(stateLock) {
+            if (closed) false else {
+                closed = true
+                !useScopeSingleton && handleId > 0L
+            }
+        }
+        if (shouldDestroy) {
             runCatching {
                 NativeLindoCoreBridge.callSync("ug_forum_unread_destroy", buildJsonObject { put("handle", handleId) })
             }
         }
     }
 
-    private fun mutateAndPublish(cmd: String, args: JsonObject): Int {
-        var shouldPublish = false
-        var shouldNotify = false
+    private fun drainPendingEmissions() {
+        while (true) {
+            if (!draining.compareAndSet(false, true)) return
+            try {
+                while (true) {
+                    var doPublish = false
+                    var snapshot: ForumCounts? = null
+                    var doNotify = false
+                    var notifyTotal = 0
+                    synchronized(stateLock) {
+                        if (pendingPublishVersion > publishedVersion) {
+                            publishedVersion = pendingPublishVersion
+                            snapshot = latestCounts
+                            doPublish = true
+                        }
+                        if (pendingNotifyVersion > lastNotifiedVersion) {
+                            lastNotifiedVersion = pendingNotifyVersion
+                            val total = latestCounts?.total
+                            if (total != null) {
+                                notifyTotal = total
+                                doNotify = true
+                            }
+                        }
+                    }
+                    if (!doPublish && !doNotify) break
+                    if (doPublish) {
+                        state.value = snapshot
+                    }
+                    if (doNotify) {
+                        onChange(notifyTotal)
+                    }
+                }
+            } finally {
+                draining.set(false)
+            }
+            val stillPending = synchronized(stateLock) {
+                pendingPublishVersion > publishedVersion || pendingNotifyVersion > lastNotifiedVersion
+            }
+            if (!stillPending) return
+        }
+    }
+
+    private fun rehydrateHandleLocked(): Boolean {
+        if (useScopeSingleton || closed || !NativeLindoCoreBridge.loaded) return false
+        val nextHandle = createNativeHandle()
+        if (nextHandle <= 0L) return false
+        handleId = nextHandle
+        // Preserve monotonic version numbering across handle re-creation so `nextVersion >= latestVersion`
+        // never freezes unread badges when a long-lived handle is recreated after >256 LRU eviction.
+        versionOffset = latestVersion
+        val snap = latestCounts
+        if (snap != null) {
+            runCatching {
+                NativeLindoCoreBridge.callSyncObject(
+                    "ug_forum_unread_on_summary",
+                    targetArgs {
+                        put("total", snap.total)
+                        put("privateMessages", snap.privateMessages)
+                    }
+                )
+            }
+        }
+        val pageItems = cachedPageItems
+        if (pageItems != null) {
+            runCatching {
+                NativeLindoCoreBridge.callSyncObject(
+                    "ug_forum_unread_on_notifications",
+                    targetArgs {
+                        put("previous", cachedPagePrevious)
+                        put(
+                            "items",
+                            buildJsonArray {
+                                for (item in pageItems) {
+                                    add(
+                                        buildJsonObject {
+                                            put("id", item.id)
+                                            put("topicId", item.topicId)
+                                            put("postNumber", item.postNumber)
+                                            put("read", item.read)
+                                            put("isPrivateMessage", item.isPrivateMessage)
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    }
+                )
+            }
+        }
+        val inboxRows = cachedInboxRows
+        if (inboxRows != null) {
+            runCatching {
+                NativeLindoCoreBridge.callSyncObject(
+                    "ug_forum_unread_on_inbox",
+                    targetArgs {
+                        put("complete", cachedInboxComplete)
+                        put("fallback", cachedInboxFallback)
+                        put(
+                            "rows",
+                            buildJsonArray {
+                                for (row in inboxRows) {
+                                    add(
+                                        buildJsonObject {
+                                            put("id", row.id)
+                                            put("unseen", row.unseen)
+                                            put("unreadPosts", row.unreadPosts)
+                                            put("highestPostNumber", row.highestPostNumber)
+                                            put("postsCount", row.postsCount)
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    }
+                )
+            }
+        }
+        return true
+    }
+
+    private fun mutateAndPublish(
+        cmd: String,
+        argsBuilder: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}
+    ): Int {
+        if (closed || !NativeLindoCoreBridge.loaded) return latestCounts?.total ?: 0
+        var shouldDrain = false
         var resultTotal = 0
         // Leaf lock only around Rust JNI + monotonic snapshot tracking; NEVER hold across
         // MutableStateFlow.value or onChange() because StateFlow collectors dispatch onto
         // Compose's FlushCoroutineDispatcher (which may concurrently call readThrough()).
         synchronized(stateLock) {
-            val res = NativeLindoCoreBridge.callSyncObject(cmd, args)
-            val nextVersion = res["version"]?.jsonPrimitive?.longOrNull ?: version
+            if (closed) {
+                resultTotal = latestCounts?.total ?: 0
+                return@synchronized
+            }
+            var res = runCatching { NativeLindoCoreBridge.callSyncObject(cmd, targetArgs(argsBuilder)) }.getOrNull()
+            if ((res == null || res.isEmpty()) && !useScopeSingleton && rehydrateHandleLocked()) {
+                res = runCatching { NativeLindoCoreBridge.callSyncObject(cmd, targetArgs(argsBuilder)) }.getOrNull()
+            }
+            if (res == null || res.isEmpty()) {
+                resultTotal = latestCounts?.total ?: 0
+                return@synchronized
+            }
+            val rawVersion = res["version"]?.jsonPrimitive?.longOrNull
+            val nextVersion = if (rawVersion != null) versionOffset + rawVersion else (latestVersion + 1L)
             val hasValue = res["hasValue"]?.jsonPrimitive?.booleanOrNull ?: false
             val changed = res["changed"]?.jsonPrimitive?.booleanOrNull ?: false
             val next = if (!hasValue) {
@@ -89,120 +242,111 @@ internal class ForumUnread(
                 version = nextVersion
                 if (changed || latestCounts != next) {
                     latestCounts = next
-                    shouldPublish = true
+                    pendingPublishVersion += 1L
                     if (changed && next != null) {
-                        pendingNotifyVersion = maxOf(pendingNotifyVersion + 1L, nextVersion)
-                        shouldNotify = true
+                        pendingNotifyVersion = pendingPublishVersion
                     }
+                    shouldDrain = true
                 }
             }
         }
-        if (shouldPublish) {
-            val snapshotToPublish = synchronized(stateLock) { latestCounts }
-            state.value = snapshotToPublish
-            if (shouldNotify) {
-                synchronized(notifyLock) {
-                    val totalToEmit = synchronized(stateLock) {
-                        if (pendingNotifyVersion > lastNotifiedVersion) {
-                            lastNotifiedVersion = pendingNotifyVersion
-                            latestCounts?.total
-                        } else {
-                            null
-                        }
-                    }
-                    totalToEmit?.let(onChange)
-                }
-            }
+        if (shouldDrain) {
+            drainPendingEmissions()
         }
         return resultTotal
     }
 
     fun reset() {
-        mutateAndPublish("ug_forum_unread_clear", targetArgs())
+        synchronized(stateLock) {
+            cachedPageItems = null
+            cachedPagePrevious = 0
+            cachedInboxRows = null
+            cachedInboxComplete = false
+            cachedInboxFallback = 0
+        }
+        mutateAndPublish("ug_forum_unread_clear")
     }
 
     // A profile can finish after a newer first page or a local read. Only use its
     // aggregate for categories without row-level evidence.
     fun session(total: Int, privateMessages: Int?): Int =
-        mutateAndPublish(
-            "ug_forum_unread_on_summary",
-            targetArgs {
-                put("total", total)
-                put("privateMessages", privateMessages?.let(::JsonPrimitive) ?: JsonNull)
-            }
-        )
+        mutateAndPublish("ug_forum_unread_on_summary") {
+            put("total", total)
+            put("privateMessages", privateMessages?.let(::JsonPrimitive) ?: JsonNull)
+        }
 
-    fun page(items: List<UserNotificationItem>, previous: Int): Int =
-        mutateAndPublish(
-            "ug_forum_unread_on_notifications",
-            targetArgs {
-                put("previous", previous)
-                put(
-                    "items",
-                    buildJsonArray {
-                        for (item in items) {
-                            add(
-                                buildJsonObject {
-                                    put("id", item.id)
-                                    put("topicId", item.topicId)
-                                    put("postNumber", item.postNumber)
-                                    put("read", item.read)
-                                    put("isPrivateMessage", item.isPrivateMessage)
-                                }
-                            )
-                        }
+    fun page(items: List<UserNotificationItem>, previous: Int): Int {
+        synchronized(stateLock) {
+            cachedPageItems = items.toList()
+            cachedPagePrevious = previous
+        }
+        return mutateAndPublish("ug_forum_unread_on_notifications") {
+            put("previous", previous)
+            put(
+                "items",
+                buildJsonArray {
+                    for (item in items) {
+                        add(
+                            buildJsonObject {
+                                put("id", item.id)
+                                put("topicId", item.topicId)
+                                put("postNumber", item.postNumber)
+                                put("read", item.read)
+                                put("isPrivateMessage", item.isPrivateMessage)
+                            }
+                        )
                     }
-                )
-            }
-        )
+                }
+            )
+        }
+    }
 
     fun markNotificationsRead() {
-        mutateAndPublish("ug_forum_unread_mark_all_read", targetArgs())
+        synchronized(stateLock) {
+            cachedPageItems = cachedPageItems?.map { it.copy(read = true) }
+        }
+        mutateAndPublish("ug_forum_unread_mark_all_read")
     }
 
     fun inboxPage(rows: List<TopicSummary>, complete: Boolean, fallback: Int) {
-        mutateAndPublish(
-            "ug_forum_unread_on_inbox",
-            targetArgs {
-                put("complete", complete)
-                put("fallback", fallback)
-                put(
-                    "rows",
-                    buildJsonArray {
-                        for (row in rows) {
-                            add(
-                                buildJsonObject {
-                                    put("id", row.id)
-                                    put("unseen", row.unseen)
-                                    put("unreadPosts", row.unreadPosts)
-                                    put("highestPostNumber", row.highestPostNumber)
-                                    put("postsCount", row.postsCount)
-                                }
-                            )
-                        }
+        synchronized(stateLock) {
+            cachedInboxRows = rows.toList()
+            cachedInboxComplete = complete
+            cachedInboxFallback = fallback
+        }
+        mutateAndPublish("ug_forum_unread_on_inbox") {
+            put("complete", complete)
+            put("fallback", fallback)
+            put(
+                "rows",
+                buildJsonArray {
+                    for (row in rows) {
+                        add(
+                            buildJsonObject {
+                                put("id", row.id)
+                                put("unseen", row.unseen)
+                                put("unreadPosts", row.unreadPosts)
+                                put("highestPostNumber", row.highestPostNumber)
+                                put("postsCount", row.postsCount)
+                            }
+                        )
                     }
-                )
-            }
-        )
+                }
+            )
+        }
     }
 
     fun readThrough(topicId: Int, floor: Int) {
-        mutateAndPublish(
-            "ug_forum_unread_mark_topic_read",
-            targetArgs {
-                put("topicId", topicId)
-                put("floor", floor)
-            }
-        )
+        mutateAndPublish("ug_forum_unread_mark_topic_read") {
+            put("topicId", topicId)
+            put("floor", floor)
+        }
     }
 
     fun readOne(fallback: Int) {
-        mutateAndPublish(
-            "ug_forum_unread_mark_notification_read",
-            targetArgs {
-                put("fallback", fallback)
-            }
-        )
+        mutateAndPublish("ug_forum_unread_mark_notification_read") {
+            put("fallback", fallback)
+        }
     }
 }
 

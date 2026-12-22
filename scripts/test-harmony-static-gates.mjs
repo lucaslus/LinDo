@@ -2,14 +2,14 @@
 'use strict';
 
 /**
- * Layer 5: Huawei CodeLinter, SDK @since / Permission ACL Audit, & Signed HAP / ELF Binary Gates
+ * Layer 5: Huawei CodeLinter, SDK @since / Permission ACL Audit, & Native ELF / Rawfile Static Gates (AppTest)
  *
  * Offline checks covering:
  *   1. Huawei DevEco CodeLinter static analysis across harmony-app
  *   2. compatibleSdkVersion (5.0.0 / API 12) runtime guard audit for API 20+ features (certChainData, systemMaterial)
  *      plus module.json5 permission/ACL consistency
- *   3. Signed HAP ZIP integrity (`ets/modules.abc` PANDA\0 header > 1MB, module.json, pack.info, rawfiles)
- *   4. Native 64-bit ELF header verification (`arm64-v8a` e_machine=183, `x86_64` e_machine=62) inside signed HAP
+ *   3. AppScope/app.json5, entry/src/main/module.json5, and required ArkWeb rawfile integrity (zero HAP build; distribution uses Huawei AppTest .app)
+ *   4. Native 64-bit ELF header verification (`arm64-v8a` e_machine=183 mandatory; `x86_64` e_machine=62 when present)
  *   5. Fault injection hook: `LINDO_FAULT_INJECT=layer5_elf`
  */
 
@@ -22,7 +22,7 @@ const __filename = fileURLToPath(import.meta.url);
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawnSync, execFileSync } = require('child_process');
+const { spawnSync } = require('child_process');
 
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -32,21 +32,6 @@ const REPORT_DIR = path.join(HARMONY_APP_DIR, 'build/device-free-report');
 const NODE_BIN = '/Applications/DevEco-Studio.app/Contents/tools/node/bin/node';
 const CODELINTER_CLI = '/Applications/DevEco-Studio.app/Contents/plugins/codelinter/run/index.js';
 const DEVECO_SDK_HOME = '/Applications/DevEco-Studio.app/Contents/sdk';
-
-const DEFAULT_HAP_SIGNED = path.join(HARMONY_APP_DIR, 'entry/build/default/outputs/default/entry-default-signed.hap');
-const DEFAULT_HAP_UNSIGNED = path.join(HARMONY_APP_DIR, 'entry/build/default/outputs/default/entry-default-unsigned.hap');
-const OHOSTEST_HAP_SIGNED = path.join(HARMONY_APP_DIR, 'entry/build/default/outputs/ohosTest/entry-ohosTest-signed.hap');
-const OHOSTEST_HAP_UNSIGNED = path.join(HARMONY_APP_DIR, 'entry/build/default/outputs/ohosTest/entry-ohosTest-unsigned.hap');
-
-function resolveHapPair() {
-  const defaultHap = fs.existsSync(DEFAULT_HAP_SIGNED)
-    ? DEFAULT_HAP_SIGNED
-    : (fs.existsSync(DEFAULT_HAP_UNSIGNED) ? DEFAULT_HAP_UNSIGNED : DEFAULT_HAP_SIGNED);
-  const ohosTestHap = fs.existsSync(OHOSTEST_HAP_SIGNED)
-    ? OHOSTEST_HAP_SIGNED
-    : (fs.existsSync(OHOSTEST_HAP_UNSIGNED) ? OHOSTEST_HAP_UNSIGNED : OHOSTEST_HAP_SIGNED);
-  return { defaultHap, ohosTestHap, signed: defaultHap === DEFAULT_HAP_SIGNED && ohosTestHap === OHOSTEST_HAP_SIGNED };
-}
 
 const FAULT_INJECT = process.env.LINDO_FAULT_INJECT || '';
 
@@ -213,73 +198,40 @@ function runApiAndPermissionAudit() {
   };
 }
 
-function parseZipEntries(hapPath) {
-  const out = execFileSync('unzip', ['-l', hapPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-  const entries = new Map();
-  for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}\s+(.+)$/.exec(line);
-    if (m) {
-      entries.set(m[2].trim(), Number(m[1]));
-    }
-  }
-  return entries;
-}
+function verifySourceAndElfBinaries() {
+  const appJsonPath = path.join(HARMONY_APP_DIR, 'AppScope/app.json5');
+  const moduleJsonPath = path.join(HARMONY_APP_DIR, 'entry/src/main/module.json5');
+  assert(fs.existsSync(appJsonPath), `Missing AppScope/app.json5: ${appJsonPath}`);
+  assert(fs.existsSync(moduleJsonPath), `Missing entry/src/main/module.json5: ${moduleJsonPath}`);
+  const appJson = JSON.parse(stripJson5Comments(fs.readFileSync(appJsonPath, 'utf8')));
+  const moduleJson = JSON.parse(stripJson5Comments(fs.readFileSync(moduleJsonPath, 'utf8')));
+  assert(Boolean(appJson?.app?.bundleName), 'AppScope/app.json5 missing app.bundleName');
+  assert(Boolean(moduleJson?.module?.name), 'entry/src/main/module.json5 missing module.name');
 
-function readZipEntryBuffer(hapPath, entryName) {
-  return execFileSync('unzip', ['-p', hapPath, entryName], { maxBuffer: 32 * 1024 * 1024 });
-}
-
-function verifyHapAndElfBinaries() {
-  let pair = resolveHapPair();
-  if (!fs.existsSync(pair.defaultHap) || !fs.existsSync(pair.ohosTestHap)) {
-    console.log('[Layer 5] HAP missing; invoking run_harmony_tests.sh --build-ohostest...');
-    execFileSync('bash', [path.join(ROOT_DIR, 'scripts/run_harmony_tests.sh'), '--build-ohostest'], {
-      cwd: ROOT_DIR,
-      stdio: 'inherit',
-    });
-    pair = resolveHapPair();
-  }
-  const DEFAULT_HAP = pair.defaultHap;
-  const OHOSTEST_HAP = pair.ohosTestHap;
-  assert(fs.existsSync(DEFAULT_HAP), `Missing HAP (signed or unsigned): ${DEFAULT_HAP}`);
-  assert(fs.existsSync(OHOSTEST_HAP), `Missing ohosTest HAP (signed or unsigned): ${OHOSTEST_HAP}`);
-  if (!pair.signed) {
-    console.log(`[Layer 5] Note: signingConfigs empty; verifying unsigned HAP pair (${path.basename(DEFAULT_HAP)}, ${path.basename(OHOSTEST_HAP)})`);
-  }
-
-  const entries = parseZipEntries(DEFAULT_HAP);
-  const testEntries = parseZipEntries(OHOSTEST_HAP);
-
-  const requiredEntries = [
-    'ets/modules.abc',
-    'module.json',
-    'pack.info',
-    'resources.index',
-    'resources/rawfile/login-frame-layout.js',
-    'resources/rawfile/visible-forum-page.js',
-    'resources/rawfile/visible-login-session.js',
+  const requiredRawfiles = [
+    'entry/src/main/resources/rawfile/login-frame-layout.js',
+    'entry/src/main/resources/rawfile/visible-forum-page.js',
+    'entry/src/main/resources/rawfile/visible-login-session.js',
   ];
-  for (const req of requiredEntries) {
-    assert(entries.has(req), `Signed HAP missing required entry: ${req}`);
+  for (const rel of requiredRawfiles) {
+    const abs = path.join(HARMONY_APP_DIR, rel);
+    assert(fs.existsSync(abs) && fs.statSync(abs).size > 0, `Missing or empty Harmony rawfile: ${rel}`);
   }
-  assert(testEntries.has('ets/modules.abc'), 'ohosTest HAP missing ets/modules.abc');
-
-  const abcBuf = readZipEntryBuffer(DEFAULT_HAP, 'ets/modules.abc');
-  const abcMagic = abcBuf.subarray(0, 8).toString('ascii');
-  assert(abcBuf.length > 1024 * 1024, `ets/modules.abc suspiciously small (${abcBuf.length} bytes)`);
-  assert(abcMagic.startsWith('PANDA'), `Invalid ets/modules.abc Panda header: ${JSON.stringify(abcMagic)}`);
 
   const elfTargets = [
-    { entry: 'libs/arm64-v8a/liblindo_ech.so', expectedMachine: 183, arch: 'aarch64' },
-    { entry: 'libs/arm64-v8a/liblindo_ech_napi.so', expectedMachine: 183, arch: 'aarch64' },
-    { entry: 'libs/x86_64/liblindo_ech.so', expectedMachine: 62, arch: 'x86_64' },
-    { entry: 'libs/x86_64/liblindo_ech_napi.so', expectedMachine: 62, arch: 'x86_64' },
+    { entry: 'libs/arm64-v8a/liblindo_ech.so', file: path.join(HARMONY_APP_DIR, 'entry/libs/arm64-v8a/liblindo_ech.so'), expectedMachine: 183, arch: 'aarch64', required: true },
+    { entry: 'libs/x86_64/liblindo_ech.so', file: path.join(HARMONY_APP_DIR, 'entry/libs/x86_64/liblindo_ech.so'), expectedMachine: 62, arch: 'x86_64', required: false },
   ];
 
   const elfResults = [];
   for (const target of elfTargets) {
-    assert(entries.has(target.entry), `Signed HAP missing native ELF: ${target.entry}`);
-    const raw = readZipEntryBuffer(DEFAULT_HAP, target.entry);
+    if (!fs.existsSync(target.file)) {
+      if (target.required) {
+        throw new Error(`Missing required native ELF: ${target.entry}`);
+      }
+      continue;
+    }
+    const raw = fs.readFileSync(target.file);
     assert(raw.length >= 64, `Native SO too small: ${target.entry}`);
     assert(raw[0] === 0x7f && raw[1] === 0x45 && raw[2] === 0x4c && raw[3] === 0x46, `Invalid ELF magic in ${target.entry}`);
     assert(raw[4] === 2, `${target.entry}: expected 64-bit ELF (EI_CLASS=2), got ${raw[4]}`);
@@ -304,20 +256,15 @@ function verifyHapAndElfBinaries() {
   }
 
   return {
-    defaultHap: path.relative(ROOT_DIR, DEFAULT_HAP),
-    defaultHapSizeBytes: fs.statSync(DEFAULT_HAP).size,
-    ohosTestHap: path.relative(ROOT_DIR, OHOSTEST_HAP),
-    ohosTestHapSizeBytes: fs.statSync(OHOSTEST_HAP).size,
-    modulesAbcBytes: abcBuf.length,
-    modulesAbcHeader: abcMagic.replace(/\0/g, '\\0'),
-    rawfilesVerified: requiredEntries.filter((e) => e.includes('rawfile/')).length,
+    mode: 'apptest_source_and_elf',
+    rawfilesVerified: requiredRawfiles.length,
     elfBinaries: elfResults,
   };
 }
 
 function main() {
   const t0 = Date.now();
-  const hapCheck = verifyHapAndElfBinaries();
+  const elfCheck = verifySourceAndElfBinaries();
   const apiAudit = runApiAndPermissionAudit();
   const codeLinter = FAULT_INJECT === 'layer5_elf'
     ? { executed: false, skippedForFastFaultTest: true }
@@ -329,7 +276,7 @@ function main() {
     durationMs: Date.now() - t0,
     codeLinter,
     apiAndPermissionAudit: apiAudit,
-    hapAndElfGate: hapCheck,
+    hapAndElfGate: elfCheck,
   };
 
   if (!FAULT_INJECT) {
@@ -338,8 +285,8 @@ function main() {
   }
 
   console.log(
-    `OK: Layer 5 Static & HAP Gates passed (ELF=${hapCheck.elfBinaries.length}/4, ` +
-    `rawfiles=${hapCheck.rawfilesVerified}/3, API>=20 guards=${apiAudit.highApiChecks.length}, ` +
+    `OK: Layer 5 Static & ELF Gates passed (mode=${elfCheck.mode}, ELF=${elfCheck.elfBinaries.length}, ` +
+    `rawfiles=${elfCheck.rawfilesVerified}/3, API>=20 guards=${apiAudit.highApiChecks.length}, ` +
     `CodeLinter prodErrors=${codeLinter.prodErrors ?? 'skipped'} warnings=${codeLinter.prodWarnings ?? 'skipped'}) (${summary.durationMs}ms)`
   );
 }

@@ -195,13 +195,13 @@ fn bdd_challenge_route_settled_non_forum_dom_stays_bounded_and_falls_back_once()
     // When: settled non-forum DOM ticks arrive (e.g. a silent /challenge 404 where status wasn't delivered)
     for _ in 0..2 {
         assert_eq!(
-            sm.step_settled_non_forum_dom(false, false, true, false, false, false),
+            sm.step_settled_non_forum_dom(None, false, false, true, false, false, false),
             VerifyMainFrameAction::ContinuePolling
         );
     }
     // Then: on the 3rd settled tick it enters in-place clearance settle rather than hanging forever
     assert_eq!(
-        sm.step_settled_non_forum_dom(false, false, true, false, false, false),
+        sm.step_settled_non_forum_dom(None, false, false, true, false, false, false),
         VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
     );
 }
@@ -253,4 +253,252 @@ fn bdd_null_operation_cf429_and_harmony_loop_isolation_and_malformed_ffi_json() 
     let raw = lindo_core::ffi::call_sync_str("ug_cf429_status", "{not-valid-json");
     let parsed: serde_json::Value = serde_json::from_str(&raw).expect("FFI error envelope must be valid JSON");
     assert_eq!(parsed["ok"], false);
+}
+
+#[test]
+fn bdd_challenge_route_non_challenge_403_404_410_without_saw_challenge_falls_back_once_to_root() {
+    // P1-A (Windows/Linux WebView): `mainFrameStatus=404`, `origin404=false`, `saw_challenge=false`
+    // must NOT spin for 300s — it redirects once to `https://linux.do/`.
+    let mut sm404 = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, None);
+    assert_eq!(
+        sm404.step_main_frame_status(Some(404), false, false, false, false),
+        VerifyMainFrameAction::RedirectDeletedSubpathToRoot
+    );
+    assert_eq!(sm404.target_url, "https://linux.do/");
+    // Second error on root never loops infinitely
+    assert_eq!(
+        sm404.step_main_frame_status(Some(404), false, false, false, false),
+        VerifyMainFrameAction::ContinuePolling
+    );
+
+    // Non-challenge 410 on `/challenge` without `saw_challenge` redirects once immediately
+    let mut sm410 = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, None);
+    assert_eq!(
+        sm410.step_main_frame_status(Some(410), false, false, false, true),
+        VerifyMainFrameAction::RedirectDeletedSubpathToRoot
+    );
+
+    // Non-challenge 403 on `/challenge` without `saw_challenge` waits while loading, then redirects once
+    let mut sm403 = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, None);
+    assert_eq!(
+        sm403.step_main_frame_status(Some(403), false, false, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm403.step_main_frame_status(Some(403), false, false, false, false),
+        VerifyMainFrameAction::RedirectDeletedSubpathToRoot
+    );
+
+    // Contrast: once a real challenge WAS seen (`saw_challenge=true`), `/challenge` 404 STILL settles
+    // in place without jumping to root even when `origin404=false` (Windows/Linux status-driven 404).
+    let mut sm_post_cf =
+        VerifySessionStateMachine::new("https://linux.do/challenge", false, false, Some("cf_old".into()));
+    assert_eq!(
+        sm_post_cf.step_main_frame_status(Some(403), true, true, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm_post_cf.step_main_frame_status(Some(404), false, true, false, false),
+        VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
+    );
+}
+
+#[test]
+fn bdd_clearance_authority_preserves_age_past_11h_and_bounds_four_challenged_tickets() {
+    use lindo_core::net_policy::{CfClearanceAuthority, CF_NATURAL_ROTATION_AGE_MS};
+    use lindo_core::unified_net_guard::UnifiedCfClearanceAuthority;
+
+    // Given: incumbent clearance issued at t0 reaches past the 11h natural rotation window
+    // When: select_winner sees only the same incumbent (no newer ticket yet)
+    // Then: updated_at_ms / updated_at_epoch_ms MUST NOT reset to `now`, keeping rotation window open
+    let t0 = 1_700_000_000_000u64;
+    let t12h = t0 + CF_NATURAL_ROTATION_AGE_MS + 3_600_000;
+    let mut desktop_auth = CfClearanceAuthority::default();
+    desktop_auth.confirm_healthy("cf_incumbent", t0);
+    assert_eq!(
+        desktop_auth.select_winner(&[("cf_incumbent".to_string(), false)], false, t12h),
+        Some("cf_incumbent".to_string())
+    );
+    assert_eq!(desktop_auth.updated_at_ms, t0);
+    // And once a genuinely newer `.linux.do` ticket arrives, it rotates seamlessly
+    assert_eq!(
+        desktop_auth.select_winner(
+            &[
+                ("cf_incumbent".to_string(), false),
+                ("cf_rotated".to_string(), false),
+            ],
+            false,
+            t12h + 1_000
+        ),
+        Some("cf_rotated".to_string())
+    );
+    assert_eq!(desktop_auth.updated_at_ms, t12h + 1_000);
+
+    let mut unified_auth = UnifiedCfClearanceAuthority::default();
+    unified_auth.confirm_healthy("cf_incumbent", t0 as i64);
+    assert_eq!(
+        unified_auth.select_winner(&["cf_incumbent".to_string()], false, t12h as i64),
+        Some("cf_incumbent".to_string())
+    );
+    assert_eq!(unified_auth.updated_at_epoch_ms, t0 as i64);
+
+    // Given: desktop CfClearanceAuthority marks 4 distinct challenged tickets sequentially
+    // Then: none of the earlier 3 resurrect when a subsequent ticket is also challenged,
+    //       and the 5th evicts only the oldest (bounded 4-slot deque)
+    let mut ring = CfClearanceAuthority::default();
+    ring.note_challenged(Some("cf_1"));
+    ring.note_challenged(Some("cf_2"));
+    ring.note_challenged(Some("cf_3"));
+    ring.note_challenged(Some("cf_4"));
+    assert!(ring.is_challenged("cf_1"));
+    assert!(ring.is_challenged("cf_2"));
+    assert!(ring.is_challenged("cf_3"));
+    assert!(ring.is_challenged("cf_4"));
+    ring.note_challenged(Some("cf_5"));
+    assert!(!ring.is_challenged("cf_1"));
+    assert!(ring.is_challenged("cf_2"));
+    assert!(ring.is_challenged("cf_5"));
+}
+
+#[test]
+fn bdd_ffi_invoke_rejects_zero_call_id_and_malformed_args_without_invoking_callback() {
+    use std::ffi::{c_char, c_void, CString};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLBACK_HITS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn counting_cb(
+        _user_ctx: *mut c_void,
+        _call_id: u64,
+        _event_or_error: *const c_char,
+        _payload_json: *const c_char,
+    ) {
+        CALLBACK_HITS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("lindo-bdd-ffi-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let dir_c = CString::new(tmp_dir.to_string_lossy().as_ref()).unwrap();
+    let ver_c = CString::new("1.1.77-test").unwrap();
+    assert_eq!(
+        lindo_core::ffi::lindo_core_start(
+            dir_c.as_ptr(),
+            ver_c.as_ptr(),
+            std::ptr::null_mut(),
+            Some(counting_cb),
+            None,
+        ),
+        0
+    );
+
+    CALLBACK_HITS.store(0, Ordering::SeqCst);
+    let cmd_c = CString::new("get_diag_runtime_snapshot").unwrap();
+    let ok_args = CString::new("{}").unwrap();
+    let bad_args = CString::new("{not-valid-json").unwrap();
+    let invalid_utf8: [c_char; 3] = [0xffu8 as c_char, 0xfeu8 as c_char, 0];
+
+    // call_id == 0 -> -4, never invokes callback
+    assert_eq!(
+        lindo_core::ffi::lindo_core_invoke(0, cmd_c.as_ptr(), ok_args.as_ptr()),
+        -4
+    );
+    // NULL cmd -> -2, never invokes callback
+    assert_eq!(
+        lindo_core::ffi::lindo_core_invoke(1, std::ptr::null(), ok_args.as_ptr()),
+        -2
+    );
+    // Malformed args JSON -> -3, NEVER invokes callback synchronously
+    assert_eq!(
+        lindo_core::ffi::lindo_core_invoke(2, cmd_c.as_ptr(), bad_args.as_ptr()),
+        -3
+    );
+    // Invalid UTF-8 args -> -3, NEVER treated as empty JSON `{}`
+    assert_eq!(
+        lindo_core::ffi::lindo_core_invoke(3, cmd_c.as_ptr(), invalid_utf8.as_ptr()),
+        -3
+    );
+    assert_eq!(CALLBACK_HITS.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles_fail_safe() {
+    // Given: verification already saw a challenge on `/challenge` and a stale native `origin404=true` flag lingers
+    // When: a second-round 403/503 response arrives (even without `cf-mitigated` header so main_frame_challenge=false)
+    // Then: state machine MUST NOT return `HoldMaskAndSettleClearanceInPlace`
+    let mut sm = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, Some("cf_old".into()));
+    assert_eq!(
+        sm.step_main_frame_status(Some(403), true, true, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(403), false, true, true, false),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(503), false, true, true, false),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    // Contrast: when status is absent (DOM-only WebView2) or explicitly 404, origin404 still settles in place
+    assert_eq!(
+        sm.step_main_frame_status(None, false, true, true, false),
+        VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(404), false, true, true, false),
+        VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
+    );
+
+    // Unknown or LRU-evicted handle in `ug_settle_evaluate` MUST return `done: true` (never infinite loop)
+    let evicted_settle = dispatch_sync_command(
+        "ug_settle_evaluate",
+        &json!({ "handle": 999_999, "observedClearances": [], "nowMs": 1_000 }),
+    )
+    .unwrap();
+    assert_eq!(evicted_settle["done"], true);
+    assert!(evicted_settle["settledClearance"].is_null());
+
+    // Unknown or closed handle in `ug_rejection_on_challenged` MUST return a valid JSON object (never Null crash)
+    let evicted_rej = dispatch_sync_command(
+        "ug_rejection_on_challenged",
+        &json!({ "handle": 999_999, "observedClearanceTag": "cf#abc", "inAutoResetCooldown": false }),
+    )
+    .unwrap();
+    assert_eq!(evicted_rej["action"], "none");
+    assert_eq!(evicted_rej["rejectedFreshTicket"], false);
+
+    // Round 6: DOM bypass `step_settled_non_forum_dom` MUST also reject 403/429/503 even if
+    // `saw_challenge && dom_origin404` or 3 settled ticks occur without `is_challenge` detected.
+    let mut sm_dom = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, Some("cf_old".into()));
+    sm_dom.step_main_frame_status(Some(403), true, true, false, true);
+    for status in [Some(403u16), Some(429), Some(503)] {
+        assert_eq!(
+            sm_dom.step_settled_non_forum_dom(status, false, false, true, false, false, true),
+            VerifyMainFrameAction::ContinuePolling
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                sm_dom.step_settled_non_forum_dom(status, false, false, true, false, false, false),
+                VerifyMainFrameAction::ContinuePolling
+            );
+        }
+    }
+
+    // Round 6: `select_winner_preserving_challenged(..., clear_challenged_on_win = false)` keeps
+    // challenged blacklist intact until `commit_verified_clearance` is called after ticket validation.
+    let mut auth = lindo_core::net_policy::CfClearanceAuthority::default();
+    auth.note_challenged(Some("cf_bad"));
+    let picked = auth.select_winner_preserving_challenged(
+        &[("cf_bad".to_string(), false), ("cf_fresh".to_string(), true)],
+        true,
+        1_700_000_000_000,
+        Some("cf_fresh"),
+        false,
+    );
+    assert_eq!(picked.as_deref(), Some("cf_fresh"));
+    assert!(
+        auth.is_challenged("cf_bad"),
+        "challenged blacklist must remain intact before commit_verified_clearance"
+    );
+    auth.commit_verified_clearance("cf_fresh", 1_700_000_000_000);
+    assert!(!auth.is_challenged("cf_bad"));
 }

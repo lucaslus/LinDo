@@ -425,6 +425,8 @@ export class ArkWebApiBridge {
   private hardChallengedClearances: Set<string> = new Set<string>();
   private localGuardLogLastAtMs: Map<string, number> = new Map<string, number>();
   private verificationWindowSeq: number = 0;
+  private verifyPassedSeq: number = 0;
+  private lastSilentPrewarmAtMs: number = 0;
   private loopHintVisibleState: boolean = false;
   private sessionCheckInFlight: boolean = false;
   private sessionCheckPromise: Promise<string> | null = null;
@@ -791,6 +793,7 @@ export class ArkWebApiBridge {
   }
 
   resetNetworkMemoryState(): void {
+    this.verifyPassedSeq += 1;
     this.backgroundChallengeUntilMs = 0;
     this.unresolvedWriteChallenge = false;
     this.writeChallengeStreak = 0;
@@ -968,9 +971,13 @@ export class ArkWebApiBridge {
   }
 
   noteChallengedClearance(token: string = '', soft429: boolean = false): void {
-    const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    const trimmed: string = token.trim();
+    // When attributing a challenge to a specific dispatched `cf_clearance` token, mark ONLY
+    // that token so a brand-new clearance rotated in the live cookie jar is never poisoned.
+    const vals: string[] = trimmed.length > 0
+      ? []
+      : ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
     if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const trimmed: string = token.trim();
       HarmonyRustSync.callBool(
         'ug_cf_note_challenged',
         HarmonyRustSync.scopedPrefix() +
@@ -980,7 +987,7 @@ export class ArkWebApiBridge {
       );
       return;
     }
-    this.addChallengedClearanceCapped(token, soft429);
+    this.addChallengedClearanceCapped(trimmed, soft429);
     for (let i = 0; i < vals.length; i++) {
       this.addChallengedClearanceCapped(vals[i], soft429);
     }
@@ -1225,7 +1232,7 @@ export class ArkWebApiBridge {
     return Date.now() < this.backgroundChallengeUntilMs;
   }
 
-  private noteBackgroundChallenge(isWrite: boolean, isTelemetryPoll: boolean = false): void {
+  private noteBackgroundChallenge(isWrite: boolean, isTelemetryPoll: boolean = false): BackgroundChallengeDecision {
     const now: number = Date.now();
     if (isWrite && !isTelemetryPoll) {
       this.unresolvedWriteChallenge = true;
@@ -1256,6 +1263,7 @@ export class ArkWebApiBridge {
       );
       EchGatewayBridge.rotateStickyIpForChallenge('bg_repeated_challenge');
     }
+    return decision;
   }
 
   private async currentNetworkSignature(): Promise<string> {
@@ -1294,6 +1302,7 @@ export class ArkWebApiBridge {
   }
 
   async noteVerifyPassed(challengeObserved: boolean): Promise<void> {
+    this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
     this.lastCsrfClearAtMs = 0;
     this.clearChallengedClearances();
@@ -1310,6 +1319,7 @@ export class ArkWebApiBridge {
 
   notifyLoginSucceeded(): void {
     this.sessionGen += 1;
+    this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
     this.postVerifyBgQuietUntilMs = 0;
     this.lastCsrfClearAtMs = 0;
@@ -2432,6 +2442,17 @@ export class ArkWebApiBridge {
     return sessionCheck === 'auth-denial' || sessionCheck === 'confirm' || sessionCheck === 'fallback';
   }
 
+  private static isExemptDirectLinkPreviewUrl(rawUrl: string): boolean {
+    const qIdx: number = rawUrl.indexOf('?');
+    const base: string = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+    const prefix: string = 'https://linux.do/t/';
+    if (!base.startsWith(prefix) || !base.endsWith('.json')) {
+      return false;
+    }
+    const idPart: string = base.slice(prefix.length, base.length - 5);
+    return idPart.length > 0 && /^\d+$/.test(idPart);
+  }
+
   async executeHttp(
     url: string,
     method: string = 'GET',
@@ -2614,7 +2635,14 @@ export class ArkWebApiBridge {
     try {
       while (true) {
         if (!isOtpExchange && !isApiKeyRevoke && !isTestConnection) {
-          await NetworkPolicyEngine.paceOutgoingRequest(isEffectiveBg, EchGatewayBridge.isEchDirectActive());
+          await NetworkPolicyEngine.paceOutgoingRequest(
+            isEffectiveBg,
+            EchGatewayBridge.isEchDirectActive(),
+            isRead,
+            isSilentTiming ||
+              ArkWebApiBridge.isActiveSessionInvalidationProbe(options?.sessionCheck) ||
+              ArkWebApiBridge.isExemptDirectLinkPreviewUrl(url)
+          );
         }
         await this.acquireAccountReadGate();
         let response: BridgeHttpResponse;
@@ -2767,8 +2795,11 @@ export class ArkWebApiBridge {
     const csrfCooldownActive: boolean = this.lastCsrfClearAtMs > 0 &&
       (Date.now() - this.lastCsrfClearAtMs) < ArkWebApiBridge.CSRF_COOLDOWN_MS;
     const dispatchedWindow: number = this.verificationWindowSeq;
+    const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
     const dispatchedSessionGen: number = this.sessionGen;
-    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+    const dispatchedCookies: string = this.readCookies();
+    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, '_t');
+    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, 'cf_clearance');
     const dispatchedRateLimitEpoch: number = NetworkPolicyEngine.getRateLimitEpoch();
     const dispatchedRouteTicket: string = EchGatewayBridge.getRouteTicket();
     const dispatchedVpn: boolean = EchGatewayBridge.isVpnRoute();
@@ -2908,8 +2939,8 @@ export class ArkWebApiBridge {
             !this.hasHealthyUnchallengedClearance() &&
             response.retryAfter.trim().length === 0;
           const markedSoft: boolean = action.sessionHits >= 2;
-          if (markedSoft) {
-            this.noteChallengedClearance('', true);
+          if (markedSoft && dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
+            this.noteChallengedClearance(dispatchedCf, true);
           }
           if (!isRead || action.kind === 'escalate_passive_attention') {
             this.noteBackgroundChallenge(!isRead, isSilentTiming || url.includes('/message-bus/'));
@@ -2968,18 +2999,50 @@ export class ArkWebApiBridge {
       } else {
         const nowChlOtherMs: number = Date.now();
         const isTelemetryPoll: boolean = isSilentTiming || url.includes('/message-bus/');
-        // 1:1 对齐 Android BackgroundChallengeTracker 遥测隔离：timings / message-bus 撞盾绝不污染健康 cf_clearance，也不锁死全站 90s cfBlock
-        if (!isTelemetryPoll) {
-          this.noteChallengedClearance('', false);
-          NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
-        } else if (isSilentTiming) {
-          NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
-          if (response.status !== 429) {
-            NetworkPolicyEngine.noteTimingsHardChallenge(this.getChallengedClearance());
+        if (isEffectiveBg) {
+          // 1:1 对齐 Android BackgroundChallengeTracker：后台撞盾绝不拉起 90s 全局 cfBlock，
+          // 后台 429 绝不硬毒化 cf_clearance，仅当追踪器明确决策淘汰且仍在同轮验证内时按派发票据精准标记。
+          if (isSilentTiming) {
+            NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
+            if (response.status !== 429 && dispatchedCf.length > 0) {
+              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
+            }
           }
-        }
-        this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
-        if (!isEffectiveBg) {
+          const bgDecision: BackgroundChallengeDecision = this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
+          if (response.status === 429) {
+            NetworkPolicyEngine.challengeLoopDetector.noteBackgroundChallenge429(nowChlOtherMs);
+          } else {
+            if (
+              !isTelemetryPoll &&
+              bgDecision.invalidateClearance &&
+              dispatchedVerifyPassSeq === this.verifyPassedSeq &&
+              dispatchedCf.length > 0
+            ) {
+              this.noteChallengedClearance(dispatchedCf, false);
+            }
+            if (
+              bgDecision.requestPrewarm &&
+              !this.isVerifying() &&
+              !this.originReloadInFlight &&
+              (nowChlOtherMs - this.lastSilentPrewarmAtMs >= 45_000)
+            ) {
+              this.lastSilentPrewarmAtMs = nowChlOtherMs;
+              this.reloadOriginDocument(false);
+            }
+          }
+        } else {
+          if (!isTelemetryPoll) {
+            if (dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
+              this.noteChallengedClearance(dispatchedCf, false);
+            }
+            NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
+          } else if (isSilentTiming) {
+            NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
+            if (response.status !== 429 && dispatchedCf.length > 0) {
+              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
+            }
+          }
+          this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
           if (response.status === 429) {
             await this.noteChallenge429(nowChlOtherMs);
           }
@@ -4018,7 +4081,10 @@ export class ArkWebApiBridge {
     const reqId: string = 'up_' + (++this.reqSeq).toString() + '_' + Date.now().toString();
     const safeUploadType: string = uploadType.trim().length > 0 ? uploadType.trim() : 'composer';
     const dispatchedSessionGen: number = this.sessionGen;
-    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+    const rawUploadCookies: string = this.readCookies();
+    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(rawUploadCookies, '_t');
+    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(rawUploadCookies, 'cf_clearance');
+    const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
     const dispatchedAtMs: number = Date.now();
     this.inFlightForegroundCount += 1;
     const script: string =
@@ -4110,8 +4176,8 @@ export class ArkWebApiBridge {
           );
           if (upAction.kind === 'short_cooldown' || upAction.kind === 'escalate_passive_attention') {
             const markedSoft: boolean = upAction.sessionHits >= 2;
-            if (markedSoft) {
-              this.noteChallengedClearance('', true);
+            if (markedSoft && dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
+              this.noteChallengedClearance(dispatchedCf, true);
             }
             this.noteBackgroundChallenge(true);
             this.noteChallenge429(Date.now());
@@ -4128,7 +4194,9 @@ export class ArkWebApiBridge {
             NetworkPolicyEngine.recordServerRateLimit(waitMs);
           }
         } else {
-          this.noteChallengedClearance('', false);
+          if (dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
+            this.noteChallengedClearance(dispatchedCf, false);
+          }
           NetworkPolicyEngine.noteCfChallenge();
           this.noteBackgroundChallenge(true);
         }

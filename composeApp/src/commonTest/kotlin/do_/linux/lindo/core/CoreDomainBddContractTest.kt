@@ -1,5 +1,6 @@
 package do_.linux.lindo.core
 
+import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.links.AndroidDeepLinkPolicy
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
@@ -17,8 +18,10 @@ import do_.linux.lindo.core.network.EchRouteDecision
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.FakeIpProbeHistory
+import do_.linux.lindo.core.network.ForumCounts
 import do_.linux.lindo.core.network.ForumUnread
 import do_.linux.lindo.core.network.NetworkPolicyEngine
+import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.NotificationReadCoordinator
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.QrParseResult
@@ -27,14 +30,19 @@ import do_.linux.lindo.core.network.SlidingWindowPacer
 import do_.linux.lindo.core.network.SystemDnsClassification
 import do_.linux.lindo.core.network.VerifyJoin
 import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
+import do_.linux.lindo.core.network.isSuccessfulApiResponse
+import do_.linux.lindo.core.network.readApiObject
+import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import do_.linux.lindo.core.network.looksLikeCloudflareChallengeResponse
 import do_.linux.lindo.core.network.parseChromiumMajorVersion
 import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode
 import do_.linux.lindo.core.site.PinnedTopicsStore
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import do_.linux.lindo.core.site.resolveTopicOpenFloor
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.AfterTest
@@ -464,5 +472,156 @@ class CoreDomainBddContractTest {
         assertFalse(firstFakeIp.detected)
         firstFakeIp.close()
         overflow.forEach { it.close() }
+
+        // Review 1 P0: Non-idempotent writes (POST/PUT/DELETE) blocked at Cloudflare edge MUST allow 1 CF replay
+        // while still disallowing blind transient retries, and foreground write deadline covers 36s WebView timeout.
+        val postBudget = AttemptBudget("POST")
+        assertFalse(postBudget.isIdempotent)
+        assertFalse(postBudget.canRetryTransient())
+        assertTrue(postBudget.consumeCfReplay(), "POST blocked by Cloudflare WAF must replay once after verification")
+        assertFalse(postBudget.consumeCfReplay(), "Second CF replay must be capped by maxCfReplays")
+        val writeDeadline = CallDeadline.forRequest(isRead = false, isBackground = false, nowMs = 1_000L)
+        assertTrue(writeDeadline.remainingMs(1_000L) >= 36_000L, "Foreground write deadline must cover 36s WebView timeout")
+
+        // Review 1/2 P3: Single-arg looksLikeCloudflareChallenge short-circuits JSON objects & arrays
+        assertFalse(looksLikeCloudflareChallenge("  {\"topic_list\":{\"topics\":[]}}"))
+        assertFalse(looksLikeCloudflareChallenge("\n[{\"id\":1}]"))
+
+        // Review 2 P1-B: Multi-threaded concurrent ForumUnread updates + reset always converge monotonically
+        val concurrentUnread = ForumUnread()
+        val threads = (1..6).map { worker ->
+            Thread {
+                for (step in 1..25) {
+                    concurrentUnread.session(total = worker * 10 + step, privateMessages = step % 3)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        concurrentUnread.reset()
+        assertNull(concurrentUnread.counts.value, "Final reset() must never be overwritten by stale worker snapshot")
+        concurrentUnread.session(total = 7, privateMessages = 2)
+        assertEquals(ForumCounts(notifications = 5, privateMessages = 2), concurrentUnread.counts.value)
+        concurrentUnread.close()
+
+        // Round 4: Closed ForumUnread safely ignores post-close mutations without crashing or mutating evicted handles
+        assertEquals(7, concurrentUnread.session(total = 99, privateMessages = 5))
+        concurrentUnread.reset()
+        assertEquals(ForumCounts(notifications = 5, privateMessages = 2), concurrentUnread.counts.value)
+
+        // Round 4: Status-aware 2xx `/raw/...` markdown & JSON bodies mentioning Cloudflare Turnstile snippets
+        // MUST pass `checkedApiBody`, `readApiObject`, and `isSuccessfulApiResponse` without falsely triggering verification
+        val rawMarkdownQuotingTurnstile =
+            "调试记录：遇到 https://challenges.cloudflare.com/turnstile/v0/api.js 和 cf-turnstile 组件"
+        assertEquals(rawMarkdownQuotingTurnstile, checkedApiBody(200 to rawMarkdownQuotingTurnstile))
+        val jsonQuotingTurnstile =
+            """{"post":{"raw":"See https://challenges.cloudflare.com/ and cf-turnstile"}}"""
+        assertTrue(isSuccessfulApiResponse(200, jsonQuotingTurnstile))
+        assertNotNull(readApiObject(200 to jsonQuotingTurnstile)["post"])
+    }
+
+    @Test
+    fun givenWaiterOnLockedDispatcherWhenScreenTrackConsolidatesThenNoAbBaDeadlockOccurs() {
+        ScreenTrackEngine.resetForTest()
+        val dispatcherLock = Any()
+        val workerHoldingDispatcherLock = java.util.concurrent.CountDownLatch(1)
+        val allowWorkerToAcquireScreenTrackLock = java.util.concurrent.CountDownLatch(1)
+        val waiterWokeUp = java.util.concurrent.CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val lockedDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                synchronized(dispatcherLock) {
+                    // Reproduces Compose FlushCoroutineDispatcher invoking ScreenTrackEngine while holding its own monitor.
+                    ScreenTrackEngine.getLocalViewedMaxFloor(9901)
+                }
+                executor.execute(block)
+            }
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + lockedDispatcher)
+        try {
+            val waiterJob = scope.launch {
+                ScreenTrackEngine.awaitFlushSignalOrTimeout(3_000L)
+                waiterWokeUp.countDown()
+            }
+            // Wait briefly for waiterJob to suspend on flushSignal.receive()
+            Thread.sleep(60)
+            val contendingReader = Thread {
+                synchronized(dispatcherLock) {
+                    workerHoldingDispatcherLock.countDown()
+                    allowWorkerToAcquireScreenTrackLock.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    ScreenTrackEngine.getLocalViewedMaxFloor(9901)
+                }
+            }
+            contendingReader.start()
+            assertTrue(workerHoldingDispatcherLock.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+            val producerDone = java.util.concurrent.CountDownLatch(1)
+            val producer = Thread {
+                ScreenTrackEngine.consolidateBatch(
+                    topicId = 9901,
+                    topicTimeMs = 1_500,
+                    timingsMs = mapOf(1 to 1_500)
+                )
+                producerDone.countDown()
+            }
+            producer.start()
+            // Give producer a moment to enter & exit ScreenTrackEngine.lock and reach drainFlushSignalOutsideLock()
+            Thread.sleep(60)
+            allowWorkerToAcquireScreenTrackLock.countDown()
+
+            assertTrue(producerDone.await(3, java.util.concurrent.TimeUnit.SECONDS), "consolidateBatch deadlocked against dispatcherLock")
+            assertTrue(waiterWokeUp.await(3, java.util.concurrent.TimeUnit.SECONDS), "flushSignal waiter must wake up after consolidateBatch")
+            contendingReader.join(2_000)
+            producer.join(2_000)
+            waiterJob.cancel()
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            executor.shutdownNow()
+            ScreenTrackEngine.resetForTest()
+        }
+    }
+
+    @Test
+    fun givenEvictedForumUnreadClosedRejectionTrackerAndSmartBypassPrefThenAllBehaveSafely() {
+        // 1. ForumUnread survives >256 handle LRU eviction even after >10 prior page() version bumps (version stays monotonic!)
+        val firstUnread = ForumUnread()
+        for (i in 1..12) {
+            firstUnread.page(
+                items = listOf(
+                    UserNotificationItem(id = i, notificationType = 2, read = false, createdAtText = "1m", topicId = 100 + i, postNumber = 1, title = "r$i")
+                ),
+                previous = 0
+            )
+        }
+        val versionBeforeEviction = firstUnread.version
+        assertTrue(versionBeforeEviction >= 12L)
+        assertEquals(ForumCounts(notifications = 1, privateMessages = 0), firstUnread.counts.value)
+        val overflow = List(270) { ForumUnread() }
+        firstUnread.page(
+            items = listOf(
+                UserNotificationItem(id = 201, notificationType = 2, read = false, createdAtText = "1m", topicId = 301, postNumber = 1, title = "r201"),
+                UserNotificationItem(id = 202, notificationType = 6, read = false, createdAtText = "1m", topicId = 302, postNumber = 1, title = "pm202")
+            ),
+            previous = 0
+        )
+        assertTrue(
+            firstUnread.version > versionBeforeEviction,
+            "Rehydrated ForumUnread must preserve monotonic version (was $versionBeforeEviction, now ${firstUnread.version})"
+        )
+        assertEquals(ForumCounts(notifications = 1, privateMessages = 1), firstUnread.counts.value)
+        firstUnread.close()
+        overflow.forEach { it.close() }
+
+        // 2. ClearanceRejectionTracker safely ignores post-close WebView callbacks without throwing
+        val tracker = AndroidVerificationEnginePolicy.ClearanceRejectionTracker(rejectionsBeforeAction = 2)
+        tracker.seedInitialClearance("cf#init")
+        tracker.close()
+        val afterClose = tracker.onChallengedMainFrame("cf#fresh", inAutoResetCooldown = false)
+        assertEquals(AndroidVerificationEnginePolicy.ClearanceRejectionAction.NONE, afterClose.action)
+        assertFalse(tracker.isCircuitBroken())
+
+        // 3. EchRoutingMode parses legacy smart_bypass consistently to SMART_AUTO
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("ech_priority"))
     }
 }

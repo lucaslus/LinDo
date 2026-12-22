@@ -1,6 +1,6 @@
 [package]
 name = "lindo-core"
-version = "1.1.76"
+version = "1.1.77-beta.1"
 description = "Lindo — Unified Cross-Platform Network, Verification, Session & ECH Core Engine"
 authors = ["Lindo Community"]
 license = "GPL-3.0-only"

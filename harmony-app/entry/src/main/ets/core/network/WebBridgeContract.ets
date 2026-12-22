@@ -242,6 +242,19 @@ export class ClearanceSettleTracker {
     return this.rustHandle;
   }
 
+  close(): void {
+    if (this.rustHandle > 0 && LindoCoreSyncDispatcher.hasInvoker()) {
+      const handle: number = this.rustHandle;
+      this.rustHandle = -1;
+      HarmonyRustSync.callBool(
+        'ug_settle_destroy',
+        HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
+      );
+    } else {
+      this.rustHandle = -1;
+    }
+  }
+
   evaluateAll(observedClearances: string[], nowMs: number): boolean {
     if (LindoCoreSyncDispatcher.hasInvoker()) {
       const handle: number = this.ensureRustHandle();
@@ -253,8 +266,15 @@ export class ClearanceSettleTracker {
             ',"observedClearances":' + HarmonyRustSync.encodeStrArr(observedClearances) +
             ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
         );
-        this.settledClearance = HarmonyRustSync.readOptStr(res, 'settledClearance') ?? '';
-        return readBool(res, 'done', false);
+        if (res !== null) {
+          this.settledClearance = HarmonyRustSync.readOptStr(res, 'settledClearance') ?? '';
+          const done: boolean = readBool(res, 'done', false);
+          if (done) {
+            this.close();
+          }
+          return done;
+        }
+        this.rustHandle = -1;
       }
     }
     this.settledClearance = '';

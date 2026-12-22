@@ -1294,7 +1294,10 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     if ([eventName isEqualToString:@"interactive"]) {
         self.challengeInteractiveRequired = YES;
         self.userReloading = NO;
-        if (!self.loginModeState && _panel && _panel.isVisible && !self.challengeOriginReached && ![self isHoldingPostChallengeMask]) {
+        self.challengeOriginReached = NO;
+        self.postChallengeNavs = 0;
+        self.lastPostChallengeNavAt = 0.0;
+        if (!self.loginModeState && _panel && _panel.isVisible) {
             [self setVerifyMask:NO dark:self.maskDarkState message:@""];
         }
         if (gEventReply) {
@@ -1530,6 +1533,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
             return;
         }
     }
+    self.challengeOriginReached = NO;
     [_web reload];
 }
 - (void)switchToBrowserAuth:(id)sender {
@@ -1590,7 +1594,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
 }
 - (void)setVerifyMask:(BOOL)visible dark:(BOOL)dark message:(NSString *)msg {
-    _maskVisibleState = visible && self.panel.isVisible && !self.loginModeState &&
+    _maskVisibleState = visible && !self.loginModeState &&
         (!self.showingForumConnection || self.challengeOriginReached || self.postChallengeNavs > 0);
     _maskDarkState = dark;
     if (!visible) {
@@ -1729,6 +1733,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     self.lastMainFrameHttpStatus = 0;
     self.lastMainFrameWasCfChallenge = NO;
     self.lastMainFrameOriginCommitted = NO;
+    self.challengeOriginReached = NO;
     if (_panel && _panel.isVisible) {
         [_progress startAnimation:nil];
     }
@@ -1975,6 +1980,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
             self.mainFrameChallengeCount += 1;
         }
         if (!self.loginModeState && isForumHost(host)) {
+            NSString *cleanPath = path.lowercaseString;
+            BOOL isChallengeRoutePath = [cleanPath isEqualToString:@"/challenge"] || [cleanPath isEqualToString:@"/challenge/"];
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
                 self.challengeOriginReached = NO;
@@ -1984,22 +1991,26 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
                 if (_maskVisibleState && [_maskMessageState isEqualToString:@"正在确认验证结果…"] && ![self isHoldingPostChallengeMask]) {
                     [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
                 }
-            } else if ([path isEqualToString:@"/challenge"] && http.statusCode == 404) {
+            } else if (isChallengeRoutePath && http.statusCode == 404) {
                 self.challengeOriginReached = YES;
                 [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
                 if (gEventReply) {
                     sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"origin404" }, nil);
                 }
             } else if (http.statusCode >= 200 && http.statusCode < 400) {
+                self.challengeOriginReached = NO;
                 [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
                 if (gEventReply) {
                     sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"forumResponse" }, nil);
                 }
             } else if (http.statusCode == 404) {
+                self.challengeOriginReached = NO;
                 [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
             } else if (http.statusCode >= 500) {
                 self.challengeOriginReached = NO;
                 [self setVerifyMask:YES dark:self.maskDarkState message:@"站点临时繁忙，请点右上角刷新重试"];
+            } else {
+                self.challengeOriginReached = NO;
             }
         }
     }
@@ -2780,6 +2791,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             sendReply(callback, request, @{
                 @"cancelled": @(gHost.cancelled),
                 @"loading": @(gHost.web.loading),
+                @"url": gHost.web.URL.absoluteString ?: @"",
                 @"documentPending": @(gHost.documentPending),
                 @"processTerminated": @(gHost.processTerminated),
                 @"origin404": @(gHost.challengeOriginReached),

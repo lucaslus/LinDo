@@ -34,6 +34,8 @@ pub enum ServerSessionExpiryDecision {
 pub struct SessionAuthStateMachine {
     pub login_confirmed_at_ms: Option<i64>,
     pub consecutive_post_login_unauth_hits: u32,
+    #[serde(default)]
+    pub last_post_login_unauth_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +47,7 @@ pub enum PostLoginSettleDecision {
 
 impl SessionAuthStateMachine {
     pub const POST_LOGIN_HARD_IMMUNITY_MS: i64 = 750;
+    pub const POST_LOGIN_MIN_STRIKE_SPACING_MS: i64 = 1_500;
     pub const POST_LOGIN_TRANSIENT_TOLERANCE_MS: i64 = 3_000;
     pub const POST_LOGIN_EXTENDED_SETTLE_MS: i64 = 6_500;
     pub const POST_LOGIN_MAX_WINDOW_MS: i64 = 18_000;
@@ -77,11 +80,18 @@ impl SessionAuthStateMachine {
     pub fn note_login_committed(&mut self, now_ms: i64) {
         self.login_confirmed_at_ms = Some(now_ms);
         self.consecutive_post_login_unauth_hits = 0;
+        self.last_post_login_unauth_at_ms = None;
+    }
+
+    pub fn note_authenticated_evidence(&mut self) {
+        self.consecutive_post_login_unauth_hits = 0;
+        self.last_post_login_unauth_at_ms = None;
     }
 
     pub fn clear_login_settle(&mut self) {
         self.login_confirmed_at_ms = None;
         self.consecutive_post_login_unauth_hits = 0;
+        self.last_post_login_unauth_at_ms = None;
     }
 
     pub fn evaluate_cookie_jar_t_sync(
@@ -143,21 +153,36 @@ impl SessionAuthStateMachine {
             return ServerSessionExpiryDecision::IgnoreNonAuthoritative;
         }
         if let Some(login_at) = self.login_confirmed_at_ms {
-            let age_ms = now_ms.saturating_sub(login_at);
+            let age_ms = if now_ms < login_at {
+                // Defensive re-anchor if a non-monotonic clock ever steps backwards.
+                self.login_confirmed_at_ms = Some(now_ms);
+                0
+            } else {
+                now_ms - login_at
+            };
             if age_ms < Self::POST_LOGIN_MAX_WINDOW_MS {
-                self.consecutive_post_login_unauth_hits =
-                    self.consecutive_post_login_unauth_hits.saturating_add(1);
                 if age_ms < Self::POST_LOGIN_HARD_IMMUNITY_MS {
                     return ServerSessionExpiryDecision::IgnoreNonAuthoritative;
                 }
-                if age_ms < Self::POST_LOGIN_TRANSIENT_TOLERANCE_MS
-                    && self.consecutive_post_login_unauth_hits < 2
-                {
+                let spaced_enough = self.last_post_login_unauth_at_ms.is_none_or(|prev| {
+                    now_ms.saturating_sub(prev) >= Self::POST_LOGIN_MIN_STRIKE_SPACING_MS
+                });
+                if spaced_enough {
+                    self.consecutive_post_login_unauth_hits =
+                        self.consecutive_post_login_unauth_hits.saturating_add(1);
+                    self.last_post_login_unauth_at_ms = Some(now_ms);
+                }
+                // Unconditional 3s time floor: concurrent burst probes immediately after login
+                // can never confirm session expiry before cookies finish settling.
+                if age_ms < Self::POST_LOGIN_TRANSIENT_TOLERANCE_MS {
                     return ServerSessionExpiryDecision::IgnoreNonAuthoritative;
                 }
                 if age_ms < Self::POST_LOGIN_EXTENDED_SETTLE_MS
                     && self.consecutive_post_login_unauth_hits < 3
                 {
+                    return ServerSessionExpiryDecision::IgnoreNonAuthoritative;
+                }
+                if self.consecutive_post_login_unauth_hits < 2 {
                     return ServerSessionExpiryDecision::IgnoreNonAuthoritative;
                 }
             } else {

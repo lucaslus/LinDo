@@ -19,6 +19,7 @@ import {
 } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../core/network/LindoCoreSyncDispatcher';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import {
   CHALLENGE_LOOP_MIN_ELAPSED_MS,
@@ -592,9 +593,29 @@ export struct WebModalOverlay {
     if (this.canOfferForceDirectSwitch()) {
       return '验证码加载受阻，可一键切换内置直连绕过异常代理分流';
     }
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    const canSmart: boolean = this.canOfferSmartEchSwitch();
+    if (!canSmart) {
+      if (LindoCoreSyncDispatcher.hasInvoker()) {
+        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'ug_decide_rescue_banner',
+          '{"reason":"widget_blocked"' +
+            ',"echSupported":' + (snap.supported ? 'true' : 'false') +
+            ',"echActive":' + (snap.active ? 'true' : 'false') +
+            ',"echMode":' + HarmonyRustSync.encodeStr(EchGatewayBridge.getRoutingMode()) +
+            ',"vpnYielded":' + (snap.vpnLockdownYielded ? 'true' : 'false') + '}'
+        );
+        if (res !== null && res['suppressed'] === true) {
+          return '';
+        }
+      } else if (snap.supported && !snap.vpnLockdownYielded &&
+        (EchGatewayBridge.getRoutingMode() === 'ech_force_direct' || snap.active)) {
+        return '';
+      }
+    }
     return describeChallengeWidgetSubresourceBlocked(
       this.hasSystemTunnel(),
-      this.canOfferSmartEchSwitch()
+      canSmart
     );
   }
 
@@ -1506,78 +1527,87 @@ export struct WebModalOverlay {
     if (this.completed || this.verifySettling || this.circuitBroken || this.noChallengePrompted) {
       return;
     }
+    this.verifySettling = true;
     this.stopProbeLoop();
     this.stopSlowTimer();
     const observed: boolean = this.sawChallenge;
     const requireFresh: boolean = challengeRoute404 || this.reloadedAfterChallenge;
     let settledClearance: string = '';
-    if (observed || this.reloadedAfterChallenge || freshClearanceObserved || challengeRoute404) {
-      this.verifySettling = true;
-      this.statusHint = '正在完成安全令牌落盘…';
-      const settleStartMs: number = Date.now();
-      const tracker: ClearanceSettleTracker = new ClearanceSettleTracker(
-        this.preVerifyClearances,
-        settleStartMs,
-        POST_CHALLENGE_SETTLE_WINDOW_MS,
-        requireFresh ? POST_CHALLENGE_SETTLE_404_BUDGET_MS : POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
-      );
-      while (!this.disposed && !this.circuitBroken && !this.noChallengePrompted) {
-        await ArkWebApiBridge.shared().flushCookiesAsync();
-        const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-        const candidates: string[] = [];
-        for (let i = 0; i < liveVals.length; i++) {
-          if (!requireFresh || !ArkWebApiBridge.shared().isClearanceChallenged(liveVals[i])) {
-            candidates.push(liveVals[i]);
+    try {
+      if (observed || this.reloadedAfterChallenge || freshClearanceObserved || challengeRoute404) {
+        this.statusHint = '正在完成安全令牌落盘…';
+        const settleStartMs: number = Date.now();
+        const tracker: ClearanceSettleTracker = new ClearanceSettleTracker(
+          this.preVerifyClearances,
+          settleStartMs,
+          POST_CHALLENGE_SETTLE_WINDOW_MS,
+          requireFresh ? POST_CHALLENGE_SETTLE_404_BUDGET_MS : POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+        );
+        try {
+          while (!this.disposed && !this.circuitBroken && !this.noChallengePrompted) {
+            await ArkWebApiBridge.shared().flushCookiesAsync();
+            const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
+            const candidates: string[] = [];
+            for (let i = 0; i < liveVals.length; i++) {
+              if (!requireFresh || !ArkWebApiBridge.shared().isClearanceChallenged(liveVals[i])) {
+                candidates.push(liveVals[i]);
+              }
+            }
+            if (tracker.evaluateAll(candidates, Date.now())) {
+              settledClearance = tracker.settledClearance;
+              break;
+            }
+            await new Promise<void>((resolve: () => void) => {
+              setTimeout(() => resolve(), POST_CHALLENGE_SETTLE_POLL_MS);
+            });
           }
+        } finally {
+          tracker.close();
         }
-        if (tracker.evaluateAll(candidates, Date.now())) {
-          settledClearance = tracker.settledClearance;
-          break;
+        DiagnosticLogger.info(
+          'NETWORK',
+          'SiteVerify',
+          'Post-challenge clearance observation ended (stable=' + (settledClearance.length > 0 ? 'true' : 'false') +
+            ', settleMs=' + (Date.now() - settleStartMs).toString() + ')'
+        );
+        if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
+          return;
         }
-        await new Promise<void>((resolve: () => void) => {
-          setTimeout(() => resolve(), POST_CHALLENGE_SETTLE_POLL_MS);
-        });
       }
-      this.verifySettling = false;
-      DiagnosticLogger.info(
-        'NETWORK',
-        'SiteVerify',
-        'Post-challenge clearance observation ended (stable=' + (settledClearance.length > 0 ? 'true' : 'false') +
-          ', settleMs=' + (Date.now() - settleStartMs).toString() + ')'
-      );
+      await ArkWebApiBridge.shared().flushCookiesAsync();
       if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
         return;
       }
-    }
-    await ArkWebApiBridge.shared().flushCookiesAsync();
-    if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
-      return;
-    }
-    if (requireFresh) {
-      const currentVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-      const provenFresh: boolean = settledClearance.length > 0 &&
-        currentVals.includes(settledClearance) &&
-        !ArkWebApiBridge.shared().isClearanceChallenged(settledClearance);
-      if (!provenFresh) {
-        this.showNoChallengePrompt();
-        return;
+      if (requireFresh) {
+        const currentVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
+        const provenFresh: boolean = settledClearance.length > 0 &&
+          currentVals.includes(settledClearance) &&
+          !ArkWebApiBridge.shared().isClearanceChallenged(settledClearance);
+        if (!provenFresh) {
+          this.showNoChallengePrompt();
+          return;
+        }
       }
-    }
-    this.completed = true;
-    this.syncPreloadedReactionsFromPage();
-    DiagnosticLogger.info(
-      'NETWORK',
-      'SiteVerify',
-      'Verification passed window=' + this.verificationWindowId.toString() + ' reason=' + reason +
-        ' challengeObserved=' + (observed ? 'true' : 'false')
-    );
-    await ArkWebApiBridge.shared().noteVerifyPassed(observed || settledClearance.length > 0);
-    ArkWebApiBridge.shared().clearChallengeRejectionTracker();
-    await ArkWebApiBridge.shared().persistAuthCookiesToStore();
-    this.releaseAllBridgeGates();
-    ArkWebApiBridge.shared().ensureOriginLoaded();
-    if (!this.disposed) {
-      this.onVerifyPassed();
+      this.completed = true;
+      this.syncPreloadedReactionsFromPage();
+      DiagnosticLogger.info(
+        'NETWORK',
+        'SiteVerify',
+        'Verification passed window=' + this.verificationWindowId.toString() + ' reason=' + reason +
+          ' challengeObserved=' + (observed ? 'true' : 'false')
+      );
+      await ArkWebApiBridge.shared().noteVerifyPassed(observed || settledClearance.length > 0);
+      ArkWebApiBridge.shared().clearChallengeRejectionTracker();
+      await ArkWebApiBridge.shared().persistAuthCookiesToStore();
+      this.releaseAllBridgeGates();
+      ArkWebApiBridge.shared().ensureOriginLoaded();
+      if (!this.disposed) {
+        this.onVerifyPassed();
+      }
+    } finally {
+      if (!this.completed) {
+        this.verifySettling = false;
+      }
     }
   }
 
@@ -2110,7 +2140,13 @@ export struct WebModalOverlay {
           }
           return;
         }
-        if (this.mode === 'verify' && code === 404 && reqUrl.startsWith('https://linux.do/challenge')) {
+        const challengePrefix: string = 'https://linux.do/challenge';
+        const challengeNextChar: string = reqUrl.length > challengePrefix.length
+          ? reqUrl.charAt(challengePrefix.length)
+          : '';
+        const isChallengeRoute: boolean = reqUrl.startsWith(challengePrefix) &&
+          (challengeNextChar === '' || challengeNextChar === '/' || challengeNextChar === '?' || challengeNextChar === '#');
+        if (this.mode === 'verify' && code === 404 && isChallengeRoute) {
           if (this.sawChallenge || this.reloadedAfterChallenge) {
             this.completeVerifySuccess('challenge_route_404', true);
           } else {
@@ -2426,9 +2462,11 @@ export struct WebModalOverlay {
                 .fontColor(this.palette.inkSecondary)
                 .lineHeight(16)
                 .layoutWeight(1)
-              Text(this.canOfferSmartEchSwitch()
-                ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
-                : '重新加载')
+              Text(this.canOfferForceDirectSwitch()
+                ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                : this.canOfferSmartEchSwitch()
+                  ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
+                  : '重新加载')
                 .fontSize(11.5)
                 .fontWeight(600)
                 .fontColor(this.palette.onAccent)
@@ -2436,7 +2474,9 @@ export struct WebModalOverlay {
                 .borderRadius(12)
                 .backgroundColor(this.palette.brandGold)
                 .onClick(() => {
-                  if (this.canOfferSmartEchSwitch()) {
+                  if (this.canOfferForceDirectSwitch()) {
+                    this.switchToForceDirectAndReload();
+                  } else if (this.canOfferSmartEchSwitch()) {
                     this.switchToSmartAutoAndReload();
                   } else {
                     this.restartVerificationLoad();
@@ -2575,29 +2615,6 @@ export struct WebModalOverlay {
                       .padding({ left: 18, right: 18 })
                   }
                   Row({ space: 10 }) {
-                    if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
-                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.onAccent)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(12)
-                    .backgroundColor(this.palette.brandGold)
-                    .onClick(() => {
-                      this.switchToForceDirectAndReload();
-                    })
-                } else if (this.canOfferSystemSwitch()) {
-                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.accent)
-                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(withHexAlpha(this.palette.accent, '16'))
-                        .onClick(() => {
-                          this.switchVerifyToSystemNetwork();
-                        })
-                    }
                     if (this.canOfferForceDirectSwitch()) {
                       Text('重试')
                         .fontSize(12.5)
@@ -2618,6 +2635,27 @@ export struct WebModalOverlay {
                         .backgroundColor(this.palette.brandGold)
                         .onClick(() => {
                           this.switchToForceDirectAndReload();
+                        })
+                    } else if (this.canOfferSystemSwitch()) {
+                      Text('重试')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.inkSecondary)
+                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(this.palette.subtleSurface)
+                        .onClick(() => {
+                          this.restartVerificationLoad();
+                        })
+                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
+                        .fontSize(12.5)
+                        .fontWeight(600)
+                        .fontColor(this.palette.accent)
+                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                        .borderRadius(14)
+                        .backgroundColor(withHexAlpha(this.palette.accent, '16'))
+                        .onClick(() => {
+                          this.switchVerifyToSystemNetwork();
                         })
                     } else if (this.canOfferSmartEchSwitch()) {
                       Text('重试')
@@ -3123,7 +3161,7 @@ export struct WebModalOverlay {
                   if (this.canOfferForceDirectSwitch()) {
                     this.switchToForceDirectAndReload();
                   } else if (this.canOfferSmartEchSwitch()) {
-                    this.switchToForceDirectAndReload();
+                    this.switchToSmartAutoAndReload();
                   } else {
                     try {
                       this.challengeWidgetBlocked = false;

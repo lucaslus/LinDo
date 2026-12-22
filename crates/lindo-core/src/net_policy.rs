@@ -1,5 +1,3 @@
-use chrono::DateTime;
-use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use crate::sync::SafeMutex as StdMutex;
@@ -194,6 +192,7 @@ pub fn evaluate_force_refresh_decision(
 pub struct CfClearanceAuthority {
     pub incumbent: Option<String>,
     pub last_challenged: Option<String>,
+    challenged_values: VecDeque<String>,
     pub updated_at_ms: u64,
     pub total_rotations: u32,
     last_verify_rotated_value: Option<String>,
@@ -224,13 +223,15 @@ impl CfClearanceAuthority {
 
     pub fn is_challenged(&self, value: &str) -> bool {
         let trimmed = value.trim();
-        !trimmed.is_empty() && self.last_challenged.as_deref() == Some(trimmed)
+        !trimmed.is_empty()
+            && (self.challenged_values.iter().any(|v| v == trimmed)
+                || self.last_challenged.as_deref() == Some(trimmed))
     }
 
     pub fn has_healthy_incumbent(&self) -> bool {
         self.incumbent
             .as_deref()
-            .map(|v| !v.is_empty() && self.last_challenged.as_deref() != Some(v))
+            .map(|v| !v.is_empty() && !self.is_challenged(v))
             .unwrap_or(false)
     }
 
@@ -323,6 +324,11 @@ impl CfClearanceAuthority {
                 self.last_verify_rotated_value = None;
                 self.last_verify_rotated_at_ms = 0;
             }
+            self.challenged_values.retain(|v| v != &dead);
+            self.challenged_values.push_back(dead.clone());
+            while self.challenged_values.len() > 4 {
+                self.challenged_values.pop_front();
+            }
             self.last_challenged = Some(dead);
         }
     }
@@ -330,6 +336,7 @@ impl CfClearanceAuthority {
     pub fn reset(&mut self) {
         self.incumbent = None;
         self.last_challenged = None;
+        self.challenged_values.clear();
         self.updated_at_ms = 0;
         self.last_verify_rotated_value = None;
         self.last_verify_rotated_at_ms = 0;
@@ -338,6 +345,7 @@ impl CfClearanceAuthority {
     pub fn mark_rotation_open(&mut self) {
         self.updated_at_ms = 0;
         self.last_challenged = None;
+        self.challenged_values.clear();
     }
 
     /// Evaluates whether `/challenge` actually produced a valid clearance or merely hit an unchallenged
@@ -380,6 +388,48 @@ impl CfClearanceAuthority {
         verified: bool,
         now_ms: u64,
     ) -> Option<String> {
+        self.select_winner_with_preferred(candidates, verified, now_ms, None)
+    }
+
+    /// Like [`Self::select_winner`], but when `verified == true` and `preferred_fresh` matches an
+    /// unchallenged candidate in `candidates`, prioritizes `preferred_fresh` even if an older
+    /// unchallenged `.linux.do` entry coexists alongside a fresh `host_only` cookie.
+    pub fn select_winner_with_preferred(
+        &mut self,
+        candidates: &[(String, bool)],
+        verified: bool,
+        now_ms: u64,
+        preferred_fresh: Option<&str>,
+    ) -> Option<String> {
+        self.select_winner_preserving_challenged(candidates, verified, now_ms, preferred_fresh, true)
+    }
+
+    /// Commits a verified fresh `cf_clearance` ticket and clears the challenged blacklist ONLY
+    /// after the caller has validated the persisted ticket and confirmed no concurrent 2nd challenge.
+    pub fn commit_verified_clearance(&mut self, win: &str, now_ms: u64) {
+        let trimmed = win.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.incumbent.as_deref() != Some(trimmed) {
+            self.total_rotations = self.total_rotations.saturating_add(1);
+        }
+        self.incumbent = Some(trimmed.to_string());
+        self.last_challenged = None;
+        self.challenged_values.clear();
+        self.updated_at_ms = now_ms;
+    }
+
+    /// Selects a winning `cf_clearance` candidate while optionally keeping `challenged_values`
+    /// intact until the caller confirms the persisted ticket via [`Self::commit_verified_clearance`].
+    pub fn select_winner_preserving_challenged(
+        &mut self,
+        candidates: &[(String, bool)],
+        verified: bool,
+        now_ms: u64,
+        preferred_fresh: Option<&str>,
+        clear_challenged_on_win: bool,
+    ) -> Option<String> {
         let valid: Vec<&(String, bool)> = candidates
             .iter()
             .filter(|(v, _)| {
@@ -389,22 +439,24 @@ impl CfClearanceAuthority {
             .collect();
 
         if verified {
+            let preferred_match = preferred_fresh
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !self.is_challenged(s))
+                .and_then(|pref| valid.iter().rev().find(|(v, _)| v.trim() == pref));
             // Right after user passes `/challenge` / login, prefer a newly rotated `.linux.do` ticket over the old incumbent.
             let rotated_domain = valid.iter().rev().find(|(v, host_only)| {
                 !*host_only && self.incumbent.as_deref() != Some(v.as_str())
             });
             let any_domain = valid.iter().rev().find(|(_, host_only)| !*host_only);
-            let chosen = rotated_domain
+            let chosen = preferred_match
+                .or(rotated_domain)
                 .or(any_domain)
                 .or_else(|| valid.last())
                 .map(|(v, _)| v.clone());
             if let Some(ref win) = chosen {
-                if self.incumbent.as_deref() != Some(win.as_str()) {
-                    self.total_rotations = self.total_rotations.saturating_add(1);
+                if clear_challenged_on_win {
+                    self.commit_verified_clearance(win, now_ms);
                 }
-                self.incumbent = Some(win.clone());
-                self.last_challenged = None;
-                self.updated_at_ms = now_ms;
                 return chosen;
             }
         }
@@ -432,11 +484,14 @@ impl CfClearanceAuthority {
             .or_else(|| valid.last())
             .map(|(v, _)| v.clone());
         if let Some(ref win) = natural {
-            if self.incumbent.as_deref() != Some(win.as_str()) {
+            let changed = self.incumbent.as_deref() != Some(win.as_str());
+            if changed {
                 self.total_rotations = self.total_rotations.saturating_add(1);
+                self.incumbent = Some(win.clone());
+                self.updated_at_ms = now_ms;
+            } else if self.updated_at_ms == 0 {
+                self.updated_at_ms = now_ms;
             }
-            self.incumbent = Some(win.clone());
-            self.updated_at_ms = now_ms;
             return natural;
         }
 
@@ -1682,69 +1737,69 @@ impl PriorityGate {
     }
 }
 
-fn dispatch_next_waiters(gate: &Arc<StdMutex<PriorityGateState>>) {
+fn collect_next_waiters_locked(
+    gate: &Arc<StdMutex<PriorityGateState>>,
+    st: &mut PriorityGateState,
+) -> Vec<(oneshot::Sender<PriorityPermit>, PriorityPermit)> {
     let mut to_send: Vec<(oneshot::Sender<PriorityPermit>, PriorityPermit)> = Vec::new();
-    {
-        let mut st = gate.lock().unwrap();
-        let now = Instant::now();
-        // Prune cancelled futures first.
-        st.waiters.retain(|w| !w.tx.is_closed());
+    let now = Instant::now();
+    // Prune cancelled futures first.
+    st.waiters.retain(|w| !w.tx.is_closed());
 
-        while st.inflight < st.max_inflight && !st.waiters.is_empty() {
-            let best_idx = st
-                .waiters
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| {
-                    w.priority != RequestPriority::Low || st.low_inflight < st.max_low_inflight
-                })
-                .max_by(|(_, a), (_, b)| {
-                    let eff_a = (a.priority as u8)
-                        .saturating_add(u8::from(now.saturating_duration_since(a.enqueued_at) >= AGING_BOOST_AFTER))
-                        .min(RequestPriority::High as u8);
-                    let eff_b = (b.priority as u8)
-                        .saturating_add(u8::from(now.saturating_duration_since(b.enqueued_at) >= AGING_BOOST_AFTER))
-                        .min(RequestPriority::High as u8);
-                    eff_a.cmp(&eff_b).then_with(|| b.seq.cmp(&a.seq))
-                })
-                .map(|(idx, _)| idx);
+    while st.inflight < st.max_inflight && !st.waiters.is_empty() {
+        let best_idx = st
+            .waiters
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.priority != RequestPriority::Low || st.low_inflight < st.max_low_inflight
+            })
+            .max_by(|(_, a), (_, b)| {
+                let eff_a = (a.priority as u8)
+                    .saturating_add(u8::from(now.saturating_duration_since(a.enqueued_at) >= AGING_BOOST_AFTER))
+                    .min(RequestPriority::High as u8);
+                let eff_b = (b.priority as u8)
+                    .saturating_add(u8::from(now.saturating_duration_since(b.enqueued_at) >= AGING_BOOST_AFTER))
+                    .min(RequestPriority::High as u8);
+                eff_a.cmp(&eff_b).then_with(|| b.seq.cmp(&a.seq))
+            })
+            .map(|(idx, _)| idx);
 
-            let Some(idx) = best_idx else {
-                break;
-            };
-            let waiter = st.waiters.swap_remove(idx);
-            let is_low = waiter.priority == RequestPriority::Low;
-            st.inflight += 1;
-            if is_low {
-                st.low_inflight += 1;
-            }
-            to_send.push((
-                waiter.tx,
-                PriorityPermit {
-                    gate: Arc::clone(gate),
-                    is_low,
-                },
-            ));
+        let Some(idx) = best_idx else {
+            break;
+        };
+        let waiter = st.waiters.swap_remove(idx);
+        let is_low = waiter.priority == RequestPriority::Low;
+        st.inflight += 1;
+        if is_low {
+            st.low_inflight += 1;
         }
+        to_send.push((
+            waiter.tx,
+            PriorityPermit {
+                gate: Arc::clone(gate),
+                is_low,
+            },
+        ));
     }
-
-    // Send outside mutex! If receiver dropped in the tiny race window, `Err(permit)` drops `permit`,
-    // which automatically releases the slot and re-dispatches to the next waiter.
-    for (tx, permit) in to_send {
-        let _ = tx.send(permit);
-    }
+    to_send
 }
 
 impl Drop for PriorityPermit {
     fn drop(&mut self) {
-        {
+        let to_send = {
             let mut st = self.gate.lock().unwrap();
             st.inflight = st.inflight.saturating_sub(1);
             if self.is_low {
                 st.low_inflight = st.low_inflight.saturating_sub(1);
             }
+            collect_next_waiters_locked(&self.gate, &mut st)
+        };
+        // Send outside mutex! If receiver dropped in the tiny race window, `Err(permit)` drops `permit`,
+        // which automatically releases the slot and re-dispatches to the next waiter.
+        for (tx, permit) in to_send {
+            let _ = tx.send(permit);
         }
-        dispatch_next_waiters(&self.gate);
     }
 }
 
@@ -1998,143 +2053,22 @@ impl BackgroundRequestPacer {
 // 5. Complete RFC 7231 + X-RateLimit-Reset + Discourse Retry-After Parser
 // ============================================================================
 
-/// Extracts exact wait seconds from a 429/503 response using all Linux.do / Discourse conventions:
-/// 1. Standard `Retry-After` (delta seconds OR RFC 7231 HTTP-Date e.g. `Wed, 21 Oct 2026 07:28:00 GMT`)
-/// 2. `X-RateLimit-Reset` / `RateLimit-Reset` (delta seconds OR Unix epoch timestamp)
-/// 3. JSON body `extras.wait_seconds` or `extras.time_left`
-/// 4. Discourse Chinese (`请等待 N 天/小时/分钟/秒`) & English (`Please wait N second(s)/minute(s)/hour(s)/day(s)`) text
+/// Extracts exact wait seconds from a 429/503 response using the single canonical parser
+/// in `unified_net_guard::server_retry_after_ms` across Desktop, Android, HarmonyOS, and iOS.
 pub fn parse_retry_after_secs(
     retry_after_header: Option<&str>,
     ratelimit_reset_header: Option<&str>,
     body: &str,
     now_epoch_secs: i64,
 ) -> Option<u64> {
-    if let Some(raw) = retry_after_header.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(secs) = raw.parse::<u64>() {
-            if secs > 0 {
-                return Some(secs);
-            }
-        }
-        // RFC 7231 IMF-fixdate (identical to RFC 2822 with GMT/UTC)
-        if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
-            let delta = dt.timestamp() - now_epoch_secs;
-            if delta > 0 {
-                return Some(delta as u64);
-            }
-        }
-        // Fallback: some servers emit `+0000` or RFC 3339 timestamps
-        if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-            let delta = dt.timestamp() - now_epoch_secs;
-            if delta > 0 {
-                return Some(delta as u64);
-            }
-        }
-    }
-
-    if let Some(raw) = ratelimit_reset_header.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(val) = raw.parse::<i64>() {
-            if val > 0 {
-                let delta = if val > 1_000_000_000 {
-                    val - now_epoch_secs
-                } else {
-                    val
-                };
-                if delta > 0 {
-                    return Some(delta as u64);
-                }
-            }
-        }
-    }
-
-    if let Ok(json_val) = serde_json::from_str::<Value>(body) {
-        if let Some(extras) = json_val.get("extras").and_then(|v| v.as_object()) {
-            for key in ["wait_seconds", "time_left"] {
-                if let Some(raw_v) = extras.get(key) {
-                    let parsed = raw_v
-                        .as_f64()
-                        .or_else(|| raw_v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
-                    if let Some(secs) = parsed.filter(|s| s.is_finite() && *s > 0.0) {
-                        return Some(secs.min(604_800.0).ceil() as u64);
-                    }
-                }
-            }
-        }
-        if let Some(err_str) = json_val.get("error").and_then(|v| v.as_str()) {
-            if let Some(secs) = parse_wait_secs_from_text(err_str) {
-                return Some(secs);
-            }
-        }
-        if let Some(arr) = json_val.get("errors").and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    if let Some(secs) = parse_wait_secs_from_text(s) {
-                        return Some(secs);
-                    }
-                }
-            }
-        } else if let Some(s) = json_val.get("errors").and_then(|v| v.as_str()) {
-            if let Some(secs) = parse_wait_secs_from_text(s) {
-                return Some(secs);
-            }
-        }
-    }
-
-    parse_wait_secs_from_text(body)
-}
-
-fn parse_wait_secs_from_text(text: &str) -> Option<u64> {
-    // Chinese pattern: "请等待 29 秒" / "请等待 2 分钟" / "请等待 1 小时" / "请等待 1 天"
-    if let Some(idx) = text.find("请等待") {
-        let rest = text[idx + "请等待".len()..].trim_start();
-        let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if digits_len > 0 {
-            if let Ok(num) = rest[..digits_len].parse::<u64>() {
-                let unit_rest = rest[digits_len..].trim_start();
-                let mult = if unit_rest.starts_with("天") {
-                    Some(86_400u64)
-                } else if unit_rest.starts_with("小时") {
-                    Some(3_600)
-                } else if unit_rest.starts_with("分钟") {
-                    Some(60)
-                } else if unit_rest.starts_with("秒") {
-                    Some(1)
-                } else {
-                    None
-                };
-                if let Some(m) = mult {
-                    return num.checked_mul(m).filter(|&s| s > 0);
-                }
-            }
-        }
-    }
-
-    // English pattern (case-insensitive): "Please wait 30 seconds" / "Please wait 2 minutes"
-    let lower = text.to_ascii_lowercase();
-    if let Some(idx) = lower.find("please wait") {
-        let rest = lower[idx + "please wait".len()..].trim_start();
-        let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if digits_len > 0 {
-            if let Ok(num) = rest[..digits_len].parse::<u64>() {
-                let unit_rest = rest[digits_len..].trim_start();
-                let mult = if unit_rest.starts_with("day") {
-                    Some(86_400u64)
-                } else if unit_rest.starts_with("hour") {
-                    Some(3_600)
-                } else if unit_rest.starts_with("minute") {
-                    Some(60)
-                } else if unit_rest.starts_with("second") {
-                    Some(1)
-                } else {
-                    None
-                };
-                if let Some(m) = mult {
-                    return num.checked_mul(m).filter(|&s| s > 0);
-                }
-            }
-        }
-    }
-
-    None
+    let body_opt = (!body.trim().is_empty()).then_some(body);
+    crate::unified_net_guard::server_retry_after_ms(
+        retry_after_header,
+        ratelimit_reset_header,
+        body_opt,
+        now_epoch_secs.saturating_mul(1_000),
+    )
+    .and_then(|ms| (ms > 0).then_some((ms as u64) / 1_000))
 }
 
 // ============================================================================

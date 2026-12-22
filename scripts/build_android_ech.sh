@@ -102,11 +102,33 @@ if [ "$ARM64_ONLY" != "true" ]; then
   "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/libc++_shared.so"
 fi
 
-echo "=== Exported JNI & Core symbols (arm64-v8a) ==="
-"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_ech_NativeEchBridge"
-"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence"
-"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "Java_do_1_linux_lindo_core_NativeLindoCoreBridge"
-"$TOOLCHAIN_BIN/llvm-nm" -D "$ARM_OUT/liblindo_ech.so" | grep "lindo_core_"
+verify_android_so_exports() {
+  local abi_label="$1"
+  local so_path="$2"
+  echo "=== Exported JNI & Core symbols ($abi_label) ==="
+  local syms
+  syms="$("$TOOLCHAIN_BIN/llvm-nm" -D --defined-only "$so_path")"
+  if ! grep -q "Java_do_1_linux_lindo_ech_NativeEchBridge_" <<<"$syms"; then
+    echo "ERROR: $so_path is missing Java_do_1_linux_lindo_ech_NativeEchBridge_* JNI exports" >&2
+    exit 1
+  fi
+  if ! grep -q "Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence" <<<"$syms"; then
+    echo "ERROR: $so_path is missing nativeTakeSessionEvidence JNI export" >&2
+    exit 1
+  fi
+  if ! grep -q "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync" <<<"$syms"; then
+    echo "ERROR: $so_path is missing Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync JNI export" >&2
+    exit 1
+  fi
+  grep "Java_do_1_linux_lindo_ech_NativeEchBridge" <<<"$syms"
+  grep "Java_do_1_linux_lindo_core_NativeLindoCoreBridge" <<<"$syms"
+  grep "lindo_core_" <<<"$syms"
+}
+
+verify_android_so_exports "arm64-v8a" "$ARM_OUT/liblindo_ech.so"
+if [ "$ARM64_ONLY" != "true" ]; then
+  verify_android_so_exports "x86_64" "$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64/liblindo_ech.so"
+fi
 echo "=== Output sizes ==="
 if [ "$ARM64_ONLY" = "true" ]; then
   ls -lh "$ARM_OUT"

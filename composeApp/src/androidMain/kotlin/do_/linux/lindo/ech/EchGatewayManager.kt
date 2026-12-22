@@ -234,19 +234,21 @@ object EchGatewayManager {
         routeChangedListener = onRouteChanged
 
         if (!NativeEchBridge.loaded) {
+            val combinedErr = NativeEchBridge.loadError.ifBlank { "native library load failed" }
             LinDoDiagnosticLogger.error(
                 DiagnosticCategory.SYSTEM,
                 "EchGateway",
-                "Failed to load liblindo_ech.so: ${NativeEchBridge.loadError}"
+                "Failed to load liblindo_ech.so: $combinedErr"
             )
             EchRoutingPolicy.publishSnapshot(
                 EchRuntimeSnapshot(
                     supported = true,
                     active = false,
                     mode = EchRoutingMode.SYSTEM_DEFAULT,
-                    lastError = NativeEchBridge.loadError.ifBlank { "native library load failed" }
+                    lastError = combinedErr
                 )
             )
+            initialized.set(false)
             return
         }
 
@@ -862,35 +864,43 @@ object EchGatewayManager {
     }
 
     private fun runDnsProbe(network: DnsNetwork, dnsGenerationAtStart: Long): Boolean {
-        val answer = runCatching { network.network.getAllByName("linux.do").toList() }.getOrNull().orEmpty()
-        val classification = SystemDnsClassification.classify(answer)
-        val isCurrentNetwork = readDnsNetwork()?.key == network.key && !isSystemHttpProxySet()
-        val (detected, changed) = synchronized(stateLock) {
-            if (dnsGenerationAtStart != dnsGeneration || dnsNetworkKey != network.key) return false
-            dnsProbe = null
-            if (!isCurrentNetwork || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) return false
-            val wasDetected = fakeIpHistory.detected
-            fakeIpHistory.observe(classification)
-            if (classification != SystemDnsClassification.UNKNOWN && !fakeIpHistory.awaitingSecondPublic) {
-                historyKey?.let { history.record(it, fakeIpHistory.detected, System.currentTimeMillis()) }
+        try {
+            val answer = runCatching { network.network.getAllByName("linux.do").toList() }.getOrNull().orEmpty()
+            val classification = SystemDnsClassification.classify(answer)
+            val isCurrentNetwork = readDnsNetwork()?.key == network.key && !isSystemHttpProxySet()
+            val (detected, changed) = synchronized(stateLock) {
+                if (dnsGenerationAtStart != dnsGeneration || dnsNetworkKey != network.key) return false
+                dnsProbe = null
+                if (!isCurrentNetwork || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) return false
+                val wasDetected = fakeIpHistory.detected
+                fakeIpHistory.observe(classification)
+                if (classification != SystemDnsClassification.UNKNOWN && !fakeIpHistory.awaitingSecondPublic) {
+                    historyKey?.let { history.record(it, fakeIpHistory.detected, System.currentTimeMillis()) }
+                }
+                lastFakeIpProbeAtMs = android.os.SystemClock.elapsedRealtime()
+                val changed = wasDetected != fakeIpHistory.detected
+                if (changed) pendingDnsAdjustment = true
+                fakeIpHistory.detected to changed
             }
-            lastFakeIpProbeAtMs = android.os.SystemClock.elapsedRealtime()
-            val changed = wasDetected != fakeIpHistory.detected
-            if (changed) pendingDnsAdjustment = true
-            fakeIpHistory.detected to changed
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "EchGateway",
+                "System DNS classified (result=${classification.name}, fakeIp=$detected, privateDns=${network.privateDnsActive})"
+            )
+            if (changed) reconcileAsyncIfChanged()
+            // A single negative or unresolved startup hint needs a fresh DNS round even on an idle link.
+            val needsFollowUp = synchronized(stateLock) { fakeIpHistory.awaitingSecondPublic || !fakeIpHistory.confirmed }
+            if (needsFollowUp) mainHandler.postDelayed({
+                if (synchronized(stateLock) { dnsGenerationAtStart == dnsGeneration }) reconcileAsyncIfChanged()
+            }, NETWORK_DNS_TTL_MS + 50L)
+            return detected
+        } finally {
+            synchronized(stateLock) {
+                if (dnsGenerationAtStart == dnsGeneration && dnsNetworkKey == network.key) {
+                    dnsProbe = null
+                }
+            }
         }
-        LinDoDiagnosticLogger.info(
-            DiagnosticCategory.NETWORK,
-            "EchGateway",
-            "System DNS classified (result=${classification.name}, fakeIp=$detected, privateDns=${network.privateDnsActive})"
-        )
-        if (changed) reconcileAsyncIfChanged()
-        // A single negative or unresolved startup hint needs a fresh DNS round even on an idle link.
-        val needsFollowUp = synchronized(stateLock) { fakeIpHistory.awaitingSecondPublic || !fakeIpHistory.confirmed }
-        if (needsFollowUp) mainHandler.postDelayed({
-            if (synchronized(stateLock) { dnsGenerationAtStart == dnsGeneration }) reconcileAsyncIfChanged()
-        }, NETWORK_DNS_TTL_MS + 50L)
-        return detected
     }
 
     private fun reconcileInternal(forceModeRefresh: Boolean = false) = synchronized(reconcileLock) {

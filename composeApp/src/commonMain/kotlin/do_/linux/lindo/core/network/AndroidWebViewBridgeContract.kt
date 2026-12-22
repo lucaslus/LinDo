@@ -51,10 +51,16 @@ object AndroidWebViewBridgeContract {
         nowMs: Long = System.currentTimeMillis()
     ): String = NetworkPolicyEngine.effectiveRetryAfter(status, retryAfter, rateLimitReset, nowMs)
 
-    fun isValidLinuxDoDocumentUrl(url: String?): Boolean = NativeLindoCoreBridge.callSyncBool(
-        "ug_is_valid_linux_do_doc_url",
-        buildJsonObject { put("url", url.orEmpty()) }
-    )
+    fun isValidLinuxDoDocumentUrl(url: String?): Boolean {
+        if (!NativeLindoCoreBridge.loaded) {
+            val clean = url?.trim()?.lowercase().orEmpty()
+            return clean == "https://linux.do" || clean.startsWith("https://linux.do/")
+        }
+        return NativeLindoCoreBridge.callSyncBool(
+            "ug_is_valid_linux_do_doc_url",
+            buildJsonObject { put("url", url.orEmpty()) }
+        )
+    }
 
     fun computeTimeouts(isRead: Boolean, isBackground: Boolean): AndroidBridgeTimeoutBudget {
         val obj = NativeLindoCoreBridge.callSyncObject(
@@ -79,6 +85,18 @@ object AndroidWebViewBridgeContract {
         rawHeaders: Map<String, String>,
         hasBrowserSessionCookie: Boolean
     ): Map<String, String> {
+        if (!NativeLindoCoreBridge.loaded) {
+            return buildMap {
+                rawHeaders.forEach { (k, v) ->
+                    val low = k.trim().lowercase()
+                    val forbidden = low == "cookie" || low == "user-agent" || low == "origin" ||
+                        low == "referer" || low == "host" || low == "content-length" ||
+                        low == "connection" || low.startsWith("sec-fetch-") || low.startsWith("sec-ch-ua") ||
+                        (hasBrowserSessionCookie && (low == "user-api-key" || low == "user-api-client-id"))
+                    if (low.isNotEmpty() && !forbidden) put(k, v)
+                }
+            }
+        }
         val obj = NativeLindoCoreBridge.callSyncObject(
             "ug_bridge_sanitize_headers",
             buildJsonObject {

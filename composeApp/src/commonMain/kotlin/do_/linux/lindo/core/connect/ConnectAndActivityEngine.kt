@@ -211,6 +211,16 @@ object ScreenTrackEngine {
         VERIFICATION_BLOCK_BACKOFF_MS[(streak - 1).coerceIn(0, VERIFICATION_BLOCK_BACKOFF_MS.lastIndex)]
     private val lock = Any()
     private val flushSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    // Never invoke `flushSignal.trySend(Unit)` while holding `lock`: resuming a suspended waiter
+    // synchronously calls its CoroutineDispatcher (e.g. Compose's `FlushCoroutineDispatcher`),
+    // which may already hold the dispatcher monitor while calling `getLocalViewedMaxFloor()` -> AB-BA deadlock.
+    private val pendingFlushSignal = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun drainFlushSignalOutsideLock() {
+        if (pendingFlushSignal.compareAndSet(true, false)) {
+            flushSignal.trySend(Unit)
+        }
+    }
 
     private var currentTopicId: Int? = null
     private var lastTickEpochMs: Long = 0L
@@ -347,6 +357,7 @@ object ScreenTrackEngine {
     }
 
     suspend fun awaitFlushSignalOrTimeout(timeoutMs: Long) {
+        drainFlushSignalOutsideLock()
         kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
             flushSignal.receive()
         }
@@ -374,6 +385,7 @@ object ScreenTrackEngine {
                 sessionTopicsEntered += 1
             }
         }
+        drainFlushSignalOutsideLock()
         UserPresenceService.markUserActivity(nowMs)
     }
 
@@ -505,6 +517,7 @@ object ScreenTrackEngine {
                 false
             }
         }
+        drainFlushSignalOutsideLock()
         if (enqueued) flushPendingPersist()
         return enqueued
     }
@@ -513,21 +526,31 @@ object ScreenTrackEngine {
      * 每秒调用一次，累加当前屏幕可见楼层的阅读毫秒数
      * @return 若达到上报条件，返回待发送的批次
      */
-    fun tick(nowMs: Long = System.currentTimeMillis()): ConsolidatedTimingBatch? = synchronized(lock) {
-        if (accumulateTickAndCheckFlushLocked(nowMs)) {
-            return flushCurrentTopicLocked(nowMs)
+    fun tick(nowMs: Long = System.currentTimeMillis()): ConsolidatedTimingBatch? {
+        val batch = synchronized(lock) {
+            if (accumulateTickAndCheckFlushLocked(nowMs)) {
+                flushCurrentTopicLocked(nowMs)
+            } else {
+                null
+            }
         }
-        return null
+        drainFlushSignalOutsideLock()
+        return batch
     }
 
-    fun flushCurrentTopic(nowMs: Long = System.currentTimeMillis()): ConsolidatedTimingBatch? = synchronized(lock) {
-        flushCurrentTopicLocked(nowMs)
+    fun flushCurrentTopic(nowMs: Long = System.currentTimeMillis()): ConsolidatedTimingBatch? {
+        val batch = synchronized(lock) {
+            flushCurrentTopicLocked(nowMs)
+        }
+        drainFlushSignalOutsideLock()
+        return batch
     }
 
     internal fun enqueueCurrentTopic(nowMs: Long = System.currentTimeMillis()) {
         val enqueued = synchronized(lock) {
             enqueueCurrentTopicTimingsLocked(nowMs)
         }
+        drainFlushSignalOutsideLock()
         if (enqueued) flushPendingPersist()
     }
 
@@ -571,6 +594,7 @@ object ScreenTrackEngine {
         synchronized(lock) {
             onTopicExitedLocked(topicId, nowMs)
         }
+        drainFlushSignalOutsideLock()
         flushPendingPersist()
     }
 
@@ -611,6 +635,7 @@ object ScreenTrackEngine {
         synchronized(lock) {
             consolidateBatchLocked(topicId, topicTimeMs, timingsMs)
         }
+        drainFlushSignalOutsideLock()
         flushPendingPersist()
     }
 
@@ -648,7 +673,7 @@ object ScreenTrackEngine {
         runUiSafeStateWrite {
             pendingBatchesCount = consolidatedQueue.size
         }
-        flushSignal.trySend(Unit)
+        pendingFlushSignal.set(true)
     }
 
     fun hasPendingWork(): Boolean = synchronized(lock) {
@@ -706,6 +731,7 @@ object ScreenTrackEngine {
             blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
             didEnqueue
         }
+        drainFlushSignalOutsideLock()
         if (enqueued) flushPendingPersist()
     }
 
@@ -758,6 +784,7 @@ object ScreenTrackEngine {
                 restored += 1
             }
         }
+        drainFlushSignalOutsideLock()
         return restored
     }
 
@@ -849,6 +876,7 @@ object ScreenTrackEngine {
                 }
             }
         }
+        drainFlushSignalOutsideLock()
         if (shouldPersist) flushPendingPersist()
     }
 
@@ -893,6 +921,7 @@ object ScreenTrackEngine {
         consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
+        pendingFlushSignal.set(false)
         runUiSafeStateWrite {
             if (hadLocalReads) localReadVersion += 1L
             if (hadConfirmed) {
@@ -929,6 +958,7 @@ object ScreenTrackEngine {
         consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
+        pendingFlushSignal.set(false)
         runUiSafeStateWrite {
             localReadVersion = 0L
             serverConfirmedReadVersion = 0L

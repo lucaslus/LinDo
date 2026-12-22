@@ -1229,7 +1229,7 @@ async fn set_unread_badge(
     chat_owner: Option<String>,
     chat_count: Option<i32>,
 ) -> Result<(), String> {
-    let badge = {
+    let (badge, epoch) = {
         let mut st = engine.state.lock().unwrap();
         if let (Some(owner), Some(chat)) = (chat_owner, chat_count) {
             let Some(id) = st.current_user.as_ref()
@@ -1244,9 +1244,9 @@ async fn set_unread_badge(
                 save_state(&st);
             }
         }
-        message_badge(&st)
+        (message_badge(&st), BridgeEngine::next_dock_badge_epoch())
     };
-    engine.set_dock_badge(badge).await;
+    engine.set_dock_badge_with_epoch(badge, epoch).await;
     Ok(())
 }
 

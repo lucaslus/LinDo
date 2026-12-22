@@ -173,8 +173,8 @@ class BreadcrumbEntry {
  * Turnstile/子资源噪音过滤、连续重复行折叠 `(×N)` 与崩溃上下文面包屑附带。
  */
 export class DiagnosticLogger {
-  static readonly DEFAULT_APP_VERSION_NAME: string = '1.1.76';
-  static readonly DEFAULT_APP_BUILD: number = 231;
+  static readonly DEFAULT_APP_VERSION_NAME: string = '1.1.77-beta.1';
+  static readonly DEFAULT_APP_BUILD: number = 232;
   private static runtimeVersionName: string = DiagnosticLogger.DEFAULT_APP_VERSION_NAME;
   private static runtimeBuildNumber: number = DiagnosticLogger.DEFAULT_APP_BUILD;
   private static readonly DOMAIN: number = 0x1D00;

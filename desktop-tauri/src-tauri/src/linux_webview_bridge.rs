@@ -430,7 +430,11 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                             {
                                 CHALLENGE.observe();
                             }
-                            MAIN_STATUS.store(response.status_code() as u64, Ordering::Release);
+                            let sc = response.status_code() as u64;
+                            MAIN_STATUS.store(sc, Ordering::Release);
+                            if sc != 404 {
+                                BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
+                            }
                         }
                     }
                     DOCUMENT_PENDING.store(false, Ordering::Release);
@@ -1277,9 +1281,15 @@ pub async fn native_call(
             let nav_err = get_bridge_last_error();
             let pending = DOCUMENT_PENDING.load(Ordering::Acquire);
             let main_status = MAIN_STATUS.load(Ordering::Acquire);
+            let current_url = app
+                .get_webview_window(BRIDGE_WINDOW_LABEL)
+                .and_then(|wv| wv.url().ok())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
+                "url": current_url,
                 "error": nav_err,
                 "documentPending": pending,
                 "mainFrameStatus": main_status,
@@ -1614,7 +1624,16 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "setRescueButton" => Ok(json!({})),
-        "setVerifyMask" => Ok(json!({})),
+        "setVerifyMask" => {
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let origin_reached = params.get("originReached").and_then(|v| v.as_bool()).unwrap_or(false);
+            if visible && origin_reached {
+                if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                    let _ = wv.hide();
+                }
+            }
+            Ok(json!({}))
+        }
         _ => Err(format!("Unsupported bridge command: {method}")),
     }
 }

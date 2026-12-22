@@ -1361,6 +1361,11 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                 unsafe {
                     lindo_macos_set_webkit_proxy(lindo_ech::current_gateway_port());
                 }
+            } else {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                unsafe {
+                    lindo_macos_set_webkit_proxy(0);
+                }
             }
         } else if supported {
             if lindo_ech::current_gateway_port() > 0 {

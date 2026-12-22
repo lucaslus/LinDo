@@ -168,4 +168,127 @@ fn bdd_qr_login_uri_enforces_explicit_exp_and_strict_percent_encoding() {
     assert!(notif.is_locally_read(77));
     assert!(notif.ensure_owner(Some("alice")));
     assert!(!notif.is_locally_read(77));
+
+    // Clock rollback safety: if `now_ms` steps backwards before `login_confirmed_at_ms`,
+    // `SessionAuthStateMachine` re-anchors instead of permanently ignoring server expiry.
+    let mut sm = SessionAuthStateMachine::default();
+    sm.note_login_committed(100_000);
+    assert_eq!(
+        sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 50_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+    assert_eq!(
+        sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 70_000),
+        ServerSessionExpiryDecision::ConfirmServerExpired
+    );
+}
+
+#[test]
+fn bdd_post_login_hard_immunity_does_not_pre_exhaust_transient_budget_and_auth_evidence_resets() {
+    let mut sm = SessionAuthStateMachine::default();
+    sm.note_login_committed(10_000);
+
+    // Multiple guest probes during the <750ms hard-immunity window MUST NOT increment the hit counter.
+    for t in [10_100, 10_300, 10_600] {
+        assert_eq!(
+            sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, t),
+            ServerSessionExpiryDecision::IgnoreNonAuthoritative
+        );
+    }
+    assert_eq!(sm.consecutive_post_login_unauth_hits, 0);
+
+    // At t = 11_000 (1000ms after login, inside 3000ms tolerance window), first transient hit is still ignored
+    assert_eq!(
+        sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 11_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+    assert_eq!(sm.consecutive_post_login_unauth_hits, 1);
+
+    // When an authenticated `/session/current.json` response arrives, hit counter resets to 0
+    sm.note_authenticated_evidence();
+    assert_eq!(sm.consecutive_post_login_unauth_hits, 0);
+
+    // Subsequent single transient hit inside 3000ms tolerance window is again tolerated (not expired!)
+    assert_eq!(
+        sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 12_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+    assert_eq!(sm.consecutive_post_login_unauth_hits, 1);
+}
+
+#[test]
+fn bdd_post_login_burst_guest_hits_within_3s_never_expire_while_spaced_sustained_revocation_confirms() {
+    let mut sm = SessionAuthStateMachine::default();
+    sm.note_login_committed(10_000);
+
+    // 3 rapid concurrent guest responses within 1.1s after login MUST NOT drop the session
+    for t in [10_800, 10_900, 11_100, 12_600] {
+        assert_eq!(
+            sm.evaluate_server_expiry_evidence(true, false, true, 200, false, true, t),
+            ServerSessionExpiryDecision::IgnoreNonAuthoritative,
+            "burst hit at {t} must be ignored inside 3s time floor"
+        );
+    }
+
+    // Fresh state: a single stray guest hit during 6.5s..18s settle window MUST be ignored
+    let mut sm_late = SessionAuthStateMachine::default();
+    sm_late.note_login_committed(10_000);
+    assert_eq!(
+        sm_late.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 18_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+    // Burst duplicate within <1.5s spacing still counts as the same single strike
+    assert_eq!(
+        sm_late.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 18_500),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+    // Second independently spaced authoritative guest hit (>= 1.5s later) confirms genuine revocation
+    assert_eq!(
+        sm_late.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 20_000),
+        ServerSessionExpiryDecision::ConfirmServerExpired
+    );
+
+    // Round 6: `ug_session_auth_note_authenticated` sync command resets post-login guest strikes
+    let scope = "bdd_auth_note_authenticated_scope";
+    assert_eq!(
+        dispatch_sync_command("ug_session_auth_note_login", &json!({ "scope": scope, "nowMs": 10_000 })),
+        Some(json!(true))
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_session_auth_eval_server_expiry",
+            &json!({
+                "scope": scope,
+                "hasCurrentUser": true,
+                "accountChangePending": false,
+                "tokenVerifiedSeeded": true,
+                "httpStatus": 200,
+                "isCfChallenge": false,
+                "confirmedGuestPayload": true,
+                "nowMs": 18_000
+            })
+        ),
+        Some(json!("IgnoreNonAuthoritative"))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_session_auth_note_authenticated", &json!({ "scope": scope })),
+        Some(json!(true))
+    );
+    // After authenticated evidence reset, the next spaced guest hit is again strike #1 (ignored)
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_session_auth_eval_server_expiry",
+            &json!({
+                "scope": scope,
+                "hasCurrentUser": true,
+                "accountChangePending": false,
+                "tokenVerifiedSeeded": true,
+                "httpStatus": 200,
+                "isCfChallenge": false,
+                "confirmedGuestPayload": true,
+                "nowMs": 20_000
+            })
+        ),
+        Some(json!("IgnoreNonAuthoritative"))
+    );
 }

@@ -7,12 +7,31 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+private fun fallbackParseCookiePairs(raw: String): LinkedHashMap<String, String> {
+    val out = LinkedHashMap<String, String>()
+    raw.split(';').forEach { part ->
+        val idx = part.indexOf('=')
+        if (idx <= 0) return@forEach
+        val name = part.substring(0, idx).trim()
+        val value = part.substring(idx + 1).trim()
+        if (name.isNotEmpty() && value.isNotEmpty()) out[name] = value
+    }
+    return out
+}
+
 /** Only these cookies have a disk restore path. Keep live browser cookies in their original profile. */
-internal fun accountCookieSnapshot(raw: String): String =
-    NativeLindoCoreBridge.callSyncString(
+internal fun accountCookieSnapshot(raw: String): String {
+    if (!NativeLindoCoreBridge.loaded) {
+        val parsed = fallbackParseCookiePairs(raw)
+        return listOf("_t", "_forum_session")
+            .mapNotNull { k -> parsed[k]?.let { "$k=$it" } }
+            .joinToString("; ")
+    }
+    return NativeLindoCoreBridge.callSyncString(
         "ug_account_cookie_snapshot",
         buildJsonObject { put("raw", raw) }
     )
+}
 
 /** One attempt per process, shared by Activity recreation, the bridge and the login window. */
 internal class StartupClearance {
@@ -52,11 +71,19 @@ internal class StartupClearance {
 }
 
 /** Browser cookies win. Only missing account cookies may be restored from encrypted storage. */
-internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String =
-    NativeLindoCoreBridge.callSyncString(
+internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
+    if (!NativeLindoCoreBridge.loaded) {
+        val live = fallbackParseCookiePairs(browserCookies)
+        val saved = fallbackParseCookiePairs(savedCookies)
+        return listOf("_t", "_forum_session")
+            .mapNotNull { k -> if (live[k].isNullOrEmpty()) saved[k]?.let { "$k=$it" } else null }
+            .joinToString("; ")
+    }
+    return NativeLindoCoreBridge.callSyncString(
         "ug_session_cookies_for_restore",
         buildJsonObject {
             put("browserCookies", browserCookies)
             put("savedCookies", savedCookies)
         }
     )
+}

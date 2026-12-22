@@ -424,7 +424,10 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Some(dt.timestamp());
     }
-    // Minute-precision ISO-8601 without seconds (e.g. `2026-12-22T10:30Z`, `2026-12-22T10:30+08:00`, `2026-12-22T10:30+0800`)
+    // Minute-precision ISO-8601 without seconds ONLY when carrying an explicit timezone
+    // (e.g. `2026-12-22T10:30Z`, `2026-12-22T10:30+08:00`, `2026-12-22T10:30+0800`).
+    // Timezone-less ISO timestamps return `None` so callers fall back to `X-RateLimit-Reset`
+    // rather than inventing an up-to-8h UTC offset mismatch.
     if raw.len() >= 16 && raw.is_ascii() {
         let bytes = raw.as_bytes();
         if bytes[4] == b'-'
@@ -433,15 +436,19 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
             && bytes[13] == b':'
             && bytes.get(16).is_none_or(|&b| b != b':')
         {
-            let tail = &raw[16..];
-            let norm_tz = if tail.is_empty() {
-                "Z".to_string()
-            } else if tail.len() == 5
+            let tail = raw[16..].trim();
+            if tail.is_empty() {
+                return None;
+            }
+            let norm_tz = if tail.len() == 5
                 && (tail.starts_with('+') || tail.starts_with('-'))
                 && tail[1..].bytes().all(|b| b.is_ascii_digit())
             {
                 format!("{}:{}", &tail[..3], &tail[3..])
-            } else if tail.eq_ignore_ascii_case("z") {
+            } else if tail.eq_ignore_ascii_case("z")
+                || tail.eq_ignore_ascii_case("gmt")
+                || tail.eq_ignore_ascii_case("utc")
+            {
                 "Z".to_string()
             } else {
                 tail.to_string()
@@ -452,15 +459,23 @@ fn parse_http_or_iso_epoch_sec(raw: &str) -> Option<i64> {
             }
         }
     }
-    let clean_gmt = raw.strip_suffix(" GMT").or_else(|| raw.strip_suffix(" UTC")).unwrap_or(raw);
-    for fmt in [
-        "%a, %d %b %Y %H:%M:%S",
-        "%a %b %d %Y %H:%M:%S",
-        "%d %b %Y %H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(clean_gmt, fmt) {
+    if let Some(clean_gmt) = raw.strip_suffix(" GMT").or_else(|| raw.strip_suffix(" UTC")) {
+        for fmt in [
+            "%a, %d %b %Y %H:%M:%S",
+            "%A, %d-%b-%y %H:%M:%S",
+            "%a %b %d %Y %H:%M:%S",
+            "%d %b %Y %H:%M:%S",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+        ] {
+            if let Ok(ndt) = NaiveDateTime::parse_from_str(clean_gmt, fmt) {
+                return Some(ndt.and_utc().timestamp());
+            }
+        }
+    }
+    // RFC 9110 §5.6.7 ANSI C `asctime()` HTTP-date format (always GMT in HTTP headers).
+    for fmt in ["%a %b %e %H:%M:%S %Y", "%a %b %d %Y %H:%M:%S"] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(raw, fmt) {
             return Some(ndt.and_utc().timestamp());
         }
     }
@@ -632,11 +647,17 @@ pub fn server_retry_after_ms(
         }
     }
 
-    // 2. X-RateLimit-Reset header (Unix epoch or delta seconds)
+    // 2. X-RateLimit-Reset header (Unix epoch seconds/milliseconds or delta seconds)
     let rl = rate_limit_reset_header.unwrap_or("").trim();
     if !rl.is_empty() {
         if let Ok(raw) = rl.parse::<i64>() {
-            let secs = if raw > 1_000_000_000 {
+            let secs = if raw > 1_000_000_000_000 {
+                if raw > now_ms {
+                    (raw - now_ms + 999).div_euclid(1_000)
+                } else {
+                    0
+                }
+            } else if raw > 1_000_000_000 {
                 raw - now_sec
             } else {
                 raw
@@ -1632,11 +1653,11 @@ impl CallDeadlineState {
 
     pub fn for_request(is_read: bool, is_background: bool, now_ms: i64) -> Self {
         let budget = if is_background {
-            14_000
+            18_000
         } else if is_read {
             28_000
         } else {
-            35_000
+            38_000
         };
         Self::new(budget, now_ms)
     }
@@ -2071,11 +2092,14 @@ impl UnifiedCfClearanceAuthority {
         }
 
         if let Some(natural) = unchallenged.last().map(|v| (*v).clone()) {
-            if self.incumbent.as_deref() != Some(natural.as_str()) {
+            let changed = self.incumbent.as_deref() != Some(natural.as_str());
+            if changed {
                 self.total_rotations += 1;
+                self.incumbent = Some(natural.clone());
+                self.updated_at_epoch_ms = now_ms;
+            } else if self.updated_at_epoch_ms <= 0 {
+                self.updated_at_epoch_ms = now_ms;
             }
-            self.incumbent = Some(natural.clone());
-            self.updated_at_epoch_ms = now_ms;
             return Some(natural);
         }
 
@@ -2353,6 +2377,13 @@ impl VerifyCoordinatorState {
         self.last_passed_at_ms = 0;
         if otp_start_passed_round.is_none_or(|start| self.last_passed_round <= start) {
             self.reply_prompt_quiet_until_ms = 0;
+        }
+    }
+
+    pub fn abort_active_round(&mut self, round: Option<i64>) {
+        if round.is_none() || self.active_round == round {
+            self.active_round = None;
+            self.active_presentation = 0;
         }
     }
 
@@ -2722,6 +2753,9 @@ pub fn classify_system_dns_addresses(addresses: &[String]) -> &'static str {
         }
         if let Some(v4) = parse_ipv4_str(trimmed) {
             let [a, b, c, _] = v4.octets();
+            // Strictly RFC 2544 `198.18.0.0/15` for system DNS Fake-IP classification (matching
+            // v1.1.76 across Android/Desktop/Harmony so corporate/campus/Docker `172.19.0.0/16`
+            // DNS resolves to UNKNOWN; local TUN interface helpers still detect `172.19.0.0/16`).
             if a == 198 && (b == 18 || b == 19) {
                 return "FAKE_IP";
             }
@@ -4311,9 +4345,10 @@ impl PinnedTopicsStoreState {
         let s_author = Self::sanitize_field(author_username, Self::MAX_USERNAME_LEN);
         let s_avatar = Self::sanitize_field(author_avatar_template, Self::MAX_AVATAR_LEN);
         let author_changed = !s_author.is_empty()
-            && existing
-                .as_ref()
-                .is_some_and(|e| !e.author_username.is_empty() && !e.author_username.eq_ignore_ascii_case(&s_author));
+            && existing.as_ref().is_some_and(|e| {
+                !e.author_username.is_empty()
+                    && e.author_username.to_lowercase() != s_author.to_lowercase()
+            });
         let resolved_author = if !s_author.is_empty() {
             s_author
         } else {
@@ -4400,7 +4435,7 @@ impl PinnedTopicsStoreState {
         let existing = self.entries[idx].clone();
         let author_changed = !s_author.is_empty()
             && !existing.author_username.is_empty()
-            && !existing.author_username.eq_ignore_ascii_case(&s_author);
+            && existing.author_username.to_lowercase() != s_author.to_lowercase();
         let resolved_author = if !s_author.is_empty() {
             s_author
         } else {
@@ -4808,7 +4843,7 @@ impl ScopeEngines {
                 24 * 3_600_000,
             )),
             bg_tracker: Mutex::new(if is_harmony {
-                BackgroundChallengeTrackerState::new(180_000, 25_000, true)
+                BackgroundChallengeTrackerState::new(180_000, 25_000, false)
             } else {
                 BackgroundChallengeTrackerState::new(30 * 60_000, 5_000, false)
             }),
@@ -4816,11 +4851,7 @@ impl ScopeEngines {
             pacer: Mutex::new(SlidingWindowPacerState::new(6, 3_000)),
             ech_pacer: Mutex::new(EchDirectMicroPacerState::new(3, 6_000, 280, 1_400)),
             bg_pacer: Mutex::new(BackgroundRequestPacerState::default()),
-            api_bucket: Mutex::new(if is_harmony {
-                AdaptiveTokenBucketState::new(2.0, 0.5, 4.2, 6.0, now_ms)
-            } else {
-                AdaptiveTokenBucketState::new(2.0, 0.5, 2.0, 6.0, now_ms)
-            }),
+            api_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.5, 2.0, 6.0, now_ms)),
             media_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.8, 2.5, 3.0, now_ms)),
             forum_unread: Mutex::new(ForumUnreadState::default()),
             session_auth: Mutex::new(crate::domains::session_auth::SessionAuthStateMachine::default()),
@@ -4831,35 +4862,92 @@ impl ScopeEngines {
 
 const MAX_DYNAMIC_HANDLES: usize = 256;
 
-fn insert_bounded<T>(map: &mut HashMap<u64, T>, id: u64, val: T) {
-    while map.len() >= MAX_DYNAMIC_HANDLES {
-        let Some(&oldest) = map.keys().min() else {
-            break;
-        };
-        map.remove(&oldest);
+struct BoundedLruHandleMap<T> {
+    entries: HashMap<u64, (u64, T)>,
+    tick: u64,
+}
+
+impl<T> BoundedLruHandleMap<T> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            tick: 0,
+        }
     }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn insert(&mut self, id: u64, val: T) {
+        while self.entries.len() >= MAX_DYNAMIC_HANDLES && !self.entries.contains_key(&id) {
+            let Some(&lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(k, _)| k)
+            else {
+                break;
+            };
+            self.entries.remove(&lru_key);
+        }
+        let t = self.next_tick();
+        self.entries.insert(id, (t, val));
+    }
+
+    fn get(&mut self, id: &u64) -> Option<&T> {
+        let t = self.next_tick();
+        if let Some((last_used, val)) = self.entries.get_mut(id) {
+            *last_used = t;
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn get_mut(&mut self, id: &u64) -> Option<&mut T> {
+        let t = self.next_tick();
+        if let Some((last_used, val)) = self.entries.get_mut(id) {
+            *last_used = t;
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn remove(&mut self, id: &u64) -> Option<T> {
+        self.entries.remove(id).map(|(_, val)| val)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+fn insert_bounded<T>(map: &mut BoundedLruHandleMap<T>, id: u64, val: T) {
     map.insert(id, val);
 }
 
 struct Registry {
     next_id: AtomicU64,
     scopes: Mutex<HashMap<String, Arc<ScopeEngines>>>,
-    buckets: Mutex<HashMap<u64, AdaptiveTokenBucketState>>,
-    pacers: Mutex<HashMap<u64, SlidingWindowPacerState>>,
-    ech_pacers: Mutex<HashMap<u64, EchDirectMicroPacerState>>,
-    bg_pacers: Mutex<HashMap<u64, BackgroundRequestPacerState>>,
-    classifiers: Mutex<HashMap<u64, Cf429AdaptiveClassifierState>>,
-    bg_trackers: Mutex<HashMap<u64, BackgroundChallengeTrackerState>>,
-    loop_detectors: Mutex<HashMap<u64, ChallengeLoopDetectorState>>,
-    blackholes: Mutex<HashMap<u64, TimeoutBlackholeDetectorState>>,
-    budgets: Mutex<HashMap<u64, AttemptBudgetState>>,
-    deadlines: Mutex<HashMap<u64, CallDeadlineState>>,
-    settle_trackers: Mutex<HashMap<u64, ClearanceSettleTrackerState>>,
-    rejection_trackers: Mutex<HashMap<u64, ClearanceRejectionTrackerState>>,
-    verify_coords: Mutex<HashMap<u64, VerifyCoordinatorState>>,
-    fake_ip_histories: Mutex<HashMap<u64, FakeIpProbeHistoryState>>,
-    net_histories: Mutex<HashMap<u64, NetworkHistoryState>>,
-    forum_unreads: Mutex<HashMap<u64, ForumUnreadState>>,
+    buckets: Mutex<BoundedLruHandleMap<AdaptiveTokenBucketState>>,
+    pacers: Mutex<BoundedLruHandleMap<SlidingWindowPacerState>>,
+    ech_pacers: Mutex<BoundedLruHandleMap<EchDirectMicroPacerState>>,
+    bg_pacers: Mutex<BoundedLruHandleMap<BackgroundRequestPacerState>>,
+    classifiers: Mutex<BoundedLruHandleMap<Cf429AdaptiveClassifierState>>,
+    bg_trackers: Mutex<BoundedLruHandleMap<BackgroundChallengeTrackerState>>,
+    loop_detectors: Mutex<BoundedLruHandleMap<ChallengeLoopDetectorState>>,
+    blackholes: Mutex<BoundedLruHandleMap<TimeoutBlackholeDetectorState>>,
+    budgets: Mutex<BoundedLruHandleMap<AttemptBudgetState>>,
+    deadlines: Mutex<BoundedLruHandleMap<CallDeadlineState>>,
+    settle_trackers: Mutex<BoundedLruHandleMap<ClearanceSettleTrackerState>>,
+    rejection_trackers: Mutex<BoundedLruHandleMap<ClearanceRejectionTrackerState>>,
+    verify_coords: Mutex<BoundedLruHandleMap<VerifyCoordinatorState>>,
+    fake_ip_histories: Mutex<BoundedLruHandleMap<FakeIpProbeHistoryState>>,
+    net_histories: Mutex<BoundedLruHandleMap<NetworkHistoryState>>,
+    forum_unreads: Mutex<BoundedLruHandleMap<ForumUnreadState>>,
     floor_store: Mutex<TopicLastViewedFloorStoreState>,
     pinned_store: Mutex<PinnedTopicsStoreState>,
 }
@@ -4869,22 +4957,22 @@ impl Registry {
         Self {
             next_id: AtomicU64::new(100),
             scopes: Mutex::new(HashMap::new()),
-            buckets: Mutex::new(HashMap::new()),
-            pacers: Mutex::new(HashMap::new()),
-            ech_pacers: Mutex::new(HashMap::new()),
-            bg_pacers: Mutex::new(HashMap::new()),
-            classifiers: Mutex::new(HashMap::new()),
-            bg_trackers: Mutex::new(HashMap::new()),
-            loop_detectors: Mutex::new(HashMap::new()),
-            blackholes: Mutex::new(HashMap::new()),
-            budgets: Mutex::new(HashMap::new()),
-            deadlines: Mutex::new(HashMap::new()),
-            settle_trackers: Mutex::new(HashMap::new()),
-            rejection_trackers: Mutex::new(HashMap::new()),
-            verify_coords: Mutex::new(HashMap::new()),
-            fake_ip_histories: Mutex::new(HashMap::new()),
-            net_histories: Mutex::new(HashMap::new()),
-            forum_unreads: Mutex::new(HashMap::new()),
+            buckets: Mutex::new(BoundedLruHandleMap::new()),
+            pacers: Mutex::new(BoundedLruHandleMap::new()),
+            ech_pacers: Mutex::new(BoundedLruHandleMap::new()),
+            bg_pacers: Mutex::new(BoundedLruHandleMap::new()),
+            classifiers: Mutex::new(BoundedLruHandleMap::new()),
+            bg_trackers: Mutex::new(BoundedLruHandleMap::new()),
+            loop_detectors: Mutex::new(BoundedLruHandleMap::new()),
+            blackholes: Mutex::new(BoundedLruHandleMap::new()),
+            budgets: Mutex::new(BoundedLruHandleMap::new()),
+            deadlines: Mutex::new(BoundedLruHandleMap::new()),
+            settle_trackers: Mutex::new(BoundedLruHandleMap::new()),
+            rejection_trackers: Mutex::new(BoundedLruHandleMap::new()),
+            verify_coords: Mutex::new(BoundedLruHandleMap::new()),
+            fake_ip_histories: Mutex::new(BoundedLruHandleMap::new()),
+            net_histories: Mutex::new(BoundedLruHandleMap::new()),
+            forum_unreads: Mutex::new(BoundedLruHandleMap::new()),
             floor_store: Mutex::new(TopicLastViewedFloorStoreState::default()),
             pinned_store: Mutex::new(PinnedTopicsStoreState::default()),
         }
@@ -5090,6 +5178,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_session_auth_clear_login" => {
             let scope = reg.scope(args);
             scope.session_auth.lock().unwrap().clear_login_settle();
+            json!(true)
+        }
+        "ug_session_auth_note_authenticated" => {
+            let scope = reg.scope(args);
+            scope
+                .session_auth
+                .lock()
+                .unwrap()
+                .note_authenticated_evidence();
             json!(true)
         }
         "ug_session_auth_eval_server_expiry" => {
@@ -5748,6 +5845,21 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     .lock()
                     .unwrap()
                     .reset_on_session_change(otp);
+            }
+            json!(true)
+        }
+        "ug_verify_abort_active" => {
+            let round = args.get("round").and_then(Value::as_i64);
+            if let Some(h) = arg_handle(args) {
+                if let Some(v) = reg.verify_coords.lock().unwrap().get_mut(&h) {
+                    v.abort_active_round(round);
+                }
+            } else {
+                reg.scope(args)
+                    .verify_coord
+                    .lock()
+                    .unwrap()
+                    .abort_active_round(round);
             }
             json!(true)
         }
@@ -6749,7 +6861,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                         json!({ "done": done, "settledClearance": settled })
                     })
                 })
-                .unwrap_or_else(|| json!({ "done": false, "settledClearance": null }))
+                .unwrap_or_else(|| json!({ "done": true, "settledClearance": null }))
         }
         "ug_rejection_create" => {
             let id = reg.alloc_id();
@@ -6774,7 +6886,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                         serde_json::to_value(t.on_challenged_main_frame(tag, in_cool)).unwrap()
                     })
                 })
-                .unwrap_or(Value::Null)
+                .unwrap_or_else(|| {
+                    json!({
+                        "action": "none",
+                        "rejectedFreshTicket": false,
+                        "freshRejectionsInPhase": 0,
+                        "resetAlreadyPerformed": in_cool,
+                        "observedClearanceTag": tag
+                    })
+                })
         }
         "ug_rejection_on_forum_reached" => {
             if let Some(h) = arg_handle(args) {
@@ -7089,12 +7209,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             json!(true)
         }
         "ug_net_note_fg_429_cross_op" => {
-            let now = now_arg(args);
-            reg.scope(args)
-                .net
-                .lock()
-                .unwrap()
-                .note_fg_challenge_429_cross_op_cooldown(arg_i64(args, "cooldownMs", 0), now);
+            let cooldown_ms = arg_i64(args, "cooldownMs", 0);
+            if cooldown_ms > 0 {
+                let now = now_arg(args);
+                reg.scope(args)
+                    .net
+                    .lock()
+                    .unwrap()
+                    .note_fg_challenge_429_cross_op_cooldown(cooldown_ms, now);
+            }
             json!(true)
         }
         "ug_net_clear_429_on_verify_pass" => {
@@ -7346,7 +7469,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let include_bg_pacer = arg_bool(args, "includeBgPacer", true);
             let now = now_arg(args);
             let pacer_wait = scope.pacer.lock().unwrap().reserve_delay_ms(now);
-            let bucket_cost = if is_bg { 1.0 } else { 0.85 };
+            let bucket_cost = 1.0;
             let bucket_wait = scope
                 .api_bucket
                 .lock()
@@ -7709,24 +7832,25 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         | "ug_blackhole_destroy"
         | "ug_nethist_destroy"
         | "ug_forum_unread_destroy" => {
-            let removed = arg_handle(args).is_some_and(|h| {
-                reg.budgets.lock().unwrap().remove(&h).is_some()
-                    || reg.deadlines.lock().unwrap().remove(&h).is_some()
-                    || reg.fake_ip_histories.lock().unwrap().remove(&h).is_some()
-                    || reg.settle_trackers.lock().unwrap().remove(&h).is_some()
-                    || reg.rejection_trackers.lock().unwrap().remove(&h).is_some()
-                    || reg.blackholes.lock().unwrap().remove(&h).is_some()
-                    || reg.net_histories.lock().unwrap().remove(&h).is_some()
-                    || reg.forum_unreads.lock().unwrap().remove(&h).is_some()
-                    || reg.buckets.lock().unwrap().remove(&h).is_some()
-                    || reg.pacers.lock().unwrap().remove(&h).is_some()
-                    || reg.ech_pacers.lock().unwrap().remove(&h).is_some()
-                    || reg.bg_pacers.lock().unwrap().remove(&h).is_some()
-                    || reg.classifiers.lock().unwrap().remove(&h).is_some()
-                    || reg.bg_trackers.lock().unwrap().remove(&h).is_some()
-                    || reg.loop_detectors.lock().unwrap().remove(&h).is_some()
-                    || reg.verify_coords.lock().unwrap().remove(&h).is_some()
-            });
+            let mut removed = false;
+            if let Some(h) = arg_handle(args) {
+                if !removed && reg.budgets.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.deadlines.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.fake_ip_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.settle_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.rejection_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.blackholes.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.net_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.forum_unreads.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.buckets.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.pacers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.ech_pacers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.bg_pacers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.classifiers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.bg_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.loop_detectors.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.verify_coords.lock().unwrap().remove(&h).is_some() { removed = true; }
+            }
             json!(removed)
         }
         "ug_reset_all_handles" => {

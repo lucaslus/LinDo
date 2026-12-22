@@ -69,14 +69,14 @@ internal class NetworkHistory(
     )
 
     fun lastSuccess(key: String): Boolean? {
-        val el = NativeLindoCoreBridge.requireCallSync(
+        val el = NativeLindoCoreBridge.callSync(
             "ug_nethist_last_success",
             buildJsonObject {
                 put("handle", handleId)
                 put("key", key)
             }
         )
-        return if (el is JsonNull) null else el.jsonPrimitive.booleanOrNull
+        return if (el == null || el is JsonNull) null else (el as? JsonPrimitive)?.booleanOrNull
     }
 
     fun record(key: String, fake: Boolean, at: Long) {
@@ -112,11 +112,22 @@ internal class NetworkHistory(
     }
 
     fun clear() {
-        NativeLindoCoreBridge.requireCallSync(
+        NativeLindoCoreBridge.callSync(
             "ug_nethist_clear",
             buildJsonObject { put("handle", handleId) }
         )
         persist("")
+    }
+
+    fun close() {
+        if (handleId > 0L && NativeLindoCoreBridge.loaded) {
+            runCatching {
+                NativeLindoCoreBridge.callSync(
+                    "ug_nethist_destroy",
+                    buildJsonObject { put("handle", handleId) }
+                )
+            }
+        }
     }
 }
 

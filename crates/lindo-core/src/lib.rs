@@ -22,7 +22,7 @@ pub use lindo_ech;
 /// (Android, HarmonyOS NEXT, iOS 15.0+, Desktop) so link-time GC under LTO never strips them.
 #[no_mangle]
 pub extern "C" fn lindo_core_c_abi_symbol_anchor() -> usize {
-    let ptrs: [usize; 22] = [
+    let ptrs: [usize; 25] = [
         lindo_ech::lindo_ech_free_string as *const () as usize,
         lindo_ech::lindo_ech_generate_ca_json as *const () as usize,
         lindo_ech::lindo_ech_start_gateway as *const () as usize,
@@ -45,6 +45,9 @@ pub extern "C" fn lindo_core_c_abi_symbol_anchor() -> usize {
         ffi::lindo_core_notify_ui_activity as *const () as usize,
         ffi::lindo_core_call_sync as *const () as usize,
         ffi::lindo_core_free_string as *const () as usize,
+        host_webview_ffi::lindo_core_register_webview_executor as *const () as usize,
+        host_webview_ffi::lindo_core_complete_webview_command as *const () as usize,
+        host_webview_ffi::lindo_core_notify_network_changed as *const () as usize,
     ];
     let mut sum = 0usize;
     for addr in ptrs {

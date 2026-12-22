@@ -102,10 +102,10 @@ function main() {
     const cl = layer5.codeLinter || {};
     const hg = layer5.hapAndElfGate || {};
     lines.push(
-      `| **Layer 5** | 华为 \`CodeLinter\` + \`compatibleSdk\`/权限审计 + Signed HAP/ELF | ELF ${hg.elfBinaries?.length ?? 0}/4 架构校验 · Rawfile ${hg.rawfilesVerified ?? 0}/3 · CodeLinter prodErrors=${cl.prodErrors ?? 0}, warnings=${cl.prodWarnings ?? 0} | ${fmtSec(layer5.durationMs)} |`
+      `| **Layer 5** | 华为 \`CodeLinter\` + \`compatibleSdk\`/权限审计 + Native ELF / Rawfile (AppTest) | ELF ${hg.elfBinaries?.length ?? 0} 架构校验 · Rawfile ${hg.rawfilesVerified ?? 0}/3 · CodeLinter prodErrors=${cl.prodErrors ?? 0}, warnings=${cl.prodWarnings ?? 0} | ${fmtSec(layer5.durationMs)} |`
     );
   } else {
-    lines.push('| **Layer 5** | 华为 `CodeLinter` + Signed HAP/ELF 门禁 | 未生成 `static-gates.json` | - |');
+    lines.push('| **Layer 5** | 华为 `CodeLinter` + Native ELF / Rawfile 门禁 (AppTest) | 未生成 `static-gates.json` | - |');
   }
 
   lines.push('');
@@ -182,7 +182,11 @@ function main() {
     for (const acl of api.aclFindings || []) {
       lines.push(`- 权限/ACL 审计提示: \`${acl.file}\` — ${acl.issue}`);
     }
-    lines.push(`- Signed HAP: \`${hg.defaultHap}\` (${hg.defaultHapSizeBytes} B), \`ets/modules.abc\`=${hg.modulesAbcBytes} B (\`${hg.modulesAbcHeader}\`)`);
+    if (hg.defaultHap) {
+      lines.push(`- Signed HAP: \`${hg.defaultHap}\` (${hg.defaultHapSizeBytes} B), \`ets/modules.abc\`=${hg.modulesAbcBytes} B (\`${hg.modulesAbcHeader}\`)`);
+    } else {
+      lines.push(`- Binary Mode: \`${hg.mode || 'apptest_source_and_elf'}\` (AppTest \`.app\` workflow; standalone \`.hap\` build retired)`);
+    }
     for (const elf of hg.elfBinaries || []) {
       lines.push(`  - ELF \`${elf.entry}\`: \`e_machine=${elf.eMachine}\` (${elf.arch}), ${elf.sizeBytes} B, sha256=\`${elf.sha256}\``);
     }
@@ -191,7 +195,7 @@ function main() {
 
   lines.push('## 六、无真机覆盖有效率与真实硬件边界声明（约 95%+ vs ~3–5% 仅真机项）');
   lines.push('');
-  lines.push('本流水线通过真实 C++ ArkUI Previewer + Headless Chromium CDP + Native Rust/Hypium/TS 编译执行 + 华为 CodeLinter & Signed HAP/ELF 二进制审计，可在无真机环境下拦截绝大部分 UI 遮挡、布局越界、多形态断点、ArkWeb JS/CORS/XSS 故障、网络状态机回归与原生库 ABI/打包问题；但**无法宣称 100% 等效真机**。以下 ~3–5% 硬件专属场景仍需真机/云测最终确认：');
+  lines.push('本流水线通过真实 C++ ArkUI Previewer + Headless Chromium CDP + Native Rust/Hypium/TS 编译执行 + 华为 CodeLinter & Native ELF / Rawfile 静态门禁（AppTest 路线），可在无真机环境下拦截绝大部分 UI 遮挡、布局越界、多形态断点、ArkWeb JS/CORS/XSS 故障、网络状态机回归与原生库 ABI 问题；但**无法宣称 100% 等效真机**。以下 ~3–5% 硬件专属场景仍需真机/云测最终确认：');
   lines.push('');
   lines.push('| 维度 | 无真机方案能力 | 必须真机确认的 ~3–5% 边界 |');
   lines.push('| --- | --- | --- |');

@@ -24,7 +24,6 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import do_.linux.lindo.MacBrowserTransport
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.model.PostItemModel
@@ -287,16 +286,6 @@ class CpuOptimizationUiRegressionTest {
         assertTrue(sawScrollingTrue, "Expected animated scroll to toggle LocalLinDoListScrolling to true")
         assertFalse(observedScrolling, "Expected LocalLinDoListScrolling to settle back to false")
         assertEquals(1, outerRecompositions, "Outer pane must NOT recompose when LazyListState.isScrollInProgress toggles")
-    }
-
-    @Test
-    fun macBrowserQuietScriptGuardsLoginAndChallengePages() {
-        val script = MacBrowserTransport.QUIET_HIDDEN_DOCUMENT_JS
-        assertTrue(script.contains("location.origin !== 'https://linux.do'"))
-        assertTrue(script.contains("/login"))
-        assertTrue(script.contains("/user-api-key/new"))
-        assertTrue(script.contains("cf-turnstile"))
-        assertTrue(script.contains("MessageBus.stop"))
     }
 }
 

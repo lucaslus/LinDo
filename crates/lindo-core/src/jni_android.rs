@@ -19,9 +19,15 @@ fn read_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
     if value.is_null() {
         return String::new();
     }
-    env.get_string(value)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    match env.get_string(value) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            String::new()
+        }
+    }
 }
 
 fn into_sanitized_cstring(raw: &str) -> CString {

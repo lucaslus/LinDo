@@ -511,18 +511,34 @@ fn new_jstring(env: &JNIEnv<'_>, text: &str) -> jstring {
     }
 }
 
+fn jni_read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, ()> {
+    match env.get_string(value) {
+        Ok(s) => Ok(s.to_string_lossy().into_owned()),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Err(())
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeGenerateCaJson<'local>(
     env: JNIEnv<'local>,
     _cls: JClass<'local>,
 ) -> jstring {
-    match generate_ca_json() {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match generate_ca_json() {
         Ok(json) => new_jstring(&env, &json),
         Err(err) => {
             set_last_error(err);
             new_jstring(&env, "")
         }
-    }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("rust panic in nativeGenerateCaJson");
+        std::ptr::null_mut()
+    })
 }
 
 #[no_mangle]
@@ -534,23 +550,29 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeStartGate
     net_handle: jlong,
     bypass_vpn: jboolean,
 ) -> jint {
-    let Ok(cert) = env.get_string(&cert_pem).map(|s| s.to_string_lossy().into_owned()) else {
-        set_last_error("invalid certPem JNI string");
-        return -1;
-    };
-    let Ok(key) = env.get_string(&key_pem).map(|s| s.to_string_lossy().into_owned()) else {
-        set_last_error("invalid keyPem JNI string");
-        return -1;
-    };
-    let handle_u64 = net_handle as u64;
-    let bypass = bypass_vpn == JNI_TRUE;
-    match start_gateway(&cert, &key, handle_u64, bypass) {
-        Ok(port) => port as jint,
-        Err(err) => {
-            set_last_error(err);
-            -1
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(cert) = jni_read_string(&mut env, &cert_pem) else {
+            set_last_error("invalid certPem JNI string");
+            return -1;
+        };
+        let Ok(key) = jni_read_string(&mut env, &key_pem) else {
+            set_last_error("invalid keyPem JNI string");
+            return -1;
+        };
+        let handle_u64 = net_handle as u64;
+        let bypass = bypass_vpn == JNI_TRUE;
+        match start_gateway(&cert, &key, handle_u64, bypass) {
+            Ok(port) => port as jint,
+            Err(err) => {
+                set_last_error(err);
+                -1
+            }
         }
-    }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("rust panic in nativeStartGateway");
+        -1
+    })
 }
 
 #[no_mangle]
@@ -565,41 +587,48 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeStartGate
     proxy_host: JString<'local>,
     proxy_port: jint,
 ) -> jint {
-    let Ok(cert) = env.get_string(&cert_pem).map(|s| s.to_string_lossy().into_owned()) else {
-        set_last_error("invalid certPem JNI string");
-        return -1;
-    };
-    let Ok(key) = env.get_string(&key_pem).map(|s| s.to_string_lossy().into_owned()) else {
-        set_last_error("invalid keyPem JNI string");
-        return -1;
-    };
-    let host_str = if proxy_host.is_null() {
-        String::new()
-    } else {
-        match env.get_string(&proxy_host) {
-            Ok(s) => s.to_string_lossy().into_owned(),
-            Err(_) => {
-                set_last_error("invalid proxyHost JNI string");
-                return -1;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(cert) = jni_read_string(&mut env, &cert_pem) else {
+            set_last_error("invalid certPem JNI string");
+            return -1;
+        };
+        let Ok(key) = jni_read_string(&mut env, &key_pem) else {
+            set_last_error("invalid keyPem JNI string");
+            return -1;
+        };
+        let host_str = if proxy_host.is_null() {
+            String::new()
+        } else {
+            match jni_read_string(&mut env, &proxy_host) {
+                Ok(s) => s,
+                Err(_) => {
+                    set_last_error("invalid proxyHost JNI string");
+                    return -1;
+                }
+            }
+        };
+        let initial_mode =
+            match parse_jni_route_mode(route_mode as i32, &host_str, proxy_port as i32) {
+                Ok(m) => m,
+                Err(err) => {
+                    set_last_error(err);
+                    return -1;
+                }
+            };
+        let handle_u64 = net_handle as u64;
+        let bypass = bypass_vpn == JNI_TRUE;
+        match start_gateway_with_mode(&cert, &key, handle_u64, bypass, initial_mode) {
+            Ok(port) => port as jint,
+            Err(err) => {
+                set_last_error(err);
+                -1
             }
         }
-    };
-    let initial_mode = match parse_jni_route_mode(route_mode as i32, &host_str, proxy_port as i32) {
-        Ok(m) => m,
-        Err(err) => {
-            set_last_error(err);
-            return -1;
-        }
-    };
-    let handle_u64 = net_handle as u64;
-    let bypass = bypass_vpn == JNI_TRUE;
-    match start_gateway_with_mode(&cert, &key, handle_u64, bypass, initial_mode) {
-        Ok(port) => port as jint,
-        Err(err) => {
-            set_last_error(err);
-            -1
-        }
-    }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("rust panic in nativeStartGatewayWithMode");
+        -1
+    })
 }
 
 #[no_mangle]
@@ -610,29 +639,36 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeSetRouteM
     proxy_host: JString<'local>,
     proxy_port: jint,
 ) -> jboolean {
-    let host_str = if proxy_host.is_null() {
-        String::new()
-    } else {
-        match env.get_string(&proxy_host) {
-            Ok(s) => s.to_string_lossy().into_owned(),
-            Err(_) => {
-                set_last_error("invalid proxyHost JNI string");
-                return 0;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let host_str = if proxy_host.is_null() {
+            String::new()
+        } else {
+            match jni_read_string(&mut env, &proxy_host) {
+                Ok(s) => s,
+                Err(_) => {
+                    set_last_error("invalid proxyHost JNI string");
+                    return 0;
+                }
             }
+        };
+        let parsed_mode =
+            match parse_jni_route_mode(route_mode as i32, &host_str, proxy_port as i32) {
+                Ok(m) => m,
+                Err(err) => {
+                    set_last_error(err);
+                    return 0;
+                }
+            };
+        if set_gateway_route_mode(parsed_mode) {
+            JNI_TRUE
+        } else {
+            0
         }
-    };
-    let parsed_mode = match parse_jni_route_mode(route_mode as i32, &host_str, proxy_port as i32) {
-        Ok(m) => m,
-        Err(err) => {
-            set_last_error(err);
-            return 0;
-        }
-    };
-    if set_gateway_route_mode(parsed_mode) {
-        JNI_TRUE
-    } else {
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("rust panic in nativeSetRouteMode");
         0
-    }
+    })
 }
 
 #[no_mangle]
@@ -640,7 +676,9 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeStopGatew
     _env: JNIEnv<'local>,
     _cls: JClass<'local>,
 ) {
-    stop_gateway();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stop_gateway();
+    }));
 }
 
 #[no_mangle]
@@ -649,7 +687,9 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeSetBrowse
     _class: JClass<'local>,
     major: jint,
 ) {
-    crate::set_browser_major_version(major.max(0) as u32);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::set_browser_major_version(major.max(0) as u32);
+    }));
 }
 
 #[no_mangle]
@@ -659,7 +699,9 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeUpdateNet
     net_handle: jlong,
     bypass_vpn: jboolean,
 ) {
-    update_network(net_handle as u64, bypass_vpn == JNI_TRUE);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        update_network(net_handle as u64, bypass_vpn == JNI_TRUE);
+    }));
 }
 
 #[no_mangle]
@@ -668,11 +710,14 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeCanBindNe
     _cls: JClass<'local>,
     net_handle: jlong,
 ) -> jboolean {
-    if net_bind::can_bind_network(net_handle as u64) {
-        JNI_TRUE
-    } else {
-        0
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if net_bind::can_bind_network(net_handle as u64) {
+            JNI_TRUE
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -682,17 +727,23 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeVerifyLea
     leaf_der: JByteArray<'local>,
     host: JString<'local>,
 ) -> jboolean {
-    let Ok(der_bytes) = env.convert_byte_array(&leaf_der) else {
-        return 0;
-    };
-    let Ok(host_str) = env.get_string(&host).map(|s| s.to_string_lossy().into_owned()) else {
-        return 0;
-    };
-    if verify_leaf_der(&der_bytes, &host_str) {
-        JNI_TRUE
-    } else {
-        0
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(der_bytes) = env.convert_byte_array(&leaf_der) else {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            return 0;
+        };
+        let Ok(host_str) = jni_read_string(&mut env, &host) else {
+            return 0;
+        };
+        if verify_leaf_der(&der_bytes, &host_str) {
+            JNI_TRUE
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -700,7 +751,9 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeRotateSti
     _env: JNIEnv<'local>,
     _cls: JClass<'local>,
 ) {
-    rotate_sticky_ip();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rotate_sticky_ip();
+    }));
 }
 
 #[no_mangle]
@@ -708,7 +761,9 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeRotateSti
     _env: JNIEnv<'local>,
     _cls: JClass<'local>,
 ) {
-    rotate_sticky_ip_for_challenge();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rotate_sticky_ip_for_challenge();
+    }));
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -718,8 +773,15 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessi
     _cls: JClass<'local>,
     ray: JString<'local>,
 ) -> jstring {
-    let key: String = env.get_string(&ray).map(Into::into).unwrap_or_default();
-    new_jstring(&env, &session_evidence::take(&key))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let key: String = if ray.is_null() {
+            String::new()
+        } else {
+            jni_read_string(&mut env, &ray).unwrap_or_default()
+        };
+        new_jstring(&env, &session_evidence::take(&key))
+    }))
+    .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -727,8 +789,11 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeGetStatus
     env: JNIEnv<'local>,
     _cls: JClass<'local>,
 ) -> jstring {
-    let json = get_status_json();
-    new_jstring(&env, &json)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = get_status_json();
+        new_jstring(&env, &json)
+    }))
+    .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 // ============================================================================

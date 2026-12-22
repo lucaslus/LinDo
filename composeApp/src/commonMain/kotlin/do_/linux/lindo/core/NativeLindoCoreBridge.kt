@@ -80,6 +80,18 @@ internal object NativeLindoCoreBridge {
             }
             dir = base.parentFile
         }
+        val envTargetDir = System.getenv("CARGO_TARGET_DIR")?.trim()?.takeIf { it.isNotEmpty() }
+        if (envTargetDir != null) {
+            val targetBase = File(envTargetDir)
+            for (profile in listOf("debug", "release")) {
+                for (name in libNames) {
+                    val candidate = File(targetBase, "$profile/$name")
+                    if (candidate.isFile) {
+                        return candidate
+                    }
+                }
+            }
+        }
         return null
     }
 
@@ -109,56 +121,55 @@ internal object NativeLindoCoreBridge {
     }
 
     fun callSyncOrError(cmd: String, args: JsonObject = JsonObject(emptyMap())): Result<JsonElement> {
-        check(loaded) { "lindo-core JNI bridge not loaded (cmd=$cmd, err=$loadError)" }
-        val raw = nativeCallSync(cmd, json.encodeToString(JsonObject.serializer(), args))
-        val obj = json.parseToJsonElement(raw).jsonObject
-        return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-            Result.success(obj["value"] ?: JsonNull)
-        } else {
-            Result.failure(IllegalArgumentException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "unknown error"))
+        if (!loaded) {
+            return Result.failure(IllegalStateException("lindo-core JNI bridge not loaded (cmd=$cmd, err=$loadError)"))
+        }
+        return runCatching {
+            val raw = nativeCallSync(cmd, json.encodeToString(JsonObject.serializer(), args))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                obj["value"] ?: JsonNull
+            } else {
+                throw IllegalArgumentException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "unknown error")
+            }
         }
     }
 
-    fun callSyncBool(cmd: String, args: JsonObject = JsonObject(emptyMap())): Boolean =
-        requireCallSync(cmd, args).jsonPrimitive.booleanOrNull
-            ?: error("lindo-core JNI expected boolean result (cmd=$cmd)")
+    fun callSyncBool(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Boolean = false): Boolean =
+        (callSync(cmd, args) as? JsonPrimitive)?.booleanOrNull ?: default
 
-    fun callSyncInt(cmd: String, args: JsonObject = JsonObject(emptyMap())): Int =
-        requireCallSync(cmd, args).jsonPrimitive.intOrNull
-            ?: error("lindo-core JNI expected int result (cmd=$cmd)")
+    fun callSyncInt(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Int = 0): Int =
+        (callSync(cmd, args) as? JsonPrimitive)?.intOrNull ?: default
 
-    fun callSyncLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long =
-        requireCallSync(cmd, args).jsonPrimitive.longOrNull
-            ?: error("lindo-core JNI expected long result (cmd=$cmd)")
+    fun callSyncLong(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Long = 0L): Long =
+        (callSync(cmd, args) as? JsonPrimitive)?.longOrNull ?: default
 
-    fun callSyncDouble(cmd: String, args: JsonObject = JsonObject(emptyMap())): Double =
-        requireCallSync(cmd, args).jsonPrimitive.doubleOrNull
-            ?: error("lindo-core JNI expected double result (cmd=$cmd)")
+    fun callSyncDouble(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Double = 0.0): Double =
+        (callSync(cmd, args) as? JsonPrimitive)?.doubleOrNull ?: default
 
-    fun callSyncString(cmd: String, args: JsonObject = JsonObject(emptyMap())): String =
-        requireCallSync(cmd, args).jsonPrimitive.contentOrNull
-            ?: error("lindo-core JNI expected string result (cmd=$cmd)")
+    fun callSyncString(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: String = ""): String =
+        (callSync(cmd, args) as? JsonPrimitive)?.contentOrNull ?: default
 
     fun callSyncNullableString(cmd: String, args: JsonObject = JsonObject(emptyMap())): String? {
-        val el = requireCallSync(cmd, args)
-        return if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull
+        val el = callSync(cmd, args)
+        return if (el == null || el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull
     }
 
     fun callSyncNullableInt(cmd: String, args: JsonObject = JsonObject(emptyMap())): Int? {
-        val el = requireCallSync(cmd, args)
-        return if (el is JsonNull) null else (el as? JsonPrimitive)?.intOrNull
+        val el = callSync(cmd, args)
+        return if (el == null || el is JsonNull) null else (el as? JsonPrimitive)?.intOrNull
     }
 
     fun callSyncNullableLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long? {
-        val el = requireCallSync(cmd, args)
-        return if (el is JsonNull) null else (el as? JsonPrimitive)?.longOrNull
+        val el = callSync(cmd, args)
+        return if (el == null || el is JsonNull) null else (el as? JsonPrimitive)?.longOrNull
     }
 
     fun callSyncObject(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonObject =
-        requireCallSync(cmd, args).jsonObject
+        (callSync(cmd, args) as? JsonObject) ?: JsonObject(emptyMap())
 
     fun callSyncArray(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonArray =
-        requireCallSync(cmd, args).jsonArray
+        (callSync(cmd, args) as? JsonArray) ?: JsonArray(emptyList())
 
     external fun nativeCallSync(cmd: String, argsJson: String): String
     external fun nativeSetForeground(active: Boolean)

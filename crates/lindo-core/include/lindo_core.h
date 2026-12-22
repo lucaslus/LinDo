@@ -33,7 +33,17 @@ typedef int32_t (*LindoCoreOpenUrlCallback)(
 
 /**
  * Bootstraps the singleton `lindo-core` Tokio runtime, state directory (`app_data_dir_utf8`),
- * `BridgeEngine`, and Apple WebKit event bridge. Safe to call once at application launch.
+ * `BridgeEngine`, and Apple WebKit event bridge. Safe to call once at application launch, or
+ * again to rebind `(user_ctx, event_cb, open_url_cb)`.
+ *
+ * Lifetime & quiesce contract:
+ * - Fresh initialization requires a non-NULL, non-empty UTF-8 `app_data_dir_utf8` (`-2` if NULL/empty,
+ *   `-3` if invalid UTF-8). Returns `-1` if `event_cb == NULL`, `-4` if called re-entrantly from
+ *   inside an active FFI callback, `-99` on internal FFI panic.
+ * - `user_ctx` MUST remain valid for as long as it is registered. When re-calling `lindo_core_start`
+ *   to swap `user_ctx`, this function blocks until all in-flight callbacks on prior generations have
+ *   returned (without being starved by new-generation callbacks), after which the host may safely
+ *   free the old `user_ctx`. Re-entrant calls from inside a callback are rejected with `-4`.
  */
 int32_t lindo_core_start(
     const char *app_data_dir_utf8,
@@ -53,6 +63,16 @@ int32_t lindo_core_start(
  * `clear_local_caches`, `clear_network_memory`, `dismiss_challenge_loop_hint`,
  * `record_read_floor`, `clear_read_history`, `save_local_draft`, `delete_local_draft`,
  * `save_pinned_topics`, `set_unread_badge`.
+ *
+ * Return codes and callback contract:
+ * - `0`: accepted; `event_cb` is GUARANTEED to be invoked asynchronously exactly once with `call_id`
+ *        (even if the async task panics, in which case `event_or_error_utf8` carries the error).
+ * - `-1`: core not started (`lindo_core_start` has not succeeded yet).
+ * - `-2`: `cmd_utf8` is `NULL` or invalid UTF-8.
+ * - `-3`: `args_json_utf8` is invalid UTF-8 or malformed JSON.
+ * - `-4`: `call_id == 0` (reserved for push events).
+ * - `-99`: internal panic at FFI entry.
+ * For ANY non-zero return code, `event_cb` is NEVER invoked.
  */
 int32_t lindo_core_invoke(
     uint64_t call_id,
@@ -91,7 +111,16 @@ typedef void (*LindoCoreWebViewCommandCallback)(
     uint64_t timeout_ms
 );
 
-/** Registers (or clears when `cmd_cb == NULL`) the host WebView command executor. Returns 0 on success. */
+/**
+ * Registers (or clears when `cmd_cb == NULL`) the host WebView command executor. Returns 0 on success,
+ * or `-4` if called re-entrantly from inside an active `cmd_cb` invocation.
+ *
+ * Lifetime & quiesce contract:
+ * - `user_ctx` MUST remain valid until cleared or replaced by another `lindo_core_register_webview_executor` call.
+ * - Clearing (`cmd_cb == NULL`) immediately fails all pending `req_id` calls and blocks until any
+ *   in-flight `cmd_cb` invocation on prior generations has returned (without starvation from newer
+ *   generations). Re-entrant calls from inside `cmd_cb` are rejected with `-4` to prevent UAF/deadlock.
+ */
 int32_t lindo_core_register_webview_executor(
     void *user_ctx,
     LindoCoreWebViewCommandCallback cmd_cb

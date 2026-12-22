@@ -314,6 +314,9 @@ void ReleaseTsfnUnlocked(napi_threadsafe_function tsfn) {
 }
 
 void CleanupCoreTsfns(void* /*arg*/) {
+    // Unregister the WebView executor FIRST so Rust drains pending calls and marks
+    // `has_webview_executor() == false` before the N-API TSFNs are aborted.
+    lindo_core_register_webview_executor(nullptr, nullptr);
     napi_threadsafe_function old_event = nullptr;
     napi_threadsafe_function old_open_url = nullptr;
     napi_threadsafe_function old_webview = nullptr;
@@ -494,39 +497,51 @@ static napi_value StartCore(napi_env env, napi_callback_info info) {
         napi_threadsafe_function open_url_tsfn = argc >= 4
             ? CreateTsfn(env, args[3], "lindo_core_open_url", CallCoreOpenUrlJs)
             : nullptr;
-        napi_threadsafe_function old_event = nullptr;
-        napi_threadsafe_function old_open_url = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-            old_event = g_core_event_tsfn;
-            old_open_url = g_core_open_url_tsfn;
-            g_core_event_tsfn = event_tsfn;
-            g_core_open_url_tsfn = open_url_tsfn;
-        }
-        ReleaseTsfnUnlocked(old_event);
-        ReleaseTsfnUnlocked(old_open_url);
-        rc = lindo_core_start(
-            data_dir.c_str(),
-            version.c_str(),
-            nullptr,
-            event_tsfn != nullptr ? OnCoreEvent : nullptr,
-            open_url_tsfn != nullptr ? OnCoreOpenUrl : nullptr);
-        if (rc < 0) {
-            napi_threadsafe_function fail_event = nullptr;
-            napi_threadsafe_function fail_open_url = nullptr;
+        if (event_tsfn == nullptr) {
+            ReleaseTsfnUnlocked(open_url_tsfn);
+            rc = -1;
+        } else {
+            napi_threadsafe_function old_event = nullptr;
+            napi_threadsafe_function old_open_url = nullptr;
             {
                 std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-                if (g_core_event_tsfn == event_tsfn) {
-                    fail_event = g_core_event_tsfn;
-                    g_core_event_tsfn = nullptr;
-                }
-                if (g_core_open_url_tsfn == open_url_tsfn) {
-                    fail_open_url = g_core_open_url_tsfn;
-                    g_core_open_url_tsfn = nullptr;
-                }
+                old_event = g_core_event_tsfn;
+                old_open_url = g_core_open_url_tsfn;
+                g_core_event_tsfn = event_tsfn;
+                g_core_open_url_tsfn = open_url_tsfn;
             }
-            ReleaseTsfnUnlocked(fail_event);
-            ReleaseTsfnUnlocked(fail_open_url);
+            rc = lindo_core_start(
+                data_dir.c_str(),
+                version.c_str(),
+                nullptr,
+                OnCoreEvent,
+                open_url_tsfn != nullptr ? OnCoreOpenUrl : nullptr);
+            if (rc < 0) {
+                // Restore prior live TSFNs before releasing the failed new ones so an invalid
+                // or re-entrant StartCore call never tears down working callbacks.
+                napi_threadsafe_function fail_event = nullptr;
+                napi_threadsafe_function fail_open_url = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
+                    if (g_core_event_tsfn == event_tsfn) {
+                        fail_event = g_core_event_tsfn;
+                        g_core_event_tsfn = old_event;
+                        old_event = nullptr;
+                    }
+                    if (g_core_open_url_tsfn == open_url_tsfn) {
+                        fail_open_url = g_core_open_url_tsfn;
+                        g_core_open_url_tsfn = old_open_url;
+                        old_open_url = nullptr;
+                    }
+                }
+                ReleaseTsfnUnlocked(fail_event);
+                ReleaseTsfnUnlocked(fail_open_url);
+                ReleaseTsfnUnlocked(old_event);
+                ReleaseTsfnUnlocked(old_open_url);
+            } else {
+                ReleaseTsfnUnlocked(old_event);
+                ReleaseTsfnUnlocked(old_open_url);
+            }
         }
     }
     napi_value out = nullptr;
@@ -608,20 +623,25 @@ static napi_value RegisterCoreWebViewExecutor(napi_env env, napi_callback_info i
         old_wv = g_core_webview_tsfn;
         g_core_webview_tsfn = wv_tsfn;
     }
-    ReleaseTsfnUnlocked(old_wv);
     int32_t rc = lindo_core_register_webview_executor(
         nullptr,
         wv_tsfn != nullptr ? OnCoreWebViewCommand : nullptr);
     if (rc < 0) {
+        // Restore prior live TSFN before releasing the failed new one so a re-entrant (-4)
+        // or rejected registration never tears down the working WebView executor channel.
         napi_threadsafe_function fail_wv = nullptr;
         {
             std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
             if (g_core_webview_tsfn == wv_tsfn) {
                 fail_wv = g_core_webview_tsfn;
-                g_core_webview_tsfn = nullptr;
+                g_core_webview_tsfn = old_wv;
+                old_wv = nullptr;
             }
         }
         ReleaseTsfnUnlocked(fail_wv);
+        ReleaseTsfnUnlocked(old_wv);
+    } else {
+        ReleaseTsfnUnlocked(old_wv);
     }
     napi_value out = nullptr;
     napi_create_int32(env, rc, &out);

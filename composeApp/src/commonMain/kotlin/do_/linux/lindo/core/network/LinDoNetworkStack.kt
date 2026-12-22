@@ -621,9 +621,9 @@ internal object AndroidVerificationEnginePolicy {
      */
     class ClearanceSettleTracker(
         initialClearances: Set<String>,
-        startedAtMs: Long,
+        private val startedAtMs: Long,
         settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
-        maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+        private val maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
     ) {
         constructor(
             initialClearance: String?,
@@ -653,6 +653,10 @@ internal object AndroidVerificationEnginePolicy {
             evaluateAll(listOfNotNull(observedClearance), nowMs)
 
         fun evaluateAll(observedClearances: List<String>, nowMs: Long): Boolean {
+            if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
+                settledClearance = null
+                return (nowMs - startedAtMs) >= maxBudgetMs
+            }
             val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
                 "ug_settle_evaluate",
                 buildJsonObject {
@@ -662,7 +666,7 @@ internal object AndroidVerificationEnginePolicy {
                 }
             )
             settledClearance = res["settledClearance"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
-            return res["done"]?.jsonPrimitive?.booleanOrNull ?: false
+            return res["done"]?.jsonPrimitive?.booleanOrNull ?: ((nowMs - startedAtMs) >= maxBudgetMs)
         }
 
         fun close() {
@@ -1538,33 +1542,56 @@ internal object AndroidVerificationEnginePolicy {
     class ClearanceRejectionTracker(
         rejectionsBeforeAction: Int = 2
     ) {
-        private val handleId: Long = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
-            "ug_rejection_create",
-            buildJsonObject { put("rejectionsBeforeAction", rejectionsBeforeAction) }
-        )
+        @Volatile
+        private var closed: Boolean = false
+        private val handleId: Long = if (do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
+            runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
+                    "ug_rejection_create",
+                    buildJsonObject { put("rejectionsBeforeAction", rejectionsBeforeAction) }
+                )
+            }.getOrDefault(0L)
+        } else {
+            0L
+        }
 
         fun seedInitialClearance(tag: String?) {
-            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
-                "ug_rejection_seed",
-                buildJsonObject {
-                    put("handle", handleId)
-                    put("tag", tag?.let(::JsonPrimitive) ?: JsonNull)
-                }
-            )
+            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
+            runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
+                    "ug_rejection_seed",
+                    buildJsonObject {
+                        put("handle", handleId)
+                        put("tag", tag?.let(::JsonPrimitive) ?: JsonNull)
+                    }
+                )
+            }
         }
 
         fun onChallengedMainFrame(
             observedClearanceTag: String?,
             inAutoResetCooldown: Boolean = false
         ): ClearanceRejectionOutcome {
-            val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
-                "ug_rejection_on_challenged",
-                buildJsonObject {
-                    put("handle", handleId)
-                    put("observedClearanceTag", observedClearanceTag?.let(::JsonPrimitive) ?: JsonNull)
-                    put("inAutoResetCooldown", inAutoResetCooldown)
-                }
+            val fallback = ClearanceRejectionOutcome(
+                action = ClearanceRejectionAction.NONE,
+                rejectedFreshTicket = false,
+                freshRejectionsInPhase = 0,
+                resetAlreadyPerformed = inAutoResetCooldown,
+                observedClearanceTag = observedClearanceTag
             )
+            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
+                return fallback
+            }
+            val res = runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
+                    "ug_rejection_on_challenged",
+                    buildJsonObject {
+                        put("handle", handleId)
+                        put("observedClearanceTag", observedClearanceTag?.let(::JsonPrimitive) ?: JsonNull)
+                        put("inAutoResetCooldown", inAutoResetCooldown)
+                    }
+                )
+            }.getOrNull() ?: return fallback
             return ClearanceRejectionOutcome(
                 action = if (res["action"]?.jsonPrimitive?.contentOrNull == "circuit_break") {
                     ClearanceRejectionAction.CIRCUIT_BREAK
@@ -1579,27 +1606,39 @@ internal object AndroidVerificationEnginePolicy {
         }
 
         fun onForumReached() {
-            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
-                "ug_rejection_on_forum_reached",
-                buildJsonObject { put("handle", handleId) }
-            )
+            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
+            runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
+                    "ug_rejection_on_forum_reached",
+                    buildJsonObject { put("handle", handleId) }
+                )
+            }
         }
 
         fun onManualReload() {
-            do_.linux.lindo.core.NativeLindoCoreBridge.requireCallSync(
-                "ug_rejection_on_manual_reload",
-                buildJsonObject { put("handle", handleId) }
-            )
+            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
+            runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
+                    "ug_rejection_on_manual_reload",
+                    buildJsonObject { put("handle", handleId) }
+                )
+            }
         }
 
-        fun isCircuitBroken(): Boolean =
-            do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
-                "ug_rejection_is_broken",
-                buildJsonObject { put("handle", handleId) }
-            )
+        fun isCircuitBroken(): Boolean {
+            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return false
+            return runCatching {
+                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+                    "ug_rejection_is_broken",
+                    buildJsonObject { put("handle", handleId) }
+                )
+            }.getOrDefault(false)
+        }
 
         fun close() {
-            if (handleId > 0L) {
+            if (closed) return
+            closed = true
+            if (handleId > 0L && do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
                 runCatching {
                     do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
                         "ug_rejection_destroy",
@@ -1661,8 +1700,30 @@ object UserApiKeyAuthManager {
         _authStateTick.update { it + 1L }
     }
 
-    @Volatile var sessionGeneration: Long = 0L
-        private set
+    private val sessionGenerationCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    val sessionGeneration: Long
+        get() = sessionGenerationCounter.get()
+    private val authTransitionLock = Any()
+    @Volatile
+    internal var authTransitionInProgress: Boolean = false
+
+    private inline fun <T> runAuthCredentialTransition(
+        bumpGeneration: Boolean = true,
+        block: () -> T
+    ): T = synchronized(authTransitionLock) {
+        authTransitionInProgress = true
+        if (bumpGeneration) {
+            sessionGenerationCounter.incrementAndGet()
+        }
+        try {
+            block()
+        } finally {
+            if (bumpGeneration) {
+                sessionGenerationCounter.incrementAndGet()
+            }
+            authTransitionInProgress = false
+        }
+    }
     private var activeUserApiKey: String? = null
     private var clientId: String = "lindo-kmp-${UUID.randomUUID()}"
     private var qrClientId: String = "lindo-qr-${UUID.randomUUID()}"
@@ -1919,13 +1980,14 @@ object UserApiKeyAuthManager {
         if (!activeUserApiKey.isNullOrBlank()) return
         if (currentUser == null && fullProfileCache == null && cachedUnreadNotificationCount == 0) return
         SavedAccounts.markExpired(currentUser)
-        sessionGeneration++
-        currentUser = null
-        fullProfileCache = null
-        cachedUnreadNotificationCount = 0
+        runAuthCredentialTransition {
+            currentUser = null
+            fullProfileCache = null
+            cachedUnreadNotificationCount = 0
+            LinuxDoRepository.clearUserSessionCaches()
+            LinuxDoRepository.updateCsrfToken(null)
+        }
         onUnreadCountChanged?.invoke(0)
-        LinuxDoRepository.clearUserSessionCaches()
-        LinuxDoRepository.updateCsrfToken(null)
         onPersistSession?.invoke(null, null)
         onAuthStateChanged?.invoke()
         bumpAuthStateTick()
@@ -1954,7 +2016,7 @@ object UserApiKeyAuthManager {
         reason: String = "confirmed_guest"
     ) {
         if (expectedGeneration != sessionGeneration || NetworkRecoveryPolicy.androidSigningIn ||
-            SavedAccounts.busy || !isAuthorized()) return
+            SavedAccounts.busy || authTransitionInProgress || !isAuthorized()) return
         if (!invalidatingServerAuth.compareAndSet(false, true)) return
         try {
             val expiredName = currentUser?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
@@ -1988,26 +2050,30 @@ object UserApiKeyAuthManager {
         val cleanProfile = profile.sanitized()
         expiredSessionUsername = null
         lastAuthenticatedAtEpochMs = System.currentTimeMillis()
-        val prevUsername = currentUser?.username
-        if (!rawCookies.isNullOrBlank()) {
-            CookieSentinel.ingestRawCookieString(rawCookies, domain = "linux.do", hostOnly = false)
+        var accountChanged = false
+        runAuthCredentialTransition {
+            val prevUsername = currentUser?.username
+            if (!rawCookies.isNullOrBlank()) {
+                CookieSentinel.ingestRawCookieString(rawCookies, domain = "linux.do", hostOnly = false)
+            }
+            // The browser can sync _t before this callback. An explicit sign-in is a
+            // new session even for the same account and the same observed cookie.
+            val previousId = currentUser?.userId ?: 0
+            accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(cleanProfile.username, ignoreCase = true) ||
+                (previousId > 0 && cleanProfile.userId > 0 && previousId != cleanProfile.userId)
+            if (accountChanged) {
+                fullProfileCache = null
+                cachedUnreadNotificationCount = 0
+                LinuxDoRepository.clearUserSessionCaches()
+            }
+            if (hasValidWebSessionCookie()) {
+                activeUserApiKey = null
+            }
+            currentUser = cleanProfile
         }
-        // The browser can sync _t before this callback. An explicit sign-in is a
-        // new session even for the same account and the same observed cookie.
-        sessionGeneration++
-        val previousId = currentUser?.userId ?: 0
-        val accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(cleanProfile.username, ignoreCase = true) ||
-            (previousId > 0 && cleanProfile.userId > 0 && previousId != cleanProfile.userId)
         if (accountChanged) {
-            fullProfileCache = null
-            cachedUnreadNotificationCount = 0
             onUnreadCountChanged?.invoke(0)
-            LinuxDoRepository.clearUserSessionCaches()
         }
-        if (hasValidWebSessionCookie()) {
-            activeUserApiKey = null
-        }
-        currentUser = cleanProfile
         if (cleanProfile.userId > 0 && hasValidWebSessionCookie()) LinuxDoRepository.noteConfirmedLogin(explicit = true)
         SavedAccounts.restoreExpiredDrafts(cleanProfile)
         onPersistSession?.invoke(cleanProfile, activeUserApiKey)
@@ -2029,31 +2095,40 @@ object UserApiKeyAuthManager {
         if (username.isBlank() || username == "linuxdo_user") return
         expiredSessionUsername = null
         lastAuthenticatedAtEpochMs = System.currentTimeMillis()
-        val prevUsername = currentUser?.username
-        val previousId = currentUser?.userId ?: 0
-        val accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(username, ignoreCase = true) ||
-            (previousId > 0 && userId > 0 && previousId != userId)
+        var accountChanged = false
+        val updated = runAuthCredentialTransition(bumpGeneration = false) {
+            val prevUsername = currentUser?.username
+            val previousId = currentUser?.userId ?: 0
+            accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(username, ignoreCase = true) ||
+                (previousId > 0 && userId > 0 && previousId != userId)
+            if (accountChanged) {
+                sessionGenerationCounter.incrementAndGet()
+                fullProfileCache = null
+                cachedUnreadNotificationCount = 0
+                LinuxDoRepository.clearUserSessionCaches()
+            }
+            if (hasValidWebSessionCookie()) {
+                activeUserApiKey = null
+            }
+            val next = AuthenticatedUserProfile(
+                userId = userId,
+                username = username,
+                displayName = displayName.ifBlank { username },
+                avatarTemplate = avatarUrl,
+                animatedAvatar = animatedAvatar,
+                trustLevel = trustLevel,
+                userTitle = userTitle,
+                canUseTemplates = canUseTemplates ?: currentUser?.takeUnless { accountChanged }?.canUseTemplates
+            ).sanitized()
+            currentUser = next
+            if (accountChanged) {
+                sessionGenerationCounter.incrementAndGet()
+            }
+            next
+        }
         if (accountChanged) {
-            sessionGeneration++
-            fullProfileCache = null
-            cachedUnreadNotificationCount = 0
             onUnreadCountChanged?.invoke(0)
-            LinuxDoRepository.clearUserSessionCaches()
         }
-        if (hasValidWebSessionCookie()) {
-            activeUserApiKey = null
-        }
-        val updated = AuthenticatedUserProfile(
-            userId = userId,
-            username = username,
-            displayName = displayName.ifBlank { username },
-            avatarTemplate = avatarUrl,
-            animatedAvatar = animatedAvatar,
-            trustLevel = trustLevel,
-            userTitle = userTitle,
-            canUseTemplates = canUseTemplates ?: currentUser?.takeUnless { accountChanged }?.canUseTemplates
-        ).sanitized()
-        currentUser = updated
         onPersistSession?.invoke(updated, activeUserApiKey)
         SavedAccounts.captureCurrent()
         if (accountChanged) {
@@ -2096,24 +2171,25 @@ object UserApiKeyAuthManager {
         // Persist any un-flushed in-topic reading dwell for the outgoing account before clearing session state.
         ScreenTrackEngine.enqueueCurrentTopic()
         ScreenTrackEngine.flushPendingPersist()
-        sessionGeneration++
-        lastAuthenticatedAtEpochMs = 0L
-        activeUserApiKey = null
-        currentUser = null
-        fullProfileCache = null
-        cachedUnreadNotificationCount = 0
-        pendingOtpToken = null
-        pendingPrivateKey = null
-        pendingNonce = null
-        pendingAuthCreatedAt = 0L
-        onPersistPendingKey?.invoke(null, null)
-        LinuxDoRepository.clearUserSessionCaches()
-        do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
-        CookieSentinel.clearAuthCookiesOnly()
-        if (!cookies.isNullOrBlank()) CookieSentinel.ingestRawCookieString(cookies, domain = "linux.do", hostOnly = true)
         val cleanProfile = profile?.sanitized()
-        activeUserApiKey = apiKey
-        currentUser = cleanProfile
+        runAuthCredentialTransition {
+            lastAuthenticatedAtEpochMs = 0L
+            activeUserApiKey = null
+            currentUser = null
+            fullProfileCache = null
+            cachedUnreadNotificationCount = 0
+            pendingOtpToken = null
+            pendingPrivateKey = null
+            pendingNonce = null
+            pendingAuthCreatedAt = 0L
+            LinuxDoRepository.clearUserSessionCaches()
+            do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
+            CookieSentinel.clearAuthCookiesOnly()
+            if (!cookies.isNullOrBlank()) CookieSentinel.ingestRawCookieString(cookies, domain = "linux.do", hostOnly = true)
+            activeUserApiKey = apiKey
+            currentUser = cleanProfile
+        }
+        onPersistPendingKey?.invoke(null, null)
         LinuxDoRepository.restoreReadTopics(reads)
         onPersistReadTopics?.invoke(reads.orEmpty())
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors)
@@ -2151,27 +2227,28 @@ object UserApiKeyAuthManager {
             ScreenTrackEngine.enqueueCurrentTopic()
             ScreenTrackEngine.flushPendingPersist()
         }
-        sessionGeneration++
-        lastAuthenticatedAtEpochMs = 0L
-        activeUserApiKey = null
-        currentUser = null
-        fullProfileCache = null
-        cachedUnreadNotificationCount = 0
-        pendingOtpToken = null
-        pendingPrivateKey = null
-        pendingNonce = null
-        pendingAuthCreatedAt = 0L
-        pendingRequestedScopes = "one_time_password"
+        runAuthCredentialTransition {
+            lastAuthenticatedAtEpochMs = 0L
+            activeUserApiKey = null
+            currentUser = null
+            fullProfileCache = null
+            cachedUnreadNotificationCount = 0
+            pendingOtpToken = null
+            pendingPrivateKey = null
+            pendingNonce = null
+            pendingAuthCreatedAt = 0L
+            pendingRequestedScopes = "one_time_password"
+            LinuxDoRepository.clearUserSessionCaches()
+            LinuxDoRepository.updateCsrfToken(null)
+            CookieSentinel.clearAuthCookiesOnly()
+        }
         if (removeSavedAccount) do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
         else do_.linux.lindo.core.compose.LocalComposerDrafts.flushPendingPersist()
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.clear(persist = true)
         do_.linux.lindo.core.site.PinnedTopicsStore.clear(persist = true)
         NotificationReadCoordinator.clear(persist = true)
         ChatReadCoordinator.clear(persist = true)
-        LinuxDoRepository.clearUserSessionCaches()
-        LinuxDoRepository.updateCsrfToken(null)
         onPersistPendingKey?.invoke(null, null)
-        CookieSentinel.clearAuthCookiesOnly()
         val platformClear = onLogoutPlatformClear
         if (platformClear != null) platformClear.invoke() else onPersistSession?.invoke(null, null)
         onUnreadCountChanged?.invoke(0)
@@ -2370,7 +2447,7 @@ data class BrowseTagOption(
  * Linux.do 核心数据仓库（100% 纯净线上社区内容）
  */
 internal fun isSuccessfulApiResponse(status: Int, body: String): Boolean {
-    if (status !in 200..299 || looksLikeCloudflareChallenge(body)) return false
+    if (status !in 200..299 || looksLikeCloudflareChallengeResponse(status, body)) return false
     val trimmed = body.trimStart()
     return trimmed.isEmpty() ||
         trimmed.startsWith("{") ||
@@ -2958,7 +3035,16 @@ object LinuxDoRepository {
                 old.indexOfFirst { it.id == overlayed.last().id }
             } else -1
             val keepTail = anchor >= 0 && anchor < old.lastIndex
-            val merged = if (keepTail) (overlayed + old.drop(anchor + 1)).distinctBy { it.id } else overlayed
+            val rawMerged = if (keepTail) (overlayed + old.drop(anchor + 1)).distinctBy { it.id } else overlayed
+            // Re-apply locally-read IDs under `recentNotificationsLock` so a concurrent
+            // `acknowledgeSingleRead` / `acknowledgeAllRead` between `overlayNotifications`
+            // and this lock acquisition cannot be overwritten back to unread.
+            val locallyReadIds = NotificationReadCoordinator.filterLocallyReadIds(rawMerged.map { it.id })
+            val merged = if (locallyReadIds.isEmpty()) {
+                rawMerged
+            } else {
+                rawMerged.map { item -> if (!item.read && item.id in locallyReadIds) item.copy(read = true) else item }
+            }
             changed = !sameOwner || old != merged
             recentNotificationsOwner = resolvedOwner
             lastNotificationsPage = pageProof
@@ -4937,10 +5023,23 @@ object LinuxDoRepository {
         noteRateLimitHit(maxOf(baseMs.coerceAtMost(15_000L), headerMs))
     }
 
-    private fun noteChallengeHit(cooldownMs: Long = 12_000L, status: Int = 403) {
+    private fun noteChallengeHit(
+        cooldownMs: Long = 12_000L,
+        status: Int = 403,
+        dispatchedCf: String? = null,
+        verifyRoundAtDispatch: Long? = null
+    ) {
         if (status != 429) {
-            val carriedCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-            CfClearanceAuthority.noteChallenged(carriedCf)
+            val liveCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+            val roundMatches = verifyRoundAtDispatch == null ||
+                NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
+            val cleanDispatchedCf = dispatchedCf?.trim()?.takeIf { it.isNotEmpty() }
+            // Align with bridge.rs `(None, Some(_)) => false`: a ticketless request launched before
+            // a fresh cf_clearance landed must NEVER poison the newly minted live clearance.
+            val ticketMatches = cleanDispatchedCf != null && (liveCf.isNullOrBlank() || liveCf == cleanDispatchedCf)
+            if (roundMatches && ticketMatches) {
+                CfClearanceAuthority.noteChallenged(cleanDispatchedCf)
+            }
         }
         ScreenTrackEngine.pauseAndDropForSiteVerification()
         val until = System.currentTimeMillis() + cooldownMs
@@ -4969,7 +5068,9 @@ object LinuxDoRepository {
         url: String,
         status: Int,
         diagSink: BridgeCallDiagSink? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        dispatchedCf: String? = null,
+        verifyRoundAtDispatch: Long? = null
     ) {
         val now = System.currentTimeMillis()
         val isWrite = method.uppercase() !in setOf("GET", "HEAD", "OPTIONS")
@@ -5013,8 +5114,14 @@ object LinuxDoRepository {
                 runCatching { EchRoutingPolicy.onRotateStickyIpForChallenge?.invoke() }
             }
         }
-        if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
-            CfClearanceAuthority.noteChallenged(carriedCf)
+        if (decision.invalidateClearance && status != 429) {
+            val roundMatches = verifyRoundAtDispatch == null ||
+                NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
+            val cleanDispatchedCf = dispatchedCf?.trim()?.takeIf { it.isNotEmpty() }
+            val ticketMatches = cleanDispatchedCf != null && (carriedCf.isNullOrBlank() || carriedCf == cleanDispatchedCf)
+            if (roundMatches && ticketMatches) {
+                CfClearanceAuthority.noteChallenged(cleanDispatchedCf)
+            }
         }
         val last = lastBackgroundChallengeLogAtMs.get()
         if (now - last >= 30_000L && lastBackgroundChallengeLogAtMs.compareAndSet(last, now)) {
@@ -5787,16 +5894,36 @@ object LinuxDoRepository {
                             if (isForegroundRequest && writeResult.first != 429) {
                                 NetworkPolicyEngine.noteForegroundWriteChallenge()
                             }
-                            noteChallengeHit(status = writeResult.first)
+                            noteChallengeHit(
+                                status = writeResult.first,
+                                dispatchedCf = cfAtDispatch,
+                                verifyRoundAtDispatch = verifyRoundAtDispatch
+                            )
                         } else {
-                            noteBackgroundChallenge(method, url, writeResult.first, lastWebViewDiagSink, mergedHeaders)
+                            noteBackgroundChallenge(
+                                method,
+                                url,
+                                writeResult.first,
+                                lastWebViewDiagSink,
+                                mergedHeaders,
+                                dispatchedCf = cfAtDispatch,
+                                verifyRoundAtDispatch = verifyRoundAtDispatch
+                            )
                         }
                     }
                 } else if (writeIsCfChallenge && !isLocalPausedVerificationResponse(writeResult?.second)) {
                     if (!isForegroundRequest) {
                         // Android platform bridge intentionally skips background challenges; track them here so stale
                         // clearances are falsified and background notification drains pause instead of looping every ~4.6s.
-                        noteBackgroundChallenge(method, url, writeResult.first, lastWebViewDiagSink, mergedHeaders)
+                        noteBackgroundChallenge(
+                            method,
+                            url,
+                            writeResult.first,
+                            lastWebViewDiagSink,
+                            mergedHeaders,
+                            dispatchedCf = cfAtDispatch,
+                            verifyRoundAtDispatch = verifyRoundAtDispatch
+                        )
                     } else if (writeResult.first != 429 &&
                         NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
                     ) {
@@ -5815,8 +5942,7 @@ object LinuxDoRepository {
                     challengeBlockedUntilMs.set(0L)
                     challenge429Streak.set(0)
                     NetworkPolicyEngine.timeoutBlackholeDetector.noteHealthyResponse()
-                    if (!NetworkPolicyEngine.cf429Classifier.isBackingOff() &&
-                        !NetworkPolicyEngine.cf429Classifier.hasPendingRead() &&
+                    if (!NetworkPolicyEngine.cf429Classifier.isBackingOffOrHasPendingRead() &&
                         (!isSilentTiming || !NetworkPolicyEngine.verifyCoordinator.hasUnresolvedIneffectiveClearance())
                     ) {
                         val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
@@ -5890,9 +6016,21 @@ object LinuxDoRepository {
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
                             if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
-                                noteChallengeHit(status = candidate.first)
+                                noteChallengeHit(
+                                    status = candidate.first,
+                                    dispatchedCf = cfAtDispatch,
+                                    verifyRoundAtDispatch = verifyRoundAtDispatch
+                                )
                             } else {
-                                noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
+                                noteBackgroundChallenge(
+                                    method,
+                                    url,
+                                    candidate.first,
+                                    lastWebViewDiagSink,
+                                    mergedHeaders,
+                                    dispatchedCf = cfAtDispatch,
+                                    verifyRoundAtDispatch = verifyRoundAtDispatch
+                                )
                             }
                         }
                     } else {
@@ -5906,7 +6044,15 @@ object LinuxDoRepository {
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
                             if (!isForegroundRequest) {
-                                noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
+                                noteBackgroundChallenge(
+                                    method,
+                                    url,
+                                    candidate.first,
+                                    lastWebViewDiagSink,
+                                    mergedHeaders,
+                                    dispatchedCf = cfAtDispatch,
+                                    verifyRoundAtDispatch = verifyRoundAtDispatch
+                                )
                             } else if (candidate.first != 429 &&
                                 NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
                             ) {
@@ -5944,8 +6090,7 @@ object LinuxDoRepository {
                             (cfSnap.challenged != null && !cfSnap.hasHealthyIncumbent) ||
                                 NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge()
                         if (!hasIneffectiveBreaker && !hasChallengedClearance &&
-                            !NetworkPolicyEngine.cf429Classifier.isBackingOff() &&
-                            !NetworkPolicyEngine.cf429Classifier.hasPendingRead()) {
+                            !NetworkPolicyEngine.cf429Classifier.isBackingOffOrHasPendingRead()) {
                             NetworkPolicyEngine.verifyCoordinator.resetOnHealthyResponse()
                             if (!NetworkPolicyEngine.isProactiveVerifySnoozed() &&
                                 (cfSnap.hasHealthyIncumbent || isForegroundRequest)
@@ -6057,7 +6202,13 @@ object LinuxDoRepository {
                     var status = response.status.value
                     var (text, cfMitigated, cfRay) = decorateOkHttpChallengeBody(status, response.headers, response.bodyAsText())
                     if (!isSilentTiming && status == 429 && !NetworkRecoveryPolicy.enabled) noteRateLimitHit()
-                    if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) noteChallengeHit()
+                    if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) {
+                        noteChallengeHit(
+                            status = status,
+                            dispatchedCf = cfAtDispatch,
+                            verifyRoundAtDispatch = verifyRoundAtDispatch
+                        )
+                    }
                     if (isMutation && status in setOf(403, 422) && !looksLikeCloudflareChallenge(text) && text.contains("CSRF", ignoreCase = true) && hasWebCookie) {
                         val freshCsrf = fetchCsrfTokenViaSharedClient(forceRefresh = true)
                         if (!freshCsrf.isNullOrBlank()) {
@@ -6073,7 +6224,13 @@ object LinuxDoRepository {
                             text = decorated.first
                             cfMitigated = decorated.second
                             cfRay = decorated.third
-                            if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) noteChallengeHit()
+                            if (isForegroundRequest && status != 429 && looksLikeCloudflareChallengeResponse(status, text)) {
+                                noteChallengeHit(
+                                    status = status,
+                                    dispatchedCf = cfAtDispatch,
+                                    verifyRoundAtDispatch = verifyRoundAtDispatch
+                                )
+                            }
                         }
                     }
                     // 若携带 Discourse-Logged-In 头遭遇非 Cloudflare 403（例如 Cookie 过期被 Discourse check_xhr 拦截），
@@ -6093,7 +6250,13 @@ object LinuxDoRepository {
                         }
                         val retryStatus = retryResponse.status.value
                         val retryDecorated = decorateOkHttpChallengeBody(retryStatus, retryResponse.headers, retryResponse.bodyAsText())
-                        if (isForegroundRequest && retryStatus != 429 && looksLikeCloudflareChallengeResponse(retryStatus, retryDecorated.first)) noteChallengeHit()
+                        if (isForegroundRequest && retryStatus != 429 && looksLikeCloudflareChallengeResponse(retryStatus, retryDecorated.first)) {
+                            noteChallengeHit(
+                                status = retryStatus,
+                                dispatchedCf = cfAtDispatch,
+                                verifyRoundAtDispatch = verifyRoundAtDispatch
+                            )
+                        }
                         if (isExpectedResponse(retryStatus, retryDecorated.first) ||
                             (NetworkRecoveryPolicy.enabled && retryStatus == 429)) {
                             response = retryResponse

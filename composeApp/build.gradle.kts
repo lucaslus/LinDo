@@ -1,4 +1,3 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -8,26 +7,6 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
-}
-
-// Keep dependency metadata intact and select the same patched artifact for
-// Kotlin's JAR artifact views, tests and the native packager. Android never opts in.
-if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-    val macInputPatched = Attribute.of("lindo.macInputPatched", Boolean::class.javaObjectType)
-    dependencies.attributesSchema.attribute(macInputPatched)
-    dependencies.artifactTypes.getByName("jar").attributes.attribute(macInputPatched, false)
-    dependencies.registerTransform(do_.linux.lindo.buildlogic.MacComposeInputPatch::class) {
-        from.attribute(macInputPatched, false)
-        to.attribute(macInputPatched, true)
-    }
-    // Opt in once Kotlin has created the JVM compilation configurations.
-    afterEvaluate {
-        configurations.matching {
-            it.name.startsWith("desktop") && it.name.endsWith("Classpath")
-        }.configureEach {
-            attributes.attribute(macInputPatched, true)
-        }
-    }
 }
 
 kotlin {
@@ -88,10 +67,11 @@ kotlin {
             implementation(libs.coil.gif)
         }
 
+        // Headless JVM UI test harness for shared Android Compose UI (`:composeApp:desktopTest`).
+        // The production Desktop product is 100% `desktop-tauri` (legacy Compose Desktop app retired).
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
-            implementation("net.java.dev.jna:jna:5.17.0")
         }
 
         desktopTest.dependencies {
@@ -131,8 +111,8 @@ android {
         manifestPlaceholders["appLabel"] = previewLabel
         minSdk = 24
         targetSdk = 36
-        versionCode = 231
-        versionName = "1.1.76"
+        versionCode = 232
+        versionName = "1.1.77-beta.1"
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -193,49 +173,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.4")
 }
 
-compose.desktop {
-    application {
-        mainClass = "do_.linux.lindo.MainKt"
-        // Native JNA entry points and the versioned Compose input bridge must retain their names.
-        // The packaged release uses the same verified bytecode as desktop tests.
-        if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-            buildTypes.release.proguard.isEnabled.set(false)
-        }
-        jvmArgs += buildList {
-            add("-XX:+IgnoreUnrecognizedVMOptions")
-            add("-XX:+UseZGC")
-            add("-XX:+ZGenerational")
-            add("-Dskiko.vsync.enabled=true")
-            add("-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=false")
-            add("-Dskiko.rendering.windows.waitForVsyncOnRedrawImmediately=false")
-            add("-Dskiko.gpu.resourceCacheLimit=268435456")
-            add("-Dfile.encoding=UTF-8")
-            if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-                add("-Dsun.java2d.metal=true")
-                add("-Dapple.awt.application.name=Lindo")
-                add("-Dapple.awt.enableTemplateImages=true")
-            }
-        }
-    }
-}
-
-// Compile the native WebKit host into desktop resources. Android never packages it.
-if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-    val webKitResources = layout.buildDirectory.dir("generated/webkitResources")
-    val buildMacWebKit by tasks.registering(Exec::class) {
-        val source = file("src/desktopMain/native/LindoWebView.m")
-        val output = webKitResources.map { it.file("native/libLindoWebView.dylib") }
-        inputs.file(source)
-        outputs.file(output)
-        doFirst { output.get().asFile.parentFile.mkdirs() }
-        commandLine("xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-fblocks", "-O2",
-            "-mmacosx-version-min=11.0", "-framework", "Cocoa", "-framework", "WebKit",
-            source.absolutePath, "-o", output.get().asFile.absolutePath)
-    }
-    kotlin.sourceSets.getByName("desktopMain").resources.srcDir(webKitResources)
-    tasks.named("desktopProcessResources") { dependsOn(buildMacWebKit) }
-}
-
 // Build host crates/lindo-core shared library automatically before JVM unit/desktop tests
 // so NativeLindoCoreBridge is ALWAYS loaded with zero Kotlin fallback drift.
 val buildHostLindoCore by tasks.registering(Exec::class) {
@@ -270,9 +207,93 @@ val buildHostLindoCore by tasks.registering(Exec::class) {
     if (currentPath.isNotEmpty() && !currentPath.contains(extraBin)) {
         environment("PATH", "$extraBin${File.pathSeparator}$currentPath")
     }
-    commandLine(cargoBin, "build", "--manifest-path", cargoManifest.absolutePath, "--locked", "--lib")
+    val cargoTargetDir = rootProject.file("crates/lindo-core/target")
+    commandLine(
+        cargoBin,
+        "build",
+        "--manifest-path",
+        cargoManifest.absolutePath,
+        "--target-dir",
+        cargoTargetDir.absolutePath,
+        "--locked",
+        "--lib"
+    )
 }
 
 tasks.matching { it.name == "testDebugUnitTest" || it.name == "desktopTest" }.configureEach {
     dependsOn(buildHostLindoCore)
+}
+
+fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>) =
+    tasks.register(taskName) {
+        val jniRoot = project.file("src/androidMain/jniLibs")
+        val requiredSymbol = "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync"
+            .encodeToByteArray()
+        val injectedAbis = project.findProperty("android.injected.build.abi")
+            ?.toString()
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        doLast {
+            val abisToCheck = if (taskName == "verifyAndroidDebugJniLibs" && injectedAbis.isNotEmpty()) {
+                requiredAbis.filter { it in injectedAbis }.ifEmpty { requiredAbis }
+            } else {
+                requiredAbis
+            }
+            for (abi in abisToCheck) {
+                val soFile = File(jniRoot, "$abi/liblindo_ech.so")
+                if (!soFile.isFile || soFile.length() < 1_000_000L) {
+                    throw GradleException(
+                        "Missing or truncated Android native library ${soFile.path}. " +
+                            "Run `./scripts/build_android_ech.sh` before building Android APK."
+                    )
+                }
+                val bytes = soFile.readBytes()
+                var found = false
+                val limit = bytes.size - requiredSymbol.size
+                var i = 0
+                while (i <= limit) {
+                    if (bytes[i] == requiredSymbol[0]) {
+                        var match = true
+                        var j = 1
+                        while (j < requiredSymbol.size) {
+                            if (bytes[i + j] != requiredSymbol[j]) {
+                                match = false
+                                break
+                            }
+                            j++
+                        }
+                        if (match) {
+                            found = true
+                            break
+                        }
+                    }
+                    i++
+                }
+                if (!found) {
+                    throw GradleException(
+                        "Stale Android native library ${soFile.path} is missing JNI symbol " +
+                            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync. " +
+                            "Rebuild with `./scripts/build_android_ech.sh`."
+                    )
+                }
+            }
+        }
+    }
+
+val verifyAndroidDebugJniLibs = registerAndroidJniLibsPreflight(
+    "verifyAndroidDebugJniLibs",
+    listOf("arm64-v8a", "x86_64")
+)
+val verifyAndroidReleaseJniLibs = registerAndroidJniLibsPreflight(
+    "verifyAndroidReleaseJniLibs",
+    listOf("arm64-v8a")
+)
+
+tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
+    dependsOn(verifyAndroidDebugJniLibs)
+}
+tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach {
+    dependsOn(verifyAndroidReleaseJniLibs)
 }

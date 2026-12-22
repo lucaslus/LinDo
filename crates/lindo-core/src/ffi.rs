@@ -20,13 +20,14 @@ use crate::legacy::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::HashMap;
 use crate::sync::SafeMutex;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 fn sanitize_cstring(s: &str) -> CString {
     if s.as_bytes().contains(&0) {
@@ -34,6 +35,13 @@ fn sanitize_cstring(s: &str) -> CString {
     } else {
         CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
     }
+}
+
+fn sanitize_cstring_owned(mut s: String) -> CString {
+    if s.as_bytes().contains(&0) {
+        s = s.replace('\0', "");
+    }
+    CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
 }
 
 #[inline]
@@ -58,27 +66,72 @@ struct SendUserCtx(*mut c_void);
 unsafe impl Send for SendUserCtx {}
 unsafe impl Sync for SendUserCtx {}
 
+thread_local! {
+    static IN_FFI_HOST_CALLBACK: Cell<usize> = const { Cell::new(0) };
+}
+
 struct FfiCallbacks {
     user_ctx: SendUserCtx,
     event_cb: LindoCoreEventCallback,
     open_url_cb: Option<LindoCoreOpenUrlCallback>,
+    generation: u64,
+    in_flight_by_gen: HashMap<u64, usize>,
 }
 
 struct NativeFfiHost {
-    callbacks: SafeMutex<FfiCallbacks>,
+    callbacks: Mutex<FfiCallbacks>,
+    callbacks_cvar: Condvar,
     app_version: Option<String>,
     foreground_visible: AtomicBool,
     engine: Arc<BridgeEngine>,
 }
 
+struct InFlightFfiCallbackGuard<'a> {
+    host: &'a NativeFfiHost,
+    generation: u64,
+}
+
+impl Drop for InFlightFfiCallbackGuard<'_> {
+    fn drop(&mut self) {
+        IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get().saturating_sub(1)));
+        let mut guard = self
+            .host
+            .callbacks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(cnt) = guard.in_flight_by_gen.get_mut(&self.generation) {
+            *cnt = cnt.saturating_sub(1);
+            if *cnt == 0 {
+                guard.in_flight_by_gen.remove(&self.generation);
+                self.host.callbacks_cvar.notify_all();
+            }
+        }
+    }
+}
+
 impl NativeFfiHost {
-    fn invoke_callback(&self, call_id: u64, event_or_error: Option<&str>, payload_json: &str) {
+    fn invoke_callback_owned(
+        &self,
+        call_id: u64,
+        event_or_error: Option<&str>,
+        payload_json: String,
+    ) {
         let evt_c = event_or_error.map(sanitize_cstring);
-        let payload_c = sanitize_cstring(payload_json);
+        let payload_c = sanitize_cstring_owned(payload_json);
         let evt_ptr = evt_c.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-        let (cb, ctx) = {
-            let guard = self.callbacks.lock().unwrap();
-            (guard.event_cb, guard.user_ctx.0)
+        let (cb, ctx, _guard) = {
+            let mut guard = self.callbacks.lock().unwrap_or_else(|p| p.into_inner());
+            let gen = guard.generation;
+            *guard.in_flight_by_gen.entry(gen).or_insert(0) += 1;
+            IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get().saturating_add(1)));
+            (
+                guard.event_cb,
+                guard.user_ctx.0,
+                InFlightFfiCallbackGuard {
+                    host: self,
+                    generation: gen,
+                },
+            )
         };
         cb(ctx, call_id, evt_ptr, payload_c.as_ptr());
     }
@@ -87,19 +140,29 @@ impl NativeFfiHost {
 impl CoreHostBackend for NativeFfiHost {
     fn emit_json(&self, event: &str, payload: Value) {
         let text = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
-        self.invoke_callback(0, Some(event), &text);
+        self.invoke_callback_owned(0, Some(event), text);
     }
 
     fn open_external_url(&self, url: &str) -> Result<(), String> {
-        let (open_url_cb, ctx) = {
-            let guard = self.callbacks.lock().unwrap();
-            (guard.open_url_cb, guard.user_ctx.0)
-        };
-        let Some(cb) = open_url_cb else {
-            return Err("未配置系统浏览器打开回调".to_string());
+        let (open_url_cb, ctx, _guard) = {
+            let mut guard = self.callbacks.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(cb) = guard.open_url_cb else {
+                return Err("未配置系统浏览器打开回调".to_string());
+            };
+            let gen = guard.generation;
+            *guard.in_flight_by_gen.entry(gen).or_insert(0) += 1;
+            IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get().saturating_add(1)));
+            (
+                cb,
+                guard.user_ctx.0,
+                InFlightFfiCallbackGuard {
+                    host: self,
+                    generation: gen,
+                },
+            )
         };
         let url_c = CString::new(url).map_err(|_| "无效的授权链接".to_string())?;
-        let rc = cb(ctx, url_c.as_ptr());
+        let rc = open_url_cb(ctx, url_c.as_ptr());
         if rc == 0 {
             Ok(())
         } else {
@@ -133,6 +196,7 @@ impl CoreHostBackend for NativeFfiHost {
 }
 
 static NATIVE_FFI_HOST: OnceLock<Arc<NativeFfiHost>> = OnceLock::new();
+static START_INIT_LOCK: SafeMutex<()> = SafeMutex::new(());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +252,16 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn optional_cstr_checked(ptr: *const c_char) -> Result<Option<String>, ()> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map(|s| Some(s.to_string()))
+        .map_err(|_| ())
+}
+
 #[no_mangle]
 pub extern "C" fn lindo_core_start(
     app_data_dir_utf8: *const c_char,
@@ -200,19 +274,43 @@ pub extern "C" fn lindo_core_start(
         let Some(event_cb) = event_cb else {
             return -1;
         };
+        // Reject re-entrant calls from inside an active FFI callback BEFORE acquiring
+        // START_INIT_LOCK so cross-thread quiesce can never deadlock and the host cannot
+        // mistakenly free a `user_ctx` still live on the callback stack.
+        if IN_FFI_HOST_CALLBACK.with(|d| d.get() > 0) {
+            return -4;
+        }
+        let _init_guard = START_INIT_LOCK.lock().unwrap();
         if let Some(existing) = NATIVE_FFI_HOST.get() {
-            let mut guard = existing.callbacks.lock().unwrap();
+            let mut guard = existing.callbacks.lock().unwrap_or_else(|p| p.into_inner());
+            let prev_gen = guard.generation;
             guard.user_ctx = SendUserCtx(user_ctx);
             guard.event_cb = event_cb;
             guard.open_url_cb = open_url_cb;
+            guard.generation = prev_gen.saturating_add(1);
+            while guard
+                .in_flight_by_gen
+                .iter()
+                .any(|(&g, &cnt)| g <= prev_gen && cnt > 0)
+            {
+                guard = existing
+                    .callbacks_cvar
+                    .wait(guard)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
             return 0;
         }
-        if let Some(dir) = cstr_to_string(app_data_dir_utf8)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            set_lindo_home_dir(PathBuf::from(dir));
+        if app_data_dir_utf8.is_null() {
+            return -2;
         }
+        let Ok(raw_dir) = unsafe { CStr::from_ptr(app_data_dir_utf8) }.to_str() else {
+            return -3;
+        };
+        let clean_dir = raw_dir.trim();
+        if clean_dir.is_empty() {
+            return -2;
+        }
+        set_lindo_home_dir(PathBuf::from(clean_dir));
         let rt_handle = ensure_tokio_runtime_handle();
         register_tokio_handle(rt_handle);
 
@@ -223,11 +321,14 @@ pub extern "C" fn lindo_core_start(
             .filter(|s| !s.is_empty());
 
         let ffi_host = Arc::new(NativeFfiHost {
-            callbacks: SafeMutex::new(FfiCallbacks {
+            callbacks: Mutex::new(FfiCallbacks {
                 user_ctx: SendUserCtx(user_ctx),
                 event_cb,
                 open_url_cb,
+                generation: 1,
+                in_flight_by_gen: HashMap::new(),
             }),
+            callbacks_cvar: Condvar::new(),
             app_version,
             foreground_visible: AtomicBool::new(true),
             engine,
@@ -306,13 +407,63 @@ fn verify_account_mutation_guard(
     Ok(())
 }
 
-async fn dispatch_ffi_command(
+async fn dispatch_ffi_command_json(
     host: &CoreHostHandle,
     engine: &Arc<BridgeEngine>,
     cmd: &str,
     args: Value,
-) -> Result<Value, String> {
-    dispatch_ffi_command_with_state_path(host, engine, cmd, args, &tauri_state_path()).await
+) -> Result<String, String> {
+    // Fast-path large response payloads directly to JSON strings without allocating an intermediate
+    // `serde_json::Value` DOM tree.
+    match cmd {
+        "site_request" => {
+            let parsed: SiteRequestArgs = serde_json::from_value(args)
+                .map_err(|e| format!("invalid site_request args: {e}"))?;
+            let resp = engine
+                .request_for_session(
+                    host,
+                    &parsed.url,
+                    &parsed.method,
+                    parsed.form,
+                    parsed.headers,
+                    parsed.expected_session.as_ref(),
+                )
+                .await?;
+            serde_json::to_string(&resp).map_err(|e| e.to_string())
+        }
+        "site_upload" => {
+            let parsed: SiteUploadArgs = serde_json::from_value(args)
+                .map_err(|e| format!("invalid site_upload args: {e}"))?;
+            let resp = engine
+                .upload(
+                    host,
+                    &parsed.filename,
+                    &parsed.mime,
+                    &parsed.data_base64,
+                    parsed.expected_session.as_ref(),
+                    parsed.upload_type.as_deref(),
+                    parsed.upload_id.as_deref(),
+                )
+                .await?;
+            serde_json::to_string(&resp).map_err(|e| e.to_string())
+        }
+        "site_fetch_media" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
+            let media = engine.fetch_media(url).await?;
+            serde_json::to_string(&media).map_err(|e| e.to_string())
+        }
+        _ => {
+            let val = dispatch_ffi_command_with_state_path(
+                host,
+                engine,
+                cmd,
+                args,
+                &tauri_state_path(),
+            )
+            .await?;
+            serde_json::to_string(&val).map_err(|e| e.to_string())
+        }
+    }
 }
 
 async fn dispatch_ffi_command_with_state_path(
@@ -717,7 +868,7 @@ async fn dispatch_ffi_command_with_state_path(
             let count = args.get("count").and_then(Value::as_i64).unwrap_or(0) as i32;
             let chat_unread = args.get("chatUnread").and_then(Value::as_i64).map(|v| v as i32);
             let safe = count.max(0);
-            let total = {
+            let (total, epoch) = {
                 let mut st = engine.state.lock().unwrap();
                 verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
                 let changed = st.unread_notifications != safe;
@@ -736,9 +887,9 @@ async fn dispatch_ffi_command_with_state_path(
                     snapshot_active_account_state(&mut st);
                     let _ = try_save_state_to_path(&st, state_path);
                 }
-                safe.saturating_add(chat_count)
+                (safe.saturating_add(chat_count), BridgeEngine::next_dock_badge_epoch())
             };
-            engine.set_dock_badge(total).await;
+            engine.set_dock_badge_with_epoch(total, epoch).await;
             Ok(Value::Null)
         }
         other => Err(format!("unknown lindo_core command: {other}")),
@@ -752,6 +903,9 @@ pub extern "C" fn lindo_core_invoke(
     args_json_utf8: *const c_char,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if call_id == 0 {
+            return -4;
+        }
         let (Some(ffi_host), Some(host_handle)) =
             (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
         else {
@@ -760,36 +914,71 @@ pub extern "C" fn lindo_core_invoke(
         let Some(cmd) = cstr_to_string(cmd_utf8) else {
             return -2;
         };
-        let args: Value = match cstr_to_string(args_json_utf8) {
-            None => json!({}),
-            Some(raw) if raw.trim().is_empty() => json!({}),
-            Some(raw) => match serde_json::from_str(&raw) {
+        let args: Value = match optional_cstr_checked(args_json_utf8) {
+            Err(()) => return -3,
+            Ok(None) => json!({}),
+            Ok(Some(raw)) if raw.trim().is_empty() => json!({}),
+            Ok(Some(raw)) => match serde_json::from_str(&raw) {
                 Ok(val) => val,
-                Err(err) => {
-                    ffi_host.invoke_callback(
-                        call_id,
-                        Some(&format!("invalid args_json: {err}")),
-                        "null",
-                    );
-                    return -3;
-                }
+                Err(_) => return -3,
             },
         };
 
         spawn_async(async move {
-            match dispatch_ffi_command(&host_handle, &ffi_host.engine, &cmd, args).await {
-                Ok(val) => {
-                    let text = serde_json::to_string(&val).unwrap_or_else(|_| "null".to_string());
-                    ffi_host.invoke_callback(call_id, None, &text);
+            let engine = Arc::clone(&ffi_host.engine);
+            let outcome = tokio::spawn(async move {
+                dispatch_ffi_command_json(&host_handle, &engine, &cmd, args).await
+            })
+            .await;
+            match outcome {
+                Ok(Ok(text)) => {
+                    ffi_host.invoke_callback_owned(call_id, None, text);
                 }
-                Err(err) => {
-                    ffi_host.invoke_callback(call_id, Some(&err), "null");
+                Ok(Err(err)) => {
+                    ffi_host.invoke_callback_owned(call_id, Some(&err), "null".to_string());
+                }
+                Err(join_err) => {
+                    ffi_host.invoke_callback_owned(
+                        call_id,
+                        Some(&format!("internal async panic: {join_err}")),
+                        "null".to_string(),
+                    );
                 }
             }
         });
         0
     }))
     .unwrap_or(-99)
+}
+
+pub(crate) fn notify_ffi_host_network_changed(snapshot: Option<String>) {
+    let native_sig = snapshot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            serde_json::from_str::<Value>(raw)
+                .ok()
+                .and_then(|v| {
+                    v.get("signature")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| raw.to_string())
+        })
+        .unwrap_or_default();
+    if let (Some(ffi_host), Some(host_handle)) =
+        (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
+    {
+        spawn_async(async move {
+            ffi_host
+                .engine
+                .on_network_changed(&host_handle, &native_sig)
+                .await;
+        });
+    }
 }
 
 #[no_mangle]
@@ -2171,6 +2360,31 @@ mod tests {
             .await;
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reentrant_lindo_core_start_inside_callback_returns_minus4_without_deadlock() {
+        extern "C" fn dummy_cb(
+            _user_ctx: *mut c_void,
+            _call_id: u64,
+            _event_or_error: *const c_char,
+            _payload_json: *const c_char,
+        ) {
+        }
+
+        // Simulate being inside an active FFI callback on the current thread.
+        IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get() + 1));
+        let dir_c = CString::new("/tmp/lindo-reentrant-test").unwrap();
+        let ver_c = CString::new("1.1.77-test").unwrap();
+        let rc = lindo_core_start(
+            dir_c.as_ptr(),
+            ver_c.as_ptr(),
+            std::ptr::null_mut(),
+            Some(dummy_cb),
+            None,
+        );
+        IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get().saturating_sub(1)));
+        assert_eq!(rc, -4);
     }
 }
 

@@ -512,6 +512,9 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 }
             }
             MAIN_STATUS.store(code.max(0) as u64, Ordering::Release);
+            if code != 404 {
+                BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
+            }
             DOCUMENT_PENDING.store(false, Ordering::Release);
             BRIDGE_LOADING.store(false, Ordering::Release);
             if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
@@ -1194,9 +1197,15 @@ pub async fn native_call(
             } else {
                 crate::bridge::windows_navigation_notice(nav_error, lindo_ech::proxy::recent_forum_proxy_stage())
             };
+            let current_url = app
+                .get_webview_window(BRIDGE_WINDOW_LABEL)
+                .and_then(|wv| wv.url().ok())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
+                "url": current_url,
                 "navigationErrorCode": nav_error,
                 "error": error,
                 "documentPending": pending,
@@ -1556,7 +1565,16 @@ pub async fn native_call(
         }
         "setVerifyMask" => {
             // Never inject overlay DOM nodes into Cloudflare `/challenge` documents on Windows WebView2:
-            // keep the Turnstile document 100% authentic and untouched.
+            // keep the Turnstile document 100% authentic and untouched. Once origin `/challenge` 404 is
+            // reached (post-Turnstile), hide the native window immediately while CookieManager settles
+            // without resetting `CHALLENGE` or entering low-memory mode.
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let origin_reached = params.get("originReached").and_then(|v| v.as_bool()).unwrap_or(false);
+            if visible && origin_reached {
+                if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                    let _ = wv.hide();
+                }
+            }
             Ok(json!({}))
         }
         _ => Err(format!("Unsupported bridge command: {method}")),

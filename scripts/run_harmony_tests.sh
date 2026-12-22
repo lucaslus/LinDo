@@ -287,9 +287,12 @@ run_device_free() {
 
   t_start="$(python3 -c 'import time; print(int(time.time()*1000))')"
 
-  echo "=== [Layer 3a] Running native-ech Cargo Unit Tests ==="
+  echo "=== [Layer 3a] Running native-ech & lindo-core Cargo Unit/BDD Tests ==="
   cargo_log="$(mktemp /tmp/lindo-harmony-cargo-test.XXXXXX)"
-  "$cargo_bin" test --manifest-path "$ROOT_DIR/native-ech/Cargo.toml" 2>&1 | tee "$cargo_log"
+  {
+    "$cargo_bin" test --manifest-path "$ROOT_DIR/native-ech/Cargo.toml" --locked
+    "$cargo_bin" test --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib --tests
+  } 2>&1 | tee "$cargo_log"
   cargo_passed="$(python3 - "$cargo_log" <<'PYCARGO'
 import re, sys
 from pathlib import Path
@@ -350,8 +353,7 @@ PYL3
   echo "=== [Layer 1] Running Real ArkUI Previewer Multi-Form-Factor & UX Audit ==="
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-previewer-ui.mjs"
 
-  echo "=== [Layer 5] Building Signed HAPs & Running CodeLinter / ELF / ACL Gates ==="
-  build_ohostest_haps
+  echo "=== [Layer 5] Running CodeLinter / Native ELF / Rawfile / ACL Static Gates (AppTest, no HAP build) ==="
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-static-gates.mjs"
 
   echo "=== Generating Aggregated Device-Free Verification Report ==="

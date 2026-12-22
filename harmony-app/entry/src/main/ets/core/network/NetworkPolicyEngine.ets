@@ -262,7 +262,7 @@ export class BackgroundChallengeTracker {
       this.rustHandle = Math.floor(HarmonyRustSync.callNum(
         'ug_bg_tracker_create',
         HarmonyRustSync.scopedPrefix() +
-          ',"staleResetWindowMs":180000,"readWaveWindowMs":25000,"writeBypassesHealthyClearance":true}',
+          ',"staleResetWindowMs":180000,"readWaveWindowMs":25000,"writeBypassesHealthyClearance":false}',
         0
       ));
     }
@@ -320,15 +320,7 @@ export class BackgroundChallengeTracker {
     }
     if (isWrite) {
       this.consecutiveWriteHits += 1;
-      return new BackgroundChallengeDecision(
-        false,
-        true,
-        this.readWaves + this.consecutiveWriteHits,
-        this.consecutiveWriteHits,
-        (this.readWaves + this.consecutiveWriteHits) >= 2
-      );
-    }
-    if (this.lastReadWaveAtMs === 0 || (nowMs - this.lastReadWaveAtMs) >= BackgroundChallengeTracker.READ_WAVE_COOLDOWN_MS) {
+    } else if (this.lastReadWaveAtMs === 0 || (nowMs - this.lastReadWaveAtMs) >= BackgroundChallengeTracker.READ_WAVE_COOLDOWN_MS) {
       this.readWaves += 1;
       this.lastReadWaveAtMs = nowMs;
     }
@@ -482,6 +474,15 @@ export class ChallengeLoopDetector {
       this.loopActive = true;
     }
     return this.loopActive;
+  }
+
+  noteBackgroundChallenge429(nowMs: number = Date.now()): void {
+    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
+      HarmonyRustSync.callBool('ug_loop_note_challenge_429', this.loopArgs(nowMs) + ',"background":true}');
+      return;
+    }
+    this.prune(nowMs);
+    this.challenge429TimesMs.push(nowMs);
   }
 
   isLoopDetected(nowMs: number = Date.now()): boolean {
@@ -646,7 +647,7 @@ export class AdaptiveTokenBucket {
   constructor(
     initialRate: number = 2.0,
     minRate: number = 0.5,
-    maxRate: number = 4.2,
+    maxRate: number = 2.0,
     maxBurst: number = 4.5,
     useScopeSingleton: boolean = false,
     scopeBucketName: string = 'api'
@@ -1270,8 +1271,10 @@ export class NetworkPolicyEngine {
 
   private static readonly pacer: SlidingWindowPacer = new SlidingWindowPacer(6, 3000, true);
   private static readonly echDirectMicroPacer: EchDirectMicroPacer = new EchDirectMicroPacer(3, 6000, 280, 1400, true);
-  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.2, 6.0, true, 'api');
+  private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 2.0, 6.0, true, 'api');
   private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0, true, 'media');
+  private static bgPacerNextSlotMs: number = 0;
+  private static bgPacerLastFgAtMs: number = 0;
   private static readonly priorityGate: PriorityGate = new PriorityGate(3, 1, 4000);
   private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier(true);
   static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector(true);
@@ -1339,15 +1342,27 @@ export class NetworkPolicyEngine {
     return NetworkPolicyEngine.priorityGate.acquire(priority);
   }
 
-  static async paceOutgoingRequest(isBackground: boolean, echDirectActive: boolean = false): Promise<void> {
+  static async paceOutgoingRequest(
+    isBackground: boolean,
+    echDirectActive: boolean = false,
+    isRead: boolean = true,
+    exemptBgPacer: boolean = false
+  ): Promise<void> {
     const now: number = Date.now();
+    const useBgPacer: boolean = isBackground && isRead && !exemptBgPacer;
     if (LindoCoreSyncDispatcher.hasInvoker()) {
+      if (!isBackground && isRead) {
+        HarmonyRustSync.callBool(
+          'ug_bg_pacer_note_fg',
+          HarmonyRustSync.scopedPrefix() + ',"handle":0,"nowMs":' + HarmonyRustSync.encodeInt(now) + '}'
+        );
+      }
       const delayMs: number = Math.max(0, Math.floor(HarmonyRustSync.callNum(
         'ug_net_pace_outgoing_delay_ms',
         HarmonyRustSync.scopedPrefix() +
           ',"isBackground":' + (isBackground ? 'true' : 'false') +
           ',"echDirectActive":' + (echDirectActive ? 'true' : 'false') +
-          ',"includeBgPacer":false' +
+          ',"includeBgPacer":' + (useBgPacer ? 'true' : 'false') +
           ',"nowMs":' + HarmonyRustSync.encodeInt(now) + '}',
         0
       )));
@@ -1356,8 +1371,20 @@ export class NetworkPolicyEngine {
       }
       return;
     }
+    let bgPacerWait: number = 0;
+    if (!isBackground && isRead) {
+      NetworkPolicyEngine.bgPacerLastFgAtMs = now;
+    } else if (useBgPacer) {
+      const holdUntil: number = NetworkPolicyEngine.bgPacerLastFgAtMs > 0
+        ? NetworkPolicyEngine.bgPacerLastFgAtMs + 2_000
+        : 0;
+      const earliest: number = Math.max(now, NetworkPolicyEngine.bgPacerNextSlotMs, holdUntil);
+      const boundedSlot: number = Math.min(earliest, now + 4_500);
+      bgPacerWait = Math.max(0, boundedSlot - now);
+      NetworkPolicyEngine.bgPacerNextSlotMs = boundedSlot + 1_500;
+    }
     const pacerWait: number = NetworkPolicyEngine.pacer.reserveDelayMs(now);
-    const bucketCost: number = isBackground ? 1.0 : 0.85;
+    const bucketCost: number = 1.0;
     const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
     // 前台交互读（如点击打开帖子）不垫入后台预热累积的 ECH 微节流等待，仅记录发包槽位以保护后续后台突发
     const echMicroWait: number = isBackground
@@ -1366,7 +1393,7 @@ export class NetworkPolicyEngine {
     const short429Wait: number = NetworkPolicyEngine.fgChallenge429CooldownUntilMs > now
       ? Math.min(NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
       : 0;
-    const delayMs: number = Math.max(pacerWait, bucketWait, echMicroWait, short429Wait);
+    const delayMs: number = Math.max(bgPacerWait, pacerWait, bucketWait, echMicroWait, short429Wait);
     if (delayMs > 0) {
       await NetworkPolicyEngine.sleepMs(delayMs);
     }
@@ -2167,6 +2194,8 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.echDirectMicroPacer.reset();
     NetworkPolicyEngine.tokenBucket.reset();
     NetworkPolicyEngine.mediaTokenBucket.reset();
+    NetworkPolicyEngine.bgPacerLastFgAtMs = 0;
+    NetworkPolicyEngine.bgPacerNextSlotMs = 0;
     NetworkPolicyEngine.resetReadRecoveryCanary();
   }
 
@@ -2185,6 +2214,8 @@ export class NetworkPolicyEngine {
       NetworkPolicyEngine.pacer.reset();
       NetworkPolicyEngine.echDirectMicroPacer.reset();
       NetworkPolicyEngine.tokenBucket.reset();
+      NetworkPolicyEngine.bgPacerLastFgAtMs = 0;
+      NetworkPolicyEngine.bgPacerNextSlotMs = 0;
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.challengeLoopDetector.reset();
       NetworkPolicyEngine.fgProbeExhausted = false;

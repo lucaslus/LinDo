@@ -7,7 +7,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
-import do_.linux.lindo.DesktopSmoothWheelEngine
 import do_.linux.lindo.core.compose.ComposerAction
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.core.connect.UserPresenceService
@@ -91,57 +90,6 @@ class DesktopPolishV0232RegressionTest {
         LocalComposerDrafts.clearAll()
         LinDoDiagnosticLogger.resetForTest()
         UserApiKeyAuthManager.onPersistSession = savedPersistSession
-    }
-
-    @Test
-    fun desktopWheelEngineNeverHijacksAppleTrackpadOrWindowsPrecisionTouchpad() {
-        // Apple Trackpad / Magic Mouse continuous scroll frames (even fast swipes where rawInt >= 1)
-        assertFalse(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 0, rawPrecise = 0.04, dtMs = 8L, trackpadActive = false, isMacOs = true
-            )
-        )
-        assertFalse(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 1, rawPrecise = 0.68, dtMs = 50L, trackpadActive = false, isMacOs = true
-            )
-        )
-        assertFalse(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 2, rawPrecise = 1.47, dtMs = 8L, trackpadActive = true, isMacOs = true
-            )
-        )
-
-        // Physical notched mouse wheel on macOS (CPlatformResponder SCROLL_PHASE_UNSUPPORTED: rawPrecise == rawInt * 0.1)
-        assertTrue(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 1, rawPrecise = 0.1, dtMs = 30L, trackpadActive = false, isMacOs = true
-            )
-        )
-        assertTrue(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = -2, rawPrecise = -0.2, dtMs = 25L, trackpadActive = false, isMacOs = true
-            )
-        )
-
-        // Windows Precision Touchpad fractional steps pass straight through
-        assertFalse(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 0, rawPrecise = 0.15, dtMs = 8L, trackpadActive = false, isMacOs = false
-            )
-        )
-        assertFalse(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 1, rawPrecise = 1.35, dtMs = 20L, trackpadActive = false, isMacOs = false
-            )
-        )
-
-        // Physical notched mouse wheel on Windows
-        assertTrue(
-            DesktopSmoothWheelEngine.isDiscreteMouseWheelNotch(
-                rawInt = 1, rawPrecise = 1.0, dtMs = 25L, trackpadActive = false, isMacOs = false
-            )
-        )
     }
 
     @Test

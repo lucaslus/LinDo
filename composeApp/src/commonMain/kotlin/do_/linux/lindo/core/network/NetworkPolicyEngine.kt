@@ -27,6 +27,41 @@ import kotlin.math.max
 
 private const val ANDROID_SCOPE = "android"
 
+private fun safeJniVoid(cmd: String, args: JsonObject = JsonObject(emptyMap())) {
+    if (!NativeLindoCoreBridge.loaded) return
+    runCatching { NativeLindoCoreBridge.callSync(cmd, args) }
+}
+
+private fun safeJniObject(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonObject {
+    if (!NativeLindoCoreBridge.loaded) return JsonObject(emptyMap())
+    return runCatching { NativeLindoCoreBridge.callSyncObject(cmd, args) }.getOrDefault(JsonObject(emptyMap()))
+}
+
+private fun safeJniBool(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Boolean = false): Boolean {
+    if (!NativeLindoCoreBridge.loaded) return default
+    return runCatching { NativeLindoCoreBridge.callSyncBool(cmd, args) }.getOrDefault(default)
+}
+
+private fun safeJniInt(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Int = 0): Int {
+    if (!NativeLindoCoreBridge.loaded) return default
+    return runCatching { NativeLindoCoreBridge.callSyncInt(cmd, args) }.getOrDefault(default)
+}
+
+private fun safeJniLong(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Long = 0L): Long {
+    if (!NativeLindoCoreBridge.loaded) return default
+    return runCatching { NativeLindoCoreBridge.callSyncLong(cmd, args) }.getOrDefault(default)
+}
+
+private fun safeJniNullableLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long? {
+    if (!NativeLindoCoreBridge.loaded) return null
+    return runCatching { NativeLindoCoreBridge.callSyncNullableLong(cmd, args) }.getOrNull()
+}
+
+private fun safeJniString(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: String = ""): String {
+    if (!NativeLindoCoreBridge.loaded) return default
+    return runCatching { NativeLindoCoreBridge.callSyncString(cmd, args) }.getOrDefault(default)
+}
+
 enum class VerifyPresentation(val level: Int) {
     SILENT(0),
     PILL(1),
@@ -84,7 +119,7 @@ sealed interface VerifyJoin {
  * 权威单飞过盾协调器：状态机由 `crates/lindo-core` 托管，Kotlin 仅持有协程 `CompletableDeferred` 与升舱监听。
  */
 class VerifyCoordinator private constructor(private val handleId: Long) {
-    constructor() : this(NativeLindoCoreBridge.callSyncLong("ug_verify_create"))
+    constructor() : this(safeJniLong("ug_verify_create"))
 
     companion object {
         const val MAX_FAILURES_BEFORE_COOLDOWN = 3
@@ -125,28 +160,28 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun recentPassRoundForReply(nowMs: Long = System.currentTimeMillis()): Long? =
-        NativeLindoCoreBridge.callSyncNullableLong(
+        safeJniNullableLong(
             "ug_verify_recent_pass_round_for_reply",
             baseArgs(nowMs)
         )
 
     @Synchronized
     fun hasUnresolvedIneffectiveClearance(nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_verify_has_unresolved_ineffective",
             baseArgs(nowMs)
         )
 
     @Synchronized
     fun isInCooldown(nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_verify_is_in_cooldown",
             baseArgs(nowMs)
         )
 
     @Synchronized
     fun clearCooldownForManualVerify() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_verify_clear_cooldown_manual",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -157,13 +192,13 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun recordManualVerifyCompleted(nowMs: Long = System.currentTimeMillis()): Long =
-        NativeLindoCoreBridge.callSyncLong("ug_verify_record_manual_completed", baseArgs(nowMs))
+        safeJniLong("ug_verify_record_manual_completed", baseArgs(nowMs))
 
     suspend fun awaitActiveFlightIfAny(upgradeTo: VerifyPresentation? = null): VerifyOutcome? {
         val deferred = synchronized(this) {
             val currentFlight = active ?: return null
             if (upgradeTo != null) {
-                val res = NativeLindoCoreBridge.callSyncObject(
+                val res = safeJniObject(
                     "ug_verify_upgrade_active",
                     buildJsonObject {
                         put("scope", ANDROID_SCOPE)
@@ -189,7 +224,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
         nowMs: Long = System.currentTimeMillis(),
         isPostPassReplay: Boolean = false
     ): VerifyJoin {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_verify_join_or_start",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -219,12 +254,21 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
                 round = res["round"]?.jsonPrimitive?.longOrNull ?: 0L
             )
             else -> {
-                val r = res["round"]?.jsonPrimitive?.longOrNull ?: 1L
-                val pres = AtomicInteger(requested.level)
-                val deferred = CompletableDeferred<VerifyOutcome>()
-                val flight = ActiveFlight(r, pres, deferred)
-                active = flight
-                VerifyJoin.Leader(r, pres, flight.listeners)
+                val existing = active
+                if (!NativeLindoCoreBridge.loaded && existing != null) {
+                    if (requested.level > existing.presentation.get()) {
+                        existing.presentation.set(requested.level)
+                        existing.listeners.forEach { runCatching { it(requested) } }
+                    }
+                    VerifyJoin.Follower(existing.round, existing.deferred)
+                } else {
+                    val r = res["round"]?.jsonPrimitive?.longOrNull ?: 1L
+                    val pres = AtomicInteger(requested.level)
+                    val deferred = CompletableDeferred<VerifyOutcome>()
+                    val flight = ActiveFlight(r, pres, deferred)
+                    active = flight
+                    VerifyJoin.Leader(r, pres, flight.listeners)
+                }
             }
         }
     }
@@ -259,18 +303,19 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
                 cooldownRemainMs = res["cooldownRemainMs"]?.jsonPrimitive?.longOrNull ?: 0L
             )
             return outcome
-        } catch (t: Throwable) {
-            // Ensure Rust's active_round never stays stranded if ug_verify_finish_flight failed.
+        } catch (_: Throwable) {
+            // Clear only Rust's active_round without wiping cooldowns/round counter or overriding MainActivity's result.
             runCatching {
                 NativeLindoCoreBridge.callSync(
-                    "ug_verify_reset_testing",
+                    "ug_verify_abort_active",
                     buildJsonObject {
                         put("scope", ANDROID_SCOPE)
                         put("handle", handleId)
+                        put("round", round)
                     }
                 )
             }
-            throw t
+            return outcome
         } finally {
             if (active === flight) {
                 active = null
@@ -281,7 +326,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun recordRoundFailure(round: Long?, nowMs: Long = System.currentTimeMillis()): Long =
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_verify_record_round_failure",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -293,7 +338,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun recordIneffectiveClearance(round: Long, nowMs: Long = System.currentTimeMillis()): Long =
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_verify_record_ineffective",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -305,7 +350,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun resetOnHealthyResponse() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_verify_reset_healthy",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -316,7 +361,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
 
     @Synchronized
     fun resetOnSessionChange(otpStartPassedRound: Long? = null) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_verify_reset_session",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -330,7 +375,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
     fun resetForTesting() {
         active?.deferred?.cancel()
         active = null
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_verify_reset_testing",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -340,7 +385,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
     }
 
     private fun rawSnapshot(nowMs: Long = System.currentTimeMillis()): JsonObject =
-        NativeLindoCoreBridge.callSyncObject("ug_verify_snapshot", baseArgs(nowMs))
+        safeJniObject("ug_verify_snapshot", baseArgs(nowMs))
 
     @Synchronized
     fun snapshot(nowMs: Long = System.currentTimeMillis()): VerifyHealthSnapshot =
@@ -363,24 +408,25 @@ sealed interface ForegroundChallenge429Action {
 }
 
 internal fun challengeReadKey(generation: Long, method: String, url: String): String =
-    NativeLindoCoreBridge.callSyncString(
+    safeJniString(
         "ug_challenge_read_key",
         buildJsonObject {
             put("generation", generation)
             put("method", method)
             put("url", url)
-        }
+        },
+        default = "$generation:${method.uppercase()}:${url.substringBefore('?')}"
     )
 
 class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
-    constructor() : this(NativeLindoCoreBridge.callSyncLong("ug_cf429_create"))
+    constructor() : this(safeJniLong("ug_cf429_create"))
 
     companion object {
         internal fun sharedSingleton(): Cf429AdaptiveClassifier = Cf429AdaptiveClassifier(0L)
     }
 
     private fun status(target: String? = null, nowMs: Long = System.currentTimeMillis()): JsonObject =
-        NativeLindoCoreBridge.callSyncObject(
+        safeJniObject(
             "ug_cf429_status",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -391,7 +437,7 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
         )
 
     fun markManualRetry(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_cf429_mark_manual_retry",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -402,7 +448,7 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
     }
 
     fun consumeRetry(target: String?, nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_cf429_consume_retry",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -413,7 +459,7 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
         )
 
     fun challengeBackoff(nowMs: Long, target: String? = "default", manual: Boolean = true): Long =
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_cf429_challenge_backoff",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -421,7 +467,8 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
                 put("nowMs", nowMs)
                 put("target", target?.let(::JsonPrimitive) ?: JsonNull)
                 put("manual", manual)
-            }
+            },
+            default = 30_000L
         )
 
     fun currentConsecutiveHits(): Int = status()["consecutiveHits"]?.jsonPrimitive?.intOrNull ?: 0
@@ -434,8 +481,14 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
     fun isBackingOff(nowMs: Long = System.currentTimeMillis()): Boolean =
         status(nowMs = nowMs)["isBackingOff"]?.jsonPrimitive?.booleanOrNull ?: false
 
+    fun isBackingOffOrHasPendingRead(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val snap = status(nowMs = nowMs)
+        return (snap["isBackingOff"]?.jsonPrimitive?.booleanOrNull == true) ||
+            (snap["hasPendingRead"]?.jsonPrimitive?.booleanOrNull == true)
+    }
+
     fun confirm(target: String?, nowMs: Long = System.currentTimeMillis(), manualRetry: Boolean = false): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_cf429_confirm",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -452,7 +505,7 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
         status(target = target, nowMs = nowMs)["isPausedRead"]?.jsonPrimitive?.booleanOrNull ?: false
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_cf429_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -464,15 +517,25 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
 
 class AdaptiveTokenBucket private constructor(
     private val handleId: Long,
-    private val bucketName: String
+    private val bucketName: String,
+    private val fallbackInitialRate: Double = 2.0,
+    private val fallbackMinRate: Double = 0.5,
+    private val fallbackMaxRate: Double = 2.0,
+    private val fallbackMaxBurst: Double = 4.0
 ) {
+    private val fallbackLock = Any()
+    private var fallbackRate: Double = fallbackInitialRate
+    private var fallbackTokens: Double = fallbackMaxBurst
+    private var fallbackLastRefillMs: Long = 0L
+    private var fallbackTotal429s: Int = 0
+
     constructor(
         initialRate: Double = 3.4,
         minRate: Double = 1.0,
         maxRate: Double = 4.2,
         maxBurst: Double = 4.5
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_bucket_create",
             buildJsonObject {
                 put("initialRate", initialRate)
@@ -482,15 +545,19 @@ class AdaptiveTokenBucket private constructor(
                 put("nowMs", System.currentTimeMillis())
             }
         ),
-        "api"
+        "api",
+        initialRate,
+        minRate,
+        maxRate,
+        maxBurst
     )
 
     companion object {
         internal fun sharedSingleton(bucketName: String): AdaptiveTokenBucket =
-            AdaptiveTokenBucket(0L, bucketName)
+            AdaptiveTokenBucket(handleId = 0L, bucketName = bucketName)
     }
 
-    private fun status(): JsonObject = NativeLindoCoreBridge.callSyncObject(
+    private fun status(): JsonObject = safeJniObject(
         "ug_bucket_status",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -499,14 +566,40 @@ class AdaptiveTokenBucket private constructor(
         }
     )
 
-    fun currentRate(): Double = status()["rate"]?.jsonPrimitive?.doubleOrNull ?: 2.0
+    fun currentRate(): Double {
+        if (!NativeLindoCoreBridge.loaded) return synchronized(fallbackLock) { fallbackRate }
+        return status()["rate"]?.jsonPrimitive?.doubleOrNull ?: 2.0
+    }
 
-    fun total429s(): Int = status()["total429s"]?.jsonPrimitive?.intOrNull ?: 0
+    fun total429s(): Int {
+        if (!NativeLindoCoreBridge.loaded) return synchronized(fallbackLock) { fallbackTotal429s }
+        return status()["total429s"]?.jsonPrimitive?.intOrNull ?: 0
+    }
 
-    fun currentMaxBurst(): Double = status()["maxBurst"]?.jsonPrimitive?.doubleOrNull ?: 6.0
+    fun currentMaxBurst(): Double {
+        if (!NativeLindoCoreBridge.loaded) return fallbackMaxBurst
+        return status()["maxBurst"]?.jsonPrimitive?.doubleOrNull ?: 6.0
+    }
 
-    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long =
-        NativeLindoCoreBridge.callSyncLong(
+    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long {
+        if (!NativeLindoCoreBridge.loaded) {
+            return synchronized(fallbackLock) {
+                if (fallbackLastRefillMs == 0L) fallbackLastRefillMs = nowMs
+                val elapsedSec = ((nowMs - fallbackLastRefillMs).coerceAtLeast(0L)) / 1000.0
+                fallbackTokens = (fallbackTokens + elapsedSec * fallbackRate).coerceAtMost(fallbackMaxBurst)
+                fallbackLastRefillMs = nowMs
+                val c = cost.coerceAtLeast(0.01)
+                if (fallbackTokens >= c) {
+                    fallbackTokens -= c
+                    0L
+                } else {
+                    val deficit = c - fallbackTokens
+                    fallbackTokens -= c
+                    ((deficit / fallbackRate.coerceAtLeast(0.1)) * 1000.0).toLong().coerceAtLeast(1L)
+                }
+            }
+        }
+        return safeJniLong(
             "ug_bucket_reserve_delay_ms",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -516,9 +609,19 @@ class AdaptiveTokenBucket private constructor(
                 put("cost", cost)
             }
         )
+    }
 
     fun onTrue429(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) {
+                fallbackTotal429s += 1
+                fallbackRate = (fallbackRate * 0.55).coerceAtLeast(fallbackMinRate)
+                fallbackTokens = fallbackTokens.coerceAtMost(1.0)
+                fallbackLastRefillMs = nowMs
+            }
+            return
+        }
+        safeJniVoid(
             "ug_bucket_on_true_429",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -530,7 +633,13 @@ class AdaptiveTokenBucket private constructor(
     }
 
     fun onSuccess2xx() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) {
+                fallbackRate = (fallbackRate + 0.08).coerceAtMost(fallbackMaxRate)
+            }
+            return
+        }
+        safeJniVoid(
             "ug_bucket_on_success_2xx",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -541,7 +650,16 @@ class AdaptiveTokenBucket private constructor(
     }
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) {
+                fallbackRate = fallbackInitialRate
+                fallbackTokens = fallbackMaxBurst
+                fallbackLastRefillMs = 0L
+                fallbackTotal429s = 0
+            }
+            return
+        }
+        safeJniVoid(
             "ug_bucket_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -553,26 +671,50 @@ class AdaptiveTokenBucket private constructor(
     }
 }
 
-class SlidingWindowPacer private constructor(private val handleId: Long) {
+class SlidingWindowPacer private constructor(
+    private val handleId: Long,
+    private val fallbackMaxPerWindow: Int = 6,
+    private val fallbackWindowMs: Long = 3_000L
+) {
+    private val fallbackLock = Any()
+    private val fallbackDepartures = ArrayDeque<Long>()
+
     constructor(
         maxPerWindow: Int = 6,
         windowMs: Long = 3_000L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_pacer_create",
             buildJsonObject {
                 put("maxPerWindow", maxPerWindow)
                 put("windowMs", windowMs)
             }
-        )
+        ),
+        maxPerWindow,
+        windowMs
     )
 
     companion object {
-        internal fun sharedSingleton(): SlidingWindowPacer = SlidingWindowPacer(0L)
+        internal fun sharedSingleton(): SlidingWindowPacer = SlidingWindowPacer(handleId = 0L)
     }
 
-    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis()): Long =
-        NativeLindoCoreBridge.callSyncLong(
+    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
+        if (!NativeLindoCoreBridge.loaded) {
+            return synchronized(fallbackLock) {
+                val cutoff = nowMs - fallbackWindowMs
+                while (fallbackDepartures.isNotEmpty() && fallbackDepartures.first() <= cutoff) {
+                    fallbackDepartures.removeFirst()
+                }
+                val departure = if (fallbackDepartures.size >= fallbackMaxPerWindow) {
+                    maxOf(nowMs, fallbackDepartures.removeFirst() + fallbackWindowMs)
+                } else {
+                    nowMs
+                }
+                fallbackDepartures.addLast(departure)
+                (departure - nowMs).coerceAtLeast(0L)
+            }
+        }
+        return safeJniLong(
             "ug_pacer_reserve_delay_ms",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -580,9 +722,14 @@ class SlidingWindowPacer private constructor(private val handleId: Long) {
                 put("nowMs", nowMs)
             }
         )
+    }
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) { fallbackDepartures.clear() }
+            return
+        }
+        safeJniVoid(
             "ug_pacer_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -592,14 +739,23 @@ class SlidingWindowPacer private constructor(private val handleId: Long) {
     }
 }
 
-class EchDirectMicroPacer private constructor(private val handleId: Long) {
+class EchDirectMicroPacer private constructor(
+    private val handleId: Long,
+    private val fallbackFreeBurst: Int = 3,
+    private val fallbackWindowMs: Long = 6_000L,
+    private val fallbackStepSpacingMs: Long = 280L,
+    private val fallbackMaxWaitMs: Long = 1_400L
+) {
+    private val fallbackLock = Any()
+    private val fallbackRecent = ArrayDeque<Long>()
+
     constructor(
         freeBurst: Int = 3,
         windowMs: Long = 6_000L,
         stepSpacingMs: Long = 280L,
         maxWaitMs: Long = 1_400L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_ech_pacer_create",
             buildJsonObject {
                 put("freeBurst", freeBurst)
@@ -607,15 +763,31 @@ class EchDirectMicroPacer private constructor(private val handleId: Long) {
                 put("stepSpacingMs", stepSpacingMs)
                 put("maxWaitMs", maxWaitMs)
             }
-        )
+        ),
+        freeBurst,
+        windowMs,
+        stepSpacingMs,
+        maxWaitMs
     )
 
     companion object {
-        internal fun sharedSingleton(): EchDirectMicroPacer = EchDirectMicroPacer(0L)
+        internal fun sharedSingleton(): EchDirectMicroPacer = EchDirectMicroPacer(handleId = 0L)
     }
 
-    fun reserveDelayMs(echActive: Boolean, nowMs: Long = System.currentTimeMillis()): Long =
-        NativeLindoCoreBridge.callSyncLong(
+    fun reserveDelayMs(echActive: Boolean, nowMs: Long = System.currentTimeMillis()): Long {
+        if (!NativeLindoCoreBridge.loaded) {
+            if (!echActive) return 0L
+            return synchronized(fallbackLock) {
+                val cutoff = nowMs - fallbackWindowMs
+                while (fallbackRecent.isNotEmpty() && fallbackRecent.first() <= cutoff) {
+                    fallbackRecent.removeFirst()
+                }
+                val overflow = (fallbackRecent.size + 1 - fallbackFreeBurst).coerceAtLeast(0)
+                fallbackRecent.addLast(nowMs)
+                if (overflow == 0) 0L else (overflow * fallbackStepSpacingMs).coerceAtMost(fallbackMaxWaitMs)
+            }
+        }
+        return safeJniLong(
             "ug_ech_pacer_reserve_delay_ms",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -624,9 +796,14 @@ class EchDirectMicroPacer private constructor(private val handleId: Long) {
                 put("nowMs", nowMs)
             }
         )
+    }
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) { fallbackRecent.clear() }
+            return
+        }
+        safeJniVoid(
             "ug_ech_pacer_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -640,28 +817,46 @@ class EchDirectMicroPacer private constructor(private val handleId: Long) {
  * Dedicated background-lane pacer (`Discourse-Background: true`), delegated to `crates/lindo-core`
  * (`ug_bg_pacer_*`).
  */
-class BackgroundRequestPacer private constructor(private val handleId: Long) {
+class BackgroundRequestPacer private constructor(
+    private val handleId: Long,
+    private val fallbackMinSpacingMs: Long = 1_500L,
+    private val fallbackPostForegroundHoldMs: Long = 2_000L,
+    private val fallbackMaxWaitMs: Long = 4_500L
+) {
+    private val fallbackLock = Any()
+    private var fallbackLastFgAtMs: Long = 0L
+    private var fallbackNextSlotMs: Long = 0L
+
     constructor(
         minSpacingMs: Long = 1_500L,
         postForegroundHoldMs: Long = 2_000L,
         maxWaitMs: Long = 4_500L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_bg_pacer_create",
             buildJsonObject {
                 put("minSpacingMs", minSpacingMs)
                 put("postForegroundHoldMs", postForegroundHoldMs)
                 put("maxWaitMs", maxWaitMs)
             }
-        )
+        ),
+        minSpacingMs,
+        postForegroundHoldMs,
+        maxWaitMs
     )
 
     companion object {
-        internal fun sharedSingleton(): BackgroundRequestPacer = BackgroundRequestPacer(0L)
+        internal fun sharedSingleton(): BackgroundRequestPacer = BackgroundRequestPacer(handleId = 0L)
     }
 
     fun noteForegroundNavigation(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) {
+                if (nowMs > fallbackLastFgAtMs) fallbackLastFgAtMs = nowMs
+            }
+            return
+        }
+        safeJniVoid(
             "ug_bg_pacer_note_fg",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -674,18 +869,37 @@ class BackgroundRequestPacer private constructor(private val handleId: Long) {
     fun reserveDelayMs(
         nowMs: Long = System.currentTimeMillis(),
         isExemptInteractiveBg: Boolean = false
-    ): Long = NativeLindoCoreBridge.callSyncLong(
-        "ug_bg_pacer_reserve_delay_ms",
-        buildJsonObject {
-            put("scope", ANDROID_SCOPE)
-            put("handle", handleId)
-            put("nowMs", nowMs)
-            put("isExemptInteractiveBg", isExemptInteractiveBg)
+    ): Long {
+        if (!NativeLindoCoreBridge.loaded) {
+            if (isExemptInteractiveBg) return 0L
+            return synchronized(fallbackLock) {
+                val fgReady = if (fallbackLastFgAtMs > 0L) fallbackLastFgAtMs + fallbackPostForegroundHoldMs else 0L
+                val earliest = maxOf(nowMs, fgReady, fallbackNextSlotMs)
+                val waitMs = (earliest - nowMs).coerceAtLeast(0L).coerceAtMost(fallbackMaxWaitMs)
+                fallbackNextSlotMs = nowMs + waitMs + fallbackMinSpacingMs
+                waitMs
+            }
         }
-    )
+        return safeJniLong(
+            "ug_bg_pacer_reserve_delay_ms",
+            buildJsonObject {
+                put("scope", ANDROID_SCOPE)
+                put("handle", handleId)
+                put("nowMs", nowMs)
+                put("isExemptInteractiveBg", isExemptInteractiveBg)
+            }
+        )
+    }
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        if (!NativeLindoCoreBridge.loaded) {
+            synchronized(fallbackLock) {
+                fallbackLastFgAtMs = 0L
+                fallbackNextSlotMs = 0L
+            }
+            return
+        }
+        safeJniVoid(
             "ug_bg_pacer_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -834,7 +1048,7 @@ class AttemptBudget(
     }
 
     fun consumeCfReplay(): Boolean {
-        if (!isIdempotent || cfReplaysUsed >= maxCfReplays) return false
+        if (cfReplaysUsed >= maxCfReplays) return false
         cfReplaysUsed += 1
         return true
     }
@@ -883,7 +1097,7 @@ class CallDeadline(
             val budget = when {
                 isBackground -> 18_000L
                 isRead -> 28_000L
-                else -> 32_000L
+                else -> 38_000L
             }
             return CallDeadline(budgetMs = budget, startedAtMs = nowMs)
         }
@@ -960,7 +1174,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
         staleResetWindowMs: Long = 30L * 60L * 1000L,
         readWaveWindowMs: Long = 5_000L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_bg_tracker_create",
             buildJsonObject {
                 put("staleResetWindowMs", staleResetWindowMs)
@@ -980,7 +1194,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
         nowMs: Long = System.currentTimeMillis(),
         isTelemetryPoll: Boolean = false
     ): BackgroundChallengeDecision {
-        val obj = NativeLindoCoreBridge.callSyncObject(
+        val obj = safeJniObject(
             "ug_bg_tracker_on_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1001,7 +1215,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
     }
 
     fun noteHealthyResponse(isWrite: Boolean) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_bg_tracker_note_healthy",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1011,7 +1225,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
         )
     }
 
-    fun hasUnresolvedWriteChallenges(): Boolean = NativeLindoCoreBridge.callSyncBool(
+    fun hasUnresolvedWriteChallenges(): Boolean = safeJniBool(
         "ug_bg_tracker_has_unresolved_writes",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1020,7 +1234,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
     )
 
     fun reset() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_bg_tracker_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1044,7 +1258,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         recent429CountWindowMs: Long = 10L * 60L * 1000L,
         dismissTtlMs: Long = 24L * 3600L * 1000L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_loop_detector_create",
             buildJsonObject {
                 put("passWindowMs", passWindowMs)
@@ -1062,7 +1276,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
     }
 
     fun noteVerifyPassed(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_loop_note_verify_passed",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1073,7 +1287,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
     }
 
     fun noteChallenge429(nowMs: Long = System.currentTimeMillis(), background: Boolean = false): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_loop_note_challenge_429",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1084,7 +1298,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         )
 
     fun isLoopDetected(nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_loop_is_detected",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1094,7 +1308,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         )
 
     fun shouldShowHint(networkSignature: String, nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_loop_should_show_hint",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1105,7 +1319,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         )
 
     fun dismissHint(networkSignature: String, nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_loop_dismiss_hint",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1116,7 +1330,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         )
     }
 
-    private fun loopStatus(nowMs: Long): JsonObject = NativeLindoCoreBridge.callSyncObject(
+    private fun loopStatus(nowMs: Long): JsonObject = safeJniObject(
         "ug_loop_status",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1135,7 +1349,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         echActive: Boolean,
         verifying: Boolean,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_loop_should_rotate_sticky_ip",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1150,7 +1364,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
         echActive: Boolean,
         verifying: Boolean,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_loop_try_acquire_bg_sticky_rotate",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1162,7 +1376,7 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
     )
 
     fun reset(clearDismiss: Boolean = false) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_loop_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1206,7 +1420,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
         rotateCooldownMs: Long = 300_000L,
         maxGapMs: Long = 60_000L
     ) : this(
-        NativeLindoCoreBridge.callSyncLong(
+        safeJniLong(
             "ug_blackhole_create",
             buildJsonObject {
                 put("waveWindowMs", waveWindowMs)
@@ -1221,7 +1435,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
         internal fun sharedSingleton(): TimeoutBlackholeDetector = TimeoutBlackholeDetector(0L)
     }
 
-    fun waveCount(): Int = NativeLindoCoreBridge.callSyncInt(
+    fun waveCount(): Int = safeJniInt(
         "ug_blackhole_wave_count",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1230,7 +1444,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
     )
 
     fun noteHealthyResponse() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_blackhole_note_healthy",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1240,7 +1454,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
     }
 
     fun markProfileRotated(nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_blackhole_mark_rotated",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1251,7 +1465,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
     }
 
     fun shouldRotateProfile(nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_blackhole_should_rotate",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1261,7 +1475,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
         )
 
     fun recordConnectTimeout(phase: String?, nowMs: Long = System.currentTimeMillis()): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_blackhole_record_timeout",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1272,7 +1486,7 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
         )
 
     fun resetForTesting() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_blackhole_reset",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1390,7 +1604,7 @@ object SilentVerifyPolicy {
         isUserDismissSnoozed: Boolean = false,
         isUserActivelyTyping: Boolean = false
     ): SilentVerifyStep {
-        val obj = NativeLindoCoreBridge.callSyncObject(
+        val obj = safeJniObject(
             "ug_silent_verify_decide",
             buildJsonObject {
                 put("trigger", trigger.name)
@@ -1462,7 +1676,7 @@ object ManualForceRefreshPolicy {
         csrfProbeStatus: Int? = null,
         csrfProbeChallenged: Boolean = false
     ): ForceRefreshEval {
-        val tag = NativeLindoCoreBridge.callSyncString(
+        val tag = safeJniString(
             "ug_manual_force_refresh_eval",
             buildJsonObject {
                 put("forceRefresh", forceRefresh)
@@ -1485,7 +1699,7 @@ object ManualForceRefreshPolicy {
         transientRetryCount: Int = 0,
         maxTransientRetries: Int = 0
     ): RotatedXhrProbeOutcome {
-        val tag = NativeLindoCoreBridge.callSyncString(
+        val tag = safeJniString(
             "ug_evaluate_rotated_xhr_probe",
             buildJsonObject {
                 put("status", status)
@@ -1509,7 +1723,7 @@ object ManualForceRefreshPolicy {
         elapsedSinceDocReadyMs: Long = elapsedSincePostChallengeNavMs,
         settleGraceMs: Long = 650L,
         maxConfirmHoldMs: Long = 4_500L
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_should_hold_post_challenge_mask",
         buildJsonObject {
             put("postChallengeNavCount", postChallengeNavCount)
@@ -1538,21 +1752,23 @@ object ManualForceRefreshPolicy {
     fun stripRejectedStaleClearance(
         rawCookies: String,
         purgedStaleClearances: Set<String>
-    ): String = NativeLindoCoreBridge.callSyncString(
+    ): String = safeJniString(
         "ug_strip_rejected_stale_clearance",
         buildJsonObject {
             put("rawCookies", rawCookies)
             put("purgedStaleClearances", buildJsonArray { purgedStaleClearances.forEach { add(JsonPrimitive(it)) } })
-        }
+        },
+        default = rawCookies
     )
 
     fun buildExpiredSetCookieSpec(cookieName: String, rawAttrs: String): String =
-        NativeLindoCoreBridge.callSyncString(
+        safeJniString(
             "ug_build_expired_set_cookie_spec",
             buildJsonObject {
                 put("cookieName", cookieName)
                 put("rawAttrs", rawAttrs)
-            }
+            },
+            default = "$cookieName=; Path=/; Max-Age=0"
         )
 }
 
@@ -1573,7 +1789,7 @@ object NetworkPolicyEngine {
     val challengeLoopDetector = ChallengeLoopDetector.sharedSingleton()
 
     private fun status(nowMs: Long = System.currentTimeMillis()): JsonObject =
-        NativeLindoCoreBridge.callSyncObject(
+        safeJniObject(
             "ug_net_query_status",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1588,18 +1804,19 @@ object NetworkPolicyEngine {
         isChallenge: Boolean,
         retryAfterHeader: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long = NativeLindoCoreBridge.callSyncLong(
+    ): Long = safeJniLong(
         "ug_net_note_media_rate_limit",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
             put("isChallenge", isChallenge)
             put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
             put("nowMs", nowMs)
-        }
+        },
+        default = if (isChallenge) 8_000L else 4_000L
     )
 
     fun clearMediaCooldown() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_clear_media_cooldown",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1660,7 +1877,7 @@ object NetworkPolicyEngine {
         private set
 
     fun hasUnresolvedTimingsChallenge(): Boolean {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_reading_sync_status",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1671,7 +1888,7 @@ object NetworkPolicyEngine {
         carriedCf: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_note_reading_sync_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1686,7 +1903,7 @@ object NetworkPolicyEngine {
     }
 
     fun noteTimingsHealthy() {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_note_reading_sync_healthy",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1698,7 +1915,7 @@ object NetworkPolicyEngine {
         carriedCf: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_dismiss_reading_sync_hint",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1712,7 +1929,7 @@ object NetworkPolicyEngine {
     }
 
     fun armReadingSyncForceVerify() {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_arm_reading_sync_force_verify",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1721,7 +1938,7 @@ object NetworkPolicyEngine {
     }
 
     fun onVerificationFinishedWithoutPass(nowMs: Long = System.currentTimeMillis()) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_on_verify_finished_without_pass",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1734,13 +1951,13 @@ object NetworkPolicyEngine {
     }
 
     fun consumeForceRefreshClearanceOnNextManualVerify(): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_net_consume_reading_sync_force_verify",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
 
     fun resetReadingSyncChallengeState(clearDismiss: Boolean = true) {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_reset_reading_sync_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1754,7 +1971,7 @@ object NetworkPolicyEngine {
     var pendingInteractiveVerifyFromBackground: Boolean
         get() = status()["pendingInteractiveVerifyFromBackground"]?.jsonPrimitive?.booleanOrNull ?: false
         set(value) {
-            NativeLindoCoreBridge.requireCallSync(
+            safeJniVoid(
                 "ug_net_set_pending_interactive_bg",
                 buildJsonObject {
                     put("scope", ANDROID_SCOPE)
@@ -1770,7 +1987,7 @@ object NetworkPolicyEngine {
     var onClearStaleConnectionStage: (() -> Unit)? = null
 
     fun updateVerifyAttentionNeeded(needed: Boolean) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_set_verify_attention",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1786,7 +2003,7 @@ object NetworkPolicyEngine {
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_is_no_retry_after_challenge_429",
         buildJsonObject {
             put("status", status)
@@ -1801,13 +2018,14 @@ object NetworkPolicyEngine {
         classifierRemainingMs: Long,
         sessionHits: Int,
         missingClearanceColdChallenge: Boolean
-    ): Long = NativeLindoCoreBridge.callSyncLong(
+    ): Long = safeJniLong(
         "ug_effective_global_challenge_429_cooldown_ms",
         buildJsonObject {
             put("classifierRemainingMs", classifierRemainingMs)
             put("sessionHits", sessionHits)
             put("missingClearanceColdChallenge", missingClearanceColdChallenge)
-        }
+        },
+        default = if (missingClearanceColdChallenge || sessionHits >= 2) classifierRemainingMs else minOf(classifierRemainingMs, FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS)
     )
 
     fun handleForegroundChallenge429(
@@ -1819,7 +2037,7 @@ object NetworkPolicyEngine {
         operation: String? = "default",
         manualRetry: Boolean = true
     ): ForegroundChallenge429Action {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_fg_handle_challenge_429",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1851,7 +2069,7 @@ object NetworkPolicyEngine {
         networkSignature: String = currentEffectiveNetworkSignature(),
         nowMs: Long = System.currentTimeMillis()
     ) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_record_user_dismiss_verify",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1865,7 +2083,7 @@ object NetworkPolicyEngine {
     fun isProactiveVerifySnoozed(
         networkSignature: String = currentEffectiveNetworkSignature(),
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_net_is_snoozed",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1877,7 +2095,7 @@ object NetworkPolicyEngine {
     fun proactiveVerifySnoozeRemainMs(
         networkSignature: String = currentEffectiveNetworkSignature(),
         nowMs: Long = System.currentTimeMillis()
-    ): Long = NativeLindoCoreBridge.callSyncLong(
+    ): Long = safeJniLong(
         "ug_net_snooze_remain_ms",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1887,14 +2105,14 @@ object NetworkPolicyEngine {
     )
 
     fun clearUserDismissedVerify() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_clear_user_dismiss_verify",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
     }
 
     fun noteForegroundWriteChallenge() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_set_fg_write_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1907,7 +2125,7 @@ object NetworkPolicyEngine {
         status()["hasUnresolvedForegroundWriteChallenge"]?.jsonPrimitive?.booleanOrNull ?: false
 
     fun clearVerifyAttentionAndSnooze() {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_clear_verify_attention_and_snooze",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1924,7 +2142,7 @@ object NetworkPolicyEngine {
     }
 
     fun clearVerifyAttentionUiPreservingSnooze() {
-        val res = NativeLindoCoreBridge.callSyncObject(
+        val res = safeJniObject(
             "ug_net_clear_verify_attention_preserving_snooze",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
@@ -1940,7 +2158,7 @@ object NetworkPolicyEngine {
     }
 
     fun noteUserTyping(nowMs: Long = System.currentTimeMillis(), imeComposing: Boolean = false) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_note_user_typing",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1951,7 +2169,7 @@ object NetworkPolicyEngine {
     }
 
     fun setComposerOpenState(open: Boolean, nowMs: Long = System.currentTimeMillis()) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_set_composer_open",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -1964,7 +2182,7 @@ object NetworkPolicyEngine {
     fun isUserActivelyTyping(
         nowMs: Long = System.currentTimeMillis(),
         latestDraftUpdatedAtMs: Long = 0L
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_net_is_user_actively_typing",
         buildJsonObject {
             put("scope", ANDROID_SCOPE)
@@ -1974,31 +2192,33 @@ object NetworkPolicyEngine {
     )
 
     fun consumePendingInteractiveVerify(): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_net_consume_pending_interactive_bg",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
 
     fun isSessionCookieAllowedForProfileMigration(cookieName: String): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_is_session_cookie_allowed_migration",
             buildJsonObject { put("cookieName", cookieName) }
         )
 
     fun normalizeDnsServerListSignature(rawDnsCsv: String): String =
-        NativeLindoCoreBridge.callSyncString(
+        safeJniString(
             "ug_normalize_dns_sig",
-            buildJsonObject { put("rawDnsCsv", rawDnsCsv) }
+            buildJsonObject { put("rawDnsCsv", rawDnsCsv) },
+            default = rawDnsCsv.trim()
         )
 
     fun normalizeEffectiveNetworkSignature(rawSig: String): String =
-        NativeLindoCoreBridge.callSyncString(
+        safeJniString(
             "ug_normalize_net_sig",
-            buildJsonObject { put("rawSig", rawSig) }
+            buildJsonObject { put("rawSig", rawSig) },
+            default = rawSig.trim()
         )
 
     fun extractPhysicalTransportSet(rawSig: String): String =
-        NativeLindoCoreBridge.callSyncString(
+        safeJniString(
             "ug_extract_physical_transports",
             buildJsonObject { put("rawSig", rawSig) }
         )
@@ -2007,7 +2227,7 @@ object NetworkPolicyEngine {
         status(nowMs)["csrfInCooldown"]?.jsonPrimitive?.booleanOrNull ?: false
 
     fun noteCsrfRefreshFailed(nowMs: Long = System.currentTimeMillis(), cooldownMs: Long = 30_000L) {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_note_csrf_failed",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -2018,14 +2238,14 @@ object NetworkPolicyEngine {
     }
 
     fun clearCsrfCooldown() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_clear_csrf_cooldown",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
     }
 
     fun isLogoutExemptFromSessionRecovery(method: String, url: String): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+        safeJniBool(
             "ug_is_logout_exempt_recovery",
             buildJsonObject {
                 put("method", method)
@@ -2037,7 +2257,7 @@ object NetworkPolicyEngine {
         ageSecs: Long?,
         activeFgRequests: Int,
         isVerifying: Boolean
-    ): Boolean = NativeLindoCoreBridge.callSyncBool(
+    ): Boolean = safeJniBool(
         "ug_should_near_expiry_silent_refresh",
         buildJsonObject {
             put("ageSecs", ageSecs?.let(::JsonPrimitive) ?: JsonNull)
@@ -2080,14 +2300,15 @@ object NetworkPolicyEngine {
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long = NativeLindoCoreBridge.callSyncLong(
+    ): Long = safeJniLong(
         "ug_parse_retry_after_ms",
         buildJsonObject {
             put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
             put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
             put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
             put("nowMs", nowMs)
-        }
+        },
+        default = 4_000L
     )
 
     internal fun effectiveRetryAfter(
@@ -2095,14 +2316,15 @@ object NetworkPolicyEngine {
         retryAfter: String,
         rateLimitReset: String,
         nowMs: Long = System.currentTimeMillis()
-    ): String = NativeLindoCoreBridge.callSyncString(
+    ): String = safeJniString(
         "ug_effective_retry_after",
         buildJsonObject {
             put("status", status)
             put("retryAfter", retryAfter)
             put("rateLimitReset", rateLimitReset)
             put("nowMs", nowMs)
-        }
+        },
+        default = retryAfter
     )
 
     fun serverRetryAfterMillis(
@@ -2110,7 +2332,7 @@ object NetworkPolicyEngine {
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long? = NativeLindoCoreBridge.callSyncNullableLong(
+    ): Long? = safeJniNullableLong(
         "ug_server_retry_after_ms",
         buildJsonObject {
             put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
@@ -2121,7 +2343,7 @@ object NetworkPolicyEngine {
     )
 
     fun resetOnNetworkChange() {
-        NativeLindoCoreBridge.requireCallSync(
+        safeJniVoid(
             "ug_net_reset_on_network_change",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -2139,7 +2361,7 @@ object NetworkPolicyEngine {
         synchronized(verifyCoordinator) {
             clearVerifyAttentionAndSnooze()
             verifyCoordinator.resetForTesting()
-            NativeLindoCoreBridge.requireCallSync(
+            safeJniVoid(
                 "ug_net_reset_for_testing",
                 buildJsonObject {
                     put("scope", ANDROID_SCOPE)

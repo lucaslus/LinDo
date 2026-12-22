@@ -159,7 +159,7 @@ object ChatReadCoordinator {
 
     @Synchronized
     fun restore(encoded: String?) {
-        NativeLindoCoreBridge.requireCallSync(
+        NativeLindoCoreBridge.callSync(
             "chat_read_restore",
             buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
         )
@@ -167,7 +167,7 @@ object ChatReadCoordinator {
 
     @Synchronized
     fun clear(persist: Boolean = false) {
-        NativeLindoCoreBridge.requireCallSync(
+        NativeLindoCoreBridge.callSync(
             "chat_read_clear",
             buildJsonObject { put("persist", persist) }
         )

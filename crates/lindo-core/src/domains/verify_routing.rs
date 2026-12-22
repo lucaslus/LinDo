@@ -244,8 +244,10 @@ impl VerifySessionStateMachine {
         }
 
         let on_challenge_route = is_challenge_route_url(&self.target_url);
-        let reached_challenge_404 =
-            on_challenge_route && (origin404 || main_frame_status == Some(404));
+        let status_consistent_with_404 = matches!(main_frame_status, None | Some(0) | Some(404));
+        let reached_challenge_404 = on_challenge_route
+            && status_consistent_with_404
+            && (origin404 || main_frame_status == Some(404));
 
         if reached_challenge_404 {
             if self.saw_challenge {
@@ -257,13 +259,13 @@ impl VerifySessionStateMachine {
                 }
                 return VerifyMainFrameAction::OriginReachedWithoutChallenge;
             }
-            return VerifyMainFrameAction::ContinuePolling;
         }
 
-        // Non-`/challenge` sub-paths (e.g. deleted or restricted `/t/3304843`) fall back once to
-        // `https://linux.do/` when Discourse origin returns a non-challenge 403/404/410.
+        // Sub-paths (deleted/restricted `/t/...`, or `/challenge` when `!saw_challenge` and
+        // `origin404` was not header-confirmed / status is 403/410) fall back once to
+        // `https://linux.do/` so verification never spins for 300s when status >= 400 skips DOM eval.
         if !self.fallback_to_root_attempted
-            && !on_challenge_route
+            && (!on_challenge_route || !self.saw_challenge)
             && !is_forum_root_url(&self.target_url)
         {
             let should_redirect = match main_frame_status {
@@ -283,9 +285,11 @@ impl VerifySessionStateMachine {
     }
 
     /// Handles settled non-forum documents on platforms (e.g. older WebView2) that do not expose
-    /// `mainFrameStatus` for non-`/challenge` sub-paths; never redirects `/challenge` to root.
+    /// `mainFrameStatus` for non-`/challenge` sub-paths; never redirects `/challenge` to root,
+    /// and never enters in-place settle when `main_frame_status` is a challenge/rate-limit error.
     pub fn step_settled_non_forum_dom(
         &mut self,
+        main_frame_status: Option<u16>,
         loading: bool,
         closed: bool,
         is_object: bool,
@@ -303,8 +307,9 @@ impl VerifySessionStateMachine {
             return VerifyMainFrameAction::ContinuePolling;
         }
         self.challenge_active = false;
+        let status_consistent_with_404 = matches!(main_frame_status, None | Some(0) | Some(404));
         if is_challenge_route_url(&self.target_url) {
-            if self.saw_challenge && dom_origin404 {
+            if self.saw_challenge && dom_origin404 && status_consistent_with_404 {
                 return VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace;
             }
             if !loading && is_object && !is_forum {
@@ -312,10 +317,10 @@ impl VerifySessionStateMachine {
                     self.settled_subpath_non_forum_ticks.saturating_add(1);
                 if self.settled_subpath_non_forum_ticks >= 3 {
                     self.settled_subpath_non_forum_ticks = 0;
-                    if self.saw_challenge {
+                    if self.saw_challenge && status_consistent_with_404 {
                         return VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace;
                     }
-                    if !self.fallback_to_root_attempted {
+                    if !self.saw_challenge && !self.fallback_to_root_attempted {
                         self.fallback_to_root_attempted = true;
                         self.target_url = "https://linux.do/".to_string();
                         return VerifyMainFrameAction::RedirectDeletedSubpathToRoot;

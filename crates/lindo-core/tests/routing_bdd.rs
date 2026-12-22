@@ -237,4 +237,174 @@ fn bdd_non_ascii_deep_links_iso_retry_after_and_windows_cross_crate_exports() {
         ),
         Some(json!(15_000))
     );
+
+    // P2: Timezone-less ISO Retry-After must return None and fall through to X-RateLimit-Reset
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "2026-12-22T10:30",
+                "rateLimitResetHeader": "12",
+                "bodyText": "",
+                "nowMs": 1_797_935_340_000_i64
+            })
+        ),
+        Some(json!(12_000))
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "2026-12-22 10:30:00",
+                "rateLimitResetHeader": "9",
+                "bodyText": "",
+                "nowMs": 1_797_935_340_000_i64
+            })
+        ),
+        Some(json!(9_000))
+    );
+
+    // P2: `ug_verify_abort_active` clears only active_round while preserving round counter & cooldowns
+    let vh = dispatch_sync_command("ug_verify_create", &json!({})).unwrap().as_u64().unwrap();
+    let r1 = dispatch_sync_command(
+        "ug_verify_join_or_start",
+        &json!({ "handle": vh, "requestedLevel": 1, "nowMs": 10_000, "isPostPassReplay": false })
+    ).unwrap()["round"].as_i64().unwrap();
+    assert_eq!(r1, 1);
+    dispatch_sync_command(
+        "ug_verify_finish_flight",
+        &json!({ "handle": vh, "round": r1, "passed": false, "finalLevel": 1, "nowMs": 11_000, "abandoned": false })
+    );
+    let r2 = dispatch_sync_command(
+        "ug_verify_join_or_start",
+        &json!({ "handle": vh, "requestedLevel": 1, "nowMs": 12_000, "isPostPassReplay": false })
+    ).unwrap()["round"].as_i64().unwrap();
+    assert_eq!(r2, 2);
+    dispatch_sync_command("ug_verify_abort_active", &json!({ "handle": vh, "round": r2 }));
+    let snap = dispatch_sync_command("ug_verify_snapshot", &json!({ "handle": vh, "nowMs": 13_000 })).unwrap();
+    assert_eq!(snap["active"], false);
+    assert_eq!(snap["round"], 2);
+    assert_eq!(snap["consecutiveFailures"], 1);
+    dispatch_sync_command("ug_verify_destroy", &json!({ "handle": vh }));
+
+    // P2: PinnedTopicsStore Unicode case-insensitive author comparison preserves avatar & op_verified
+    let mut pins = lindo_core::unified_net_guard::PinnedTopicsStoreState::default();
+    pins.pin(101, "T", "Cat", 1_000, "", false, &[], "ÜberOp", "/a.png", true);
+    let (changed, _) = pins.update_metadata_if_pinned(101, "T2", "", "", false, &[], "überop", "", false);
+    assert!(changed);
+    assert_eq!(pins.entries[0].author_avatar_template, "/a.png");
+    assert!(pins.entries[0].op_verified);
+
+    // Round 4: RFC-850 Retry-After HTTP-date, millisecond X-RateLimit-Reset, and zero-ms cross-op guard
+    // Wednesday, 21-Oct-26 07:28:00 GMT == 1_792_567_680s; now = 1_792_567_650s -> 30_000ms
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "Wednesday, 21-Oct-26 07:28:00 GMT",
+                "rateLimitResetHeader": "",
+                "bodyText": "",
+                "nowMs": 1_792_567_650_000_i64
+            })
+        ),
+        Some(json!(30_000))
+    );
+    // Millisecond Unix epoch X-RateLimit-Reset (45s ahead)
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "",
+                "rateLimitResetHeader": "1792567695000",
+                "bodyText": "",
+                "nowMs": 1_792_567_650_000_i64
+            })
+        ),
+        Some(json!(45_000))
+    );
+    // `ug_net_note_fg_429_cross_op` with cooldownMs <= 0 must not overwrite/clear an active cooldown
+    let scope = "bdd_round4_cross_op_scope";
+    dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": 1_000 }));
+    dispatch_sync_command(
+        "ug_net_note_fg_429_cross_op",
+        &json!({ "scope": scope, "cooldownMs": 6_000, "nowMs": 1_000 })
+    );
+    dispatch_sync_command(
+        "ug_net_note_fg_429_cross_op",
+        &json!({ "scope": scope, "cooldownMs": 0, "nowMs": 2_000 })
+    );
+    let st = dispatch_sync_command("ug_net_query_status", &json!({ "scope": scope, "nowMs": 2_000 })).unwrap();
+    assert_eq!(st["fgChallenge429CrossOpRemainingMs"], 5_000);
+}
+
+#[test]
+fn bdd_round5_preferred_fresh_clearance_172_19_fakeip_subsecond_reset_and_start_path_validation() {
+    use lindo_core::net_policy::CfClearanceAuthority;
+    use std::ffi::{c_char, c_void, CString};
+
+    // 1. `select_winner_with_preferred` picks the exact fresh ticket even when an older
+    //    unchallenged `.linux.do` entry coexists with a fresh `host_only` cookie.
+    let mut auth = CfClearanceAuthority::default();
+    let candidates = vec![
+        ("cf_old_dot".to_string(), false),
+        ("cf_fresh_host".to_string(), true),
+    ];
+    assert_eq!(
+        auth.select_winner_with_preferred(&candidates, true, 1_700_000_000_000, Some("cf_fresh_host")),
+        Some("cf_fresh_host".to_string())
+    );
+
+    // 2. Preserve v1.1.76 RFC 2544 vs TUN distinction: system DNS classifies strictly
+    //    `198.18.0.0/15` as FAKE_IP (`172.19.0.0/16` stays UNKNOWN to avoid corporate/Docker
+    //    false positives), while TUN interface helper `ug_is_fake_or_tun_ipv4` detects `172.19/16`.
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_classify_system_dns",
+            &json!({ "addresses": ["172.19.0.1", "1.1.1.1"] })
+        ),
+        Some(json!("UNKNOWN"))
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_classify_system_dns",
+            &json!({ "addresses": ["198.18.0.1", "1.1.1.1"] })
+        ),
+        Some(json!("FAKE_IP"))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_is_fake_or_tun_ipv4", &json!({ "ip": "172.19.0.1" })),
+        Some(json!(true))
+    );
+
+    // 3. Sub-second future millisecond `X-RateLimit-Reset` rounds UP to 1_000ms instead of truncating to None
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_server_retry_after_ms",
+            &json!({
+                "retryAfterHeader": "",
+                "rateLimitResetHeader": "1792567650400",
+                "bodyText": "",
+                "nowMs": 1_792_567_650_000_i64
+            })
+        ),
+        Some(json!(1_000))
+    );
+
+    // 4. `lindo_core_start` rejects NULL, empty, and invalid UTF-8 `app_data_dir_utf8` before OnceLock init
+    extern "C" fn noop_cb(_: *mut c_void, _: u64, _: *const c_char, _: *const c_char) {}
+    let empty_c = CString::new("   ").unwrap();
+    let ver_c = CString::new("1.1.77-test").unwrap();
+    let invalid_utf8: [c_char; 3] = [0xffu8 as c_char, 0xfeu8 as c_char, 0];
+    assert_eq!(
+        lindo_core::ffi::lindo_core_start(std::ptr::null(), ver_c.as_ptr(), std::ptr::null_mut(), Some(noop_cb), None),
+        -2
+    );
+    assert_eq!(
+        lindo_core::ffi::lindo_core_start(empty_c.as_ptr(), ver_c.as_ptr(), std::ptr::null_mut(), Some(noop_cb), None),
+        -2
+    );
+    assert_eq!(
+        lindo_core::ffi::lindo_core_start(invalid_utf8.as_ptr(), ver_c.as_ptr(), std::ptr::null_mut(), Some(noop_cb), None),
+        -3
+    );
 }

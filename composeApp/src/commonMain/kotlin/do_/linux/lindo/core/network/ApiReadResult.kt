@@ -94,14 +94,30 @@ internal fun tagWebViewChallengeBody(status: Int, body: String, cfMitigated: Str
     return CF_MITIGATED_CHALLENGE_PREFIX + body
 }
 
+private fun fallbackLooksLikeCloudflareChallengeBody(sample: String): Boolean {
+    val lower = sample.lowercase()
+    return lower.contains("cf-turnstile") ||
+        lower.contains("challenges.cloudflare.com") ||
+        lower.contains("_cf_chl_opt") ||
+        lower.contains("<title>just a moment") ||
+        lower.contains("<title>请稍候") ||
+        lower.contains("<title>attention required") ||
+        lower.contains("<title>security check")
+}
+
 internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {
     if (rawBody.isNullOrBlank()) return false
     if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
+    val firstNonWs = rawBody.firstOrNull { !it.isWhitespace() } ?: return false
+    if (firstNonWs == '{' || firstNonWs == '[') return false
     val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
-    return NativeLindoCoreBridge.callSyncBool(
-        "ug_looks_like_cf_challenge",
-        buildJsonObject { put("rawBody", sample) }
-    )
+    if (!NativeLindoCoreBridge.loaded) return fallbackLooksLikeCloudflareChallengeBody(sample)
+    return runCatching {
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_looks_like_cf_challenge",
+            buildJsonObject { put("rawBody", sample) }
+        )
+    }.getOrElse { fallbackLooksLikeCloudflareChallengeBody(sample) }
 }
 
 /**
@@ -123,14 +139,19 @@ internal fun looksLikeCloudflareChallengeResponse(status: Int, rawBody: String?)
     if (rawBody.isNullOrBlank()) return false
     if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
     if (status !in CLOUDFLARE_CHALLENGE_STATUSES) return false
+    val firstNonWs = rawBody.firstOrNull { !it.isWhitespace() } ?: return false
+    if (firstNonWs == '{' || firstNonWs == '[') return false
     val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
-    return NativeLindoCoreBridge.callSyncBool(
-        "ug_looks_like_cf_challenge_response",
-        buildJsonObject {
-            put("status", status)
-            put("rawBody", sample)
-        }
-    )
+    if (!NativeLindoCoreBridge.loaded) return fallbackLooksLikeCloudflareChallengeBody(sample)
+    return runCatching {
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_looks_like_cf_challenge_response",
+            buildJsonObject {
+                put("status", status)
+                put("rawBody", sample)
+            }
+        )
+    }.getOrElse { fallbackLooksLikeCloudflareChallengeBody(sample) }
 }
 
 class ApiReadException(
@@ -187,26 +208,35 @@ private fun normalizeAuthenticationMessage(serverMsg: String?): String? {
     return if (isGenericLoginRequired) LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text else trimmed
 }
 
+private fun fallbackIsLocalGateway502(rawBody: String): Boolean =
+    rawBody.contains("Lindo ECH gateway", ignoreCase = true) ||
+        rawBody.contains("[LINDO_LOCAL_GW_502]", ignoreCase = true)
+
 internal fun isLocalGatewayTransportFailure502(status: Int, rawBody: String?): Boolean {
     if (status != 502 || rawBody.isNullOrBlank()) return false
-    return NativeLindoCoreBridge.callSyncBool(
-        "ug_is_local_gateway_502",
-        buildJsonObject {
-            put("status", status)
-            put("rawBody", rawBody)
-        }
-    )
+    if (!NativeLindoCoreBridge.loaded) return fallbackIsLocalGateway502(rawBody)
+    return runCatching {
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_is_local_gateway_502",
+            buildJsonObject {
+                put("status", status)
+                put("rawBody", rawBody)
+            }
+        )
+    }.getOrElse { fallbackIsLocalGateway502(rawBody) }
 }
 
 internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: String?): Boolean {
-    if (status != 502 || rawBody.isNullOrBlank()) return false
-    return NativeLindoCoreBridge.callSyncBool(
-        "ug_requires_external_sticky_rotate_502",
-        buildJsonObject {
-            put("status", status)
-            put("rawBody", rawBody)
-        }
-    )
+    if (status != 502 || rawBody.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return false
+    return runCatching {
+        NativeLindoCoreBridge.callSyncBool(
+            "ug_requires_external_sticky_rotate_502",
+            buildJsonObject {
+                put("status", status)
+                put("rawBody", rawBody)
+            }
+        )
+    }.getOrDefault(false)
 }
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {
@@ -276,22 +306,33 @@ internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: Stri
             else -> ApiReadException(ApiFailureKind.Server, customMessage = serverMsg)
         }
     }
-    if (looksLikeCloudflareChallenge(rawBody)) {
+    if (looksLikeCloudflareChallengeResponse(status, rawBody)) {
         throw ApiReadException(ApiFailureKind.Verification)
     }
     return body
 }
 
 internal fun readApiObject(response: Pair<Int, String>?, retryAfterHeader: String? = null): JsonObject {
-    val body = checkedApiBody(response, retryAfterHeader)
     try {
-        val root = Json.parseToJsonElement(body) as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val body = checkedApiBody(response, retryAfterHeader)
+        val root = Json.parseToJsonElement(body) as? JsonObject ?: run {
+            if (looksLikeCloudflareChallenge(response?.second)) {
+                throw ApiReadException(ApiFailureKind.Verification)
+            }
+            throw ApiReadException(ApiFailureKind.InvalidPayload)
+        }
         if ((root["errors"] as? JsonArray)?.isNotEmpty() == true ||
             (root["errors"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true ||
             root["error_type"]?.let { it !is JsonNull } == true) throw ApiReadException(ApiFailureKind.InvalidPayload)
         return root
-    } catch (error: ApiReadException) { throw error }
-    catch (error: Exception) { throw ApiReadException(ApiFailureKind.InvalidPayload, cause = error) }
+    } catch (error: ApiReadException) {
+        throw error
+    } catch (error: Exception) {
+        if (looksLikeCloudflareChallenge(response?.second)) {
+            throw ApiReadException(ApiFailureKind.Verification, cause = error)
+        }
+        throw ApiReadException(ApiFailureKind.InvalidPayload, cause = error)
+    }
 }
 internal fun JsonObject.requireArray(key: String): JsonArray = this[key] as? JsonArray
     ?: throw ApiReadException(ApiFailureKind.InvalidPayload)

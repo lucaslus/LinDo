@@ -334,57 +334,76 @@ def collect_kt_diff_signals(rel_path: str):
             if sym not in COMMON_COMPOSE_CALLS and not sym.endswith(("Exception", "Error")):
                 touched_composables.add(sym)
 
+ui_prod_stems = set()
 for f in substantive:
     if f.startswith("composeApp/src/") and "/kotlin/" in f and f.endswith(".kt") and "Test.kt" not in f:
         stem = pathlib.Path(f).stem.split(".")[0]
+        is_ui_source = "/ui/" in f
         if len(stem) >= 4 and stem not in ("Main", "MainActivity", "LinDoApp", "LinDoNetworkStack", "LinDoDiagnosticLogger"):
             prod_stems.add(stem.lower())
-            try:
-                for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
-                    touched_tags.add(tm.group(1))
-            except OSError:
-                pass
-        collect_kt_diff_signals(f)
+            if is_ui_source:
+                ui_prod_stems.add(stem.lower())
+                try:
+                    for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
+                        touched_tags.add(tm.group(1))
+                except OSError:
+                    pass
+        if is_ui_source:
+            collect_kt_diff_signals(f)
 
-# Resolve indirect testTags defined inside touched custom Composable functions (e.g. LindoReaderMiniTimelinePill -> reader_mini_timeline)
+# Keep only genuine @Composable symbols (excluding the root LinDoApp shell) and resolve their indirect testTags
+verified_composables = set()
 if touched_composables:
     common_ui_dir = root / "composeApp/src/commonMain/kotlin"
     if common_ui_dir.is_dir():
-        sym_pat = re.compile(r'\bfun\s+(' + "|".join(re.escape(s) for s in sorted(touched_composables)) + r')\b')
+        sym_pat = re.compile(
+            r'@Composable[\s\S]{0,160}?\bfun\s+('
+            + "|".join(re.escape(s) for s in sorted(touched_composables))
+            + r')\b'
+        )
         for kp in common_ui_dir.rglob("*.kt"):
             try:
                 txt = kp.read_text(errors="ignore")
             except OSError:
                 continue
             for m in sym_pat.finditer(txt):
+                sym_name = m.group(1)
+                if sym_name != "LinDoApp":
+                    verified_composables.add(sym_name)
                 window = txt[m.start():m.start() + 2400]
                 for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', window):
                     touched_tags.add(tm.group(1))
+touched_composables = verified_composables
 
-if prod_stems or touched_tags or touched_composables:
+if prod_stems or ui_prod_stems or touched_tags or touched_composables:
     for up in unit_prefixes:
         base_dir = root / up
-        if base_dir.is_dir():
+        if base_dir.is_dir() and prod_stems:
             for p in base_dir.rglob("*Test.kt"):
                 name_low = p.stem.lower()
                 if any(s in name_low for s in prod_stems):
                     changed_unit.add(kt_path_to_fqn(up, str(p.relative_to(root)).replace(os.sep, "/")))
     ui_dir = root / desktop_ui_prefix
-    if ui_dir.is_dir():
+    if ui_dir.is_dir() and (ui_prod_stems or touched_tags or touched_composables):
         tag_literals = [f'"{t}"' for t in sorted(touched_tags)]
         comp_tokens = sorted(touched_composables)
+        comp_call_pat = (
+            re.compile(r'\b(?:' + "|".join(re.escape(s) for s in comp_tokens) + r')\s*\(')
+            if comp_tokens
+            else None
+        )
         for p in ui_dir.rglob("*Test.kt"):
             rel_fqn = kt_path_to_fqn(desktop_ui_prefix, str(p.relative_to(root)).replace(os.sep, "/"))
             name_low = p.stem.lower()
-            if any(s in name_low for s in prod_stems):
+            if ui_prod_stems and any(s in name_low for s in ui_prod_stems):
                 changed_ui.add(rel_fqn)
                 continue
-            if tag_literals or comp_tokens:
+            if tag_literals or comp_call_pat:
                 try:
                     test_txt = p.read_text(errors="ignore")
                 except OSError:
                     continue
-                if any(lit in test_txt for lit in tag_literals) or any(sym in test_txt for sym in comp_tokens):
+                if any(lit in test_txt for lit in tag_literals) or (comp_call_pat and comp_call_pat.search(test_txt)):
                     changed_ui.add(rel_fqn)
 
 if any(f.startswith("composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/") for f in substantive):
@@ -405,7 +424,7 @@ echo "Pre-release scope: mode=$([[ "$FULL_MODE" == "true" ]] && echo full || ech
 
 check_manifest_versions() {
   cd "$ROOT_DIR"
-  local pkg_ver tauri_ver cargo_ver lock_ver diag_ver gradle_ver gradle_code kt_ver kt_code
+  local pkg_ver tauri_ver cargo_ver core_ver core_lock_ver lock_ver desktop_core_lock_ver diag_ver gradle_ver gradle_code kt_ver kt_code
   pkg_ver=$(python3 -c "import json; print(json.load(open('desktop-tauri/package.json'))['version'])")
   tauri_ver=$(python3 -c "import json; print(json.load(open('desktop-tauri/src-tauri/tauri.conf.json'))['version'])")
   cargo_ver=$(grep -E '^version = "' desktop-tauri/src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
@@ -426,13 +445,19 @@ txt = pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text()
 m = re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-desktop\"\s+version\s*=\s*\"([^\"]+)\"', txt)
 print(m.group(1) if m else '')
 ")
+  desktop_core_lock_ver=$(python3 -c "
+import pathlib, re
+txt = pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text()
+m = re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-core\"\s+version\s*=\s*\"([^\"]+)\"', txt)
+print(m.group(1) if m else '')
+")
   diag_ver=$(grep -E 'DESKTOP_APP_VERSION = "' desktop-tauri/src/lib/diagnostics.ts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
   gradle_ver=$(grep -E 'versionName = "' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
   gradle_code=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
   kt_ver=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
   kt_code=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-  echo "Manifest versions: pkg=$pkg_ver tauri=$tauri_ver cargo=$cargo_ver core=$core_ver coreLock=${core_lock_ver:-none} cargoLock=$lock_ver diag=$diag_ver gradle=$gradle_ver(code=$gradle_code) kt=$kt_ver(code=$kt_code)"
-  for v in "$tauri_ver" "$cargo_ver" "$core_ver" "$lock_ver" "$diag_ver" "$gradle_ver" "$kt_ver"; do
+  echo "Manifest versions: pkg=$pkg_ver tauri=$tauri_ver cargo=$cargo_ver core=$core_ver coreLock=${core_lock_ver:-none} cargoLock=$lock_ver desktopCoreLock=${desktop_core_lock_ver:-none} diag=$diag_ver gradle=$gradle_ver(code=$gradle_code) kt=$kt_ver(code=$kt_code)"
+  for v in "$tauri_ver" "$cargo_ver" "$core_ver" "$lock_ver" "$desktop_core_lock_ver" "$diag_ver" "$gradle_ver" "$kt_ver"; do
     if [[ "$v" != "$pkg_ver" ]]; then
       echo "ERROR: Version mismatch across manifests ($v != $pkg_ver)" >&2
       return 1
@@ -458,11 +483,49 @@ print(m.group(1) if m else '')
       harmony-app/entry/src/main/ets/core/diagnostics/DiagnosticLogger.ets <<'PYHARM'
 import json, re, sys
 
+def load_json5(path: str):
+    text = open(path, encoding="utf-8").read()
+    out = []
+    i = 0
+    n = len(text)
+    in_str = None
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_str is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    return json.loads(cleaned)
+
 target_ver = sys.argv[1].strip()
 target_build = int(sys.argv[2])
-app_cfg = json.load(open(sys.argv[3], encoding="utf-8"))["app"]
-root_pkg = json.load(open(sys.argv[4], encoding="utf-8"))
-entry_pkg = json.load(open(sys.argv[5], encoding="utf-8"))
+app_cfg = load_json5(sys.argv[3])["app"]
+root_pkg = load_json5(sys.argv[4])
+entry_pkg = load_json5(sys.argv[5])
 copy_src = open(sys.argv[6], encoding="utf-8").read()
 upd_src = open(sys.argv[7], encoding="utf-8").read()
 diag_src = open(sys.argv[8], encoding="utf-8").read()
@@ -480,8 +543,9 @@ upd_vcode = int(re.search(r"static readonly CURRENT_HARMONY_VERSION_CODE\s*:\s*n
 diag_ver = re.search(r"DEFAULT_APP_VERSION_NAME\s*:\s*string\s*=\s*'([^']+)'", diag_src).group(1).lstrip("v")
 diag_bld = int(re.search(r"DEFAULT_APP_BUILD\s*:\s*number\s*=\s*(\d+)", diag_src).group(1))
 
-assert ver_core == target_ver, f"Harmony versionName ({ver_core}) != {target_ver}"
-assert copy_ver == upd_ver == diag_ver, f"Harmony display versions differ: {copy_ver}, {upd_ver}, {diag_ver}"
+target_core = target_ver.split("-", 1)[0].split("+", 1)[0]
+assert ver_core == target_core, f"Harmony versionName ({ver_core}) != {target_core}"
+assert copy_ver == upd_ver == diag_ver == target_ver, f"Harmony display versions differ: {copy_ver}, {upd_ver}, {diag_ver}, expected {target_ver}"
 assert copy_ver.split("-", 1)[0].split("+", 1)[0] == ver_core, f"Harmony core mismatch: {copy_ver} vs {ver_core}"
 assert copy_bld == upd_bld == diag_bld == target_build, f"Harmony build numbers mismatch: {copy_bld}, {upd_bld}, {diag_bld}, expected {target_build}"
 parts = [int(x) for x in ver_core.split(".")[:2]]

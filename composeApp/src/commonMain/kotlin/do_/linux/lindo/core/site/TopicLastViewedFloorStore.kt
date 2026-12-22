@@ -31,6 +31,7 @@ object TopicLastViewedFloorStore {
     @Volatile
     var onPersist: ((String) -> Unit)? = null
 
+    @Synchronized
     fun record(topicId: Int, floor: Int): Boolean =
         NativeLindoCoreBridge.callSyncBool(
             "ug_floor_record",
@@ -47,6 +48,7 @@ object TopicLastViewedFloorStore {
             buildJsonObject { put("topicId", topicId) }
         )
 
+    @Synchronized
     fun remove(topicId: Int, persistNow: Boolean = false) {
         val res = NativeLindoCoreBridge.callSyncObject(
             "ug_floor_remove",
@@ -61,6 +63,7 @@ object TopicLastViewedFloorStore {
         }
     }
 
+    @Synchronized
     fun clear(persist: Boolean = true) {
         val res = NativeLindoCoreBridge.callSyncObject(
             "ug_floor_clear",
@@ -74,13 +77,15 @@ object TopicLastViewedFloorStore {
 
     fun export(): String = NativeLindoCoreBridge.callSyncString("ug_floor_export")
 
+    @Synchronized
     fun restore(encoded: String?) {
-        NativeLindoCoreBridge.requireCallSync(
+        NativeLindoCoreBridge.callSync(
             "ug_floor_restore",
             buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
         )
     }
 
+    @Synchronized
     fun flushPendingPersist() {
         val res = NativeLindoCoreBridge.callSyncObject("ug_floor_flush_persist")
         val persisted = res["persisted"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
@@ -89,8 +94,9 @@ object TopicLastViewedFloorStore {
         }
     }
 
+    @Synchronized
     internal fun resetForTest() {
-        NativeLindoCoreBridge.requireCallSync(
+        NativeLindoCoreBridge.callSync(
             "ug_floor_clear",
             buildJsonObject { put("persist", false) }
         )
