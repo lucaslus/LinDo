@@ -2,6 +2,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static HOST_MANAGED_ENCRYPTED_STORAGE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_HOST_MANAGED_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// When enabled (Android Keystore `CookieSentinel` / HarmonyOS HUKS `SessionStore` / iOS Keychain),
+/// `crates/lindo-core` NEVER reads or writes plaintext `<filesDir>/state.json` on disk; instead
+/// session cookies & identity are hydrated from and pushed back to the host's hardware-encrypted vault.
+pub fn set_host_managed_encrypted_storage(enabled: bool) {
+    HOST_MANAGED_ENCRYPTED_STORAGE.store(enabled, Ordering::Release);
+}
+
+pub fn is_host_managed_encrypted_storage() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_HOST_MANAGED_OVERRIDE.with(|c| c.get()) {
+        return v;
+    }
+    HOST_MANAGED_ENCRYPTED_STORAGE.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn with_host_managed_encrypted_storage_for_test<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    struct Guard(Option<bool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            TEST_HOST_MANAGED_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_HOST_MANAGED_OVERRIDE.with(|c| {
+        let old = c.get();
+        c.set(Some(enabled));
+        old
+    });
+    let _guard = Guard(prev);
+    f()
+}
+
+pub fn purge_plaintext_state_files() {
+    let state_path = tauri_state_path();
+    let _ = fs::remove_file(&state_path);
+    let _ = fs::remove_file(state_path.with_extension("json.tmp"));
+    let _ = fs::remove_file(pending_rsa_path());
+}
+
+pub fn purge_plaintext_state_files_at(dir: &Path) {
+    for name in [
+        "state.json",
+        "state.json.tmp",
+        "tauri_state.json",
+        "tauri_state.json.tmp",
+        "pending_rsa.json",
+    ] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    purge_plaintext_state_files();
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,6 +509,13 @@ impl Default for UserPreferences {
     }
 }
 
+fn deserialize_nullable_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDraftRecord {
@@ -468,7 +535,7 @@ pub struct LocalDraftRecord {
     pub raw: String,
     #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_i64")]
     pub sequence: i64,
     #[serde(default)]
     pub updated_at: i64,
@@ -500,6 +567,10 @@ pub struct PersistedState {
     // Transient, account-scoped dock contribution. Never restored as a forum notification.
     #[serde(skip)]
     pub chat_badge: Option<(i64, i32)>,
+    // Host-managed monotonic session generation (Android/HarmonyOS), kept inside `self.state`
+    // so `SessionSyncSnapshot` captures `(rust_gen, host_gen, is_logged_in, username)` atomically.
+    #[serde(skip)]
+    pub host_session_generation: Option<u64>,
     #[serde(default)]
     pub saved_accounts: Vec<SavedAccountEntry>,
     #[serde(default)]
@@ -527,6 +598,10 @@ pub fn pending_rsa_path() -> PathBuf {
 }
 
 pub fn save_pending_rsa(record: &PendingRsaDiskRecord) {
+    if is_host_managed_encrypted_storage() {
+        clear_pending_rsa();
+        return;
+    }
     let path = pending_rsa_path();
     if let Ok(raw) = serde_json::to_string(record) {
         let _ = fs::write(&path, raw);
@@ -539,6 +614,9 @@ pub fn save_pending_rsa(record: &PendingRsaDiskRecord) {
 }
 
 pub fn load_pending_rsa() -> Option<PendingRsaDiskRecord> {
+    if is_host_managed_encrypted_storage() {
+        return None;
+    }
     let raw = fs::read_to_string(pending_rsa_path()).ok()?;
     serde_json::from_str::<PendingRsaDiskRecord>(&raw).ok()
 }
@@ -695,6 +773,14 @@ struct LegacySavedSession {
 }
 
 pub fn load_or_migrate_state() -> PersistedState {
+    if is_host_managed_encrypted_storage() {
+        purge_plaintext_state_files();
+        return PersistedState {
+            client_id: format!("lindo-mobile-{}", uuid::Uuid::new_v4().simple()),
+            qr_client_id: format!("lindo-qr-{}", uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+    }
     load_or_migrate_state_from_paths(&tauri_state_path(), &legacy_properties_path())
 }
 
@@ -819,17 +905,35 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     } else if let Some(dark) = props.get("ui_dark_theme") {
         target.preferences.appearance = if dark == "false" { "light".into() } else { "dark".into() };
     }
-    if let Some(theme) = props.get("theme_option").filter(|s| !s.is_empty()) {
+    if let Some(theme) = props
+        .get("ui_theme_accent")
+        .or_else(|| props.get("theme_option"))
+        .filter(|s| !s.is_empty())
+    {
         target.preferences.theme_option = theme.clone();
     }
     if let Some(style) = props.get("ui_theme_style").filter(|s| !s.is_empty()) {
         target.preferences.theme_style = normalize_theme_style(style);
     }
+    if let Some(anim) = props
+        .get("ui_enable_animations")
+        .and_then(|value| value.parse::<bool>().ok())
+    {
+        target.preferences.enable_animations = anim;
+    }
+    if let Some(search_exp) = props
+        .get("ui_home_search_expanded")
+        .and_then(|value| value.parse::<bool>().ok())
+    {
+        target.preferences.default_search_expanded = search_exp;
+    }
     if let Some(hide_mascot) = props.get("ui_hide_mascot").and_then(|value| value.parse::<bool>().ok()) {
         target.preferences.hide_mascot = hide_mascot;
     }
     if let Some(scale) = props
-        .get("ui_font_scale_mac_v3")
+        .get("ui_font_scale_v4")
+        .or_else(|| props.get("ui_font_scale_v3"))
+        .or_else(|| props.get("ui_font_scale_mac_v3"))
         .or_else(|| props.get("ui_font_scale_v2"))
         .and_then(|v| v.parse::<f32>().ok())
     {
@@ -844,7 +948,7 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     if let Some(auto_open) = props.get("ui_auto_open_first_topic").and_then(|value| value.parse::<bool>().ok()) {
         target.preferences.auto_open_first_topic = auto_open;
     }
-    if let Some(compact) = props.get("is_compact_feed") {
+    if let Some(compact) = props.get("ui_compact_feed").or_else(|| props.get("is_compact_feed")) {
         target.preferences.compact_feed = compact == "true";
     }
     if let Some(app_icon) = props.get("ui_app_icon") {
@@ -856,6 +960,43 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
                 if let Ok(f) = floor.trim().parse::<i32>() {
                     target.read_floors.insert(tid.trim().to_string(), f);
                 }
+            }
+        }
+    }
+    if let Some(floors_raw) = props.get("topic_last_viewed_floors").filter(|s| !s.trim().is_empty()) {
+        if let Ok(parsed) = serde_json::from_str::<HashMap<String, i32>>(floors_raw) {
+            for (tid, floor) in parsed {
+                let entry = target.read_floors.entry(tid).or_insert(0);
+                if floor > *entry {
+                    *entry = floor;
+                }
+            }
+        } else {
+            for pair in floors_raw.split(',') {
+                if let Some((tid, floor)) = pair.split_once(':') {
+                    if let Ok(f) = floor.trim().parse::<i32>() {
+                        let entry = target.read_floors.entry(tid.trim().to_string()).or_insert(0);
+                        if f > *entry {
+                            *entry = f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(pinned_raw) = props.get("pinned_topics").filter(|s| !s.trim().is_empty()) {
+        if let Ok(items) = serde_json::from_str::<Vec<PinnedTopicRecord>>(pinned_raw) {
+            target.pinned_topics = items;
+        }
+    }
+    if let Some(drafts_raw) = props.get("composer_drafts").filter(|s| !s.trim().is_empty()) {
+        if let Ok(map) = serde_json::from_str::<HashMap<String, LocalDraftRecord>>(drafts_raw) {
+            for (k, v) in map {
+                target.drafts.insert(k, v);
+            }
+        } else if let Ok(list) = serde_json::from_str::<Vec<LocalDraftRecord>>(drafts_raw) {
+            for item in list {
+                target.drafts.insert(item.key.clone(), item);
             }
         }
     }
@@ -1004,6 +1145,11 @@ pub fn prune_read_floors_map(map: &mut HashMap<String, i32>, max_entries: usize)
 static STATE_FILE_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 pub fn try_save_state_to_path(state: &PersistedState, path: &Path) -> Result<(), String> {
+    if is_host_managed_encrypted_storage() {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(path.with_extension("json.tmp"));
+        return Ok(());
+    }
     let mut sanitized = state.clone();
     prune_read_floors_map(&mut sanitized.read_floors, MAX_PERSISTED_READ_FLOORS);
     sanitized.pinned_topics = normalize_pinned_topics(sanitized.pinned_topics);
@@ -1037,6 +1183,9 @@ pub fn try_save_state_to_path(state: &PersistedState, path: &Path) -> Result<(),
 }
 
 pub fn try_save_state(state: &PersistedState) -> Result<(), String> {
+    if is_host_managed_encrypted_storage() {
+        return Ok(());
+    }
     try_save_state_to_path(state, &tauri_state_path())
 }
 
@@ -1720,5 +1869,17 @@ mod tests {
         assert_eq!(resolved_pf, fake_home.join(".lindo"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_draft_record_treats_null_sequence_as_zero() {
+        let json = r#"[
+            {"key":"reply_1","action":"reply","title":"","raw":"hi","sequence":null,"updatedAt":123},
+            {"key":"reply_2","action":"reply","title":"","raw":"ok","sequence":7,"updatedAt":456}
+        ]"#;
+        let records: Vec<LocalDraftRecord> = serde_json::from_str(json).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].sequence, 0);
+        assert_eq!(records[1].sequence, 7);
     }
 }

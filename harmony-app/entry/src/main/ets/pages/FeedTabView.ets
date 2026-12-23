@@ -408,7 +408,7 @@ export struct FeedTabView {
   }
 
   private repliesOf(topic: TopicSummary): number {
-    return Math.max(0, topic.replyCount > 0 ? topic.replyCount : topic.postsCount - 1);
+    return Math.max(0, topic.postsCount - 1, topic.replyCount);
   }
 
   private isLastBodyTopic(idx: number): boolean {

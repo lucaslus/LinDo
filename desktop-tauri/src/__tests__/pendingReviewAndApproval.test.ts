@@ -107,40 +107,40 @@ afterEach(() => {
 
 describe("Pending review lifecycle, approval notifications, and tag query parity", () => {
   it("fetches and parses /posts/:username/pending.json for both pending topics and pending replies", async () => {
-    const requestedUrls: string[] = [];
+    const requestedOps: Array<{ op: string; username: string }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        requestedUrls.push(String(args?.url || ""));
-        return jsonResponse({
-          pending_posts: [
+      if (cmd === "discourse_call" && args?.op === "fetch_pending_posts") {
+        requestedOps.push({ op: args.op, username: String(args.params?.username || "") });
+        return {
+          items: [
             {
               id: 901,
               title: "【开源推广 Lindo】新话题待审",
-              raw_text: "待审核的新话题正文内容",
-              category_id: 46,
-              topic_id: null,
-              topic_url: null,
+              rawText: "待审核的新话题正文内容",
+              categoryId: 46,
+              topicId: null,
+              topicUrl: null,
               username: "jedilus",
-              created_at: "2026-12-09T06:44:00.000Z",
+              createdAt: "2026-12-09T06:44:00.000Z",
             },
             {
               id: 902,
               title: "某个已有话题",
-              raw_text: "待审核的回复正文",
-              category_id: 4,
-              topic_id: 54321,
-              topic_url: "/t/topic/54321",
+              rawText: "待审核的回复正文",
+              categoryId: 4,
+              topicId: 54321,
+              topicUrl: "/t/topic/54321",
               username: "jedilus",
-              created_at: "2026-12-09T06:45:00.000Z",
+              createdAt: "2026-12-09T06:45:00.000Z",
             },
           ],
-        });
+        };
       }
       return {};
     });
 
     const items = await fetchPendingPosts("jedilus");
-    expect(requestedUrls).toEqual(["https://linux.do/posts/jedilus/pending.json"]);
+    expect(requestedOps).toEqual([{ op: "fetch_pending_posts", username: "jedilus" }]);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
       id: 901,
@@ -155,6 +155,19 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       topicId: 54321,
     });
     expect(await fetchPendingPosts("   ")).toEqual([]);
+
+    // Non-JSON / challenge error from Rust core must propagate as SiteError (never silently return [])
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "invalid_payload",
+        messageZh: "待审帖子响应格式无效",
+        status: 200,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+      })
+    );
+    await expect(fetchPendingPosts("jedilus")).rejects.toThrow("待审帖子响应格式无效");
   });
 
   it("prefers selected_tag_ids[] when IDs are known and falls back to selected_tags[] otherwise", async () => {
@@ -303,6 +316,27 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       if (cmd === "save_local_draft") {
         return null;
       }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return {
+            sequence: 446,
+            draft: {
+              draftKey: "new_topic",
+              sequence: 446,
+              action: "createTopic",
+              actionCode: "NEW_TOPIC",
+              title: "【开源推广】测试待审帖子",
+              raw: "这是一段超过五个字的待审核正文内容",
+              categoryId: 46,
+              tags: ["开源推广"],
+            },
+          };
+        }
+        if (args?.op === "delete_cloud_draft") {
+          deletedCloudUrls.push(`https://linux.do/drafts/${args.params?.draftKey}.json?sequence=${args.params?.sequence}`);
+          return { deleted: true };
+        }
+      }
       if (cmd === "site_request") {
         const url = String(args?.url || "");
         const method = String(args?.method || "GET");
@@ -426,32 +460,29 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
 
   it("renders 待审核 tab in ProfileSettingsView activity drawer with direct openSheetRequest support", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/posts/jedilus/pending.json")) {
-          return jsonResponse({
-            pending_posts: [
-              {
-                id: 701,
-                title: "待审新主帖标题",
-                raw_text: "这是新主帖的完整待审内容",
-                category_id: 46,
-                topic_id: null,
-                username: "jedilus",
-                created_at: new Date().toISOString(),
-              },
-              {
-                id: 702,
-                title: "待审回复所属话题",
-                raw_text: "这是待审核的回复内容",
-                category_id: 4,
-                topic_id: 8888,
-                username: "jedilus",
-                created_at: new Date().toISOString(),
-              },
-            ],
-          });
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_pending_posts") {
+        return {
+          items: [
+            {
+              id: 701,
+              title: "待审新主帖标题",
+              rawText: "这是新主帖的完整待审内容",
+              categoryId: 46,
+              topicId: null,
+              username: "jedilus",
+              createdAt: new Date().toISOString(),
+            },
+            {
+              id: 702,
+              title: "待审回复所属话题",
+              rawText: "这是待审核的回复内容",
+              categoryId: 4,
+              topicId: 8888,
+              username: "jedilus",
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        };
       }
       return jsonResponse({});
     });

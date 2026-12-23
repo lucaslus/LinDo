@@ -44,7 +44,7 @@ impl EchRoutingMode {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct EchDesktopSnapshot {
     pub supported: bool,
     pub active: bool,
@@ -61,6 +61,86 @@ pub struct EchDesktopSnapshot {
     pub last_ech_accepted: bool,
     pub status_subtitle: String,
     pub diag_line: String,
+}
+
+/// Parse a host-managed ECH snapshot JSON payload from either full `EchDesktopSnapshot`
+/// or the compact mobile snapshot emitted by Android `EchGatewayManager` / HarmonyOS `EchGatewayBridge`.
+pub fn parse_host_managed_ech_snapshot(value: &Value) -> Result<EchDesktopSnapshot, String> {
+    if !value.is_object() {
+        return Err("host ech snapshot must be a JSON object".to_string());
+    }
+    let mut snap: EchDesktopSnapshot = serde_json::from_value(value.clone())
+        .map_err(|e| format!("invalid ech snapshot: {e}"))?;
+    if value.get("supported").is_none() {
+        snap.supported = true;
+    }
+    if snap.mode.trim().is_empty() {
+        snap.mode = EchRoutingMode::SmartAuto.as_str().to_string();
+    }
+    if value.get("proxyOrVpnActive").is_none() {
+        let sys_proxy = value
+            .get("systemProxyDetected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let vpn_active = value
+            .get("vpnActive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        snap.proxy_or_vpn_active = sys_proxy || vpn_active;
+    }
+    if value.get("tunActive").is_none() {
+        let vpn_active = value
+            .get("vpnActive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let bypass_req = value
+            .get("bypassVpnRequested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sys_proxy = value
+            .get("systemProxyDetected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        snap.tun_active = vpn_active || (sys_proxy && bypass_req);
+    }
+    if value.get("upstreamFakeIp").is_none() {
+        snap.upstream_fake_ip = value
+            .get("upstreamFakeIpDetected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    }
+    if snap.route_iface.is_empty() {
+        if let Some(iface) = value.get("physicalIface").and_then(Value::as_str) {
+            snap.route_iface = iface.to_string();
+        }
+    }
+    if value.get("vpnYielded").is_none() {
+        snap.vpn_yielded = value
+            .get("vpnLockdownYielded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    }
+    if snap.diag_line.is_empty() {
+        let last_err = value
+            .get("lastError")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        snap.diag_line = format!(
+            "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} upstreamFakeIp={} yield={} echCount={} lastEch={}{}",
+            snap.mode,
+            snap.active,
+            snap.listen_port,
+            if snap.sticky_ip.is_empty() { "pending" } else { snap.sticky_ip.as_str() },
+            snap.proxy_or_vpn_active,
+            snap.tun_active,
+            snap.upstream_fake_ip,
+            snap.vpn_yielded,
+            snap.ech_handshake_count,
+            snap.last_ech_accepted,
+            if last_err.is_empty() { String::new() } else { format!(" err={last_err}") }
+        );
+    }
+    Ok(snap)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1237,6 +1317,10 @@ pub fn windows_webview_proxy_args(_initial_mode: &str) -> Option<(String, std::p
 }
 
 pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
+    if HOST_MANAGED_ECH.load(Ordering::Acquire) {
+        set_host_managed_mode(mode);
+        return refresh_host_managed_snapshot(Some(mode));
+    }
     let _guard = reconcile_mutex().lock().unwrap();
     let prev_mode = last_snapshot_lock()
         .lock()
@@ -1557,6 +1641,9 @@ pub(crate) fn windows_route_change_pending() -> bool {
 
 pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
     let mode = EchRoutingMode::from_pref(mode_pref);
+    if HOST_MANAGED_ECH.load(Ordering::Acquire) {
+        return refresh_host_managed_snapshot(Some(mode));
+    }
     let prev = last_snapshot_lock().lock().unwrap().clone();
     if prev.mode == mode.as_str() {
         // Pull fresh live counters/stickyIp/network flags from native gateway if active
@@ -1654,6 +1741,101 @@ pub(crate) fn diagnostic_route() -> Option<String> {
         "mode={},gateway={},proxyOrVpn={},tun={},fakeIp={}",
         snap.mode, snap.active, snap.proxy_or_vpn_active, snap.tun_active, snap.upstream_fake_ip
     ))
+}
+
+static HOST_MANAGED_ECH: AtomicBool = AtomicBool::new(cfg!(any(
+    target_os = "android",
+    all(target_os = "linux", target_env = "ohos")
+)));
+static HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT: AtomicBool = AtomicBool::new(false);
+
+fn native_gateway_status_is_ech_direct() -> bool {
+    serde_json::from_str::<Value>(&lindo_ech::get_status_json())
+        .ok()
+        .is_some_and(|v| {
+            v.get("active").and_then(|x| x.as_bool()) == Some(true)
+                && v.get("routeMode").and_then(|x| x.as_str()) == Some("ech_direct")
+        })
+}
+
+/// Synchronize a mobile host-managed ECH gateway snapshot (Android `EchGatewayManager` or
+/// HarmonyOS `EchGatewayBridge`, which own OS `VpnService` / `OH_NetConn_BindSocket` bindings)
+/// into `BridgeEngine` so all 4 platforms share identical ECH routing & rescue-banner decisions.
+pub fn sync_host_managed_ech_snapshot(snap: EchDesktopSnapshot) -> EchDesktopSnapshot {
+    HOST_MANAGED_ECH.store(true, Ordering::Release);
+    HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT.store(native_gateway_status_is_ech_direct(), Ordering::Release);
+    *last_snapshot_lock().lock().unwrap() = snap.clone();
+    snap
+}
+
+pub fn clear_host_managed_ech_snapshot() {
+    HOST_MANAGED_ECH.store(false, Ordering::Release);
+    HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT.store(false, Ordering::Release);
+}
+
+pub fn set_host_managed_mode(mode: EchRoutingMode) {
+    if HOST_MANAGED_ECH.load(Ordering::Acquire) {
+        let mut guard = last_snapshot_lock().lock().unwrap();
+        guard.mode = mode.as_str().to_string();
+    }
+}
+
+fn refresh_host_managed_snapshot(requested_mode: Option<EchRoutingMode>) -> EchDesktopSnapshot {
+    let raw_status = lindo_ech::get_status_json();
+    let parsed = serde_json::from_str::<Value>(&raw_status).ok();
+    let mut guard = last_snapshot_lock().lock().unwrap();
+    if let Some(m) = requested_mode {
+        if guard.mode.is_empty() {
+            guard.mode = m.as_str().to_string();
+        }
+    }
+    if let Some(v) = parsed {
+        let native_active = v.get("active").and_then(|x| x.as_bool());
+        let route_mode = v.get("routeMode").and_then(|x| x.as_str());
+        if native_active == Some(true) && route_mode == Some("ech_direct") {
+            HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT.store(true, Ordering::Release);
+            guard.active = true;
+            if let Some(port) = v.get("listenPort").and_then(|x| x.as_u64()) {
+                guard.listen_port = port as u16;
+            }
+            if let Some(ip) = v.get("stickyIp").and_then(|x| x.as_str()) {
+                guard.sticky_ip = ip.to_string();
+            }
+            if let Some(cnt) = v.get("echHandshakeCount").and_then(|x| x.as_u64()) {
+                guard.ech_handshake_count = cnt;
+            }
+            if let Some(acc) = v.get("lastEchAccepted").and_then(|x| x.as_bool()) {
+                guard.last_ech_accepted = acc;
+            }
+        } else if native_active == Some(true) {
+            // `system_tls_bridge` / `system_passthrough`: proxy listener is alive, but ECH direct
+            // is NOT active — NEVER overwrite host-synced `active = false` back to `true`.
+            if HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT.swap(false, Ordering::AcqRel) {
+                guard.active = false;
+                guard.sticky_ip.clear();
+            }
+            if let Some(port) = v.get("listenPort").and_then(|x| x.as_u64()) {
+                guard.listen_port = port as u16;
+            }
+            if let Some(cnt) = v.get("echHandshakeCount").and_then(|x| x.as_u64()) {
+                guard.ech_handshake_count = cnt;
+            }
+            if let Some(acc) = v.get("lastEchAccepted").and_then(|x| x.as_bool()) {
+                guard.last_ech_accepted = acc;
+            }
+        } else if (native_active == Some(false) || route_mode == Some("stopped"))
+            && HOST_NATIVE_GATEWAY_SEEN_ECH_DIRECT.swap(false, Ordering::AcqRel)
+        {
+            guard.active = false;
+            guard.listen_port = 0;
+            guard.sticky_ip.clear();
+        }
+    }
+    guard.clone()
+}
+
+pub fn is_host_managed() -> bool {
+    HOST_MANAGED_ECH.load(Ordering::Acquire)
 }
 
 pub fn current_snapshot() -> EchDesktopSnapshot {

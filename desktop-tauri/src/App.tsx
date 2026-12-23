@@ -58,6 +58,7 @@ import type {
 } from "./lib/types";
 import {
   addAccountWebLoginInRust,
+  clearTopicDetailCache,
   bootstrapApp,
   checkBetaAppUpdateInRust,
   clearExpiredNoticeInRust,
@@ -566,6 +567,7 @@ export const App: React.FC = () => {
   const [qrLoginInitialMode, setQrLoginInitialMode] = useState<"generate" | "redeem" | undefined>(
     undefined
   );
+  const [qrDeepLinkPrefill, setQrDeepLinkPrefill] = useState<{ uri: string; username: string } | null>(null);
   const [authStatusHint, setAuthStatusHint] = useState<string | null>(null);
   const [authCompleting, setAuthCompleting] = useState(false);
   const authPending = useRef(false);
@@ -1095,6 +1097,21 @@ export const App: React.FC = () => {
     const started = performance.now();
     const serial = ++bootSerial.current;
     const boot = await bootstrapApp();
+    // Consume destructive `Option::take()` QR deep-link payload BEFORE stale-serial early return
+    // so overlapping cold-start `syncFromRustState()` calls never silently drop the deep-link.
+    if (boot.pendingQrDeeplink?.uri) {
+      const uri = String(boot.pendingQrDeeplink.uri).trim();
+      if (uri) {
+        setQrDeepLinkPrefill({
+          uri,
+          username: String(boot.pendingQrDeeplink.username || "").trim(),
+        });
+        setQrLoginInitialMode("redeem");
+        setShowQrLoginModal(true);
+      }
+    } else if (boot.pendingQrDeeplinkError) {
+      setGlobalNotice(String(boot.pendingQrDeeplinkError));
+    }
     if (serial !== bootSerial.current) return boot;
     const initial = previousAuth.current === undefined;
     const entered = previousAuth.current === false && boot.isAuthorized;
@@ -1113,6 +1130,7 @@ export const App: React.FC = () => {
         setSelectedTag(null);
       } else setResumeAfterLogin(wanted);
     } else if (!initial && !boot.isAuthorized && boot.state.expiredUsername != null) {
+      clearTopicDetailCache();
       guestTarget.current = undefined;
       setResumeAfterLogin(undefined);
       setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");setLatestSubFilter("activity");
@@ -1121,6 +1139,7 @@ export const App: React.FC = () => {
     browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
     const username = boot.state.currentUser?.username ?? null;
     if (accountOwner.current !== undefined && accountOwner.current !== username) {
+      clearTopicDetailCache();
       resetNotificationReadState();
       setLoginHint("none");
       verificationBlocked.current = { feed: "idle", more: "idle", reader: false, message: false };
@@ -3065,6 +3084,20 @@ export const App: React.FC = () => {
         listen<string>("lindo://auth-notice", (ev) => {
           const msg = String(ev.payload || "").trim();
           setAuthStatusHint(msg || null);
+          if (msg) setGlobalNotice(msg);
+        }),
+        listen<{ uri?: string; username?: string }>("lindo://qr-login-deeplink", (ev) => {
+          void invoke("clear_pending_qr_deeplink").catch(() => {});
+          const uri = String(ev.payload?.uri || "").trim();
+          if (!uri) return;
+          const username = String(ev.payload?.username || "").trim();
+          setQrDeepLinkPrefill({ uri, username });
+          setQrLoginInitialMode("redeem");
+          setShowQrLoginModal(true);
+        }),
+        listen<{ error?: string }>("lindo://qr-login-deeplink-error", (ev) => {
+          void invoke("clear_pending_qr_deeplink").catch(() => {});
+          const msg = String(ev.payload?.error || "").trim();
           if (msg) setGlobalNotice(msg);
         }),
         listen<string>("lindo://tray-command", (ev) => {
@@ -6422,12 +6455,16 @@ export const App: React.FC = () => {
       {/* 跨端登录二维码弹窗 */}
       {showQrLoginModal && (
         <QrLoginModal
-          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}`}
+          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}-${qrDeepLinkPrefill?.uri ?? ""}`}
           isAuthorized={isAuthorized}
           isDark={isDark}
           currentUser={currentUser}
           initialMode={qrLoginInitialMode}
+          initialToken={qrDeepLinkPrefill?.uri}
+          deepLinkUsername={qrDeepLinkPrefill?.username}
           onImported={async () => {
+            setQrDeepLinkPrefill(null);
+            void invoke("clear_pending_qr_deeplink").catch(() => {});
             if (browserAuthWatchdogRef.current) {
               clearTimeout(browserAuthWatchdogRef.current);
               browserAuthWatchdogRef.current = null;
@@ -6438,6 +6475,8 @@ export const App: React.FC = () => {
             guestTarget.current = undefined;
             setShowQrLoginModal(false);
             setQrLoginInitialMode(undefined);
+            setQrDeepLinkPrefill(null);
+            void invoke("clear_pending_qr_deeplink").catch(() => {});
           }}
         />
       )}
@@ -6867,7 +6906,10 @@ export const App: React.FC = () => {
               type="button"
               data-testid="reading-sync-verify-dismiss"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setReadingSyncDismissed(true)}
+              onClick={() => {
+                setReadingSyncDismissed(true);
+                void invoke("dismiss_reading_sync_verify_hint").catch(() => {});
+              }}
               aria-label="忽略阅读计数提示"
               className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
               style={{

@@ -226,7 +226,8 @@ export class SessionStore {
 
   static async whenReady(): Promise<void> {
     if (SessionStore.initPromise !== null) {
-      await SessionStore.initPromise;
+      const pending: Promise<void> = SessionStore.initPromise;
+      await pending;
     }
   }
 

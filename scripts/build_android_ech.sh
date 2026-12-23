@@ -116,10 +116,20 @@ verify_android_so_exports() {
     echo "ERROR: $so_path is missing nativeTakeSessionEvidence JNI export" >&2
     exit 1
   fi
-  if ! grep -q "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync" <<<"$syms"; then
-    echo "ERROR: $so_path is missing Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync JNI export" >&2
-    exit 1
-  fi
+  for required_jni in \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeStartCore \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeInvokeCore \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeRegisterWebViewExecutor \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeSetForeground \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyUiActivity \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyNetworkChanged \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCompleteWebViewCommand; do
+    if ! grep -q "$required_jni" <<<"$syms"; then
+      echo "ERROR: $so_path is missing $required_jni JNI export" >&2
+      exit 1
+    fi
+  done
   grep "Java_do_1_linux_lindo_ech_NativeEchBridge" <<<"$syms"
   grep "Java_do_1_linux_lindo_core_NativeLindoCoreBridge" <<<"$syms"
   grep "lindo_core_" <<<"$syms"

@@ -84,6 +84,9 @@ object PlatformSessionRecovery {
     /** 长时间后台切回前台（>=60s）时，自动收起休眠前遗留的旧网络验证弹窗，避免拿着旧网络状态连续卡盾。 */
     var dismissStaleVerifyModalOnLongResume: (() -> Unit)? = null
     var cancelVerification: (() -> Unit)? = null
+    /** Unified single-WebView Bridge modal hooks (Android `AndroidBridgeWebModalOverlay`). */
+    var isBridgeModalVisible: (() -> Boolean)? = null
+    var onDismissBridgeModal: (() -> Unit)? = null
 
     init {
         do_.linux.lindo.core.network.NetworkPolicyEngine.onClearVerifyUiIndicators = {

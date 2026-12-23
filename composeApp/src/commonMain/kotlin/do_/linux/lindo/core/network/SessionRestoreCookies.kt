@@ -3,6 +3,7 @@ package do_.linux.lindo.core.network
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.Job
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -14,37 +15,60 @@ private fun fallbackParseCookiePairs(raw: String): LinkedHashMap<String, String>
         if (idx <= 0) return@forEach
         val name = part.substring(0, idx).trim()
         val value = part.substring(idx + 1).trim()
-        if (name.isNotEmpty() && value.isNotEmpty()) out[name] = value
+        if (name.isEmpty()) return@forEach
+        // v1.1.73 parity: empty or placeholder `_t` duplicate must not shadow a valid rotated token.
+        if (name == "_t" && (value.isEmpty() || value == "demo_session_token")) return@forEach
+        if (value.isNotEmpty()) out[name] = value
     }
     return out
 }
 
+private fun fallbackUserAgentChanged(previous: String?, current: String): Boolean {
+    val oldUa = previous?.substringAfter('|', "")?.trim().orEmpty()
+    val newUa = current.substringAfter('|', "").trim()
+    return oldUa.isNotEmpty() && newUa.isNotEmpty() && oldUa != newUa
+}
+
+internal fun fallbackSessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
+    val merged = fallbackParseCookiePairs(browserCookies)
+    val saved = fallbackParseCookiePairs(savedCookies)
+    for (authKey in listOf("_t", "_forum_session")) {
+        if (merged[authKey].isNullOrEmpty()) {
+            saved[authKey]?.takeIf { it.isNotEmpty() }?.let { merged[authKey] = it }
+        }
+    }
+    return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+}
+
 /** Only these cookies have a disk restore path. Keep live browser cookies in their original profile. */
 internal fun accountCookieSnapshot(raw: String): String {
-    if (!NativeLindoCoreBridge.loaded) {
+    fun fallback(): String {
         val parsed = fallbackParseCookiePairs(raw)
         return listOf("_t", "_forum_session")
             .mapNotNull { k -> parsed[k]?.let { "$k=$it" } }
             .joinToString("; ")
     }
-    return NativeLindoCoreBridge.callSyncString(
+    if (!NativeLindoCoreBridge.loaded) return fallback()
+    return NativeLindoCoreBridge.callSyncStringOrNull(
         "ug_account_cookie_snapshot",
         buildJsonObject { put("raw", raw) }
-    )
+    ) ?: fallback()
 }
 
 /** One attempt per process, shared by Activity recreation, the bridge and the login window. */
 internal class StartupClearance {
     @Volatile private var cleanup: Job? = null
 
-    fun userAgentChanged(previous: String?, current: String): Boolean =
-        NativeLindoCoreBridge.callSyncBool(
+    fun userAgentChanged(previous: String?, current: String): Boolean {
+        if (!NativeLindoCoreBridge.loaded) return fallbackUserAgentChanged(previous, current)
+        return NativeLindoCoreBridge.callSyncBoolOrNull(
             "ug_user_agent_changed",
             buildJsonObject {
                 put("previous", previous?.let(::JsonPrimitive) ?: JsonNull)
                 put("current", current)
             }
-        )
+        ) ?: fallbackUserAgentChanged(previous, current)
+    }
 
     @Synchronized
     fun prepare(
@@ -71,19 +95,29 @@ internal class StartupClearance {
 }
 
 /** Browser cookies win. Only missing account cookies may be restored from encrypted storage. */
+internal fun sessionCookiesForRestoreWith(
+    browserCookies: String,
+    savedCookies: String,
+    syncCallString: (String, JsonObject) -> String?
+): String {
+    return runCatching {
+        syncCallString(
+            "ug_session_cookies_for_restore",
+            buildJsonObject {
+                put("browserCookies", browserCookies)
+                put("savedCookies", savedCookies)
+            }
+        )
+    }.getOrNull() ?: fallbackSessionCookiesForRestore(browserCookies, savedCookies)
+}
+
 internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
     if (!NativeLindoCoreBridge.loaded) {
-        val live = fallbackParseCookiePairs(browserCookies)
-        val saved = fallbackParseCookiePairs(savedCookies)
-        return listOf("_t", "_forum_session")
-            .mapNotNull { k -> if (live[k].isNullOrEmpty()) saved[k]?.let { "$k=$it" } else null }
-            .joinToString("; ")
+        return fallbackSessionCookiesForRestore(browserCookies, savedCookies)
     }
-    return NativeLindoCoreBridge.callSyncString(
-        "ug_session_cookies_for_restore",
-        buildJsonObject {
-            put("browserCookies", browserCookies)
-            put("savedCookies", savedCookies)
-        }
+    return sessionCookiesForRestoreWith(
+        browserCookies = browserCookies,
+        savedCookies = savedCookies,
+        syncCallString = { cmd, args -> NativeLindoCoreBridge.callSyncStringOrNull(cmd, args) }
     )
 }

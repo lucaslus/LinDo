@@ -160,6 +160,9 @@ async function runPartA(loader) {
   const hostRustInvoker = loader.getHostRustInvoker();
   assert.ok(hostRustInvoker, 'Missing crates/lindo-core/target/host-napi/lindo_core_host.node; run scripts/build_host_core_napi.sh');
   syncMod.LindoCoreSyncDispatcher.registerInvoker(hostRustInvoker);
+  load('core/network/LindoCoreBridge.ets');
+  load('core/network/LindoDiscourseClient.ets');
+  load('core/network/HarmonyLindoWebViewHost.ets');
   load('core/network/WebBridgeContract.ets');
   const netMod = load('core/network/NetworkPolicyEngine.ets');
   const bridgeMod = load('core/network/ArkWebApiBridge.ets');
@@ -545,7 +548,7 @@ async function runPartB(loader) {
   // P1-10: Topic/category notification level + PublicUserCardOverlay
   {
     const levelLine = findLineNumber(detailSrc, 'notificationLevel');
-    const clientLine = findLineNumber(clientSrc, 'notification_level=');
+    const clientLine = findLineNumber(clientSrc, 'notification_level=') || findLineNumber(clientSrc, 'set_topic_notification_level');
     const hasBadges = /badges|badgeCount|userSummary/.test(userCardSrc);
     const ok = levelLine > 0 && clientLine > 0 && hasBadges;
     probes.push({

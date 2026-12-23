@@ -191,6 +191,22 @@ object CookieSentinel {
     }
 
     @Synchronized
+    fun getCfClearanceUpdatedAtMs(): Long =
+        resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.updatedAtEpochMs ?: 0L
+
+    @Synchronized
+    fun restoreCfClearanceTimestamp(cfValue: String, savedUpdatedAtMs: Long, domain: String = "linux.do") {
+        val clean = cfValue.trim()
+        if (clean.isEmpty() || savedUpdatedAtMs <= 0L) return
+        val normalizedDomain = domain.trim().lowercase().trimStart('.')
+        val existing = resolveWinningCookies(targetHost = normalizedDomain)["cf_clearance"]
+        if (existing != null && existing.value == clean) {
+            store[existing.key] = existing.copy(updatedAtEpochMs = savedUpdatedAtMs)
+        }
+        CfClearanceAuthority.confirmHealthy(clean, nowMs = savedUpdatedAtMs)
+    }
+
+    @Synchronized
     fun putCookie(record: StoredCookieRecord) {
         if (record.value.isBlank() || record.isExpired()) {
             val normalizedDomain = record.key.domain.trim().lowercase().trimStart('.')
@@ -367,7 +383,8 @@ object CookieSentinel {
         rawCookieHeader: String?,
         domain: String = "linux.do",
         verified: Boolean = false,
-        allowAuthCookies: Boolean = true
+        allowAuthCookies: Boolean = true,
+        verifiedIssueAtMs: Long = 0L
     ) {
         if (rawCookieHeader.isNullOrBlank()) return
         val effectiveCookieHeader = if (allowAuthCookies) {
@@ -410,6 +427,8 @@ object CookieSentinel {
         // value can never be recorded as a previous, usable login during a rotation.
         val preferredT = existingWinnerT?.takeIf { it in observedTValues } ?: observedTValues.lastOrNull()
         if (preferredT == null) presentCookies.remove("_t") else presentCookies["_t"] = preferredT
+        // Major 3: Capture existing cf_clearance BEFORE ingestRawCookieString overwrites updatedAtEpochMs to now.
+        val existingCfBeforeIngest = resolveWinningCookies(targetHost = normalizedDomain)["cf_clearance"]
         ingestRawCookieString(
             presentCookies.entries.joinToString("; ") { "${it.key}=${it.value}" },
             domain = domain, hostOnly = false
@@ -422,6 +441,16 @@ object CookieSentinel {
                     NetworkPolicyEngine.backgroundChallengeTracker.reset()
                     NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                 }
+                // Major 3 / M1: Preserve original issue timestamp on routine (!verified) syncs AND on
+                // verified_without_rotation passes supplying `verifiedIssueAtMs`, so 10.5h/11h aging stays accurate.
+                val effectiveUpdatedAtMs = when {
+                    verified && verifiedIssueAtMs > 0L -> verifiedIssueAtMs
+                    !verified &&
+                        existingCfBeforeIngest != null &&
+                        existingCfBeforeIngest.value == winnerCf &&
+                        existingCfBeforeIngest.updatedAtEpochMs > 0L -> existingCfBeforeIngest.updatedAtEpochMs
+                    else -> System.currentTimeMillis()
+                }
                 removeCookieByName("cf_clearance", domain = domain)
                 putCookie(
                     StoredCookieRecord(
@@ -432,7 +461,7 @@ object CookieSentinel {
                             hostOnly = false
                         ),
                         value = winnerCf,
-                        updatedAtEpochMs = System.currentTimeMillis()
+                        updatedAtEpochMs = effectiveUpdatedAtMs
                     )
                 )
                 presentCookies["cf_clearance"] = winnerCf
@@ -449,11 +478,13 @@ object CookieSentinel {
             if ("_rt" !in presentCookies) {
                 removeCookieByName("_rt", domain = domain)
             }
-            for (cfName in cfTrustCookieNames) {
-                if (cfName !in presentCookies) {
-                    removeCookieByName(cfName, domain = domain)
-                    if (cfName == "cf_clearance") {
-                        CfClearanceAuthority.clearIncumbent()
+            if (!verified) {
+                for (cfName in cfTrustCookieNames) {
+                    if (cfName !in presentCookies) {
+                        removeCookieByName(cfName, domain = domain)
+                        if (cfName == "cf_clearance") {
+                            CfClearanceAuthority.clearIncumbent()
+                        }
                     }
                 }
             }
@@ -1813,6 +1844,10 @@ object UserApiKeyAuthManager {
     var onPersistWideSplit: ((Boolean) -> Unit)? = null
     var onPersistReadTopics: ((String) -> Unit)? = null
     var onSyncCookieToPlatform: ((String) -> Unit)? = null
+    /** C1: Synchronously write cookie pairs to platform WebView + flush + sync Rust host session before probing. */
+    var onSyncCookieHeaderToPlatformSuspend: (suspend (cookieHeader: String, pendingImport: Boolean) -> Unit)? = null
+    /** M6: Report healthy direct `discourse_call` foreground reads to host ECH route learner. */
+    var onDirectDiscourseReadSuccess: (() -> Unit)? = null
 
     fun updateHomeSearchExpanded(expanded: Boolean) {
         uiHomeSearchExpanded = expanded
@@ -2141,10 +2176,16 @@ object UserApiKeyAuthManager {
     fun restorePersistedSession(
         profile: AuthenticatedUserProfile?,
         apiKey: String?,
-        rawCookies: String?
+        rawCookies: String?,
+        cfClearanceUpdatedAtMs: Long? = null
     ) {
         if (!rawCookies.isNullOrBlank()) {
             CookieSentinel.ingestRawCookieString(rawCookies, domain = "linux.do", hostOnly = false)
+            if (cfClearanceUpdatedAtMs != null && cfClearanceUpdatedAtMs > 0L) {
+                CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]
+                    ?.value?.takeIf { it.isNotBlank() }
+                    ?.let { CookieSentinel.restoreCfClearanceTimestamp(it, cfClearanceUpdatedAtMs) }
+            }
         }
         val hasWebCookie = hasValidWebSessionCookie()
         activeUserApiKey = if (hasWebCookie) null else apiKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -2346,7 +2387,34 @@ object UserApiKeyAuthManager {
      * 处理 `discourse://auth_redirect?payload=...&oneTimePassword=...` 深链回调，RSA/ECB/PKCS1Padding 解密
      */
     @Synchronized
-    fun handleAuthRedirectUri(uriString: String, onInvalidOtp: (() -> Unit)? = null): Boolean {
+    fun handleAuthRedirectUri(
+        uriString: String,
+        onInvalidOtp: (() -> Unit)? = null
+    ): Boolean = handleAuthRedirectUriInternal(
+        uriString = uriString,
+        publishPendingOtp = true,
+        onExtractedOtp = null,
+        onInvalidOtp = onInvalidOtp
+    )
+
+    @Synchronized
+    internal fun consumeAuthRedirectUriForManualImport(
+        uriString: String,
+        onExtractedOtp: (String) -> Unit
+    ): Boolean = handleAuthRedirectUriInternal(
+        uriString = uriString,
+        publishPendingOtp = false,
+        onExtractedOtp = onExtractedOtp,
+        onInvalidOtp = null
+    )
+
+    @Synchronized
+    private fun handleAuthRedirectUriInternal(
+        uriString: String,
+        publishPendingOtp: Boolean,
+        onExtractedOtp: ((String) -> Unit)? = null,
+        onInvalidOtp: (() -> Unit)? = null
+    ): Boolean {
         val privateKey = pendingPrivateKey ?: return false
         val expectedNonce = pendingNonce ?: return false
         if (System.currentTimeMillis() - pendingAuthCreatedAt !in 0..900_000L) return false
@@ -2388,14 +2456,22 @@ object UserApiKeyAuthManager {
             if (grantedApiKey) {
                 activeUserApiKey = key
             }
-            if (!otp.isNullOrBlank()) pendingOtpToken = otp
+            if (!otp.isNullOrBlank()) {
+                if (publishPendingOtp) {
+                    pendingOtpToken = otp
+                } else {
+                    onExtractedOtp?.invoke(otp)
+                }
+            }
             if (grantedApiKey) {
                 onPersistSession?.invoke(currentUser, activeUserApiKey)
                 SavedAccounts.captureCurrent()
             }
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "Callback accepted; OTP present=${!otp.isNullOrBlank()}")
-            onAuthStateChanged?.invoke()
-            bumpAuthStateTick()
+            if (publishPendingOtp || grantedApiKey) {
+                onAuthStateChanged?.invoke()
+                bumpAuthStateTick()
+            }
             true
         }.getOrDefault(false)
     }
@@ -3265,6 +3341,7 @@ object LinuxDoRepository {
         inFlightBinaryFetches.clear()
         inFlightShortUrlLookups.clear()
         uploadShortUrlCache.clear()
+        LindoDiscourseClient.clearCache(all = false)
         lastAuthLaunch.set(null)
         lastBackgroundConfirmation = null
         recentHomeProof = null
@@ -3394,12 +3471,15 @@ object LinuxDoRepository {
         }
         val parsed = parsePastedAuthOrCurlInput(trimmed)
         if (parsed.callbackUrl != null) {
-            val accepted = UserApiKeyAuthManager.handleAuthRedirectUri(parsed.callbackUrl)
+            var directOtp = ""
+            val accepted = UserApiKeyAuthManager.consumeAuthRedirectUriForManualImport(
+                parsed.callbackUrl
+            ) { directOtp = it }
             if (!accepted) {
                 return@withContext Result.failure(IllegalArgumentException(LinDoAuthCopy.INVALID_OR_EXPIRED_CALLBACK.text))
             }
-            val otp = UserApiKeyAuthManager.consumePendingOtpToken()
-            val ok = redeemOtpSilently(otp.orEmpty())
+            val otp = directOtp.ifBlank { UserApiKeyAuthManager.consumePendingOtpToken().orEmpty() }
+            val ok = redeemOtpSilently(otp)
             val authed = UserApiKeyAuthManager.currentUser
             return@withContext if (ok && authed != null) {
                 Result.success(authed)
@@ -3446,7 +3526,12 @@ object LinuxDoRepository {
         }
 
         if (!parsed.cookieHeader.isNullOrBlank()) {
-            syncCookieHeaderPairsToPlatform(parsed.cookieHeader)
+            val suspendSync = UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend
+            if (suspendSync != null) {
+                suspendSync.invoke(parsed.cookieHeader, true)
+            } else {
+                syncCookieHeaderPairsToPlatform(parsed.cookieHeader)
+            }
         }
         if (!NetworkRecoveryPolicy.enabled) clearTransientRateLimit()
         clearChallengeCooldown()
@@ -3456,6 +3541,12 @@ object LinuxDoRepository {
             confirmAuthenticatedSessionQuietly(manualImport = true)
         } catch (ce: CancellationException) {
             rollbackState()
+            val suspendSync = UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend
+            if (suspendSync != null) {
+                runCatching { suspendSync.invoke(prevCookies, false) }
+            } else if (prevCookies.isNotBlank()) {
+                syncCookieHeaderPairsToPlatform(prevCookies)
+            }
             throw ce
         } catch (_: Throwable) {
             null
@@ -3469,7 +3560,10 @@ object LinuxDoRepository {
             Result.success(currentAuthed)
         } else {
             rollbackState()
-            if (prevCookies.isNotBlank()) {
+            val suspendSync = UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend
+            if (suspendSync != null) {
+                suspendSync.invoke(prevCookies, false)
+            } else if (prevCookies.isNotBlank()) {
                 syncCookieHeaderPairsToPlatform(prevCookies)
             }
             Result.failure(IllegalStateException(LinDoAuthCopy.COOKIE_VERIFY_REJECTED.text))
@@ -4317,16 +4411,8 @@ object LinuxDoRepository {
         RegexOption.IGNORE_CASE
     )
 
-    internal fun normalizeShortUploadKey(rawUrl: String): String? {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("upload://", ignoreCase = true)) {
-            val token = trimmed.substring("upload://".length).trimStart('/').substringBefore('?').substringBefore('#')
-            return if (token.matches(Regex("[A-Za-z0-9_.-]+"))) "upload://$token" else null
-        }
-        val m = shortUploadPathRegex.matchEntire(trimmed) ?: return null
-        return "upload://${m.groupValues[1]}"
-    }
+    internal fun normalizeShortUploadKey(rawUrl: String): String? =
+        LindoDiscourseClient.normalizeShortUploadKey(rawUrl)
 
     internal suspend fun resolveUploadShortUrlSingleFlight(
         shortKey: String,
@@ -4972,7 +5058,7 @@ object LinuxDoRepository {
     }
 
     @Synchronized
-    private fun noteRateLimitHit(cooldownMs: Long = if (NetworkRecoveryPolicy.enabled) 2_000L else 8_000L) {
+    internal fun noteRateLimitHit(cooldownMs: Long = if (NetworkRecoveryPolicy.enabled) 2_000L else 8_000L) {
         val now = System.currentTimeMillis()
         val until = now + cooldownMs.coerceIn(0L, Long.MAX_VALUE - now)
         if (until > now) {
@@ -5268,6 +5354,8 @@ object LinuxDoRepository {
     internal fun isLocalPausedVerificationResponse(body: String?): Boolean {
         if (body.isNullOrBlank()) return false
         return body == "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown" ||
+            body == "${CF_MITIGATED_CHALLENGE_PREFIX}verifying" ||
+            body.contains("\"localCooldown\":true") ||
             body.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).trim() == "<html>需要完成站点验证</html>"
     }
 
@@ -5389,6 +5477,13 @@ object LinuxDoRepository {
         sessionCheck: String? = null,
         onPreSendFailure: ((String) -> Unit)? = null
     ): Pair<Int, String>? = AccountSessionGate.read {
+        if (!NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
+            return@read if (preserveFailure) {
+                0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
+            } else {
+                null
+            }
+        }
         if (!NetworkRecoveryPolicy.enabled || method.uppercase() !in setOf("GET", "HEAD")) {
             return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure, sessionCheck = sessionCheck)
         }
@@ -5441,6 +5536,13 @@ object LinuxDoRepository {
         connectionProbe: Boolean = false,
         sessionCheck: String? = null
     ): Pair<Int, String>? = withContext(Dispatchers.IO) {
+        if (!NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
+            return@withContext if (preserveFailure) {
+                0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
+            } else {
+                null
+            }
+        }
         // A fresh user-authorized OTP gets one attempt; explicit foreground writes (publish/reply/boost)
         // when no verification modal is open also proceed so they can trigger interactive verification on demand.
         val isReadMethod = method.equals("GET", true) || method.equals("HEAD", true)
@@ -5637,12 +5739,15 @@ object LinuxDoRepository {
         fun dispatchTiming() = LinDoDiagnosticLogger.DispatchTiming(
             attemptNumber, deadline.elapsedActiveMs(), lastPaceWaitMs
         )
+        val rustBridgeOwnsPolicy = UserApiKeyAuthManager.webViewHttpExecutor != null &&
+            do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted() &&
+            do_.linux.lindo.core.NativeLindoCoreBridge.isWebViewHostRegistered()
         var gatePermit: PriorityGate.Permit? = null
         try {
             if (isForegroundRequest) {
                 inFlightForegroundApiCount.incrementAndGet()
                 incrementedForeground = true
-            } else if (!explicitAuthExchange && !isLogoutExempt) {
+            } else if (!explicitAuthExchange && !isLogoutExempt && !rustBridgeOwnsPolicy) {
                 if (NetworkRecoveryPolicy.enabled) {
                     val quietWindowMs = postForegroundBgGateMs.coerceAtLeast(0L)
                     val maxYieldMs = minOf(quietWindowMs + 500L, deadline.remainingMs().coerceAtLeast(0L))
@@ -5675,7 +5780,9 @@ object LinuxDoRepository {
             if (!explicitAuthExchange && !isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
                 return@withContext null
             }
-            gatePermit = if (!explicitAuthExchange) {
+            // C2: When unified Rust BridgeEngine owns transport, let Rust be the SINGLE PriorityGate,
+            // pacer, and retry owner (eliminating double throttling and 4x retry storms).
+            gatePermit = if (!explicitAuthExchange && !rustBridgeOwnsPolicy) {
                 NetworkPolicyEngine.priorityGate.acquire(if (isSilentTiming) RequestPriority.LOW else reqPriority)
             } else null
             if (!explicitAuthExchange && !isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
@@ -5684,7 +5791,7 @@ object LinuxDoRepository {
             if (!explicitAuthExchange) {
                 // A cooldown may have started while queued. Don't spend a shared slot on a skipped poll.
                 backgroundPause()?.let { return@withContext if (preserveFailure) it else null }
-                if (!waitForApiSlot()) return@withContext null
+                if (!rustBridgeOwnsPolicy && !waitForApiSlot()) return@withContext null
                 if (!isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
                     return@withContext null
                 }
@@ -5970,10 +6077,9 @@ object LinuxDoRepository {
                 }
             }
 
-            // 只要平台已挂载同源 WebView 通道（Android / macOS），所有请求一律走 WebView 通道，
-            // 对前台只读请求在瞬时网络抖动或非 Cloudflare 429/5xx 时退避重试一次，
-            // 同时严禁回落至缺少 cf_clearance 且为 Java TLS 指纹的 OkHttp sharedClient！
-            val maxReadAttempts = if (isReadMethod && isForegroundRequest && !connectionProbe) 2 else 1
+            // 只要平台已挂载同源 WebView 通道（Android / macOS），所有请求一律走 WebView 通道；
+            // 当 Rust BridgeEngine 已托管单轨策略与 AttemptBudget 时外层不再叠加二次重试（防 2x2=4x 重试风暴）。
+            val maxReadAttempts = if (isReadMethod && isForegroundRequest && !connectionProbe && !rustBridgeOwnsPolicy) 2 else 1
             var firstBrowserResult: Pair<Int, String>? = null
             if (UserApiKeyAuthManager.webViewHttpExecutor != null) {
                 for (attempt in 0 until maxReadAttempts) {
@@ -5983,7 +6089,8 @@ object LinuxDoRepository {
                     if (candidate != null && !isSessionProbeUrl && isDiscourseNotLoggedInResponse(candidate.first, candidate.second)) {
                         if (entrySessionGen != UserApiKeyAuthManager.sessionGeneration) return@withContext null
                         scheduleAuthVerificationIfNeeded(passive = !isForegroundRequest && isAuthOnlyReadUrl(url))
-                        if (!connectionProbe && isReadMethod && mergedHeaders.containsKey("Discourse-Logged-In") &&
+                        if (!rustBridgeOwnsPolicy && !connectionProbe && isReadMethod &&
+                            mergedHeaders.containsKey("Discourse-Logged-In") &&
                             !isAuthOnlyReadUrl(url) && allowReadRetry()
                         ) {
                             val guestHeaders = mergedHeaders.toMutableMap().apply { remove("Discourse-Logged-In") }
@@ -6599,23 +6706,40 @@ object LinuxDoRepository {
         }
 
         val otpStartPassedRound = NetworkPolicyEngine.verifyCoordinator.lastPassedRound()
-        suspend fun verifyAndFinalizeOtpSession(previousT: String): Boolean {
+        val previousCookiesBeforeOtp = CookieSentinel.buildCookieHeader(targetHost = "linux.do", includeCloudflareCookies = true)
+        suspend fun verifyAndFinalizeOtpSession(
+            previousT: String,
+            requireNewToken: Boolean = false,
+            onConfirmedAccepted: (() -> Unit)? = null
+        ): Boolean {
             fun readT() = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value.orEmpty()
                 .takeUnless { it == "demo_session_token" }.orEmpty()
             // 兑换响应后的 Cookie 同步是异步投递到 CookieIo 线程的：先同步拉取一次浏览器 Cookie 罐，
-            // 仍未见 _t 时短暂重试，杜绝“服务端已登录、App 却读不到 _t”的竞态。
+            // 仍未见 _t（或 opaque redirect 尚未看到新 _t）时短暂重试，杜绝“服务端已登录、App 却读不到 _t”的竞态。
             var currentT = readT()
             var syncAttempt = 0
-            while (currentT.isBlank() && syncAttempt < 4) {
+            while ((currentT.isBlank() || (requireNewToken && currentT == previousT)) && syncAttempt < 4) {
                 if (syncAttempt > 0) kotlinx.coroutines.delay(250L)
                 runCatching { SavedAccounts.refreshBrowserCookies?.invoke() }
                 currentT = readT()
                 syncAttempt++
             }
-            if (currentT.isBlank()) {
-                LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "BrowserAuth", "OTP accepted by server but _t not visible after cookie sync")
+            if (currentT.isBlank() || (requireNewToken && currentT == previousT)) {
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.AUTH,
+                    "BrowserAuth",
+                    if (requireNewToken) "OTP opaque redirect did not produce a new _t after cookie sync"
+                    else "OTP accepted by server but _t not visible after cookie sync"
+                )
                 return false
             }
+            onConfirmedAccepted?.invoke()
+            // C4: Sync the newly minted `_t` into Rust with `deferBrowserTSweep = true` BEFORE
+            // `confirmAuthenticatedSessionQuietly()` (`GET /session/current.json`) so Rust never
+            // sweeps the brand-new browser `_t` when starting from logged-out state.
+            val liveCookieHeader = CookieSentinel.buildCookieHeader(targetHost = "linux.do", includeCloudflareCookies = true)
+                .ifBlank { "_t=$currentT" }
+            UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend?.invoke(liveCookieHeader, true)
             // Successful explicit redemption permits one new session check, even if the
             // browser kept the same valid token. A new challenge immediately pauses again.
             clearChallengeCooldown()
@@ -6636,6 +6760,7 @@ object LinuxDoRepository {
                     if (UserApiKeyAuthManager.fullProfileCache == null && preservedCachedProfile != null && UserApiKeyAuthManager.isAuthorized()) {
                         UserApiKeyAuthManager.fullProfileCache = preservedCachedProfile
                     }
+                    UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend?.invoke(previousCookiesBeforeOtp, false)
                     return false
                 }
                 UserApiKeyAuthManager.clearApiKeyQuietly()
@@ -6657,6 +6782,8 @@ object LinuxDoRepository {
             if (profile != null) {
                 UserApiKeyAuthManager.lastAuthenticatedAtEpochMs = System.currentTimeMillis()
                 SavedAccounts.captureCurrent()
+            } else {
+                UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend?.invoke(previousCookiesBeforeOtp, false)
             }
             UserApiKeyAuthManager.persistSessionQuietly()
             if (UserApiKeyAuthManager.authStateNotifyEpoch == epochBefore) {
@@ -6689,10 +6816,22 @@ object LinuxDoRepository {
                     return@withContext false
                 }
                 if (otpRes != null && otpRes.first in 200..399 && !looksLikeCloudflareChallenge(otpRes.second)) {
-                    // Discourse 已接受该一次性 OTP：无论后续 _t 同步或资料探测如何，都绝不能在内置网页里再次回放 /session/otp/$otp
-                    onSessionAccepted?.invoke()
-                    LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "OTP exchange accepted (HTTP ${otpRes.first})")
-                    val finalized = verifyAndFinalizeOtpSession(previousT)
+                    val isOpaqueRedirect = otpRes.first == 302 && otpRes.second.isEmpty()
+                    if (!isOpaqueRedirect) {
+                        // Non-opaque 2xx/3xx from Discourse: lock against OTP replay immediately.
+                        onSessionAccepted?.invoke()
+                        LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "OTP exchange accepted (HTTP ${otpRes.first})")
+                    }
+                    val finalized = verifyAndFinalizeOtpSession(
+                        previousT = previousT,
+                        requireNewToken = isOpaqueRedirect && previousT.isNotBlank(),
+                        onConfirmedAccepted = if (isOpaqueRedirect) {
+                            {
+                                onSessionAccepted?.invoke()
+                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "OTP opaque redirect confirmed with new _t")
+                            }
+                        } else null
+                    )
                     if (finalized) completeQrLogin(otp)
                     return@withContext finalized
                 }
@@ -6878,35 +7017,13 @@ object LinuxDoRepository {
         orderBy: String = "likes",
         categorySlug: String? = null,
         tag: String? = null
-    ): String {
-        val cleanAfter = afterDate.trim()
-        val cleanBefore = beforeDate.trim()
-        require(isoDateRegex.matches(cleanAfter)) { "Invalid afterDate: $afterDate" }
-        require(isoDateRegex.matches(cleanBefore)) { "Invalid beforeDate: $beforeDate" }
-        val (effectiveAfter, effectiveBefore) = if (cleanAfter <= cleanBefore) {
-            cleanAfter to cleanBefore
-        } else {
-            cleanBefore to cleanAfter
-        }
-        val cleanOrder = when (orderBy.trim().lowercase()) {
-            "views" -> "views"
-            "posts" -> "posts"
-            else -> "likes"
-        }
-        return buildString {
-            append("in:first after:").append(effectiveAfter)
-            append(" before:").append(effectiveBefore)
-            append(" order:").append(cleanOrder)
-            val cat = categorySlug?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
-            if (cat != null) {
-                append(" category:").append(cat)
-            }
-            val cleanTag = tag?.trim()?.trimStart('#')?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleanTag != null) {
-                append(" tags:").append(cleanTag)
-            }
-        }
-    }
+    ): String = LindoDiscourseClient.buildCustomRangeQuery(
+        afterDate = afterDate,
+        beforeDate = beforeDate,
+        orderBy = orderBy,
+        categorySlug = categorySlug,
+        tag = tag
+    ).getOrElse { throw IllegalArgumentException(it.message ?: "Invalid custom range date") }
 
     internal fun resolveCategorySearchSlug(categoryId: Int?): String? {
         if (categoryId == null || categoryId <= 0) return null
@@ -8358,12 +8475,22 @@ object LinuxDoRepository {
                 put("post[edit_reason]", editReason.trim())
             }
         }
+        var preSendFailureTag: String? = null
         val res = executeHttp(
             url = "https://linux.do/posts/$postId.json",
             method = "PUT",
             formParams = params,
-            preserveFailure = true
-        ) ?: throw PostSubmissionUnconfirmed()
+            preserveFailure = true,
+            onPreSendFailure = { preSendFailureTag = it }
+        ) ?: if (preSendFailureTag == "reply_session_sync_timeout") {
+            throw ApiMutationException("本地登录会话仍在同步，修改尚未发送，内容已保留")
+        } else if (preSendFailureTag == "silent_blocked_during_verify") {
+            throw ApiMutationException("正在进行站点验证，修改尚未发送，内容已保留")
+        } else if (preSendFailureTag != null) {
+            throw ApiMutationException("网络超时，修改尚未发送（内容已保留），请直接重试")
+        } else {
+            throw PostSubmissionUnconfirmed()
+        }
         requireMutationObject(res)
 
         if (res.first in 200..299 && res.second.trimStart().startsWith("{")) {
@@ -8389,39 +8516,207 @@ object LinuxDoRepository {
         parsed
     }
 
+    private suspend fun executeDiscourseSpecFallback(
+        spec: LindoDiscourseClient.DiscourseHttpSpec
+    ): LindoDiscourseClient.DiscourseHttpReply {
+        val extraHeaders = buildMap {
+            putAll(spec.headers)
+            if (spec.isBackground && !keys.any { it.equals("Discourse-Background", ignoreCase = true) }) {
+                put("Discourse-Background", "true")
+            }
+        }
+        val formParams = when {
+            spec.form != null -> spec.form
+            spec.jsonBody != null -> mapOf("__lindo_json_body__" to spec.jsonBody)
+            else -> null
+        }
+        val clientOverride = if (spec.url.contains("/discourse-ai/summarization/", ignoreCase = true)) {
+            longReadClient
+        } else {
+            sharedClient
+        }
+        val diagSink = BridgeCallDiagSink()
+        val res = withContext(diagSink) {
+            executeHttp(
+                url = spec.url,
+                method = spec.method,
+                formParams = formParams,
+                extraHeaders = extraHeaders,
+                preserveFailure = spec.preserveFailure,
+                clientOverride = clientOverride
+            )
+        } ?: return LindoDiscourseClient.DiscourseHttpReply(status = 0, body = "")
+        val isLocalCd = res === localCooldownResponse
+        val isRawTextEndpoint = spec.url.contains("/raw/", ignoreCase = true)
+        val is2xxChallengeHtml = !isRawTextEndpoint && res.first in 200..299 &&
+            !isSuccessfulApiResponse(res.first, res.second) &&
+            looksLikeCloudflareChallenge(res.second)
+        val isChallenge = !isLocalCd && (looksLikeCloudflareChallengeResponse(res.first, res.second) || is2xxChallengeHtml)
+        val cleanBody = res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)
+        val isUnauth = !isChallenge && (res.first == 401 || (res.first == 403 && cleanBody.contains("not_logged_in")))
+        val rateLimitedMs = if (res.first == 429 && !isLocalCd) {
+            NetworkPolicyEngine.serverRetryAfterMillis(
+                retryAfterHeader = diagSink.retryAfter,
+                rateLimitResetHeader = diagSink.rateLimitReset,
+                bodyText = cleanBody
+            )
+        } else {
+            null
+        }
+        return LindoDiscourseClient.DiscourseHttpReply(
+            status = res.first,
+            body = cleanBody,
+            isChallenge = isChallenge,
+            isUnauthenticated = isUnauth,
+            localCooldown = isLocalCd,
+            rateLimitedMs = rateLimitedMs
+        )
+    }
+
+    private suspend fun callDiscourse(
+        op: String,
+        params: JsonObject = JsonObject(emptyMap())
+    ): Result<JsonElement> = AccountSessionGate.read {
+        val isReadOp = op.startsWith("fetch_") || op.startsWith("search_")
+        val isBackgroundOp = (params["background"] as? JsonPrimitive)?.booleanOrNull == true ||
+            op == "record_template_use"
+        // M6: Pause background Discourse calls while app is backgrounded instead of hitting timeout.
+        if (isBackgroundOp && !UserPresenceService.isForeground) {
+            return@read Result.failure(
+                LindoDiscourseClient.DiscourseCallFailure(
+                    code = "app_paused",
+                    messageZh = "应用处于后台，已暂停非关键请求",
+                    status = 0,
+                    retryable = true,
+                    isChallenge = false,
+                    isUnauthenticated = false
+                )
+            )
+        }
+        val expectedGen = UserApiKeyAuthManager.sessionGeneration
+        try {
+            if (!isReadOp) {
+                requireConfirmedWriteSession()
+            }
+            val result = LindoDiscourseClient.call(
+                op = op,
+                params = params,
+                fallbackHttpExecutor = ::executeDiscourseSpecFallback
+            )
+            if (!isReadOp && UserApiKeyAuthManager.sessionGeneration != expectedGen) {
+                return@read Result.failure(
+                    LindoDiscourseClient.DiscourseCallFailure(
+                        code = "stale_session",
+                        messageZh = "账号已切换，操作结果暂未确认，请先刷新查看是否已生效",
+                        status = 0,
+                        retryable = false,
+                        isChallenge = false,
+                        isUnauthenticated = false
+                    )
+                )
+            }
+            if (result.isSuccess && isReadOp && !isBackgroundOp) {
+                UserPresenceService.recordSuccessfulForegroundRequest()
+                UserApiKeyAuthManager.onDirectDiscourseReadSuccess?.invoke()
+            }
+            result
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (mutErr: ApiMutationException) {
+            Result.failure(
+                LindoDiscourseClient.DiscourseCallFailure(
+                    code = "mutation_blocked",
+                    messageZh = mutErr.message?.takeIf { it.isNotBlank() } ?: "操作被阻止，请重试",
+                    status = 0,
+                    retryable = false,
+                    isChallenge = false,
+                    isUnauthenticated = false,
+                    rawError = mutErr.message
+                )
+            )
+        }
+    }
+
+    private fun discourseFailureToApiReadException(
+        err: Throwable?,
+        isBackground: Boolean = false
+    ): ApiReadException {
+        val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            ?: return ApiReadException(ApiFailureKind.Connection, err)
+        if (f.isUnauthenticated) {
+            onAuthenticationInvalidated?.invoke()
+            return ApiReadException(ApiFailureKind.Authentication, f)
+        }
+        // M2: Check HTTP 429 BEFORE isChallenge so 429 challenge maps to RateLimited(isChallenge429 = true),
+        // matching v1.1.76 and preserving server wait cooldown without forcing a /challenge loop.
+        if (f.status == 429) {
+            f.rateLimitedMs?.takeIf { it > 0L }?.let { waitMs ->
+                if (isBackground) {
+                    val now = System.currentTimeMillis()
+                    backgroundReadWaitUntilMs.updateAndGet { maxOf(it, now + waitMs) }
+                } else {
+                    noteRateLimitHit(waitMs)
+                }
+            }
+            return ApiReadException(
+                ApiFailureKind.RateLimited,
+                f,
+                customMessage = f.messageZh,
+                isChallenge429 = f.isChallenge
+            )
+        }
+        if (f.isChallenge) {
+            return ApiReadException(ApiFailureKind.Verification, f, isChallenge429 = false)
+        }
+        return when {
+            f.status == 403 -> ApiReadException(ApiFailureKind.PermissionDenied, f, customMessage = f.messageZh)
+            f.status in 500..599 -> ApiReadException(ApiFailureKind.Server, f, customMessage = f.messageZh)
+            f.code == "invalid_payload" -> ApiReadException(ApiFailureKind.InvalidPayload, f)
+            else -> ApiReadException(ApiFailureKind.Connection, f, customMessage = f.messageZh)
+        }
+    }
+
+    private fun recordDiscourseBooleanFailure(err: Throwable?): Boolean {
+        val f = err as? LindoDiscourseClient.DiscourseCallFailure
+        if (f?.isUnauthenticated == true) {
+            onAuthenticationInvalidated?.invoke()
+        }
+        val msg = when {
+            f == null -> err?.message
+            f.isChallenge && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
+            f.status == 0 && f.code == "transport_error" -> null
+            else -> f.messageZh.takeIf { it.isNotBlank() }
+        }
+        recordBooleanMutationError(msg)
+        return false
+    }
+
     suspend fun fetchPostRawMarkdown(
         postId: Int,
         topicId: Int? = null,
         postNumber: Int? = null
     ): String? = withContext(Dispatchers.IO) {
-        val res = executeHttp("https://linux.do/posts/$postId.json", method = "GET")
-        if (res != null && res.first in 200..299 && res.second.trimStart().startsWith("{")) {
-            val raw = runCatching {
-                val root = json.parseToJsonElement(res.second).jsonObject
-                val pObj = (root["post"] as? JsonObject) ?: root
-                pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-            if (!raw.isNullOrBlank()) return@withContext raw
-        }
-        if (topicId != null && topicId > 0 && postNumber != null && postNumber > 0) {
-            val rawRes = executeHttp(
-                url = "https://linux.do/raw/$topicId/$postNumber",
-                method = "GET",
-                extraHeaders = mapOf("Accept" to "text/plain"),
-                preserveFailure = true
-            )
-            // F2: raw markdown may legitimately quote challenges.cloudflare.com / cf-turnstile; only a tagged body is a challenge.
-            if (rawRes != null && rawRes.first in 200..299 && !looksLikeCloudflareChallengeResponse(rawRes.first, rawRes.second)) {
-                val trimmedStart = rawRes.second.trimStart()
-                if (!trimmedStart.startsWith("<!DOCTYPE", ignoreCase = true) &&
-                    !trimmedStart.startsWith("<html", ignoreCase = true)
-                ) {
-                    val text = rawRes.second.trim()
-                    if (text.isNotEmpty()) return@withContext text
-                }
+        if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
+            val res = executeHttp("https://linux.do/posts/$postId.json", method = "GET")
+            if (res != null && res.first in 200..299 && res.second.trimStart().startsWith("{")) {
+                val raw = runCatching {
+                    val root = json.parseToJsonElement(res.second).jsonObject
+                    val pObj = (root["post"] as? JsonObject) ?: root
+                    pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+                if (!raw.isNullOrBlank()) return@withContext raw
             }
+            return@withContext null
         }
-        null
+        val obj = callDiscourse(
+            "fetch_post_raw",
+            buildJsonObject {
+                put("postId", postId)
+                topicId?.takeIf { it > 0 }?.let { put("topicId", it) }
+                postNumber?.takeIf { it > 0 }?.let { put("postNumber", it) }
+            }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        obj["raw"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -8435,28 +8730,28 @@ object LinuxDoRepository {
         includeCategoryAndTags: Boolean = true
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val params = buildMap {
-            put("title", title.trim())
-            if (!includeCategoryAndTags) return@buildMap
-            if (categoryId != null && categoryId > 0) {
-                put("category_id", categoryId.toString())
-            }
-            if (cleanTags.isEmpty()) {
-                put("tags[0]", "")
-            } else {
-                cleanTags.forEachIndexed { idx, tag ->
-                    put("tags[$idx]", tag)
+        val res = callDiscourse(
+            "update_topic_metadata",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("title", title.trim())
+                put("includeCategoryAndTags", includeCategoryAndTags)
+                if (includeCategoryAndTags) {
+                    categoryId?.takeIf { it > 0 }?.let { put("categoryId", it) }
+                    put("tags", buildJsonArray { cleanTags.forEach { add(JsonPrimitive(it)) } })
                 }
             }
-        }
-        val res = executeHttp(
-            url = "https://linux.do/t/-/$topicId.json",
-            method = "PUT",
-            formParams = params,
-            preserveFailure = true
-        ) ?: throw ApiReadException(ApiFailureKind.Connection)
-        requireMutationObject(res)
-        true
+        )
+        res.fold(
+            onSuccess = { true },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f != null && (f.isChallenge || f.isUnauthenticated || f.status == 0)) {
+                    throw discourseFailureToApiReadException(f)
+                }
+                throw ApiMutationException(f?.messageZh?.ifBlank { "更新话题失败" } ?: (err.message ?: "更新话题失败"))
+            }
+        )
     }
 
     private val lastBooleanMutationErrorThreadLocal = ThreadLocal<String?>()
@@ -8552,13 +8847,14 @@ object LinuxDoRepository {
      * 删除自己发布的评论楼层 (`DELETE /posts/{id}.json`)
      */
     suspend fun deletePost(postId: Int): Boolean = withContext(Dispatchers.IO) {
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/posts/$postId.json",
-                method = "DELETE",
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse("delete_post", buildJsonObject { put("postId", postId) })
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     internal const val READ_HISTORY_PAGE0_CACHE_TTL_MS = 60_000L
@@ -8743,23 +9039,38 @@ object LinuxDoRepository {
      */
     suspend fun deleteBookmark(bookmarkId: Int): Boolean = withContext(Dispatchers.IO) {
         if (bookmarkId <= 0) return@withContext false
-        val ok = executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/bookmarks/$bookmarkId.json",
-                method = "DELETE",
-                preserveFailure = true
-            )
-        }
-        if (ok) {
-            topicBookmarkIdCache.entries.removeIf { it.value == bookmarkId }
-        }
-        ok
+        val res = callDiscourse("delete_bookmark", buildJsonObject { put("bookmarkId", bookmarkId) })
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                topicBookmarkIdCache.entries.removeIf { it.value == bookmarkId }
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     suspend fun archivePrivateMessage(topicId: Int, archived: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        val route = if (archived) "archive-message" else "move-to-inbox"
-        requireMutationSuccess(executeHttp("https://linux.do/t/$topicId/$route.json", "PUT", emptyMap(), preserveFailure = true))
-        true
+        val res = callDiscourse(
+            "archive_private_message",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("archived", archived)
+            }
+        )
+        res.fold(
+            onSuccess = { true },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f?.isUnauthenticated == true) onAuthenticationInvalidated?.invoke()
+                if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                val msg = when {
+                    f?.isChallenge == true && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
+                    else -> f?.messageZh?.ifBlank { "归档私信失败" } ?: (err.message ?: "归档私信失败")
+                }
+                throw ApiMutationException(msg)
+            }
+        )
     }
 
     private val consolidatedCountExtractRegex = Regex(
@@ -8772,47 +9083,11 @@ object LinuxDoRepository {
         RegexOption.IGNORE_CASE
     )
 
-    internal fun translateNotificationCustomMessage(raw: String?): String {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return ""
-        if (!dottedI18nKeyRegex.matches(trimmed)) return trimmed
-        val lower = trimmed.lowercase()
-        return when {
-            "solved" in lower || "accepted_notification" in lower ->
-                LinDoNetworkCopy.NOTIF_SOLVED_ACCEPTED.text
-            "assign" in lower ->
-                LinDoNetworkCopy.NOTIF_ASSIGNED.text
-            "follow" in lower ->
-                LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
-            "bookmark" in lower ->
-                LinDoNetworkCopy.NOTIF_BOOKMARK_REMINDER.text
-            else -> ""
-        }
-    }
+    internal fun translateNotificationCustomMessage(raw: String?): String =
+        LindoDiscourseClient.translateNotificationMessage(raw)
 
-    internal fun formatNotificationGroupSummary(nType: Int, groupName: String, count: Int): String {
-        val g = groupName.trim()
-        if (g.isEmpty()) return ""
-        return when (nType) {
-            15 -> LinDoNetworkCopy.NOTIF_GROUP_MENTIONED_NAMED.format(g)
-            16 -> if (count > 0) {
-                LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(g, count)
-            } else {
-                LinDoNetworkCopy.NOTIF_GROUP_NEW_MESSAGES_NAMED.format(g)
-            }
-            22 -> LinDoNetworkCopy.NOTIF_GROUP_ACCEPTED_NAMED.format(g)
-            23 -> if (count > 1) {
-                LinDoNetworkCopy.NOTIF_GROUP_REQUEST_COUNT_NAMED.format(count, g)
-            } else {
-                LinDoNetworkCopy.NOTIF_GROUP_REQUEST_NAMED.format(g)
-            }
-            else -> if (count > 0) {
-                LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(g, count)
-            } else {
-                LinDoNetworkCopy.GROUP_NAME_PREFIX.format(g)
-            }
-        }
-    }
+    internal fun formatNotificationGroupSummary(nType: Int, groupName: String, count: Int): String =
+        LindoDiscourseClient.formatNotificationGroupSummary(nType, groupName, count)
 
     internal fun parseNotificationItemsFromRoot(root: JsonObject): List<UserNotificationItem>? {
         val arr = root["notifications"] as? JsonArray ?: return null
@@ -8968,23 +9243,8 @@ object LinuxDoRepository {
         }
     }
 
-    internal fun normalizeNotificationsLoadMoreUrl(raw: String?): String? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val withoutFragment = trimmed.substringBefore('#').trim()
-        val lower = withoutFragment.lowercase()
-        val relPath = when {
-            lower.startsWith("https://linux.do/") -> withoutFragment.substring("https://linux.do".length)
-            withoutFragment.startsWith("/") && !withoutFragment.startsWith("//") -> withoutFragment
-            else -> return null
-        }
-        val queryIdx = relPath.indexOf('?')
-        if (queryIdx < 0) return null
-        val path = relPath.substring(0, queryIdx)
-        val query = relPath.substring(queryIdx + 1).trim()
-        if (query.isEmpty()) return null
-        if (path != "/notifications" && path != "/notifications.json") return null
-        return "https://linux.do/notifications.json?$query"
-    }
+    internal fun normalizeNotificationsLoadMoreUrl(raw: String?): String? =
+        LindoDiscourseClient.normalizeNotificationsLoadMoreUrl(raw)
 
     private suspend fun probeRecentNotificationsQuietly(
         expectedUsername: String?,
@@ -9343,41 +9603,27 @@ object LinuxDoRepository {
      */
     suspend fun fetchPendingPosts(username: String): List<PendingPostItem> = withContext(Dispatchers.IO) {
         if (username.isBlank() || username == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
-        val url = "https://linux.do/posts/${encodeUrlSegment(username)}/pending.json"
-        val res = executeHttp(url, method = "GET", preserveFailure = true) ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val arr = root["pending_posts"] as? JsonArray ?: return@withContext emptyList()
-            arr.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L
-                val topicId = obj["topic_id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                val catId = obj["category_id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                val catName = catId?.let { resolveCategoryMeta(it).first }.orEmpty()
-                val title = obj["title"]?.jsonPrimitive?.contentOrNull
-                    ?.let { decodeDiscourseHtmlSnippet(it) }
-                    ?.trim()
-                    .orEmpty()
-                val rawText = obj["raw_text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (id <= 0L && title.isBlank() && rawText.isBlank()) return@mapNotNull null
-                PendingPostItem(
-                    id = id,
-                    title = title,
-                    rawText = rawText,
-                    categoryId = catId,
-                    categoryName = catName,
-                    topicId = topicId,
-                    topicUrl = obj["topic_url"]?.jsonPrimitive?.contentOrNull,
-                    username = obj["username"]?.jsonPrimitive?.contentOrNull ?: username,
-                    createdAtText = formatRelativeTime(obj["created_at"]?.jsonPrimitive?.contentOrNull)
-                )
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        val res = callDiscourse("fetch_pending_posts", buildJsonObject { put("username", username) })
+        val obj = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = obj["items"] as? JsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { elem ->
+            val item = elem as? JsonObject ?: return@mapNotNull null
+            val id = item["id"]?.jsonPrimitive?.longOrNull ?: 0L
+            val catId = item["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val catName = item["categoryName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: catId?.let { resolveCategoryMeta(it).first }.orEmpty()
+            PendingPostItem(
+                id = id,
+                title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                rawText = item["rawText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                categoryId = catId,
+                categoryName = catName,
+                topicId = item["topicId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                topicUrl = item["topicUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                username = item["username"]?.jsonPrimitive?.contentOrNull ?: username,
+                createdAtText = formatRelativeTime(item["createdAt"]?.jsonPrimitive?.contentOrNull)
+            )
         }
     }
 
@@ -9495,12 +9741,8 @@ object LinuxDoRepository {
     }
 
     internal suspend fun recordForumTemplateUse(id: Int) = withContext(Dispatchers.IO) {
-        try {
-            requireMutationSuccess(executeHttp("https://linux.do/discourse_templates/$id/use", method = "POST", preserveFailure = true))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: ApiMutationException) {
-        }
+        callDiscourse("record_template_use", buildJsonObject { put("id", id) })
+        Unit
     }
 
     suspend fun fetchCategoryTopicTemplate(categoryId: Int): String? = withContext(Dispatchers.IO) {
@@ -9777,39 +10019,8 @@ object LinuxDoRepository {
      * - 纯净单个关键词（不含空格/`:`/`#`，中文 >=1 字或英文 >=2 字）提取；
      * - 含高级过滤操作符或多词句子返回 `null`，避免触发额外请求。
      */
-    internal fun extractInlineUserSearchTerm(rawQuery: String): String? {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return null
-        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.isEmpty()) return null
-        val hasOperators = tokens.any { tok ->
-            tok.startsWith("#") ||
-                tok.startsWith("tags:", ignoreCase = true) ||
-                tok.startsWith("in:", ignoreCase = true) ||
-                tok.startsWith("status:", ignoreCase = true) ||
-                tok.startsWith("after:", ignoreCase = true) ||
-                tok.startsWith("before:", ignoreCase = true) ||
-                tok.startsWith("order:", ignoreCase = true) ||
-                tok.startsWith("category:", ignoreCase = true)
-        }
-        if (hasOperators) return null
-        if (tokens.size == 1) {
-            val single = tokens[0]
-            if (single.startsWith("@") || single.startsWith("＠")) {
-                val handle = single.drop(1).trim()
-                return handle.takeIf { it.isNotEmpty() }
-            }
-            if (single.contains(':') || single.contains('#')) return null
-            if (searchCjkRegex.containsMatchIn(single)) return single
-            return single.takeIf { it.length >= 2 }
-        }
-        val first = tokens[0]
-        if (first.startsWith("@") || first.startsWith("＠")) {
-            val handle = first.drop(1).trim()
-            return handle.takeIf { it.isNotEmpty() }
-        }
-        return null
-    }
+    internal fun extractInlineUserSearchTerm(rawQuery: String): String? =
+        LindoDiscourseClient.extractInlineUserSearchTerm(rawQuery)
 
     internal fun mergeSearchUserHits(
         primary: List<CommunitySearchUserHit>,
@@ -10296,14 +10507,20 @@ object LinuxDoRepository {
      * `level`: 3=关注(Watching), 2=跟踪(Tracking), 1=常规(Normal), 0=免扰(Muted)
      */
     suspend fun setTopicNotificationLevel(topicId: Int, level: Int): Boolean = withContext(Dispatchers.IO) {
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/t/$topicId/notifications.json",
-                method = "POST",
-                formParams = mapOf("notification_level" to level.toString()),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse(
+            "set_topic_notification_level",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("level", level)
+            }
+        )
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     suspend fun setTopicNotificationLevel(topicId: Int, level: TopicNotificationLevel): Boolean =
@@ -10323,25 +10540,8 @@ object LinuxDoRepository {
         val disableCanBoost: Boolean = false
     )
 
-    internal fun classifyBoostSubmitFailure(rawError: String?): Pair<Boolean, String> {
-        val raw = rawError?.trim().orEmpty()
-        val lower = raw.lowercase()
-        return when {
-            lower.contains("maximum number of boosts") ||
-                lower.contains("post_boost_limit_reached") ||
-                lower.contains("reached the maximum") ||
-                raw.contains("短评已达上限") ||
-                raw.contains("达到上限") -> true to "该楼层短评已达上限"
-            lower.contains("already boosted") ||
-                lower.contains("already_boosted") ||
-                raw.contains("已经发过短评") ||
-                raw.contains("已发过短评") -> true to "你已发过短评"
-            lower.contains("cannot boost") ||
-                lower.contains("not allowed to boost") ||
-                lower.contains("can_boost") -> true to "当前楼层暂不支持发短评"
-            else -> false to (raw.ifBlank { LinDoNetworkCopy.BOOST_SEND_FAILED.text })
-        }
-    }
+    internal fun classifyBoostSubmitFailure(rawError: String?): Pair<Boolean, String> =
+        LindoDiscourseClient.classifyBoostSubmitFailure(rawError)
 
     data class PostReactionSnapshot(
         val myReactionId: String?,
@@ -10738,30 +10938,28 @@ object LinuxDoRepository {
      * 删除自己发送的小火箭 Boost (`DELETE /discourse-boosts/boosts/{boostId}.json`)
      */
     suspend fun deletePostBoost(postId: Int, boostId: Long): BoostMutationResult = withContext(Dispatchers.IO) {
-        val res = try {
-            executeHttp(
-                url = "https://linux.do/discourse-boosts/boosts/$boostId.json",
-                method = "DELETE",
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            return@withContext BoostMutationResult(
-                ok = false,
-                errorMessage = err.message ?: LinDoNetworkCopy.BOOST_DELETE_FAILED.text
-            )
-        }
-        if (res != null && isSuccessfulApiResponse(res.first, res.second)) {
-            postBoostSnapshots.computeIfPresent(postId) { _, snap ->
-                val remaining = snap.boosts.filterNot { it.id == boostId }
-                if (remaining.size == snap.boosts.size) snap else snap.copy(boosts = remaining, canBoost = true)
+        val res = callDiscourse("delete_post_boost", buildJsonObject { put("boostId", boostId) })
+        res.fold(
+            onSuccess = {
+                postBoostSnapshots.computeIfPresent(postId) { _, snap ->
+                    val remaining = snap.boosts.filterNot { it.id == boostId }
+                    if (remaining.size == snap.boosts.size) snap else snap.copy(boosts = remaining, canBoost = true)
+                }
+                BoostMutationResult(ok = true)
+            },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f?.isUnauthenticated == true) onAuthenticationInvalidated?.invoke()
+                if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                val msg = when {
+                    f?.isChallenge == true && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
+                    else -> f?.messageZh?.takeIf { it.isNotBlank() } ?: LinDoNetworkCopy.BOOST_DELETE_FAILED.text
+                }
+                BoostMutationResult(
+                    ok = false,
+                    errorMessage = msg
+                )
             }
-            return@withContext BoostMutationResult(ok = true)
-        }
-        BoostMutationResult(
-            ok = false,
-            errorMessage = extractActionErrorMessage(res, LinDoNetworkCopy.BOOST_DELETE_FAILED.text)
         )
     }
 
@@ -10809,14 +11007,8 @@ object LinuxDoRepository {
         }
     }
 
-    internal fun normalizePrivateMessageRecipients(rawRecipients: String): String {
-        return rawRecipients
-            .split(Regex("[,，;；\\s]+"))
-            .map { it.trim().trimStart('@').trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .joinToString(",")
-    }
+    internal fun normalizePrivateMessageRecipients(rawRecipients: String): String =
+        LindoDiscourseClient.normalizePmRecipients(rawRecipients)
 
     private fun isIsoWithinRecentSeconds(
         iso: String?,
@@ -12644,6 +12836,7 @@ object LinuxDoRepository {
      * - 话题阅读进度游标 (`last_read_post_number`)
      */
     suspend fun sendTopicTimings(batch: ConsolidatedTimingBatch): Int? = withContext(Dispatchers.IO) {
+        val entrySessionGen = UserApiKeyAuthManager.sessionGeneration
         val winningCookies = CookieSentinel.resolveWinningCookies()
         val rawT = winningCookies["_t"]?.value.orEmpty()
         val hasWebCookie = rawT.isNotBlank() && rawT != "demo_session_token"
@@ -12657,7 +12850,7 @@ object LinuxDoRepository {
         }
         if (hasAccountMismatch() || isAuthFailureCooldownActive() ||
             uncertainSession.get()?.active() == true ||
-            (hasWebCookie && !hasApiKey && !sessionReseedGuard.canRestore(rawT, UserApiKeyAuthManager.sessionGeneration))
+            (hasWebCookie && !hasApiKey && !sessionReseedGuard.canRestore(rawT, entrySessionGen))
         ) {
             return@withContext null
         }
@@ -12682,6 +12875,13 @@ object LinuxDoRepository {
         } catch (_: ApiMutationException) {
             return@withContext null
         }
+        // D5 (M14): Drop late timing response after account switch/logout so account A floors or
+        // challenge hints NEVER leak into account B.
+        if (UserApiKeyAuthManager.sessionGeneration != entrySessionGen ||
+            batch.queueEpoch != ScreenTrackEngine.currentQueueEpoch()
+        ) {
+            return@withContext null
+        }
         if (res === localCooldownResponse) return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         if (res != null && res.first == 0 && (
                 res.second.contains("silent_blocked_during_verify") ||
@@ -12701,6 +12901,11 @@ object LinuxDoRepository {
         }
         val statusCode = res?.first
         if (statusCode != null && statusCode in 200..299) {
+            if (UserApiKeyAuthManager.sessionGeneration != entrySessionGen ||
+                batch.queueEpoch != ScreenTrackEngine.currentQueueEpoch()
+            ) {
+                return@withContext null
+            }
             NetworkPolicyEngine.noteTimingsHealthy()
             val maxConfirmedFloor = batch.timingsMs.keys.maxOrNull() ?: 0
             if (maxConfirmedFloor > 0) {
@@ -13003,39 +13208,29 @@ object LinuxDoRepository {
      * 拉取云端草稿箱列表 (`GET /drafts.json`)
      */
     suspend fun fetchCloudDrafts(): List<CloudDraftItem> = withContext(Dispatchers.IO) {
-        val res = executeHttp("https://linux.do/drafts.json", method = "GET", preserveFailure = true) ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val arr = root["drafts"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            arr.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val draftKey = obj["draft_key"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val seq = obj["sequence"]?.jsonPrimitive?.intOrNull ?: 0
-                val dataElem = obj["data"]
-                val dObj: JsonObject? = when (dataElem) {
-                    is JsonObject -> dataElem
-                    is JsonPrimitive -> {
-                        val str = dataElem.contentOrNull.orEmpty().trimStart()
-                        if (str.startsWith("{")) runCatching { json.parseToJsonElement(str).jsonObject }.getOrNull() else null
-                    }
-                    else -> null
-                }
-                parseCloudDraftObject(
-                    draftKey = draftKey,
-                    sequence = seq,
-                    dObj = dObj,
-                    outerTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    outerCategoryId = obj["category_id"]?.jsonPrimitive?.intOrNull,
-                    outerTopicId = obj["topic_id"]?.jsonPrimitive?.intOrNull,
-                    createdAtIso = obj["created_at"]?.jsonPrimitive?.contentOrNull
-                )
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        val res = callDiscourse("fetch_cloud_drafts")
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["drafts"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val draftKey = obj["draftKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            CloudDraftItem(
+                draftKey = draftKey,
+                sequence = obj["sequence"]?.jsonPrimitive?.intOrNull ?: 0,
+                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: 0,
+                createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+                raw = obj["raw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                categoryId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+                replyToPostNumber = obj["replyToPostNumber"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                action = obj["action"]?.jsonPrimitive?.contentOrNull ?: CloudDraftKind.TOPIC_REPLY.wireAction,
+                postId = obj["postId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                sequenceKnown = obj["sequenceKnown"]?.jsonPrimitive?.booleanOrNull ?: true,
+                recipients = obj["recipients"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            )
         }
     }
 
@@ -13048,27 +13243,23 @@ object LinuxDoRepository {
         background: Boolean = false,
         preserveNewerVersion: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
-        val encoded = encodeUrlSegment(draftKey)
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-        requireMutationObject(
-            executeHttp(
-                url = "https://linux.do/drafts/$encoded.json?sequence=$sequence",
-                method = "DELETE",
-                extraHeaders = headers,
-                preserveFailure = true
-            )
+        val res = callDiscourse(
+            "delete_cloud_draft",
+            buildJsonObject {
+                put("draftKey", draftKey)
+                put("sequence", sequence)
+                put("background", background)
+                put("preserveNewerVersion", preserveNewerVersion)
+            }
         )
-        // Discourse deliberately returns success for sequence conflicts; verify the actual outcome.
-        val root = readApiObject(
-            executeHttp(
-                url = "https://linux.do/drafts/$encoded.json",
-                extraHeaders = headers,
-                preserveFailure = true
-            )
-        )
-        val remainingSequence = (root["draft_sequence"] as? JsonPrimitive)?.intOrNull
-        root["draft"] == null || root["draft"] is JsonNull ||
-            (preserveNewerVersion && remainingSequence != null && remainingSequence > sequence)
+        val obj = res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && (f.isChallenge || f.isUnauthenticated || f.status == 0)) {
+                throw discourseFailureToApiReadException(f, isBackground = background)
+            }
+            throw ApiMutationException(f?.messageZh?.ifBlank { "删除云端草稿失败" } ?: (err.message ?: "删除云端草稿失败"))
+        } as? JsonObject ?: return@withContext false
+        obj["deleted"]?.jsonPrimitive?.booleanOrNull == true
     }
 
     /**
@@ -13076,14 +13267,20 @@ object LinuxDoRepository {
      */
     suspend fun toggleFollowUser(username: String, follow: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         if (username.isBlank()) return@withContext false
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/follow/${encodeUrlSegment(username)}.json",
-                method = if (follow) "PUT" else "DELETE",
-                formParams = emptyMap(),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse(
+            "toggle_follow_user",
+            buildJsonObject {
+                put("username", username)
+                put("follow", follow)
+            }
+        )
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     data class PollVoteSnapshot(
@@ -13210,28 +13407,28 @@ object LinuxDoRepository {
      * 采纳指定楼层为最佳解答 (`POST /solution/accept.json`)
      */
     suspend fun acceptPostSolution(postId: Int): Boolean = withContext(Dispatchers.IO) {
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/solution/accept.json",
-                method = "POST",
-                formParams = mapOf("id" to postId.toString()),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse("accept_solution", buildJsonObject { put("postId", postId) })
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     /**
      * 取消采纳最佳解答 (`POST /solution/unaccept.json`)
      */
     suspend fun unacceptPostSolution(postId: Int): Boolean = withContext(Dispatchers.IO) {
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/solution/unaccept.json",
-                method = "POST",
-                formParams = mapOf("id" to postId.toString()),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse("unaccept_solution", buildJsonObject { put("postId", postId) })
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     /**
@@ -13239,22 +13436,21 @@ object LinuxDoRepository {
      * `flagTypeId`: 3=偏离主题(Off-Topic), 4=不当内容(Inappropriate), 8=垃圾广告(Spam)
      */
     suspend fun flagPost(postId: Int, flagTypeId: Int = 4, message: String = ""): Boolean = withContext(Dispatchers.IO) {
-        val params = buildMap {
-            put("id", postId.toString())
-            put("post_action_type_id", flagTypeId.toString())
-            put("flag_topic", "false")
-            if (message.isNotBlank()) {
-                put("message", message.trim())
+        val res = callDiscourse(
+            "flag_post",
+            buildJsonObject {
+                put("postId", postId)
+                put("flagTypeId", flagTypeId)
+                if (message.isNotBlank()) put("message", message.trim())
             }
-        }
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/post_actions.json",
-                method = "POST",
-                formParams = params,
-                preserveFailure = true
-            )
-        }
+        )
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     /**
@@ -13552,23 +13748,14 @@ object LinuxDoRepository {
      */
     suspend fun fetchTopicAiSummary(topicId: Int): String? = withContext(Dispatchers.IO) {
         if (topicId <= 0) return@withContext null
-        val res = executeHttp(
-            url = "https://linux.do/discourse-ai/summarization/t/$topicId.json",
-            method = "GET",
-            preserveFailure = true,
-            clientOverride = longReadClient
-        ) ?: return@withContext null
-        try {
-            val root = readApiObject(res)
-            val summaryObj = root["ai_topic_summary"] as? JsonObject
-            val text = summaryObj?.get("summarized_text")?.jsonPrimitive?.contentOrNull
-                ?: root["summarized_text"]?.jsonPrimitive?.contentOrNull
-            text?.trim()?.takeIf { it.isNotBlank() }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            null
-        }
+        val obj = callDiscourse(
+            "fetch_topic_ai_summary",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("allowGenerate", false)
+            }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        obj["summary"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -13730,10 +13917,18 @@ object LinuxDoRepository {
 
     /** Official Discourse archive job. A mutation is submitted once, never polled/replayed. */
     suspend fun requestUserArchive(): Unit = withContext(Dispatchers.IO) {
-        requireMutationSuccess(executeHttp(
-            "https://linux.do/export_csv/export_entity.json", method = "POST",
-            formParams = mapOf("entity" to "user_archive"), preserveFailure = true
-        ))
+        val res = callDiscourse("request_user_archive")
+        res.onFailure { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f?.isUnauthenticated == true) onAuthenticationInvalidated?.invoke()
+            if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+            val msg = when {
+                f?.isChallenge == true && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
+                else -> f?.messageZh?.ifBlank { "请求导出数据失败" } ?: (err.message ?: "请求导出数据失败")
+            }
+            throw ApiMutationException(msg)
+        }
+        Unit
     }
 
     internal suspend fun fetchProfileBadgeTitles(username: String): List<String> = withContext(Dispatchers.IO) {
@@ -14608,18 +14803,19 @@ object LinuxDoRepository {
             val username = UserApiKeyAuthManager.currentUser?.username
                 ?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
                 .orEmpty()
+            val expiresAtMs = System.currentTimeMillis() + 5 * 60_000L
             val uri = QrLoginManager.encodePayload(
                 apiKey = apiKey,
                 otp = otp,
                 username = username,
-                expiresAtEpochMs = 0L
+                expiresAtEpochMs = expiresAtMs
             )
             val payload = QrLoginPayload(
                 version = QrLoginManager.CURRENT_VERSION,
                 apiKey = apiKey,
                 otp = otp,
                 username = username,
-                expiresAtEpochMs = 0L
+                expiresAtEpochMs = expiresAtMs
             )
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.AUTH,

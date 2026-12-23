@@ -142,7 +142,9 @@ pub fn is_cloudflare_challenge_nav_url(url: &url::Url) -> bool {
 
 #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
 pub fn is_verification_origin(url: &url::Url) -> bool {
-    url.scheme() == "https" && url.host_str() == Some("linux.do") && url.port().is_none()
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("linux.do" | "www.linux.do"))
+        && url.port().is_none()
 }
 
 /// Decides whether a subresource request inside the hidden `lindo-bridge-host` WebView2 instance

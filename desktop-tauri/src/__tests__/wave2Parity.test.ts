@@ -258,6 +258,10 @@ describe("forum writing and reading", () => {
     const edited = vi.fn();
     const writes: { url: string; form: Record<string, string> }[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "update_topic_metadata") {
+        writes.push({ url: `https://linux.do/t/-/${args.params?.topicId}.json`, form: { title: String(args.params?.title || "") } });
+        return { ok: true, title: args.params?.title };
+      }
       if (cmd !== "site_request") return {};
       if (args.method === "PUT") {
         writes.push(args);
@@ -288,6 +292,10 @@ describe("forum writing and reading", () => {
     const edited = vi.fn();
     const writes: { url: string; form: Record<string, string> }[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "update_topic_metadata") {
+        writes.push({ url: `https://linux.do/t/-/${args.params?.topicId}.json`, form: { title: String(args.params?.title || "") } });
+        return { ok: true, title: args.params?.title };
+      }
       if (cmd !== "site_request") return {};
       if (args.method === "PUT") {
         writes.push(args);
@@ -324,6 +332,9 @@ describe("forum writing and reading", () => {
 
   it("compares a resumed edit draft with the published original and submits its saved text", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_post_raw") {
+        return { raw: "原来的正文" };
+      }
       if (cmd !== "site_request") return {};
       if (args.url.endsWith("/posts/9.json")) return jsonResponse({ id: 9, topic_id: 7, post_number: 3, raw: "原来的正文" });
       return jsonResponse({});
@@ -343,33 +354,40 @@ describe("forum writing and reading", () => {
   });
 
   it("sends an explicit removal when clearing the last topic tag", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({}));
+    invokeMock.mockResolvedValue({ ok: true });
     await updateTopicMetadata(7, { tags: [] });
-    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({ form: { tags: "" } }));
+    expect(invokeMock).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+      op: "update_topic_metadata",
+      params: expect.objectContaining({ topicId: 7, tags: [], includeCategoryAndTags: true }),
+    }));
   });
 
   it("keeps unconfirmed writes separate from moderation-queue receipts", async () => {
     const topic = { categoryId: 4, title: "新的话题标题", tags: [], raw: "一段足够长的正文" };
     const reply = { topicId: 7, raw: topic.raw, replyToPostNumber: 3 };
     const message = { recipients: "alice", title: topic.title, raw: topic.raw };
-    invokeMock.mockResolvedValue(jsonResponse({}));
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "discourse_call" ? { enqueued: false, topicId: null } : jsonResponse({})
+    );
     await expect(publishTopic(topic)).rejects.toThrow("回执");
     await expect(publishReply(reply)).rejects.toThrow("回执");
     await expect(sendPrivateMessage(message)).rejects.toThrow("回执");
     await expect(saveBookmarkWithDetails({ postId: 9 })).rejects.toThrow("书签编号");
-    invokeMock.mockResolvedValue(jsonResponse({ action: "enqueued", success: true }));
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "discourse_call" ? { enqueued: true, topicId: null } : jsonResponse({ action: "enqueued", success: true })
+    );
     await expect(publishTopic(topic)).resolves.toMatchObject({ pendingReview: true });
     await expect(publishReply(reply)).resolves.toMatchObject({ pendingReview: true });
     await expect(sendPrivateMessage(message)).resolves.toBe(0);
   });
 
   it("reads the current server sequence even when the cloud draft is empty", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({ draft: null, draft_sequence: 17 }));
+    invokeMock.mockResolvedValue({ draft: null, sequence: 17 });
     await expect(fetchSingleCloudDraft("new_topic")).resolves.toEqual({ draft: null, sequence: 17 });
-    invokeMock.mockResolvedValue(jsonResponse({
-      draft: JSON.stringify({ action: "createTopic", reply: "草稿内容", tags: ["kotlin", { id: 7, name: "linux" }] }),
-      draft_sequence: 18,
-    }));
+    invokeMock.mockResolvedValue({
+      draft: { draftKey: "new_topic", sequence: 18, action: "createTopic", actionCode: "NEW_TOPIC", raw: "草稿内容", tags: ["kotlin", "linux"] },
+      sequence: 18,
+    });
     await expect(fetchSingleCloudDraft("new_topic")).resolves.toMatchObject({ draft: { tags: ["kotlin", "linux"] }, sequence: 18 });
   });
 
@@ -667,28 +685,38 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
 describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bgcolor], and /emojis.json sync", () => {
   it("classifies PRIVATE_MESSAGE cloud drafts, builds tables/polls/16-lang code/5 callouts, and renders [bgcolor=...]", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/drafts.json")) {
-        return jsonResponse({
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_drafts") {
+        return {
           drafts: [
             {
-              draft_key: "new_private_message",
+              draftKey: "new_private_message",
               sequence: 4,
-              data: JSON.stringify({
-                action: "privateMessage",
-                title: "私信草稿标题",
-                reply: "私信草稿正文",
-                recipients: "alice",
-              }),
+              action: "privateMessage",
+              actionCode: "PRIVATE_MESSAGE",
+              title: "",
+              raw: "私信草稿正文",
+              recipients: "alice",
+              tags: [],
+            },
+            {
+              draftKey: "empty_draft",
+              sequence: 1,
+              action: "newTopic",
+              title: "",
+              raw: "   ",
+              tags: [],
             },
           ],
-        });
+        };
       }
       return jsonResponse({});
     });
 
     const drafts = await fetchCloudDrafts();
+    // C5: untitled drafts preserve title === "", and empty { title: "", raw: "   " } drafts are filtered out
     expect(drafts).toHaveLength(1);
     expect(drafts[0].action).toBe("PRIVATE_MESSAGE");
+    expect(drafts[0].title).toBe("");
     expect(drafts[0].sequence).toBe(4);
     expect(drafts[0].recipients).toBe("alice");
 
@@ -755,6 +783,27 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
       if (cmd === "delete_local_draft") {
         deleteCalls.push({ cmd, args });
         return {};
+      }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return {
+            sequence: 7,
+            draft: {
+              draftKey: "new_topic",
+              sequence: 7,
+              action: "createTopic",
+              actionCode: "NEW_TOPIC",
+              title: "云端冲突标题",
+              raw: "这是来自云端的新正文",
+              categoryId: 4,
+              tags: ["Claude"],
+            },
+          };
+        }
+        if (args?.op === "delete_cloud_draft") {
+          deleteCalls.push({ cmd: "delete_cloud_draft", args });
+          return { deleted: true };
+        }
       }
       if (cmd === "site_request") {
         const url = String(args?.url || "");
@@ -827,7 +876,7 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
       expect(invokeMock.mock.calls.some(([cmd, args]) =>
-        cmd === "site_request" && args.method === "POST" && args.url.endsWith("/drafts.json"))).toBe(false);
+        cmd === "discourse_call" && args?.op === "save_cloud_draft")).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -993,13 +1042,20 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const path = new URL(args.url).pathname;
-      if (path.endsWith("/archive-message.json")) {
+      if (cmd === "discourse_call" && args?.op === "archive_private_message") {
         writes++;
         await pending;
-        return jsonResponse({ errors: ["归档失败"] }, 422);
+        throw JSON.stringify({
+          code: "unprocessable",
+          messageZh: "归档失败",
+          status: 422,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        });
       }
+      if (cmd !== "site_request") return {};
+      const path = new URL(args.url).pathname;
       if (path.startsWith("/topics/private-messages")) {
         reads.push(path);
         const unread = path.includes("-unread/");
@@ -1242,6 +1298,38 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
         deletedLocalKeys.push(String(args?.key || ""));
         return {};
       }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_cloud_drafts") {
+          return {
+            drafts: [
+              {
+                draftKey: "topic_555",
+                sequence: 3,
+                topicId: 555,
+                action: "reply",
+                actionCode: "REPLY",
+                title: "回复话题 #555",
+                raw: "云端同步回复",
+                tags: [],
+              },
+              {
+                draftKey: "new_private_message",
+                sequence: 1,
+                action: "privateMessage",
+                actionCode: "PRIVATE_MESSAGE",
+                title: "给 alice 的私信",
+                raw: "你好",
+                recipients: "alice",
+                tags: [],
+              },
+            ],
+          };
+        }
+        if (args?.op === "delete_cloud_draft") {
+          deletedCloudKeys.push(String(args.params?.draftKey || ""));
+          return { deleted: true };
+        }
+      }
       if (cmd !== "site_request") return {};
       const url = String(args?.url || "");
       const method = String(args?.method || "GET");
@@ -1408,7 +1496,36 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
 describe("P1-9: BadgeDetailModal /badges/{id}.json + title equip & mutual-follow cross-check", () => {
   it("fetches /badges/{id}.json, equips/unequips title, and cross-checks followers against /following.json", async () => {
     const putForms: any[] = [];
+    const followCalls: Array<{ username: string; followers: boolean; myUsername: string | null }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_user_follow_list") {
+        followCalls.push({
+          username: String(args.params?.username || ""),
+          followers: Boolean(args.params?.followers),
+          myUsername: args.params?.myUsername ?? null,
+        });
+        return {
+          users: [
+            {
+              username: "mutual_friend",
+              displayName: "Mutual",
+              bio: "Rust core dev",
+              trustLevel: 3,
+              title: "热心佬友",
+              avatarTemplate: "",
+              isFollowing: true,
+            },
+            {
+              username: "fan_only",
+              displayName: "Fan",
+              bio: "",
+              trustLevel: 1,
+              avatarTemplate: "",
+              isFollowing: false,
+            },
+          ],
+        };
+      }
       if (cmd !== "site_request") return {};
       const url = String(args?.url || "");
       const method = String(args?.method || "GET");
@@ -1429,27 +1546,21 @@ describe("P1-9: BadgeDetailModal /badges/{id}.json + title equip & mutual-follow
         putForms.push(args?.form);
         return jsonResponse({ user: { username: "lucas" } });
       }
-      if (url.includes("/u/lucas/follow/followers.json")) {
-        return jsonResponse([
-          { username: "mutual_friend", name: "Mutual", trust_level: 3, title: "热心佬友", is_followed: false },
-          { username: "fan_only", name: "Fan", trust_level: 1, is_followed: false },
-        ]);
-      }
-      if (url.includes("/u/lucas/follow/following.json")) {
-        return jsonResponse([{ username: "mutual_friend" }]);
-      }
       return jsonResponse({});
     });
 
-    // Mutual-follow cross-check
+    // Mutual-follow cross-check contract: passes myUsername + maps bio & isFollowing
     const followers = await fetchUserFollowList("lucas", true, "lucas");
+    expect(followCalls).toEqual([{ username: "lucas", followers: true, myUsername: "lucas" }]);
     expect(followers).toHaveLength(2);
     expect(followers[0]).toMatchObject({
       username: "mutual_friend",
+      bio: "Rust core dev",
       trustLevel: 3,
       title: "热心佬友",
       isFollowing: true,
     });
+    expect(followers[1].bio).toBeUndefined();
     expect(followers[1].isFollowing).toBe(false);
 
     // BadgeDetailModal fetch + equip/unequip title

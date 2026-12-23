@@ -511,7 +511,7 @@ export class WebBridgeContract {
   static readonly BRIDGE_BOOTSTRAP_URL: string = 'https://linux.do/__lindo_bridge__';
   static readonly LOCAL_SVG_RASTER_PREFIX: string = 'https://linux.do/__lindo_svg_raster__/';
   static readonly BRIDGE_BOOTSTRAP_HTML: string =
-    '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="origin"><title>LinDo Bridge</title></head><body></body></html>';
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="lindo-bridge-document" content="1"><meta name="referrer" content="origin"><title>LinDo Bridge</title></head><body></body></html>';
 
   static isLocalGatewayTransportFailure502(status: number, rawBody: string): boolean {
     if (LindoCoreSyncDispatcher.hasInvoker()) {

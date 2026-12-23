@@ -26,7 +26,7 @@ use crate::sync::SafeMutex;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 fn sanitize_cstring(s: &str) -> CString {
@@ -70,6 +70,10 @@ thread_local! {
     static IN_FFI_HOST_CALLBACK: Cell<usize> = const { Cell::new(0) };
 }
 
+pub(crate) fn is_in_ffi_host_callback() -> bool {
+    IN_FFI_HOST_CALLBACK.with(|d| d.get() > 0)
+}
+
 struct FfiCallbacks {
     user_ctx: SendUserCtx,
     event_cb: LindoCoreEventCallback,
@@ -81,6 +85,7 @@ struct FfiCallbacks {
 struct NativeFfiHost {
     callbacks: Mutex<FfiCallbacks>,
     callbacks_cvar: Condvar,
+    active_calls: SafeMutex<HashMap<u64, tokio::task::AbortHandle>>,
     app_version: Option<String>,
     foreground_visible: AtomicBool,
     engine: Arc<BridgeEngine>,
@@ -274,10 +279,9 @@ pub extern "C" fn lindo_core_start(
         let Some(event_cb) = event_cb else {
             return -1;
         };
-        // Reject re-entrant calls from inside an active FFI callback BEFORE acquiring
-        // START_INIT_LOCK so cross-thread quiesce can never deadlock and the host cannot
-        // mistakenly free a `user_ctx` still live on the callback stack.
-        if IN_FFI_HOST_CALLBACK.with(|d| d.get() > 0) {
+        // Reject re-entrant calls from inside ANY active FFI host or WebView callback BEFORE
+        // acquiring START_INIT_LOCK so cross-domain quiesce can never deadlock.
+        if is_in_ffi_host_callback() || crate::host_webview_ffi::is_in_webview_dispatch_callback() {
             return -4;
         }
         let _init_guard = START_INIT_LOCK.lock().unwrap();
@@ -306,11 +310,22 @@ pub extern "C" fn lindo_core_start(
         let Ok(raw_dir) = unsafe { CStr::from_ptr(app_data_dir_utf8) }.to_str() else {
             return -3;
         };
-        let clean_dir = raw_dir.trim();
+        let (host_encrypted, clean_dir) = if let Some(stripped) = raw_dir.trim().strip_prefix("host-encrypted://") {
+            (true, stripped.trim())
+        } else {
+            (
+                cfg!(any(target_os = "android", target_env = "ohos", target_os = "ios")),
+                raw_dir.trim(),
+            )
+        };
         if clean_dir.is_empty() {
             return -2;
         }
         set_lindo_home_dir(PathBuf::from(clean_dir));
+        crate::legacy::set_host_managed_encrypted_storage(host_encrypted);
+        if host_encrypted {
+            crate::legacy::purge_plaintext_state_files_at(std::path::Path::new(clean_dir));
+        }
         let rt_handle = ensure_tokio_runtime_handle();
         register_tokio_handle(rt_handle);
 
@@ -329,6 +344,7 @@ pub extern "C" fn lindo_core_start(
                 in_flight_by_gen: HashMap::new(),
             }),
             callbacks_cvar: Condvar::new(),
+            active_calls: SafeMutex::new(HashMap::new()),
             app_version,
             foreground_visible: AtomicBool::new(true),
             engine,
@@ -416,6 +432,31 @@ async fn dispatch_ffi_command_json(
     // Fast-path large response payloads directly to JSON strings without allocating an intermediate
     // `serde_json::Value` DOM tree.
     match cmd {
+        "discourse_call" => {
+            let op = args
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing discourse_call op".to_string())?;
+            let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+            let val = engine.discourse_call(host, op, params).await?;
+            serde_json::to_string(&val).map_err(|e| e.to_string())
+        }
+        "sync_host_ech_snapshot" => {
+            let snap = crate::ech_desktop::parse_host_managed_ech_snapshot(&args)
+                .map_err(|e| format!("invalid sync_host_ech_snapshot args: {e}"))?;
+            let synced = crate::ech_desktop::sync_host_managed_ech_snapshot(snap);
+            if !synced.mode.trim().is_empty() {
+                let mut st = engine.state.lock().unwrap();
+                st.preferences.ech_routing_mode = synced.mode.clone();
+            }
+            serde_json::to_string(&synced).map_err(|e| e.to_string())
+        }
+        "sync_host_session_auth" => {
+            let sync_args: crate::bridge::HostSessionAuthSync = serde_json::from_value(args)
+                .map_err(|e| format!("invalid sync_host_session_auth args: {e}"))?;
+            let generation = engine.sync_host_session_auth(sync_args);
+            Ok(json!({ "ok": true, "sessionGeneration": generation }).to_string())
+        }
         "site_request" => {
             let parsed: SiteRequestArgs = serde_json::from_value(args)
                 .map_err(|e| format!("invalid site_request args: {e}"))?;
@@ -466,6 +507,22 @@ async fn dispatch_ffi_command_json(
     }
 }
 
+static STATE_PERSIST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn state_persist_lock() -> &'static tokio::sync::Mutex<()> {
+    STATE_PERSIST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn save_state_blocking(candidate: PersistedState, path: PathBuf) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || try_save_state_to_path(&candidate, &path))
+        .await
+        .map_err(|e| format!("state persist task failed: {e}"))?
+}
+
+async fn save_default_state_blocking(candidate: PersistedState) {
+    let _ = tokio::task::spawn_blocking(move || save_state(&candidate)).await;
+}
+
 async fn dispatch_ffi_command_with_state_path(
     host: &CoreHostHandle,
     engine: &Arc<BridgeEngine>,
@@ -500,44 +557,17 @@ async fn dispatch_ffi_command_with_state_path(
             } else {
                 "linux"
             };
+            let (pending_qr_deeplink, pending_qr_deeplink_error) =
+                engine.take_pending_qr_deeplink();
             Ok(json!({
                 "isAuthorized": is_authorized,
                 "sessionGeneration": session_generation,
                 "recentBrowserLoginMs": recent_browser_login_ms,
                 "state": snapshot,
                 "platform": platform,
+                "pendingQrDeeplink": pending_qr_deeplink,
+                "pendingQrDeeplinkError": pending_qr_deeplink_error,
             }))
-        }
-        "site_request" => {
-            let parsed: SiteRequestArgs =
-                serde_json::from_value(args).map_err(|e| format!("invalid site_request args: {e}"))?;
-            let resp = engine
-                .request_for_session(
-                    host,
-                    &parsed.url,
-                    &parsed.method,
-                    parsed.form,
-                    parsed.headers,
-                    parsed.expected_session.as_ref(),
-                )
-                .await?;
-            serde_json::to_value(resp).map_err(|e| e.to_string())
-        }
-        "site_upload" => {
-            let parsed: SiteUploadArgs =
-                serde_json::from_value(args).map_err(|e| format!("invalid site_upload args: {e}"))?;
-            let resp = engine
-                .upload(
-                    host,
-                    &parsed.filename,
-                    &parsed.mime,
-                    &parsed.data_base64,
-                    parsed.expected_session.as_ref(),
-                    parsed.upload_type.as_deref(),
-                    parsed.upload_id.as_deref(),
-                )
-                .await?;
-            serde_json::to_value(resp).map_err(|e| e.to_string())
         }
         "cancel_site_upload" => {
             let upload_id = args
@@ -547,11 +577,6 @@ async fn dispatch_ffi_command_with_state_path(
             engine.cancel_upload(upload_id).await;
             Ok(Value::Null)
         }
-        "site_fetch_media" => {
-            let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
-            let media = engine.fetch_media(url).await?;
-            serde_json::to_value(media).map_err(|e| e.to_string())
-        }
         "site_verify" => {
             let login = args.get("login").and_then(Value::as_bool).unwrap_or(false);
             let is_dark = args.get("isDark").and_then(Value::as_bool).unwrap_or(true);
@@ -560,10 +585,23 @@ async fn dispatch_ffi_command_with_state_path(
                 .get("forceRefresh")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let preferred_url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let passed = engine
-                .verify_or_login_with_options(host, login, is_dark, manual, force_refresh)
+                .verify_or_login_with_url(host, login, is_dark, manual, force_refresh, preferred_url)
                 .await?;
             Ok(json!(passed))
+        }
+        "switch_site_window_to_force_direct" => {
+            let snap = engine.switch_site_window_to_force_direct(host).await;
+            serde_json::to_value(snap).map_err(|e| e.to_string())
+        }
+        "clear_pending_qr_deeplink" => {
+            engine.clear_pending_qr_deeplink();
+            Ok(Value::Null)
         }
         "start_browser_auth" => {
             let url = engine.start_browser_one_click_auth(host)?;
@@ -583,9 +621,17 @@ async fn dispatch_ffi_command_with_state_path(
             Ok(Value::Null)
         }
         "clear_expired_notice" => {
-            let mut st = engine.state.lock().unwrap();
-            if st.expired_username.take().is_some() {
-                save_state(&st);
+            let _persist = state_persist_lock().lock().await;
+            let snapshot_opt = {
+                let mut st = engine.state.lock().unwrap();
+                if st.expired_username.take().is_some() {
+                    Some(st.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = snapshot_opt {
+                save_default_state_blocking(snap).await;
             }
             Ok(Value::Null)
         }
@@ -652,17 +698,27 @@ async fn dispatch_ffi_command_with_state_path(
             preferences.discover_section_order =
                 normalize_discover_section_order(&preferences.discover_section_order);
             let next_ech_mode = preferences.ech_routing_mode.clone();
-            let ech_mode_changed = {
-                let mut st = engine.state.lock().unwrap();
-                let changed = st.preferences.ech_routing_mode != next_ech_mode;
-                st.preferences = preferences;
-                save_state(&st);
-                changed
+            let (ech_mode_changed, state_snap) = {
+                let _persist = state_persist_lock().lock().await;
+                let (changed, snap) = {
+                    let mut st = engine.state.lock().unwrap();
+                    let changed = st.preferences.ech_routing_mode != next_ech_mode;
+                    st.preferences = preferences;
+                    (changed, st.clone())
+                };
+                save_default_state_blocking(snap.clone()).await;
+                (changed, snap)
             };
+            let _ = state_snap;
             if ech_mode_changed {
                 engine.on_ech_mode_switched(host).await;
             } else {
-                let snap = ech_desktop::refresh_status_snapshot(&next_ech_mode);
+                let mode_clone = next_ech_mode.clone();
+                let snap = tokio::task::spawn_blocking(move || {
+                    ech_desktop::refresh_status_snapshot(&mode_clone)
+                })
+                .await
+                .unwrap_or_else(|_| ech_desktop::current_snapshot());
                 ech_desktop::notify_ui_ech_updated(host, &snap);
             }
             Ok(Value::Null)
@@ -675,11 +731,18 @@ async fn dispatch_ffi_command_with_state_path(
                 .preferences
                 .ech_routing_mode
                 .clone();
-            let snap = ech_desktop::refresh_status_snapshot(&mode_pref);
+            let snap = tokio::task::spawn_blocking(move || {
+                ech_desktop::refresh_status_snapshot(&mode_pref)
+            })
+            .await
+            .unwrap_or_else(|_| ech_desktop::current_snapshot());
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
         "get_diag_runtime_snapshot" => {
-            let snap = engine.diag_runtime_snapshot();
+            let eng = Arc::clone(engine);
+            let snap = tokio::task::spawn_blocking(move || eng.diag_runtime_snapshot())
+                .await
+                .map_err(|e| format!("diag runtime snapshot join error: {e}"))?;
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
         "clear_network_memory" => {
@@ -694,39 +757,56 @@ async fn dispatch_ffi_command_with_state_path(
             engine.dismiss_challenge_loop_hint(host);
             Ok(Value::Null)
         }
+        "dismiss_reading_sync_verify_hint" => {
+            engine.dismiss_reading_sync_verify_hint(Some(host), None);
+            Ok(Value::Null)
+        }
         "record_read_floor" => {
             let _acct = engine.account_lock.read().await;
             let topic_id = args.get("topicId").and_then(Value::as_i64).unwrap_or(0);
             let floor = args.get("floor").and_then(Value::as_i64).unwrap_or(0) as i32;
             if topic_id > 0 && floor > 0 {
-                let mut st = engine.state.lock().unwrap();
-                verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
-                let key = topic_id.to_string();
-                let prev = st.read_floors.get(&key).copied().unwrap_or(0);
-                if floor > prev {
-                    st.read_floors.insert(key, floor);
-                    if st.read_floors.len() > MAX_PERSISTED_READ_FLOORS {
-                        prune_read_floors_map(&mut st.read_floors, MAX_PERSISTED_READ_FLOORS);
+                let _persist = state_persist_lock().lock().await;
+                let snap_opt = {
+                    let mut st = engine.state.lock().unwrap();
+                    verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
+                    let key = topic_id.to_string();
+                    let prev = st.read_floors.get(&key).copied().unwrap_or(0);
+                    if floor > prev {
+                        st.read_floors.insert(key, floor);
+                        if st.read_floors.len() > MAX_PERSISTED_READ_FLOORS {
+                            prune_read_floors_map(&mut st.read_floors, MAX_PERSISTED_READ_FLOORS);
+                        }
+                        snapshot_active_account_state(&mut st);
+                        Some(st.clone())
+                    } else {
+                        None
                     }
-                    snapshot_active_account_state(&mut st);
-                    let _ = try_save_state_to_path(&st, state_path);
+                };
+                if let Some(snap) = snap_opt {
+                    let _ = save_state_blocking(snap, state_path.to_path_buf()).await;
                 }
             }
             Ok(Value::Null)
         }
         "clear_read_history" => {
             let _acct = engine.account_lock.read().await;
-            let mut st = engine.state.lock().unwrap();
-            verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
-            let mut candidate = st.clone();
-            candidate.read_floors.clear();
-            snapshot_active_account_state(&mut candidate);
-            try_save_state_to_path(&candidate, state_path)?;
-            *st = candidate;
+            let _persist = state_persist_lock().lock().await;
+            let candidate = {
+                let st = engine.state.lock().unwrap();
+                verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
+                let mut candidate = st.clone();
+                candidate.read_floors.clear();
+                snapshot_active_account_state(&mut candidate);
+                candidate
+            };
+            save_state_blocking(candidate.clone(), state_path.to_path_buf()).await?;
+            *engine.state.lock().unwrap() = candidate;
             Ok(Value::Null)
         }
         "save_local_draft" => {
             let _acct = engine.account_lock.read().await;
+            let _persist = state_persist_lock().lock().await;
             let mut draft: LocalDraftRecord =
                 serde_json::from_value(args.get("draft").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("invalid draft: {e}"))?;
@@ -741,40 +821,43 @@ async fn dispatch_ffi_command_with_state_path(
                 return Err("draft key cannot be empty".to_string());
             }
             draft.key = eff_key.clone();
-            let mut st = engine.state.lock().unwrap();
-            let current_gen = engine.current_session_generation();
-            verify_account_mutation_guard(&args, &st, current_gen)?;
-            let owner_scope = draft_owner_scope_key(&st);
-            let wm_key = (current_gen, owner_scope, eff_key.clone());
-            let existing_seq = st.drafts.get(&eff_key).map(|d| d.sequence).unwrap_or(0);
-            let watermark_seq = engine
-                .draft_seq_watermarks
-                .lock()
-                .unwrap()
-                .get(&wm_key)
-                .copied()
-                .unwrap_or(0);
-            let high_water_seq = existing_seq.max(watermark_seq);
-            if draft.sequence > 0 && draft.sequence <= high_water_seq {
-                let latest = st.drafts.get(&eff_key).cloned();
-                return Ok(json!({
-                    "saved": false,
-                    "stale": true,
-                    "sequence": high_water_seq,
-                    "draft": latest,
-                }));
-            }
-            let assigned_seq = if draft.sequence > high_water_seq {
-                draft.sequence
-            } else {
-                high_water_seq.saturating_add(1)
+            let (candidate, wm_key, assigned_seq) = {
+                let st = engine.state.lock().unwrap();
+                let current_gen = engine.current_session_generation();
+                verify_account_mutation_guard(&args, &st, current_gen)?;
+                let owner_scope = draft_owner_scope_key(&st);
+                let wm_key = (current_gen, owner_scope, eff_key.clone());
+                let existing_seq = st.drafts.get(&eff_key).map(|d| d.sequence).unwrap_or(0);
+                let watermark_seq = engine
+                    .draft_seq_watermarks
+                    .lock()
+                    .unwrap()
+                    .get(&wm_key)
+                    .copied()
+                    .unwrap_or(0);
+                let high_water_seq = existing_seq.max(watermark_seq);
+                if draft.sequence > 0 && draft.sequence <= high_water_seq {
+                    let latest = st.drafts.get(&eff_key).cloned();
+                    return Ok(json!({
+                        "saved": false,
+                        "stale": true,
+                        "sequence": high_water_seq,
+                        "draft": latest,
+                    }));
+                }
+                let assigned_seq = if draft.sequence > high_water_seq {
+                    draft.sequence
+                } else {
+                    high_water_seq.saturating_add(1)
+                };
+                draft.sequence = assigned_seq;
+                let mut candidate = st.clone();
+                candidate.drafts.insert(eff_key, draft.clone());
+                snapshot_active_account_state(&mut candidate);
+                (candidate, wm_key, assigned_seq)
             };
-            draft.sequence = assigned_seq;
-            let mut candidate = st.clone();
-            candidate.drafts.insert(eff_key, draft.clone());
-            snapshot_active_account_state(&mut candidate);
-            try_save_state_to_path(&candidate, state_path)?;
-            *st = candidate;
+            save_state_blocking(candidate.clone(), state_path.to_path_buf()).await?;
+            *engine.state.lock().unwrap() = candidate;
             engine
                 .draft_seq_watermarks
                 .lock()
@@ -789,6 +872,7 @@ async fn dispatch_ffi_command_with_state_path(
         }
         "delete_local_draft" => {
             let _acct = engine.account_lock.read().await;
+            let _persist = state_persist_lock().lock().await;
             let key = args
                 .get("key")
                 .and_then(Value::as_str)
@@ -798,36 +882,52 @@ async fn dispatch_ffi_command_with_state_path(
             if key.is_empty() {
                 return Ok(json!({ "deleted": false }));
             }
-            let mut st = engine.state.lock().unwrap();
-            let current_gen = engine.current_session_generation();
-            verify_account_mutation_guard(&args, &st, current_gen)?;
-            let owner_scope = draft_owner_scope_key(&st);
-            let wm_key = (current_gen, owner_scope, key.to_string());
-            let prev_wm = engine
-                .draft_seq_watermarks
-                .lock()
-                .unwrap()
-                .get(&wm_key)
-                .copied()
-                .unwrap_or(0);
-            if let Some(existing) = st.drafts.get(key) {
-                let existing_seq = existing.sequence;
-                if let Some(max_seq) = max_sequence {
-                    if existing_seq > max_seq {
-                        return Ok(json!({
-                            "deleted": false,
-                            "keptNewerSequence": existing_seq,
-                        }));
+            let delete_plan = {
+                let st = engine.state.lock().unwrap();
+                let current_gen = engine.current_session_generation();
+                verify_account_mutation_guard(&args, &st, current_gen)?;
+                let owner_scope = draft_owner_scope_key(&st);
+                let wm_key = (current_gen, owner_scope, key.to_string());
+                let prev_wm = engine
+                    .draft_seq_watermarks
+                    .lock()
+                    .unwrap()
+                    .get(&wm_key)
+                    .copied()
+                    .unwrap_or(0);
+                if let Some(existing) = st.drafts.get(key) {
+                    let existing_seq = existing.sequence;
+                    if let Some(max_seq) = max_sequence {
+                        if existing_seq > max_seq {
+                            return Ok(json!({
+                                "deleted": false,
+                                "keptNewerSequence": existing_seq,
+                            }));
+                        }
                     }
+                    let mut candidate = st.clone();
+                    candidate.drafts.remove(key);
+                    snapshot_active_account_state(&mut candidate);
+                    let next_wm = prev_wm
+                        .max(existing_seq)
+                        .max(max_sequence.unwrap_or(existing_seq));
+                    Some((candidate, wm_key, next_wm))
+                } else {
+                    if let Some(max_seq) = max_sequence {
+                        if max_seq > prev_wm {
+                            engine
+                                .draft_seq_watermarks
+                                .lock()
+                                .unwrap()
+                                .insert(wm_key, max_seq);
+                        }
+                    }
+                    None
                 }
-                let mut candidate = st.clone();
-                candidate.drafts.remove(key);
-                snapshot_active_account_state(&mut candidate);
-                try_save_state_to_path(&candidate, state_path)?;
-                *st = candidate;
-                let next_wm = prev_wm
-                    .max(existing_seq)
-                    .max(max_sequence.unwrap_or(existing_seq));
+            };
+            if let Some((candidate, wm_key, next_wm)) = delete_plan {
+                save_state_blocking(candidate.clone(), state_path.to_path_buf()).await?;
+                *engine.state.lock().unwrap() = candidate;
                 engine
                     .draft_seq_watermarks
                     .lock()
@@ -835,40 +935,34 @@ async fn dispatch_ffi_command_with_state_path(
                     .insert(wm_key, next_wm);
                 return Ok(json!({ "deleted": true, "sequence": next_wm }));
             }
-            if let Some(max_seq) = max_sequence {
-                if max_seq > prev_wm {
-                    engine
-                        .draft_seq_watermarks
-                        .lock()
-                        .unwrap()
-                        .insert(wm_key, max_seq);
-                }
-            }
             Ok(json!({ "deleted": false }))
         }
         "save_pinned_topics" => {
             let _acct = engine.account_lock.read().await;
+            let _persist = state_persist_lock().lock().await;
             let topics: Vec<PinnedTopicRecord> =
                 serde_json::from_value(args.get("topics").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("invalid pinned topics: {e}"))?;
             let normalized = normalize_pinned_topics(topics);
-            {
-                let mut st = engine.state.lock().unwrap();
+            let candidate = {
+                let st = engine.state.lock().unwrap();
                 verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
                 let mut candidate = st.clone();
                 candidate.pinned_topics = normalized.clone();
                 snapshot_active_account_state(&mut candidate);
-                try_save_state_to_path(&candidate, state_path)?;
-                *st = candidate;
-            }
+                candidate
+            };
+            save_state_blocking(candidate.clone(), state_path.to_path_buf()).await?;
+            *engine.state.lock().unwrap() = candidate;
             serde_json::to_value(normalized).map_err(|e| e.to_string())
         }
         "set_unread_badge" => {
             let _acct = engine.account_lock.read().await;
+            let _persist = state_persist_lock().lock().await;
             let count = args.get("count").and_then(Value::as_i64).unwrap_or(0) as i32;
             let chat_unread = args.get("chatUnread").and_then(Value::as_i64).map(|v| v as i32);
             let safe = count.max(0);
-            let (total, epoch) = {
+            let (total, epoch, snap_opt) = {
                 let mut st = engine.state.lock().unwrap();
                 verify_account_mutation_guard(&args, &st, engine.current_session_generation())?;
                 let changed = st.unread_notifications != safe;
@@ -883,12 +977,17 @@ async fn dispatch_ffi_command_with_state_path(
                     .chat_badge
                     .filter(|(id, _)| Some(*id) == user_id)
                     .map_or(0, |(_, c)| c);
-                if changed {
+                let snap = if changed {
                     snapshot_active_account_state(&mut st);
-                    let _ = try_save_state_to_path(&st, state_path);
-                }
-                (safe.saturating_add(chat_count), BridgeEngine::next_dock_badge_epoch())
+                    Some(st.clone())
+                } else {
+                    None
+                };
+                (safe.saturating_add(chat_count), BridgeEngine::next_dock_badge_epoch(), snap)
             };
+            if let Some(snap) = snap_opt {
+                let _ = save_state_blocking(snap, state_path.to_path_buf()).await;
+            }
             engine.set_dock_badge_with_epoch(total, epoch).await;
             Ok(Value::Null)
         }
@@ -924,21 +1023,35 @@ pub extern "C" fn lindo_core_invoke(
             },
         };
 
-        spawn_async(async move {
-            let engine = Arc::clone(&ffi_host.engine);
-            let outcome = tokio::spawn(async move {
-                dispatch_ffi_command_json(&host_handle, &engine, &cmd, args).await
-            })
-            .await;
+        let rt = ensure_tokio_runtime_handle();
+        let engine = Arc::clone(&ffi_host.engine);
+        let inner_handle = rt.spawn(async move {
+            dispatch_ffi_command_json(&host_handle, &engine, &cmd, args).await
+        });
+        let abort_handle = inner_handle.abort_handle();
+        // Register abort_handle synchronously BEFORE returning 0 (and before spawning the waiter
+        // that removes it) so an immediate `lindo_core_cancel(call_id)` can never race insertion.
+        ffi_host.active_calls.lock().unwrap().insert(call_id, abort_handle);
+        let ffi_host_wait = Arc::clone(&ffi_host);
+        rt.spawn(async move {
+            let outcome = inner_handle.await;
+            ffi_host_wait.active_calls.lock().unwrap().remove(&call_id);
             match outcome {
                 Ok(Ok(text)) => {
-                    ffi_host.invoke_callback_owned(call_id, None, text);
+                    ffi_host_wait.invoke_callback_owned(call_id, None, text);
                 }
                 Ok(Err(err)) => {
-                    ffi_host.invoke_callback_owned(call_id, Some(&err), "null".to_string());
+                    ffi_host_wait.invoke_callback_owned(call_id, Some(&err), "null".to_string());
+                }
+                Err(join_err) if join_err.is_cancelled() => {
+                    ffi_host_wait.invoke_callback_owned(
+                        call_id,
+                        Some("request_cancelled"),
+                        "null".to_string(),
+                    );
                 }
                 Err(join_err) => {
-                    ffi_host.invoke_callback_owned(
+                    ffi_host_wait.invoke_callback_owned(
                         call_id,
                         Some(&format!("internal async panic: {join_err}")),
                         "null".to_string(),
@@ -951,11 +1064,33 @@ pub extern "C" fn lindo_core_invoke(
     .unwrap_or(-99)
 }
 
+#[no_mangle]
+pub extern "C" fn lindo_core_cancel(call_id: u64) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if call_id == 0 {
+            return 0;
+        }
+        let Some(ffi_host) = NATIVE_FFI_HOST.get() else {
+            return -1;
+        };
+        let handle_opt = ffi_host.active_calls.lock().unwrap().remove(&call_id);
+        if let Some(handle) = handle_opt {
+            handle.abort();
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(-99)
+}
+
+static HOST_NET_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) fn notify_ffi_host_network_changed(snapshot: Option<String>) {
-    let native_sig = snapshot
+    let parsed_sig = snapshot
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && *s != "{}")
         .map(|raw| {
             serde_json::from_str::<Value>(raw)
                 .ok()
@@ -967,8 +1102,13 @@ pub(crate) fn notify_ffi_host_network_changed(snapshot: Option<String>) {
                         .map(ToOwned::to_owned)
                 })
                 .unwrap_or_else(|| raw.to_string())
-        })
-        .unwrap_or_default();
+        });
+    let native_sig = parsed_sig.unwrap_or_else(|| {
+        format!(
+            "host_net_event:{}",
+            HOST_NET_EVENT_SEQ.fetch_add(1, Ordering::Relaxed)
+        )
+    });
     if let (Some(ffi_host), Some(host_handle)) =
         (NATIVE_FFI_HOST.get().cloned(), global_core_host().cloned())
     {
@@ -1359,8 +1499,216 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             let exported = persist.then(String::new);
             json!({ "ok": true, "value": { "cleared": true, "exported": exported } })
         }
-        _ => {
+        "ug_sync_host_ech_snapshot" => {
+            match crate::ech_desktop::parse_host_managed_ech_snapshot(&args) {
+                Ok(snap) => {
+                    let synced = crate::ech_desktop::sync_host_managed_ech_snapshot(snap);
+                    if !synced.mode.trim().is_empty() {
+                        if let Some(host) = NATIVE_FFI_HOST.get() {
+                            let mut st = host.engine.state.lock().unwrap();
+                            st.preferences.ech_routing_mode = synced.mode.clone();
+                        }
+                    }
+                    json!({ "ok": true, "value": synced })
+                }
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        "ug_sync_host_session_auth" => {
+            match serde_json::from_value::<crate::bridge::HostSessionAuthSync>(args.clone()) {
+                Ok(sync_args) => {
+                    if let Some(host) = NATIVE_FFI_HOST.get() {
+                        let generation = host.engine.sync_host_session_auth(sync_args);
+                        json!({ "ok": true, "value": { "sessionGeneration": generation } })
+                    } else {
+                        json!({ "ok": false, "error": "lindo-core async engine not started" })
+                    }
+                }
+                Err(err) => json!({ "ok": false, "error": format!("invalid session auth sync: {err}") }),
+            }
+        }
+        "ug_net_dismiss_reading_sync_hint" => {
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                let cf = args
+                    .get("carriedCf")
+                    .or_else(|| args.get("currentCf"))
+                    .or_else(|| args.get("cfClearance"))
+                    .and_then(Value::as_str);
+                host.engine
+                    .dismiss_reading_sync_verify_hint(crate::host::global_core_host(), cf);
+            }
             if let Some(val) = crate::unified_net_guard::dispatch_sync_command(cmd, &args) {
+                json!({ "ok": true, "value": val })
+            } else {
+                json!({ "ok": true, "value": true })
+            }
+        }
+        "ug_net_arm_reading_sync_force_verify" => {
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                host.engine.arm_reading_sync_force_verify();
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_consume_reading_sync_force_verify" => {
+            let engine_armed = NATIVE_FFI_HOST
+                .get()
+                .is_some_and(|host| host.engine.consume_reading_sync_force_verify());
+            let ug_armed = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            json!({ "ok": true, "value": engine_armed || ug_armed })
+        }
+        "ug_net_on_verify_finished_without_pass" => {
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                host.engine
+                    .note_reading_sync_verify_finished_without_pass(crate::host::global_core_host());
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_reset_reading_sync_challenge" => {
+            let clear_dismiss = args
+                .get("clearDismiss")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                host.engine
+                    .reset_reading_sync_challenge(crate::host::global_core_host(), clear_dismiss);
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_note_reading_sync_healthy" => {
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                host.engine
+                    .clear_reading_sync_challenge_state(crate::host::global_core_host());
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_reset_on_network_change" => {
+            let reset_reading_sync = args
+                .get("resetReadingSync")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if reset_reading_sync {
+                if let Some(host) = NATIVE_FFI_HOST.get() {
+                    host.engine
+                        .reset_reading_sync_challenge(crate::host::global_core_host(), true);
+                    host.engine.reset_reading_timings_backoff();
+                }
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_reset_reading_timings" => {
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                host.engine.reset_reading_timings_backoff();
+            }
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!(true));
+            json!({ "ok": true, "value": val })
+        }
+        "ug_net_reading_sync_status" => {
+            let ug_val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+                .unwrap_or_else(|| json!({}));
+            if let Some(host) = NATIVE_FFI_HOST.get() {
+                let mut merged = ug_val;
+                let eng = host.engine.reading_sync_status_json();
+                if let (Some(dst), Some(src)) = (merged.as_object_mut(), eng.as_object()) {
+                    let needed = dst
+                        .get("readingSyncVerifyNeeded")
+                        .or_else(|| dst.get("verifyNeeded"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || src
+                            .get("readingSyncVerifyNeeded")
+                            .or_else(|| src.get("verifyNeeded"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let has_unresolved = dst
+                        .get("hasUnresolved")
+                        .or_else(|| dst.get("hasUnresolvedTimingsChallenge"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || src
+                            .get("hasUnresolved")
+                            .or_else(|| src.get("hasUnresolvedTimingsChallenge"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let force_refresh = dst
+                        .get("forceRefreshArmed")
+                        .or_else(|| dst.get("forceRefreshClearanceOnNextManualVerify"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || src
+                            .get("forceRefreshArmed")
+                            .or_else(|| src.get("forceRefreshClearanceOnNextManualVerify"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let in_flight = dst
+                        .get("verifyArmedInFlight")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || src
+                            .get("verifyArmedInFlight")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    let consecutive = dst
+                        .get("consecutiveChallenges")
+                        .or_else(|| dst.get("streak"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .max(
+                            src.get("consecutiveChallenges")
+                                .or_else(|| src.get("streak"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                        );
+                    let snoozed_until = dst
+                        .get("snoozedUntilMs")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .max(
+                            src.get("snoozedUntilMs")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0),
+                        );
+                    dst.insert("readingSyncVerifyNeeded".to_string(), json!(needed));
+                    dst.insert("verifyNeeded".to_string(), json!(needed));
+                    dst.insert("hasUnresolved".to_string(), json!(has_unresolved));
+                    dst.insert(
+                        "hasUnresolvedTimingsChallenge".to_string(),
+                        json!(has_unresolved),
+                    );
+                    dst.insert("forceRefreshArmed".to_string(), json!(force_refresh));
+                    dst.insert(
+                        "forceRefreshClearanceOnNextManualVerify".to_string(),
+                        json!(force_refresh),
+                    );
+                    dst.insert("verifyArmedInFlight".to_string(), json!(in_flight));
+                    dst.insert("consecutiveChallenges".to_string(), json!(consecutive));
+                    dst.insert("streak".to_string(), json!(consecutive));
+                    dst.insert("snoozedUntilMs".to_string(), json!(snoozed_until));
+                }
+                json!({ "ok": true, "value": merged })
+            } else {
+                json!({ "ok": true, "value": ug_val })
+            }
+        }
+        _ => {
+            if let Some(res) = crate::discourse::try_dispatch_sync_command(cmd, &args) {
+                match res {
+                    Ok(val) => json!({ "ok": true, "value": val }),
+                    Err(err) => json!({ "ok": false, "error": err }),
+                }
+            } else if let Some(val) = crate::unified_net_guard::dispatch_sync_command(cmd, &args) {
                 json!({ "ok": true, "value": val })
             } else {
                 json!({ "ok": false, "error": format!("unknown sync command: {cmd}") })

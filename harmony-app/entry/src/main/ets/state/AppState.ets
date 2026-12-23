@@ -252,4 +252,14 @@ export class ReaderDwellReadTracker {
       ReaderDwellReadTracker.readByTopic.delete(topicId);
     }
   }
+
+  static clearAll(): void {
+    ReaderDwellReadTracker.readByTopic.clear();
+    ReaderDwellReadTracker.tick += 1;
+    try {
+      AppStorage.setOrCreate(APP_STORAGE_READER_DWELL_TICK, ReaderDwellReadTracker.tick);
+    } catch (_err) {
+      // Ignore missing AppStorage setter in isolated Node test doubles.
+    }
+  }
 }

@@ -493,6 +493,32 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     expect(sendBatch).toHaveBeenCalledTimes(2);
   });
 
+  it("restores in-flight ScreenTrack headEntries after rapid pause -> resume without doubling dwell time", async () => {
+    let now = 1_500_000;
+    let resolveInFlight: (v: TimingSendOutcome) => void = () => {};
+    const sendBatch = vi.fn<() => Promise<TimingSendOutcome>>(
+      () => new Promise<TimingSendOutcome>((resolve) => { resolveInFlight = resolve; })
+    );
+    const controller = new ScreenTrackController({ now: () => now, sendBatch, postVerifyQuietMs: 0 });
+    controller.setAccountScope("Alice");
+    controller.recordManualTimings(9901, [1, 2], 1500, now);
+    await flush(1);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
+
+    // Pause then immediately resume while the batch is still in flight
+    controller.pauseAndDropPending();
+    controller.resumeAfterVerify(now);
+    resolveInFlight("retryable");
+    await flush(2);
+    expect(controller.getPendingQueueLength()).toBe(1);
+
+    // Retry succeeds cleanly
+    sendBatch.mockResolvedValueOnce("ok");
+    await controller.flushNow(now + 100);
+    expect(controller.getPendingQueueLength()).toBe(0);
+    expect(sendBatch).toHaveBeenCalledTimes(2);
+  });
+
   it("persists pending ScreenTrack batches per account across reloads and clears on explicit removal", async () => {
     let now = 2_000_000;
     const store = new Map<string, string>();

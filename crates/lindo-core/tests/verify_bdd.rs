@@ -52,25 +52,6 @@ fn bdd_post_turnstile_challenge_404_settles_clearance_in_place_without_secondary
         ),
         InPlaceClearanceDecision::VerifiedFreshClearance("cf_fresh_minted".to_string())
     );
-
-    // Cross-language FFI guard op returns the exact same behavioral decision for Android/Harmony/iOS adapters
-    let ffi_res = dispatch_sync_command(
-        "ug_verify_session_step_main_frame",
-        &json!({
-            "targetUrl": "https://linux.do/challenge",
-            "needsUser": false,
-            "challengeRouteAttempted": true,
-            "sawChallenge": true,
-            "mainFrameStatus": 404,
-            "mainFrameChallenge": false,
-            "observedMainFrameChallenge": true,
-            "origin404": true,
-            "loading": true
-        }),
-    )
-    .expect("ug_verify_session_step_main_frame must exist");
-    assert_eq!(ffi_res["action"], "HoldMaskAndSettleClearanceInPlace");
-    assert_eq!(ffi_res["targetUrl"], "https://linux.do/challenge");
 }
 
 #[test]
@@ -149,33 +130,21 @@ fn bdd_blocked_path_reprobe_and_manual_close_salvage_prevent_verify_loops() {
     );
 
     // Given: user manually closed the verification modal right after Turnstile rotated `cf_old` -> `cf_new`
-    assert_eq!(
-        dispatch_sync_command(
-            "ug_verify_session_should_salvage_close",
-            &json!({
-                "outcomeWasClosed": true,
-                "originRecoveredReady": true,
-                "preVerifyCf": "cf_old",
-                "postVerifyCf": "cf_new",
-                "postCfChallenged": false
-            })
-        ),
-        Some(json!(true))
-    );
+    assert!(VerifySessionStateMachine::should_salvage_closed_clearance(
+        true,
+        true,
+        Some("cf_old"),
+        Some("cf_new"),
+        false,
+    ));
     // Stale or challenged clearance must never be salvaged
-    assert_eq!(
-        dispatch_sync_command(
-            "ug_verify_session_should_salvage_close",
-            &json!({
-                "outcomeWasClosed": true,
-                "originRecoveredReady": true,
-                "preVerifyCf": "cf_same",
-                "postVerifyCf": "cf_same",
-                "postCfChallenged": false
-            })
-        ),
-        Some(json!(false))
-    );
+    assert!(!VerifySessionStateMachine::should_salvage_closed_clearance(
+        true,
+        true,
+        Some("cf_same"),
+        Some("cf_same"),
+        false,
+    ));
 }
 
 #[test]
@@ -358,6 +327,19 @@ fn bdd_clearance_authority_preserves_age_past_11h_and_bounds_four_challenged_tic
     assert!(!ring.is_challenged("cf_1"));
     assert!(ring.is_challenged("cf_2"));
     assert!(ring.is_challenged("cf_5"));
+
+    // Given: `commit_verified_clearance` commits a fresh ticket after `/challenge` 404 settle
+    // Then: unrelated poisoned `cf_stale` stays blacklisted, only `cf_brand_new` is healthy,
+    //       and `is_freshly_rotated_within` recognizes it for 30s
+    let mut committed = CfClearanceAuthority::default();
+    committed.note_challenged(Some("cf_stale"));
+    committed.commit_verified_clearance("cf_brand_new", t12h);
+    assert!(committed.is_challenged("cf_stale"));
+    assert!(!committed.is_challenged("cf_brand_new"));
+    assert_eq!(committed.incumbent.as_deref(), Some("cf_brand_new"));
+    assert_eq!(committed.updated_at_ms, t12h);
+    assert!(committed.is_freshly_rotated_within("cf_brand_new", 30_000, t12h + 15_000));
+    assert!(!committed.is_freshly_rotated_within("cf_brand_new", 30_000, t12h + 35_000));
 }
 
 #[test]
@@ -500,5 +482,101 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
         "challenged blacklist must remain intact before commit_verified_clearance"
     );
     auth.commit_verified_clearance("cf_fresh", 1_700_000_000_000);
-    assert!(!auth.is_challenged("cf_bad"));
+    assert!(
+        auth.is_challenged("cf_bad"),
+        "unrelated poisoned ticket must stay blacklisted after committing a different winner"
+    );
+    assert!(!auth.is_challenged("cf_fresh"));
+
+    // Round 8: `www.linux.do` attachment URLs canonicalize to `linux.do` and recognize verification origin;
+    // empty topic lists never paginate infinitely even when `more_topics_url` is present.
+    let validated = lindo_core::validate_site_attachment_url(
+        "https://www.linux.do/uploads/short-url/abc123.zip",
+    )
+    .expect("www.linux.do attachment URL must canonicalize cleanly");
+    assert_eq!(validated.host_str(), Some("linux.do"));
+    assert!(lindo_core::platform_bridge::is_verification_origin(
+        &url::Url::parse("https://www.linux.do/uploads/short-url/abc123.zip").unwrap()
+    ));
+    let empty_with_more = json!({
+        "topic_list": { "more_topics_url": "/latest?page=1", "topics": [] }
+    });
+    assert!(!lindo_core::discourse::feed::has_next_topic_list_page(
+        &empty_with_more,
+        0
+    ));
+    assert!(lindo_core::discourse::feed::has_next_topic_list_page(
+        &empty_with_more,
+        1
+    ));
+
+    // Round 10/11 (M1, M5, B8): `rehabilitate_verified_without_rotation` MUST unblacklist ONLY the
+    // verified ticket (preserving unrelated poisoned tickets), keep its own issue timestamp when
+    // known, and bump `verify_pass_epoch` so in-flight uploads cannot re-poison it.
+    let mut desktop_cf = lindo_core::net_policy::CfClearanceAuthority::default();
+    let t_orig = 1_700_000_000_000u64;
+    let t_verify = t_orig + 3_600_000;
+    desktop_cf.confirm_healthy("cf_reused", t_orig);
+    desktop_cf.note_challenged(Some("cf_other_poisoned"));
+    desktop_cf.note_challenged(Some("cf_reused"));
+    assert!(desktop_cf.is_challenged("cf_reused"));
+    assert!(desktop_cf.is_challenged("cf_other_poisoned"));
+    let epoch_before = desktop_cf.verify_pass_epoch;
+    desktop_cf.rehabilitate_verified_without_rotation("cf_reused", t_verify);
+    assert!(!desktop_cf.is_challenged("cf_reused"));
+    assert!(desktop_cf.is_challenged("cf_other_poisoned"));
+    assert_eq!(desktop_cf.incumbent.as_deref(), Some("cf_reused"));
+    assert_eq!(desktop_cf.updated_at_ms, t_orig);
+    assert_eq!(desktop_cf.verify_pass_epoch, epoch_before + 1);
+    assert!(desktop_cf.is_freshly_rotated_within("cf_reused", 30_000, t_verify + 5_000));
+
+    let mut unified_cf = lindo_core::unified_net_guard::UnifiedCfClearanceAuthority::default();
+    unified_cf.note_challenged(Some("cf_reused"), &[], false);
+    assert!(unified_cf.is_challenged("cf_reused"));
+    unified_cf.note_verify_rotated("cf_reused", t_verify as i64, Some(t_orig as i64));
+    assert!(!unified_cf.is_challenged("cf_reused"));
+    assert!(!unified_cf.is_hard_challenged("cf_reused"));
+    assert_eq!(unified_cf.incumbent.as_deref(), Some("cf_reused"));
+    assert_eq!(unified_cf.updated_at_epoch_ms, t_orig as i64);
+    assert!(unified_cf.is_freshly_rotated_within("cf_reused", 30_000, (t_verify + 5_000) as i64));
+    // Round 12 (M1): subsequent `select_winner(verified = true)` on the unchanged incumbent
+    // MUST preserve `t_orig` instead of stomping it to `t_verify + 5_000`.
+    let won = unified_cf.select_winner(&["cf_reused".to_string()], true, (t_verify + 5_000) as i64);
+    assert_eq!(won.as_deref(), Some("cf_reused"));
+    assert_eq!(unified_cf.updated_at_epoch_ms, t_orig as i64);
+
+    // Round 13 (M1): `select_winner(verified = true)` on a NON-incumbent ticket MUST keep
+    // unrelated poisoned tickets blacklisted AND restore known historical issue timestamps.
+    let mut non_inc_cf = lindo_core::unified_net_guard::UnifiedCfClearanceAuthority::default();
+    non_inc_cf.confirm_healthy("evicted_good", t_orig as i64);
+    non_inc_cf.note_challenged(Some("poison_other"), &[], false);
+    non_inc_cf.note_challenged(Some("evicted_good"), &[], true);
+    assert!(non_inc_cf.incumbent.is_none());
+    assert!(non_inc_cf.is_challenged("poison_other"));
+    assert!(non_inc_cf.is_challenged("evicted_good"));
+    // (a) Non-incumbent fresh rotation via `select_winner(verified = true)` must NOT wipe `poison_other`.
+    let rotated = non_inc_cf.select_winner(
+        &["poison_other".to_string(), "cf_new_rotated".to_string()],
+        true,
+        t_verify as i64,
+    );
+    assert_eq!(rotated.as_deref(), Some("cf_new_rotated"));
+    assert!(non_inc_cf.is_challenged("poison_other"));
+    assert_eq!(non_inc_cf.updated_at_epoch_ms, t_verify as i64);
+    // (b) `note_verify_rotated` with no explicit `issue_updated_at_ms` on previously-evicted
+    // `evicted_good` unblacklists ONLY `evicted_good`, keeps `poison_other` blacklisted, and restores `t_orig`.
+    non_inc_cf.note_verify_rotated("evicted_good", (t_verify + 1_000) as i64, None);
+    assert!(non_inc_cf.is_challenged("poison_other"));
+    assert!(!non_inc_cf.is_challenged("evicted_good"));
+    assert_eq!(non_inc_cf.updated_at_epoch_ms, t_orig as i64);
+    // (c) Soft-429 rehabilitate + subsequent non-incumbent `select_winner(verified = true)` restores `t_orig`.
+    let mut soft_cf = lindo_core::unified_net_guard::UnifiedCfClearanceAuthority::default();
+    soft_cf.confirm_healthy("evicted_soft", t_orig as i64);
+    soft_cf.note_challenged(Some("evicted_soft"), &[], true);
+    assert!(soft_cf.incumbent.is_none());
+    assert!(soft_cf.rehabilitate_soft_429_if_confirmed(None, t_verify as i64));
+    assert!(soft_cf.incumbent.is_none());
+    let restored = soft_cf.select_winner(&["evicted_soft".to_string()], true, t_verify as i64);
+    assert_eq!(restored.as_deref(), Some("evicted_soft"));
+    assert_eq!(soft_cf.updated_at_epoch_ms, t_orig as i64);
 }

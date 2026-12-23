@@ -72,11 +72,13 @@ object PinnedTopicsStore {
         runCatching { onPersist?.invoke(encoded) }
     }
 
-    fun parseTopicIdFromInput(raw: String): Int? =
-        NativeLindoCoreBridge.callSyncNullableInt(
+    fun parseTopicIdFromInput(raw: String): Int? {
+        if (!NativeLindoCoreBridge.loaded) return null
+        return NativeLindoCoreBridge.callSyncNullableInt(
             "ug_pinned_parse_topic_id",
             buildJsonObject { put("raw", raw) }
         )
+    }
 
     fun isPinned(topicId: Int): Boolean {
         if (topicId <= 0) return false
@@ -96,7 +98,7 @@ object PinnedTopicsStore {
         authorAvatarTemplate: String = "",
         opVerified: Boolean = false
     ): Boolean {
-        if (topicId <= 0) return false
+        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return false
         return synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_toggle",
@@ -132,7 +134,7 @@ object PinnedTopicsStore {
         authorAvatarTemplate: String = "",
         opVerified: Boolean = false
     ): Boolean {
-        if (topicId <= 0) return false
+        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return false
         return synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_pin",
@@ -168,7 +170,7 @@ object PinnedTopicsStore {
         authorAvatarTemplate: String = "",
         opVerified: Boolean = false
     ): Boolean {
-        if (topicId <= 0) return false
+        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return false
         return synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_update_meta",
@@ -194,7 +196,7 @@ object PinnedTopicsStore {
     }
 
     fun unpin(topicId: Int): Boolean {
-        if (topicId <= 0) return false
+        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return false
         return synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_unpin",
@@ -210,7 +212,7 @@ object PinnedTopicsStore {
     }
 
     fun move(topicId: Int, moveUp: Boolean): Boolean {
-        if (topicId <= 0) return false
+        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return false
         return synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_move",
@@ -229,10 +231,12 @@ object PinnedTopicsStore {
     }
 
     fun export(): String = synchronized(lock) {
+        if (!NativeLindoCoreBridge.loaded) return@synchronized ""
         NativeLindoCoreBridge.callSyncString("ug_pinned_export")
     }
 
     fun restore(encoded: String?) {
+        if (!NativeLindoCoreBridge.loaded) return
         synchronized(lock) {
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_restore",
@@ -245,6 +249,11 @@ object PinnedTopicsStore {
 
     fun clear(persist: Boolean = true) {
         synchronized(lock) {
+            if (!NativeLindoCoreBridge.loaded) {
+                runUiSafeStateWrite { entries = emptyList() }
+                if (persist) persistSafe("")
+                return
+            }
             val res = NativeLindoCoreBridge.callSyncObject(
                 "ug_pinned_clear",
                 buildJsonObject { put("persist", persist) }

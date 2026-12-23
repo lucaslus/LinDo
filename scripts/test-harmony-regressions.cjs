@@ -35,11 +35,15 @@ const hostRustInvoker = (cmd, argsJson) => {
   liveRustSyncCalls += 1
   return hostLindoCoreAddon.callCoreSync(cmd, argsJson)
 }
+lib.default = hostLindoCoreAddon
 load('core/site/LinuxDoEmojiCatalog')
 load('core/model/LinuxDoModels')
 const { LindoCoreSyncDispatcher: HostCoreSync } = load('core/network/LindoCoreSyncDispatcher')
 HostCoreSync.registerInvoker(hostRustInvoker)
+load('core/network/LindoCoreBridge')
+load('core/network/LindoDiscourseClient')
 load('core/network/WebBridgeContract')
+load('core/network/HarmonyLindoWebViewHost')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
 const {DiscourseClient:C}=load('core/network/DiscourseClient')
@@ -859,7 +863,7 @@ async function verifyPreviewUpdates() {
 
 async function verifyAndroidParity() {
   const index=read('pages/Index')
-  const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, EchImageCache, DiagnosticLogger} from "api"; export class Bootstrap {'+
+  const {Bootstrap}=load('boot recovery','import {SessionStore, ArkWebApiBridge, HarmonyLindoWebViewHost, TopicLastViewedFloorStore, LinuxDoSiteRules, EchGatewayBridge, EchImageCache, DiagnosticLogger} from "api"; export class Bootstrap {'+
     part(index,'  private async bootstrapApp(', '  private restoreOrClearFloorsForUsername(')+'}')
   const saved={...lib}
   try {
@@ -872,12 +876,13 @@ async function verifyAndroidParity() {
         getUIContext:()=>({getHostContext:()=>({})}),syncPinnedTopicsOwner:noop,refreshEchStatusState:noop,
         loadFeed:async()=>events.push('feed'),refreshSessionAndInitialData:async()=>events.push('session')})
       lib.SessionStore={init:async()=>{},whenReady:async()=>{},loadLastViewedFloors:()=>'',loadTrustedExternalHosts:()=>[],
-        loadSavedAccounts:async()=>[],loadPendingAddAccountBackupCookies:async()=>'',isSessionRestoreIncomplete:()=>deferred}
+        loadLastUsername:()=>'',loadSavedAccounts:async()=>[],loadPendingAddAccountBackupCookies:async()=>'',isSessionRestoreIncomplete:()=>deferred}
       lib.TopicLastViewedFloorStore={restore:noop}
       lib.EchGatewayBridge={initializeAndApply:async()=>{}}
       lib.EchImageCache={initIfNeeded:noop}
       lib.ArkWebApiBridge={shared:()=>({prepareStartupBrowser:async()=>{},hasAuthCookie:()=>available,
-        restoreAuthCookiesFromStore:async()=>available})}
+        getSessionGen:()=>1,restoreAuthCookiesFromStore:async()=>available})}
+      lib.HarmonyLindoWebViewHost={shared:()=>({syncHostSessionAuth:noop})}
       await boot.bootstrapApp(1)
       assert.equal(boot.sessionRestoreDeferred,expected==='deferred')
       assert.equal(boot.showWelcome,expected==='welcome'||expected==='deferred')
@@ -1470,7 +1475,7 @@ async function repro(){
   Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0})
   const index=read('pages/Index')
   const {Startup}=load('startup excerpt',
-    'import {ApiResult, DiscourseClient, PendingFeedSnapshot, ArkWebApiBridge, DiagnosticLogger, SessionStore} from "api"; const FEED_REQUEST_TIMEOUT_MS=12; export class Startup { '+
+    'import {ApiResult, DiscourseClient, PendingFeedSnapshot, ArkWebApiBridge, HarmonyLindoWebViewHost, DiagnosticLogger, SessionStore} from "api"; const FEED_REQUEST_TIMEOUT_MS=12; export class Startup { '+
     part(index,'  private pendingHomeSessionSeq:', '  private cloneCurrentUser(')+
     part(index,'  private fetchTopicFeedWithTimeout(', '  private upsertOpenTabFromDetail(')+'}')
   {
@@ -2733,6 +2738,18 @@ async function verifyLoginStabilityAndRoutingV1171() {
       CoreSync.registerInvoker(hostRustInvoker)
     }
     assert.ok(liveRustSyncCalls > 150, `Expected >150 live Rust lindo-core sync calls, got ${liveRustSyncCalls}`)
+
+    // D7: Verify B1 (`isPreSendLocalAbort`) behavioral contract directly via loaded DiscourseClient
+    const { BridgeHttpResponse: BHR } = load('core/network/WebBridgeContract')
+    const { DiscourseClient: DC } = load('core/network/DiscourseClient')
+    assert.equal(DC.isPreSendLocalAbort(new BHR(0, '[BRIDGE_DIAG:bridge_engine_err] timeout', '', '', '', '', '', '', 'bridge_err', true)), false)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(0, '[BRIDGE_DIAG:account_changed] switched', '', '', '', '', '', '', 'session_changed', true)), false)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(403, 'forbidden', '', '', '', '', '', '', 'local', false)), false)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(429, 'rate limited', '', '', '', '', '', '', 'local', false)), false)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(0, '[BRIDGE_DIAG:pre_send_abort] not sent', '', '', '', '', '', '', 'local', false)), true)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(0, '[BRIDGE_DIAG:origin_not_ready] wait', '', '', '', '', '', '', 'local', false)), true)
+    assert.equal(DC.isPreSendLocalAbort(new BHR(503, 'csrf down', '', '', '', '', '', '', 'csrf', false)), true)
+
     Report('live_rust_differential_parity', {
       liveRustSyncCalls,
       routeMatrixCases: 3 * 2 * 2 * 2 * 2 * 2 * 2,

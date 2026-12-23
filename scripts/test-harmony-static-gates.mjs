@@ -213,9 +213,17 @@ function verifySourceAndElfBinaries() {
     'entry/src/main/resources/rawfile/visible-forum-page.js',
     'entry/src/main/resources/rawfile/visible-login-session.js',
   ];
+  const androidAssetsDir = path.join(ROOT_DIR, 'composeApp/src/androidMain/assets');
   for (const rel of requiredRawfiles) {
     const abs = path.join(HARMONY_APP_DIR, rel);
     assert(fs.existsSync(abs) && fs.statSync(abs).size > 0, `Missing or empty Harmony rawfile: ${rel}`);
+    const base = path.basename(rel);
+    const androidSrc = path.join(androidAssetsDir, base);
+    assert(fs.existsSync(androidSrc), `Missing canonical Android asset for Harmony rawfile: ${base}`);
+    assert(
+      Buffer.compare(fs.readFileSync(androidSrc), fs.readFileSync(abs)) === 0,
+      `Stale Harmony rawfile ${rel}: out of sync with composeApp/src/androidMain/assets/${base} (run scripts/sync-harmony-assets.py)`
+    );
   }
 
   const elfTargets = [
@@ -245,6 +253,21 @@ function verifySourceAndElfBinaries() {
       throw new Error(
         `ELF architecture mismatch in ${target.entry}: expected e_machine=${target.expectedMachine} (${target.arch}), got ${actualMachine}`
       );
+    }
+    const requiredCoreSymbols = [
+      'lindo_core_call_sync',
+      'lindo_core_start',
+      'lindo_core_invoke',
+      'lindo_core_register_webview_executor',
+      'lindo_core_complete_webview_command',
+      'missing discourse_call op',
+    ];
+    for (const sym of requiredCoreSymbols) {
+      if (!raw.includes(Buffer.from(sym, 'utf8'))) {
+        throw new Error(
+          `Stale Harmony native SO ${target.entry}: missing required v1.1.77-beta.2 ABI symbol "${sym}". Rebuild with ./scripts/build_harmony_ech.sh`
+        );
+      }
     }
     elfResults.push({
       entry: target.entry,

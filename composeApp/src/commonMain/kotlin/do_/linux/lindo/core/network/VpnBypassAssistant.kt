@@ -52,7 +52,7 @@ internal fun resolveVpnBypassRouteState(
         return fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot)
     }
     val raw = runCatching {
-        NativeLindoCoreBridge.callSyncString(
+        NativeLindoCoreBridge.callSyncNullableString(
             "ug_vpn_bypass_resolve_route_state",
             buildJsonObject {
                 put("vpnActive", vpnActive)
@@ -63,7 +63,8 @@ internal fun resolveVpnBypassRouteState(
             }
         )
     }.getOrNull() ?: return fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot)
-    return runCatching { VpnBypassRouteState.valueOf(raw) }.getOrDefault(VpnBypassRouteState.NO_VPN)
+    return runCatching { VpnBypassRouteState.valueOf(raw) }
+        .getOrElse { fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot) }
 }
 
 internal object VpnBypassAssistantBridge {

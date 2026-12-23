@@ -163,6 +163,12 @@ export interface BootstrapPayload {
   isAuthorized: boolean;
   state: BootstrapState;
   platform: "macos" | "windows" | "linux";
+  pendingQrDeeplink?: {
+    uri: string;
+    username?: string;
+    expiresAtEpochMs?: number;
+  } | null;
+  pendingQrDeeplinkError?: string | null;
 }
 
 export interface SiteHttpDiag {

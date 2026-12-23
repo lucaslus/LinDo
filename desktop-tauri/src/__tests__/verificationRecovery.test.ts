@@ -758,6 +758,21 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
   const onTriggerVerify = vi.fn();
 
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_user_follow_list") {
+      if (args.params?.followers) {
+        throw JSON.stringify({
+          code: "challenge",
+          messageZh: "需要完成站点安全验证",
+          status: 403,
+          retryable: true,
+          isChallenge: true,
+          isUnauthenticated: false,
+        });
+      }
+      return {
+        users: [{ username: "friend1", displayName: "已关注好友", avatarTemplate: "", trustLevel: 2, isFollowing: true }],
+      };
+    }
     if (cmd === "site_request") {
       const url = new URL(args.url);
       if (url.pathname === "/user_actions.json") {
@@ -955,6 +970,21 @@ it("GlobalSearchModal, PublicUserCardModal, and SiteBadgesModal offer verify/ret
   const onTriggerVerify = vi.fn();
 
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_user_follow_list") {
+      if (args.params?.followers) {
+        throw JSON.stringify({
+          code: "challenge",
+          messageZh: "需要完成站点安全验证",
+          status: 403,
+          retryable: true,
+          isChallenge: true,
+          isUnauthenticated: false,
+        });
+      }
+      return {
+        users: [{ username: "friend1", displayName: "已关注好友", avatarTemplate: "", trustLevel: 2, isFollowing: true }],
+      };
+    }
     if (cmd === "site_request") {
       const url = new URL(args.url);
       if (url.pathname === "/search.json") {

@@ -1,6 +1,7 @@
 package do_.linux.lindo.core
 
 import do_.linux.lindo.core.connect.ScreenTrackEngine
+import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.links.AndroidDeepLinkPolicy
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
@@ -14,6 +15,7 @@ import do_.linux.lindo.core.network.CallDeadline
 import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.ClientHints
+import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.EchRouteDecision
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
@@ -39,6 +41,8 @@ import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import do_.linux.lindo.core.network.looksLikeCloudflareChallengeResponse
 import do_.linux.lindo.core.network.parseChromiumMajorVersion
 import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode
+import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingModeWith
+import do_.linux.lindo.core.network.sessionCookiesForRestoreWith
 import do_.linux.lindo.core.site.PinnedTopicsStore
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import do_.linux.lindo.core.site.resolveTopicOpenFloor
@@ -623,5 +627,92 @@ class CoreDomainBddContractTest {
         // 3. EchRoutingMode parses legacy smart_bypass consistently to SMART_AUTO
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("ech_priority"))
+
+        // 4. Major 3: CookieSentinel preserves original cf_clearance timestamp across routine (!verified)
+        //    syncs and restores historical issue timestamp across restarts; Minor 3 recognizes "安全验证".
+        CfClearanceAuthority.reset()
+        CookieSentinel.clearAll()
+        val elevenHoursAgo = System.currentTimeMillis() - 11L * 3600L * 1000L
+        CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+            "_t=tok_age; cf_clearance=cf_stable_11h",
+            verified = false,
+            allowAuthCookies = true
+        )
+        CookieSentinel.restoreCfClearanceTimestamp("cf_stable_11h", elevenHoursAgo)
+        assertEquals(elevenHoursAgo, CookieSentinel.getCfClearanceUpdatedAtMs())
+        // Routine sync with unchanged cf_clearance MUST NOT reset updatedAtEpochMs to now
+        CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+            "_t=tok_age; cf_clearance=cf_stable_11h",
+            verified = false,
+            allowAuthCookies = true
+        )
+        assertEquals(
+            elevenHoursAgo,
+            CookieSentinel.getCfClearanceUpdatedAtMs(),
+            "Routine cookie sync with unchanged cf_clearance must preserve historical issue timestamp"
+        )
+        assertTrue("需要完成安全验证后重试".isSiteVerificationError())
+    }
+
+    @Test
+    fun givenSyncDispatchReturnsNull_whenRoutingAndPolicyFallbacksRun_thenPreferencesAndCookiesHold() {
+        // B7/D7 (Round 13): Exercise ALL production dispatch-failure wrappers directly with injected null syncCall
+        var persisted: String? = null
+        assertEquals(
+            EchRoutingMode.SYSTEM_DEFAULT,
+            resolveOrMigrateAndroidRoutingModeWith("system_default", { persisted = it }) { _, _ -> null }
+        )
+        assertNull(persisted)
+
+        // DNS fallback via production `classifyWith` wrapper
+        assertEquals(
+            SystemDnsClassification.FAKE_IP,
+            SystemDnsClassification.classifyWith(
+                listOf(java.net.InetAddress.getByName("198.18.0.10"))
+            ) { _, _ -> null }
+        )
+
+        // CfClearanceAuthority fallback via production `selectWinnerWith` wrapper
+        assertEquals(
+            "cf_latest",
+            CfClearanceAuthority.selectWinnerWith(
+                listOf("cf_older", "cf_latest"),
+                verified = false,
+                nowMs = 1_000L
+            ) { _, _ -> null }
+        )
+
+        // HTTP Retry-After fallback via production `serverRetryAfterMillisWith` wrapper
+        // (aligned with Rust whole-second ceil: 4.2 -> 5_000L, 4 -> 4_000L)
+        assertEquals(
+            7_000L,
+            NetworkPolicyEngine.serverRetryAfterMillisWith(
+                retryAfterHeader = "7",
+                nowMs = 1_000L
+            ) { _, _ -> null }
+        )
+        assertEquals(
+            5_000L,
+            NetworkPolicyEngine.serverRetryAfterMillisWith(
+                bodyText = """{"retry_after":4.2}""",
+                nowMs = 1_000L
+            ) { _, _ -> null }
+        )
+        assertEquals(
+            4_000L,
+            NetworkPolicyEngine.serverRetryAfterMillisWith(
+                bodyText = """{"time_left":4}""",
+                nowMs = 1_000L
+            ) { _, _ -> null }
+        )
+
+        // SessionRestoreCookies fallback via production `sessionCookiesForRestoreWith` wrapper
+        val restored = sessionCookiesForRestoreWith(
+            "cf_clearance=live_cf",
+            "_t=saved_t; cf_clearance=stale_cf"
+        ) { _, _ -> null }
+        assertTrue(restored.contains("cf_clearance=live_cf"))
+        assertTrue(restored.contains("_t=saved_t"))
+        assertFalse(restored.contains("stale_cf"))
     }
 }

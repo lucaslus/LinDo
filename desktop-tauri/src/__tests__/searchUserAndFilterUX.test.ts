@@ -298,18 +298,15 @@ describe("P0-02 Global Search & User Search UX", () => {
     const searchCalls: string[] = [];
     const postLookupCalls: string[] = [];
     mockIPC(async (cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_post_location_by_id") {
+        postLookupCalls.push(`https://linux.do/posts/${args.params?.postId}.json`);
+        return { topicId: 445566, postNumber: 19 };
+      }
       if (cmd !== "site_request") return {};
       const url = new URL(args.url);
       if (url.pathname === "/search.json") {
         searchCalls.push(url.href);
         return { status: 200, body: JSON.stringify({ posts: [], topics: [] }) };
-      }
-      if (url.pathname === "/posts/987654.json") {
-        postLookupCalls.push(url.href);
-        return {
-          status: 200,
-          body: JSON.stringify({ id: 987654, topic_id: 445566, post_number: 19 }),
-        };
       }
       return { status: 200, body: "{}" };
     });

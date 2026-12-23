@@ -7,6 +7,7 @@ import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.runUiSafeStateWrite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,17 +40,17 @@ private fun safeJniObject(cmd: String, args: JsonObject = JsonObject(emptyMap())
 
 private fun safeJniBool(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Boolean = false): Boolean {
     if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncBool(cmd, args) }.getOrDefault(default)
+    return runCatching { NativeLindoCoreBridge.callSyncBool(cmd, args, default) }.getOrDefault(default)
 }
 
 private fun safeJniInt(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Int = 0): Int {
     if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncInt(cmd, args) }.getOrDefault(default)
+    return runCatching { NativeLindoCoreBridge.callSyncInt(cmd, args, default) }.getOrDefault(default)
 }
 
 private fun safeJniLong(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Long = 0L): Long {
     if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncLong(cmd, args) }.getOrDefault(default)
+    return runCatching { NativeLindoCoreBridge.callSyncLong(cmd, args, default) }.getOrDefault(default)
 }
 
 private fun safeJniNullableLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long? {
@@ -59,7 +60,7 @@ private fun safeJniNullableLong(cmd: String, args: JsonObject = JsonObject(empty
 
 private fun safeJniString(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: String = ""): String {
     if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncString(cmd, args) }.getOrDefault(default)
+    return runCatching { NativeLindoCoreBridge.callSyncNullableString(cmd, args) ?: default }.getOrDefault(default)
 }
 
 enum class VerifyPresentation(val level: Int) {
@@ -554,61 +555,94 @@ class AdaptiveTokenBucket private constructor(
 
     companion object {
         internal fun sharedSingleton(bucketName: String): AdaptiveTokenBucket =
-            AdaptiveTokenBucket(handleId = 0L, bucketName = bucketName)
+            if (bucketName == "media") {
+                AdaptiveTokenBucket(
+                    handleId = 0L,
+                    bucketName = bucketName,
+                    fallbackInitialRate = 2.0,
+                    fallbackMinRate = 0.8,
+                    fallbackMaxRate = 2.5,
+                    fallbackMaxBurst = 3.0
+                )
+            } else {
+                AdaptiveTokenBucket(
+                    handleId = 0L,
+                    bucketName = bucketName,
+                    fallbackInitialRate = 2.0,
+                    fallbackMinRate = 0.5,
+                    fallbackMaxRate = 2.0,
+                    fallbackMaxBurst = 6.0
+                )
+            }
     }
 
-    private fun status(): JsonObject = safeJniObject(
-        "ug_bucket_status",
-        buildJsonObject {
-            put("scope", ANDROID_SCOPE)
-            put("handle", handleId)
-            put("bucket", bucketName)
+    private fun statusOrNull(): JsonObject? {
+        if (!NativeLindoCoreBridge.loaded) return null
+        return runCatching {
+            NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_bucket_status",
+                buildJsonObject {
+                    put("scope", ANDROID_SCOPE)
+                    put("handle", handleId)
+                    put("bucket", bucketName)
+                }
+            )
+        }.getOrNull()
+    }
+
+    private fun fallbackReserveDelayMs(nowMs: Long, cost: Double): Long =
+        synchronized(fallbackLock) {
+            if (fallbackLastRefillMs == 0L) fallbackLastRefillMs = nowMs
+            val effectiveBurst = if (fallbackTotal429s == 0 || fallbackRate >= fallbackInitialRate) {
+                fallbackMaxBurst
+            } else {
+                (fallbackMaxBurst * (fallbackRate / fallbackInitialRate.coerceAtLeast(0.1)))
+                    .coerceIn(2.0, fallbackMaxBurst)
+            }
+            val elapsedSec = ((nowMs - fallbackLastRefillMs).coerceAtLeast(0L)) / 1000.0
+            fallbackTokens = (fallbackTokens + elapsedSec * fallbackRate).coerceAtMost(effectiveBurst)
+            fallbackLastRefillMs = nowMs
+            val c = cost.coerceAtLeast(0.01)
+            if (fallbackTokens >= c) {
+                fallbackTokens -= c
+                0L
+            } else {
+                val deficit = c - fallbackTokens
+                fallbackTokens -= c
+                ((deficit / fallbackRate.coerceAtLeast(0.2)) * 1000.0)
+                    .toLong()
+                    .coerceIn(0L, 4_000L)
+            }
         }
-    )
 
-    fun currentRate(): Double {
-        if (!NativeLindoCoreBridge.loaded) return synchronized(fallbackLock) { fallbackRate }
-        return status()["rate"]?.jsonPrimitive?.doubleOrNull ?: 2.0
-    }
+    fun currentRate(): Double =
+        statusOrNull()?.get("rate")?.jsonPrimitive?.doubleOrNull
+            ?: synchronized(fallbackLock) { fallbackRate }
 
-    fun total429s(): Int {
-        if (!NativeLindoCoreBridge.loaded) return synchronized(fallbackLock) { fallbackTotal429s }
-        return status()["total429s"]?.jsonPrimitive?.intOrNull ?: 0
-    }
+    fun total429s(): Int =
+        statusOrNull()?.get("total429s")?.jsonPrimitive?.intOrNull
+            ?: synchronized(fallbackLock) { fallbackTotal429s }
 
-    fun currentMaxBurst(): Double {
-        if (!NativeLindoCoreBridge.loaded) return fallbackMaxBurst
-        return status()["maxBurst"]?.jsonPrimitive?.doubleOrNull ?: 6.0
-    }
+    fun currentMaxBurst(): Double =
+        statusOrNull()?.get("maxBurst")?.jsonPrimitive?.doubleOrNull
+            ?: fallbackMaxBurst
 
     fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long {
         if (!NativeLindoCoreBridge.loaded) {
-            return synchronized(fallbackLock) {
-                if (fallbackLastRefillMs == 0L) fallbackLastRefillMs = nowMs
-                val elapsedSec = ((nowMs - fallbackLastRefillMs).coerceAtLeast(0L)) / 1000.0
-                fallbackTokens = (fallbackTokens + elapsedSec * fallbackRate).coerceAtMost(fallbackMaxBurst)
-                fallbackLastRefillMs = nowMs
-                val c = cost.coerceAtLeast(0.01)
-                if (fallbackTokens >= c) {
-                    fallbackTokens -= c
-                    0L
-                } else {
-                    val deficit = c - fallbackTokens
-                    fallbackTokens -= c
-                    ((deficit / fallbackRate.coerceAtLeast(0.1)) * 1000.0).toLong().coerceAtLeast(1L)
-                }
-            }
+            return fallbackReserveDelayMs(nowMs, cost)
         }
-        return safeJniLong(
-            "ug_bucket_reserve_delay_ms",
-            buildJsonObject {
-                put("scope", ANDROID_SCOPE)
-                put("handle", handleId)
-                put("bucket", bucketName)
-                put("nowMs", nowMs)
-                put("cost", cost)
-            }
-        )
+        return runCatching {
+            NativeLindoCoreBridge.callSyncNullableLong(
+                "ug_bucket_reserve_delay_ms",
+                buildJsonObject {
+                    put("scope", ANDROID_SCOPE)
+                    put("handle", handleId)
+                    put("bucket", bucketName)
+                    put("nowMs", nowMs)
+                    put("cost", cost)
+                }
+            )
+        }.getOrNull() ?: fallbackReserveDelayMs(nowMs, cost)
     }
 
     fun onTrue429(nowMs: Long = System.currentTimeMillis()) {
@@ -616,7 +650,7 @@ class AdaptiveTokenBucket private constructor(
             synchronized(fallbackLock) {
                 fallbackTotal429s += 1
                 fallbackRate = (fallbackRate * 0.55).coerceAtLeast(fallbackMinRate)
-                fallbackTokens = fallbackTokens.coerceAtMost(1.0)
+                fallbackTokens = fallbackTokens.coerceAtMost(0.0)
                 fallbackLastRefillMs = nowMs
             }
             return
@@ -635,7 +669,7 @@ class AdaptiveTokenBucket private constructor(
     fun onSuccess2xx() {
         if (!NativeLindoCoreBridge.loaded) {
             synchronized(fallbackLock) {
-                fallbackRate = (fallbackRate + 0.08).coerceAtMost(fallbackMaxRate)
+                fallbackRate = (fallbackRate + 0.12).coerceAtMost(fallbackMaxRate)
             }
             return
         }
@@ -678,6 +712,7 @@ class SlidingWindowPacer private constructor(
 ) {
     private val fallbackLock = Any()
     private val fallbackDepartures = ArrayDeque<Long>()
+    private var fallbackNextQueuedSlotMs: Long? = null
 
     constructor(
         maxPerWindow: Int = 6,
@@ -705,11 +740,13 @@ class SlidingWindowPacer private constructor(
                 while (fallbackDepartures.isNotEmpty() && fallbackDepartures.first() <= cutoff) {
                     fallbackDepartures.removeFirst()
                 }
-                val departure = if (fallbackDepartures.size >= fallbackMaxPerWindow) {
-                    maxOf(nowMs, fallbackDepartures.removeFirst() + fallbackWindowMs)
+                val available = if (fallbackDepartures.size >= fallbackMaxPerWindow) {
+                    fallbackDepartures.removeFirst() + fallbackWindowMs
                 } else {
                     nowMs
                 }
+                val departure = maxOf(nowMs, available, fallbackNextQueuedSlotMs ?: nowMs)
+                fallbackNextQueuedSlotMs = if (departure > nowMs) departure + 100L else null
                 fallbackDepartures.addLast(departure)
                 (departure - nowMs).coerceAtLeast(0L)
             }
@@ -726,7 +763,10 @@ class SlidingWindowPacer private constructor(
 
     fun reset() {
         if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) { fallbackDepartures.clear() }
+            synchronized(fallbackLock) {
+                fallbackDepartures.clear()
+                fallbackNextQueuedSlotMs = null
+            }
             return
         }
         safeJniVoid(
@@ -1876,6 +1916,14 @@ object NetworkPolicyEngine {
     var readingSyncVerifyNeeded by mutableStateOf(false)
         private set
 
+    internal fun syncVerifyAttentionFromCore(needed: Boolean) {
+        runUiSafeStateWrite { verifyAttentionNeeded = needed }
+    }
+
+    internal fun syncReadingSyncVerifyFromCore(needed: Boolean) {
+        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+    }
+
     fun hasUnresolvedTimingsChallenge(): Boolean {
         val res = safeJniObject(
             "ug_net_reading_sync_status",
@@ -2157,6 +2205,11 @@ object NetworkPolicyEngine {
         }
     }
 
+    @Volatile
+    private var lastCoreTypingActivityNotifyMs: Long = 0L
+    @Volatile
+    private var lastCoreImeComposing: Boolean = false
+
     fun noteUserTyping(nowMs: Long = System.currentTimeMillis(), imeComposing: Boolean = false) {
         safeJniVoid(
             "ug_net_note_user_typing",
@@ -2166,6 +2219,21 @@ object NetworkPolicyEngine {
                 put("imeComposing", imeComposing)
             }
         )
+        if (NativeLindoCoreBridge.isAsyncCoreStarted()) {
+            val imeChanged = imeComposing != lastCoreImeComposing
+            if (imeChanged || (nowMs - lastCoreTypingActivityNotifyMs) >= 800L) {
+                lastCoreTypingActivityNotifyMs = nowMs
+                lastCoreImeComposing = imeComposing
+                NativeLindoCoreBridge.notifyUiActivity(
+                    buildJsonObject {
+                        put("composerOpen", true)
+                        put("typingActive", true)
+                        put("typingAtMs", nowMs)
+                        put("imeComposing", imeComposing)
+                    }.toString()
+                )
+            }
+        }
     }
 
     fun setComposerOpenState(open: Boolean, nowMs: Long = System.currentTimeMillis()) {
@@ -2177,6 +2245,20 @@ object NetworkPolicyEngine {
                 put("nowMs", nowMs)
             }
         )
+        if (NativeLindoCoreBridge.isAsyncCoreStarted()) {
+            if (!open) {
+                lastCoreImeComposing = false
+            }
+            NativeLindoCoreBridge.notifyUiActivity(
+                buildJsonObject {
+                    put("composerOpen", open)
+                    if (!open) {
+                        put("typingActive", false)
+                        put("imeComposing", false)
+                    }
+                }.toString()
+            )
+        }
     }
 
     fun isUserActivelyTyping(
@@ -2295,21 +2377,67 @@ object NetworkPolicyEngine {
         )
     }
 
+    internal fun parseLocalServerRetryAfterMillis(
+        retryAfterHeader: String?,
+        rateLimitResetHeader: String?,
+        bodyText: String?,
+        nowMs: Long
+    ): Long? {
+        val maxWaitMs = 604_800_000L
+        retryAfterHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            raw.toDoubleOrNull()?.let { secs ->
+                if (secs > 0.0) return (kotlin.math.ceil(secs).toLong() * 1_000L).coerceIn(1_000L, maxWaitMs)
+            }
+            val parsedDateMs = runCatching {
+                val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
+                fmt.timeZone = java.util.TimeZone.getTimeZone("GMT")
+                fmt.parse(raw)?.time
+            }.getOrNull()
+            if (parsedDateMs != null && parsedDateMs > nowMs) {
+                return (parsedDateMs - nowMs).coerceIn(1_000L, maxWaitMs)
+            }
+        }
+        rateLimitResetHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            raw.toLongOrNull()?.let { v ->
+                if (v > 0L) {
+                    val deltaMs = when {
+                        v >= 1_000_000_000_000L -> v - nowMs
+                        v >= 1_000_000_000L -> (v * 1_000L) - nowMs
+                        else -> v * 1_000L
+                    }
+                    if (deltaMs > 0L) return deltaMs.coerceIn(1_000L, maxWaitMs)
+                }
+            }
+        }
+        bodyText?.trim()?.takeIf { it.startsWith("{") }?.let { b ->
+            val m = Regex(""""(?:wait_seconds|time_left|retry_after)"\s*:\s*([0-9]+(?:\.[0-9]+)?)""").find(b)
+            m?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { secs ->
+                if (secs > 0.0) return (kotlin.math.ceil(secs).toLong() * 1_000L).coerceIn(1_000L, maxWaitMs)
+            }
+        }
+        return null
+    }
+
     fun parseRetryAfterMillis(
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long = safeJniLong(
-        "ug_parse_retry_after_ms",
-        buildJsonObject {
-            put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
-            put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
-            put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
-            put("nowMs", nowMs)
-        },
-        default = 4_000L
-    )
+    ): Long {
+        if (!NativeLindoCoreBridge.loaded) {
+            return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs) ?: 4_000L
+        }
+        return safeJniLong(
+            "ug_parse_retry_after_ms",
+            buildJsonObject {
+                put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
+                put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
+                put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
+                put("nowMs", nowMs)
+            },
+            default = parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs) ?: 4_000L
+        )
+    }
 
     internal fun effectiveRetryAfter(
         status: Int,
@@ -2327,20 +2455,46 @@ object NetworkPolicyEngine {
         default = retryAfter
     )
 
+    internal fun serverRetryAfterMillisWith(
+        retryAfterHeader: String? = null,
+        rateLimitResetHeader: String? = null,
+        bodyText: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        syncCall: (String, JsonObject) -> JsonElement?
+    ): Long? {
+        val raw = runCatching {
+            syncCall(
+                "ug_server_retry_after_ms",
+                buildJsonObject {
+                    put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
+                    put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
+                    put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
+                    put("nowMs", nowMs)
+                }
+            )
+        }.getOrNull() ?: return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
+        if (raw is JsonNull) return null
+        return (raw as? JsonPrimitive)?.longOrNull
+            ?: parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
+    }
+
     fun serverRetryAfterMillis(
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long? = safeJniNullableLong(
-        "ug_server_retry_after_ms",
-        buildJsonObject {
-            put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
-            put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
-            put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
-            put("nowMs", nowMs)
+    ): Long? {
+        if (!NativeLindoCoreBridge.loaded) {
+            return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
         }
-    )
+        return serverRetryAfterMillisWith(
+            retryAfterHeader = retryAfterHeader,
+            rateLimitResetHeader = rateLimitResetHeader,
+            bodyText = bodyText,
+            nowMs = nowMs,
+            syncCall = { cmd, args -> NativeLindoCoreBridge.callSync(cmd, args) }
+        )
+    }
 
     fun resetOnNetworkChange() {
         safeJniVoid(

@@ -43,6 +43,13 @@ object TopicTailRefresh {
         candidatePostIds: List<Int>,
         batchLimit: Int = 20
     ): List<Int> {
+        if (do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
+            return do_.linux.lindo.core.network.LindoDiscourseClient.extractNewTailIds(
+                loadedPostIds = loadedPosts.map { it.id },
+                candidatePostIds = candidatePostIds,
+                batchLimit = batchLimit
+            )
+        }
         val loadedIds = loadedPosts.mapTo(HashSet()) { it.id }
         val out = ArrayList<Int>()
         val seen = HashSet<Int>()

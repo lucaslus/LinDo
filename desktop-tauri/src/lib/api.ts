@@ -3,6 +3,8 @@ import { clearTopicPositions } from "./topicResume";
 import { chatFile, messageRows, optionValues, type Options } from "./communityTools";
 import { siteEmojiGroup } from "./siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
+import { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
+export { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import type React from "react";
@@ -130,6 +132,57 @@ export function serverRetryDeadline(error: unknown): number {
 let forceNextRetryUntilMs = 0;
 let recoveryEpoch = 0;
 export function currentRecoveryEpoch(): number { return recoveryEpoch; }
+
+LindoDiscourseClient.setObserver({
+  shouldForceRetry: (background) => {
+    if (background || forceNextRetryUntilMs <= Date.now()) return false;
+    forceNextRetryUntilMs = 0;
+    return true;
+  },
+  onOutcome: ({
+    op,
+    durationMs,
+    background,
+    status,
+    isChallenge,
+    isChallenge429,
+    isUnauthenticated,
+    localCooldown,
+    rateLimitedMs,
+    errorMessage,
+  }) => {
+    if (localCooldown) {
+      return;
+    }
+    if (isUnauthenticated || isChallenge || status === 429) {
+      recoveryEpoch++;
+    }
+    recordApiTraffic(
+      "CALL",
+      `/discourse/${op}`,
+      status,
+      durationMs,
+      background ? "bg" : "fg",
+      isChallenge
+    );
+    const isWrite = !op.startsWith("fetch_") && !op.startsWith("search_");
+    if (isWrite || status >= 400 || status === 0 || isChallenge) {
+      recordDiagBreadcrumb(
+        isWrite ? "Write" : "Discourse",
+        `${op} -> ${status} (${durationMs}ms)${isChallenge ? " [cf]" : ""}`
+      );
+    }
+    if (status === 429 || isChallenge || status >= 500 || status === 0) {
+      diagLog(
+        status === 429 || isChallenge ? "WARN" : "ERROR",
+        "NETWORK",
+        "DiscourseCall",
+        `${op} HTTP ${status}${isChallenge429 ? " (CF 429)" : isChallenge ? " (CF)" : ""}`,
+        `lane=${background ? "bg" : "fg"} ms=${durationMs} waitMs=${rateLimitedMs ?? 0} err=${errorMessage ?? ""}`
+      );
+    }
+  },
+});
 
 const inflightGetRequests = new Map<string, Promise<SiteHttpResponse>>();
 
@@ -506,7 +559,13 @@ export async function siteVerify(
     forceRefresh: effectiveForceRefresh,
   });
   if (ok) {
-    if (login) { cardReads.clear(); inflightGetRequests.clear(); recoveryEpoch++; }
+    if (login) {
+      cardReads.clear();
+      topicDetailMemoryCache.clear();
+      inflightGetRequests.clear();
+      LindoDiscourseClient.clearInflightReads();
+      recoveryEpoch++;
+    }
     shortFeedCache.clear();
     invalidateNotificationShortCache();
   }
@@ -2849,6 +2908,7 @@ function ensureNotificationOwner(username?: string | null): void {
 export function resetNotificationReadState(): void {
   recoveryEpoch++;
   inflightGetRequests.clear();
+  LindoDiscourseClient.clearInflightReads();
   cardReads.clear();
   notificationOwner = "";
   forum = new ForumUnread();
@@ -2981,6 +3041,7 @@ export function clearTopicDetailCache(): void {
   topicDetailMemoryCache.clear();
   shortFeedCache.clear();
   invalidateNotificationShortCache();
+  LindoDiscourseClient.clearInflightReads();
 }
 
 export function getCachedTopicDetail(topicId: number): TopicDetailModel | null {
@@ -3474,20 +3535,58 @@ export async function fetchTopicDetail(
   return detail;
 }
 
+function rethrowDiscourseAsSiteError(err: unknown, fallback = "操作失败，请稍后重试"): never {
+  if (err instanceof SiteError) throw err;
+  const detail =
+    err instanceof DiscourseClientError
+      ? err.discourseError
+      : LindoDiscourseClient.parseDiscourseError(err);
+  if (detail) {
+    const is429 = detail.status === 429;
+    const isLocalCd = Boolean(detail.localCooldown);
+    const waitMs = isLocalCd ? 0 : Math.max(0, detail.rateLimitedMs ?? 0);
+    const rawIsChallenge429 = Boolean(detail.isChallenge429 || (is429 && detail.isChallenge));
+    const localChallengeBackoff = isLocalCd && rawIsChallenge429;
+    // Align 1:1 with `api.ts` SiteHttpResponse 429 handling: when the server supplied an explicit
+    // `Retry-After` / `rateLimitedMs` wait window, treat it as a server countdown (isChallenge429=false)
+    // so Desktop never misleads the user with a "去验证" button during server rate-limit cooldown.
+    const isChallenge429 = Boolean(
+      localChallengeBackoff || (rawIsChallenge429 && waitMs === 0 && !isLocalCd && !detail.rawError)
+    );
+    const isPureLocalCd = isLocalCd && !rawIsChallenge429 && !detail.isChallenge;
+    const rateLimitCountdownMsg =
+      is429 && !isChallenge429 && waitMs > 0 && !/\d+\s*秒/.test(detail.messageZh || "")
+        ? `${rawIsChallenge429 ? "站点安全检查返回 HTTP 429" : "请求过于频繁"}，请在 ${Math.ceil(waitMs / 1000)} 秒后再试`
+        : null;
+    const message = isChallenge429
+      ? "站点安全检查返回 HTTP 429，可直接重试"
+      : rateLimitCountdownMsg || detail.messageZh || fallback;
+    throw new SiteError(message, {
+      status: detail.status,
+      // Strict v1.1.76 invariant (M2): 429 NEVER triggers interactive /challenge verification.
+      isVerification: !is429 && !isLocalCd && detail.isChallenge,
+      isAuthRequired: !isLocalCd && detail.isUnauthenticated,
+      isChallenge429,
+      wasChallengedResponse: Boolean(detail.isChallenge || rawIsChallenge429),
+      isLocalCooldown: isPureLocalCd,
+      localCooldownMs: isPureLocalCd ? Math.max(0, detail.rateLimitedMs ?? 0) : 0,
+      retryAfterMs: waitMs,
+    });
+  }
+  throw err instanceof Error ? err : new SiteError(String(err || fallback));
+}
+
 /** Resolve Discourse `/p/{postId}` short permalink to `{ topicId, postNumber }` so it opens natively in Lindo PC */
 export async function fetchPostLocationById(
   postId: number
 ): Promise<{ topicId: number; postNumber: number; title?: string } | null> {
   if (!postId || postId <= 0) return null;
   try {
-    const data = await getJsonOrThrow(`https://linux.do/posts/${postId}.json`);
-    const tid = Number(data?.topic_id || 0);
-    const pnum = Number(data?.post_number || 1);
-    if (tid > 0) {
+    const loc = await LindoDiscourseClient.fetchPostLocationById(postId);
+    if (loc && loc.topicId > 0) {
       return {
-        topicId: tid,
-        postNumber: pnum > 0 ? pnum : 1,
-        title: data?.topic_slug ? undefined : undefined,
+        topicId: loc.topicId,
+        postNumber: loc.postNumber > 0 ? loc.postNumber : 1,
       };
     }
     return null;
@@ -3949,18 +4048,34 @@ export async function sendPostBoost(
 }
 
 export async function deletePostBoost(boostId: number): Promise<void> {
-  await mutateJsonOrThrow(`https://linux.do/discourse-boosts/boosts/${boostId}.json`, "DELETE");
+  try {
+    await LindoDiscourseClient.deletePostBoost(boostId);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "删除短评失败");
+  }
 }
 
 export async function deletePostFloor(postId: number): Promise<void> {
-  await mutateJsonOrThrow(`https://linux.do/posts/${postId}.json`, "DELETE");
+  try {
+    await LindoDiscourseClient.deletePost(postId);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "删除回复失败");
+  }
 }
 
 export async function acceptPostSolution(postId: number, accept = true): Promise<void> {
-  const endpoint = accept
-    ? "https://linux.do/solution/accept.json"
-    : "https://linux.do/solution/unaccept.json";
-  await mutateJsonOrThrow(endpoint, "POST", { id: String(postId) });
+  try {
+    if (accept) {
+      await LindoDiscourseClient.acceptSolution(postId);
+    } else {
+      await LindoDiscourseClient.unacceptSolution(postId);
+    }
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "操作解决方案失败");
+  }
 }
 
 /**
@@ -3972,15 +4087,12 @@ export async function flagPost(
   flagTypeId: 3 | 4 | 7 | 8,
   message?: string
 ): Promise<void> {
-  const form: Record<string, string> = {
-    id: String(postId),
-    post_action_type_id: String(flagTypeId),
-    flag_topic: "false",
-  };
-  if (message && message.trim()) {
-    form.message = message.trim();
+  try {
+    await LindoDiscourseClient.flagPost(postId, flagTypeId, message?.trim() || "");
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "举报失败");
   }
-  await mutateJsonOrThrow("https://linux.do/post_actions.json", "POST", form);
 }
 
 export async function voteInPoll(
@@ -4020,9 +4132,12 @@ export async function removePollVote(
 }
 
 export async function setTopicNotificationLevel(topicId: number, level: number): Promise<void> {
-  await mutateJsonOrThrow(`https://linux.do/t/${topicId}/notifications.json`, "POST", {
-    notification_level: String(level),
-  });
+  try {
+    await LindoDiscourseClient.setTopicNotificationLevel(topicId, level);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "设置通知级别失败");
+  }
 }
 
 export async function togglePostBookmark(
@@ -4047,11 +4162,21 @@ function createdBookmarkId(data: any): number {
 }
 
 export async function deleteBookmarkById(bookmarkId: number): Promise<void> {
-  await mutateJsonOrThrow(`https://linux.do/bookmarks/${bookmarkId}.json`, "DELETE");
+  try {
+    await LindoDiscourseClient.deleteBookmark(bookmarkId);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "取消收藏失败");
+  }
 }
 
 export async function removeTopicBookmarks(topicId: number): Promise<void> {
-  await mutateJsonOrThrow(`https://linux.do/t/${topicId}/remove_bookmarks.json`, "PUT");
+  try {
+    await LindoDiscourseClient.removeTopicBookmarks(topicId);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "取消收藏失败");
+  }
 }
 
 export async function openOrCreateDirectMessageChannel(
@@ -5309,7 +5434,11 @@ export async function fetchForumTemplates(owner: string) {
 }
 
 export async function recordForumTemplateUse(id: number) {
-  await mutateJsonOrThrow(`https://linux.do/discourse_templates/${id}/use`, "POST");
+  try {
+    await LindoDiscourseClient.recordTemplateUse(id);
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "记录模板使用失败");
+  }
 }
 
 export async function fetchCategoryAllowedTags(
@@ -5498,10 +5627,16 @@ export async function searchBrowseTags(query: string): Promise<BrowseTagSuggesti
 }
 
 export async function fetchPostRawMarkdown(postId: number): Promise<string> {
-  const data = await getJsonOrThrow(`https://linux.do/posts/${postId}.json`);
-  const raw = data?.raw ?? data?.post?.raw;
-  if (typeof raw !== "string" || !raw.trim()) throw new SiteError("无法读取原帖正文，请重新打开编辑器");
-  return raw;
+  try {
+    const res = await LindoDiscourseClient.fetchPostRaw(postId);
+    const raw = res?.raw;
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new SiteError("无法读取原帖正文，请重新打开编辑器");
+    }
+    return raw;
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "无法读取原帖正文，请重新打开编辑器");
+  }
 }
 
 export async function publishTopic(params: {
@@ -5579,17 +5714,19 @@ export async function updateTopicMetadata(
   topicId: number,
   changes: { title?: string; categoryId?: number; tags?: string[] }
 ): Promise<string | undefined> {
-  const form: Record<string, string> = {};
-  if (changes.title !== undefined) form.title = changes.title.trim();
-  if (changes.categoryId !== undefined) form.category_id = String(changes.categoryId);
-  if (changes.tags !== undefined) {
-    if (!changes.tags.length) form.tags = "";
-    changes.tags.forEach((tag, index) => { form[`tags[${index}]`] = tag; });
+  try {
+    const res = await LindoDiscourseClient.updateTopicMetadata({
+      topicId,
+      title: changes.title,
+      categoryId: changes.categoryId,
+      tags: changes.tags,
+      includeCategoryAndTags: changes.categoryId !== undefined || changes.tags !== undefined,
+    });
+    clearTopicDetailCache();
+    return res?.title;
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "更新话题信息失败");
   }
-  const res = await mutateJsonOrThrow(`https://linux.do/t/-/${topicId}.json`, "PUT", form, {
-    "X-LinDo-Referer": `https://linux.do/t/topic/${topicId}`,
-  });
-  return res?.basic_topic?.title ?? res?.title;
 }
 
 export async function updateExistingPost(params: {
@@ -5714,8 +5851,12 @@ export async function fetchPrivateMessages(
 }
 
 export async function archivePrivateMessage(topicId: number, archived = true): Promise<void> {
-  const route = archived ? "archive-message" : "move-to-inbox";
-  await mutateJsonOrThrow(`https://linux.do/t/${topicId}/${route}.json`, "PUT", {});
+  try {
+    await LindoDiscourseClient.archivePrivateMessage(topicId, archived);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "归档私信失败");
+  }
 }
 
 export async function sendPrivateMessage(params: {
@@ -5723,112 +5864,50 @@ export async function sendPrivateMessage(params: {
   title: string;
   raw: string;
 }): Promise<number> {
-  const targetRecipients = params.recipients
-    .split(/[,，\s]+/)
-    .map((s) => s.replace(/^@/, "").trim())
-    .filter(Boolean)
-    .join(",");
-  const res = await mutateJsonOrThrow("https://linux.do/posts.json", "POST", {
-    title: params.title.trim(),
-    raw: params.raw,
-    target_recipients: targetRecipients,
-    archetype: "private_message",
-  });
-  if (res?.action === "enqueued" || res?.pending_post) return 0;
-  const topicId = Number(res?.topic_id || res?.post?.topic_id);
-  if (!(topicId > 0)) throw new SiteError("未收到私信回执，请先查看已发送的私信再决定是否重发");
-  return topicId;
-}
-
-function parseCloudDraftObject(obj: any, fallbackKey = ""): CloudDraftItem | null {
-  const draftKey = String(obj?.draft_key || fallbackKey || "").trim();
-  if (!draftKey) return null;
-  let dObj: any = {};
-  if (obj?.data && typeof obj.data === "object") {
-    dObj = obj.data;
-  } else if (typeof obj?.data === "string" && obj.data.trim().startsWith("{")) {
-    dObj = safeJson(obj.data) || {};
-  } else if (typeof obj?.draft === "string" && obj.draft.trim().startsWith("{")) {
-    dObj = safeJson(obj.draft) || {};
-  } else if (obj?.draft && typeof obj.draft === "object") {
-    dObj = obj.draft;
+  try {
+    const res = await LindoDiscourseClient.sendPrivateMessage({
+      targetUsernames: params.recipients,
+      title: params.title,
+      raw: params.raw,
+    });
+    clearTopicDetailCache();
+    if (res?.enqueued) return 0;
+    const topicId = Number(res?.topicId || 0);
+    if (!(topicId > 0)) {
+      throw new SiteError("未收到私信回执，请先查看已发送的私信再决定是否重发");
+    }
+    return topicId;
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "发送私信失败");
   }
-  const actionStr = String(dObj.action || "").toLowerCase();
-  const archetypeStr = String(dObj.archetypeId || dObj.archetype || obj?.archetype || "").toLowerCase();
-  const isPrivateMessage =
-    draftKey.startsWith("new_private_message") ||
-    draftKey.startsWith("pm_") ||
-    actionStr === "privatemessage" ||
-    actionStr === "private_message" ||
-    archetypeStr === "private_message";
-  const action: CloudDraftItem["action"] = isPrivateMessage
-    ? "PRIVATE_MESSAGE"
-    : actionStr === "edit" || draftKey.startsWith("edit")
-      ? "EDIT"
-      : obj?.topic_id || draftKey.startsWith("topic_") || draftKey.startsWith("reply_")
-        ? "REPLY"
-        : "NEW_TOPIC";
-
-  const rawText = String(dObj.reply || dObj.raw || "");
-  const titleText = String(dObj.title || obj?.title || "");
-  if (!rawText.trim() && !titleText.trim()) return null;
-
-  const recipients = Array.isArray(dObj.recipients)
-    ? dObj.recipients.map((r: any) => String(r || "").trim()).filter(Boolean).join(", ")
-    : typeof dObj.recipients === "string"
-      ? dObj.recipients.trim()
-      : undefined;
-
-  return {
-    draftKey,
-    sequence: Number(obj?.sequence ?? obj?.draft_sequence ?? 0),
-    action,
-    topicId: obj?.topic_id
-      ? Number(obj.topic_id)
-      : (dObj.topicId ?? dObj.topic_id)
-        ? Number(dObj.topicId ?? dObj.topic_id)
-        : draftKey.startsWith("topic_")
-          ? Number(draftKey.slice(6)) || null
-          : null,
-    postId: dObj.postId ? Number(dObj.postId) : dObj.post_id ? Number(dObj.post_id) : null,
-    replyToPostNumber: dObj.replyToPostNumber
-      ? Number(dObj.replyToPostNumber)
-      : dObj.replyToPostId
-        ? Number(dObj.replyToPostId)
-        : null,
-    categoryId: obj?.category_id
-      ? Number(obj.category_id)
-      : dObj.categoryId
-        ? Number(dObj.categoryId)
-        : null,
-    title: titleText,
-    raw: rawText,
-    tags: Array.isArray(dObj.tags) ? dObj.tags.map((t: any) => typeof t === "string" ? t : String(t?.name ?? "")).filter(Boolean) : [],
-    recipients: recipients || undefined,
-    createdAt: obj?.created_at ? String(obj.created_at) : undefined,
-  };
 }
 
 export async function fetchCloudDrafts(): Promise<CloudDraftItem[]> {
-  const data = await getJsonOrThrow("https://linux.do/drafts.json");
-  const arr: any[] = Array.isArray(data?.drafts) ? data.drafts : [];
-  return arr
-    .map((obj) => parseCloudDraftObject(obj))
-    .filter((x): x is CloudDraftItem => Boolean(x));
+  try {
+    const res = await LindoDiscourseClient.fetchCloudDrafts();
+    return (res?.drafts ?? [])
+      .map((raw) => LindoDiscourseClient.toDesktopCloudDraft(raw))
+      .filter(
+        (d) =>
+          Boolean(d.draftKey) &&
+          (Boolean(d.raw.trim()) || Boolean(d.title.trim()) || Boolean(d.recipients?.trim()))
+      );
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "加载云端草稿失败");
+  }
 }
 
 export async function fetchSingleCloudDraft(draftKey: string): Promise<{ draft: CloudDraftItem | null; sequence: number }> {
-  const cleanKey = draftKey.trim();
   try {
-    const data = await getJsonOrThrow(`https://linux.do/drafts/${encodeURIComponent(cleanKey)}.json`, true);
-    const sequence = Number(data?.draft_sequence ?? data?.sequence ?? 0);
-    const draft = data?.draft || data?.data
-      ? parseCloudDraftObject({ ...data, draft_key: cleanKey, sequence })
-      : null;
+    const res = await LindoDiscourseClient.fetchCloudDraftByKey(draftKey.trim());
+    const sequence = Number(res?.sequence ?? 0);
+    const draft = res?.draft ? LindoDiscourseClient.toDesktopCloudDraft(res.draft) : null;
     return { draft, sequence };
-  } catch (error) {
-    if (error instanceof SiteError && error.status === 404) return { draft: null, sequence: 0 };
-    throw error;
+  } catch (err) {
+    if (err instanceof DiscourseClientError && err.status === 404) {
+      return { draft: null, sequence: 0 };
+    }
+    rethrowDiscourseAsSiteError(err, "读取云端草稿失败");
   }
 }
 
@@ -5837,28 +5916,51 @@ export async function saveCloudDraft(params: {
   sequence: number;
   data: Record<string, any>;
 }): Promise<number> {
-  const res = await mutateJsonOrThrow(
-    "https://linux.do/drafts.json",
-    "POST",
-    {
-      draft_key: params.draftKey,
-      sequence: String(Math.max(0, params.sequence)),
-      data: JSON.stringify(params.data),
-    },
-    { "Discourse-Background": "true" }
-  );
-  const nextSeq = Number(res?.draft_sequence ?? params.sequence);
-  return Number.isFinite(nextSeq) ? nextSeq : params.sequence;
+  try {
+    const d = params.data || {};
+    const res = await LindoDiscourseClient.saveCloudDraft({
+      draftKey: params.draftKey,
+      sequence: Math.max(0, params.sequence),
+      replyRaw: String(d.reply ?? d.raw ?? ""),
+      title: typeof d.title === "string" ? d.title : undefined,
+      categoryId: d.categoryId != null ? Number(d.categoryId) : d.category_id != null ? Number(d.category_id) : null,
+      tags: Array.isArray(d.tags) ? d.tags.map((t: any) => (typeof t === "string" ? t : String(t?.name ?? ""))).filter(Boolean) : undefined,
+      replyToPostNumber: d.replyToPostNumber != null ? Number(d.replyToPostNumber) : null,
+      action: typeof d.action === "string" ? d.action : undefined,
+      topicId: d.topicId != null ? Number(d.topicId) : d.topic_id != null ? Number(d.topic_id) : null,
+      postId: d.postId != null ? Number(d.postId) : d.post_id != null ? Number(d.post_id) : null,
+      recipients: typeof d.recipients === "string" ? d.recipients : Array.isArray(d.recipients) ? d.recipients.join(",") : undefined,
+      archetypeId: typeof d.archetypeId === "string" ? d.archetypeId : undefined,
+      metaData: "metaData" in d ? d.metaData : undefined,
+      composerTime: typeof d.composerTime === "number" && Number.isFinite(d.composerTime) ? Math.max(0, Math.round(d.composerTime)) : undefined,
+      typingTime: typeof d.typingTime === "number" && Number.isFinite(d.typingTime) ? Math.max(0, Math.round(d.typingTime)) : undefined,
+      originalText: typeof d.originalText === "string" ? d.originalText : undefined,
+    });
+    const nextSeq = Number(res?.draftSequence ?? params.sequence);
+    return Number.isFinite(nextSeq) ? nextSeq : params.sequence;
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "保存云端草稿失败");
+  }
 }
 
 export async function deleteCloudDraft(draftKey: string, sequence = 0, verify = false): Promise<void> {
-  await mutateJsonOrThrow(
-    `https://linux.do/drafts/${encodeURIComponent(draftKey)}.json?sequence=${sequence}`,
-    "DELETE"
-  );
-  if (verify) {
-    const remaining = await fetchSingleCloudDraft(draftKey);
-    if (remaining.draft && remaining.sequence <= sequence) throw new Error("云端草稿未清除");
+  try {
+    const res = await LindoDiscourseClient.deleteCloudDraft(draftKey, sequence, false, false, verify);
+    if (verify && !res?.deleted) {
+      if (typeof res?.remainingSequence === "number" && Number.isFinite(res.remainingSequence)) {
+        if (res.remainingSequence <= sequence) {
+          throw new Error("云端草稿未清除");
+        }
+        return;
+      }
+      const remaining = await fetchSingleCloudDraft(draftKey);
+      if (remaining.draft && remaining.sequence <= sequence) {
+        throw new Error("云端草稿未清除");
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === "云端草稿未清除") throw err;
+    rethrowDiscourseAsSiteError(err, "删除云端草稿失败");
   }
 }
 
@@ -6057,10 +6159,12 @@ export function mapSiteBadgeList(rawList: any[], isEarned = false): GrantedBadge
 }
 
 export async function toggleFollowUser(username: string, follow: boolean): Promise<void> {
-  await mutateJsonOrThrow(
-    `https://linux.do/follow/${encodeURIComponent(username)}.json`,
-    follow ? "PUT" : "DELETE"
-  );
+  try {
+    await LindoDiscourseClient.toggleFollowUser(username, follow);
+    clearTopicDetailCache();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, follow ? "关注用户失败" : "取消关注失败");
+  }
 }
 
 export const DEFAULT_ENABLED_REACTIONS: readonly string[] = [
@@ -6302,52 +6406,22 @@ export async function fetchUserFollowList(
   followers = false,
   viewerUsername?: string | null
 ): Promise<FollowUserEntry[]> {
-  const kind = followers ? "followers" : "following";
-  const [data, viewerFollowingRaw] = await Promise.all([
-    getJsonOrThrow(`https://linux.do/u/${encodeURIComponent(username)}/follow/${kind}.json`),
-    followers && (viewerUsername || username)
-      ? getJsonOrThrow(
-          `https://linux.do/u/${encodeURIComponent(viewerUsername || username)}/follow/following.json`
-        ).catch(() => null)
-      : Promise.resolve(null),
-  ]);
-
-  const followingSet = new Set<string>();
-  if (viewerFollowingRaw) {
-    const fArr: any[] = Array.isArray(viewerFollowingRaw)
-      ? viewerFollowingRaw
-      : viewerFollowingRaw?.users ?? viewerFollowingRaw?.following ?? viewerFollowingRaw?.follow ?? [];
-    for (const f of fArr) {
-      const u = String(f?.username || "").trim().toLowerCase();
-      if (u) followingSet.add(u);
-    }
+  try {
+    const effectiveViewer = viewerUsername === undefined ? username : viewerUsername;
+    const res = await LindoDiscourseClient.fetchUserFollowList(username, followers, effectiveViewer);
+    return (res?.users ?? []).map((u): FollowUserEntry => ({
+      username: String(u.username || ""),
+      displayName: String(u.displayName || u.name || u.username || ""),
+      avatarTemplate: String(u.avatarTemplate || ""),
+      animatedAvatar: u.animatedAvatar ? String(u.animatedAvatar) : null,
+      bio: u.bio ? String(u.bio) : undefined,
+      trustLevel: u.trustLevel != null ? Number(u.trustLevel) : undefined,
+      title: u.title ? String(u.title) : undefined,
+      isFollowing: Boolean(u.isFollowing),
+    })).filter((u) => Boolean(u.username));
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "加载关注列表失败");
   }
-
-  const arr: any[] = Array.isArray(data)
-    ? data
-    : data?.users ?? data?.[kind] ?? data?.follow ?? [];
-  return arr
-    .map((u: any): FollowUserEntry | null => {
-      const uname = String(u?.username || "").trim();
-      if (!uname) return null;
-      const lower = uname.toLowerCase();
-      const crossCheckedFollowing = followers
-        ? viewerFollowingRaw !== null
-          ? followingSet.has(lower)
-          : Boolean(u?.is_followed ?? u?.following)
-        : true;
-      return {
-        username: uname,
-        displayName: String(u?.name || uname),
-        avatarTemplate: String(u?.avatar_template || ""),
-        animatedAvatar: u?.animated_avatar ? String(u.animated_avatar) : null,
-        bio: u?.bio_excerpt ? stripHtmlTags(String(u.bio_excerpt)) : undefined,
-        trustLevel: u?.trust_level != null ? Number(u.trust_level) : undefined,
-        title: u?.title ? String(u.title).trim() : undefined,
-        isFollowing: crossCheckedFollowing,
-      };
-    })
-    .filter((x): x is FollowUserEntry => Boolean(x));
 }
 
 export async function fetchUserBookmarksPage(
@@ -6389,23 +6463,21 @@ export async function fetchUserActions(username: string, filter = "1,4,5", offse
 export async function fetchPendingPosts(username: string): Promise<PendingPostItem[]> {
   const cleanUser = username.trim();
   if (!cleanUser) return [];
-  const data = await getJsonOrThrow(
-    `https://linux.do/posts/${encodeURIComponent(cleanUser)}/pending.json`
-  );
-  const rows: any[] = Array.isArray(data?.pending_posts) ? data.pending_posts : [];
-  return rows
-    .filter((row) => row && typeof row === "object")
-    .map((row) => ({
+  try {
+    const res = await LindoDiscourseClient.fetchPendingPosts(cleanUser);
+    return (res?.items ?? []).map((row) => ({
       id: Number(row.id || 0),
       title: String(row.title || "").trim(),
-      rawText: String(row.raw_text || "").trim(),
-      categoryId: row.category_id != null && Number(row.category_id) > 0 ? Number(row.category_id) : null,
-      topicId: row.topic_id != null && Number(row.topic_id) > 0 ? Number(row.topic_id) : null,
-      topicUrl: row.topic_url ? String(row.topic_url) : null,
+      rawText: String(row.rawText || "").trim(),
+      categoryId: row.categoryId != null && Number(row.categoryId) > 0 ? Number(row.categoryId) : null,
+      topicId: row.topicId != null && Number(row.topicId) > 0 ? Number(row.topicId) : null,
+      topicUrl: row.topicUrl ? String(row.topicUrl) : null,
       username: String(row.username || cleanUser),
-      createdAt: String(row.created_at || ""),
-    }))
-    .filter((item) => item.id > 0 || item.title.length > 0 || item.rawText.length > 0);
+      createdAt: String(row.createdAt || ""),
+    })).filter((item) => item.id > 0 || item.title.length > 0 || item.rawText.length > 0);
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "加载待审帖子失败");
+  }
 }
 
 export async function fetchUserBadges(username: string, background = false): Promise<any[]> {
@@ -7073,20 +7145,18 @@ export function clearLocalTopicHistory(): void {
 export async function fetchReadHistoryTopics(
   page = 0
 ): Promise<{ topics: TopicSummary[]; hasMore: boolean }> {
-  const url =
-    page > 0 ? `https://linux.do/read.json?page=${page}` : "https://linux.do/read.json";
-  const data = await getJsonOrThrow(url);
-  const usersMap = new Map<number, any>();
-  for (const u of data?.users ?? []) {
-    usersMap.set(Number(u.id), u);
+  try {
+    const res = await LindoDiscourseClient.fetchReadHistoryTopics(page, false);
+    const topics = (res?.topics ?? []).map((t) =>
+      LindoDiscourseClient.toDesktopTopicSummary(t, findCategoryMeta)
+    );
+    return {
+      topics,
+      hasMore: Boolean(res?.hasMore),
+    };
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "加载阅读历史失败");
   }
-  const rawTopics: any[] = data?.topic_list?.topics ?? [];
-  const topics = rawTopics.map((t) => mapTopicListEntry(t, usersMap));
-  const moreUrl = data?.topic_list?.more_topics_url;
-  return {
-    topics,
-    hasMore: Boolean(moreUrl) && topics.length >= 20,
-  };
 }
 
 export async function checkAppUpdateInRust(): Promise<DesktopUpdateInfo> {
@@ -7110,31 +7180,10 @@ export async function downloadAndInstallUpdateInRust(
 }
 
 export async function requestUserArchive(): Promise<void> {
-  const res = await siteRequest("https://linux.do/export_csv/export_entity.json", "POST", {
-    entity: "user_archive",
-  });
-  if (res.isChallenge) {
-    throw new SiteError("需要完成站点安全验证", { isVerification: true, status: res.status });
-  }
-  if (res.isUnauthenticated) {
-    throw new SiteError("登录状态已过期，请重新登录", { isAuthRequired: true, status: res.status });
-  }
-  let parsed: any = null;
   try {
-    parsed = res.body ? JSON.parse(res.body) : null;
-  } catch {}
-  const errs = Array.isArray(parsed?.errors)
-    ? parsed.errors.filter(Boolean).join("；")
-    : typeof parsed?.errors === "string"
-      ? parsed.errors
-      : typeof parsed?.error === "string"
-        ? parsed.error
-        : "";
-  if (errs) {
-    throw new SiteError(errs, { status: res.status });
-  }
-  if (res.status < 200 || res.status >= 300) {
-    throw new SiteError(`导出申请未成功 (HTTP ${res.status})`, { status: res.status });
+    await LindoDiscourseClient.requestUserArchive();
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "导出申请未成功");
   }
 }
 

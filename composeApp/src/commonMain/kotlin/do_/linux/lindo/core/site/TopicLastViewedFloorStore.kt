@@ -4,7 +4,6 @@ import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -139,26 +138,22 @@ internal fun resolveAnchorVisibleFloor(
     firstLoadedFloor: Int?,
     visiblePostSlices: List<VisibleFloorSlice>,
     viewportStartOffset: Int = 0
-): Int? = NativeLindoCoreBridge.callSyncNullableInt(
-    "ug_floor_resolve_anchor",
-    buildJsonObject {
-        put("firstVisibleItemIndex", firstVisibleItemIndex)
-        put("firstVisibleItemScrollOffset", firstVisibleItemScrollOffset)
-        put("firstLoadedFloor", firstLoadedFloor?.let(::JsonPrimitive) ?: JsonNull)
-        put(
-            "visiblePostSlices",
-            buildJsonArray {
-                for (slice in visiblePostSlices) {
-                    add(
-                        buildJsonObject {
-                            put("floor", slice.floor)
-                            put("offsetPx", slice.offsetPx)
-                            put("sizePx", slice.sizePx)
-                        }
-                    )
-                }
-            }
-        )
-        put("viewportStartOffset", viewportStartOffset)
+): Int? {
+    // M1: Pure zero-allocation Kotlin math on Compose scroll frame (eliminates 60fps JNI JSON round-trips).
+    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 && firstLoadedFloor == 1) {
+        return 1
     }
-)
+    if (visiblePostSlices.isEmpty()) {
+        return if (firstVisibleItemIndex == 0 && firstLoadedFloor == 1) 1 else null
+    }
+    val lastIdx = visiblePostSlices.lastIndex
+    for (i in visiblePostSlices.indices) {
+        val slice = visiblePostSlices[i]
+        if (i == lastIdx) return slice.floor
+        val visiblePx = (slice.offsetPx + slice.sizePx) - viewportStartOffset
+        if (visiblePx <= 0) continue
+        val threshold = if (slice.sizePx > 0) minOf(slice.sizePx / 3, 48) else 0
+        if (visiblePx >= threshold) return slice.floor
+    }
+    return visiblePostSlices.lastOrNull()?.floor
+}

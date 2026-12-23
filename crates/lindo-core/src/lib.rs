@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod crypto_rsa;
+pub mod discourse;
 pub mod domain_coordinators;
 pub mod domains;
 pub mod ech_desktop;
@@ -22,7 +23,7 @@ pub use lindo_ech;
 /// (Android, HarmonyOS NEXT, iOS 15.0+, Desktop) so link-time GC under LTO never strips them.
 #[no_mangle]
 pub extern "C" fn lindo_core_c_abi_symbol_anchor() -> usize {
-    let ptrs: [usize; 25] = [
+    let ptrs: [usize; 26] = [
         lindo_ech::lindo_ech_free_string as *const () as usize,
         lindo_ech::lindo_ech_generate_ca_json as *const () as usize,
         lindo_ech::lindo_ech_start_gateway as *const () as usize,
@@ -41,6 +42,7 @@ pub extern "C" fn lindo_core_c_abi_symbol_anchor() -> usize {
         lindo_ech::lindo_ech_get_status_json as *const () as usize,
         ffi::lindo_core_start as *const () as usize,
         ffi::lindo_core_invoke as *const () as usize,
+        ffi::lindo_core_cancel as *const () as usize,
         ffi::lindo_core_set_foreground as *const () as usize,
         ffi::lindo_core_notify_ui_activity as *const () as usize,
         ffi::lindo_core_call_sync as *const () as usize,
@@ -165,7 +167,8 @@ pub fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
     if trimmed.is_empty() {
         return Err("无效的附件链接".to_string());
     }
-    let parsed = url::Url::parse(trimmed).map_err(|_| "附件链接格式无效".to_string())?;
+    let canonical = crate::bridge::BridgeEngine::canonicalize_forum_url(trimmed);
+    let parsed = url::Url::parse(canonical.as_ref()).map_err(|_| "附件链接格式无效".to_string())?;
     if parsed.scheme() != "https" {
         return Err("仅支持通过 HTTPS 下载社区附件".to_string());
     }

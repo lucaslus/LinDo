@@ -726,8 +726,9 @@ export class AppUpdateManager {
     AppUpdateManager.checkingNow = true;
     AppUpdateManager.previewForceInFlight = force;
     try {
-      AppUpdateManager.previewRequest = AppUpdateManager.loadPreview();
-      const info = await AppUpdateManager.previewRequest;
+      const req: Promise<UpdateCheckInfo> = AppUpdateManager.loadPreview();
+      AppUpdateManager.previewRequest = req;
+      const info = await req;
       const effectiveForce: boolean = force || AppUpdateManager.previewForceInFlight;
       const nowMs: number = Date.now();
       if (info.errorMessage.length === 0) {

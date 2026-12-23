@@ -9,6 +9,7 @@ import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 import { SessionStore } from '../storage/SessionStore';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
 import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
+import { LindoCoreBridge } from './LindoCoreBridge';
 import {
   FakeIpProbeHistory,
   ForumProxyMatcher,
@@ -26,7 +27,7 @@ export function normalizeEchRoutingMode(raw: string): EchRoutingMode {
     const parsed: string = HarmonyRustSync.callStr(
       'ug_ech_parse_mode',
       '{"rawMode":' + HarmonyRustSync.encodeStr(raw) + '}',
-      'ech_force_direct'
+      ''
     );
     if (parsed === 'ech_force_direct' || parsed === 'smart_auto' || parsed === 'system_default') {
       return parsed;
@@ -50,9 +51,11 @@ export function parseChromiumMajorVersion(rawUaOrVersion: string): number {
     const major: number = Math.floor(HarmonyRustSync.callNum(
       'ug_parse_chromium_major_version',
       '{"raw":' + HarmonyRustSync.encodeStr(rawUaOrVersion) + '}',
-      0
+      -1
     ));
-    return major > 0 ? major : 0;
+    if (major >= 0) {
+      return major;
+    }
   }
   const trimmed: string = rawUaOrVersion.trim();
   if (trimmed.length === 0) {
@@ -104,6 +107,8 @@ export class EchStatusSnapshot {
   hasIpv4Route: boolean = true;
   echHandshakeCount: number = 0;
   lastEchAccepted: boolean = false;
+  bypassVpnRequested: boolean = false;
+  bypassVpnBound: boolean = false;
   apiLevel: number = 0;
   lastError: string = '';
 }
@@ -588,6 +593,7 @@ export class EchGatewayBridge {
     if (!EchGatewayBridge.snapshot.supported) {
       DiagnosticLogger.warn('NETWORK', 'EchBridge', 'API < 20 (certChainData unavailable); yielding to system network');
       EchGatewayBridge.initialized = true;
+      EchGatewayBridge.syncSnapshotToRustCore();
       AppStorage.setOrCreate<boolean>(APP_STORAGE_ECH_READY, true);
       return false;
     }
@@ -1078,6 +1084,9 @@ export class EchGatewayBridge {
       EchGatewayBridge.snapshot.bridgePort = 0;
       EchGatewayBridge.snapshot.stickyIp = '';
       EchGatewayBridge.snapshot.routeMode = 'stopped';
+      EchGatewayBridge.snapshot.bypassVpnRequested = false;
+      EchGatewayBridge.snapshot.bypassVpnBound = false;
+      EchGatewayBridge.syncSnapshotToRustCore();
     }
 
     const nextRouteMode: string = EchGatewayBridge.getActiveRouteMode();
@@ -1095,6 +1104,14 @@ export class EchGatewayBridge {
 
     if (notifyIfChanged && (modeOrProxyChanged || netChanged)) {
       NetworkPolicyEngine.resetOnNetworkChange();
+      // Major 5: Notify Rust BridgeEngine across ALL 5 route branches (ECH DoH, proxy_direct,
+      // off, system_tls_bridge, VPN yield/stop) with real network signature and route mode.
+      const netChangePayload: Record<string, Object> = {};
+      netChangePayload['signature'] = netSig + '|mode=' + nextRouteMode + '|proxy=' + (EchGatewayBridge.proxyActive ? '1' : '0');
+      netChangePayload['bypassVpn'] = EchGatewayBridge.lastAppliedBypassVpn;
+      netChangePayload['physHandle'] = EchGatewayBridge.lastAppliedPhysHandle;
+      netChangePayload['routeMode'] = nextRouteMode;
+      LindoCoreBridge.notifyCoreNetworkChanged(JSON.stringify(netChangePayload));
       const cb: ((r: string) => void) | null = EchGatewayBridge.routeChangedListener;
       if (cb !== null) {
         try {
@@ -1604,10 +1621,49 @@ export class EchGatewayBridge {
         EchGatewayBridge.snapshot.routeMode = routeMode;
         EchGatewayBridge.snapshot.echHandshakeCount = readNum(rec, 'echHandshakeCount', 0);
         EchGatewayBridge.snapshot.lastEchAccepted = readBool(rec, 'lastEchAccepted', false);
+        EchGatewayBridge.snapshot.bypassVpnRequested = readBool(rec, 'bypassVpnRequested', false);
+        EchGatewayBridge.snapshot.bypassVpnBound = readBool(rec, 'bypassVpnBound', false);
         EchGatewayBridge.snapshot.lastError = readStr(rec, 'lastError', '');
+        EchGatewayBridge.syncSnapshotToRustCore();
       }
     } catch (_err) {
       // ignore parse failure
+    }
+  }
+
+  private static syncSnapshotToRustCore(): void {
+    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+      return;
+    }
+    try {
+      const syncPayload: Record<string, Object> = {};
+      syncPayload['supported'] = EchGatewayBridge.snapshot.supported;
+      syncPayload['active'] = EchGatewayBridge.snapshot.active;
+      syncPayload['mode'] = EchGatewayBridge.snapshot.mode;
+      syncPayload['routeMode'] = EchGatewayBridge.snapshot.routeMode;
+      syncPayload['listenPort'] = EchGatewayBridge.snapshot.listenPort;
+      syncPayload['stickyIp'] = EchGatewayBridge.snapshot.stickyIp;
+      syncPayload['echHandshakeCount'] = EchGatewayBridge.snapshot.echHandshakeCount;
+      syncPayload['lastEchAccepted'] = EchGatewayBridge.snapshot.lastEchAccepted;
+      syncPayload['bypassVpnRequested'] = EchGatewayBridge.snapshot.bypassVpnRequested;
+      syncPayload['bypassVpnBound'] = EchGatewayBridge.snapshot.bypassVpnBound;
+      syncPayload['systemProxyDetected'] = EchGatewayBridge.hasSystemHttpProxyDetected();
+      syncPayload['tunActive'] = EchGatewayBridge.hasVpnDetected();
+      syncPayload['vpnActive'] = EchGatewayBridge.snapshot.vpnActive;
+      syncPayload['vpnYielded'] = EchGatewayBridge.snapshot.vpnLockdownYielded;
+      syncPayload['routeIface'] = '';
+      syncPayload['upstreamFakeIpDetected'] = EchGatewayBridge.snapshot.upstreamFakeIpDetected;
+      syncPayload['lastError'] = EchGatewayBridge.snapshot.lastError;
+      const syncRaw: string = LindoCoreBridge.callSync(
+        'ug_sync_host_ech_snapshot',
+        JSON.stringify(syncPayload)
+      );
+      const syncRec: Record<string, Object> | null = asRecord(JSON.parse(syncRaw) as Object);
+      if (syncRec === null || !readBool(syncRec, 'ok', false)) {
+        DiagnosticLogger.warn('NETWORK', 'EchGateway', 'ug_sync_host_ech_snapshot failed: ' + syncRaw.slice(0, 120));
+      }
+    } catch (_syncErr) {
+      // ignore sync error during teardown
     }
   }
 
@@ -1694,7 +1750,10 @@ export class EchGatewayBridge {
       EchGatewayBridge.snapshot.listenPort = 0;
       EchGatewayBridge.snapshot.bridgePort = 0;
       EchGatewayBridge.snapshot.routeMode = 'stopped';
+      EchGatewayBridge.snapshot.bypassVpnRequested = false;
+      EchGatewayBridge.snapshot.bypassVpnBound = false;
     }
+    EchGatewayBridge.syncSnapshotToRustCore();
     EchGatewayBridge.initialized = false;
     EchGatewayBridge.initPromise = null;
     EchGatewayBridge.routeChangedListener = null;

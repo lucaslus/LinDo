@@ -16,6 +16,7 @@ import {
 import { ForumComposerMarkup } from '../core/compose/ForumComposerMarkup';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
+import { LindoCoreBridge } from '../core/network/LindoCoreBridge';
 import {
   CategoryMeta,
   CloudDraftItem,
@@ -186,6 +187,7 @@ export struct ComposerOverlay {
   private rawRedoStack: string[] = [];
   private suppressUndoPush: boolean = false;
   private draftTimerId: number = -1;
+  private lastCoreTypingNotifyMs: number = 0;
   private mentionTimerId: number = -1;
   private inlineMentionTimerId: number = -1;
   private tagSearchTimerId: number = -1;
@@ -222,6 +224,9 @@ export struct ComposerOverlay {
     this.disposed = false;
     this.draftSuppressed = false;
     this.editMetaSavedPartially = false;
+    const openPayload: Record<string, Object> = {};
+    openPayload['composerOpen'] = true;
+    LindoCoreBridge.notifyCoreUiActivity(JSON.stringify(openPayload));
     try {
       this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     } catch (_kbModeErr) {
@@ -284,6 +289,11 @@ export struct ComposerOverlay {
   }
 
   aboutToDisappear(): void {
+    const closePayload: Record<string, Object> = {};
+    closePayload['composerOpen'] = false;
+    closePayload['typingActive'] = false;
+    closePayload['imeComposing'] = false;
+    LindoCoreBridge.notifyCoreUiActivity(JSON.stringify(closePayload));
     if (this.draftTimerId >= 0 && !this.draftSuppressed) {
       this.writeDraftNow();
     }
@@ -350,6 +360,19 @@ export struct ComposerOverlay {
     this.canRedo = this.rawRedoStack.length > 0;
     this.detectInlineCompletions(nextVal);
     this.scheduleSaveDraft();
+    this.notifyTypingActivityThrottled();
+  }
+
+  private notifyTypingActivityThrottled(): void {
+    const nowTypingMs: number = Date.now();
+    if (nowTypingMs - this.lastCoreTypingNotifyMs >= 500) {
+      this.lastCoreTypingNotifyMs = nowTypingMs;
+      const actPayload: Record<string, Object> = {};
+      actPayload['composerOpen'] = true;
+      actPayload['typingActive'] = true;
+      actPayload['typingAtMs'] = nowTypingMs;
+      LindoCoreBridge.notifyCoreUiActivity(JSON.stringify(actPayload));
+    }
   }
 
   private detectInlineCompletions(text: string): void {
@@ -688,10 +711,11 @@ export struct ComposerOverlay {
         return;
       }
       const action: string = this.mode === 'new_pm' ? 'privateMessage' : (this.mode === 'new_topic' ? 'createTopic' : 'reply');
-      this.cloudSaveInFlight = DiscourseClient.saveCloudDraft(key, this.cloudSequence,
+      const savePromise = DiscourseClient.saveCloudDraft(key, this.cloudSequence,
         this.rawText, action, this.mode === 'reply' ? '' : this.titleText, this.selectedCategoryId,
         this.selectedTags, this.topicId, this.replyToPostNumber, this.recipientsText);
-      const saved = await this.cloudSaveInFlight;
+      this.cloudSaveInFlight = savePromise;
+      const saved = await savePromise;
       if (!this.canSyncDraft()) {
         return;
       }
@@ -1951,6 +1975,7 @@ export struct ComposerOverlay {
                 .padding({ left: 0, right: 0 })
                 .onChange((val: string) => {
                   this.titleText = val.replace(/[\r\n]+/g, ' ');
+                  this.notifyTypingActivityThrottled();
                   this.scheduleSaveDraft();
                 })
 
@@ -2119,6 +2144,7 @@ export struct ComposerOverlay {
                 .padding({ left: 12, right: 12 })
                 .onChange((val: string) => {
                   this.recipientsText = val;
+                  this.notifyTypingActivityThrottled();
                   this.scheduleSaveDraft();
                 })
 
@@ -2152,6 +2178,7 @@ export struct ComposerOverlay {
               .padding({ left: 0, right: 0 })
               .onChange((val: string) => {
                 this.titleText = val.replace(/[\r\n]+/g, ' ');
+                this.notifyTypingActivityThrottled();
                 this.scheduleSaveDraft();
               })
           }

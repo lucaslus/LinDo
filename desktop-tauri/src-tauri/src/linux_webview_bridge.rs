@@ -39,6 +39,7 @@ static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
+static BRIDGE_PROCESS_TERMINATED: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
@@ -453,6 +454,19 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                     }
                 }
                 _ => {}
+            });
+
+            let app_term = app_for_events.clone();
+            inner.connect_web_process_terminated(move |_web_view, _reason| {
+                BRIDGE_PROCESS_TERMINATED.store(true, Ordering::Release);
+                DOCUMENT_PENDING.store(false, Ordering::Release);
+                BRIDGE_LOADING.store(false, Ordering::Relaxed);
+                set_bridge_last_error("WebKitGTK 渲染进程已退出");
+                if let Some(eng) =
+                    app_term.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                {
+                    eng.notify_verify_event();
+                }
             });
 
             let app_fail = app_for_events.clone();
@@ -1303,7 +1317,7 @@ pub async fn native_call(
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
                 "maskVisible": Value::Null,
                 "maskMessage": "",
-                "processTerminated": false,
+                "processTerminated": BRIDGE_PROCESS_TERMINATED.load(Ordering::Acquire),
                 "bridgeUa": ua
             }))
         }
@@ -1323,6 +1337,7 @@ pub async fn native_call(
         "navigate" => {
             let wv = ensure_bridge_window(&app)?;
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
+            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
             set_bridge_last_error("");
             MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);

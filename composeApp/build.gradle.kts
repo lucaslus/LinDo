@@ -192,6 +192,8 @@ val buildHostLindoCore by tasks.registering(Exec::class) {
     inputs.dir(rootProject.file("crates/lindo-core/src"))
     inputs.file(rootProject.file("crates/lindo-core/build.rs"))
     inputs.dir(rootProject.file("crates/lindo-core/native"))
+    inputs.file(rootProject.file("composeApp/src/androidMain/assets/visible-forum-page.js"))
+    inputs.file(rootProject.file("composeApp/src/androidMain/assets/visible-login-session.js"))
     inputs.file(rootProject.file("desktop-tauri/src-tauri/native/macos_webkit_bridge.m"))
     inputs.file(cargoManifest)
     inputs.dir(rootProject.file("native-ech/src"))
@@ -227,8 +229,14 @@ tasks.matching { it.name == "testDebugUnitTest" || it.name == "desktopTest" }.co
 fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>) =
     tasks.register(taskName) {
         val jniRoot = project.file("src/androidMain/jniLibs")
-        val requiredSymbol = "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync"
-            .encodeToByteArray()
+        val requiredSymbols = listOf(
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeStartCore",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeInvokeCore",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeRegisterWebViewExecutor",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCompleteWebViewCommand",
+            "missing discourse_call op"
+        )
         val injectedAbis = project.findProperty("android.injected.build.abi")
             ?.toString()
             ?.split(",")
@@ -250,33 +258,35 @@ fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>
                     )
                 }
                 val bytes = soFile.readBytes()
-                var found = false
-                val limit = bytes.size - requiredSymbol.size
-                var i = 0
-                while (i <= limit) {
-                    if (bytes[i] == requiredSymbol[0]) {
-                        var match = true
-                        var j = 1
-                        while (j < requiredSymbol.size) {
-                            if (bytes[i + j] != requiredSymbol[j]) {
-                                match = false
+                for (symName in requiredSymbols) {
+                    val needle = symName.encodeToByteArray()
+                    var found = false
+                    val limit = bytes.size - needle.size
+                    var i = 0
+                    while (i <= limit) {
+                        if (bytes[i] == needle[0]) {
+                            var match = true
+                            var j = 1
+                            while (j < needle.size) {
+                                if (bytes[i + j] != needle[j]) {
+                                    match = false
+                                    break
+                                }
+                                j++
+                            }
+                            if (match) {
+                                found = true
                                 break
                             }
-                            j++
                         }
-                        if (match) {
-                            found = true
-                            break
-                        }
+                        i++
                     }
-                    i++
-                }
-                if (!found) {
-                    throw GradleException(
-                        "Stale Android native library ${soFile.path} is missing JNI symbol " +
-                            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync. " +
-                            "Rebuild with `./scripts/build_android_ech.sh`."
-                    )
+                    if (!found) {
+                        throw GradleException(
+                            "Stale Android native library ${soFile.path} is missing required v1.1.77-beta.2 ABI symbol " +
+                                "$symName. Rebuild with `./scripts/build_android_ech.sh`."
+                        )
+                    }
                 }
             }
         }

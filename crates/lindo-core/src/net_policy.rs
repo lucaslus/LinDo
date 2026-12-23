@@ -193,10 +193,15 @@ pub struct CfClearanceAuthority {
     pub incumbent: Option<String>,
     pub last_challenged: Option<String>,
     challenged_values: VecDeque<String>,
+    hard_challenged_values: VecDeque<String>,
     pub updated_at_ms: u64,
     pub total_rotations: u32,
+    pub verify_pass_epoch: u64,
     last_verify_rotated_value: Option<String>,
     last_verify_rotated_at_ms: u64,
+    // Tracks the evicted incumbent's own issue timestamp so `rehabilitate_verified_without_rotation`
+    // and `rehabilitate_soft_429_if_confirmed` restore ONLY that ticket's exact age.
+    challenged_issue_timestamps: VecDeque<(String, u64)>,
 }
 
 impl CfClearanceAuthority {
@@ -228,6 +233,11 @@ impl CfClearanceAuthority {
                 || self.last_challenged.as_deref() == Some(trimmed))
     }
 
+    pub fn is_hard_challenged(&self, value: &str) -> bool {
+        let trimmed = value.trim();
+        !trimmed.is_empty() && self.hard_challenged_values.iter().any(|v| v == trimmed)
+    }
+
     pub fn has_healthy_incumbent(&self) -> bool {
         self.incumbent
             .as_deref()
@@ -253,6 +263,25 @@ impl CfClearanceAuthority {
             self.updated_at_ms = now_ms;
         } else if self.updated_at_ms == 0 {
             self.updated_at_ms = now_ms;
+        }
+    }
+
+    /// Hydrates a persisted `cf_clearance` value and its original issue timestamp (synced from
+    /// mobile encrypted storage across app restarts) without falsely resetting its age to `now_ms`.
+    pub fn hydrate_persisted(&mut self, value: &str, saved_updated_at_ms: u64, now_ms: u64) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || saved_updated_at_ms == 0 || self.is_challenged(trimmed) {
+            return;
+        }
+        if now_ms.saturating_sub(saved_updated_at_ms) > CF_COLD_SEED_MAX_AGE_MS {
+            return;
+        }
+        if self.incumbent.as_deref() != Some(trimmed) || self.updated_at_ms == 0 {
+            self.incumbent = Some(trimmed.to_string());
+            self.updated_at_ms = saved_updated_at_ms;
+        } else if saved_updated_at_ms < self.updated_at_ms {
+            // Preserve the earlier persisted issue timestamp rather than masking real ticket age.
+            self.updated_at_ms = saved_updated_at_ms;
         }
     }
 
@@ -311,6 +340,18 @@ impl CfClearanceAuthority {
     }
 
     pub fn note_challenged(&mut self, carried_value: Option<&str>) {
+        self.note_challenged_with_soft(carried_value, false);
+    }
+
+    /// Soft-marks a `cf_clearance` after repeated no-Retry-After foreground challenge-429 hits:
+    /// interactive verification will purge/rotate it cleanly, while a subsequent healthy foreground
+    /// 2xx can rehabilitate it via [`Self::rehabilitate_soft_429_if_confirmed`] as long as no hard
+    /// (403/503) challenge has been recorded.
+    pub fn note_challenged_soft_429(&mut self, carried_value: Option<&str>) {
+        self.note_challenged_with_soft(carried_value, true);
+    }
+
+    fn note_challenged_with_soft(&mut self, carried_value: Option<&str>, soft_429: bool) {
         let target = carried_value
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
@@ -318,6 +359,14 @@ impl CfClearanceAuthority {
             .or_else(|| self.incumbent.clone());
         if let Some(dead) = target {
             if self.incumbent.as_deref() == Some(dead.as_str()) {
+                if self.updated_at_ms > 0 {
+                    let ts = self.updated_at_ms;
+                    self.challenged_issue_timestamps.retain(|(v, _)| v != &dead);
+                    self.challenged_issue_timestamps.push_back((dead.clone(), ts));
+                    while self.challenged_issue_timestamps.len() > 4 {
+                        self.challenged_issue_timestamps.pop_front();
+                    }
+                }
                 self.incumbent = None;
             }
             if self.last_verify_rotated_value.as_deref() == Some(dead.as_str()) {
@@ -326,17 +375,60 @@ impl CfClearanceAuthority {
             }
             self.challenged_values.retain(|v| v != &dead);
             self.challenged_values.push_back(dead.clone());
+            if !soft_429 {
+                self.hard_challenged_values.retain(|v| v != &dead);
+                self.hard_challenged_values.push_back(dead.clone());
+            }
             while self.challenged_values.len() > 4 {
-                self.challenged_values.pop_front();
+                if let Some(oldest) = self.challenged_values.pop_front() {
+                    self.hard_challenged_values.retain(|v| v != &oldest);
+                }
             }
             self.last_challenged = Some(dead);
         }
+    }
+
+    pub fn rehabilitate_soft_429_if_confirmed(
+        &mut self,
+        healthy_value: Option<&str>,
+        now_ms: u64,
+    ) -> bool {
+        let clean = healthy_value.unwrap_or("").trim();
+        if !self.hard_challenged_values.is_empty()
+            || (!clean.is_empty() && self.is_hard_challenged(clean))
+        {
+            return false;
+        }
+        let had_soft = !self.challenged_values.is_empty() || self.last_challenged.is_some();
+        if !had_soft {
+            return false;
+        }
+        self.challenged_values.clear();
+        self.last_challenged = None;
+        if !clean.is_empty() {
+            let saved_ts = self
+                .challenged_issue_timestamps
+                .iter()
+                .find(|(v, _)| v == clean)
+                .map(|(_, ts)| *ts)
+                .unwrap_or(0);
+            self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+            self.incumbent = Some(clean.to_string());
+            if saved_ts > 0 {
+                self.updated_at_ms = saved_ts;
+            } else if self.updated_at_ms == 0 {
+                self.updated_at_ms = now_ms;
+            }
+        }
+        true
     }
 
     pub fn reset(&mut self) {
         self.incumbent = None;
         self.last_challenged = None;
         self.challenged_values.clear();
+        self.hard_challenged_values.clear();
+        self.challenged_issue_timestamps.clear();
         self.updated_at_ms = 0;
         self.last_verify_rotated_value = None;
         self.last_verify_rotated_at_ms = 0;
@@ -346,6 +438,8 @@ impl CfClearanceAuthority {
         self.updated_at_ms = 0;
         self.last_challenged = None;
         self.challenged_values.clear();
+        self.hard_challenged_values.clear();
+        self.challenged_issue_timestamps.clear();
     }
 
     /// Evaluates whether `/challenge` actually produced a valid clearance or merely hit an unchallenged
@@ -407,17 +501,78 @@ impl CfClearanceAuthority {
     /// Commits a verified fresh `cf_clearance` ticket and clears the challenged blacklist ONLY
     /// after the caller has validated the persisted ticket and confirmed no concurrent 2nd challenge.
     pub fn commit_verified_clearance(&mut self, win: &str, now_ms: u64) {
+        self.commit_verified_clearance_inner(win, now_ms, true);
+    }
+
+    /// Rehabilitates a pre-existing `cf_clearance` after `/challenge` 404 + `/session/csrf.json` 200
+    /// (`verified_without_rotation`), clearing ONLY this ticket from any prior challenged blacklist
+    /// while preserving its own original issue timestamp when already known so an aging ticket's 11h
+    /// rotation window stays accurate and unrelated poisoned tickets remain blacklisted.
+    pub fn rehabilitate_verified_without_rotation(&mut self, value: &str, now_ms: u64) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            self.mark_rotation_open();
+            return;
+        }
+        let saved_challenged_ts = self
+            .challenged_issue_timestamps
+            .iter()
+            .find(|(v, _)| v == trimmed)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(0);
+        let prev_ts = if self.incumbent.as_deref() == Some(trimmed) && self.updated_at_ms > 0 {
+            self.updated_at_ms
+        } else {
+            saved_challenged_ts
+        };
+        self.incumbent = Some(trimmed.to_string());
+        if self.last_challenged.as_deref() == Some(trimmed) {
+            self.last_challenged = None;
+        }
+        self.challenged_values.retain(|v| v != trimmed);
+        self.hard_challenged_values.retain(|v| v != trimmed);
+        self.challenged_issue_timestamps.retain(|(v, _)| v != trimmed);
+        self.updated_at_ms = if prev_ts > 0 { prev_ts } else { now_ms };
+        self.last_verify_rotated_value = Some(trimmed.to_string());
+        self.last_verify_rotated_at_ms = now_ms;
+        self.verify_pass_epoch = self.verify_pass_epoch.saturating_add(1);
+    }
+
+    fn commit_verified_clearance_inner(&mut self, win: &str, now_ms: u64, mark_verify_rotated: bool) {
         let trimmed = win.trim();
         if trimmed.is_empty() {
             return;
         }
-        if self.incumbent.as_deref() != Some(trimmed) {
+        let prev_same_incumbent = self.incumbent.as_deref() == Some(trimmed);
+        let known_challenged_ts = self
+            .challenged_issue_timestamps
+            .iter()
+            .find(|(v, _)| v == trimmed)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(0);
+        if !prev_same_incumbent {
             self.total_rotations = self.total_rotations.saturating_add(1);
         }
         self.incumbent = Some(trimmed.to_string());
-        self.last_challenged = None;
-        self.challenged_values.clear();
-        self.updated_at_ms = now_ms;
+        if self.last_challenged.as_deref() == Some(trimmed) {
+            self.last_challenged = None;
+        }
+        // Remove ONLY the verified winning ticket so unrelated poisoned tickets stay blacklisted.
+        self.challenged_values.retain(|v| v != trimmed);
+        self.hard_challenged_values.retain(|v| v != trimmed);
+        self.challenged_issue_timestamps.retain(|(v, _)| v != trimmed);
+        if prev_same_incumbent && self.updated_at_ms > 0 {
+            // Keep existing incumbent's original issue timestamp.
+        } else if known_challenged_ts > 0 {
+            self.updated_at_ms = known_challenged_ts;
+        } else {
+            self.updated_at_ms = now_ms;
+        }
+        if mark_verify_rotated {
+            self.verify_pass_epoch = self.verify_pass_epoch.saturating_add(1);
+            self.last_verify_rotated_value = Some(trimmed.to_string());
+            self.last_verify_rotated_at_ms = now_ms;
+        }
     }
 
     /// Selects a winning `cf_clearance` candidate while optionally keeping `challenged_values`
@@ -455,7 +610,9 @@ impl CfClearanceAuthority {
                 .map(|(v, _)| v.clone());
             if let Some(ref win) = chosen {
                 if clear_challenged_on_win {
-                    self.commit_verified_clearance(win, now_ms);
+                    // Preserve cold-boot vs active-verify rotation distinction: generic `select_winner`
+                    // commits incumbent/timestamp without arming the 30s active-verify rotation guard.
+                    self.commit_verified_clearance_inner(win, now_ms, false);
                 }
                 return chosen;
             }
@@ -587,6 +744,7 @@ pub struct Cf429AdaptiveClassifier {
     operation: Option<u64>,
     until: Option<Instant>,
     consecutive_hits: u32,
+    session_hits: u32,
 }
 
 impl Cf429AdaptiveClassifier {
@@ -599,6 +757,7 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn for_operation(&mut self, now: Instant, operation: Option<u64>, manual: bool) -> Instant {
+        self.session_hits = self.session_hits.saturating_add(1);
         if let Some(until) = self.until.filter(|until| *until > now) {
             return until;
         }
@@ -633,6 +792,10 @@ impl Cf429AdaptiveClassifier {
 
     pub fn consecutive_hits(&self) -> u32 {
         self.consecutive_hits
+    }
+
+    pub fn session_hits(&self) -> u32 {
+        self.session_hits
     }
 
     pub fn reset(&mut self) {
@@ -884,6 +1047,17 @@ pub const POST_CREATION_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
     rust_ipc_timeout_secs: 40,
 };
 
+// First-time Discourse AI summarization can take up to 35s to stream/generate server-side.
+// Invariants: js_hard_cap_ms (45s) > csrf_timeout_ms (8s) + fetch_timeout_ms (35s) = 43s,
+// and rust_ipc_timeout_secs (52s) >= js_hard_cap_ms (45s) + 5s.
+pub const AI_SUMMARY_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
+    fetch_timeout_ms: 35_000,
+    csrf_timeout_ms: 8_000,
+    retry_fetch_timeout_ms: 0,
+    js_hard_cap_ms: 45_000,
+    rust_ipc_timeout_secs: 52,
+};
+
 /// Authoritative timeout budget matrix across JS `fetch()` / `AbortSignal`, JS outer hard-cap,
 /// and Rust `native_call("evaluate", ..., timeout_secs)`.
 /// Invariant: `rust_ipc_timeout_secs * 1000 >= js_hard_cap_ms + 5_000` across ALL lanes!
@@ -943,17 +1117,21 @@ pub const BG_READ_WAVE_ESCALATE_THRESHOLD: u32 = 3;
 ///   increment `consecutive_write_hits` (`>= 2` hits escalate).
 /// - Critically, a foreground `GET 2xx` ONLY resets `read_waves`; it MUST NOT reset `consecutive_write_hits`,
 ///   preventing an infinite oscillation loop when Cloudflare allows GETs while rejecting stale IP-bound `cf_clearance` on writes!
+/// Stale reset window for `BackgroundChallengeTracker` (30 minutes, matching mobile/unified core).
+pub const BG_CHALLENGE_STALE_RESET_WINDOW: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug, Clone, Default)]
 pub struct BackgroundChallengeTracker {
     read_waves: u32,
     last_read_wave_at: Option<Instant>,
     consecutive_write_hits: u32,
+    last_hit_at: Option<Instant>,
 }
 
 impl BackgroundChallengeTracker {
     /// Records a background CF challenge and returns `true` when silent/proactive verification should trigger.
     pub fn note_background_challenge(&mut self, is_write: bool, now: Instant) -> bool {
-        self.note_background_challenge_with_health(is_write, true, now)
+        self.note_background_challenge_classified(is_write, true, false, now)
     }
 
     /// Context-aware variant: when no healthy `cf_clearance` incumbent exists (`has_healthy_incumbent == false`),
@@ -965,6 +1143,30 @@ impl BackgroundChallengeTracker {
         has_healthy_incumbent: bool,
         now: Instant,
     ) -> bool {
+        self.note_background_challenge_classified(is_write, has_healthy_incumbent, false, now)
+    }
+
+    /// Full classified variant aligned with `BackgroundChallengeTrackerState`:
+    /// - resets stale counters after `BG_CHALLENGE_STALE_RESET_WINDOW` (30m)
+    /// - isolates telemetry polls (`/message-bus/`, `/topics/timings`) so they NEVER escalate,
+    ///   NEVER increment `consecutive_write_hits` / `read_waves`, and NEVER poison `cf_clearance`.
+    pub fn note_background_challenge_classified(
+        &mut self,
+        is_write: bool,
+        has_healthy_incumbent: bool,
+        is_telemetry_poll: bool,
+        now: Instant,
+    ) -> bool {
+        if self
+            .last_hit_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) > BG_CHALLENGE_STALE_RESET_WINDOW)
+        {
+            self.reset();
+        }
+        if is_telemetry_poll {
+            return false;
+        }
+        self.last_hit_at = Some(now);
         if is_write {
             self.consecutive_write_hits = self.consecutive_write_hits.saturating_add(1);
         } else {
@@ -993,9 +1195,15 @@ impl BackgroundChallengeTracker {
     pub fn note_healthy_response(&mut self, is_write: bool) {
         if is_write {
             self.consecutive_write_hits = 0;
+            if self.read_waves == 0 {
+                self.last_hit_at = None;
+            }
         } else {
             self.read_waves = 0;
             self.last_read_wave_at = None;
+            if self.consecutive_write_hits == 0 {
+                self.last_hit_at = None;
+            }
         }
     }
 
@@ -1015,6 +1223,7 @@ impl BackgroundChallengeTracker {
         self.read_waves = 0;
         self.last_read_wave_at = None;
         self.consecutive_write_hits = 0;
+        self.last_hit_at = None;
     }
 }
 
@@ -2313,9 +2522,9 @@ mod tests {
 
         let post_verify = vec![("cf_a".to_string(), true), ("cf_b".to_string(), false)];
         assert_eq!(auth.select_winner(&post_verify, true, now + 20_000).as_deref(), Some("cf_b"));
-        assert_eq!(auth.last_challenged, None);
         assert_eq!(auth.incumbent.as_deref(), Some("cf_b"));
-        assert!(!auth.is_challenged("cf_a")); // No permanent blacklist!
+        assert!(!auth.is_challenged("cf_b"));
+        assert!(auth.is_challenged("cf_a")); // Unrelated poisoned ticket stays blacklisted (bounded 4-slot deque)
 
         // 3. Natural rotation window (> 11h) seamlessly adopts newer `.linux.do` clearance without challenge
         let later = now + CF_NATURAL_ROTATION_AGE_MS + 60_000;
@@ -2962,12 +3171,30 @@ mod tests {
         let mut c = Cf429AdaptiveClassifier::default();
         let now = Instant::now();
         let first = c.for_operation(now, Some(1), false);
+        assert_eq!(c.session_hits(), 1);
         assert!(!c.confirm(Some(2), first));
         let second = c.for_operation(first, Some(1), true);
+        assert_eq!(c.session_hits(), 2);
         assert_eq!(second - first, Duration::from_secs(60));
         assert_eq!(c.for_operation(second, Some(2), true) - second, Duration::from_secs(30));
+        assert_eq!(c.session_hits(), 3);
         let third = second + Duration::from_secs(30);
         assert_eq!(c.for_operation(third, Some(2), false) - third, Duration::from_secs(30));
+        assert_eq!(c.session_hits(), 4);
+        assert!(c.confirm_read(Some(2), third + Duration::from_secs(30), false));
+        assert_eq!(c.session_hits(), 0);
+    }
+
+    #[test]
+    fn cf429_session_hits_counts_within_backoff_window() {
+        let mut c = Cf429AdaptiveClassifier::default();
+        let now = Instant::now();
+        let first = c.for_operation(now, Some(10), false);
+        assert_eq!(c.session_hits(), 1);
+        let second = c.for_operation(now + Duration::from_secs(2), Some(20), false);
+        assert_eq!(second, first);
+        assert_eq!(c.consecutive_hits(), 1);
+        assert_eq!(c.session_hits(), 2);
     }
 
     #[test]
@@ -3095,6 +3322,73 @@ mod tests {
             true,
             t0 + Duration::from_secs(3)
         ));
+    }
+
+    #[test]
+    fn background_challenge_tracker_isolates_telemetry_and_resets_after_stale_window() {
+        let t0 = Instant::now();
+        let mut tr = BackgroundChallengeTracker::default();
+        // Repeated `/message-bus/` POST telemetry challenges NEVER escalate or set unresolved writes
+        for i in 0..5u64 {
+            assert!(!tr.note_background_challenge_classified(
+                true,
+                true,
+                true,
+                t0 + Duration::from_secs(i * 10)
+            ));
+        }
+        assert_eq!(tr.consecutive_write_hits(), 0);
+        assert!(!tr.has_unresolved_write_challenges());
+
+        // 1st real background write stays quiet; intervening telemetry polls MUST NOT refresh the
+        // stale anchor (`last_hit_at`), so a 2nd write after >30m still resets to 1 (stays quiet).
+        assert!(!tr.note_background_challenge_classified(true, true, false, t0));
+        assert_eq!(tr.consecutive_write_hits(), 1);
+        assert!(!tr.note_background_challenge_classified(
+            true,
+            true,
+            true,
+            t0 + Duration::from_secs(20 * 60)
+        ));
+        assert!(!tr.note_background_challenge_classified(
+            true,
+            true,
+            false,
+            t0 + BG_CHALLENGE_STALE_RESET_WINDOW + Duration::from_secs(1)
+        ));
+        assert_eq!(tr.consecutive_write_hits(), 1);
+    }
+
+    #[test]
+    fn cf_authority_soft_429_rehabilitates_on_2xx_while_hard_challenge_never_does() {
+        let mut auth = CfClearanceAuthority::default();
+        let issued_ms = 1_700_000_000_000u64;
+        auth.confirm_healthy("cf_ticket_1", issued_ms);
+
+        // Soft 429 marks ticket challenged (so manual verify can purge it) but NOT hard-challenged
+        auth.note_challenged_soft_429(Some("cf_ticket_1"));
+        assert!(auth.is_challenged("cf_ticket_1"));
+        assert!(!auth.is_hard_challenged("cf_ticket_1"));
+        assert!(!auth.has_healthy_incumbent());
+
+        // Subsequent healthy foreground 2xx rehabilitates it and preserves original issue timestamp
+        assert!(auth.rehabilitate_soft_429_if_confirmed(
+            Some("cf_ticket_1"),
+            issued_ms + 60_000
+        ));
+        assert!(!auth.is_challenged("cf_ticket_1"));
+        assert!(auth.has_healthy_incumbent());
+        assert_eq!(auth.updated_at_ms, issued_ms);
+
+        // Hard challenge (403/503) MUST NEVER rehabilitate on 2xx
+        auth.note_challenged(Some("cf_ticket_1"));
+        assert!(auth.is_hard_challenged("cf_ticket_1"));
+        assert!(!auth.rehabilitate_soft_429_if_confirmed(
+            Some("cf_ticket_1"),
+            issued_ms + 120_000
+        ));
+        assert!(auth.is_challenged("cf_ticket_1"));
+        assert!(!auth.has_healthy_incumbent());
     }
 
     #[test]

@@ -560,13 +560,13 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
   });
 
   it("stretches Desktop PM composer editor and preview to full pane height and supports Cmd/Ctrl+Enter submit", async () => {
-    let sentPostPayload: any = null;
+    let sentPmParams: Record<string, unknown> | null = null;
     invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "discourse_call" && args?.op === "send_private_message") {
+        sentPmParams = args.params ?? null;
+        return { enqueued: false, topicId: 9876 };
+      }
       if (cmd === "site_request") {
-        if (args?.method === "POST" && String(args?.url ?? "").includes("/posts.json")) {
-          sentPostPayload = args;
-          return jsonResponse({ topic_id: 9876, id: 1001 });
-        }
         return jsonResponse({ notifications: [], topic_list: { topics: [] } });
       }
       return jsonResponse({});
@@ -635,7 +635,12 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
       await Promise.resolve();
     });
     await flushMicrotasks(8);
-    expect(sentPostPayload).toBeTruthy();
+    expect(sentPmParams).toMatchObject({
+      scope: "desktop",
+      targetUsernames: "bob",
+      title: "鸿蒙内测邀请",
+      raw: "## 欢迎测试\n\n详细内容",
+    });
     expect(onOpenNotificationTopic).toHaveBeenCalledWith(9876, "鸿蒙内测邀请", 1);
   });
 

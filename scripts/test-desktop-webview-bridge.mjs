@@ -204,15 +204,43 @@ test("3. invalidates cached CSRF across account switches and fetches fresh token
   assert.equal(windowObj.__lindoCsrf, "fresh_bob_csrf");
 });
 
-test("4. enforces 30s CSRF failure cooldown to prevent /session/csrf.json storming", async () => {
-  let csrfCalls = 0;
-  const sharedWindow = {};
-  const fetch403 = async (url) => {
+test("4. enforces 30s CSRF failure cooldown on non-challenge 429/403/503 without locking out Cloudflare challenges", async () => {
+  // Part A: Cloudflare challenge on /session/csrf.json must NOT arm 30s local cooldown
+  // (otherwise subsequent verification/foreground writes would be suppressed for 30s).
+  let challengeCalls = 0;
+  const fetchChallenge403 = async (url) => {
     if (url === "/session/csrf.json") {
-      csrfCalls += 1;
+      challengeCalls += 1;
       return makeResponse(403, "<html>Just a moment...</html>", {
         "cf-mitigated": "challenge",
         "content-type": "text/html",
+      });
+    }
+    return makeResponse(200, "{}");
+  };
+
+  const rChallenge = await runBridgeInVm(
+    {
+      url: "https://linux.do/topics/timings",
+      method: "POST",
+      csrfOwner: "lucas",
+    },
+    { windowProps: {}, fetchImpl: fetchChallenge403 }
+  );
+  assert.equal(rChallenge.res.status, 403);
+  assert.equal(rChallenge.res.responseSource, "csrf");
+  assert.equal(rChallenge.res.targetDispatched, false);
+  assert.equal(challengeCalls, 1);
+  assert.ok(!rChallenge.windowObj.__lindoCsrfCooldownUntil);
+
+  // Part B: Non-challenge 403/429/503 on /session/csrf.json DOES arm the 30s local cooldown
+  // to prevent /session/csrf.json storming.
+  let csrfCalls = 0;
+  const fetchNonChallenge403 = async (url) => {
+    if (url === "/session/csrf.json") {
+      csrfCalls += 1;
+      return makeResponse(403, '{"errors":["not_logged_in"]}', {
+        "content-type": "application/json",
       });
     }
     return makeResponse(200, "{}");
@@ -224,7 +252,7 @@ test("4. enforces 30s CSRF failure cooldown to prevent /session/csrf.json stormi
       method: "POST",
       csrfOwner: "lucas",
     },
-    { windowProps: sharedWindow, fetchImpl: fetch403 }
+    { windowProps: {}, fetchImpl: fetchNonChallenge403 }
   );
   assert.equal(r1.res.status, 403);
   assert.equal(r1.res.responseSource, "csrf");
@@ -238,7 +266,7 @@ test("4. enforces 30s CSRF failure cooldown to prevent /session/csrf.json stormi
       method: "POST",
       csrfOwner: "lucas",
     },
-    { windowProps: r1.windowObj, fetchImpl: fetch403 }
+    { windowProps: r1.windowObj, fetchImpl: fetchNonChallenge403 }
   );
   assert.equal(r2.res.status, 429);
   assert.equal(r2.res.localCooldown, true);

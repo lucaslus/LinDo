@@ -350,6 +350,31 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
     ];
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_user_follow_list") {
+          return {
+            users: (options?.followingList ?? []).map((u) => ({
+              username: u.username,
+              displayName: u.username,
+              avatarTemplate: "",
+              isFollowing: true,
+            })),
+          };
+        }
+        if (args?.op === "toggle_follow_user") {
+          if (options?.failToggleFollow) {
+            throw JSON.stringify({
+              code: "rate_limited",
+              messageZh: "操作过于频繁，请稍后再试",
+              status: 429,
+              retryable: true,
+              isChallenge: false,
+              isUnauthenticated: false,
+            });
+          }
+          return { ok: true, following: Boolean(args.params?.follow) };
+        }
+      }
       if (cmd !== "site_request") return {};
       const url = String(args?.url || "");
       const method = String(args?.method || "GET");

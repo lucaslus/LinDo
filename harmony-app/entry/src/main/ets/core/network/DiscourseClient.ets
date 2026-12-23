@@ -1,4 +1,11 @@
 import { MarkdownUploadController } from '../compose/ComposerUploadGuard';
+import { LindoCoreSyncDispatcher } from './LindoCoreBridge';
+import {
+  DiscourseCallResult,
+  DiscourseHttpReply,
+  DiscourseHttpSpec,
+  LindoDiscourseClient
+} from './LindoDiscourseClient';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { QrLoginCodec, QrLoginPayload } from '../auth/QrLoginCodec';
@@ -167,11 +174,14 @@ export function buildCustomRangeTopSearchQuery(
   categorySlug: string = '',
   tag: string = ''
 ): string {
+  if (LindoCoreSyncDispatcher.hasInvoker()) {
+    return LindoDiscourseClient.buildCustomRangeQuery(afterDate, beforeDate, orderBy, categorySlug, tag);
+  }
   const isoRe: RegExp = /^\d{4}-\d{2}-\d{2}$/;
   const cleanAfter: string = afterDate.trim();
   const cleanBefore: string = beforeDate.trim();
   if (!isoRe.test(cleanAfter) || !isoRe.test(cleanBefore)) {
-    return '';
+    throw new Error('日期格式需为 YYYY-MM-DD');
   }
   const effectiveAfter: string = cleanAfter <= cleanBefore ? cleanAfter : cleanBefore;
   const effectiveBefore: string = cleanAfter <= cleanBefore ? cleanBefore : cleanAfter;
@@ -464,6 +474,9 @@ export class DiscourseClient {
   }
 
   static normalizeShortUploadKey(rawUrl: string): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return LindoDiscourseClient.normalizeShortUploadKey(rawUrl);
+    }
     const trimmed: string = rawUrl.trim();
     if (trimmed.length === 0) {
       return '';
@@ -1533,9 +1546,15 @@ export class DiscourseClient {
     const resolvedCatSlug: string = categoryId > 0
       ? DiscourseClient.resolveCategorySearchSlug(categoryId, categorySlug)
       : '';
-    const query: string = buildCustomRangeTopSearchQuery(afterDate, beforeDate, orderBy, resolvedCatSlug, tag);
+    let query: string = '';
+    try {
+      query = buildCustomRangeTopSearchQuery(afterDate, beforeDate, orderBy, resolvedCatSlug, tag);
+    } catch (err) {
+      const msg: string = err instanceof Error && err.message.length > 0 ? err.message : '自定义日期范围格式无效';
+      return new ApiResult<FeedPageResult>(false, null, 400, msg);
+    }
     if (query.length === 0) {
-      return new ApiResult<FeedPageResult>(true, new FeedPageResult(), 200);
+      return new ApiResult<FeedPageResult>(false, null, 400, '自定义日期范围格式无效');
     }
     const safePage: number = Math.max(1, Math.floor(page));
     const nowMs: number = Date.now();
@@ -1649,7 +1668,7 @@ export class DiscourseClient {
       }
       t.postsCount = Math.max(1, readNum(tObj, 'posts_count', 1));
       t.highestPostNumber = Math.max(t.postsCount, readNum(tObj, 'highest_post_number', t.postsCount));
-      t.replyCount = Math.max(0, readNum(tObj, 'reply_count', t.postsCount - 1));
+      t.replyCount = Math.max(0, t.postsCount - 1, readNum(tObj, 'reply_count', 0));
       t.views = readNum(tObj, 'views', 0);
       t.likeCount = Math.max(readNum(tObj, 'like_count', 0), readNum(pObj, 'like_count', 0));
       t.tags = DiscourseClient.parseTagNames(tObj !== null ? tObj['tags'] : null);
@@ -2444,6 +2463,31 @@ export class DiscourseClient {
     return new ApiResult<T>(false, null, status, '未能确认提交结果，草稿已保留。请先核对站内记录，避免重复发送');
   }
 
+  private static isPreSendLocalAbort(resp: BridgeHttpResponse): boolean {
+    if (resp.targetDispatched) {
+      return false;
+    }
+    if (resp.status === 401 || resp.status === 403 || resp.status === 422 || resp.status === 429) {
+      return false;
+    }
+    if (resp.body.startsWith('[BRIDGE_DIAG:bridge_engine_err]') ||
+      resp.body.startsWith('[BRIDGE_DIAG:account_changed]')) {
+      return false;
+    }
+    if (resp.responseSource === 'csrf' && (resp.status === 0 || resp.status === 408 || resp.status >= 500)) {
+      return true;
+    }
+    return resp.body.startsWith('[BRIDGE_DIAG:pre_send_abort]') ||
+      resp.body.startsWith('[BRIDGE_DIAG:origin_not_ready]') ||
+      resp.body.startsWith('[BRIDGE_DIAG:webview_unavailable]') ||
+      resp.body.startsWith('[BRIDGE_DIAG:csrf_') ||
+      resp.body.startsWith('[BRIDGE_DIAG:signing_in]');
+  }
+
+  private static preSendAbortedSubmission<T>(resp: BridgeHttpResponse): ApiResult<T> {
+    return new ApiResult<T>(false, null, resp.status, '网络连接或会话尚未就绪，本次内容尚未发出，请直接重试');
+  }
+
   static async createReply(topicId: number, rawText: string, replyToPostNumber: number = 0): Promise<ApiResult<PostItem>> {
     const bodyParts: string[] = [
       'topic_id=' + encodeURIComponent(topicId.toString()),
@@ -2465,6 +2509,9 @@ export class DiscourseClient {
       return new ApiResult<PostItem>(false, null, resp.status, '发送前需要完成安全验证', true, false);
     }
     if (resp.status < 200 || resp.status >= 300) {
+      if (DiscourseClient.isPreSendLocalAbort(resp)) {
+        return DiscourseClient.preSendAbortedSubmission<PostItem>(resp);
+      }
       if (resp.status === 0 || resp.status === 408 || resp.status >= 500) {
         return DiscourseClient.unconfirmedSubmission<PostItem>(resp.status);
       }
@@ -2521,6 +2568,9 @@ export class DiscourseClient {
       return new ApiResult<number>(false, null, resp.status, '发布前需要完成安全验证', true, false);
     }
     if (resp.status < 200 || resp.status >= 300) {
+      if (DiscourseClient.isPreSendLocalAbort(resp)) {
+        return DiscourseClient.preSendAbortedSubmission<number>(resp);
+      }
       if (resp.status === 0 || resp.status === 408 || resp.status >= 500) {
         return DiscourseClient.unconfirmedSubmission<number>(resp.status);
       }
@@ -2584,6 +2634,9 @@ export class DiscourseClient {
       return new ApiResult<number>(false, null, resp.status, '发送前需要完成安全验证', true, false);
     }
     if (resp.status < 200 || resp.status >= 300) {
+      if (DiscourseClient.isPreSendLocalAbort(resp)) {
+        return DiscourseClient.preSendAbortedSubmission<number>(resp);
+      }
       if (resp.status === 0 || resp.status === 408 || resp.status >= 500) {
         return DiscourseClient.unconfirmedSubmission<number>(resp.status);
       }
@@ -2691,39 +2744,100 @@ export class DiscourseClient {
     return new ApiResult<string>(false, null, res.status, res.errorMessage, res.challengeRequired, res.authRequired);
   }
 
+  private static async executeDiscourseSpecFallback(spec: DiscourseHttpSpec): Promise<DiscourseHttpReply> {
+    const headers: Map<string, string> = new Map<string, string>();
+    const hKeys: string[] = Object.keys(spec.headers);
+    for (let i = 0; i < hKeys.length; i++) {
+      headers.set(hKeys[i], spec.headers[hKeys[i]] ?? '');
+    }
+    if (spec.isBackground && !headers.has('Discourse-Background')) {
+      headers.set('Discourse-Background', 'true');
+    }
+    let bodyStr: string = '';
+    if (spec.jsonBody !== null && spec.jsonBody.length > 0) {
+      bodyStr = spec.jsonBody;
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json; charset=UTF-8');
+      }
+    } else if (spec.formEntries.length > 0) {
+      const parts: string[] = [];
+      for (let i = 0; i < spec.formEntries.length; i++) {
+        parts.push(encodeURIComponent(spec.formEntries[i].key) + '=' + encodeURIComponent(spec.formEntries[i].value));
+      }
+      bodyStr = parts.join('&');
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+      }
+    }
+    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
+      spec.url,
+      spec.method,
+      headers.size > 0 ? headers : undefined,
+      bodyStr,
+      spec.isBackground
+    );
+    const isChallenge: boolean = resp.isCloudflareChallenge() || resp.isPausedChallengeRead;
+    const isUnauth: boolean = !isChallenge && (resp.status === 401 || (resp.status === 403 && resp.body.includes('not_logged_in')));
+    const rateLimitedMs: number = (resp.status === 429 && !resp.isPausedChallengeRead)
+      ? NetworkPolicyEngine.serverRetryAfterMs(resp.retryAfter, resp.rateLimitReset, resp.body)
+      : 0;
+    return {
+      status: resp.status,
+      body: resp.body,
+      isChallenge,
+      isUnauthenticated: isUnauth,
+      localCooldown: resp.isPausedChallengeRead,
+      rateLimitedMs: rateLimitedMs > 0 ? rateLimitedMs : undefined,
+    };
+  }
+
+  private static callDiscourse(
+    op: string,
+    params: Record<string, Object> = {}
+  ): Promise<DiscourseCallResult> {
+    const isBgOp: boolean = params['background'] === true ||
+      op === 'send_topic_timings' ||
+      op === 'record_template_use' ||
+      op === 'fetch_cloud_drafts';
+    if (!isBgOp &&
+      params['forceRetry'] === undefined &&
+      ArkWebApiBridge.shared().consumeForceRetryFlag(false)) {
+      const effectiveParams: Record<string, Object> = {};
+      const keys: string[] = Object.keys(params);
+      for (let i = 0; i < keys.length; i++) {
+        effectiveParams[keys[i]] = params[keys[i]];
+      }
+      effectiveParams['forceRetry'] = true;
+      return LindoDiscourseClient.call(op, effectiveParams, (spec: DiscourseHttpSpec) => DiscourseClient.executeDiscourseSpecFallback(spec));
+    }
+    return LindoDiscourseClient.call(op, params, (spec: DiscourseHttpSpec) => DiscourseClient.executeDiscourseSpecFallback(spec));
+  }
+
+  private static discourseFailureToApiResult<T>(res: DiscourseCallResult, fallbackMsg: string = '请求失败，请稍后重试'): ApiResult<T> {
+    const msg: string = res.errorMessageZh.trim().length > 0 ? res.errorMessageZh.trim() : fallbackMsg;
+    return new ApiResult<T>(false, null, res.status, msg, res.isChallenge, res.isUnauthenticated);
+  }
+
   static async editTopicMeta(
     topicId: number,
     title: string,
     categoryId: number,
     tags: string[]
   ): Promise<ApiResult<boolean>> {
-    const bodyParts: string[] = [
-      'title=' + encodeURIComponent(title.trim())
-    ];
+    const cleanTags: string[] = DiscourseClient.normalizeTagList(tags);
+    const params: Record<string, Object> = {};
+    params['topicId'] = topicId;
+    params['title'] = title.trim();
+    params['includeCategoryAndTags'] = categoryId > 0;
     if (categoryId > 0) {
-      bodyParts.push('category_id=' + encodeURIComponent(categoryId.toString()));
-      const cleanTags: string[] = DiscourseClient.normalizeTagList(tags);
-      if (cleanTags.length === 0) {
-        bodyParts.push('tags[0]=');
-      } else {
-        for (let i = 0; i < cleanTags.length; i++) {
-          bodyParts.push('tags[' + i.toString() + ']=' + encodeURIComponent(cleanTags[i]));
-        }
-      }
+      params['categoryId'] = categoryId;
+      params['tags'] = cleanTags as Object;
     }
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/t/-/' + topicId.toString() + '.json',
-      'PUT',
-      undefined,
-      bodyParts.join('&')
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '更新话题前需要完成安全验证', true, false);
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('update_topic_metadata', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, true, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, true, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '更新话题失败，请稍后重试');
   }
 
   static async editPost(postId: number, rawText: string, editReason: string): Promise<ApiResult<PostItem>> {
@@ -2752,17 +2866,13 @@ export class DiscourseClient {
   }
 
   static async deletePost(postId: number): Promise<ApiResult<boolean>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/posts/' + postId.toString() + '.json',
-      'DELETE'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['postId'] = postId;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('delete_post', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, true, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, true, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '删除帖子失败，请稍后重试');
   }
 
   static async uploadMediaBytes(
@@ -3131,59 +3241,44 @@ export class DiscourseClient {
   }
 
   static async setTopicNotificationLevel(topicId: number, level: number): Promise<ApiResult<number>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/t/' + topicId.toString() + '/notifications.json',
-      'POST',
-      undefined,
-      'notification_level=' + encodeURIComponent(level.toString())
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<number>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['topicId'] = topicId;
+    params['level'] = level;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('set_topic_notification_level', params);
+    if (res.ok) {
+      return new ApiResult<number>(true, level, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<number>(true, level, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<number>(resp);
+    return DiscourseClient.discourseFailureToApiResult<number>(res, '更新话题通知级别失败');
   }
 
   static async archivePrivateMessage(topicId: number, archived: boolean = true): Promise<ApiResult<boolean>> {
     if (topicId <= 0) {
       return new ApiResult<boolean>(false, null, 0, '无效私信话题');
     }
-    const action: string = archived ? 'archive-message.json' : 'move-to-inbox.json';
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/t/' + topicId.toString() + '/' + action,
-      'PUT',
-      undefined,
-      ''
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['topicId'] = topicId;
+    params['archived'] = archived;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('archive_private_message', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, archived, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, archived, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '私信归档失败');
   }
 
   static async fetchTopicAiSummary(topicId: number): Promise<ApiResult<string>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/discourse-ai/summarization/t/' + topicId.toString() + '.json',
-      'GET'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<string>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['topicId'] = topicId;
+    params['allowGenerate'] = false;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_topic_ai_summary', params);
+    if (!res.ok) {
+      return DiscourseClient.discourseFailureToApiResult<string>(res, '加载 AI 摘要失败');
     }
-    if (resp.status < 200 || resp.status >= 300) {
-      return new ApiResult<string>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
-    }
-    const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-    const aiRec: Record<string, Object> | null = asRecord(root !== null ? root['ai_topic_summary'] : null);
-    const text: string = readStr(aiRec, 'summarized_text', '');
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    const text: string = readStr(rec, 'summary', '').trim();
     if (text.length === 0) {
-      return new ApiResult<string>(false, null, resp.status, '暂未生成 AI 摘要');
+      return new ApiResult<string>(false, null, res.status, '暂未生成 AI 摘要');
     }
-    return new ApiResult<string>(true, text, resp.status);
+    return new ApiResult<string>(true, text, res.status);
   }
 
   static async votePoll(postId: number, pollName: string, optionIds: string[]): Promise<ApiResult<PollModel>> {
@@ -3445,6 +3540,9 @@ export class DiscourseClient {
   }
 
   private static normalizeNotificationsLoadMoreUrl(raw: string): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return LindoDiscourseClient.normalizeNotificationsLoadMoreUrl(raw);
+    }
     const trimmed: string = raw.trim();
     if (trimmed.length === 0) {
       return '';
@@ -3661,6 +3759,9 @@ export class DiscourseClient {
   }
 
   private static translateNotificationCustomMessage(raw: string): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return LindoDiscourseClient.translateNotificationMessage(raw);
+    }
     const trimmed: string = raw.trim();
     if (trimmed.length === 0) {
       return '';
@@ -3685,6 +3786,9 @@ export class DiscourseClient {
   }
 
   private static formatNotificationGroupSummary(nType: number, groupName: string, count: number): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      return LindoDiscourseClient.formatNotificationGroupSummary(nType, groupName, count);
+    }
     const g: string = groupName.trim();
     if (g.length === 0) {
       return '';
@@ -4282,19 +4386,17 @@ export class DiscourseClient {
   }
 
   static async toggleFollowUser(username: string, follow: boolean): Promise<ApiResult<boolean>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/follow/' + encodeURIComponent(username) + '.json',
-      follow ? 'PUT' : 'DELETE',
-      undefined,
-      ''
+    const params: Record<string, Object> = {};
+    params['username'] = username;
+    params['follow'] = follow;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('toggle_follow_user', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, follow, res.status);
+    }
+    return DiscourseClient.discourseFailureToApiResult<boolean>(
+      res,
+      follow ? '关注失败，请稍后重试' : '取消关注失败，请稍后重试'
     );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
-    }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, follow, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp, follow ? '关注失败，请稍后重试' : '取消关注失败，请稍后重试');
   }
 
   static async fetchUserActions(username: string, filter: string, offset: number): Promise<ApiResult<UserActivityRow[]>> {
@@ -4543,37 +4645,30 @@ export class DiscourseClient {
   }
 
   static async fetchUserPendingPosts(username: string): Promise<ApiResult<UserActivityRow[]>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/posts/' + encodeURIComponent(username) + '/pending.json',
-      'GET'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<UserActivityRow[]>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['username'] = username;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_pending_posts', params);
+    if (!res.ok) {
+      return DiscourseClient.discourseFailureToApiResult<UserActivityRow[]>(res, '加载待审核内容失败');
     }
-    if (resp.status < 200 || resp.status >= 300) {
-      return new ApiResult<UserActivityRow[]>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
-    }
-    const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-    if (root === null) {
-      return new ApiResult<UserActivityRow[]>(false, null, resp.status, '响应格式异常，请稍后重试');
-    }
-    const raw: Object[] = asArray(root['pending_posts']);
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    const raw: Object[] = asArray(rec !== null ? rec['items'] : null);
     const items: UserActivityRow[] = [];
     for (let i = 0; i < raw.length; i++) {
-      const rec: Record<string, Object> | null = asRecord(raw[i]);
-      if (rec === null) {
+      const item: Record<string, Object> | null = asRecord(raw[i]);
+      if (item === null) {
         continue;
       }
       const row: UserActivityRow = new UserActivityRow();
-      row.topicId = readNum(rec, 'topic_id', 0);
-      row.title = stripHtmlToPlainText(readNonEmptyStr(rec, 'title', readNonEmptyStr(rec, 'topic_title', '待审核内容')));
-      row.excerpt = stripHtmlToPlainText(readNonEmptyStr(rec, 'raw_text', readNonEmptyStr(rec, 'raw', '')));
-      row.categoryId = readNum(rec, 'category_id', 0);
-      row.createdAtIso = readStr(rec, 'created_at', '');
-      row.username = username;
+      row.topicId = readNum(item, 'topicId', 0);
+      row.title = readNonEmptyStr(item, 'title', '待审核内容');
+      row.excerpt = readStr(item, 'rawText', '');
+      row.categoryId = readNum(item, 'categoryId', 0);
+      row.createdAtIso = readStr(item, 'createdAt', '');
+      row.username = readNonEmptyStr(item, 'username', username);
       items.push(row);
     }
-    return new ApiResult<UserActivityRow[]>(true, items, resp.status);
+    return new ApiResult<UserActivityRow[]>(true, items, res.status);
   }
 
   static async fetchUserFollowFeed(username: string): Promise<ApiResult<FollowFeedRow[]>> {
@@ -4722,39 +4817,27 @@ export class DiscourseClient {
     if (boostId <= 0) {
       return new ApiResult<boolean>(false, null, 0, '无效的助力记录');
     }
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/discourse-boosts/boosts/' + boostId.toString() + '.json',
-      'DELETE'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['boostId'] = boostId;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('delete_post_boost', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, true, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, true, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '删除助力失败');
   }
 
   static async toggleAcceptAnswer(postId: number, accept: boolean): Promise<ApiResult<boolean>> {
     if (postId <= 0) {
       return new ApiResult<boolean>(false, null, 0, '无效楼层');
     }
-    const endpoint: string = accept ? '/solution/accept.json' : '/solution/unaccept.json';
-    const headers: Map<string, string> = new Map<string, string>();
-    headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + endpoint,
-      'POST',
-      headers,
-      'id=' + encodeURIComponent(postId.toString())
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const op: string = accept ? 'accept_solution' : 'unaccept_solution';
+    const params: Record<string, Object> = {};
+    params['postId'] = postId;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse(op, params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, accept, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, accept, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, accept ? '采纳解答失败' : '取消采纳失败');
   }
 
   static async openOrCreateDirectChatChannel(
@@ -4841,88 +4924,66 @@ export class DiscourseClient {
   }
 
   static async flagPost(postId: number, flagTypeId: number = 4, message: string = ''): Promise<ApiResult<boolean>> {
-    const parts: string[] = [
-      'id=' + encodeURIComponent(postId.toString()),
-      'post_action_type_id=' + encodeURIComponent(flagTypeId.toString()),
-      'flag_topic=false'
-    ];
+    const params: Record<string, Object> = {};
+    params['postId'] = postId;
+    params['flagTypeId'] = flagTypeId;
     if (message.trim().length > 0) {
-      parts.push('message=' + encodeURIComponent(message.trim()));
+      params['message'] = message.trim();
     }
-    const headers: Map<string, string> = new Map<string, string>();
-    headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/post_actions.json',
-      'POST',
-      headers,
-      parts.join('&')
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('flag_post', params);
+    if (res.ok) {
+      return new ApiResult<boolean>(true, true, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, true, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '举报提交失败');
   }
 
   static async requestUserDataExport(): Promise<ApiResult<boolean>> {
-    const headers: Map<string, string> = new Map<string, string>();
-    headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/export_csv/export_entity.json',
-      'POST',
-      headers,
-      'entity=user_archive'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('request_user_archive', {});
+    if (res.ok) {
+      return new ApiResult<boolean>(true, true, res.status);
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      return new ApiResult<boolean>(true, true, resp.status);
-    }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '申请导出账号归档失败');
   }
 
   static async fetchCloudDrafts(): Promise<ApiResult<CloudDraftItem[]>> {
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/drafts.json',
-      'GET'
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<CloudDraftItem[]>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    if (ArkWebApiBridge.shared().consumeForceRetryFlag(false)) {
+      params['forceRetry'] = true;
     }
-    if (resp.status === 401 || resp.status === 403) {
-      return new ApiResult<CloudDraftItem[]>(false, null, resp.status, '请先登录后查看云端草稿', false, true);
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_cloud_drafts', params);
+    if (!res.ok) {
+      return DiscourseClient.discourseFailureToApiResult<CloudDraftItem[]>(res, '加载云端草稿失败');
     }
-    if (resp.status < 200 || resp.status >= 300) {
-      return new ApiResult<CloudDraftItem[]>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
-    }
-    const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-    if (root === null) {
-      return new ApiResult<CloudDraftItem[]>(false, null, resp.status, '响应格式异常，请稍后重试');
-    }
-    const arr: Object[] = asArray(root['drafts']);
+    const root: Record<string, Object> | null = asRecord(res.data);
+    const arr: Object[] = asArray(root !== null ? root['drafts'] : null);
     const out: CloudDraftItem[] = [];
     for (let i = 0; i < arr.length; i++) {
       const rec: Record<string, Object> | null = asRecord(arr[i]);
       if (rec === null) {
         continue;
       }
-      const key: string = readStr(rec, 'draft_key', '').trim();
+      const key: string = readStr(rec, 'draftKey', '').trim();
       if (key.length === 0) {
         continue;
       }
-      let dataObj: Record<string, Object> | null = asRecord(rec['data']);
-      if (dataObj === null && typeof rec['data'] === 'string') {
-        dataObj = DiscourseClient.parseJsonObject(rec['data'] as string);
-      }
-      const item: CloudDraftItem = DiscourseClient.parseDraftData(key, readNum(rec, 'sequence', 0), dataObj, rec);
+      const item: CloudDraftItem = new CloudDraftItem();
+      item.draftKey = key;
+      item.sequence = readNum(rec, 'sequence', 0);
+      item.action = readNonEmptyStr(rec, 'action', 'reply');
+      item.title = readStr(rec, 'title', '');
+      item.raw = readStr(rec, 'raw', '');
+      item.categoryId = readNum(rec, 'categoryId', 0);
+      item.topicId = readNum(rec, 'topicId', 0);
+      item.replyToPostNumber = readNum(rec, 'replyToPostNumber', 0);
+      item.editPostId = readNum(rec, 'postId', 0);
+      item.recipients = readStr(rec, 'recipients', '');
+      item.createdAtIso = readStr(rec, 'createdAt', '');
+      item.tags = DiscourseClient.parseTagNames(rec['tags']);
       if (item.raw.trim().length > 0 || item.title.trim().length > 0 || item.recipients.trim().length > 0) {
         out.push(item);
       }
     }
-    return new ApiResult<CloudDraftItem[]>(true, out, resp.status);
+    return new ApiResult<CloudDraftItem[]>(true, out, res.status);
   }
 
   private static parseDraftData(key: string, sequence: number, dataObj: Record<string, Object> | null,
@@ -5083,29 +5144,24 @@ export class DiscourseClient {
 
   static async deleteCloudDraft(draftKey: string, sequence: number, background: boolean = false): Promise<ApiResult<boolean>> {
     const generation: number = ArkWebApiBridge.shared().getSessionGen();
-    const encodedKey: string = encodeURIComponent(draftKey);
-    const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/drafts/' + encodedKey + '.json?sequence=' + encodeURIComponent(sequence.toString()),
-      'DELETE', background ? new Map<string, string>([['Discourse-Background', 'true']]) : undefined, '', background
-    );
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<boolean>(false, null, resp.status, '需要完成站点安全验证', true, false);
+    const params: Record<string, Object> = {};
+    params['draftKey'] = draftKey;
+    params['sequence'] = sequence;
+    params['background'] = background;
+    params['preserveNewerVersion'] = false;
+    params['verify'] = true;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('delete_cloud_draft', params);
+    if (generation !== ArkWebApiBridge.shared().getSessionGen()) {
+      return new ApiResult<boolean>(false, null, 0, '账号已切换，删除未确认');
     }
-    if (resp.status >= 200 && resp.status < 300) {
-      // A successful DELETE can indicate an obsolete sequence. Never retarget a newer draft.
-      if (generation !== ArkWebApiBridge.shared().getSessionGen()) {
-        return new ApiResult<boolean>(false, null, 0, '账号已切换，删除未确认');
-      }
-      const verify: ApiResult<DraftLookup> = await DiscourseClient.fetchCloudDraft(draftKey);
-      if (generation !== ArkWebApiBridge.shared().getSessionGen() || !verify.ok || verify.data === null) {
-        return new ApiResult<boolean>(false, null, verify.status, '暂时无法确认删除结果，请刷新草稿列表');
-      }
-      if (verify.data.item !== null) {
-        return new ApiResult<boolean>(false, null, 409, '云端草稿仍存在，已保留最新版本，请重新确认');
-      }
-      return new ApiResult<boolean>(true, true, resp.status);
+    if (!res.ok) {
+      return DiscourseClient.discourseFailureToApiResult<boolean>(res, '删除云端草稿失败');
     }
-    return DiscourseClient.writeFailureResult<boolean>(resp);
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    if (!readBool(rec, 'deleted', false)) {
+      return new ApiResult<boolean>(false, null, 409, '云端草稿仍存在，已保留最新版本，请重新确认');
+    }
+    return new ApiResult<boolean>(true, true, res.status);
   }
 
   static async updateUserProfileInfo(
@@ -5483,13 +5539,9 @@ export class DiscourseClient {
       return;
     }
     try {
-      await ArkWebApiBridge.shared().executeHttp(
-        DiscourseClient.BASE_URL + '/discourse_templates/' + templateId.toString() + '/use',
-        'POST',
-        undefined,
-        '',
-        true
-      );
+      const params: Record<string, Object> = {};
+      params['id'] = templateId;
+      await DiscourseClient.callDiscourse('record_template_use', params);
     } catch (_err) {
       // Best-effort usage counter
     }
@@ -5824,7 +5876,8 @@ export class DiscourseClient {
         return new ApiResult<string>(false, null, resp.status, '一次性登录令牌解密失败');
       }
       const cleanUser: string = username.trim() === 'linuxdo_user' ? '' : username.trim();
-      return new ApiResult<string>(true, QrLoginCodec.encodePayload(apiKey, otp, cleanUser, 0), 200);
+      const expiresAtMs: number = Date.now() + 5 * 60 * 1000;
+      return new ApiResult<string>(true, QrLoginCodec.encodePayload(apiKey, otp, cleanUser, expiresAtMs), 200);
     } catch (_err) {
       return new ApiResult<string>(false, null, 0, '生成跨设备登录二维码失败');
     }
@@ -5948,6 +6001,10 @@ export class DiscourseClient {
   }
 
   private static extractInlineUserSearchTerm(query: string): string {
+    if (LindoCoreSyncDispatcher.hasInvoker()) {
+      const term: string = LindoDiscourseClient.extractInlineUserTerm(query);
+      return term.length <= 32 ? term : '';
+    }
     const trimmed: string = query.trim();
     if (trimmed.length === 0 || trimmed.includes(':') || trimmed.includes('#') || trimmed.includes(' ')) {
       return '';
@@ -6161,7 +6218,7 @@ export class DiscourseClient {
     t.postsCount = readNum(rec, 'posts_count', 1);
     t.highestPostNumber = Math.max(readNum(rec, 'highest_post_number', t.postsCount), t.postsCount);
     t.lastReadPostNumber = readNum(rec, 'last_read_post_number', 0);
-    t.replyCount = readNum(rec, 'reply_count', Math.max(0, t.postsCount - 1));
+    t.replyCount = Math.max(0, t.postsCount - 1, readNum(rec, 'reply_count', 0));
     t.views = readNum(rec, 'views', 0);
     t.likeCount = readNum(rec, 'like_count', 0);
     t.categoryId = readNum(rec, 'category_id', 0);

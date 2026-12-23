@@ -9737,9 +9737,11 @@ export const QrLoginModal: React.FC<{
   isDark: boolean;
   currentUser: UserProfile | null;
   initialMode?: "generate" | "redeem";
+  initialToken?: string;
+  deepLinkUsername?: string;
   onImported: () => void;
   onClose: () => void;
-}> = ({ isAuthorized, isDark, currentUser, initialMode, onImported, onClose }) => {
+}> = ({ isAuthorized, isDark, currentUser, initialMode, initialToken, deepLinkUsername, onImported, onClose }) => {
   // The entry point fixes the role for this dialog, even when adding a second account.
   const mode = isAuthorized && initialMode !== "redeem" ? "generate" : "redeem";
   const title = mode === "generate" ? "登录二维码" : "二维码 / 口令登录";
@@ -9754,7 +9756,8 @@ export const QrLoginModal: React.FC<{
 
   // Redeem state (手机已登录 -> 识别二维码图片或口令登录 PC)
   const [redeemTab, setRedeemTab] = useState<"token" | "image">("token");
-  const [manualToken, setManualToken] = useState("");
+  const [manualToken, setManualToken] = useState(initialToken ?? "");
+  const [showDeepLinkBanner, setShowDeepLinkBanner] = useState(Boolean(initialToken));
   const [redeeming, setRedeeming] = useState(false);
   const [decodingImage, setDecodingImage] = useState(false);
   const [redeemError, setRedeemError] = useState<string | null>(null);
@@ -9969,6 +9972,7 @@ export const QrLoginModal: React.FC<{
       const clipText = (await navigator.clipboard.readText().catch(() => "")).trim();
       if (clipText && isQrLoginUri(clipText)) {
         setManualToken(clipText);
+        if (showDeepLinkBanner) setShowDeepLinkBanner(false);
         await submitQrPayload(clipText);
         return;
       }
@@ -9991,6 +9995,7 @@ export const QrLoginModal: React.FC<{
       }
       if (clipText) {
         setManualToken(clipText);
+        if (showDeepLinkBanner) setShowDeepLinkBanner(false);
         setRedeemError("剪贴板内容不是有效登录口令");
       } else {
         setRedeemError("剪贴板暂无登录口令");
@@ -10285,41 +10290,83 @@ export const QrLoginModal: React.FC<{
                 }}
               />
 
-              {/* 共用锁定高度主内容区（切换 Tab 与错误提示均保持 0px 高度抖动） */}
+              {/* 共用主内容区（无深链提示条时锁定 264px 防抖动，有提示条时自动伸展避免压扁输入框） */}
               <div
                 role="tabpanel"
                 aria-label={redeemTab === "token" ? "口令登录" : "识图登录"}
-                className="mt-4 flex h-[264px] min-h-[264px] flex-col"
+                className={
+                  showDeepLinkBanner && redeemTab === "token"
+                    ? "mt-4 flex min-h-[264px] flex-col"
+                    : "mt-4 flex h-[264px] min-h-[264px] flex-col"
+                }
               >
                 {redeemTab === "token" ? (
-                  <div className="flex h-full flex-col justify-between">
-                    <textarea
-                      rows={4}
-                      value={manualToken}
-                      onChange={(e) => {
-                        setManualToken(e.target.value);
-                        if (redeemError) setRedeemError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          if (manualToken.trim() && !redeeming) {
-                            void submitQrPayload(manualToken);
+                  <div className="flex flex-1 flex-col justify-between">
+                    {showDeepLinkBanner ? (
+                      <div
+                        className="flex flex-1 flex-col justify-center gap-3 rounded-xl px-4 py-4 text-[12px] leading-relaxed"
+                        style={{
+                          backgroundColor: "var(--warning-tint, rgba(245, 158, 11, 0.12))",
+                          border: "0.5px solid var(--warning-border, rgba(245, 158, 11, 0.35))",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
+                        <div>
+                          收到外部链接登录请求（链接声称账号：
+                          <strong>{deepLinkUsername ? `@${deepLinkUsername}` : "未知账号"}</strong>
+                          ，未校验，实际登录账号以凭证为准）。请仅确认由你自己其他设备生成的登录链接，切勿点击他人发送的链接。
+                        </div>
+                        <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px]"
+                          style={{
+                            backgroundColor: "var(--subtle-surface)",
+                            border: "0.5px solid var(--hairline)",
+                            color: "var(--ink-secondary)",
+                          }}
+                        >
+                          <span className="truncate">已安全载入外部登录凭证（已隐藏明文）</span>
+                          <button
+                            type="button"
+                            className="shrink-0 font-medium underline underline-offset-2"
+                            style={{ color: "var(--ink-primary)" }}
+                            onClick={() => {
+                              setManualToken("");
+                              setShowDeepLinkBanner(false);
+                              if (redeemError) setRedeemError(null);
+                            }}
+                          >
+                            切换手动粘贴
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <textarea
+                        rows={4}
+                        value={manualToken}
+                        onChange={(e) => {
+                          setManualToken(e.target.value);
+                          if (redeemError) setRedeemError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            if (manualToken.trim() && !redeeming) {
+                              void submitQrPayload(manualToken);
+                            }
                           }
-                        }
-                      }}
-                      spellCheck={false}
-                      autoComplete="off"
-                      placeholder="粘贴 lindo://qr-login?... 登录口令"
-                      className="w-full flex-1 min-h-0 resize-none rounded-xl px-3.5 py-3 text-[13px] leading-relaxed break-all outline-none"
-                      style={{
-                        backgroundColor: "var(--subtle-surface)",
-                        border: redeemError
-                          ? "0.5px solid var(--error-border)"
-                          : "0.5px solid var(--hairline)",
-                        color: "var(--ink-primary)",
-                      }}
-                    />
+                        }}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="粘贴 lindo://qr-login?... 登录口令"
+                        className="w-full flex-1 min-h-[96px] resize-none rounded-xl px-3.5 py-3 text-[13px] leading-relaxed break-all outline-none"
+                        style={{
+                          backgroundColor: "var(--subtle-surface)",
+                          border: redeemError
+                            ? "0.5px solid var(--error-border)"
+                            : "0.5px solid var(--hairline)",
+                          color: "var(--ink-primary)",
+                        }}
+                      />
+                    )}
 
                     <div
                       role="alert"

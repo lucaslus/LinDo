@@ -333,6 +333,8 @@ for (const blockedAt of ['csrf', 'target']) {
       .replaceAll('$reqIdQuoted', '"test-id"')
       .replaceAll('$uploadTypeQuoted', '"composer"')
       .replaceAll('$hasBrowserSessionCookie', 'true')
+      .replaceAll('$apiKeyQuoted', '""')
+      .replaceAll('$clientIdQuoted', '""')
       .replace(/\$\{JSONObject.quote\((\w+)\)\}/g, (_, key) => JSON.stringify({
         fileName: 'test.txt', mimeType: 'text/plain', initialCachedCsrf: '', currentCsrfOwner: 'test'
       }[key]));

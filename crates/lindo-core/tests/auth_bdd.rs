@@ -31,18 +31,16 @@ fn bdd_missing_browser_t_cookie_never_triggers_false_logout_while_same_session_r
     );
 
     // Invariant 3: Clean single `host_only` rotated `_t` updates persisted token in same session without logout
-    let ffi_rot = dispatch_sync_command(
-        "ug_session_auth_eval_cookie_jar_t",
-        &json!({
-            "persistedT": "tok_persisted_v1",
-            "entries": [{ "value": "tok_rotated_v2", "hostOnly": true }],
-            "hasCurrentUser": true,
-            "expectAuth": false,
-            "accountChangePending": false
-        }),
-    )
-    .unwrap();
-    assert_eq!(ffi_rot, json!({ "RotateTokenInSameSession": "tok_rotated_v2" }));
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_cookie_jar_t_sync(
+            Some("tok_persisted_v1"),
+            &[("tok_rotated_v2".to_string(), true)],
+            true,
+            false,
+            false,
+        ),
+        SessionTokenSyncDecision::RotateTokenInSameSession("tok_rotated_v2".to_string())
+    );
 }
 
 #[test]
@@ -89,41 +87,6 @@ fn bdd_server_session_expiry_ignores_challenges_5xx_unseeded_jar_and_post_login_
     .unwrap();
     assert_eq!(settle_done["decision"], "complete");
     assert_eq!(settle_done["reason"], "rt_rotated_and_settled");
-
-    let scope = "bdd_auth_ffi_scope";
-    dispatch_sync_command("ug_session_auth_note_login", &json!({ "scope": scope, "nowMs": 10_000 }));
-    assert_eq!(
-        dispatch_sync_command(
-            "ug_session_auth_eval_server_expiry",
-            &json!({
-                "scope": scope,
-                "hasCurrentUser": true,
-                "accountChangePending": false,
-                "tokenVerifiedSeeded": true,
-                "httpStatus": 200,
-                "isCfChallenge": false,
-                "confirmedGuestPayload": true,
-                "nowMs": 10_500
-            })
-        ),
-        Some(json!("IgnoreNonAuthoritative"))
-    );
-    assert_eq!(
-        dispatch_sync_command(
-            "ug_session_auth_eval_server_expiry",
-            &json!({
-                "scope": scope,
-                "hasCurrentUser": true,
-                "accountChangePending": false,
-                "tokenVerifiedSeeded": true,
-                "httpStatus": 200,
-                "isCfChallenge": false,
-                "confirmedGuestPayload": true,
-                "nowMs": 30_000
-            })
-        ),
-        Some(json!("ConfirmServerExpired"))
-    );
 }
 
 #[test]
@@ -248,47 +211,87 @@ fn bdd_post_login_burst_guest_hits_within_3s_never_expire_while_spaced_sustained
         ServerSessionExpiryDecision::ConfirmServerExpired
     );
 
-    // Round 6: `ug_session_auth_note_authenticated` sync command resets post-login guest strikes
-    let scope = "bdd_auth_note_authenticated_scope";
+    // Authenticated evidence resets post-login guest strike count back to zero
+    let mut sm_reset = SessionAuthStateMachine::default();
+    sm_reset.note_login_committed(10_000);
     assert_eq!(
-        dispatch_sync_command("ug_session_auth_note_login", &json!({ "scope": scope, "nowMs": 10_000 })),
-        Some(json!(true))
+        sm_reset.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 18_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
     );
-    assert_eq!(
-        dispatch_sync_command(
-            "ug_session_auth_eval_server_expiry",
-            &json!({
-                "scope": scope,
-                "hasCurrentUser": true,
-                "accountChangePending": false,
-                "tokenVerifiedSeeded": true,
-                "httpStatus": 200,
-                "isCfChallenge": false,
-                "confirmedGuestPayload": true,
-                "nowMs": 18_000
-            })
-        ),
-        Some(json!("IgnoreNonAuthoritative"))
-    );
-    assert_eq!(
-        dispatch_sync_command("ug_session_auth_note_authenticated", &json!({ "scope": scope })),
-        Some(json!(true))
-    );
+    sm_reset.note_authenticated_evidence();
     // After authenticated evidence reset, the next spaced guest hit is again strike #1 (ignored)
     assert_eq!(
-        dispatch_sync_command(
-            "ug_session_auth_eval_server_expiry",
-            &json!({
-                "scope": scope,
-                "hasCurrentUser": true,
-                "accountChangePending": false,
-                "tokenVerifiedSeeded": true,
-                "httpStatus": 200,
-                "isCfChallenge": false,
-                "confirmedGuestPayload": true,
-                "nowMs": 20_000
-            })
-        ),
-        Some(json!("IgnoreNonAuthoritative"))
+        sm_reset.evaluate_server_expiry_evidence(true, false, true, 200, false, true, 20_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
     );
+}
+
+#[test]
+fn bdd_sync_host_session_auth_keeps_rust_session_generation_strictly_monotonic() {
+    use lindo_core::bridge::{BridgeEngine, HostSessionAuthSync};
+    use lindo_core::legacy::PersistedState;
+
+    let engine = BridgeEngine::new(PersistedState::default());
+    let g1 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("alice".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_a1".into()),
+        session_generation: Some(5),
+        ..Default::default()
+    });
+    // Switching account bumps Rust generation even if host passes a lower/re-registered generation (0)
+    // AND accepts the host's new epoch (0) so future persist events are not stuck at stale max (5).
+    let g2 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("bob".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_b1".into()),
+        session_generation: Some(0),
+        ..Default::default()
+    });
+    assert!(g2 > g1, "Rust session_generation must never roll backwards (g1={g1}, g2={g2})");
+    assert_eq!(engine.state.lock().unwrap().host_session_generation, Some(0));
+    // Host advancing from 0 -> 1 after bridge recreation also advances Rust generation monotonically
+    let g3 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("bob".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_b2".into()),
+        session_generation: Some(1),
+        ..Default::default()
+    });
+    assert!(g3 > g2, "Host generation advance after reset must advance Rust generation (g2={g2}, g3={g3})");
+    assert_eq!(engine.state.lock().unwrap().host_session_generation, Some(1));
+    // Same-user bridge recreate back to 0 also self-heals `host_session_generation` while bumping Rust gen
+    let g4 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("bob".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_b2".into()),
+        session_generation: Some(0),
+        ..Default::default()
+    });
+    assert!(g4 > g3, "Host reset to 0 must bump Rust generation to prevent ABA (g3={g3}, g4={g4})");
+    assert_eq!(engine.state.lock().unwrap().host_session_generation, Some(0));
+    // Advance host gen to 4, then send a stale same-user non-zero sync (2) -> ignored (not rolled back)
+    let g5 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("bob".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_b3".into()),
+        session_generation: Some(4),
+        ..Default::default()
+    });
+    assert!(g5 > g4);
+    let g6 = engine.sync_host_session_auth(HostSessionAuthSync {
+        scope: Some("bdd_monotonic_gen".into()),
+        username: Some("bob".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_b3".into()),
+        session_generation: Some(2),
+        ..Default::default()
+    });
+    assert_eq!(g6, g5, "Stale same-user non-zero sync must not roll back or spuriously bump");
+    assert_eq!(engine.state.lock().unwrap().host_session_generation, Some(4));
 }

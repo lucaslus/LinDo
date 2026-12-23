@@ -96,13 +96,21 @@ internal fun tagWebViewChallengeBody(status: Int, body: String, cfMitigated: Str
 
 private fun fallbackLooksLikeCloudflareChallengeBody(sample: String): Boolean {
     val lower = sample.lowercase()
-    return lower.contains("cf-turnstile") ||
+    return lower.contains("_cf_chl_opt") ||
+        lower.contains("__cf_chl_tk") ||
+        lower.contains("cf-chl-bypass") ||
+        lower.contains("cdn-cgi/challenge-platform") ||
         lower.contains("challenges.cloudflare.com") ||
-        lower.contains("_cf_chl_opt") ||
+        lower.contains("id=\"challenge-running\"") ||
+        lower.contains("id=\"challenge-stage\"") ||
+        lower.contains("class=\"cf-turnstile\"") ||
+        lower.contains("cf-turnstile") ||
         lower.contains("<title>just a moment") ||
         lower.contains("<title>请稍候") ||
         lower.contains("<title>attention required") ||
-        lower.contains("<title>security check")
+        lower.contains("<title>security check") ||
+        lower.contains("enable javascript and cookies to continue") ||
+        (lower.contains("请稍候") && lower.contains("cloudflare"))
 }
 
 internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {

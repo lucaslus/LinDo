@@ -361,14 +361,15 @@ describe("Notification read-state & 60-page sync refactor", () => {
     const seenCmds: string[] = [];
     invokeMock.mockImplementation(async (cmd: string) => {
       seenCmds.push(cmd);
-      if (cmd === "site_request") {
-        return {
+      if (cmd === "discourse_call") {
+        throw JSON.stringify({
+          code: "challenge",
+          messageZh: "需要完成站点安全验证",
           status: 403,
+          retryable: true,
           isChallenge: true,
           isUnauthenticated: false,
-          body: "<!--lindo-cf-challenge--><html>Just a moment</html>",
-          diag: { verifyAttempted: false, verifyCooldownMs: 0 },
-        };
+        });
       }
       if (cmd === "site_verify") {
         return true;
@@ -384,6 +385,6 @@ describe("Notification read-state & 60-page sync refactor", () => {
       })
     ).rejects.toBeInstanceOf(SiteError);
 
-    expect(seenCmds).toEqual(["site_request"]);
+    expect(seenCmds).toEqual(["discourse_call"]);
   });
 });

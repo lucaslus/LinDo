@@ -2187,8 +2187,10 @@ private class LinDoOverlayState {
     var showAppIconPage by mutableStateOf(false)
     var showAuthSheet by mutableStateOf(false)
     var qrLoginSheetMode by mutableStateOf<QrLoginMode?>(null)
+    var qrLoginDeepLinkToken by mutableStateOf<String?>(null)
     var authStatusHint by mutableStateOf<String?>(null)
     var showSiteVerifySheet by mutableStateOf(false)
+    var siteVerifyFromReadingSyncPill by mutableStateOf(false)
     var lastSiteVerifiedAtMs by mutableStateOf<Long?>(null)
     var verificationFeedbackNotice by mutableStateOf<String?>(null)
     var delayedVerifyPill by mutableStateOf(false)
@@ -2715,6 +2717,7 @@ internal fun LinDoApp(
     val verifyWaiters = remember { mutableSetOf<(VerificationDialogResult) -> Unit>() }
     fun isVerificationModalOpen(): Boolean =
         overlays.showSiteVerifySheet ||
+            PlatformSessionRecovery.isBridgeModalVisible?.invoke() == true ||
             overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION } == true
     LaunchedEffect(overlays.activeWebLoginUrl, overlays.showSiteVerifySheet) {
         if (overlays.activeWebLoginUrl != null || overlays.showSiteVerifySheet) {
@@ -2828,10 +2831,12 @@ internal fun LinDoApp(
             PlatformSessionRecovery.preferredVerifyPageUrl =
                 do_.linux.lindo.core.network.AndroidVerificationEnginePolicy.resolveExplicitVerifyPageUrl(trimmed)
             overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
+            overlays.siteVerifyFromReadingSyncPill = false
             overlays.showSiteVerifySheet = true
         } else if (isSiteRecovery) {
             PlatformSessionRecovery.preferredVerifyPageUrl = null
             overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
+            overlays.siteVerifyFromReadingSyncPill = false
             overlays.showSiteVerifySheet = true
         } else if (hasEmbeddedWebLogin) {
             cancelPendingVerifyModalIfAny()
@@ -2839,6 +2844,7 @@ internal fun LinDoApp(
         } else {
             val normalized = trimmed.trimEnd('/')
             if (normalized.equals("https://linux.do", ignoreCase = true)) {
+                overlays.siteVerifyFromReadingSyncPill = false
                 overlays.showSiteVerifySheet = true
             } else {
                 UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(url)
@@ -2880,6 +2886,7 @@ internal fun LinDoApp(
     fun openQrLoginInstead() {
         UserApiKeyAuthManager.cancelPendingBrowserAuthorization()
         overlays.authStatusHint = null
+        overlays.qrLoginDeepLinkToken = null
         overlays.qrLoginSheetMode = QrLoginMode.REDEEM
     }
 
@@ -2999,6 +3006,7 @@ internal fun LinDoApp(
         overlays.showPrivateMessagesSheet = false
         overlays.pmStart = null
         overlays.qrLoginSheetMode = null
+        overlays.qrLoginDeepLinkToken = null
         overlays.pmInitialRecipient = null
         overlays.pmInitialDraft = null
         overlays.inspectedUsername = null
@@ -3995,6 +4003,7 @@ internal fun LinDoApp(
             siteVerificationRestoreVersion++
         }
         PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume = {
+            PlatformSessionRecovery.onDismissBridgeModal?.invoke()
             if (overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
                 do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION || overlays.showSiteVerifySheet || verifyWaiters.isNotEmpty()) {
                 if (overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
@@ -4918,6 +4927,14 @@ internal fun LinDoApp(
         }
     }
 
+    val pendingIncomingQrUri by do_.linux.lindo.core.links.PlatformDeepLinkBridge.pendingIncomingQrLoginUri.collectAsState()
+    LaunchedEffect(pendingIncomingQrUri) {
+        val rawQr = pendingIncomingQrUri ?: return@LaunchedEffect
+        val consumed = do_.linux.lindo.core.links.PlatformDeepLinkBridge.consumeQrLogin(rawQr) ?: return@LaunchedEffect
+        overlays.qrLoginDeepLinkToken = consumed
+        overlays.qrLoginSheetMode = QrLoginMode.REDEEM
+    }
+
     LaunchedEffect(feed.activeTopicSummary?.id, feed.currentTab, feed.mobileShowingDetail, isWideLayout) {
         val target = guestReturn.waiting ?: guestReturn.ready ?: return@LaunchedEffect
         if (target.topic != feed.activeTopicSummary?.id || feed.currentTab != MainTab.HOME || (!feed.mobileShowingDetail && !isWideLayout)) {
@@ -5330,10 +5347,13 @@ internal fun LinDoApp(
         }
     }
 
-    val verificationActive = overlays.showSiteVerifySheet || overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true
+    val verificationActive = overlays.showSiteVerifySheet ||
+        overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true ||
+        PlatformSessionRecovery.isBridgeModalVisible?.invoke() == true
     SideEffect {
         PlatformSessionRecovery.verifying = verificationActive
         PlatformSessionRecovery.cancelVerification = {
+            PlatformSessionRecovery.onDismissBridgeModal?.invoke()
             overlays.showSiteVerifySheet = false
             if (overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true) closeWebPage()
         }
@@ -5387,9 +5407,10 @@ internal fun LinDoApp(
                 }
                 val showVerifyAttentionPill = do_.linux.lindo.core.network.NetworkPolicyEngine.verifyAttentionNeeded
                 val forumStage = PlatformSessionRecovery.forumConnection.stage
-                val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || overlays.delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null && !authCompleting
+                val bridgeModalOpen = PlatformSessionRecovery.isBridgeModalVisible?.invoke() == true
+                val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || overlays.delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !overlays.showSiteVerifySheet && !bridgeModalOpen && overlays.activeWebLoginUrl == null && !authCompleting
                 val showReadingSyncPill = isAuthorized && do_.linux.lindo.core.network.NetworkPolicyEngine.readingSyncVerifyNeeded &&
-                    !showVerificationStatus && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null && !authCompleting
+                    !showVerificationStatus && !overlays.showSiteVerifySheet && !bridgeModalOpen && overlays.activeWebLoginUrl == null && !authCompleting
                 val activeExpiredUser = sessionExpiredBannerUser?.takeIf {
                     !isAuthorized && !overlays.showAuthSheet && overlays.activeWebLoginUrl == null && overlays.guestLoginPrompt == null
                 }
@@ -5579,7 +5600,10 @@ internal fun LinDoApp(
                                     overlays.showBadgesCenterSheet = true
                                 },
                                 onOpenAuthSheet = ::openAccountManagement,
-                                onGenerateQrLogin = { overlays.qrLoginSheetMode = QrLoginMode.GENERATE },
+                                onGenerateQrLogin = {
+                                    overlays.qrLoginDeepLinkToken = null
+                                    overlays.qrLoginSheetMode = QrLoginMode.GENERATE
+                                },
                                 onScanQrLogin = ::openQrLoginInstead,
                                 onOpenWebUrl = { openSmartUrl(it) },
                                 onRequestLogin = ::showLoginOptions,
@@ -19466,11 +19490,13 @@ internal fun SiteVerificationSheet(
     restoreVersionProvider: () -> Int,
     onOpenBrowserVerify: () -> Unit,
     onRetryVerified: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onCloseQuietly: () -> Unit = onDismiss
 ) {
     val getRestoreVersion by rememberUpdatedState(restoreVersionProvider)
     val verified by rememberUpdatedState(onRetryVerified)
     val dismiss by rememberUpdatedState(onDismiss)
+    val closeQuietly by rememberUpdatedState(onCloseQuietly)
     val openWeb by rememberUpdatedState(onOpenBrowserVerify)
     LaunchedEffect(Unit) {
         PlatformSessionRecovery.verificationMessage = null
@@ -19480,14 +19506,18 @@ internal fun SiteVerificationSheet(
             val handler = PlatformSessionRecovery.verifySession
             if (handler == null) openWeb()
             else if (handler()) verified(versionBeforeVerify)
-            // The modal has already handled OriginReachedWithoutChallenge. Treating
-            // its false result as another dismissal would immediately re-arm the pill.
+            // C5: When OriginReachedWithoutChallenge already bumped manualRetryVersion, STILL close
+            // `overlays.showSiteVerifySheet` via `closeQuietly()` (without re-arming the pill or
+            // setting an error notice) so the sheet state NEVER sticks at `true`!
             else if (retryBeforeVerify == PlatformSessionRecovery.manualRetryVersion) dismiss()
+            else closeQuietly()
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) {
             if (retryBeforeVerify == PlatformSessionRecovery.manualRetryVersion) {
                 PlatformSessionRecovery.verificationMessage = "连接未完成，请重试"
                 dismiss()
+            } else {
+                closeQuietly()
             }
         }
     }
@@ -28468,7 +28498,10 @@ private fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverl
                         PlatformSessionRecovery.verifyPillVisible = false
                         overlays.delayedVerifyPill = false
                         val customExpand = PlatformSessionRecovery.onExpandVerifyPill
-                        if (customExpand != null) {
+                        if (PlatformSessionRecovery.verifySession != null) {
+                            overlays.siteVerifyFromReadingSyncPill = false
+                            overlays.showSiteVerifySheet = true
+                        } else if (customExpand != null) {
                             overlays.openingVerifyModal = true
                             scope.launch {
                                 kotlinx.coroutines.delay(1_200L)
@@ -28478,6 +28511,7 @@ private fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverl
                         } else if (hasEmbeddedWebLogin) {
                             openEmbeddedPage("https://linux.do/challenge#lindo-verify")
                         } else {
+                            overlays.siteVerifyFromReadingSyncPill = false
                             overlays.showSiteVerifySheet = true
                         }
                     }
@@ -28556,7 +28590,10 @@ private fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverl
                 PlatformWebLoginHost.armOneShotForceRefresh(true)
                 do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
                 val customExpand = PlatformSessionRecovery.onExpandVerifyPill
-                if (customExpand != null) {
+                if (PlatformSessionRecovery.verifySession != null) {
+                    overlays.siteVerifyFromReadingSyncPill = true
+                    overlays.showSiteVerifySheet = true
+                } else if (customExpand != null) {
                     overlays.openingVerifyModal = true
                     scope.launch {
                         kotlinx.coroutines.delay(1_200L)
@@ -28566,6 +28603,7 @@ private fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverl
                 } else if (hasEmbeddedWebLogin) {
                     openEmbeddedPage("https://linux.do/challenge#lindo-verify")
                 } else {
+                    overlays.siteVerifyFromReadingSyncPill = true
                     overlays.showSiteVerifySheet = true
                 }
             },
@@ -29361,6 +29399,7 @@ private fun LinDoAuthAndWebOverlays(
             },
             onGenerateQrLogin = {
                 overlays.showAuthSheet = false
+                overlays.qrLoginDeepLinkToken = null
                 overlays.qrLoginSheetMode = QrLoginMode.GENERATE
             },
             onLogout = {
@@ -29385,18 +29424,25 @@ private fun LinDoAuthAndWebOverlays(
             },
             onRetryVerified = { versionBeforeVerify ->
                 overlays.showSiteVerifySheet = false
+                overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 PlatformSessionRecovery.verifying = false
                 PlatformSessionRecovery.verifyPillVisible = false
                 do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                 do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+                do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                do_.linux.lindo.core.network.NetworkPolicyEngine.resetReadingSyncChallengeState()
+                do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
                 if (verifyWaiters.isEmpty()) {
                     do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                 }
                 LinuxDoRepository.clearChallengeCooldown()
                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                LinuxDoRepository.drainPendingNotificationReadsAsync()
+                LinuxDoRepository.drainPendingChatReadsAsync()
                 overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
                 overlays.verificationFeedbackNotice = "安全验证已刷新"
                 if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
@@ -29405,13 +29451,26 @@ private fun LinDoAuthAndWebOverlays(
                 }
             },
             onDismiss = {
+                val fromReadingSyncOnly = overlays.siteVerifyFromReadingSyncPill &&
+                    !do_.linux.lindo.core.network.NetworkPolicyEngine.verifyAttentionNeeded
                 overlays.showSiteVerifySheet = false
+                overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.Dismissed)
                 PlatformSessionRecovery.verifying = false
-                do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
-                PlatformSessionRecovery.verifyPillVisible = true
+                do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                if (!fromReadingSyncOnly) {
+                    do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
+                    PlatformSessionRecovery.verifyPillVisible = true
+                }
                 overlays.verificationFeedbackNotice = PlatformSessionRecovery.verificationMessage?.takeIf { it.isNotBlank() }
+            },
+            onCloseQuietly = {
+                overlays.showSiteVerifySheet = false
+                overlays.siteVerifyFromReadingSyncPill = false
+                PlatformSessionRecovery.preferredVerifyPageUrl = null
+                PlatformSessionRecovery.verifying = false
+                do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
             }
         )
     }
@@ -29429,22 +29488,25 @@ private fun LinDoAuthAndWebOverlays(
 
     overlays.qrLoginSheetMode?.let { initialQrMode ->
         val provider = currentUser?.username?.takeIf { isAuthorized && initialQrMode == QrLoginMode.GENERATE }
-        key(initialQrMode, provider) {
+        key(initialQrMode, provider, overlays.qrLoginDeepLinkToken) {
             QrLoginSheet(
                 isAuthorized = isAuthorized,
                 username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
                 avatarTemplate = fullUserProfile?.avatarTemplate ?: currentUser?.avatarTemplate,
                 animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
                 initialMode = initialQrMode,
+                initialToken = overlays.qrLoginDeepLinkToken,
                 onDismiss = {
                     guestReturn.clear()
                     overlays.qrLoginSheetMode = null
+                    overlays.qrLoginDeepLinkToken = null
                     if (SavedAccounts.adding) {
                         scope.launch { runCatching { SavedAccounts.cancelAdd() } }
                     }
                 },
                 onAccepted = {
                     overlays.qrLoginSheetMode = null
+                    overlays.qrLoginDeepLinkToken = null
                     overlays.showAuthSheet = false
                     overlays.showSiteVerifySheet = false
                     overlays.guestLoginPrompt = null

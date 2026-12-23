@@ -84,6 +84,7 @@ export class ScreenTrackController {
   private queue: QueuedTimingBatch[] = [];
   private inFlight = false;
   private queueGeneration = 0;
+  private accountResetGeneration = 0;
   private consecutiveFailures = 0;
   private blockSendingUntilMs = 0;
   private readonly autoDrainEnabled: boolean;
@@ -163,6 +164,7 @@ export class ScreenTrackController {
     }
     if (this.accountOwnerKey !== null && nextOwner !== this.accountOwnerKey) {
       this.queueGeneration++;
+      this.accountResetGeneration++;
       this.clearAutoDrainTimer();
       this.lastFlushMs = null;
       this.lastSentAtMs = 0;
@@ -491,6 +493,7 @@ export class ScreenTrackController {
 
   resetAll(): void {
     this.queueGeneration++;
+    this.accountResetGeneration++;
     this.clearAutoDrainTimer();
     this.lastFlushMs = null;
     this.lastSentAtMs = 0;
@@ -542,18 +545,31 @@ export class ScreenTrackController {
     }
   }
 
-  private mergeBatchInMemory(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
+  private mergeBatchInMemory(
+    topicId: number,
+    topicTimeMs: number,
+    timings: Map<number, number>,
+    retries = 0,
+    isRequeue = false
+  ): void {
     const existing = this.queue.find((q) => q.topicId === topicId);
     if (existing) {
       existing.retries = Math.max(existing.retries, retries);
       existing.topicTimeMs = Math.min(
         MAX_TRACKING_TIME_PER_POST_MS,
-        existing.topicTimeMs + topicTimeMs
+        isRequeue
+          ? Math.max(existing.topicTimeMs, topicTimeMs)
+          : existing.topicTimeMs + topicTimeMs
       );
       for (const [postNum, ms] of timings.entries()) {
         existing.timings.set(
           postNum,
-          Math.min(MAX_TRACKING_TIME_PER_POST_MS, (existing.timings.get(postNum) ?? 0) + ms)
+          Math.min(
+            MAX_TRACKING_TIME_PER_POST_MS,
+            isRequeue
+              ? Math.max(existing.timings.get(postNum) ?? 0, ms)
+              : (existing.timings.get(postNum) ?? 0) + ms
+          )
         );
       }
       return;
@@ -632,6 +648,8 @@ export class ScreenTrackController {
           curNow - this.lastActivityMs <= PAUSE_UNLESS_SCROLLED_MS;
 
         const generation = this.queueGeneration;
+        const sentResetGen = this.accountResetGeneration;
+        const sentOwner = this.accountOwnerKey;
         let outcome: TimingSendOutcome;
         try {
           outcome = await this.sendBatch({
@@ -644,7 +662,27 @@ export class ScreenTrackController {
           outcome = "retryable";
         }
 
-        if (generation !== this.queueGeneration) break;
+        if (generation !== this.queueGeneration) {
+          // M14: Restore in-flight `headEntries` whenever the SAME account is still active
+          // (covering both still-paused and quick pause -> resume before sendBatch resolves),
+          // without double-counting dwell time. Never leak across account switch / resetAll().
+          if (
+            outcome !== "ok" &&
+            outcome !== "drop" &&
+            sentResetGen === this.accountResetGeneration &&
+            this.accountOwnerKey === sentOwner
+          ) {
+            this.mergeBatchInMemory(
+              batch.topicId,
+              Math.max(100, Math.round(batch.topicTimeMs)),
+              new Map(headEntries),
+              batch.retries,
+              true
+            );
+            this.persistQueueToDisk();
+          }
+          break;
+        }
         if (typeof outcome === "object") {
           this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, this.nowFn() + outcome.deferMs);
           // Only an actual rejection consumes a retry. Local gates send no HTTP.

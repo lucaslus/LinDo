@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -262,11 +263,18 @@ static napi_value GetStatusJson(napi_env env, napi_callback_info /*info*/) {
 namespace {
 
 std::mutex g_core_tsfn_mutex;
+std::atomic<uint64_t> g_core_webview_gen{1};
+std::atomic<uint64_t> g_core_host_gen{1};
+std::atomic<uint64_t> g_core_active_host_gen{1};
 napi_threadsafe_function g_core_event_tsfn = nullptr;
 napi_threadsafe_function g_core_open_url_tsfn = nullptr;
+uint64_t g_core_staging_host_gen = 0;
+napi_threadsafe_function g_core_staging_event_tsfn = nullptr;
+napi_threadsafe_function g_core_staging_open_url_tsfn = nullptr;
 napi_threadsafe_function g_core_webview_tsfn = nullptr;
 
 struct CoreEventPayload {
+    uint64_t gen = 0;
     uint64_t call_id = 0;
     bool has_event = false;
     std::string event_or_error;
@@ -274,10 +282,12 @@ struct CoreEventPayload {
 };
 
 struct CoreOpenUrlPayload {
+    uint64_t gen = 0;
     std::string url;
 };
 
 struct CoreWebViewPayload {
+    uint64_t gen = 0;
     uint64_t req_id = 0;
     std::string method;
     std::string params_json;
@@ -301,7 +311,10 @@ uint64_t ReadUInt64Arg(napi_env env, napi_value value) {
         return static_cast<uint64_t>(signed_val);
     }
     double dbl_val = 0.0;
-    if (napi_get_value_double(env, value, &dbl_val) == napi_ok && dbl_val >= 0.0) {
+    if (napi_get_value_double(env, value, &dbl_val) == napi_ok &&
+        std::isfinite(dbl_val) &&
+        dbl_val >= 0.0 &&
+        dbl_val < 18446744073709551616.0) {
         return static_cast<uint64_t>(dbl_val);
     }
     return 0ULL;
@@ -309,34 +322,52 @@ uint64_t ReadUInt64Arg(napi_env env, napi_value value) {
 
 void ReleaseTsfnUnlocked(napi_threadsafe_function tsfn) {
     if (tsfn != nullptr) {
-        napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
+        // M3: Use `napi_tsfn_release` instead of `napi_tsfn_abort` so already-queued
+        // CallCore*Js items drain cleanly on the JS thread and free their unique_ptr payloads.
+        napi_release_threadsafe_function(tsfn, napi_tsfn_release);
     }
 }
 
 void CleanupCoreTsfns(void* /*arg*/) {
     // Unregister the WebView executor FIRST so Rust drains pending calls and marks
-    // `has_webview_executor() == false` before the N-API TSFNs are aborted.
+    // `has_webview_executor() == false` before the N-API TSFNs are released.
     lindo_core_register_webview_executor(nullptr, nullptr);
     napi_threadsafe_function old_event = nullptr;
     napi_threadsafe_function old_open_url = nullptr;
+    napi_threadsafe_function old_staging_event = nullptr;
+    napi_threadsafe_function old_staging_open_url = nullptr;
     napi_threadsafe_function old_webview = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
         old_event = g_core_event_tsfn;
         old_open_url = g_core_open_url_tsfn;
+        old_staging_event = g_core_staging_event_tsfn;
+        old_staging_open_url = g_core_staging_open_url_tsfn;
         old_webview = g_core_webview_tsfn;
         g_core_event_tsfn = nullptr;
         g_core_open_url_tsfn = nullptr;
+        g_core_staging_host_gen = 0;
+        g_core_staging_event_tsfn = nullptr;
+        g_core_staging_open_url_tsfn = nullptr;
         g_core_webview_tsfn = nullptr;
+        uint64_t next_host = g_core_host_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+        g_core_active_host_gen.store(next_host, std::memory_order_release);
+        g_core_webview_gen.fetch_add(1, std::memory_order_acq_rel);
     }
     ReleaseTsfnUnlocked(old_event);
     ReleaseTsfnUnlocked(old_open_url);
+    ReleaseTsfnUnlocked(old_staging_event);
+    ReleaseTsfnUnlocked(old_staging_open_url);
     ReleaseTsfnUnlocked(old_webview);
 }
 
 void CallCoreEventJs(napi_env env, napi_value js_cb, void* /*context*/, void* data) {
     std::unique_ptr<CoreEventPayload> item(static_cast<CoreEventPayload*>(data));
     if (env == nullptr || js_cb == nullptr || !item) {
+        return;
+    }
+    // M3: Drop drained stale events from prior host generations after CleanupCoreTsfns / restart.
+    if (item->gen != g_core_active_host_gen.load(std::memory_order_acquire)) {
         return;
     }
     napi_value undef = nullptr;
@@ -358,6 +389,10 @@ void CallCoreOpenUrlJs(napi_env env, napi_value js_cb, void* /*context*/, void* 
     if (env == nullptr || js_cb == nullptr || !item) {
         return;
     }
+    // M3: Drop drained stale open-url callbacks from prior host generations.
+    if (item->gen != g_core_active_host_gen.load(std::memory_order_acquire)) {
+        return;
+    }
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
 
@@ -369,6 +404,11 @@ void CallCoreOpenUrlJs(napi_env env, napi_value js_cb, void* /*context*/, void* 
 void CallCoreWebViewJs(napi_env env, napi_value js_cb, void* /*context*/, void* data) {
     std::unique_ptr<CoreWebViewPayload> item(static_cast<CoreWebViewPayload*>(data));
     if (env == nullptr || js_cb == nullptr || !item) {
+        return;
+    }
+    // M3: Drop any drained pre-unregister command so a late `show` / `evaluate` never executes
+    // against a newer executor generation after `napi_tsfn_release`.
+    if (item->gen != g_core_webview_gen.load(std::memory_order_acquire)) {
         return;
     }
     napi_value undef = nullptr;
@@ -383,34 +423,53 @@ void CallCoreWebViewJs(napi_env env, napi_value js_cb, void* /*context*/, void* 
 }
 
 void OnCoreEvent(
-    void* /*user_ctx*/,
+    void* user_ctx,
     uint64_t call_id,
     const char* event_or_error_utf8,
     const char* payload_json_utf8) {
+    const uint64_t cb_gen = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user_ctx));
     std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-    if (g_core_event_tsfn == nullptr) {
+    napi_threadsafe_function target_tsfn = nullptr;
+    if (cb_gen != 0 && cb_gen == g_core_active_host_gen.load(std::memory_order_acquire)) {
+        target_tsfn = g_core_event_tsfn;
+    } else if (cb_gen != 0 && cb_gen == g_core_staging_host_gen) {
+        target_tsfn = g_core_staging_event_tsfn;
+    }
+    if (target_tsfn == nullptr) {
         return;
     }
     auto* payload = new CoreEventPayload();
+    payload->gen = cb_gen;
     payload->call_id = call_id;
     if (event_or_error_utf8 != nullptr) {
         payload->has_event = true;
         payload->event_or_error = event_or_error_utf8;
     }
     payload->payload_json = payload_json_utf8 != nullptr ? payload_json_utf8 : "null";
-    if (napi_call_threadsafe_function(g_core_event_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
+    if (napi_call_threadsafe_function(target_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
         delete payload;
     }
 }
 
-int32_t OnCoreOpenUrl(void* /*user_ctx*/, const char* url_utf8) {
+int32_t OnCoreOpenUrl(void* user_ctx, const char* url_utf8) {
+    if (url_utf8 == nullptr) {
+        return -1;
+    }
+    const uint64_t cb_gen = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user_ctx));
     std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-    if (g_core_open_url_tsfn == nullptr || url_utf8 == nullptr) {
+    napi_threadsafe_function target_tsfn = nullptr;
+    if (cb_gen != 0 && cb_gen == g_core_active_host_gen.load(std::memory_order_acquire)) {
+        target_tsfn = g_core_open_url_tsfn;
+    } else if (cb_gen != 0 && cb_gen == g_core_staging_host_gen) {
+        target_tsfn = g_core_staging_open_url_tsfn;
+    }
+    if (target_tsfn == nullptr) {
         return -1;
     }
     auto* payload = new CoreOpenUrlPayload();
+    payload->gen = cb_gen;
     payload->url = url_utf8;
-    if (napi_call_threadsafe_function(g_core_open_url_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
+    if (napi_call_threadsafe_function(target_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
         delete payload;
         return -1;
     }
@@ -418,16 +477,19 @@ int32_t OnCoreOpenUrl(void* /*user_ctx*/, const char* url_utf8) {
 }
 
 void OnCoreWebViewCommand(
-    void* /*user_ctx*/,
+    void* user_ctx,
     uint64_t req_id,
     const char* method_utf8,
     const char* params_json_utf8,
     uint64_t timeout_ms) {
+    const uint64_t cb_gen = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user_ctx));
     std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-    if (g_core_webview_tsfn == nullptr) {
+    const uint64_t active_gen = g_core_webview_gen.load(std::memory_order_acquire);
+    if (g_core_webview_tsfn == nullptr || cb_gen != active_gen) {
         return;
     }
     auto* payload = new CoreWebViewPayload();
+    payload->gen = cb_gen;
     payload->req_id = req_id;
     payload->method = method_utf8 != nullptr ? method_utf8 : "";
     payload->params_json = params_json_utf8 != nullptr ? params_json_utf8 : "{}";
@@ -501,44 +563,61 @@ static napi_value StartCore(napi_env env, napi_callback_info info) {
             ReleaseTsfnUnlocked(open_url_tsfn);
             rc = -1;
         } else {
-            napi_threadsafe_function old_event = nullptr;
-            napi_threadsafe_function old_open_url = nullptr;
+            // M3 (Round 13): Allocate a strictly monotonic host generation (never rolled back)
+            // and stage the incoming TSFNs without disturbing the live active TSFNs until
+            // `lindo_core_start` returns (after Rust has quiesced all prior-gen callbacks).
+            const uint64_t next_gen = g_core_host_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            napi_threadsafe_function displaced_staging_event = nullptr;
+            napi_threadsafe_function displaced_staging_open_url = nullptr;
             {
                 std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-                old_event = g_core_event_tsfn;
-                old_open_url = g_core_open_url_tsfn;
-                g_core_event_tsfn = event_tsfn;
-                g_core_open_url_tsfn = open_url_tsfn;
+                displaced_staging_event = g_core_staging_event_tsfn;
+                displaced_staging_open_url = g_core_staging_open_url_tsfn;
+                g_core_staging_host_gen = next_gen;
+                g_core_staging_event_tsfn = event_tsfn;
+                g_core_staging_open_url_tsfn = open_url_tsfn;
             }
+            ReleaseTsfnUnlocked(displaced_staging_event);
+            ReleaseTsfnUnlocked(displaced_staging_open_url);
+
             rc = lindo_core_start(
                 data_dir.c_str(),
                 version.c_str(),
-                nullptr,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(next_gen)),
                 OnCoreEvent,
                 open_url_tsfn != nullptr ? OnCoreOpenUrl : nullptr);
             if (rc < 0) {
-                // Restore prior live TSFNs before releasing the failed new ones so an invalid
-                // or re-entrant StartCore call never tears down working callbacks.
+                // Active TSFNs & `g_core_active_host_gen` were NEVER disturbed or rolled back.
                 napi_threadsafe_function fail_event = nullptr;
                 napi_threadsafe_function fail_open_url = nullptr;
                 {
                     std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
-                    if (g_core_event_tsfn == event_tsfn) {
-                        fail_event = g_core_event_tsfn;
-                        g_core_event_tsfn = old_event;
-                        old_event = nullptr;
-                    }
-                    if (g_core_open_url_tsfn == open_url_tsfn) {
-                        fail_open_url = g_core_open_url_tsfn;
-                        g_core_open_url_tsfn = old_open_url;
-                        old_open_url = nullptr;
+                    if (g_core_staging_host_gen == next_gen) {
+                        fail_event = g_core_staging_event_tsfn;
+                        fail_open_url = g_core_staging_open_url_tsfn;
+                        g_core_staging_host_gen = 0;
+                        g_core_staging_event_tsfn = nullptr;
+                        g_core_staging_open_url_tsfn = nullptr;
                     }
                 }
                 ReleaseTsfnUnlocked(fail_event);
                 ReleaseTsfnUnlocked(fail_open_url);
-                ReleaseTsfnUnlocked(old_event);
-                ReleaseTsfnUnlocked(old_open_url);
             } else {
+                napi_threadsafe_function old_event = nullptr;
+                napi_threadsafe_function old_open_url = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
+                    if (g_core_staging_host_gen == next_gen) {
+                        old_event = g_core_event_tsfn;
+                        old_open_url = g_core_open_url_tsfn;
+                        g_core_event_tsfn = g_core_staging_event_tsfn;
+                        g_core_open_url_tsfn = g_core_staging_open_url_tsfn;
+                        g_core_active_host_gen.store(next_gen, std::memory_order_release);
+                        g_core_staging_host_gen = 0;
+                        g_core_staging_event_tsfn = nullptr;
+                        g_core_staging_open_url_tsfn = nullptr;
+                    }
+                }
                 ReleaseTsfnUnlocked(old_event);
                 ReleaseTsfnUnlocked(old_open_url);
             }
@@ -562,6 +641,20 @@ static napi_value InvokeCore(napi_env env, napi_callback_info info) {
             args_json = "{}";
         }
         rc = lindo_core_invoke(call_id, cmd.c_str(), args_json.c_str());
+    }
+    napi_value out = nullptr;
+    napi_create_int32(env, rc, &out);
+    return out;
+}
+
+static napi_value CancelCore(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t rc = 0;
+    if (argc >= 1 && args[0] != nullptr) {
+        uint64_t call_id = ReadUInt64Arg(env, args[0]);
+        rc = lindo_core_cancel(call_id);
     }
     napi_value out = nullptr;
     napi_create_int32(env, rc, &out);
@@ -617,32 +710,43 @@ static napi_value RegisterCoreWebViewExecutor(napi_env env, napi_callback_info i
     napi_threadsafe_function wv_tsfn = argc >= 1
         ? CreateTsfn(env, args[0], "lindo_core_webview", CallCoreWebViewJs)
         : nullptr;
+    // M3: Quiesce all prior-generation Rust callbacks FIRST while the old TSFN/gen is still
+    // intact so a pre-unregister command can NEVER stamp the incoming generation.
+    int32_t quiesce_rc = lindo_core_register_webview_executor(nullptr, nullptr);
+    if (quiesce_rc < 0) {
+        ReleaseTsfnUnlocked(wv_tsfn);
+        napi_value out = nullptr;
+        napi_create_int32(env, quiesce_rc, &out);
+        return out;
+    }
     napi_threadsafe_function old_wv = nullptr;
+    uint64_t next_gen = 0;
     {
         std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
         old_wv = g_core_webview_tsfn;
         g_core_webview_tsfn = wv_tsfn;
+        next_gen = g_core_webview_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
     }
-    int32_t rc = lindo_core_register_webview_executor(
-        nullptr,
-        wv_tsfn != nullptr ? OnCoreWebViewCommand : nullptr);
+    int32_t rc = 0;
+    if (wv_tsfn != nullptr) {
+        rc = lindo_core_register_webview_executor(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(next_gen)),
+            OnCoreWebViewCommand);
+    }
     if (rc < 0) {
-        // Restore prior live TSFN before releasing the failed new one so a re-entrant (-4)
-        // or rejected registration never tears down the working WebView executor channel.
         napi_threadsafe_function fail_wv = nullptr;
         {
             std::lock_guard<std::mutex> lock(g_core_tsfn_mutex);
             if (g_core_webview_tsfn == wv_tsfn) {
                 fail_wv = g_core_webview_tsfn;
-                g_core_webview_tsfn = old_wv;
-                old_wv = nullptr;
+                g_core_webview_tsfn = nullptr;
+                // Strictly advance generation forward on failure (never roll back to prev_gen).
+                g_core_webview_gen.fetch_add(1, std::memory_order_acq_rel);
             }
         }
         ReleaseTsfnUnlocked(fail_wv);
-        ReleaseTsfnUnlocked(old_wv);
-    } else {
-        ReleaseTsfnUnlocked(old_wv);
     }
+    ReleaseTsfnUnlocked(old_wv);
     napi_value out = nullptr;
     napi_create_int32(env, rc, &out);
     return out;
@@ -688,6 +792,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "callCoreSync", nullptr, CallCoreSync, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "startCore", nullptr, StartCore, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "invokeCore", nullptr, InvokeCore, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "cancelCore", nullptr, CancelCore, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCoreForeground", nullptr, SetCoreForeground, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyCoreUiActivity", nullptr, NotifyCoreUiActivity, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyCoreNetworkChanged", nullptr, NotifyCoreNetworkChanged, nullptr, nullptr, nullptr, napi_default, nullptr },

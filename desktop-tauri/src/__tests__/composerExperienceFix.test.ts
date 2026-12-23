@@ -306,21 +306,24 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
         savedLocalCalls.push(args.draft);
         return {};
       }
-      if (cmd === "site_request" && args.method === "GET" && String(args.url).includes("/drafts/new_topic.json")) {
-        return jsonResponse({
-          draft: JSON.stringify({
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return {
+          sequence: 9,
+          draft: {
+            draftKey: "new_topic",
+            sequence: 9,
             action: "createTopic",
+            actionCode: "NEW_TOPIC",
             title: "另一台设备的云端草稿",
-            reply: "云端更新的正文",
+            raw: "云端更新的正文",
             categoryId: 4,
             tags: ["开源推广"],
-          }),
-          draft_sequence: 9,
-        });
+          },
+        };
       }
-      if (cmd === "site_request" && args.method === "POST" && String(args.url).endsWith("/drafts.json")) {
-        savedCloudPayloads.push(args.form);
-        return jsonResponse({ draft_sequence: 10 });
+      if (cmd === "discourse_call" && args?.op === "save_cloud_draft") {
+        savedCloudPayloads.push(args.params);
+        return { draftSequence: 10 };
       }
       return jsonResponse({ results: [] });
     });
@@ -367,7 +370,7 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(el.textContent).not.toContain("保存草稿？");
-    expect(savedCloudPayloads.some((f) => f.sequence === "9" && String(f.data).includes("本机编辑的正文内容"))).toBe(true);
+    expect(savedCloudPayloads.some((p) => p.sequence === 9 && String(p.replyRaw).includes("本机编辑的正文内容"))).toBe(true);
     expect(savedLocalCalls.some((d) => d?.sequence === 10)).toBe(true);
   });
 

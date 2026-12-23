@@ -43,6 +43,7 @@ object AndroidDeepLinkPolicy {
  */
 object PlatformDeepLinkBridge {
     val pendingIncomingDeepLinkUrl = MutableStateFlow<String?>(null)
+    val pendingIncomingQrLoginUri = MutableStateFlow<String?>(null)
 
     fun publish(rawUri: String?): Boolean {
         val route = AndroidDeepLinkPolicy.extractInAppRouteUrl(rawUri) ?: return false
@@ -54,6 +55,19 @@ object PlatformDeepLinkBridge {
         val current = pendingIncomingDeepLinkUrl.value ?: return null
         if (expected != null && current != expected) return null
         pendingIncomingDeepLinkUrl.compareAndSet(current, null)
+        return current
+    }
+
+    fun publishQrLogin(rawUri: String?): Boolean {
+        val clean = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        pendingIncomingQrLoginUri.value = clean
+        return true
+    }
+
+    fun consumeQrLogin(expected: String? = null): String? {
+        val current = pendingIncomingQrLoginUri.value ?: return null
+        if (expected != null && current != expected) return null
+        pendingIncomingQrLoginUri.compareAndSet(current, null)
         return current
     }
 }

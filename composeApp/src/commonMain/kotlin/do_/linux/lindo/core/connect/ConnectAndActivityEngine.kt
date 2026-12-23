@@ -7,11 +7,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
+import do_.linux.lindo.core.network.LindoDiscourseClient
 import do_.linux.lindo.core.runUiSafeStateWrite
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlin.math.roundToInt
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * Discourse 在线与每日访问（`days_visited` / 连续登录）保活服务 (`UserPresenceService`)
@@ -118,7 +125,8 @@ object UserPresenceService {
 data class ConsolidatedTimingBatch(
     val topicId: Int,
     var topicTimeMs: Int,
-    val timingsMs: MutableMap<Int, Int>
+    val timingsMs: MutableMap<Int, Int>,
+    val queueEpoch: Long = ScreenTrackEngine.currentQueueEpoch()
 )
 
 /**
@@ -305,7 +313,10 @@ object ScreenTrackEngine {
     }
 
     private var sessionReadingMilliseconds = 0L
+    private val queueEpochCounter = java.util.concurrent.atomic.AtomicLong(1L)
     private val consolidatedQueue = ArrayList<ConsolidatedTimingBatch>()
+
+    internal fun currentQueueEpoch(): Long = queueEpochCounter.get()
     private val retryCounts = HashMap<Int, Int>()
 
     private var onscreenPosts: Set<Int> = emptySet()
@@ -802,6 +813,11 @@ object ScreenTrackEngine {
 
     fun onBatchSendResult(batch: ConsolidatedTimingBatch, statusCode: Int?, nowMs: Long = System.currentTimeMillis()) {
         val shouldPersist = synchronized(lock) {
+            // M14: Drop stale in-flight results from a previous account/session epoch so failed or
+            // delayed batches from account A never leak into account B's queue or confirmed read state.
+            if (batch.queueEpoch != queueEpochCounter.get()) {
+                return
+            }
             when (TimingBatchOutcome.classify(statusCode)) {
                 TimingBatchOutcome.CONFIRMED -> {
                     consecutiveFailures = 0
@@ -904,6 +920,7 @@ object ScreenTrackEngine {
         currentTimingsMs.clear()
         totalTimingsMs.clear()
         alreadyReadPostsInCurrentTopic.clear()
+        queueEpochCounter.incrementAndGet()
         readPostsSet.clear()
         val hadLocalReads = locallyViewedPosts.isNotEmpty() ||
             locallyVisitedTopics.isNotEmpty() ||
@@ -945,6 +962,7 @@ object ScreenTrackEngine {
         currentTimingsMs.clear()
         totalTimingsMs.clear()
         alreadyReadPostsInCurrentTopic.clear()
+        queueEpochCounter.incrementAndGet()
         readPostsSet.clear()
         locallyViewedPosts.clear()
         locallyVisitedTopics.clear()
@@ -1138,289 +1156,47 @@ object ConnectDomProbeContract {
 }
 
 /**
- * `connect.linux.do` 当前环形、条形、举报配额、合规记录、低等级空状态晋升卡及经典表格布局解析器。
+ * `connect.linux.do` 解析器薄门面 — 100% 委托给 `crates/lindo-core/src/discourse/connect_uploads.rs`
+ * （统一四端环形、条形、举报配额、6 个月合规、低等级空状态晋升卡及经典表格解析）。
  */
 object ConnectStatsParser {
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
-    private val reportedLevel = Regex("""(?:当前\s*(\d+)\s*级|当前信任(?:等级|级别)[:：]?\s*(\d+)|(\d+)\s*级用户)""")
+    private fun summaryToJson(s: ConnectProfileBaselineSummary): JsonObject = buildJsonObject {
+        put("trustLevel", s.trustLevel)
+        put("daysVisited", s.daysVisited)
+        put("topicsEntered", s.topicsEntered)
+        put("postsReadCount", s.postsReadCount)
+        put("postCount", s.postCount)
+        put("likesGiven", s.likesGiven)
+        put("likesReceived", s.likesReceived)
+        put("timeReadSeconds", s.timeReadSeconds)
+    }
 
     fun promotionLevel(html: String): Int? {
         if (!html.contains("empty-state")) return null
-        val card = org.jsoup.Jsoup.parse(html).selectFirst(".card.empty-state") ?: return null
-        return promotionLevel(card)
-    }
-
-    private fun promotionLevel(card: org.jsoup.nodes.Element): Int? {
-        val match = reportedLevel.find(card.text()) ?: return null
-        return match.groupValues.drop(1).firstNotNullOfOrNull { it.toIntOrNull() }?.takeIf { it in 0..1 }
+        val obj = LindoDiscourseClient.callPure(
+            "parse_connect_html",
+            buildJsonObject { put("html", html) }
+        ).getOrNull() as? JsonObject ?: return null
+        return obj["promotionLevel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
     }
 
     fun parseConnectHtml(
         htmlContent: String,
         fallbackSummary: ConnectProfileBaselineSummary? = null
     ): ConnectTrustLevelReport? {
-        if (
-            !htmlContent.contains("tl3-ring") &&
-            !htmlContent.contains("tl3-bar-item") &&
-            !htmlContent.contains("tl3-quota-card") &&
-            !htmlContent.contains("tl3-veto-item") &&
-            !htmlContent.contains("empty-state") &&
-            !htmlContent.contains("card-title") &&
-            !htmlContent.contains("<table", ignoreCase = true)
-        ) {
-            return null
-        }
-
-        val title = Regex("""<h2[^>]*class=["'][^"']*card-title[^"']*["'][^>]*>(.*?)</h2>""", RegexOption.DOT_MATCHES_ALL)
-            .find(htmlContent)?.groupValues?.getOrNull(1)?.let { cleanText(it) }
-            ?: Regex("""<h[123][^>]*>(.*?信任等级.*?)</h[123]>""", RegexOption.DOT_MATCHES_ALL)
-                .find(htmlContent)?.groupValues?.getOrNull(1)?.let { cleanText(it) }
-            ?.ifBlank { LinDoNetworkCopy.CONNECT_TL3_REQUIREMENT.text }
-            ?: LinDoNetworkCopy.CONNECT_TL3_REQUIREMENT.text
-
-        val subtitle = Regex("""<[^>]*class=["'][^"']*card-subtitle[^"']*["'][^>]*>(.*?)</[^>]+>""", RegexOption.DOT_MATCHES_ALL)
-            .find(htmlContent)?.groupValues?.getOrNull(1)?.let { cleanText(it) }
-            ?: LinDoNetworkCopy.CONNECT_100_DAYS_SUBTITLE.text
-
-        val badgeMatch = Regex("""<span[^>]*class=["']([^"']*badge[^"']*)["'][^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
-            .find(htmlContent)
-        val badgeClasses = badgeMatch?.groupValues?.getOrNull(1).orEmpty()
-        val badgeText = badgeMatch?.groupValues?.getOrNull(2)?.let { cleanText(it) }
-            ?: if (htmlContent.contains("符合信任等级") || htmlContent.contains(LinDoNetworkCopy.CONNECT_QUALIFIED.text)) {
-                LinDoNetworkCopy.CONNECT_QUALIFIED.text
-            } else {
-                LinDoNetworkCopy.CONNECT_LIVE_DATA.text
+        val obj = LindoDiscourseClient.callPure(
+            "parse_connect_html",
+            buildJsonObject {
+                put("html", htmlContent)
+                fallbackSummary?.let { put("fallbackSummary", summaryToJson(it)) }
             }
-        val qualificationStatus = ConnectQualificationStatus.classify(badgeClasses, badgeText, htmlContent)
-
-        val periodDays = Regex("""(\d+)\s*(?:天|days)""", RegexOption.IGNORE_CASE)
-            .find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 100
-
-        val metrics = mutableListOf<ConnectMetricItem>()
-
-        val doc = org.jsoup.Jsoup.parse(htmlContent)
-        fun number(value: String?): Int? = value?.replace(",", "")?.replace("，", "")
-            ?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() }
-        for (ring in doc.select(".tl3-ring")) {
-            val label = ring.selectFirst(".tl3-ring-label")?.text()?.takeIf { it.isNotBlank() } ?: continue
-            val circle = ring.selectFirst(".tl3-ring-circle") ?: continue
-            val current = number(ring.selectFirst(".tl3-ring-current")?.text()) ?: parseCssVar(circle.attr("style"), "--val") ?: continue
-            val target = number(ring.selectFirst(".tl3-ring-target")?.text()) ?: parseCssVar(circle.attr("style"), "--max") ?: continue
-            if (target > 0) metrics += ConnectMetricItem(label, current, target, current.toString(), target.toString(),
-                circle.hasClass("met") || current >= target, ConnectMetricKind.RING)
-        }
-        for (bar in doc.select(".tl3-bar-item")) {
-            val label = bar.selectFirst(".tl3-bar-label")?.text()?.takeIf { it.isNotBlank() } ?: continue
-            val nums = bar.selectFirst(".tl3-bar-nums")?.text().orEmpty().split('/', limit = 2)
-            val fill = bar.selectFirst(".tl3-bar-fill")
-            val style = fill?.attr("style").orEmpty()
-            val current = number(nums.first()) ?: parseCssVar(style, "--val") ?: continue
-            val target = number(nums.getOrNull(1)) ?: parseCssVar(style, "--max") ?: continue
-            if (target > 0) metrics += ConnectMetricItem(label, current, target, current.toString(), target.toString(),
-                fill?.hasClass("met") == true || current >= target, ConnectMetricKind.BAR)
-        }
-
-        // 3. 解析举报配额卡片 (.tl3-quota-card) — 上限类指标，超限为不达标
-        val quotaRegex = Regex(
-            """<div[^>]*class=["']([^"']*\btl3-quota-card\b[^"']*)["'][^>]*>(.*?)(?=<div[^>]*class=["'][^"']*\btl3-quota-card\b|$)""",
-            RegexOption.DOT_MATCHES_ALL
-        )
-        for (match in quotaRegex.findAll(htmlContent)) {
-            val block = match.groupValues[2]
-            val label = Regex("""class=["'][^"']*tl3-quota-label[^"']*["'][^>]*>(.*?)<""", RegexOption.DOT_MATCHES_ALL)
-                .find(block)?.groupValues?.get(1)?.let(::cleanText).orEmpty()
-            val numbers = Regex("""class=["'][^"']*tl3-quota-nums[^"']*["'][^>]*>(.*?)<""", RegexOption.DOT_MATCHES_ALL)
-                .find(block)?.groupValues?.get(1)?.let(::cleanText).orEmpty()
-            val values = Regex("""(\d+)\s*/\s*(\d+)""").find(numbers) ?: continue
-            val current = values.groupValues[1].toIntOrNull() ?: continue
-            val limit = values.groupValues[2].toIntOrNull() ?: continue
-            if (label.isNotBlank()) {
-                metrics += ConnectMetricItem(
-                    label = label,
-                    currentValue = current,
-                    targetValue = limit,
-                    displayCurrent = current.toString(),
-                    displayTarget = limit.toString(),
-                    isMet = current <= limit,
-                    kind = ConnectMetricKind.QUOTA
-                )
-            }
-        }
-
-        // 4. 解析现代布局中的 6 个月合规状态卡（优先 `.tl3-veto-item` 正反面卡片，兜底 `.tl3-status-card`）
-        for (vetoEl in doc.select(".tl3-veto-item")) {
-            val isMet = !vetoEl.hasClass("unmet")
-            val face = (if (isMet) vetoEl.selectFirst(".tl3-veto-front") else vetoEl.selectFirst(".tl3-veto-back"))
-                ?: vetoEl.selectFirst(".tl3-veto-front")
-                ?: vetoEl
-            val rawLabel = face.selectFirst(".tl3-veto-label")?.text()?.trim().orEmpty()
-            val normalizedLabel = when {
-                rawLabel.contains("禁言") -> "被禁言"
-                rawLabel.contains("封禁") -> "被封禁"
-                else -> rawLabel
-            }
-            if (normalizedLabel.isBlank() || metrics.any { it.label == normalizedLabel }) continue
-            val sub = face.selectFirst(".tl3-veto-desc")?.text()?.trim()?.ifBlank { null } ?: "过去 6 个月"
-            val valText = face.selectFirst(".tl3-veto-value")?.text()?.trim().orEmpty()
-            val count = number(valText) ?: continue
-            metrics += ConnectMetricItem(
-                label = normalizedLabel,
-                currentValue = count,
-                targetValue = 0,
-                displayCurrent = valText.ifBlank { count.toString() },
-                displayTarget = "0",
-                isMet = isMet && count == 0,
-                kind = ConnectMetricKind.STATUS,
-                sublabel = sub
-            )
-        }
-        if (metrics.isNotEmpty()) {
-            for (statusLabel in listOf("被禁言", "被封禁")) {
-                if (!htmlContent.contains(statusLabel) || metrics.any { it.label == statusLabel }) continue
-                val otherLabel = if (statusLabel == "被禁言") "被封禁" else "被禁言"
-                val candidates = doc.allElements.filter { el ->
-                    val tag = el.tagName().lowercase()
-                    if (tag == "html" || tag == "body" || tag == "head" || tag == "script" || tag == "style") {
-                        false
-                    } else {
-                        val txt = el.text().trim()
-                        txt.contains(statusLabel) && !txt.contains(otherLabel) && txt.length <= 120
-                    }
-                }
-                val bestCard = candidates
-                    .sortedWith(compareByDescending<org.jsoup.nodes.Element> {
-                        val t = it.text()
-                        var score = 0
-                        if (Regex("""过去\s*\d+\s*(?:个月|月|天)""").containsMatchIn(t)) score += 3
-                        if (Regex("""\d+""").containsMatchIn(t.replace(Regex("""过去\s*\d+\s*(?:个月|月|天)"""), ""))) score += 2
-                        if (it.className().contains("tl3", ignoreCase = true) || it.className().contains("status", ignoreCase = true)) score += 2
-                        score
-                    }.thenBy { it.text().length })
-                    .firstOrNull()
-                if (bestCard != null) {
-                    val cardText = bestCard.text().trim()
-                    val sublabel = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(cardText)?.value ?: "过去 6 个月"
-                    val withoutWindow = cardText.replace(Regex("""过去\s*\d+\s*(?:个月|月|天)"""), " ")
-                    val count = Regex("""(\d+)""").find(withoutWindow)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
-                    val cls = bestCard.className().lowercase()
-                    val isUnmet = count > 0 || cls.contains("unmet") || cls.contains("fail") || cls.contains("danger") || cls.contains("red")
-                    metrics += ConnectMetricItem(
-                        label = statusLabel,
-                        currentValue = count,
-                        targetValue = 0,
-                        displayCurrent = count.toString(),
-                        displayTarget = "0",
-                        isMet = !isUnmet,
-                        kind = ConnectMetricKind.STATUS,
-                        sublabel = sublabel
-                    )
-                }
-            }
-        }
-
-        // 5. 兼容 connect.linux.do 经典 <table><tr><td>指标</td><td>当前</td><td>要求</td></tr></table> 布局
-        if (metrics.isEmpty() && htmlContent.contains("<tr", ignoreCase = true)) {
-            val trRegex = Regex("""<tr[^>]*>(.*?)</tr>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            val tdRegex = Regex("""<td[^>]*>(.*?)</td>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            for (trMatch in trRegex.findAll(htmlContent)) {
-                val trBlock = trMatch.groupValues[1]
-                val tds = tdRegex.findAll(trBlock).map { it.groupValues[1] }.toList()
-                if (tds.size >= 3) {
-                    val rawLabel = cleanText(tds[0])
-                    val rawCurrent = cleanText(tds[1])
-                    val rawTarget = cleanText(tds[2])
-                    val curVal = number(rawCurrent) ?: continue
-                    val targetVal = number(rawTarget) ?: continue
-                    if (rawLabel.isBlank() || rawLabel.contains("项目")) continue
-                    val isComplianceRow = rawLabel.contains("禁言") || rawLabel.contains("封禁")
-                    val isQuotaRow = rawLabel.contains("举报")
-                    val isUnmet = tds[1].contains("red", ignoreCase = true) || trBlock.contains("unmet", ignoreCase = true)
-                    if (isComplianceRow) {
-                        val isMet = if (tds[1].contains("green", ignoreCase = true)) true
-                        else if (isUnmet) false
-                        else curVal == 0
-                        val normalizedLabel = when {
-                            rawLabel.contains("禁言") -> "被禁言"
-                            rawLabel.contains("封禁") -> "被封禁"
-                            else -> rawLabel
-                        }
-                        val sub = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(rawLabel)?.value ?: "过去 6 个月"
-                        metrics += ConnectMetricItem(
-                            label = normalizedLabel,
-                            currentValue = curVal,
-                            targetValue = targetVal,
-                            displayCurrent = rawCurrent.ifBlank { curVal.toString() },
-                            displayTarget = rawTarget.ifBlank { targetVal.toString() },
-                            isMet = isMet,
-                            kind = ConnectMetricKind.STATUS,
-                            sublabel = sub
-                        )
-                    } else if (targetVal > 0) {
-                        val isMet = if (tds[1].contains("green", ignoreCase = true)) true
-                        else if (isUnmet) false
-                        else if (isQuotaRow) curVal <= targetVal
-                        else curVal >= targetVal
-                        metrics += ConnectMetricItem(
-                            label = rawLabel,
-                            currentValue = curVal,
-                            targetValue = targetVal,
-                            displayCurrent = rawCurrent.ifBlank { curVal.toString() },
-                            displayTarget = rawTarget.ifBlank { targetVal.toString() },
-                            isMet = isMet,
-                            kind = if (isQuotaRow) ConnectMetricKind.QUOTA else ConnectMetricKind.BAR
-                        )
-                    }
-                }
-            }
-        }
-
-        // 6. 解析已登录低等级用户的 `div.card.empty-state`（如 Lv.0 / Lv.1 尚未开启 TL3 100 天表），结合个人统计生成真实晋升门槛进度条
-        if (metrics.isEmpty()) {
-            val emptyCard = doc.selectFirst("div.card.empty-state, .empty-state")
-            val hasLoginTrigger = emptyCard?.selectFirst(
-                """a[href*="/login"], a[href*="/oauth"], a[href*="/auth"], a[href*="/oidc"], form[action*="/login"]"""
-            ) != null
-            if (emptyCard != null && !hasLoginTrigger) {
-                buildEmptyStatePromotionReport(emptyCard, title, fallbackSummary)?.let { return it }
-            }
-        }
-
-        if (metrics.isEmpty()) return null
-
-        val plainPageText = doc.text().trim()
-        val footerSummary = Regex("""(?:您已|您尚未|恭喜[^。!\n]{0,30}|已|未)?(?:符合|不符合|达到|未达到)\s*信任级?别?\s*\d+[^。!\n]{0,60}[。!]?""")
-            .find(plainPageText)?.value?.trim()?.takeIf { it.length >= 6 }
-
-        val mapByLabel = metrics.associate { it.label to it.currentValue }
-
-        return ConnectTrustLevelReport(
-            title = title,
-            subtitle = subtitle,
-            statusBadgeText = badgeText,
-            isQualified = when (qualificationStatus) {
-                ConnectQualificationStatus.QUALIFIED -> true
-                ConnectQualificationStatus.UNQUALIFIED -> false
-                ConnectQualificationStatus.UNSPECIFIED -> metrics.all { it.isMet }
-            },
-            timePeriodDays = periodDays,
-            daysVisited = matchMetric(mapByLabel, listOf("访问天数", "days visited")),
-            topicsEntered = matchMetric(mapByLabel, listOf("浏览话题", "浏览的话题", "浏览主题", "topics viewed")),
-            postsRead = matchMetric(mapByLabel, listOf("浏览帖子", "浏览的帖子", "已读帖子", "posts read")),
-            topicsRepliedTo = matchMetric(mapByLabel, listOf("回复话题", "回复的话题", "回复主题", "topics replied")),
-            likesGiven = matchMetricExclude(mapByLabel, listOf("点赞", "送赞", "likes given"), listOf("获", "received")),
-            likesReceived = matchMetricExclude(mapByLabel, listOf("获赞", "likes received"), listOf("天数", "用户", "人数", "单日", "days", "users")),
-            likesReceivedDays = matchMetric(mapByLabel, listOf("获赞天数", "单日最高", "liked days")),
-            likesReceivedUsers = matchMetric(mapByLabel, listOf("获赞用户", "不同用户", "获赞人数", "liked users")),
-            metrics = metrics,
-            isLiveConnectData = true,
-            footerSummary = footerSummary
-        )
+        ).getOrNull() as? JsonObject ?: return null
+        val reportEl = obj["report"]?.takeUnless { it is JsonNull } ?: return null
+        return runCatching { json.decodeFromJsonElement<ConnectTrustLevelReport>(reportEl) }.getOrNull()
     }
 
-    /**
-     * 基于 `/u/{username}.json` + `/u/{username}/summary.json` 真实账户数据生成精准的晋升/保级进度报告
-     * （当用户为 Lv.1/Lv.2 尚未展示 TL3 表格、或 connect.linux.do 尚未完成 OAuth 跳转时，100% 展示真实个人统计数据）
-     */
     fun buildRealProfileConnectReport(
         username: String,
         trustLevel: Int,
@@ -1433,134 +1209,98 @@ object ConnectStatsParser {
         likesReceived: Int,
         timeReadSeconds: Int
     ): ConnectTrustLevelReport {
-        fun metric(label: String, value: Int, suffix: String = "") = ConnectMetricItem(
-            label = label,
-            currentValue = value,
-            targetValue = 0,
-            displayCurrent = "$value$suffix",
-            displayTarget = LinDoCommonCopy.NOT_PROVIDED.text,
-            isMet = false,
-            kind = ConnectMetricKind.STAT
-        )
+        val el = LindoDiscourseClient.callPure(
+            "build_connect_profile_report",
+            buildJsonObject {
+                put("username", username)
+                put("trustLevel", trustLevel)
+                put("summary", buildJsonObject {
+                    put("daysVisited", daysVisited)
+                    put("topicsEntered", topicsEntered)
+                    put("postsReadCount", postsReadCount)
+                    put("topicCount", topicCount)
+                    put("postCount", postCount)
+                    put("likesGiven", likesGiven)
+                    put("likesReceived", likesReceived)
+                    put("timeReadSeconds", timeReadSeconds)
+                })
+            }
+        ).getOrNull()
+        if (el != null && el !is JsonNull) {
+            runCatching { json.decodeFromJsonElement<ConnectTrustLevelReport>(el) }.getOrNull()?.let { return it }
+        }
+        fun statItem(label: String, value: Int, suffix: String = ""): ConnectMetricItem =
+            ConnectMetricItem(
+                label = label,
+                currentValue = value,
+                targetValue = 0,
+                displayCurrent = "$value$suffix",
+                displayTarget = "未提供",
+                isMet = false,
+                kind = ConnectMetricKind.STAT
+            )
         return ConnectTrustLevelReport(
-            title = LinDoNetworkCopy.CONNECT_CUMULATIVE_HEADER.format(trustLevel, username),
-            subtitle = LinDoNetworkCopy.CONNECT_CUMULATIVE_SUBTITLE.text,
-            statusBadgeText = LinDoNetworkCopy.CONNECT_CUMULATIVE_BADGE.text,
-            isQualified = false, timePeriodDays = 0,
-            daysVisited = daysVisited, topicsEntered = topicsEntered, postsRead = postsReadCount,
-            topicsRepliedTo = postCount, likesGiven = likesGiven, likesReceived = likesReceived,
-            likesReceivedDays = 0, likesReceivedUsers = 0,
+            title = "Lv.$trustLevel 账户累计统计 (@$username)",
+            subtitle = "Connect 周期数据暂未取得；以下为账户累计统计",
+            statusBadgeText = "累计统计，非 Connect 周期数据",
+            isQualified = false,
+            timePeriodDays = 0,
+            daysVisited = daysVisited,
+            topicsEntered = topicsEntered,
+            postsRead = postsReadCount,
+            topicsRepliedTo = postCount,
+            likesGiven = likesGiven,
+            likesReceived = likesReceived,
+            likesReceivedDays = 0,
+            likesReceivedUsers = 0,
             metrics = listOf(
-                metric(LinDoNetworkCopy.CONNECT_METRIC_DAYS_VISITED.text, daysVisited, LinDoNetworkCopy.CONNECT_UNIT_DAYS.text),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_TOPICS_ENTERED.text, topicsEntered),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_POSTS_READ.text, postsReadCount),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_TOPICS_CREATED.text, topicCount),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_POSTS_CREATED.text, postCount),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_LIKES_GIVEN.text, likesGiven),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_LIKES_RECEIVED.text, likesReceived),
-                metric(LinDoNetworkCopy.CONNECT_METRIC_READ_TIME.text, timeReadSeconds / 60, LinDoNetworkCopy.CONNECT_UNIT_MINUTES.text)
+                statItem("累计访问天数", daysVisited, " 天"),
+                statItem("累计浏览话题", topicsEntered),
+                statItem("累计已读帖子", postsReadCount),
+                statItem("发布话题", topicCount),
+                statItem("发布回复", postCount),
+                statItem("送出点赞", likesGiven),
+                statItem("获得点赞", likesReceived),
+                statItem("累计阅读时长", timeReadSeconds / 60, " 分钟")
             ),
             isLiveConnectData = false
         )
     }
 
     fun buildSessionBaselineReport(sessionTopicsEntered: Int, sessionPostsRead: Int): ConnectTrustLevelReport {
+        val safeTopics = sessionTopicsEntered.coerceAtLeast(0)
+        val safePosts = sessionPostsRead.coerceAtLeast(0)
+        val el = LindoDiscourseClient.callPure(
+            "build_connect_session_baseline",
+            buildJsonObject {
+                put("sessionTopicsEntered", safeTopics)
+                put("sessionPostsRead", safePosts)
+            }
+        ).getOrNull()
+        if (el != null && el !is JsonNull) {
+            runCatching { json.decodeFromJsonElement<ConnectTrustLevelReport>(el) }.getOrNull()?.let { parsed ->
+                return parsed.copy(
+                    subtitle = LinDoNetworkCopy.CONNECT_EMPTY_TITLE.text,
+                    statusBadgeText = LinDoNetworkCopy.SYNC_NOT_YET.text
+                )
+            }
+        }
         return ConnectTrustLevelReport(
             title = "Connect",
             subtitle = LinDoNetworkCopy.CONNECT_EMPTY_TITLE.text,
             statusBadgeText = LinDoNetworkCopy.SYNC_NOT_YET.text,
-            isQualified = false, timePeriodDays = 0, daysVisited = 0, topicsEntered = 0, postsRead = 0,
-            topicsRepliedTo = 0, likesGiven = 0, likesReceived = 0, likesReceivedDays = 0, likesReceivedUsers = 0,
-            metrics = emptyList(), isLiveConnectData = false
-        )
-    }
-
-    private fun buildEmptyStatePromotionReport(
-        emptyCard: org.jsoup.nodes.Element,
-        fallbackTitle: String,
-        summary: ConnectProfileBaselineSummary?
-    ): ConnectTrustLevelReport? {
-        val cardTitle = emptyCard.selectFirst("h2.card-title, .card-title")?.text()?.trim()?.ifBlank { null }
-            ?: fallbackTitle
-        val paragraphs = emptyCard.select("p").map { it.text().trim() }.filter { it.isNotEmpty() }
-        if (summary == null) return null
-        val parsedLevel = promotionLevel(emptyCard) ?: return null
-        val readMinutes = summary.timeReadSeconds / 60
-        fun reqBar(label: String, cur: Int, target: Int, suffix: String = ""): ConnectMetricItem =
-            ConnectMetricItem(
-                label = label,
-                currentValue = cur,
-                targetValue = target,
-                displayCurrent = "$cur$suffix",
-                displayTarget = "$target$suffix",
-                isMet = cur >= target,
-                kind = ConnectMetricKind.BAR
-            )
-
-        val reqMetrics = when (parsedLevel) {
-            0 -> listOf(
-                reqBar("浏览话题", summary.topicsEntered, 5),
-                reqBar("已读帖子", summary.postsReadCount, 30),
-                reqBar("阅读时间", readMinutes, 10, " 分钟")
-            )
-            1 -> listOf(
-                reqBar("访问天数", summary.daysVisited, 15, " 天"),
-                reqBar("送出赞", summary.likesGiven, 1),
-                reqBar("获赞", summary.likesReceived, 1),
-                reqBar("发表回复", summary.postCount, 3),
-                reqBar("浏览话题", summary.topicsEntered, 20),
-                reqBar("已读帖子", summary.postsReadCount, 100),
-                reqBar("阅读时间", readMinutes, 60, " 分钟")
-            )
-            else -> return null
-        }
-        val allMet = reqMetrics.all { it.isMet }
-        val sub = paragraphs.firstOrNull() ?: "当前 $parsedLevel 级，达到 2 级后解锁 100 天保级详情面板"
-        val footer = paragraphs.drop(1).joinToString(" ").ifBlank { null }
-        return ConnectTrustLevelReport(
-            title = cardTitle,
-            subtitle = sub,
-            statusBadgeText = "Lv.$parsedLevel → Lv.${parsedLevel + 1} 晋升进度",
-            isQualified = allMet,
-            timePeriodDays = 100,
-            daysVisited = summary.daysVisited,
-            topicsEntered = summary.topicsEntered,
-            postsRead = summary.postsReadCount,
-            topicsRepliedTo = summary.postCount,
-            likesGiven = summary.likesGiven,
-            likesReceived = summary.likesReceived,
+            isQualified = false,
+            timePeriodDays = 0,
+            daysVisited = 0,
+            topicsEntered = safeTopics,
+            postsRead = safePosts,
+            topicsRepliedTo = 0,
+            likesGiven = 0,
+            likesReceived = 0,
             likesReceivedDays = 0,
             likesReceivedUsers = 0,
-            metrics = reqMetrics,
-            isLiveConnectData = true,
-            footerSummary = footer
+            metrics = emptyList(),
+            isLiveConnectData = false
         )
-    }
-
-    private fun parseCssVar(text: String, varName: String): Int? {
-        val match = Regex("""$varName\s*:\s*([0-9.]+)""").find(text) ?: return null
-        return match.groupValues.getOrNull(1)?.toDoubleOrNull()?.roundToInt()
-    }
-
-    private fun cleanText(raw: String): String {
-        return do_.linux.lindo.core.model.decodeDiscourseHtmlSnippet(raw)
-    }
-
-    private fun matchMetric(data: Map<String, Int>, keywords: List<String>): Int {
-        for ((k, v) in data) {
-            val lower = k.lowercase()
-            if (keywords.any { lower.contains(it.lowercase()) }) return v
-        }
-        return 0
-    }
-
-    private fun matchMetricExclude(data: Map<String, Int>, keywords: List<String>, exclude: List<String>): Int {
-        for ((k, v) in data) {
-            val lower = k.lowercase()
-            if (keywords.any { lower.contains(it.lowercase()) } && exclude.none { lower.contains(it.lowercase()) }) {
-                return v
-            }
-        }
-        return 0
     }
 }

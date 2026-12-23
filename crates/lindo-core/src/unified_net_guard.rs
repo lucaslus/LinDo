@@ -689,6 +689,31 @@ pub fn server_retry_after_ms(
                         }
                     }
                 }
+                // Decode JSON string fields (`error` / `errors`) so `\uXXXX`-escaped Chinese/English
+                // wait messages are parsed cleanly before falling back to raw text.
+                let mut decoded_msgs: Vec<&str> = Vec::new();
+                if let Some(err_str) = val.get("error").and_then(Value::as_str) {
+                    decoded_msgs.push(err_str);
+                }
+                if let Some(errs) = val.get("errors") {
+                    if let Some(arr) = errs.as_array() {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                decoded_msgs.push(s);
+                            }
+                        }
+                    } else if let Some(s) = errs.as_str() {
+                        decoded_msgs.push(s);
+                    }
+                }
+                for msg in decoded_msgs {
+                    if let Some(secs) = parse_cn_wait_secs(msg) {
+                        return Some(secs * 1_000);
+                    }
+                    if let Some(secs) = parse_en_wait_secs(msg) {
+                        return Some(secs * 1_000);
+                    }
+                }
             }
         }
 
@@ -1043,59 +1068,9 @@ impl BackgroundRequestPacerState {
     }
 }
 
-/// Per-session `POST /topics/timings` backoff (`120s -> 240s -> 300s`, 10 min idle reset, `<4s` dedupe).
-#[derive(Debug, Clone)]
-pub struct ReadingTimingBackoffState {
-    owner: i64,
-    until_ms: i64,
-    duration_ms: i64,
-    last_hit_at_ms: i64,
-}
-
-impl Default for ReadingTimingBackoffState {
-    fn default() -> Self {
-        Self {
-            owner: -1,
-            until_ms: 0,
-            duration_ms: 0,
-            last_hit_at_ms: 0,
-        }
-    }
-}
-
-impl ReadingTimingBackoffState {
-    const MIN_BACKOFF_MS: i64 = 120_000;
-    const MAX_BACKOFF_MS: i64 = 300_000;
-    const IDLE_RESET_MS: i64 = 600_000;
-    const DEDUPE_MS: i64 = 4_000;
-
-    pub fn record(&mut self, account: i64, now_ms: i64) -> i64 {
-        let elapsed = now_ms - self.last_hit_at_ms;
-        if self.duration_ms == 0 || self.owner != account || !(0..=Self::IDLE_RESET_MS).contains(&elapsed) {
-            self.duration_ms = 0;
-        } else if elapsed < Self::DEDUPE_MS {
-            return self.remaining(account, now_ms);
-        }
-        self.owner = account;
-        self.last_hit_at_ms = now_ms;
-        self.duration_ms = (self.duration_ms.saturating_mul(2))
-            .clamp(Self::MIN_BACKOFF_MS, Self::MAX_BACKOFF_MS);
-        self.until_ms = now_ms.saturating_add(self.duration_ms);
-        self.duration_ms
-    }
-
-    pub fn remaining(&self, account: i64, now_ms: i64) -> i64 {
-        if self.owner == account && now_ms >= self.last_hit_at_ms {
-            (self.until_ms - now_ms).max(0)
-        } else {
-            0
-        }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-}
+/// Per-session `POST /topics/timings` backoff (`120s -> 240s -> 300s`, 10 min idle reset, `<4s` dedupe),
+/// re-exported directly from canonical `domains::screentrack::ReadingTimingBackoffDomain`.
+pub use crate::domains::screentrack::ReadingTimingBackoffDomain as ReadingTimingBackoffState;
 
 #[derive(Debug, Default, Clone)]
 pub struct Cf429AdaptiveClassifierState {
@@ -1253,7 +1228,6 @@ impl BackgroundChallengeTrackerState {
             self.telemetry_hits_without_cf = 0;
             self.consecutive_telemetry_hits = 0;
         }
-        self.last_hit_at_ms = now_ms;
         if is_telemetry_poll {
             self.consecutive_telemetry_hits += 1;
             if !has_healthy_clearance {
@@ -1269,6 +1243,7 @@ impl BackgroundChallengeTrackerState {
                 rotate_ech_sticky_ip: false,
             };
         }
+        self.last_hit_at_ms = now_ms;
         if is_write {
             self.consecutive_write_hits += 1;
             if self.write_bypasses_healthy_clearance {
@@ -1592,104 +1567,6 @@ impl TimeoutBlackholeDetectorState {
 }
 
 #[derive(Debug, Clone)]
-pub struct AttemptBudgetState {
-    pub is_idempotent: bool,
-    max_transient_retries: i32,
-    max_cf_replays: i32,
-    transient_used: i32,
-    cf_used: i32,
-}
-
-impl AttemptBudgetState {
-    pub fn new(method: &str, max_transient_retries: i32, max_cf_replays: i32) -> Self {
-        let upper = method.trim().to_ascii_uppercase();
-        Self {
-            is_idempotent: matches!(upper.as_str(), "GET" | "HEAD" | "OPTIONS"),
-            max_transient_retries,
-            max_cf_replays,
-            transient_used: 0,
-            cf_used: 0,
-        }
-    }
-
-    pub fn can_retry_transient(&self) -> bool {
-        self.is_idempotent && self.transient_used < self.max_transient_retries
-    }
-
-    pub fn consume_transient(&mut self) -> bool {
-        if !self.can_retry_transient() {
-            return false;
-        }
-        self.transient_used += 1;
-        true
-    }
-
-    pub fn consume_cf_replay(&mut self) -> bool {
-        if self.cf_used >= self.max_cf_replays {
-            return false;
-        }
-        self.cf_used += 1;
-        true
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct CallDeadlineState {
-    budget_ms: i64,
-    started_at_ms: i64,
-    paused_at_ms: Option<i64>,
-    paused_total_ms: i64,
-}
-
-impl CallDeadlineState {
-    pub fn new(budget_ms: i64, started_at_ms: i64) -> Self {
-        Self {
-            budget_ms,
-            started_at_ms,
-            paused_at_ms: None,
-            paused_total_ms: 0,
-        }
-    }
-
-    pub fn for_request(is_read: bool, is_background: bool, now_ms: i64) -> Self {
-        let budget = if is_background {
-            18_000
-        } else if is_read {
-            28_000
-        } else {
-            38_000
-        };
-        Self::new(budget, now_ms)
-    }
-
-    pub fn pause(&mut self, now_ms: i64) {
-        if self.paused_at_ms.is_none() {
-            self.paused_at_ms = Some(now_ms);
-        }
-    }
-
-    pub fn resume(&mut self, now_ms: i64) {
-        if let Some(p) = self.paused_at_ms.take() {
-            self.paused_total_ms += (now_ms - p).max(0);
-        }
-    }
-
-    pub fn elapsed_active_ms(&self, now_ms: i64) -> i64 {
-        let wall = (now_ms - self.started_at_ms).max(0);
-        let live_pause = self.paused_at_ms.map_or(0, |p| (now_ms - p).max(0));
-        (wall - self.paused_total_ms - live_pause).max(0)
-    }
-
-    pub fn remaining_ms(&self, now_ms: i64) -> i64 {
-        (self.budget_ms - self.elapsed_active_ms(now_ms)).max(0)
-    }
-
-    pub fn is_expired(&self, now_ms: i64) -> bool {
-        self.elapsed_active_ms(now_ms) >= self.budget_ms
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct ClearanceSettleTrackerState {
     initial_clean_set: HashSet<String>,
     started_at_ms: i64,
@@ -1862,6 +1739,7 @@ pub struct UnifiedCfClearanceAuthority {
     pub incumbent: Option<String>,
     pub challenged_values: VecDeque<String>,
     pub hard_challenged_values: VecDeque<String>,
+    pub challenged_issue_timestamps: VecDeque<(String, i64)>,
     pub updated_at_epoch_ms: i64,
     pub total_rotations: i32,
     pub last_verify_rotated_value: Option<String>,
@@ -1911,14 +1789,37 @@ impl UnifiedCfClearanceAuthority {
         }
     }
 
-    pub fn note_verify_rotated(&mut self, value: &str, now_ms: i64) {
+    pub fn note_verify_rotated(&mut self, value: &str, now_ms: i64, issue_updated_at_ms: Option<i64>) {
         let clean = value.trim();
-        if clean.is_empty() || self.is_challenged(clean) {
+        if clean.is_empty() {
             return;
         }
+        // M1: An authoritative active-verify pass (including verified_without_rotation)
+        // rehabilitates ONLY the verified ticket from any prior challenged blacklist.
+        // Keep `last_verify_rotated_at_epoch_ms` anchored at `now_ms` so the 30s fresh window works,
+        // while preserving `issue_updated_at_ms` (or existing incumbent timestamp) for 11h rotation age.
+        self.challenged_values.retain(|v| v != clean);
+        self.hard_challenged_values.retain(|v| v != clean);
+        let known_challenged_ts = self
+            .challenged_issue_timestamps
+            .iter()
+            .find(|(v, _)| v == clean)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(0);
+        self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+        let prev_same_incumbent = self.incumbent.as_deref() == Some(clean);
         self.last_verify_rotated_value = Some(clean.to_string());
         self.last_verify_rotated_at_epoch_ms = now_ms;
-        self.confirm_healthy(clean, now_ms);
+        self.incumbent = Some(clean.to_string());
+        if let Some(ts) = issue_updated_at_ms.filter(|&t| t > 0) {
+            self.updated_at_epoch_ms = ts;
+        } else if prev_same_incumbent && self.updated_at_epoch_ms > 0 {
+            // Preserve existing incumbent's original issue timestamp.
+        } else if known_challenged_ts > 0 {
+            self.updated_at_epoch_ms = known_challenged_ts;
+        } else {
+            self.updated_at_epoch_ms = now_ms;
+        }
     }
 
     pub fn is_freshly_rotated_within(&self, value: &str, max_age_ms: i64, now_ms: i64) -> bool {
@@ -1950,6 +1851,15 @@ impl UnifiedCfClearanceAuthority {
             return;
         }
         if self.incumbent.as_deref() == Some(clean) {
+            if self.updated_at_epoch_ms > 0 {
+                let ts = self.updated_at_epoch_ms;
+                self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+                self.challenged_issue_timestamps
+                    .push_back((clean.to_string(), ts));
+                while self.challenged_issue_timestamps.len() > 4 {
+                    self.challenged_issue_timestamps.pop_front();
+                }
+            }
             self.incumbent = None;
         }
         if self.last_verify_rotated_value.as_deref() == Some(clean) {
@@ -2068,12 +1978,30 @@ impl UnifiedCfClearanceAuthority {
                 });
             if let Some(rot) = rotated {
                 if self.incumbent.as_deref() != Some(rot.as_str()) {
+                    let known_ts = self
+                        .challenged_issue_timestamps
+                        .iter()
+                        .find(|(v, _)| v == &rot)
+                        .map(|(_, ts)| *ts)
+                        .unwrap_or(0);
                     self.total_rotations += 1;
+                    self.incumbent = Some(rot.clone());
+                    // Remove ONLY the winning ticket from blacklists (never whitewash unrelated poisoned tickets)
+                    // and restore its historical issue timestamp if previously known.
+                    self.challenged_values.retain(|v| v != &rot);
+                    self.hard_challenged_values.retain(|v| v != &rot);
+                    self.challenged_issue_timestamps.retain(|(v, _)| v != &rot);
+                    self.updated_at_epoch_ms = if known_ts > 0 { known_ts } else { now_ms };
+                } else {
+                    // M1: Preserve original issue timestamp set by `note_verify_rotated(..., Some(ts))`
+                    // when confirming the unchanged incumbent, and remove ONLY this ticket from blacklists.
+                    self.challenged_values.retain(|v| v != &rot);
+                    self.hard_challenged_values.retain(|v| v != &rot);
+                    self.challenged_issue_timestamps.retain(|(v, _)| v != &rot);
+                    if self.updated_at_epoch_ms <= 0 {
+                        self.updated_at_epoch_ms = now_ms;
+                    }
                 }
-                self.incumbent = Some(rot.clone());
-                self.challenged_values.clear();
-                self.hard_challenged_values.clear();
-                self.updated_at_epoch_ms = now_ms;
                 return Some(rot);
             }
         }
@@ -4026,55 +3954,6 @@ pub fn resolve_topic_open_floor(
     (None, false)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VisibleFloorSliceIn {
-    pub floor: i32,
-    pub offset_px: i32,
-    pub size_px: i32,
-}
-
-pub fn resolve_anchor_visible_floor(
-    first_visible_item_index: i32,
-    first_visible_item_scroll_offset: i32,
-    first_loaded_floor: Option<i32>,
-    slices: &[VisibleFloorSliceIn],
-    viewport_start_offset: i32,
-) -> Option<i32> {
-    if first_visible_item_index == 0
-        && first_visible_item_scroll_offset == 0
-        && first_loaded_floor == Some(1)
-    {
-        return Some(1);
-    }
-    if slices.is_empty() {
-        return if first_visible_item_index == 0 && first_loaded_floor == Some(1) {
-            Some(1)
-        } else {
-            None
-        };
-    }
-    for (idx, slice) in slices.iter().enumerate() {
-        let has_next = idx + 1 < slices.len();
-        if !has_next {
-            return Some(slice.floor);
-        }
-        let visible_px = (slice.offset_px + slice.size_px) - viewport_start_offset;
-        if visible_px <= 0 {
-            continue;
-        }
-        let threshold = if slice.size_px > 0 {
-            (slice.size_px / 3).min(48)
-        } else {
-            0
-        };
-        if visible_px >= threshold {
-            return Some(slice.floor);
-        }
-    }
-    slices.last().map(|s| s.floor)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PinnedTopicEntryRecord {
@@ -4823,7 +4702,6 @@ struct ScopeEngines {
     api_bucket: Mutex<AdaptiveTokenBucketState>,
     media_bucket: Mutex<AdaptiveTokenBucketState>,
     forum_unread: Mutex<ForumUnreadState>,
-    session_auth: Mutex<crate::domains::session_auth::SessionAuthStateMachine>,
     net: Mutex<UnifiedNetEngineState>,
 }
 
@@ -4854,7 +4732,6 @@ impl ScopeEngines {
             api_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.5, 2.0, 6.0, now_ms)),
             media_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.8, 2.5, 3.0, now_ms)),
             forum_unread: Mutex::new(ForumUnreadState::default()),
-            session_auth: Mutex::new(crate::domains::session_auth::SessionAuthStateMachine::default()),
             net: Mutex::new(UnifiedNetEngineState::default()),
         }
     }
@@ -4919,10 +4796,6 @@ impl<T> BoundedLruHandleMap<T> {
     fn remove(&mut self, id: &u64) -> Option<T> {
         self.entries.remove(id).map(|(_, val)| val)
     }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
 }
 
 fn insert_bounded<T>(map: &mut BoundedLruHandleMap<T>, id: u64, val: T) {
@@ -4940,8 +4813,6 @@ struct Registry {
     bg_trackers: Mutex<BoundedLruHandleMap<BackgroundChallengeTrackerState>>,
     loop_detectors: Mutex<BoundedLruHandleMap<ChallengeLoopDetectorState>>,
     blackholes: Mutex<BoundedLruHandleMap<TimeoutBlackholeDetectorState>>,
-    budgets: Mutex<BoundedLruHandleMap<AttemptBudgetState>>,
-    deadlines: Mutex<BoundedLruHandleMap<CallDeadlineState>>,
     settle_trackers: Mutex<BoundedLruHandleMap<ClearanceSettleTrackerState>>,
     rejection_trackers: Mutex<BoundedLruHandleMap<ClearanceRejectionTrackerState>>,
     verify_coords: Mutex<BoundedLruHandleMap<VerifyCoordinatorState>>,
@@ -4965,8 +4836,6 @@ impl Registry {
             bg_trackers: Mutex::new(BoundedLruHandleMap::new()),
             loop_detectors: Mutex::new(BoundedLruHandleMap::new()),
             blackholes: Mutex::new(BoundedLruHandleMap::new()),
-            budgets: Mutex::new(BoundedLruHandleMap::new()),
-            deadlines: Mutex::new(BoundedLruHandleMap::new()),
             settle_trackers: Mutex::new(BoundedLruHandleMap::new()),
             rejection_trackers: Mutex::new(BoundedLruHandleMap::new()),
             verify_coords: Mutex::new(BoundedLruHandleMap::new()),
@@ -4983,6 +4852,7 @@ impl Registry {
     }
 
     fn scope(&self, args: &Value) -> Arc<ScopeEngines> {
+        const MAX_SCOPES: usize = 32;
         let name = args
             .get("scope")
             .and_then(Value::as_str)
@@ -4991,6 +4861,15 @@ impl Registry {
         let mut map = self.scopes.lock().unwrap();
         if let Some(existing) = map.get(name) {
             return Arc::clone(existing);
+        }
+        if map.len() >= MAX_SCOPES {
+            let evict_key = map
+                .keys()
+                .find(|k| !matches!(k.as_str(), "default" | "desktop" | "android" | "harmony" | "ios"))
+                .cloned();
+            if let Some(k) = evict_key {
+                map.remove(&k);
+            }
         }
         let created = Arc::new(ScopeEngines::new(name));
         map.insert(name.to_string(), Arc::clone(&created));
@@ -5001,6 +4880,57 @@ impl Registry {
 fn registry() -> &'static Registry {
     static REG: OnceLock<Registry> = OnceLock::new();
     REG.get_or_init(Registry::new)
+}
+
+fn is_canonical_app_scope(name: &str) -> bool {
+    matches!(name, "default" | "desktop" | "android" | "harmony" | "ios")
+}
+
+/// Drains `force_refresh_clearance_on_next_manual_verify` across canonical app scopes
+/// so `BridgeEngine::verify_or_login_with_url` never leaves a stale flag in `unified_net_guard`.
+pub fn consume_reading_sync_force_verify_canonical_scopes() -> bool {
+    let scopes: Vec<Arc<ScopeEngines>> = {
+        let map = registry().scopes.lock().unwrap();
+        map.iter()
+            .filter(|(k, _)| is_canonical_app_scope(k))
+            .map(|(_, v)| Arc::clone(v))
+            .collect()
+    };
+    let mut consumed = false;
+    for scope in scopes {
+        if scope
+            .net
+            .lock()
+            .unwrap()
+            .consume_force_refresh_clearance_on_next_manual_verify()
+        {
+            consumed = true;
+        }
+    }
+    consumed
+}
+
+/// Resets `screentrack` challenge state + timing backoff across canonical app scopes
+/// (or a single custom test scope when specified).
+pub fn reset_reading_sync_for_session_change(scope_hint: Option<&str>, clear_dismiss: bool) {
+    let scopes: Vec<Arc<ScopeEngines>> = {
+        let map = registry().scopes.lock().unwrap();
+        match scope_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) if !is_canonical_app_scope(name) => {
+                map.get(name).cloned().into_iter().collect()
+            }
+            _ => map
+                .iter()
+                .filter(|(k, _)| is_canonical_app_scope(k))
+                .map(|(_, v)| Arc::clone(v))
+                .collect(),
+        }
+    };
+    for scope in scopes {
+        let mut net = scope.net.lock().unwrap();
+        net.reset_reading_sync_challenge_state(clear_dismiss);
+        net.screentrack.timing_backoff.reset();
+    }
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -5104,108 +5034,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 }),
             }
         }
-        "ug_verify_session_step_main_frame" => {
-            let mut sm = crate::domains::verify_routing::VerifySessionStateMachine::new(
-                arg_str(args, "targetUrl").unwrap_or("https://linux.do/challenge"),
-                arg_bool(args, "needsUser", false),
-                arg_bool(args, "challengeRouteAttempted", false),
-                arg_str(args, "preVerifyCf").map(str::to_string),
-            );
-            sm.saw_challenge = arg_bool(args, "sawChallenge", false);
-            sm.escalated_from_challenged_reprobe =
-                arg_bool(args, "escalatedFromChallengedReprobe", false);
-            sm.fallback_to_root_attempted = arg_bool(args, "fallbackToRootAttempted", false);
-            let status_opt = args.get("mainFrameStatus").and_then(Value::as_u64);
-            let action = sm.step_main_frame_status(
-                status_opt,
-                arg_bool(args, "mainFrameChallenge", false),
-                arg_bool(args, "observedMainFrameChallenge", false),
-                arg_bool(args, "origin404", false),
-                arg_bool(args, "loading", false),
-            );
-            json!({
-                "action": action,
-                "targetUrl": sm.target_url,
-                "sawChallenge": sm.saw_challenge,
-                "fallbackToRootAttempted": sm.fallback_to_root_attempted,
-            })
-        }
-        "ug_verify_session_should_salvage_close" => json!(
-            crate::domains::verify_routing::VerifySessionStateMachine::should_salvage_closed_clearance(
-                arg_bool(args, "outcomeWasClosed", false),
-                arg_bool(args, "originRecoveredReady", false),
-                arg_str(args, "preVerifyCf"),
-                arg_str(args, "postVerifyCf"),
-                arg_bool(args, "postCfChallenged", false),
-            )
-        ),
-        "ug_session_auth_eval_cookie_jar_t" => {
-            let entries: Vec<(String, bool)> = args
-                .get("entries")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            let val = item.get("value")?.as_str()?.to_string();
-                            let host_only = item
-                                .get("hostOnly")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true);
-                            Some((val, host_only))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let decision =
-                crate::domains::session_auth::SessionAuthStateMachine::evaluate_cookie_jar_t_sync(
-                    arg_str(args, "persistedT"),
-                    &entries,
-                    arg_bool(args, "hasCurrentUser", false),
-                    arg_bool(args, "expectAuth", false),
-                    arg_bool(args, "accountChangePending", false),
-                );
-            json!(decision)
-        }
-        "ug_session_auth_note_login" => {
-            let scope = reg.scope(args);
-            scope
-                .session_auth
-                .lock()
-                .unwrap()
-                .note_login_committed(now_arg(args));
-            json!(true)
-        }
-        "ug_session_auth_clear_login" => {
-            let scope = reg.scope(args);
-            scope.session_auth.lock().unwrap().clear_login_settle();
-            json!(true)
-        }
-        "ug_session_auth_note_authenticated" => {
-            let scope = reg.scope(args);
-            scope
-                .session_auth
-                .lock()
-                .unwrap()
-                .note_authenticated_evidence();
-            json!(true)
-        }
-        "ug_session_auth_eval_server_expiry" => {
-            let scope = reg.scope(args);
-            let decision = scope
-                .session_auth
-                .lock()
-                .unwrap()
-                .evaluate_server_expiry_evidence(
-                    arg_bool(args, "hasCurrentUser", false),
-                    arg_bool(args, "accountChangePending", false),
-                    arg_bool(args, "tokenVerifiedSeeded", false),
-                    arg_i32(args, "httpStatus", 0).clamp(0, u16::MAX as i32) as u16,
-                    arg_bool(args, "isCfChallenge", false),
-                    arg_bool(args, "confirmedGuestPayload", false),
-                    now_arg(args),
-                );
-            json!(decision)
-        }
         "ug_is_bridge_cf_challenge" => json!(is_bridge_cloudflare_challenge(
             arg_i32(args, "status", 0),
             arg_str(args, "body").unwrap_or(""),
@@ -5296,9 +5124,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_str(args, "method").unwrap_or("GET"),
             arg_str(args, "url").unwrap_or("")
         )),
-        "ug_is_local_paused_verify_resp" => json!(is_local_paused_verification_response(
-            arg_str(args, "rawBody").unwrap_or("")
-        )),
         "ug_is_no_retry_after_challenge_429" => json!(is_no_retry_after_challenge_429(
             arg_i32(args, "status", 0),
             arg_str(args, "rawBody"),
@@ -5365,7 +5190,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_str(args, "userAgent"),
             arg_str(args, "productBrandOverride"),
         ),
-        "ug_should_mitm_host" => json!(should_mitm_host(arg_str(args, "host").unwrap_or(""))),
         "ug_forum_proxy_applies" => {
             let bypass = arg_str_vec(args, "bypassEntries");
             json!(forum_proxy_applies(
@@ -5539,7 +5363,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         "ug_cf_note_verify_rotated" => {
             let scope = reg.scope(args);
             let mut auth = scope.cf_auth.lock().unwrap();
-            auth.note_verify_rotated(arg_str(args, "value").unwrap_or(""), now_arg(args));
+            let issue_ts = arg_i64(args, "issueUpdatedAtMs", 0);
+            auth.note_verify_rotated(
+                arg_str(args, "value").unwrap_or(""),
+                now_arg(args),
+                (issue_ts > 0).then_some(issue_ts),
+            );
             json!(true)
         }
         "ug_cf_is_freshly_rotated_within" => {
@@ -6386,18 +6215,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 reg.scope(args).forum_unread.lock().unwrap().reset()
             }
         }
-        "ug_forum_unread_snapshot" => {
-            if let Some(h) = arg_handle(args) {
-                reg.forum_unreads
-                    .lock()
-                    .unwrap()
-                    .get(&h)
-                    .map(ForumUnreadState::snapshot)
-                    .unwrap_or(Value::Null)
-            } else {
-                reg.scope(args).forum_unread.lock().unwrap().snapshot()
-            }
-        }
 
         // --- BackgroundChallengeTracker ---
         "ug_bg_tracker_create" => {
@@ -6755,88 +6572,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 reg.scope(args).blackhole.lock().unwrap().reset();
             }
             json!(true)
-        }
-
-        // --- AttemptBudget & CallDeadline ---
-        "ug_budget_create" => {
-            let id = reg.alloc_id();
-            let b = AttemptBudgetState::new(
-                arg_str(args, "method").unwrap_or("GET"),
-                arg_i32(args, "maxTransientRetries", 2),
-                arg_i32(args, "maxCfReplays", 1),
-            );
-            let is_idem = b.is_idempotent;
-            insert_bounded(&mut reg.budgets.lock().unwrap(), id, b);
-            json!({ "handle": id, "isIdempotent": is_idem })
-        }
-        "ug_budget_can_retry_transient" => json!(arg_handle(args).is_some_and(|h| {
-            reg.budgets
-                .lock()
-                .unwrap()
-                .get(&h)
-                .is_some_and(AttemptBudgetState::can_retry_transient)
-        })),
-        "ug_budget_consume_transient" => json!(arg_handle(args).is_some_and(|h| {
-            reg.budgets
-                .lock()
-                .unwrap()
-                .get_mut(&h)
-                .is_some_and(AttemptBudgetState::consume_transient)
-        })),
-        "ug_budget_consume_cf_replay" => json!(arg_handle(args).is_some_and(|h| {
-            reg.budgets
-                .lock()
-                .unwrap()
-                .get_mut(&h)
-                .is_some_and(AttemptBudgetState::consume_cf_replay)
-        })),
-        "ug_deadline_create" => {
-            let id = reg.alloc_id();
-            let d = CallDeadlineState::new(arg_i64(args, "budgetMs", 28_000), now_arg(args));
-            insert_bounded(&mut reg.deadlines.lock().unwrap(), id, d);
-            json!(id)
-        }
-        "ug_deadline_for_request" => {
-            let id = reg.alloc_id();
-            let d = CallDeadlineState::for_request(
-                arg_bool(args, "isRead", true),
-                arg_bool(args, "isBackground", false),
-                now_arg(args),
-            );
-            insert_bounded(&mut reg.deadlines.lock().unwrap(), id, d);
-            json!(id)
-        }
-        "ug_deadline_pause" => {
-            let now = now_arg(args);
-            if let Some(h) = arg_handle(args) {
-                if let Some(d) = reg.deadlines.lock().unwrap().get_mut(&h) {
-                    d.pause(now);
-                }
-            }
-            json!(true)
-        }
-        "ug_deadline_resume" => {
-            let now = now_arg(args);
-            if let Some(h) = arg_handle(args) {
-                if let Some(d) = reg.deadlines.lock().unwrap().get_mut(&h) {
-                    d.resume(now);
-                }
-            }
-            json!(true)
-        }
-        "ug_deadline_query" => {
-            let now = now_arg(args);
-            arg_handle(args)
-                .and_then(|h| {
-                    reg.deadlines.lock().unwrap().get(&h).map(|d| {
-                        json!({
-                            "elapsedActiveMs": d.elapsed_active_ms(now),
-                            "remainingMs": d.remaining_ms(now),
-                            "isExpired": d.is_expired(now)
-                        })
-                    })
-                })
-                .unwrap_or(Value::Null)
         }
 
         // --- ClearanceSettleTracker & ClearanceRejectionTracker ---
@@ -7366,16 +7101,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .unwrap()
                 .is_user_actively_typing(now, draft_ms))
         }
-        "ug_net_note_fg_nav" => {
-            let scope = reg.scope(args);
-            let now = now_arg(args);
-            scope
-                .bg_pacer
-                .lock()
-                .unwrap()
-                .note_foreground_navigation(now);
-            json!(true)
-        }
         "ug_net_note_reading_sync_challenge" => {
             let scope = reg.scope(args);
             let now = now_arg(args);
@@ -7634,7 +7359,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 scope.cf_auth.lock().unwrap().reset();
             }
             scope.forum_unread.lock().unwrap().reset();
-            scope.session_auth.lock().unwrap().clear_login_settle();
             *scope.net.lock().unwrap() = UnifiedNetEngineState::default();
             json!(true)
         }
@@ -7698,28 +7422,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             );
             json!({ "targetFloor": target, "resumedFromHistory": resumed })
         }
-        "ug_floor_resolve_anchor" => {
-            let slices: Vec<VisibleFloorSliceIn> = args
-                .get("visiblePostSlices")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            json!(resolve_anchor_visible_floor(
-                arg_i32(args, "firstVisibleItemIndex", 0),
-                arg_i32(args, "firstVisibleItemScrollOffset", 0),
-                args.get("firstLoadedFloor")
-                    .and_then(Value::as_i64)
-                    .map(|x| x as i32),
-                &slices,
-                arg_i32(args, "viewportStartOffset", 0)
-            ))
-        }
 
         // --- PinnedTopicsStore ---
         "ug_pinned_parse_topic_id" => json!(PinnedTopicsStoreState::parse_topic_id_from_input(
             arg_str(args, "raw").unwrap_or("")
         )),
-        "ug_pinned_entries" => json!(reg.pinned_store.lock().unwrap().entries),
         "ug_pinned_is_pinned" => {
             json!(reg
                 .pinned_store
@@ -7822,20 +7529,14 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             })
         }
 
-        // --- Explicit Handle Cleanup & Test Handle Hygiene ---
-        "ug_handle_destroy"
-        | "ug_budget_destroy"
-        | "ug_deadline_destroy"
-        | "ug_fakeip_destroy"
+        // --- Explicit Handle Cleanup ---
+        "ug_fakeip_destroy"
         | "ug_settle_destroy"
         | "ug_rejection_destroy"
-        | "ug_blackhole_destroy"
         | "ug_nethist_destroy"
         | "ug_forum_unread_destroy" => {
             let mut removed = false;
             if let Some(h) = arg_handle(args) {
-                if !removed && reg.budgets.lock().unwrap().remove(&h).is_some() { removed = true; }
-                if !removed && reg.deadlines.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.fake_ip_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.settle_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.rejection_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
@@ -7852,25 +7553,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 if !removed && reg.verify_coords.lock().unwrap().remove(&h).is_some() { removed = true; }
             }
             json!(removed)
-        }
-        "ug_reset_all_handles" => {
-            reg.buckets.lock().unwrap().clear();
-            reg.pacers.lock().unwrap().clear();
-            reg.ech_pacers.lock().unwrap().clear();
-            reg.bg_pacers.lock().unwrap().clear();
-            reg.classifiers.lock().unwrap().clear();
-            reg.bg_trackers.lock().unwrap().clear();
-            reg.loop_detectors.lock().unwrap().clear();
-            reg.blackholes.lock().unwrap().clear();
-            reg.budgets.lock().unwrap().clear();
-            reg.deadlines.lock().unwrap().clear();
-            reg.settle_trackers.lock().unwrap().clear();
-            reg.rejection_trackers.lock().unwrap().clear();
-            reg.verify_coords.lock().unwrap().clear();
-            reg.fake_ip_histories.lock().unwrap().clear();
-            reg.net_histories.lock().unwrap().clear();
-            reg.forum_unreads.lock().unwrap().clear();
-            json!(true)
         }
 
         _ => return None,
@@ -8099,7 +7781,10 @@ mod tests {
         // Dispatch integration with scope engines + Harmony foreground ECH micro-pacer cap
         let scope = "bg_pacer_test_scope";
         let _ = dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": 50_000 }));
-        let _ = dispatch_sync_command("ug_net_note_fg_nav", &json!({ "scope": scope, "nowMs": 50_000 }));
+        let _ = dispatch_sync_command(
+            "ug_bg_pacer_note_fg",
+            &json!({ "scope": scope, "nowMs": 50_000 }),
+        );
         let delayed = dispatch_sync_command(
             "ug_net_pace_outgoing_delay_ms",
             &json!({ "scope": scope, "isBackground": true, "nowMs": 50_000 }),

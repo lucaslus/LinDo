@@ -82,6 +82,8 @@ pub struct ScreenTrackStateMachine {
     pub reading_sync_verify_armed_in_flight: bool,
     pub reading_sync_snoozed_until_ms: i64,
     pub reading_sync_snoozed_net_sig: String,
+    #[serde(default)]
+    pub unresolved_verify_snooze_active: bool,
     pub timing_backoff: ReadingTimingBackoffDomain,
 }
 
@@ -97,6 +99,7 @@ impl Default for ScreenTrackStateMachine {
             reading_sync_verify_armed_in_flight: false,
             reading_sync_snoozed_until_ms: 0,
             reading_sync_snoozed_net_sig: String::new(),
+            unresolved_verify_snooze_active: false,
             timing_backoff: ReadingTimingBackoffDomain::default(),
         }
     }
@@ -126,6 +129,7 @@ impl ScreenTrackStateMachine {
             self.reading_sync_snoozed_until_ms = 0;
             self.reading_sync_snoozed_net_sig.clear();
             self.dismissed_reading_sync_cf_key = None;
+            self.unresolved_verify_snooze_active = false;
             self.consecutive_timings_hard_challenges = 0;
         }
         if cf_key != "__none__" && self.last_non_empty_timings_cf_key.as_deref() != Some(cf_key.as_str())
@@ -140,12 +144,20 @@ impl ScreenTrackStateMachine {
         if self.consecutive_timings_hard_challenges < TIMINGS_HARD_CHALLENGE_THRESHOLD {
             return false;
         }
-        if self.dismissed_reading_sync_cf_key.as_deref() == Some(cf_key.as_str()) {
+        if !self.unresolved_verify_snooze_active
+            && self.dismissed_reading_sync_cf_key.as_deref() == Some(cf_key.as_str())
+        {
             return false;
         }
-        let brand_new_non_empty_ticket = cf_key != "__none__"
-            && self.dismissed_reading_sync_cf_key.is_some()
-            && self.dismissed_reading_sync_cf_key.as_deref() != Some(cf_key.as_str());
+        // Only a genuinely rotated non-empty ticket after a manual non-empty dismiss may break snooze.
+        // Neither an unresolved-verify 15m snooze nor a "__none__" dismiss may be bypassed by a cookie
+        // on the same network signature.
+        let brand_new_non_empty_ticket = !self.unresolved_verify_snooze_active
+            && cf_key != "__none__"
+            && self
+                .dismissed_reading_sync_cf_key
+                .as_deref()
+                .is_some_and(|k| k != "__none__" && k != cf_key.as_str());
         if !brand_new_non_empty_ticket
             && self.reading_sync_snoozed_until_ms > now_ms
             && self.reading_sync_snoozed_net_sig == cur_net_sig
@@ -164,6 +176,7 @@ impl ScreenTrackStateMachine {
         self.reading_sync_verify_armed_in_flight = false;
         self.reading_sync_snoozed_until_ms = 0;
         self.reading_sync_snoozed_net_sig.clear();
+        self.unresolved_verify_snooze_active = false;
         self.reading_sync_verify_needed = false;
     }
 
@@ -176,6 +189,7 @@ impl ScreenTrackStateMachine {
         self.dismissed_reading_sync_cf_key = Some(Self::normalize_cf_key(carried_cf));
         self.reading_sync_snoozed_until_ms = now_ms.saturating_add(READING_SYNC_DISMISS_SNOOZE_MS);
         self.reading_sync_snoozed_net_sig = cur_net_sig.to_string();
+        self.unresolved_verify_snooze_active = false;
         self.reading_sync_verify_needed = false;
     }
 
@@ -184,6 +198,7 @@ impl ScreenTrackStateMachine {
         self.dismissed_reading_sync_cf_key = None;
         self.reading_sync_snoozed_until_ms = 0;
         self.reading_sync_snoozed_net_sig.clear();
+        self.unresolved_verify_snooze_active = false;
         self.force_refresh_clearance_on_next_manual_verify = true;
         self.reading_sync_verify_armed_in_flight = true;
         self.reading_sync_verify_needed = false;
@@ -193,11 +208,15 @@ impl ScreenTrackStateMachine {
         if self.reading_sync_verify_armed_in_flight || self.has_unresolved_timings_challenge {
             self.reading_sync_verify_armed_in_flight = false;
             self.consecutive_timings_hard_challenges = 0;
-            self.dismissed_reading_sync_cf_key = Some("__none__".to_string());
+            self.dismissed_reading_sync_cf_key = self
+                .last_non_empty_timings_cf_key
+                .clone()
+                .or_else(|| Some("__none__".to_string()));
             self.reading_sync_snoozed_until_ms = self
                 .reading_sync_snoozed_until_ms
                 .max(now_ms.saturating_add(READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS));
             self.reading_sync_snoozed_net_sig = cur_net_sig.to_string();
+            self.unresolved_verify_snooze_active = true;
             self.reading_sync_verify_needed = false;
         }
     }
@@ -218,6 +237,7 @@ impl ScreenTrackStateMachine {
             self.last_non_empty_timings_cf_key = None;
             self.reading_sync_snoozed_until_ms = 0;
             self.reading_sync_snoozed_net_sig.clear();
+            self.unresolved_verify_snooze_active = false;
         }
         self.reading_sync_verify_needed = false;
     }

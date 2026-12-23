@@ -7,6 +7,7 @@ import { HarmonyOrientationPolicy } from '../core/links/DeepLinkPolicy';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
+import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { LindoCoreBridge } from '../core/network/LindoCoreBridge';
 import { APP_STORAGE_EMOJI_CATALOG_VERSION, LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import { TopicLastViewedFloorStore } from '../core/site/TopicLastViewedFloorStore';
@@ -149,8 +150,17 @@ export default class EntryAbility extends UIAbility {
     }
 
     this.captureIncomingWant(want);
-    SessionStore.init(this.context);
     LindoCoreBridge.ensureRegistered();
+    SessionStore.init(this.context)
+      .catch(() => {
+        // continue with defaults if preferences unavailable
+      })
+      .then(() => {
+        HarmonyLindoWebViewHost.shared().startAndRegister(
+          'host-encrypted://' + this.context.filesDir,
+          DiagnosticLogger.getRuntimeVersionLabel()
+        );
+      });
     EchImageCache.init(this.context);
     EchGatewayBridge.initializeAndApply(this.context);
     DiagnosticLogger.info('SYSTEM', 'EntryAbility', 'onCreate completed (systemDark=' + (isDark ? 'true' : 'false') + ')');
@@ -164,11 +174,14 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, true);
     LindoCoreBridge.setCoreForeground(true);
     ArkWebApiBridge.shared().setBridgePaused(false);
+    ArkWebApiBridge.shared().recoverPendingRendererExitIfNeeded();
     if (this.lastBackgroundAtMs > 0) {
       const pausedMs: number = Math.max(0, Date.now() - this.lastBackgroundAtMs);
       this.lastBackgroundAtMs = 0;
       ArkWebApiBridge.shared().reapStaleRequests(pausedMs);
-      ArkWebApiBridge.shared().ensureOriginLoaded();
+      if (!HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
+        ArkWebApiBridge.shared().ensureOriginLoaded();
+      }
     }
   }
 
@@ -262,6 +275,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.stageGeneration += 1;
+    HarmonyLindoWebViewHost.shared().unregister();
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
     ArkWebApiBridge.shared().flushCookiesOnLifecyclePause();
     TopicLastViewedFloorStore.flushPendingPersist();

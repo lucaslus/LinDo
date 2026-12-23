@@ -316,6 +316,10 @@ describe("GitHub #45 nested inline reply deduplication", () => {
         }
         return { status: 200, body: "{}", isChallenge: false, isUnauthenticated: false };
       }
+      if (cmd === "discourse_call" && args?.op === "delete_post") {
+        deleteCalls.push({ url: `https://linux.do/posts/${args.params?.postId}.json`, method: "DELETE" });
+        return { ok: true };
+      }
       return {};
     });
 

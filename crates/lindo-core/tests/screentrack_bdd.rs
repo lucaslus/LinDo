@@ -133,3 +133,78 @@ fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snooz
         Some(json!(115_000))
     );
 }
+
+#[test]
+fn bdd_bridge_engine_screentrack_dismiss_unresolved_and_force_refresh_contracts() {
+    use lindo_core::bridge::BridgeEngine;
+    use lindo_core::legacy::PersistedState;
+
+    // Given: BridgeEngine starts with a persisted cf_clearance and arms reading-sync force verify
+    let engine = BridgeEngine::new(PersistedState {
+        raw_cookies: "_t=tok; cf_clearance=cf_poisoned_1".into(),
+        ..Default::default()
+    });
+
+    // When: arm_reading_sync_force_verify -> consumed once on next manual verify
+    engine.arm_reading_sync_force_verify();
+    assert!(engine.consume_reading_sync_force_verify());
+    assert!(!engine.consume_reading_sync_force_verify());
+
+    // When: dismiss_reading_sync_verify_hint is invoked with carriedCf (matching Android/Harmony FFI)
+    engine.dismiss_reading_sync_verify_hint(None, Some("cf_poisoned_1"));
+    let st = engine.reading_sync_status_json();
+    assert_eq!(st["readingSyncVerifyNeeded"], false);
+    assert!(st["snoozedUntilMs"].as_i64().unwrap_or(0) > 0);
+
+    // When: manual verification finishes without passing after arming force verify
+    engine.reset_reading_sync_challenge(None, true);
+    engine.arm_reading_sync_force_verify();
+    engine.note_reading_sync_verify_finished_without_pass(None);
+    let st_after = engine.reading_sync_status_json();
+    assert_eq!(st_after["readingSyncVerifyNeeded"], false);
+    assert!(st_after["snoozedUntilMs"].as_i64().unwrap_or(0) > 0);
+
+    // When: session switches to a different user, residual screentrack & snooze state is cleared symmetrically
+    engine.arm_reading_sync_force_verify();
+    engine.sync_host_session_auth(lindo_core::bridge::HostSessionAuthSync {
+        scope: Some("bdd_engine_switch_scope".into()),
+        username: Some("alice".into()),
+        is_logged_in: true,
+        raw_cookies: Some("_t=tok_alice".into()),
+        ..Default::default()
+    });
+    let st_switched = engine.reading_sync_status_json();
+    assert_eq!(st_switched["readingSyncVerifyNeeded"], false);
+    assert_eq!(st_switched["forceRefreshArmed"], false);
+    assert_eq!(st_switched["hasUnresolved"], false);
+    assert_eq!(st_switched["snoozedUntilMs"], 0);
+}
+
+#[test]
+fn bdd_screentrack_snooze_not_bypassed_by_cookie_after_unresolved_or_none_dismiss() {
+    use lindo_core::domains::screentrack::ScreenTrackStateMachine;
+
+    let mut sm = ScreenTrackStateMachine::default();
+    // Given: 3 hard challenges with no cf_clearance trigger hint on wifi_a
+    assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 1_000));
+    assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 2_000));
+    assert!(sm.note_timings_hard_challenge(None, "wifi_a", 3_000));
+
+    // When: user dismisses hint with no cookie; later requests on SAME network carry cf_a
+    sm.dismiss_verify_hint(None, "wifi_a", 4_000);
+    for t in [10_000, 11_000, 12_000] {
+        assert!(!sm.note_timings_hard_challenge(Some("cf_a"), "wifi_a", t));
+    }
+
+    // When: user explicitly arms & exits verification without passing on wifi_b
+    sm.arm_force_verify();
+    sm.on_verification_finished_without_pass("wifi_b", 20_000);
+    // Then: even a non-empty cf_clearance on SAME network stays snoozed for 15 minutes
+    for t in [30_000, 31_000, 32_000] {
+        assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "wifi_b", t));
+    }
+    // Switching networks invalidates snooze and allows re-trigger after 3 hits
+    assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 33_000));
+    assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 34_000));
+    assert!(sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 35_000));
+}

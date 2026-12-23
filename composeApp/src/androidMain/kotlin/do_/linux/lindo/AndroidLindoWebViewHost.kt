@@ -1,0 +1,1204 @@
+package do_.linux.lindo
+
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.LindoWebViewHostExecutor
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import do_.linux.lindo.core.connect.ScreenTrackEngine
+import do_.linux.lindo.core.diagnostics.DiagnosticCategory
+import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
+import do_.linux.lindo.core.network.CfClearanceAuthority
+import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.NetworkPolicyEngine
+import do_.linux.lindo.core.network.SavedAccounts
+import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.runUiSafeStateWrite
+import do_.linux.lindo.ui.PlatformSessionRecovery
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Unified Android single-WebView `LindoWebViewHost` implementing the canonical 12-verb WebView
+ * host protocol consumed by Rust `BridgeEngine` (`LindoHttpTransport`) via `NativeLindoCoreBridge`.
+ *
+ * Single-WebView reparent model (zero dual-WebView split-brain):
+ * - When idle / hidden, `MainActivity`'s single persistent `apiWebView` is parked inside the
+ *   1x1 `alpha = 0.01f` `apiWebViewHost` on `decorView`.
+ * - When Rust `BridgeEngine` emits `"show"` (for interactive Turnstile or login), Compose mounts
+ *   `AndroidBridgeWebModalOverlay` and reparents that EXACT same `apiWebView` into the visible
+ *   modal container without reloading or tearing down DOM/cookies/Turnstile state.
+ * - On `"hide"` or user close, the exact same `apiWebView` is reparented back to the tiny hidden
+ *   host. All 12 verbs (`navigate`, `evaluate`, `status`, `show`, `hide`, `setVerifyMask`,
+ *   `setRescueButton`, `cookies`, `setCookies`, `clearForumClearance`, `sweepAuthCookies`,
+ *   `resetAccountBrowser`) therefore observe and mutate ONE single WebView instance.
+ * - Persistence is 100% host-managed & Keystore-encrypted: Rust never writes plaintext `state.json`
+ *   on Android; instead it pushes `lindo://persist-session-cookies`, which this host sinks into
+ *   `CookieSentinel` + `MainActivity.persistSessionToDisk()`.
+ */
+internal class AndroidLindoWebViewHost(
+    private val scope: CoroutineScope,
+    private val getApiWebView: () -> WebView?,
+    private val ensureApiWebView: suspend () -> WebView?,
+    private val getCookieManager: () -> CookieManager,
+    private val runOnCookieIo: suspend (block: () -> Unit) -> Unit,
+    private val runWithNavLock: suspend (block: suspend () -> Unit) -> Unit,
+    private val openExternalBrowser: (String) -> Unit,
+    private val onParkWebViewInTinyHost: () -> Unit,
+    private val onPersistEncryptedSession: () -> Unit,
+    private val onShowToast: (String) -> Unit = {},
+    private val isKeystoreTemporarilyUnavailable: () -> Boolean = { false },
+    private val onWebViewWedged: () -> Unit = {},
+    private val awaitStartupAndProxyReady: suspend () -> Unit = {},
+    private val onClearForumClearance: (suspend () -> Unit)? = null
+) : LindoWebViewHostExecutor {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val registered = AtomicBoolean(false)
+    private val outerSiteVerifyActive = AtomicBoolean(false)
+    private val persistCookieMutex = Mutex()
+    private val rendererCrashRecoveryPending = AtomicBoolean(false)
+    private val pendingEvalJobs = ConcurrentHashMap<Long, Job>()
+    private val consecutiveEvalTimeouts = java.util.concurrent.atomic.AtomicInteger(0)
+    private var coreEventUnsub: (() -> Unit)? = null
+    private var openUrlCallback: ((String) -> Boolean)? = null
+
+    private fun syncAndroidVerifyingFlag() {
+        do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying =
+            outerSiteVerifyActive.get() || (modalVisible && !bridgeModalLoginMode)
+    }
+
+    fun setOuterSiteVerifyActive(active: Boolean) {
+        outerSiteVerifyActive.set(active)
+        syncAndroidVerifyingFlag()
+    }
+
+    @Volatile var cancelled: Boolean = false
+    @Volatile var loading: Boolean = false
+    @Volatile var currentUrl: String = ""
+    @Volatile var processTerminated: Boolean = false
+    @Volatile var origin404: Boolean = false
+    @Volatile var interactiveRequired: Boolean = false
+    @Volatile var mainFrameStatus: Int = 0
+    @Volatile var mainFrameChallenge: Boolean = false
+    @Volatile var mainFrameChallengeCount: Int = 0
+    @Volatile var observedMainFrameChallenge: Boolean = false
+    @Volatile var originCommitted: Boolean = false
+    @Volatile var maskVisible: Boolean = false
+    @Volatile var maskMessage: String = ""
+    @Volatile var maskDark: Boolean = true
+    @Volatile var rescueBtnVisible: Boolean = false
+    @Volatile var modalVisible: Boolean = false
+    @Volatile var modalUrl: String = ""
+    @Volatile var lastNavigationError: String = ""
+    @Volatile var bridgeUserAgent: String = ""
+
+    // Observable Compose UI state driving `AndroidBridgeWebModalOverlay` (single-WebView reparent).
+    var bridgeModalVisible by mutableStateOf(false)
+        private set
+    var bridgeModalLoginMode by mutableStateOf(false)
+        private set
+    var bridgeMaskVisible by mutableStateOf(false)
+        private set
+    var bridgeMaskMessage by mutableStateOf("")
+        private set
+    var bridgeMaskDark by mutableStateOf(true)
+        private set
+    var bridgeRescueVisible by mutableStateOf(false)
+        private set
+    var bridgeLoading by mutableStateOf(false)
+        private set
+    var bridgeCurrentUrl by mutableStateOf("")
+        private set
+    var webViewAttachEpoch by mutableIntStateOf(0)
+        private set
+
+    fun consumeRendererCrashRecoveryPending(): Boolean =
+        rendererCrashRecoveryPending.getAndSet(false)
+
+    fun clearMaskForRecovery() {
+        maskVisible = false
+        runUiSafeStateWrite {
+            bridgeMaskVisible = false
+        }
+    }
+
+    fun isRegistered(): Boolean = registered.get()
+
+    fun isBridgeModalVisible(): Boolean = bridgeModalVisible || modalVisible
+
+    fun isLoadingOrEvaluating(): Boolean = loading || pendingEvalJobs.isNotEmpty()
+
+    fun isBridgeBusyOrModalVisible(): Boolean =
+        bridgeModalVisible || modalVisible || loading || pendingEvalJobs.isNotEmpty()
+
+    internal fun notifyApiWebViewRebuilt() {
+        consecutiveEvalTimeouts.set(0)
+        runUiSafeStateWrite {
+            webViewAttachEpoch++
+        }
+    }
+
+    /**
+     * Installed as `window.LinDoCoreEval` on `MainActivity`'s single persistent `apiWebView` so
+     * Rust `BridgeEngine` `evaluate` commands (async JS / `window.fetch`) resolve back into Rust
+     * without busy-polling.
+     */
+    inner class CoreEvalJsBridge {
+        @JavascriptInterface
+        fun resolve(reqIdStr: String, resultJson: String) {
+            val reqId = reqIdStr.toLongOrNull() ?: return
+            val timerJob = pendingEvalJobs.remove(reqId) ?: return
+            timerJob.cancel()
+            consecutiveEvalTimeouts.set(0)
+            NativeLindoCoreBridge.completeWebViewCommand(reqId, true, resultJson.ifBlank { "null" })
+        }
+
+        @JavascriptInterface
+        fun reject(reqIdStr: String, errorMsg: String) {
+            val reqId = reqIdStr.toLongOrNull() ?: return
+            val timerJob = pendingEvalJobs.remove(reqId) ?: return
+            timerJob.cancel()
+            consecutiveEvalTimeouts.set(0)
+            val payload = buildJsonObject {
+                put("error", errorMsg.ifBlank { "WebView JS evaluation failed" })
+            }.toString()
+            NativeLindoCoreBridge.completeWebViewCommand(reqId, false, payload)
+        }
+    }
+
+    val evalJsBridge: CoreEvalJsBridge = CoreEvalJsBridge()
+
+    fun startAndRegister(appDataDir: String, appVersion: String): Boolean {
+        if (!NativeLindoCoreBridge.loaded) return false
+        val openCb: (String) -> Boolean = { url ->
+            scope.launch(Dispatchers.Main) { openExternalBrowser(url) }
+            true
+        }
+        val effectiveDataDir = if (appDataDir.startsWith("host-encrypted://")) {
+            appDataDir
+        } else {
+            "host-encrypted://$appDataDir"
+        }
+        val started = NativeLindoCoreBridge.startAsyncCore(effectiveDataDir, appVersion, openCb)
+        if (!started) {
+            LinDoDiagnosticLogger.warn(
+                DiagnosticCategory.NETWORK,
+                "AndroidWebViewHost",
+                "Failed to start unified async Rust BridgeEngine"
+            )
+            return false
+        }
+        openUrlCallback = openCb
+        coreEventUnsub?.invoke()
+        coreEventUnsub = NativeLindoCoreBridge.addCoreEventListener { event, payloadJson ->
+            handleCorePushEvent(event, payloadJson)
+        }
+        val ok = NativeLindoCoreBridge.registerWebViewHost(this)
+        registered.set(ok)
+        if (ok) {
+            syncHostSessionAuth()
+        } else {
+            coreEventUnsub?.invoke()
+            coreEventUnsub = null
+            NativeLindoCoreBridge.clearOpenUrlHandler(openCb)
+            openUrlCallback = null
+        }
+        return ok
+    }
+
+    internal fun failAllPendingEvals(reason: String) {
+        if (pendingEvalJobs.isEmpty()) return
+        val errJson = buildJsonObject { put("error", reason) }.toString()
+        pendingEvalJobs.keys.toList().forEach { reqId ->
+            val job = pendingEvalJobs.remove(reqId) ?: return@forEach
+            job.cancel()
+            NativeLindoCoreBridge.completeWebViewCommand(reqId, false, errJson)
+        }
+    }
+
+    fun unregister() {
+        failAllPendingEvals("AndroidLindoWebViewHost unregistered")
+        coreEventUnsub?.invoke()
+        coreEventUnsub = null
+        openUrlCallback?.let { NativeLindoCoreBridge.clearOpenUrlHandler(it) }
+        openUrlCallback = null
+        modalVisible = false
+        maskVisible = false
+        rescueBtnVisible = false
+        rendererCrashRecoveryPending.set(false)
+        outerSiteVerifyActive.set(false)
+        syncAndroidVerifyingFlag()
+        runUiSafeStateWrite {
+            bridgeModalVisible = false
+            bridgeMaskVisible = false
+            bridgeRescueVisible = false
+        }
+        if (registered.compareAndSet(true, false)) {
+            NativeLindoCoreBridge.unregisterWebViewHost(this)
+        }
+    }
+
+    private fun handleCorePushEvent(event: String, payloadJson: String) {
+        when (event) {
+            "lindo://persist-session-cookies" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull() ?: return
+                val rawCookies = obj["rawCookies"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val hasCfClearance = obj["hasCfClearance"]?.jsonPrimitive?.booleanOrNull == true
+                val verifiedClearance = obj["verifiedClearance"]?.jsonPrimitive?.booleanOrNull == true ||
+                    obj["verifiedWithoutRotation"]?.jsonPrimitive?.booleanOrNull == true
+                val cfUpdatedAtMs = obj["cfClearanceUpdatedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val eventGen = obj["sessionGeneration"]?.jsonPrimitive?.longOrNull
+                val isLoggedIn = obj["isLoggedIn"]?.jsonPrimitive?.booleanOrNull == true
+                if (rawCookies.isNotBlank() && !SavedAccounts.busy) {
+                    val sessionGen = UserApiKeyAuthManager.sessionGeneration
+                    if (eventGen != null && eventGen != sessionGen) return
+                    scope.launch(Dispatchers.IO) {
+                        // B3/B4/M1: Serialize persist handling so parallel IO launches never reorder
+                        // a stale passive sync behind an authoritative verified clearance commit.
+                        persistCookieMutex.withLock {
+                            if (sessionGen != UserApiKeyAuthManager.sessionGeneration || SavedAccounts.busy) return@withLock
+                            if (eventGen != null && eventGen != UserApiKeyAuthManager.sessionGeneration) return@withLock
+                            if (verifiedClearance && hasCfClearance) {
+                                val cfVal = extractCookieValue(rawCookies, "cf_clearance")
+                                if (cfVal.isNotEmpty()) {
+                                    CfClearanceAuthority.noteVerifyRotated(
+                                        value = cfVal,
+                                        nowMs = System.currentTimeMillis(),
+                                        issueUpdatedAtMs = cfUpdatedAtMs
+                                    )
+                                }
+                            }
+                            CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                                rawCookies,
+                                verified = verifiedClearance,
+                                allowAuthCookies = isLoggedIn && UserApiKeyAuthManager.isAuthorized(),
+                                verifiedIssueAtMs = if (verifiedClearance) cfUpdatedAtMs else 0L
+                            )
+                            if (sessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
+                                onPersistEncryptedSession()
+                            }
+                        }
+                    }
+                }
+            }
+            "lindo://verify-pill" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+                val visible = obj?.get("visible")?.jsonPrimitive?.booleanOrNull == true
+                runUiSafeStateWrite {
+                    PlatformSessionRecovery.verifyPillVisible = visible
+                }
+            }
+            "lindo://cf-attention-needed" -> {
+                val needed = parseBooleanPayload(payloadJson)
+                NetworkPolicyEngine.syncVerifyAttentionFromCore(needed)
+                if (!needed) {
+                    runUiSafeStateWrite {
+                        PlatformSessionRecovery.verifyPillVisible = false
+                        PlatformSessionRecovery.verificationMessage = null
+                    }
+                }
+            }
+            "lindo://reading-sync-verify-needed" -> {
+                val needed = parseBooleanPayload(payloadJson)
+                NetworkPolicyEngine.syncReadingSyncVerifyFromCore(needed)
+                if (!needed) {
+                    ScreenTrackEngine.clearSendBlock()
+                }
+            }
+            "lindo://site-window-rescue" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+                val visible = obj?.get("visible")?.jsonPrimitive?.booleanOrNull == true
+                rescueBtnVisible = visible
+                runUiSafeStateWrite {
+                    bridgeRescueVisible = visible
+                }
+            }
+            "lindo://verified" -> {
+                NetworkPolicyEngine.syncVerifyAttentionFromCore(false)
+                NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
+                NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+                NetworkPolicyEngine.cf429Classifier.reset()
+                NetworkPolicyEngine.backgroundChallengeTracker.reset()
+                NetworkPolicyEngine.resetReadingSyncChallengeState()
+                ScreenTrackEngine.clearSendBlock()
+                NetworkPolicyEngine.noteVerifyPassedForLoop()
+                LinuxDoRepository.clearChallengeCooldown()
+                LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                runUiSafeStateWrite {
+                    PlatformSessionRecovery.verifyPillVisible = false
+                    PlatformSessionRecovery.verificationMessage = null
+                    PlatformSessionRecovery.forumConnection.reset()
+                    // M6: Keep `onSilentVerifyPassed` inside UI-safe state write so Compose
+                    // `mutableStateOf` mutations never run directly on Rust's Tokio JNI thread.
+                    PlatformSessionRecovery.onSilentVerifyPassed?.invoke()
+                }
+                LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                LinuxDoRepository.drainPendingNotificationReadsAsync()
+                LinuxDoRepository.drainPendingChatReadsAsync()
+            }
+            "lindo://state-updated" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+                val expired = obj?.get("expired")?.jsonPrimitive?.booleanOrNull == true
+                val isAuthorized = obj?.get("isAuthorized")?.jsonPrimitive?.booleanOrNull
+                if ((expired || isAuthorized == false) && UserApiKeyAuthManager.isAuthorized()) {
+                    val expectedGen = UserApiKeyAuthManager.sessionGeneration
+                    scope.launch(Dispatchers.IO) {
+                        UserApiKeyAuthManager.handleServerAuthInvalidated(
+                            expectedGeneration = expectedGen,
+                            reason = "rust_bridge_session_expired"
+                        )
+                    }
+                }
+            }
+            "lindo://diag-event" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull() ?: return
+                val level = obj["level"]?.jsonPrimitive?.contentOrNull?.uppercase().orEmpty()
+                val catStr = obj["category"]?.jsonPrimitive?.contentOrNull?.uppercase().orEmpty()
+                val tag = obj["tag"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "RustCore"
+                val message = obj["summary"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val detail = obj["detail"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (message.isNotBlank()) {
+                    val category = when (catStr) {
+                        "AUTH" -> DiagnosticCategory.AUTH
+                        "CRASH" -> DiagnosticCategory.CRASH
+                        "SYSTEM" -> DiagnosticCategory.SYSTEM
+                        else -> DiagnosticCategory.NETWORK
+                    }
+                    when (level) {
+                        "ERROR" -> LinDoDiagnosticLogger.error(category, tag, message, detail)
+                        "WARN" -> LinDoDiagnosticLogger.warn(category, tag, message, detail)
+                        else -> LinDoDiagnosticLogger.info(category, tag, message, detail)
+                    }
+                }
+            }
+            "lindo://cf-origin-without-challenge" -> {
+                runUiSafeStateWrite {
+                    PlatformSessionRecovery.returnFromUnchallengedPage()
+                }
+            }
+            "lindo://auth-notice" -> {
+                val msg = parseStringPayload(payloadJson).trim()
+                if (msg.isNotEmpty()) {
+                    runUiSafeStateWrite {
+                        PlatformSessionRecovery.verificationMessage = msg
+                    }
+                    scope.launch(Dispatchers.Main) { onShowToast(msg) }
+                }
+            }
+        }
+    }
+
+    private fun parseBooleanPayload(payloadJson: String): Boolean {
+        val trimmed = payloadJson.trim()
+        if (trimmed == "true") return true
+        if (trimmed == "false") return false
+        val el = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() ?: return false
+        return (el as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+            ?: (el as? JsonObject)?.get("needed")?.jsonPrimitive?.booleanOrNull
+            ?: (el as? JsonObject)?.get("visible")?.jsonPrimitive?.booleanOrNull
+            ?: false
+    }
+
+    private fun parseStringPayload(payloadJson: String): String {
+        val trimmed = payloadJson.trim()
+        val el = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() ?: return trimmed
+        return (el as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: (el as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: (el as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull
+            ?: ""
+    }
+
+    fun syncHostSessionAuth(pendingImportRawCookies: String? = null) {
+        if (!NativeLindoCoreBridge.isAsyncCoreStarted()) return
+        val hasPendingImport = !pendingImportRawCookies.isNullOrBlank()
+        val isLoggedIn = hasPendingImport || UserApiKeyAuthManager.isAuthorized()
+        val apiKey = if (!hasPendingImport && isLoggedIn) UserApiKeyAuthManager.getApiKey()?.takeIf { it.isNotBlank() } else null
+        val clientId = UserApiKeyAuthManager.getClientId().takeIf { it.isNotBlank() }
+        val user = if (!hasPendingImport && isLoggedIn) UserApiKeyAuthManager.currentUser else null
+        val sessionGen = UserApiKeyAuthManager.sessionGeneration
+        val sentinelCookies = when {
+            hasPendingImport -> pendingImportRawCookies.orEmpty()
+            isLoggedIn -> CookieSentinel.buildCookieHeader(includeCloudflareCookies = true)
+            else -> ""
+        }
+        val nowMs = System.currentTimeMillis()
+        val authoritySnap = CfClearanceAuthority.snapshot(nowMs)
+        val sentinelCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]
+        // Major 3: Prefer CfClearanceAuthority's authoritative first-seen timestamp / ageSecs so
+        // routine cookie syncs never reset ticket age to `now` and break 10.5h near-expiry refresh.
+        val cfUpdatedAtMs = when {
+            authoritySnap.updatedAtEpochMs > 0L &&
+                (sentinelCf == null || authoritySnap.incumbent == sentinelCf.value) ->
+                authoritySnap.updatedAtEpochMs
+            authoritySnap.ageSecs != null && authoritySnap.ageSecs >= 0L ->
+                (nowMs - authoritySnap.ageSecs * 1000L).coerceAtLeast(1L)
+            else -> sentinelCf?.updatedAtEpochMs?.takeIf { it > 0L }
+        }
+        fun pushSync(rawCookies: String?) {
+            NativeLindoCoreBridge.callSync(
+                "ug_sync_host_session_auth",
+                buildJsonObject {
+                    put("scope", do_.linux.lindo.core.network.LindoDiscourseClient.SCOPE)
+                    put("isLoggedIn", isLoggedIn)
+                    put("sessionGeneration", sessionGen)
+                    // C1/M4: Protect live browser `_t` during manual cookie import probe or transient Keystore lock.
+                    if (hasPendingImport || (!isLoggedIn && isKeystoreTemporarilyUnavailable())) {
+                        put("deferBrowserTSweep", true)
+                    }
+                    // Omit `rawCookies` on logout/guest so Rust preserves `cf_clearance` across logout (M7).
+                    if (!rawCookies.isNullOrBlank()) {
+                        put("rawCookies", rawCookies)
+                    }
+                    cfUpdatedAtMs?.let { put("cfClearanceUpdatedAtMs", it) }
+                    apiKey?.let { put("userApiKey", it) }
+                    clientId?.let { put("userApiClientId", it) }
+                    user?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" }?.let { put("username", it) }
+                    user?.userId?.takeIf { it > 0 }?.let { put("userId", it) }
+                }
+            )
+        }
+        // Synchronous push guarantees strict ordering across rapid account switches/logouts.
+        pushSync(if (isLoggedIn) sentinelCookies.takeIf { it.isNotBlank() } else null)
+        if (isLoggedIn && sentinelCookies.isBlank()) {
+            scope.launch(Dispatchers.IO) {
+                var cmCookies = ""
+                runCatching {
+                    runOnCookieIo {
+                        cmCookies = getCookieManager().getCookie("https://linux.do").orEmpty()
+                    }
+                }
+                if (cmCookies.isNotBlank() && UserApiKeyAuthManager.sessionGeneration == sessionGen) {
+                    pushSync(cmCookies)
+                }
+            }
+        }
+    }
+
+    fun notePageStarted(url: String?) {
+        consecutiveEvalTimeouts.set(0)
+        val cleanUrl = url.orEmpty()
+        if (cleanUrl.isNotBlank()) {
+            currentUrl = cleanUrl
+            if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
+        }
+        loading = true
+        origin404 = false
+        rendererCrashRecoveryPending.set(false)
+        mainFrameStatus = 0
+        mainFrameChallenge = false
+        lastNavigationError = ""
+        // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
+        // BridgeEngine never stalls for 27 seconds waiting on a destroyed context.
+        failAllPendingEvals("WebView navigated")
+        runUiSafeStateWrite {
+            bridgeLoading = true
+            if (isAllowedLinuxDoUrl(cleanUrl)) bridgeCurrentUrl = cleanUrl
+        }
+    }
+
+    /**
+     * Marks main-frame visual commit without EVER clobbering an already-recorded >= 400 HTTP
+     * error, Cloudflare challenge status, or `/challenge` origin 404.
+     */
+    fun notePageCommitVisible(url: String?) {
+        val cleanUrl = url.orEmpty()
+        if (cleanUrl.isNotBlank()) currentUrl = cleanUrl
+        if (!mainFrameChallenge && !origin404 && (mainFrameStatus == 0 || mainFrameStatus in 200..399)) {
+            originCommitted = true
+        }
+    }
+
+    fun notePageFinished(url: String?, isValidOrigin: Boolean) {
+        val cleanUrl = url.orEmpty()
+        if (cleanUrl.isNotBlank()) {
+            currentUrl = cleanUrl
+            if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
+        }
+        loading = false
+        processTerminated = false
+        if (isValidOrigin && !mainFrameChallenge && !origin404 && mainFrameStatus < 400) {
+            originCommitted = true
+        }
+        runUiSafeStateWrite {
+            bridgeLoading = false
+            if (isAllowedLinuxDoUrl(cleanUrl)) bridgeCurrentUrl = cleanUrl
+        }
+    }
+
+    fun noteNavigationError(url: String?, errorMessage: String) {
+        val cleanUrl = url.orEmpty()
+        if (cleanUrl.isNotBlank()) currentUrl = cleanUrl
+        loading = false
+        originCommitted = false
+        lastNavigationError = errorMessage
+        runUiSafeStateWrite {
+            bridgeLoading = false
+        }
+    }
+
+    fun noteRenderProcessGone(willAutoRecover: Boolean = false) {
+        consecutiveEvalTimeouts.set(0)
+        processTerminated = true
+        originCommitted = false
+        failAllPendingEvals("WebView render process gone")
+        if (willAutoRecover && modalVisible) {
+            // B2/M3: Keep `loading = true` and suppress `lastNavigationError` while `MainActivity`
+            // recreates the persistent WebView, AND arm `rendererCrashRecoveryPending` so the new
+            // instance unconditionally loads `recoverTarget` instead of being blocked by `!loading`.
+            rendererCrashRecoveryPending.set(true)
+            loading = true
+            lastNavigationError = ""
+            runUiSafeStateWrite {
+                bridgeLoading = true
+            }
+            return
+        }
+        rendererCrashRecoveryPending.set(false)
+        loading = false
+        lastNavigationError = "render_process_gone"
+        runUiSafeStateWrite {
+            bridgeLoading = false
+        }
+    }
+
+    fun noteModalChallengeDetected(interactive: Boolean) {
+        observedMainFrameChallenge = true
+        mainFrameChallenge = true
+        mainFrameChallengeCount += 1
+        origin404 = false
+        if (interactive) {
+            interactiveRequired = true
+            // C1: Never leave full-screen settle mask covering an interactive 2nd-stage Turnstile checkbox.
+            maskVisible = false
+            runUiSafeStateWrite {
+                bridgeMaskVisible = false
+            }
+        }
+    }
+
+    fun noteModalDismissedByUser() {
+        cancelled = true
+        modalVisible = false
+        modalUrl = ""
+        maskVisible = false
+        rescueBtnVisible = false
+        interactiveRequired = false
+        rendererCrashRecoveryPending.set(false)
+        observedMainFrameChallenge = false
+        mainFrameChallengeCount = 0
+        runUiSafeStateWrite {
+            bridgeModalLoginMode = false
+            bridgeModalVisible = false
+            bridgeMaskVisible = false
+            bridgeRescueVisible = false
+        }
+        syncAndroidVerifyingFlag()
+        scope.launch(Dispatchers.Main) {
+            onParkWebViewInTinyHost()
+        }
+    }
+
+    fun noteModalVerifyPassed() {
+        cancelled = false
+        modalVisible = false
+        modalUrl = ""
+        maskVisible = false
+        rescueBtnVisible = false
+        interactiveRequired = false
+        rendererCrashRecoveryPending.set(false)
+        mainFrameChallenge = false
+        observedMainFrameChallenge = false
+        mainFrameChallengeCount = 0
+        origin404 = false
+        runUiSafeStateWrite {
+            bridgeModalLoginMode = false
+            bridgeModalVisible = false
+            bridgeMaskVisible = false
+            bridgeRescueVisible = false
+        }
+        syncAndroidVerifyingFlag()
+    }
+
+    fun noteMainFrameNavigation(url: String?, httpStatus: Int, isCfChallenge: Boolean) {
+        val cleanUrl = url.orEmpty()
+        if (cleanUrl.isNotBlank()) {
+            currentUrl = cleanUrl
+            if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
+        }
+        mainFrameStatus = httpStatus
+        mainFrameChallenge = isCfChallenge
+        if (isCfChallenge) {
+            observedMainFrameChallenge = true
+            mainFrameChallengeCount += 1
+            origin404 = false
+            originCommitted = false
+        } else {
+            val lowerPath = runCatching { android.net.Uri.parse(cleanUrl).path?.lowercase().orEmpty() }.getOrDefault("")
+            val isOriginChallenge404 = httpStatus == 404 && (lowerPath == "/challenge" || lowerPath == "/challenge/")
+            origin404 = isOriginChallenge404
+            if (isOriginChallenge404) {
+                interactiveRequired = false
+            }
+            if (httpStatus in 200..399) {
+                originCommitted = true
+            }
+        }
+    }
+
+    override fun onWebViewCommand(reqId: Long, method: String, paramsJson: String, timeoutMs: Long) {
+        val params = runCatching {
+            json.parseToJsonElement(paramsJson.ifBlank { "{}" }).jsonObject
+        }.getOrDefault(JsonObject(emptyMap()))
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                when (method) {
+                    "init" -> {
+                        // C3: Wait for startup cookies and ECH ProxyController override before
+                        // Rust issues any cold-start navigation or first-screen request.
+                        awaitStartupAndProxyReady()
+                        val wv = ensureApiWebView()
+                        if (wv == null) {
+                            NativeLindoCoreBridge.completeWebViewCommand(
+                                reqId,
+                                false,
+                                """{"error":"Android WebView unavailable"}"""
+                            )
+                            return@launch
+                        }
+                        withContext(Dispatchers.Main) {
+                            wv.settings.userAgentString?.let { bridgeUserAgent = it }
+                        }
+                        cancelled = false
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "navigate" -> {
+                        awaitStartupAndProxyReady()
+                        val rawTargetUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val backgroundBootstrap = params["backgroundBootstrap"]?.jsonPrimitive?.booleanOrNull == true
+                        val allowSyntheticBootstrap = params["allowSyntheticBootstrap"]?.jsonPrimitive?.booleanOrNull
+                            ?: backgroundBootstrap
+                        val valid = rawTargetUrl == "about:blank" || isAllowedLinuxDoUrl(rawTargetUrl)
+                        if (!valid) {
+                            NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"Invalid navigation target"}""")
+                            return@launch
+                        }
+                        // C2/C4 cold-start fast path: `allowSyntheticBootstrap` controls synthetic
+                        // `/__lindo_bridge__` (separate from `backgroundBootstrap` so Windows keeps SPA blocking).
+                        val targetUrl = if (allowSyntheticBootstrap &&
+                            (rawTargetUrl == "https://linux.do/about" || rawTargetUrl == "https://linux.do/about/")
+                        ) {
+                            "https://linux.do/__lindo_bridge__"
+                        } else {
+                            rawTargetUrl
+                        }
+                        runWithNavLock {
+                            cancelled = false
+                            origin404 = false
+                            interactiveRequired = false
+                            mainFrameStatus = 0
+                            mainFrameChallenge = false
+                            mainFrameChallengeCount = 0
+                            observedMainFrameChallenge = false
+                            originCommitted = false
+                            lastNavigationError = ""
+                            val wv = ensureApiWebView()
+                            if (wv == null) {
+                                NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"WebView unavailable"}""")
+                                return@runWithNavLock
+                            }
+                            withContext(Dispatchers.Main) {
+                                loading = true
+                                currentUrl = targetUrl
+                                if (modalVisible) modalUrl = targetUrl
+                                bridgeLoading = true
+                                bridgeCurrentUrl = targetUrl
+                                wv.loadUrl(targetUrl)
+                            }
+                            NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                        }
+                    }
+                    "evaluate" -> {
+                        val script = params["script"]?.jsonPrimitive?.contentOrNull ?: "null"
+                        val wv = getApiWebView() ?: ensureApiWebView()
+                        if (wv == null) {
+                            NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"WebView unavailable"}""")
+                            return@launch
+                        }
+                        val effectiveTimeoutMs = (if (timeoutMs > 0L) timeoutMs else 25_000L) + 2_000L
+                        val reaper = scope.launch(Dispatchers.Default) {
+                            delay(effectiveTimeoutMs)
+                            if (pendingEvalJobs.remove(reqId) != null) {
+                                NativeLindoCoreBridge.completeWebViewCommand(
+                                    reqId,
+                                    false,
+                                    """{"error":"WebView JS evaluation timed out"}"""
+                                )
+                                // M4/M6: Self-heal wedged hidden apiWebView after 2 consecutive foreground eval timeouts.
+                                if (!modalVisible && do_.linux.lindo.core.connect.UserPresenceService.isForeground) {
+                                    if (consecutiveEvalTimeouts.incrementAndGet() >= 2) {
+                                        consecutiveEvalTimeouts.set(0)
+                                        onWebViewWedged()
+                                    }
+                                } else {
+                                    consecutiveEvalTimeouts.set(0)
+                                }
+                            }
+                        }
+                        pendingEvalJobs[reqId] = reaper
+                        val reqIdQuoted = JSONObject.quote(reqId.toString())
+                        val wrapped = """
+                            (() => {
+                              if (!window.LinDoCoreEval) return "__LINDO_NO_BRIDGE__";
+                              (async () => {
+                                try {
+                                  const __res = await (
+$script
+                                  );
+                                  const __raw = JSON.stringify(__res === undefined ? null : __res);
+                                  const __out = typeof __raw === 'string' ? __raw : 'null';
+                                  if (window.LinDoCoreEval) window.LinDoCoreEval.resolve($reqIdQuoted, __out);
+                                } catch (err) {
+                                  const __msg = err && err.message ? String(err.message) : String(err);
+                                  if (window.LinDoCoreEval) window.LinDoCoreEval.reject($reqIdQuoted, __msg);
+                                }
+                              })();
+                              return "__LINDO_EVAL_DISPATCHED__";
+                            })()
+                        """.trimIndent()
+                        withContext(Dispatchers.Main) {
+                            wv.evaluateJavascript(wrapped) { syncResult ->
+                                if (syncResult != null && syncResult.contains("__LINDO_NO_BRIDGE__")) {
+                                    pendingEvalJobs.remove(reqId)?.cancel()
+                                    NativeLindoCoreBridge.completeWebViewCommand(
+                                        reqId,
+                                        false,
+                                        """{"error":"LinDoCoreEval JS bridge not injected in current document"}"""
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "status" -> {
+                        val liveUrl = withContext(Dispatchers.Main) {
+                            getApiWebView()?.url ?: currentUrl
+                        }
+                        val effectiveUrl = liveUrl.ifBlank { modalUrl }
+                        val statusJson = buildJsonObject {
+                            put("cancelled", cancelled)
+                            put("loading", loading)
+                            put("url", effectiveUrl)
+                            put("processTerminated", processTerminated)
+                            put("origin404", origin404)
+                            put("interactiveRequired", interactiveRequired)
+                            put("mainFrameStatus", mainFrameStatus)
+                            put("mainFrameChallenge", mainFrameChallenge)
+                            put("mainFrameChallengeCount", mainFrameChallengeCount)
+                            put("observedMainFrameChallenge", observedMainFrameChallenge)
+                            put("originCommitted", originCommitted)
+                            put("maskVisible", maskVisible)
+                            put("maskMessage", maskMessage)
+                            put("bridgeUa", bridgeUserAgent)
+                            put("error", lastNavigationError)
+                        }.toString()
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, statusJson)
+                    }
+                    "show" -> {
+                        cancelled = false
+                        val loginMode = params["login"]?.jsonPrimitive?.booleanOrNull == true
+                        val explicitUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val wv = ensureApiWebView()
+                        if (wv == null) {
+                            NativeLindoCoreBridge.completeWebViewCommand(
+                                reqId,
+                                false,
+                                """{"error":"Android WebView unavailable"}"""
+                            )
+                            return@launch
+                        }
+                        modalVisible = true
+                        // C1: Always clear any prior settle mask when showing interactive modal.
+                        maskVisible = false
+                        if (!loginMode) {
+                            do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying = true
+                        }
+                        if (explicitUrl.isNotEmpty() && isLiveReloadableLinuxDoUrl(explicitUrl)) {
+                            modalUrl = explicitUrl
+                        } else if (!isLiveReloadableLinuxDoUrl(modalUrl)) {
+                            modalUrl = currentUrl.takeIf { isLiveReloadableLinuxDoUrl(it) }
+                                ?: if (loginMode) "https://linux.do/login" else "https://linux.do/challenge"
+                        }
+                        withContext(Dispatchers.Main) {
+                            bridgeMaskVisible = false
+                            if (explicitUrl.isNotEmpty() && isAllowedLinuxDoUrl(explicitUrl) &&
+                                wv.url != explicitUrl
+                            ) {
+                                loading = true
+                                currentUrl = explicitUrl
+                                bridgeLoading = true
+                                bridgeCurrentUrl = explicitUrl
+                                wv.loadUrl(explicitUrl)
+                            } else if (wv.url?.isNotBlank() == true && isAllowedLinuxDoUrl(wv.url.orEmpty())) {
+                                bridgeCurrentUrl = wv.url.orEmpty()
+                            }
+                            bridgeModalLoginMode = loginMode
+                            bridgeModalVisible = true
+                            syncAndroidVerifyingFlag()
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "hide" -> {
+                        modalVisible = false
+                        modalUrl = ""
+                        maskVisible = false
+                        origin404 = false
+                        rescueBtnVisible = false
+                        observedMainFrameChallenge = false
+                        mainFrameChallengeCount = 0
+                        interactiveRequired = false
+                        withContext(Dispatchers.Main) {
+                            bridgeModalLoginMode = false
+                            bridgeModalVisible = false
+                            bridgeMaskVisible = false
+                            bridgeRescueVisible = false
+                            onParkWebViewInTinyHost()
+                        }
+                        syncAndroidVerifyingFlag()
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "parkHiddenFrame", "parkIdle" -> {
+                        if (!modalVisible && !bridgeModalVisible && !outerSiteVerifyActive.get()) {
+                            withContext(Dispatchers.Main) {
+                                // 🟠 #3a (Round 14): Re-check modal/verify state on Main thread right
+                                // before parking so a concurrent `show()` never loses its Turnstile DOM.
+                                if (modalVisible || bridgeModalVisible || outerSiteVerifyActive.get()) {
+                                    return@withContext
+                                }
+                                onParkWebViewInTinyHost()
+                                val wv = getApiWebView()
+                                val liveUrl = wv?.url.orEmpty()
+                                val urlNoQuery = liveUrl.substringBefore('?').substringBefore('#')
+                                val livePath = if (urlNoQuery.contains("://")) {
+                                    val afterScheme = urlNoQuery.substringAfter("://")
+                                    if (afterScheme.contains('/')) "/" + afterScheme.substringAfter('/') else "/"
+                                } else {
+                                    urlNoQuery
+                                }.lowercase()
+                                val isActiveAuthOrChallenge = livePath == "/challenge" ||
+                                    livePath == "/challenge/" ||
+                                    livePath == "/login" ||
+                                    livePath == "/login/" ||
+                                    livePath.startsWith("/session/otp/")
+                                // C3: Release heavy `/about` SPA V8 DOM memory back to lightweight
+                                // synthetic `/__lindo_bridge__` when parking idle outside modal/auth.
+                                if (wv != null &&
+                                    !loading &&
+                                    !isActiveAuthOrChallenge &&
+                                    liveUrl.isNotBlank() &&
+                                    liveUrl != "about:blank" &&
+                                    !liveUrl.endsWith("/__lindo_bridge__", ignoreCase = true)
+                                ) {
+                                    wv.loadUrl("https://linux.do/__lindo_bridge__")
+                                }
+                            }
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "setVerifyMask" -> {
+                        val vis = params["visible"]?.jsonPrimitive?.booleanOrNull == true
+                        val msg = params["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val dark = params["dark"]?.jsonPrimitive?.booleanOrNull
+                        maskVisible = vis
+                        if (msg != null) maskMessage = msg
+                        if (dark != null) maskDark = dark
+                        withContext(Dispatchers.Main) {
+                            bridgeMaskVisible = vis
+                            if (msg != null) bridgeMaskMessage = msg
+                            if (dark != null) bridgeMaskDark = dark
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "setRescueButton" -> {
+                        val vis = params["visible"]?.jsonPrimitive?.booleanOrNull == true
+                        rescueBtnVisible = vis
+                        withContext(Dispatchers.Main) {
+                            bridgeRescueVisible = vis
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "cookies" -> {
+                        var header = ""
+                        var cookieInfos: List<String> = emptyList()
+                        runOnCookieIo {
+                            val cm = getCookieManager()
+                            // M2: Never call blocking SQLite fsync `cm.flush()` on read-only `"cookies"` polls.
+                            header = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                            cookieInfos = runCatching {
+                                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.GET_COOKIE_INFO)) {
+                                    androidx.webkit.CookieManagerCompat.getCookieInfo(cm, "https://linux.do")
+                                } else {
+                                    emptyList()
+                                }
+                            }.getOrDefault(emptyList())
+                        }
+                        val payload = buildJsonObject {
+                            put("cookies", parseCookieInfoToJsonArray(header, cookieInfos))
+                        }.toString()
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, payload)
+                    }
+                    "setCookies" -> {
+                        val incoming = (params["cookies"] as? JsonArray).orEmpty()
+                        runOnCookieIo {
+                            val cm = getCookieManager()
+                            for (elem in incoming) {
+                                val obj = elem as? JsonObject ?: continue
+                                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val value = obj["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                if ((name != "_t" && name != "_forum_session") || value.isBlank()) continue
+                                val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
+                                val spec = "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
+                                runCatching { cm.setCookie("https://linux.do", spec) }
+                            }
+                            runCatching { cm.flush() }
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "clearForumClearance" -> {
+                        val customClear = onClearForumClearance
+                        if (customClear != null) {
+                            runCatching { customClear() }
+                        } else {
+                            runOnCookieIo {
+                                val cm = getCookieManager()
+                                val origins = listOf("https://linux.do", "https://www.linux.do")
+                                val specs = listOf(
+                                    "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly",
+                                    "cf_clearance=; Max-Age=0; Path=/; Secure",
+                                    "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
+                                    "cf_clearance=; Max-Age=0; Path=/; Secure; SameSite=None; Partitioned",
+                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly",
+                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure",
+                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
+                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned",
+                                    "cf_clearance=; Max-Age=0; Domain=linux.do; Path=/; Secure; HttpOnly"
+                                )
+                                for (origin in origins) {
+                                    for (spec in specs) {
+                                        runCatching { cm.setCookie(origin, spec) }
+                                    }
+                                }
+                                runCatching { cm.flush() }
+                            }
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "sweepAuthCookies" -> {
+                        val mode = params["mode"]?.jsonPrimitive?.contentOrNull ?: "dedupe"
+                        val preferredT = params["preferredT"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        runOnCookieIo {
+                            val cm = getCookieManager()
+                            val existingHeader = if (mode == "dedupe" && preferredT.isEmpty()) {
+                                runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                            } else {
+                                ""
+                            }
+                            val fallbackT = if (mode == "dedupe" && preferredT.isEmpty()) {
+                                extractCookieValue(existingHeader, "_t")
+                            } else {
+                                ""
+                            }
+                            val authNames = listOf("_t", "_forum_session", "authentication_data", "_rt")
+                            for (name in authNames) {
+                                if (mode == "clear") {
+                                    runCatching { cm.setCookie("https://linux.do", "$name=; Max-Age=0; Path=/; Secure; HttpOnly") }
+                                }
+                                runCatching { cm.setCookie("https://linux.do", "$name=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly") }
+                                runCatching { cm.setCookie("https://linux.do", "$name=; Max-Age=0; Domain=.linux.do; Path=/; Secure") }
+                            }
+                            // Preserve host-only `_t` in `dedupe` mode (aligning macOS/iOS WKWebView):
+                            // Chromium CookieManager can drop host-only cookies alongside domain sweeps,
+                            // so explicitly re-pin `preferredT` (or the pre-sweep `_t`) on `https://linux.do`.
+                            if (mode == "dedupe") {
+                                val effectiveT = preferredT.ifBlank { fallbackT }
+                                if (effectiveT.isNotBlank()) {
+                                    runCatching {
+                                        cm.setCookie(
+                                            "https://linux.do",
+                                            "_t=$effectiveT; Path=/; Max-Age=5184000; Secure; HttpOnly; SameSite=Lax"
+                                        )
+                                    }
+                                }
+                            }
+                            runCatching { cm.flush() }
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "resetAccountBrowser" -> {
+                        runOnCookieIo {
+                            val cm = getCookieManager()
+                            val subdomains = listOf(
+                                "https://connect.linux.do",
+                                "https://credit.linux.do",
+                                "https://cdk.linux.do",
+                                "https://hub.linux.do",
+                                "https://lottery.linux.do"
+                            )
+                            for (sub in subdomains) {
+                                runCatching { cm.setCookie(sub, "_t=; Max-Age=0; Path=/; Secure; HttpOnly") }
+                                runCatching { cm.setCookie(sub, "_forum_session=; Max-Age=0; Path=/; Secure; HttpOnly") }
+                            }
+                            runCatching { cm.flush() }
+                        }
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    "openBrowser" -> {
+                        val url = params["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (isAllowedLinuxDoUrl(url)) {
+                            withContext(Dispatchers.Main) { openExternalBrowser(url) }
+                            NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                        } else {
+                            NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"Invalid browser URL"}""")
+                        }
+                    }
+                    "setDockBadge" -> {
+                        NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
+                    }
+                    else -> {
+                        NativeLindoCoreBridge.completeWebViewCommand(
+                            reqId,
+                            false,
+                            """{"error":"Unsupported AndroidLindoWebViewHost command: $method"}"""
+                        )
+                    }
+                }
+            } catch (err: Throwable) {
+                pendingEvalJobs.remove(reqId)?.cancel()
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName.orEmpty()
+                NativeLindoCoreBridge.completeWebViewCommand(
+                    reqId,
+                    false,
+                    buildJsonObject { put("error", msg) }.toString()
+                )
+            }
+        }
+    }
+
+    companion object {
+        internal fun isAllowedLinuxDoUrl(rawUrl: String): Boolean {
+            if (!rawUrl.startsWith("https://", ignoreCase = true)) return false
+            val host = runCatching { java.net.URI(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+            return host == "linux.do" || host.endsWith(".linux.do")
+        }
+
+        internal fun isLiveReloadableLinuxDoUrl(rawUrl: String): Boolean {
+            if (!isAllowedLinuxDoUrl(rawUrl)) return false
+            val cleanPath = rawUrl.substringBefore('#').substringBefore('?').trimEnd('/')
+            return !cleanPath.endsWith("/__lindo_bridge__", ignoreCase = true)
+        }
+
+        internal fun extractCookieValue(header: String, cookieName: String): String {
+            if (header.isBlank()) return ""
+            // C1 (RFC 6265 §5.4): Chromium serializes older `.linux.do` cookies BEFORE newer
+            // host-only rotated cookies; always select the LAST non-empty match.
+            var winner = ""
+            for (part in header.split(';')) {
+                val idx = part.indexOf('=')
+                if (idx <= 0) continue
+                val name = part.substring(0, idx).trim()
+                if (name == cookieName) {
+                    val value = part.substring(idx + 1).trim()
+                    if (value.isNotEmpty()) {
+                        winner = value
+                    }
+                }
+            }
+            return winner
+        }
+
+        internal fun parseCookieInfoToJsonArray(rawHeader: String, cookieInfos: List<String>): JsonArray {
+            if (cookieInfos.isEmpty()) {
+                return parseCookieHeaderToJsonArray(rawHeader)
+            }
+            return buildJsonArray {
+                for (rawLine in cookieInfos) {
+                    val segments = rawLine.split(';')
+                    val first = segments.firstOrNull()?.trim().orEmpty()
+                    val eqIdx = first.indexOf('=')
+                    if (eqIdx <= 0) continue
+                    val name = first.substring(0, eqIdx).trim()
+                    val value = first.substring(eqIdx + 1).trim()
+                    if (name.isEmpty()) continue
+                    var domain = "linux.do"
+                    var path = "/"
+                    var hostOnly = true
+                    for (i in 1 until segments.size) {
+                        val attr = segments[i].trim()
+                        val aEq = attr.indexOf('=')
+                        if (aEq <= 0) continue
+                        val k = attr.substring(0, aEq).trim()
+                        val v = attr.substring(aEq + 1).trim()
+                        if (k.equals("domain", ignoreCase = true) && v.isNotEmpty()) {
+                            domain = v
+                            hostOnly = !v.startsWith(".")
+                        } else if (k.equals("path", ignoreCase = true) && v.isNotEmpty()) {
+                            path = v
+                        }
+                    }
+                    add(buildJsonObject {
+                        put("name", name)
+                        put("value", value)
+                        put("domain", domain)
+                        put("path", path)
+                        put("hostOnly", hostOnly)
+                    })
+                }
+            }
+        }
+
+        internal fun parseCookieHeaderToJsonArray(header: String): JsonArray = buildJsonArray {
+            if (header.isBlank()) return@buildJsonArray
+            for (part in header.split(';')) {
+                val idx = part.indexOf('=')
+                if (idx <= 0) continue
+                val name = part.substring(0, idx).trim()
+                val value = part.substring(idx + 1).trim()
+                if (name.isEmpty()) continue
+                add(buildJsonObject {
+                    put("name", name)
+                    put("value", value)
+                    put("domain", "linux.do")
+                    put("path", "/")
+                    put("hostOnly", true)
+                })
+            }
+        }
+    }
+}

@@ -24,7 +24,7 @@ Fast tier cheat sheet (pick the narrowest scope that covers your change):
 - Everything at once (default, no flags): Desktop TS → Desktop Rust → `testDebugUnitTest` → bytecode gate (~2 min when the Android unit tests really execute; ~30 s when Gradle restores them from cache).
 - Gradle caching is on: each `[junit]` line states whether the tests were `executed` or restored `FROM-CACHE`/`UP-TO-DATE`; pass `--fresh` to force a real run when you need to prove it.
 
-**Forbidden during routine iteration** (only if the user explicitly asks): running the unfiltered `:composeApp:desktopTest` or `scripts/pre-release-check.sh --full`, or cold-booting an Android emulator. The static gate `scripts/verify_android_bytecode.py` already catches the D8/ART `VerifyError` class of bugs without a device.
+**Forbidden during routine iteration & code-review fix loops** (only if the user explicitly asks): cross-compiling the 4 mobile `liblindo_ech.so` binaries (`scripts/build_android_ech.sh`, `scripts/build_harmony_ech.sh` — see §2), passing `--rerun-tasks` to `./gradlew` (use incremental compilation + targeted `--tests`), running the unfiltered `:composeApp:desktopTest` or `scripts/pre-release-check.sh --full`, or cold-booting an Android emulator. The static gate `scripts/verify_android_bytecode.py` already catches the D8/ART `VerifyError` class of bugs without a device.
 
 Always report exact fresh counts (JUnit XML / vitest / cargo) from the commands you actually ran; never quote old numbers.
 
@@ -38,6 +38,13 @@ Always report exact fresh counts (JUnit XML / vitest / cargo) from the commands 
 - **Preview builds must not touch those manifests.** Override at build time instead:
   - Android: `./gradlew :composeApp:assembleRelease -PlindoAppIdSuffix=.preview -PlindoAppLabel="Lindo 内测" -PlindoVersionCode=<N> -PlindoVersionName=<x.y.z-preview.YYYYMMDD.HHMM>`
   - macOS (`desktop-tauri`): `tauri build --target <aarch64|x86_64>-apple-darwin --bundles app --config '{"version":"<x.y.z>","build":{"beforeBuildCommand":"npm run build"},"bundle":{"macOS":{"bundleVersion":"<digits.YYYYMMDD.HHMM>"}}}' -- --locked`, then ad-hoc `codesign --force --deep --sign -` and package with `scripts/build_macos_dmg.py`.
+- **Mobile `liblindo_ech.so` cross-compilation — ONLY on packaging / release freeze, NEVER during bug-fix or review loops:**
+  - Local tests never execute the 4 mobile `.so` files (`composeApp/src/androidMain/jniLibs/{arm64-v8a,x86_64}/liblindo_ech.so`, `harmony-app/entry/libs/{arm64-v8a,x86_64}/liblindo_ech.so`): Desktop links `crates/lindo-core` directly via Cargo, Kotlin JVM tests auto-build the host library via `:composeApp:buildHostLindoCore` (~1–20 s incremental), and Harmony Node tests use the host addon via `./scripts/build_host_core_napi.sh` (~5–20 s incremental — run only this when Rust changed and running Harmony Node tests).
+  - Skip `scripts/build_android_ech.sh` and `scripts/build_harmony_ech.sh` on every pure Kotlin/ArkTS/TS/Obj-C edit and throughout multi-round Code Review → fix iterations (unless a brand-new `extern "C"` / JNI symbol name was exported and ELF symbol preflight requires it).
+  - Rebuild mobile `.so` **only** when `crates/lindo-core` or `native-ech` changed **and** a real mobile package or final release freeze is needed:
+    - Android device APK preview: `./scripts/build_android_ech.sh --arm64-only`
+    - HarmonyOS device / AppTest build: `./scripts/build_harmony_ech.sh arm64-v8a`
+    - Final pre-commit / pre-tag sync (all review rounds complete): `./scripts/build_android_ech.sh && ./scripts/build_harmony_ech.sh all` once.
 - Only one agent edits a given file at a time; split work by directory (`crates/lindo-core/`, `native-ech/`, `composeApp/`, `desktop-tauri/src/`, `desktop-tauri/src-tauri/`, `harmony-app/`).
 
 ## 3. Git branching, PR integration & release workflow

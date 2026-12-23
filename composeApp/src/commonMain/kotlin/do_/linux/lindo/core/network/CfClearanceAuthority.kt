@@ -125,7 +125,11 @@ object CfClearanceAuthority {
         }
     }
 
-    fun noteVerifyRotated(value: String?, nowMs: Long = System.currentTimeMillis()) {
+    fun noteVerifyRotated(
+        value: String?,
+        nowMs: Long = System.currentTimeMillis(),
+        issueUpdatedAtMs: Long = 0L
+    ) {
         val clean = value?.trim().orEmpty()
         if (clean.isEmpty() || !NativeLindoCoreBridge.loaded) return
         runCatching {
@@ -135,6 +139,9 @@ object CfClearanceAuthority {
                     put("scope", SCOPE)
                     put("value", clean)
                     put("nowMs", nowMs)
+                    if (issueUpdatedAtMs > 0L) {
+                        put("issueUpdatedAtMs", issueUpdatedAtMs)
+                    }
                 }
             )
         }
@@ -199,7 +206,7 @@ object CfClearanceAuthority {
         previousWasChallenged: Boolean
     ): VerifyTicketOutcome {
         val cleanFresh = freshClearance?.trim().orEmpty()
-        if (!NativeLindoCoreBridge.loaded) {
+        fun fallbackEvaluate(): VerifyTicketOutcome {
             if (cleanFresh.isEmpty()) return VerifyTicketOutcome.ABSENT
             val cleanPrev = previousClearance?.trim().orEmpty()
             return when {
@@ -208,8 +215,9 @@ object CfClearanceAuthority {
                 else -> VerifyTicketOutcome.EXISTING_VALID
             }
         }
+        if (!NativeLindoCoreBridge.loaded) return fallbackEvaluate()
         val tag = runCatching {
-            NativeLindoCoreBridge.callSyncString(
+            NativeLindoCoreBridge.callSyncNullableString(
                 "ug_cf_evaluate_verify_outcome",
                 buildJsonObject {
                     put("freshClearance", freshClearance?.let(::JsonPrimitive) ?: JsonNull)
@@ -222,7 +230,8 @@ object CfClearanceAuthority {
             "ROTATED" -> VerifyTicketOutcome.ROTATED
             "EXISTING_VALID" -> VerifyTicketOutcome.EXISTING_VALID
             "STALE_UNCHALLENGED_404" -> VerifyTicketOutcome.STALE_UNCHALLENGED_404
-            else -> VerifyTicketOutcome.ABSENT
+            "ABSENT" -> VerifyTicketOutcome.ABSENT
+            else -> fallbackEvaluate()
         }
     }
 
@@ -252,16 +261,14 @@ object CfClearanceAuthority {
         }.getOrNull()
     }
 
-    fun selectWinner(
+    internal fun selectWinnerWith(
         observedValues: List<String>,
         verified: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        syncCallObject: (String, JsonObject) -> JsonObject?
     ): String? {
-        if (!NativeLindoCoreBridge.loaded) {
-            return observedValues.lastOrNull { it.isNotBlank() }?.trim()
-        }
         val res = runCatching {
-            NativeLindoCoreBridge.callSyncObject(
+            syncCallObject(
                 "ug_cf_select_winner",
                 buildJsonObject {
                     put("scope", SCOPE)
@@ -270,8 +277,27 @@ object CfClearanceAuthority {
                     put("nowMs", nowMs)
                 }
             )
-        }.getOrNull() ?: return observedValues.lastOrNull { it.isNotBlank() }?.trim()
+        }.getOrNull()
+        if (res == null || !res.containsKey("winner")) {
+            return observedValues.lastOrNull { it.isNotBlank() }?.trim()
+        }
         return res["winner"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+    }
+
+    fun selectWinner(
+        observedValues: List<String>,
+        verified: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        if (!NativeLindoCoreBridge.loaded) {
+            return observedValues.lastOrNull { it.isNotBlank() }?.trim()
+        }
+        return selectWinnerWith(
+            observedValues = observedValues,
+            verified = verified,
+            nowMs = nowMs,
+            syncCallObject = { cmd, args -> NativeLindoCoreBridge.callSyncObjectOrNull(cmd, args) }
+        )
     }
 
     fun clearIncumbent() {

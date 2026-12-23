@@ -51,7 +51,13 @@ export class LindoCoreBridge {
         'is_qr_login_uri',
         '{"uri":"lindo://qr-login?v=2"}'
       );
-      const ok: boolean = probe !== null && readBool(probe, 'ok', false) && readBool(probe, 'value', false);
+      const baseOk: boolean = probe !== null && readBool(probe, 'ok', false) && readBool(probe, 'value', false);
+      const stepProbe: Record<string, Object> | null = LindoCoreSyncDispatcher.callSyncRecord(
+        'ug_discourse_step',
+        '{"scope":"harmony","op":"normalize_short_upload_key","params":{"url":"upload://probe.png"}}'
+      );
+      const stepOk: boolean = stepProbe !== null && readBool(stepProbe, 'ok', false);
+      const ok: boolean = baseOk && stepOk;
       LindoCoreBridge.nativeAvailable = ok;
       LindoCoreBridge.registered = ok;
       if (!ok) {
@@ -97,6 +103,14 @@ export class LindoCoreBridge {
   static invokeCore(callId: number, cmd: string, argsJson: string): number {
     try {
       return echNative.invokeCore(callId, cmd, argsJson);
+    } catch (_err) {
+      return -1;
+    }
+  }
+
+  static cancelCore(callId: number): number {
+    try {
+      return echNative.cancelCore(callId);
     } catch (_err) {
       return -1;
     }

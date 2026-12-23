@@ -244,7 +244,7 @@ private fun csrfOwnerTag(rawCookieHeader: String?): String {
 
 private fun releaseNativeWebView(view: WebView, rendererGone: Boolean = false) {
     if (!NativeWebViewReleaseGuard.tryClaimRelease(view)) return
-    runCatching { MainActivity.currentWebViewCookieManager().flush() }
+    MainActivity.postOnCookieIo { runCatching { MainActivity.currentWebViewCookieManager().flush() } }
     runCatching { view.visibility = View.GONE }
     runCatching { view.onPause() }
     runCatching { androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view, null) }
@@ -352,7 +352,7 @@ class MainActivity : ComponentActivity() {
         private const val BRIDGE_BOOTSTRAP_PATH = "/__lindo_bridge__"
         private const val BRIDGE_BOOTSTRAP_URL = "https://linux.do/__lindo_bridge__"
         private const val BRIDGE_BOOTSTRAP_HTML =
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"origin\"><link rel=\"icon\" href=\"data:,\"><title>Lindo</title></head><body></body></html>"
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"lindo-bridge-document\" content=\"1\"><meta name=\"referrer\" content=\"origin\"><link rel=\"icon\" href=\"data:,\"><title>Lindo</title></head><body></body></html>"
 
         private fun createSyntheticBridgeOriginResponse(): android.webkit.WebResourceResponse =
             android.webkit.WebResourceResponse(
@@ -399,13 +399,14 @@ class MainActivity : ComponentActivity() {
          */
         internal suspend fun sanitizeStaleClearanceCookiesBeforeVerify(
             purgeIfOnlyChallenged: Boolean = false,
-            upgrading: Boolean = false
+            upgrading: Boolean = false,
+            forcePurgeAll: Boolean = false
         ): AndroidVerificationEnginePolicy.ClearanceHygieneReport =
             runOnCookieIo {
                 val cm = currentWebViewCookieManager()
                 cm.setAcceptCookie(true)
                 val (rawHeader, rawInfos) = clearanceSnapshot(cm, strict = upgrading)
-                if (upgrading) {
+                if (upgrading || forcePurgeAll) {
                     AndroidVerificationEnginePolicy.clearanceValues(rawHeader, rawInfos)
                         .forEach { CfClearanceAuthority.noteChallenged(it) }
                 }
@@ -413,7 +414,7 @@ class MainActivity : ComponentActivity() {
                     rawCookieHeader = rawHeader,
                     rawCookieInfos = rawInfos,
                     isChallenged = CfClearanceAuthority::isChallenged,
-                    purgeIfOnlyChallenged = upgrading || purgeIfOnlyChallenged
+                    purgeIfOnlyChallenged = upgrading || forcePurgeAll || purgeIfOnlyChallenged
                 )
                 LinDoDiagnosticLogger.info(
                     DiagnosticCategory.NETWORK,
@@ -792,6 +793,65 @@ class MainActivity : ComponentActivity() {
     // 常驻同源 Chromium WebView 引擎：共享 BoringSSL JA3/JA4 指纹、cf_clearance、_t 与 CSRF Token
     @Volatile
     internal var apiWebView: WebView? = null
+    internal val androidLindoWebViewHost: AndroidLindoWebViewHost by lazy {
+        AndroidLindoWebViewHost(
+            scope = activityScope,
+            getApiWebView = { apiWebView },
+            ensureApiWebView = {
+                withContext(Dispatchers.Main) {
+                    if (apiWebView == null && !isFinishing && !isDestroyed) {
+                        initPersistentApiWebView()
+                    }
+                    apiWebView
+                }
+            },
+            getCookieManager = { currentWebViewCookieManager() },
+            runOnCookieIo = { block -> runOnCookieIo { block() } },
+            runWithNavLock = { block -> apiWebViewNavMutex.withLock { block() } },
+            openExternalBrowser = { url -> UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(url) },
+            onParkWebViewInTinyHost = { parkApiWebViewInTinyHost() },
+            onPersistEncryptedSession = {
+                postOnCookieIo {
+                    if (activeInstance === this@MainActivity &&
+                        !sessionRestoreIncomplete &&
+                        !SavedAccounts.busy &&
+                        !NetworkRecoveryPolicy.androidSigningIn
+                    ) {
+                        persistSessionToDisk()
+                    }
+                }
+            },
+            onShowToast = { msg ->
+                if (!isFinishing && !isDestroyed) {
+                    android.widget.Toast.makeText(applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+            isKeystoreTemporarilyUnavailable = {
+                sessionRestoreIncomplete || prefs.hasAnyTransientlyUnreadable("raw_cookies", "api_key")
+            },
+            onWebViewWedged = {
+                activityScope.launch(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed && !androidLindoWebViewHost.isBridgeModalVisible()) {
+                        rebuildApiWebView(reason = "rust_eval_wedged")
+                    }
+                }
+            },
+            awaitStartupAndProxyReady = {
+                BrowserEnvironmentReset.awaitStartupCookies()
+                if (do_.linux.lindo.ech.EchGatewayManager.hasPendingProxyOverride()) {
+                    do_.linux.lindo.ech.EchGatewayManager.awaitPendingProxyOverride(1_500L)
+                }
+            },
+            onClearForumClearance = {
+                MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(
+                    purgeIfOnlyChallenged = true,
+                    forcePurgeAll = true
+                )
+            }
+        )
+    }
+    private var previousAuthStateListener: (() -> Unit)? = null
+    private var activityAuthStateListener: (() -> Unit)? = null
     @Volatile
     private var apiWebViewGeneration: Long = 0L
     private var apiWebViewHost: android.widget.FrameLayout? = null
@@ -1771,7 +1831,7 @@ class MainActivity : ComponentActivity() {
             val clean = token.trim()
             if (clean.isNotEmpty()) {
                 LinuxDoRepository.updateCsrfToken(clean)
-                runCatching { MainActivity.currentWebViewCookieManager().flush() }
+                postOnCookieIo { runCatching { MainActivity.currentWebViewCookieManager().flush() } }
             } else {
                 LinuxDoRepository.updateCsrfToken(null)
             }
@@ -2019,10 +2079,15 @@ class MainActivity : ComponentActivity() {
         restoreSessionFromDisk()
         restorePendingTimingsForActiveAccount()
         val prevAuthChangedForTimings = UserApiKeyAuthManager.onAuthStateChanged
-        UserApiKeyAuthManager.onAuthStateChanged = {
+        previousAuthStateListener = prevAuthChangedForTimings
+        val boundAuthListener: () -> Unit = {
             prevAuthChangedForTimings?.invoke()
             restorePendingTimingsForActiveAccount()
+            do_.linux.lindo.core.network.LindoDiscourseClient.clearCache(all = false)
+            androidLindoWebViewHost.syncHostSessionAuth()
         }
+        activityAuthStateListener = boundAuthListener
+        UserApiKeyAuthManager.onAuthStateChanged = boundAuthListener
         // Device preference only, independent of account snapshots and login cookies.
         val startup = applicationContext.getSharedPreferences("lindo_startup", MODE_PRIVATE)
         val startupMode = restorePart("guest preference") { startup.getString("guest_v1", null) }
@@ -2072,6 +2137,22 @@ class MainActivity : ComponentActivity() {
 
         // Initialize BoringSSL ECH + DoH + physical-socket gateway before booting the shared WebView.
         do_.linux.lindo.ech.EchGatewayManager.initialize(applicationContext) {
+            if (androidLindoWebViewHost.isRegistered() &&
+                (androidLindoWebViewHost.bridgeModalVisible || androidLindoWebViewHost.modalVisible)
+            ) {
+                // B5/M9: Never destroy the visible single apiWebView or send static "{}" notify while
+                // the verification/login modal is open (which would immediately trigger recycle AND a
+                // second deferred recycle on close). Close the check-then-set race atomically.
+                deferredRouteRecycleAfterModal.set(true)
+                if (!androidLindoWebViewHost.bridgeModalVisible &&
+                    !androidLindoWebViewHost.modalVisible &&
+                    deferredRouteRecycleAfterModal.compareAndSet(true, false)
+                ) {
+                    armPendingTransportRecycle("deferred_post_modal_route_change")
+                    dispatchNetworkRestoreRecycle(coalesceDelayMs = 300L)
+                }
+                return@initialize
+            }
             armPendingTransportRecycle("network_changed_recycle")
             runOnUiThread {
                 abortPendingHttpRequests("ech_route_changed") { true }
@@ -2135,7 +2216,12 @@ class MainActivity : ComponentActivity() {
             if (user != null && (UserApiKeyAuthManager.hasValidWebSessionCookie() || !apiKey.isNullOrBlank())) {
                 sessionRestoreIncomplete = false
             }
-            persistSessionToDisk()
+            // M2: Never block the Android Main thread on CookieManager.flush() / Keystore writes.
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                postOnCookieIo { persistSessionToDisk() }
+            } else {
+                persistSessionToDisk()
+            }
         }
         UserApiKeyAuthManager.onPersistUiPrefs = { fontScale, darkTheme, enableAnimations ->
             runCatching {
@@ -2214,23 +2300,53 @@ class MainActivity : ComponentActivity() {
             }
         }
         UserApiKeyAuthManager.onRequestClearancePrewarm = null
+        do_.linux.lindo.ui.PlatformSessionRecovery.isBridgeModalVisible = {
+            androidLindoWebViewHost.bridgeModalVisible
+        }
+        do_.linux.lindo.ui.PlatformSessionRecovery.onDismissBridgeModal = {
+            if ((androidLindoWebViewHost.bridgeModalVisible || androidLindoWebViewHost.modalVisible) &&
+                !androidLindoWebViewHost.bridgeModalLoginMode
+            ) {
+                androidLindoWebViewHost.noteModalDismissedByUser()
+            }
+        }
         do_.linux.lindo.ui.PlatformSessionRecovery.verifySession = {
-            verifyInteractiveChallengeSession()
+            if (androidLindoWebViewHost.isRegistered()) {
+                val dark = isCurrentThemeDark()
+                val oneShotForce = do_.linux.lindo.ui.PlatformWebLoginHost.consumeOneShotForceRefresh(isVerificationFlow = true)
+                val readingSyncForce = do_.linux.lindo.core.network.NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify()
+                val forceRefresh = oneShotForce || readingSyncForce
+                val preferredUrl = do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl
+                do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl = null
+                androidLindoWebViewHost.setOuterSiteVerifyActive(true)
+                try {
+                    val res = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
+                        "site_verify",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("login", kotlinx.serialization.json.JsonPrimitive(false))
+                            put("isDark", kotlinx.serialization.json.JsonPrimitive(dark))
+                            put("manual", kotlinx.serialization.json.JsonPrimitive(true))
+                            put("forceRefresh", kotlinx.serialization.json.JsonPrimitive(forceRefresh))
+                            preferredUrl?.takeIf { it.isNotBlank() }?.let {
+                                put("url", kotlinx.serialization.json.JsonPrimitive(it))
+                            }
+                        }
+                    )
+                    (res.getOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
+                } finally {
+                    androidLindoWebViewHost.setOuterSiteVerifyActive(false)
+                }
+            } else {
+                verifyInteractiveChallengeSession()
+            }
         }
         // Keep PlatformSessionRecovery.checkForumConnection = null in Android production runtime (matching Desktop):
         // once Cloudflare verification confirms a rotated cf_clearance or clean origin pass, release waiters immediately
         // without blocking on a redundant secondary /latest.json GET gate!
         PlatformSessionRecovery.checkForumConnection = null
-        do_.linux.lindo.ui.PlatformSessionRecovery.onExpandVerifyPill = {
-            do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
-            do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
-            if (do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.isActive()) {
-                // 静默轮次进行中：标记请求升舱，同时启动 verifyInteractiveChallengeSession 合流兜底，
-                // 杜绝静默轮次刚退出探测循环尚未 finishFlight 时点击被静默吞掉！
-                silentPanelRequested = true
-            }
-            activityScope.launch { verifyInteractiveChallengeSession() }
-        }
+        // C3: Route floating verify pill through SiteVerificationSheet so verifySession's Boolean
+        // result triggers full onRetryVerified recovery (or restores the pill on dismiss).
+        do_.linux.lindo.ui.PlatformSessionRecovery.onExpandVerifyPill = null
         UserApiKeyAuthManager.onPrepareFreshAuthExchange = {
             releaseParkedLoginWebView("prepare_fresh_auth")
             prefs.clearTransientUnreadable(
@@ -2290,6 +2406,44 @@ class MainActivity : ComponentActivity() {
                     cm.flush()
                 }
             }
+        }
+        UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend = { cookieHeader, pendingImport ->
+            val hostOnlyNames = setOf("_t", "_forum_session")
+            if (cookieHeader.isNotBlank()) {
+                runOnCookieIo {
+                    runCatching {
+                        val cm = MainActivity.currentWebViewCookieManager()
+                        cookieHeader.split(';').forEach { segment ->
+                            val trimmed = segment.trim()
+                            val eqIdx = trimmed.indexOf('=')
+                            if (eqIdx > 0) {
+                                val name = trimmed.substring(0, eqIdx).trim()
+                                val value = trimmed.substring(eqIdx + 1).trim()
+                                if (name.isNotEmpty() && value.isNotEmpty()) {
+                                    val formatted = if (name in hostOnlyNames) {
+                                        val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
+                                        "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
+                                    } else {
+                                        "$name=$value; Domain=.linux.do; Path=/; Secure"
+                                    }
+                                    cm.setCookie("https://linux.do", formatted)
+                                }
+                            }
+                        }
+                        cm.flush()
+                    }
+                }
+            }
+            // C1: Sync Rust host session auth synchronously BEFORE `/session/current.json` probes
+            // (with `deferBrowserTSweep = true` on pending import, or reverting on rollback).
+            androidLindoWebViewHost.syncHostSessionAuth(
+                pendingImportRawCookies = if (pendingImport) cookieHeader else null
+            )
+        }
+        UserApiKeyAuthManager.onDirectDiscourseReadSuccess = {
+            do_.linux.lindo.ech.EchGatewayManager.noteSuccessfulRead(
+                do_.linux.lindo.ech.EchGatewayManager.routeTicket()
+            )
         }
         UserApiKeyAuthManager.onLogoutPlatformClear = {
             releaseParkedLoginWebView("logout")
@@ -2375,6 +2529,7 @@ class MainActivity : ComponentActivity() {
                 if (verifying) {
                     verificationPage = null
                     do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl = null
+                    androidLindoWebViewHost.noteModalDismissedByUser()
                 }
                 onDismiss()
             }, onLoginSuccess = { view ->
@@ -2382,6 +2537,7 @@ class MainActivity : ComponentActivity() {
                     lastCompletedVerificationWindow = window
                     verificationPage = null
                     do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl = null
+                    androidLindoWebViewHost.noteModalVerifyPassed()
                 }
                 replySessionTrace.windowCompleted(window, view)
                 if (!verifying) {
@@ -2451,16 +2607,35 @@ class MainActivity : ComponentActivity() {
                 onOriginReachedWithoutChallenge = {
                     verificationPage = null
                     PlatformSessionRecovery.preferredVerifyPageUrl = null
+                    androidLindoWebViewHost.noteModalVerifyPassed()
                     onNoChallenge()
+                },
+                onVerifyHttpEvent = { reqUrl, statusCode, challenged, interactive ->
+                    androidLindoWebViewHost.noteMainFrameNavigation(reqUrl, statusCode, challenged)
+                    if (interactive) {
+                        androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
+                    }
                 })
         }
 
-        // 6. 注册异步 Promise 级 WebView HTTP 执行器与 JSON 兜底器 + 媒体文件选择器与 Multipart 上传器
+        // 6. 注册统一 Rust BridgeEngine HTTP / 上传执行器（非注册降级态回退旧 WebView 桥）+ 媒体选择器
         UserApiKeyAuthManager.webViewHttpExecutor = { url, method, formParams, headers ->
-            AccountSessionGate.read { executeHttpViaWebViewBridge(url, method, formParams, headers) }
+            AccountSessionGate.read {
+                if (androidLindoWebViewHost.isRegistered()) {
+                    executeHttpViaRustBridgeEngine(url, method, formParams, headers)
+                } else {
+                    executeHttpViaWebViewBridge(url, method, formParams, headers)
+                }
+            }
         }
         UserApiKeyAuthManager.webViewJsonFetcher = { targetUrl ->
-            AccountSessionGate.read { executeHttpViaWebViewBridge(targetUrl, "GET", null, emptyMap())?.second }
+            AccountSessionGate.read {
+                if (androidLindoWebViewHost.isRegistered()) {
+                    executeHttpViaRustBridgeEngine(targetUrl, "GET", null, emptyMap())?.second
+                } else {
+                    executeHttpViaWebViewBridge(targetUrl, "GET", null, emptyMap())?.second
+                }
+            }
         }
         UserApiKeyAuthManager.webViewBinaryFetcher = { targetUrl ->
             AccountSessionGate.read { fetchBinaryViaWebViewBridge(targetUrl) }
@@ -2499,10 +2674,24 @@ class MainActivity : ComponentActivity() {
             AndroidVideoPreviewCache.load(appContext, url)
         }
         PlatformMediaPicker.webViewBinaryUploadExecutor = { fileName, mimeType, rawBytes ->
-            AccountSessionGate.read { executeMultipartUploadViaWebViewBridge(fileName, mimeType, rawBytes) }
+            AccountSessionGate.read {
+                // C3: Stream payloads > 512KB through Android's proven 192KB chunked JavascriptInterface
+                // bridge to avoid >200MB single-string Base64 JNI/V8 OOM on 15–30MB media uploads.
+                if (androidLindoWebViewHost.isRegistered() && rawBytes.size <= 512 * 1024) {
+                    executeUploadViaRustBridgeEngine(fileName, mimeType, rawBytes)
+                } else {
+                    executeMultipartUploadViaWebViewBridge(fileName, mimeType, rawBytes)
+                }
+            }
         }
         PlatformMediaPicker.webViewUploadExecutor = { fileName, mimeType, base64Bytes ->
-            AccountSessionGate.read { executeMultipartUploadViaWebViewBridge(fileName, mimeType, base64Bytes) }
+            AccountSessionGate.read {
+                if (androidLindoWebViewHost.isRegistered() && base64Bytes.length <= 700_000) {
+                    executeUploadBase64ViaRustBridgeEngine(fileName, mimeType, base64Bytes)
+                } else {
+                    executeMultipartUploadViaWebViewBridge(fileName, mimeType, base64Bytes)
+                }
+            }
         }
 
         SavedAccounts.refreshBrowserCookies = {
@@ -2516,6 +2705,12 @@ class MainActivity : ComponentActivity() {
         if (configureSavedAccountsIfReadable()) {
             activityScope.launch { SavedAccounts.recoverPendingSwitch() }
         }
+        androidLindoWebViewHost.startAndRegister(
+            appDataDir = "host-encrypted://${applicationContext.filesDir.absolutePath}",
+            appVersion = LinDoDiagnosticLogger.APP_VERSION_NAME
+        )
+        // Push persisted ECH routing mode & snapshot into Rust right after host registration.
+        do_.linux.lindo.ech.EchGatewayManager.syncCurrentSnapshotToRustCore()
 
         // 7. 检查冷启动是否由 discourse://auth_redirect 唤起
         handleIncomingAuthIntent(intent)
@@ -2637,37 +2832,65 @@ class MainActivity : ComponentActivity() {
                             systemAnimationsEnabled = systemAnimationsEnabled
                         )
                     } else {
-                        LinDoApp(
-                            onThemeChanged = updateSystemBars,
-                            systemAnimationsEnabled = systemAnimationsEnabled,
-                            appIcon = appIcon,
-                            onApplyAppIcon = { selected ->
-                                iconManager.apply(appIcon, selected).also { applied ->
-                                    if (applied) {
-                                        appIcon = selected
-                                        AppAppearance.iconAppearance = selected.background.appearanceMode
-                                        AppAppearance.onPersist?.invoke()
-                                        android.widget.Toast.makeText(
-                                            this@MainActivity,
-                                            LinDoMessagesCopy.SWITCH_ICON_APPLIED.text,
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LinDoApp(
+                                onThemeChanged = updateSystemBars,
+                                systemAnimationsEnabled = systemAnimationsEnabled,
+                                appIcon = appIcon,
+                                onApplyAppIcon = { selected ->
+                                    iconManager.apply(appIcon, selected).also { applied ->
+                                        if (applied) {
+                                            appIcon = selected
+                                            AppAppearance.iconAppearance = selected.background.appearanceMode
+                                            AppAppearance.onPersist?.invoke()
+                                            android.widget.Toast.makeText(
+                                                this@MainActivity,
+                                                LinDoMessagesCopy.SWITCH_ICON_APPLIED.text,
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                imageCacheDir = java.io.File(cacheDir, "lindo_image_cache"),
+                                onUnreadStateChanged = { unreadCount, _ ->
+                                    runCatching {
+                                        if (UserApiKeyAuthManager.isAuthorized()) {
+                                            prefs.edit().putInt("unread_notifications", unreadCount.coerceAtLeast(0)).apply()
+                                        }
+                                    }
+                                },
+                                addPlatformImageDecoders = {
+                                    if (android.os.Build.VERSION.SDK_INT >= 28) add(coil3.gif.AnimatedImageDecoder.Factory())
+                                    else add(coil3.gif.GifDecoder.Factory())
+                                }
+                            )
+                            AndroidBridgeWebModalOverlay(
+                                host = androidLindoWebViewHost,
+                                isDarkTheme = isCurrentThemeDark(),
+                                onAttachWebView = { container -> attachApiWebViewToModalContainer(container) },
+                                onParkWebView = { parkApiWebViewInTinyHost() },
+                                onReloadWebView = {
+                                    apiWebView?.let { wv ->
+                                        val liveUrl = wv.url.orEmpty()
+                                        if (AndroidLindoWebViewHost.isLiveReloadableLinuxDoUrl(liveUrl)) {
+                                            androidLindoWebViewHost.notePageStarted(liveUrl)
+                                            wv.reload()
+                                        } else {
+                                            val fallback = if (androidLindoWebViewHost.bridgeModalLoginMode) {
+                                                "https://linux.do/login"
+                                            } else {
+                                                "https://linux.do/challenge"
+                                            }
+                                            val target = androidLindoWebViewHost.modalUrl
+                                                .takeIf { AndroidLindoWebViewHost.isLiveReloadableLinuxDoUrl(it) }
+                                                ?: fallback
+                                            androidLindoWebViewHost.notePageStarted(target)
+                                            wv.loadUrl(target)
+                                        }
                                     }
                                 }
-                            },
-                            imageCacheDir = java.io.File(cacheDir, "lindo_image_cache"),
-                            onUnreadStateChanged = { unreadCount, _ ->
-                                runCatching {
-                                    if (UserApiKeyAuthManager.isAuthorized()) {
-                                        prefs.edit().putInt("unread_notifications", unreadCount.coerceAtLeast(0)).apply()
-                                    }
-                                }
-                            },
-                            addPlatformImageDecoders = {
-                                if (android.os.Build.VERSION.SDK_INT >= 28) add(coil3.gif.AnimatedImageDecoder.Factory())
-                                else add(coil3.gif.GifDecoder.Factory())
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -2805,9 +3028,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun attachApiWebViewInTinyHost(wv: WebView) {
+    private fun attachApiWebViewToModalContainer(container: android.widget.FrameLayout) {
+        if (isFinishing || isDestroyed) return
+        val wv = apiWebView ?: return
+        val dark = isCurrentThemeDark()
+        applyModalWebViewTheme(wv, if (dark) 0xFF141518.toInt() else 0xFFFAFAFB.toInt(), dark)
+        if (wv.parent !== container) {
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            container.removeAllViews()
+            wv.alpha = 1f
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            container.addView(
+                wv,
+                android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            wv.onResume()
+            wv.resumeTimers()
+        }
+    }
+
+    private val deferredRouteRecycleAfterModal = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun parkApiWebViewInTinyHost() {
+        val wv = apiWebView ?: return
+        runCatching {
+            wv.clearFocus()
+            wv.isFocusable = false
+            wv.isFocusableInTouchMode = false
+            androidx.core.view.WindowInsetsControllerCompat(window, wv)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+        attachApiWebViewInTinyHost(wv, force = true)
+        if (!androidLindoWebViewHost.bridgeModalVisible &&
+            !androidLindoWebViewHost.modalVisible &&
+            deferredRouteRecycleAfterModal.compareAndSet(true, false)
+        ) {
+            armPendingTransportRecycle("deferred_post_modal_route_change")
+            dispatchNetworkRestoreRecycle(coalesceDelayMs = 300L)
+        }
+    }
+
+    private fun attachApiWebViewInTinyHost(wv: WebView, force: Boolean = false) {
         if (wv !== apiWebView) return
         if (isFinishing || isDestroyed) return
+        if (!force && androidLindoWebViewHost.bridgeModalVisible) return
         val decorGroup = window?.decorView as? ViewGroup ?: return
         val dm = resources.displayMetrics
         val viewportW = dm.widthPixels.coerceAtLeast(360)
@@ -2829,6 +3097,8 @@ class MainActivity : ComponentActivity() {
         if (wv.parent !== host) {
             (wv.parent as? ViewGroup)?.removeView(wv)
             host.removeAllViews()
+            wv.isFocusable = false
+            wv.isFocusableInTouchMode = false
             host.addView(wv, android.widget.FrameLayout.LayoutParams(viewportW, viewportH))
         }
     }
@@ -2847,6 +3117,58 @@ class MainActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return false
         return rebuildApiWebViewMutex.withLock {
             if (isFinishing || isDestroyed) return@withLock false
+            if (androidLindoWebViewHost.isRegistered() &&
+                apiWebView != null &&
+                reason != "renderer_gone" &&
+                reason != "account_changed" &&
+                reason != "rust_eval_wedged"
+            ) {
+                // C1/C3/M4: Never tear down & destroy the single shared apiWebView from background
+                // route/resume recycle callbacks. When modal or Rust nav/eval is active, keep
+                // `pendingTransportRecycleOnNextUse` armed and defer; when idle outside modal,
+                // recover in-place to lightweight synthetic `/__lindo_bridge__` (healing chrome-error://
+                // and releasing heavy SPA V8 heap).
+                if (androidLindoWebViewHost.isBridgeBusyOrModalVisible()) {
+                    return@withLock false
+                }
+                val recoveredInPlace = apiWebViewNavMutex.withLock {
+                    val wv = apiWebView ?: return@withLock false
+                    if (androidLindoWebViewHost.isBridgeBusyOrModalVisible() ||
+                        pendingHttpCallbacks.isNotEmpty() ||
+                        apiWebViewNavBarrier != null
+                    ) {
+                        return@withLock false
+                    }
+                    val needSyntheticReset = !apiWebViewOriginHealthy ||
+                        force ||
+                        pendingTransportRecycleOnNextUse ||
+                        wv.url.isNullOrBlank() ||
+                        !wv.url.orEmpty().endsWith("/__lindo_bridge__", ignoreCase = true)
+                    if (needSyntheticReset) {
+                        val commitSig = CompletableDeferred<Boolean>()
+                        withContext(Dispatchers.Main) {
+                            apiWebViewCommitSignal = commitSig
+                            apiWebViewOriginHealthy = false
+                            loadBridgeOriginDocument(wv)
+                        }
+                        val ok = withTimeoutOrNull(800L) { commitSig.await() } == true || apiWebViewOriginHealthy
+                        if (ok) {
+                            pendingTransportRecycleOnNextUse = false
+                            lastApiWebViewRouteSignature = currentApiWebViewRouteSignature()
+                            lastApiWebViewRebuildAtMs = System.currentTimeMillis()
+                        }
+                        ok
+                    } else {
+                        pendingTransportRecycleOnNextUse = false
+                        lastApiWebViewRouteSignature = currentApiWebViewRouteSignature()
+                        true
+                    }
+                }
+                return@withLock recoveredInPlace
+            }
+            if (reason == "rust_eval_wedged" && androidLindoWebViewHost.isBridgeModalVisible()) {
+                return@withLock true
+            }
             if (expectedGeneration != null &&
                 !pendingTransportRecycleOnNextUse &&
                 apiWebView != null &&
@@ -2912,11 +3234,18 @@ class MainActivity : ComponentActivity() {
                 )
                 runCatching {
                     val cm = MainActivity.currentWebViewCookieManager()
-                    cm.flush()
-                    val cookies = cm.getCookie("https://linux.do").orEmpty()
-                    if (cookies.isNotBlank()) {
-                        CookieSentinel.syncFromAuthoritativeBrowserCookieString(cookies,
-                            allowAuthCookies = UserApiKeyAuthManager.isAuthorized() && !NetworkRecoveryPolicy.androidSigningIn && !SavedAccounts.busy)
+                    // M2: Offload Chromium CookieManager flush + Binder/SQLite read from UI Main thread.
+                    postOnCookieIo {
+                        runCatching { cm.flush() }
+                        val cookies = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                        if (cookies.isNotBlank()) {
+                            CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                                cookies,
+                                allowAuthCookies = UserApiKeyAuthManager.isAuthorized() &&
+                                    !NetworkRecoveryPolicy.androidSigningIn &&
+                                    !SavedAccounts.busy
+                            )
+                        }
                     }
                 }
                 val old = apiWebView
@@ -2929,11 +3258,13 @@ class MainActivity : ComponentActivity() {
                 pendingBinaryCallbacks.clear()
                 pendingBootstrapCallbacks.values.forEach { it.complete("""{"ok":false,"phase":"aborted","error":"webview_rebuild"}""") }
                 pendingBootstrapCallbacks.clear()
+                androidLindoWebViewHost.failAllPendingEvals("apiWebView rebuilt ($reason)")
                 if (old != null) {
                     runCatching { releaseNativeWebView(old) }
                 }
                 apiWebViewReady = CompletableDeferred()
                 initPersistentApiWebView()
+                androidLindoWebViewHost.notifyApiWebViewRebuilt()
                 true
             }
             if (!rebuilt) return@withLock false
@@ -3121,6 +3452,8 @@ class MainActivity : ComponentActivity() {
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
                 @Suppress("DEPRECATION")
                 runCatching { databaseEnabled = true }
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -3191,7 +3524,44 @@ class MainActivity : ComponentActivity() {
             }
             val nextWebViewGeneration = apiWebViewGeneration + 1L
             wv.addJavascriptInterface(LinDoJsBridge(nextWebViewGeneration), "LinDoJsBridge")
+            wv.addJavascriptInterface(androidLindoWebViewHost.evalJsBridge, "LinDoCoreEval")
+            wv.webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                    runCatching { request?.deny() }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null) return false
+                    return launchWebFileChooser(filePathCallback, fileChooserParams)
+                }
+            }
             wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val targetUri = request?.url ?: return false
+                    val fullUrl = targetUri.toString()
+                    val allowed = runCatching {
+                        AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
+                            isForMainFrame = request.isForMainFrame,
+                            scheme = targetUri.scheme,
+                            fullUrl = fullUrl
+                        )
+                    }.getOrDefault(false)
+                    if (allowed) return false
+                    if (request.isForMainFrame &&
+                        androidLindoWebViewHost.bridgeModalVisible &&
+                        (targetUri.scheme.equals("https", ignoreCase = true) || targetUri.scheme.equals("http", ignoreCase = true))
+                    ) {
+                        runOnUiThread { launchExternalOrInAppCustomTabUrl(fullUrl) }
+                    }
+                    return true
+                }
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?
@@ -3213,6 +3583,7 @@ class MainActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (view != null && view !== apiWebView) return
+                    androidLindoWebViewHost.notePageStarted(url)
                     if (apiWebViewCommitSignal != null && url?.startsWith(BRIDGE_BOOTSTRAP_URL, ignoreCase = true) == true) {
                         restoreNavigationStarted = true
                     }
@@ -3253,6 +3624,9 @@ class MainActivity : ComponentActivity() {
                     super.onPageCommitVisible(view, url)
                     if (view != null && view !== apiWebView) return
                     if (do_.linux.lindo.core.network.AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl(url)) {
+                        if (!apiWebViewBootstrapChallenged) {
+                            androidLindoWebViewHost.notePageCommitVisible(url)
+                        }
                         confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = false)
                     }
                 }
@@ -3272,7 +3646,9 @@ class MainActivity : ComponentActivity() {
                         val cfHdr = errorResponse?.responseHeaders?.entries?.firstOrNull {
                             it.key.equals("cf-mitigated", ignoreCase = true)
                         }?.value.orEmpty()
-                        if (status in setOf(403, 429, 503) && cfHdr.equals("challenge", ignoreCase = true)) {
+                        val isCfChallenge = status in setOf(403, 429, 503) && cfHdr.equals("challenge", ignoreCase = true)
+                        androidLindoWebViewHost.noteMainFrameNavigation(request.url.toString(), status, isCfChallenge)
+                        if (isCfChallenge) {
                             apiWebViewBootstrapChallenged = true
                         }
                         if (apiMainDocumentCommitted &&
@@ -3303,6 +3679,10 @@ class MainActivity : ComponentActivity() {
                         // 严禁将其标为 true 放行，否则后续所有同源 fetch() 将以 3~8ms TypeError: Failed to fetch 连续报错！
                         apiMainDocumentFailed = true
                         apiWebViewOriginHealthy = false
+                        androidLindoWebViewHost.noteNavigationError(
+                            request.url.toString(),
+                            error?.description?.toString().orEmpty()
+                        )
                         apiWebViewCommitSignal?.complete(false)
                         if (!apiWebViewReady.isCompleted) {
                             apiWebViewReady.complete(false)
@@ -3341,6 +3721,8 @@ class MainActivity : ComponentActivity() {
                     )
                     apiWebView = null
                     apiWebViewOriginHealthy = false
+                    val willRecover = !isFinishing && !isDestroyed && (UserPresenceService.isForeground || androidLindoWebViewHost.modalVisible)
+                    androidLindoWebViewHost.noteRenderProcessGone(willAutoRecover = willRecover)
                     apiWebViewCommitSignal?.complete(false)
                     pendingHttpCallbacks.values.forEach { it.complete(REBUILD_ABORTED_STATUS to REBUILD_ABORTED_BODY) }
                     pendingHttpCallbacks.clear()
@@ -3353,7 +3735,7 @@ class MainActivity : ComponentActivity() {
                     apiWebViewReady = CompletableDeferred()
                     activityScope.launch {
                         delay(200L)
-                        if (apiWebView == null && UserPresenceService.isForeground && !isFinishing && !isDestroyed) {
+                        if (apiWebView == null && !isFinishing && !isDestroyed && (UserPresenceService.isForeground || androidLindoWebViewHost.modalVisible)) {
                             initPersistentApiWebView()
                         }
                     }
@@ -3364,6 +3746,7 @@ class MainActivity : ComponentActivity() {
                     super.onPageFinished(view, url)
                     if (view != null && view !== apiWebView) return
                     val validLinuxDoDoc = do_.linux.lindo.core.network.AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl(url)
+                    androidLindoWebViewHost.notePageFinished(url, validLinuxDoDoc)
                     if (!validLinuxDoDoc) {
                         if (url?.startsWith("chrome-error://", ignoreCase = true) == true) {
                             apiWebViewOriginHealthy = false
@@ -3374,12 +3757,43 @@ class MainActivity : ComponentActivity() {
                         }
                         return
                     }
-                    val cookies = cm.getCookie("https://linux.do").orEmpty()
-                    if (cookies.isNotBlank()) {
-                        CookieSentinel.syncFromAuthoritativeBrowserCookieString(cookies,
-                            allowAuthCookies = UserApiKeyAuthManager.isAuthorized() && !NetworkRecoveryPolicy.androidSigningIn && !SavedAccounts.busy)
+                    // M2: Offload Chromium CookieManager Binder/SQLite read from UI Main thread.
+                    postOnCookieIo {
+                        val cookies = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                        if (cookies.isNotBlank()) {
+                            CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                                cookies,
+                                allowAuthCookies = UserApiKeyAuthManager.isAuthorized() &&
+                                    !NetworkRecoveryPolicy.androidSigningIn &&
+                                    !SavedAccounts.busy
+                            )
+                        }
                     }
-                    confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = true) {
+                    val bridgeManaged = androidLindoWebViewHost.isRegistered()
+                    confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = !bridgeManaged) {
+                        if (bridgeManaged) {
+                            view?.evaluateJavascript(
+                                """
+                                (function() {
+                                    try {
+                                        var hasTurnstile = !!document.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
+                                        var isChl = hasTurnstile || !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form') ||
+                                            /^(Just a moment|请稍候)/i.test(document.title || '');
+                                        if (isChl) return hasTurnstile ? 'interactive' : 'challenge';
+                                    } catch (_) {}
+                                    return 'ok';
+                                })();
+                                """.trimIndent()
+                            ) { probeRaw ->
+                                val res = decodeJsStringResult(probeRaw)
+                                if (res == "interactive") {
+                                    androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
+                                } else if (res == "challenge") {
+                                    androidLindoWebViewHost.noteModalChallengeDetected(interactive = false)
+                                }
+                            }
+                            return@confirmCommittedLinuxDoOrigin
+                        }
                         if (apiWebViewBootstrapChallenged) {
                             if (!CfClearanceAuthority.hasHealthyIncumbent() &&
                                 do_.linux.lindo.core.network.SilentVerifyPolicy.shouldAllowProactivePrewarm(
@@ -3391,65 +3805,71 @@ class MainActivity : ComponentActivity() {
                             }
                             return@confirmCommittedLinuxDoOrigin
                         }
-                        val seeded = LinuxDoRepository.getCachedCsrfToken().orEmpty()
-                        val ownerTag = csrfOwnerTag(cookies)
-                        val allowDomCsrf = hasCookieNamed(cookies, "_t") || !UserApiKeyAuthManager.isAuthorized()
-                        view?.evaluateJavascript(
-                            """
-                            (function() {
-                                try {
-                                    var isChl = !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form,.cf-turnstile,iframe[src*="challenges.cloudflare.com"]') ||
-                                        /^(Just a moment|请稍候)/i.test(document.title || '');
-                                    if (isChl) {
+                        postOnCookieIo {
+                            val cookies = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                            runOnUiThread {
+                                if (isDestroyed || view !== apiWebView) return@runOnUiThread
+                                val seeded = LinuxDoRepository.getCachedCsrfToken().orEmpty()
+                                val ownerTag = csrfOwnerTag(cookies)
+                                val allowDomCsrf = hasCookieNamed(cookies, "_t") || !UserApiKeyAuthManager.isAuthorized()
+                                view?.evaluateJavascript(
+                                    """
+                                    (function() {
                                         try {
-                                            if (document && document.documentElement) {
-                                                document.documentElement.innerHTML = '<head><title>LinDo Bridge</title></head><body></body>';
+                                            var isChl = !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form,.cf-turnstile,iframe[src*="challenges.cloudflare.com"]') ||
+                                                /^(Just a moment|请稍候)/i.test(document.title || '');
+                                            if (isChl) {
+                                                try {
+                                                    if (document && document.documentElement) {
+                                                        document.documentElement.innerHTML = '<head><title>LinDo Bridge</title></head><body></body>';
+                                                    }
+                                                } catch (_) {}
+                                                window.__lindoCsrf = null;
+                                                window.__lindoCsrfPromise = null;
+                                                window.__lindoIgnoreDomCsrf = true;
+                                                if (window.LinDoJsBridge && window.LinDoJsBridge.onBootstrapChallengeDetected) {
+                                                    window.LinDoJsBridge.onBootstrapChallengeDetected();
+                                                }
+                                                return 'challenge';
                                             }
-                                        } catch (_) {}
-                                        window.__lindoCsrf = null;
-                                        window.__lindoCsrfPromise = null;
-                                        window.__lindoIgnoreDomCsrf = true;
-                                        if (window.LinDoJsBridge && window.LinDoJsBridge.onBootstrapChallengeDetected) {
-                                            window.LinDoJsBridge.onBootstrapChallengeDetected();
+                                            var sp = document.getElementById('d-splash');
+                                            if (sp) sp.remove();
+                                            if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop();
+                                            var owner = ${JSONObject.quote(ownerTag)};
+                                            var ownerChanged = (window.__lindoCsrfCookieOwner !== owner);
+                                            if (ownerChanged) {
+                                                window.__lindoCsrf = null;
+                                                window.__lindoCsrfPromise = null;
+                                                window.__lindoCsrfCookieOwner = owner;
+                                            }
+                                            var m = document.querySelector('meta[name="csrf-token"]');
+                                            var domCsrf = (m && m.content) ? m.content : '';
+                                            var allowDom = $allowDomCsrf;
+                                            var seeded = ${JSONObject.quote(seeded)};
+                                            if (domCsrf && allowDom) {
+                                                window.__lindoIgnoreDomCsrf = false;
+                                                window.__lindoCsrf = domCsrf;
+                                                if (window.LinDoJsBridge && window.LinDoJsBridge.onCsrfTokenUpdated) {
+                                                    window.LinDoJsBridge.onCsrfTokenUpdated(domCsrf);
+                                                }
+                                            } else if (seeded && !window.__lindoCsrf && !ownerChanged) {
+                                                window.__lindoCsrf = seeded;
+                                            }
+                                            return domCsrf ? 'ready' : 'no_csrf';
+                                        } catch (_) {
+                                            return 'err';
                                         }
-                                        return 'challenge';
-                                    }
-                                    var sp = document.getElementById('d-splash');
-                                    if (sp) sp.remove();
-                                    if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop();
-                                    var owner = ${JSONObject.quote(ownerTag)};
-                                    var ownerChanged = (window.__lindoCsrfCookieOwner !== owner);
-                                    if (ownerChanged) {
-                                        window.__lindoCsrf = null;
-                                        window.__lindoCsrfPromise = null;
-                                        window.__lindoCsrfCookieOwner = owner;
-                                    }
-                                    var m = document.querySelector('meta[name="csrf-token"]');
-                                    var domCsrf = (m && m.content) ? m.content : '';
-                                    var allowDom = $allowDomCsrf;
-                                    var seeded = ${JSONObject.quote(seeded)};
-                                    if (domCsrf && allowDom) {
-                                        window.__lindoIgnoreDomCsrf = false;
-                                        window.__lindoCsrf = domCsrf;
-                                        if (window.LinDoJsBridge && window.LinDoJsBridge.onCsrfTokenUpdated) {
-                                            window.LinDoJsBridge.onCsrfTokenUpdated(domCsrf);
-                                        }
-                                    } else if (seeded && !window.__lindoCsrf && !ownerChanged) {
-                                        window.__lindoCsrf = seeded;
-                                    }
-                                    return domCsrf ? 'ready' : 'no_csrf';
-                                } catch (_) {
-                                    return 'err';
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                                if (apiWebViewBootstrapChallenged &&
+                                    !hasCookieNamed(cookies, "cf_clearance") &&
+                                    UserApiKeyAuthManager.isAuthorized()
+                                ) {
+                                    scheduleSilentChallengePrewarmIfNeeded(delayMs = 800L, reason = "cold_start")
                                 }
-                            })();
-                            """.trimIndent(),
-                            null
-                        )
-                        if (apiWebViewBootstrapChallenged &&
-                            !hasCookieNamed(cookies, "cf_clearance") &&
-                            UserApiKeyAuthManager.isAuthorized()
-                        ) {
-                            scheduleSilentChallengePrewarmIfNeeded(delayMs = 800L, reason = "cold_start")
+                            }
                         }
                     }
                 }
@@ -3459,6 +3879,9 @@ class MainActivity : ComponentActivity() {
             apiWebViewGeneration = nextWebViewGeneration
             lastApiWebViewRouteSignature = currentApiWebViewRouteSignature()
             attachApiWebViewInTinyHost(wv)
+            // M6: Notify Compose AndroidView to re-attach whenever `apiWebView` is (re)built
+            // (including `onRenderProcessGone` recovery during an open verification modal).
+            androidLindoWebViewHost.notifyApiWebViewRebuilt()
             val dm = resources.displayMetrics
             val viewportW = dm.widthPixels.coerceAtLeast(360)
             val viewportH = dm.heightPixels.coerceAtLeast(640)
@@ -3473,18 +3896,48 @@ class MainActivity : ComponentActivity() {
             }
             // 通过 shouldInterceptRequest 内存级返回 https://linux.do/__lindo_bridge__ 同源空文档（不发起外部网络请求），
             // 避免联网加载 /about 在 VPN 握手或触发挑战时造成 8s~16s 空转等待与 chrome-error:// 掉源。
+            // C3/M4: Hold apiWebViewNavMutex so this bootstrap load never stomps a concurrent Rust
+            // `navigate` or first-screen request, and if recovering a crashed renderer while the
+            // verify/login modal is open, reload `modalUrl` instead of `/__lindo_bridge__`.
             activityScope.launch(Dispatchers.Main.immediate) {
                 BrowserEnvironmentReset.awaitStartupCookies()
                 if (do_.linux.lindo.ech.EchGatewayManager.hasPendingProxyOverride()) {
                     do_.linux.lindo.ech.EchGatewayManager.awaitPendingProxyOverride(600L)
                 }
-                if (apiWebView === wv && !isFinishing && !isDestroyed) {
-                    loadBridgeOriginDocument(wv)
+                apiWebViewNavMutex.withLock {
+                    if (apiWebView !== wv || isFinishing || isDestroyed) return@withLock
+                    if (androidLindoWebViewHost.isBridgeModalVisible()) {
+                        // B2/C4/M10: Always load recovery target for a brand-new WebView created after
+                        // renderer crash (even while sticky `loading == true` protects Rust's verify loop);
+                        // otherwise never clobber an already-loaded/loading modal page (e.g. `/login`).
+                        val crashRecovering = androidLindoWebViewHost.consumeRendererCrashRecoveryPending()
+                        val liveUrl = wv.url.orEmpty()
+                        if (crashRecovering || ((liveUrl.isBlank() || liveUrl == "about:blank") && !androidLindoWebViewHost.loading)) {
+                            if (crashRecovering) {
+                                androidLindoWebViewHost.clearMaskForRecovery()
+                            }
+                            val fallbackUrl = if (androidLindoWebViewHost.bridgeModalLoginMode) {
+                                "https://linux.do/login"
+                            } else {
+                                "https://linux.do/challenge"
+                            }
+                            val recoverTarget = androidLindoWebViewHost.modalUrl
+                                .takeIf { AndroidLindoWebViewHost.isLiveReloadableLinuxDoUrl(it) }
+                                ?: fallbackUrl
+                            wv.loadUrl(recoverTarget)
+                        }
+                    } else if (!apiWebViewOriginHealthy &&
+                        !androidLindoWebViewHost.isBridgeBusyOrModalVisible() &&
+                        wv.url.isNullOrBlank()
+                    ) {
+                        loadBridgeOriginDocument(wv)
+                    }
                 }
             }
         }.onFailure {
             apiWebView = null
             apiWebViewOriginHealthy = false
+            androidLindoWebViewHost.noteNavigationError(null, "webview_init_failed")
             if (!apiWebViewReady.isCompleted) {
                 apiWebViewReady.complete(false)
             }
@@ -3494,6 +3947,75 @@ class MainActivity : ComponentActivity() {
 
     private fun loadBridgeOriginDocument(wv: WebView) {
         wv.loadUrl(BRIDGE_BOOTSTRAP_URL)
+    }
+
+    /**
+     * C3 / Major 2: When unified Rust BridgeEngine parked the single `apiWebView` on `about:blank`
+     * after 3 min idle, wake the same-origin synthetic `/__lindo_bridge__` document IN-PLACE
+     * (zero WebView destroy) for non-migrated binary fetch / chunked >512KB upload calls:
+     * - Lock-free + double-checked fast path lets concurrent image fetches 2..N queue behind
+     *   `apiWebViewNavMutex` and succeed instead of returning null / broken images.
+     * - Waits briefly (up to 800ms) for transient Rust API eval/loading without stomping live
+     *   `/challenge`, `/login`, or real `/about` documents during silent verify poll gaps.
+     */
+    private suspend fun ensureBridgeOriginDocumentInPlace(): Boolean {
+        if (isFinishing || isDestroyed || !UserPresenceService.isForeground) return false
+        if (apiWebViewOriginHealthy && apiWebViewReady.isCompleted) return true
+        return apiWebViewNavMutex.withLock {
+            if (isFinishing || isDestroyed || !UserPresenceService.isForeground) return@withLock false
+            if (apiWebViewOriginHealthy && apiWebViewReady.isCompleted) return@withLock true
+            if (NetworkRecoveryPolicy.androidVerifying ||
+                NetworkRecoveryPolicy.androidSigningIn ||
+                androidLindoWebViewHost.isBridgeModalVisible()
+            ) {
+                return@withLock false
+            }
+            val wv = apiWebView ?: return@withLock false
+            var waitedMs = 0L
+            while (androidLindoWebViewHost.isLoadingOrEvaluating() && waitedMs < 800L) {
+                if (apiWebViewOriginHealthy && apiWebViewReady.isCompleted) return@withLock true
+                if (NetworkRecoveryPolicy.androidVerifying ||
+                    NetworkRecoveryPolicy.androidSigningIn ||
+                    androidLindoWebViewHost.isBridgeModalVisible()
+                ) {
+                    return@withLock false
+                }
+                delay(50L)
+                waitedMs += 50L
+            }
+            if (apiWebViewOriginHealthy && apiWebViewReady.isCompleted) return@withLock true
+            if (NetworkRecoveryPolicy.androidVerifying ||
+                NetworkRecoveryPolicy.androidSigningIn ||
+                androidLindoWebViewHost.isBridgeBusyOrModalVisible()
+            ) {
+                return@withLock false
+            }
+            val liveUrl = withContext(Dispatchers.Main) {
+                if (apiWebView === wv && !isFinishing && !isDestroyed) wv.url.orEmpty().trim() else null
+            } ?: return@withLock false
+            val isParkedIdleUrl = liveUrl.isEmpty() ||
+                liveUrl.equals("about:blank", ignoreCase = true) ||
+                liveUrl.startsWith("chrome-error://", ignoreCase = true)
+            if (!isParkedIdleUrl) {
+                return@withLock apiWebViewOriginHealthy
+            }
+            val nextReady = CompletableDeferred<Boolean>()
+            apiWebViewReady = nextReady
+            withContext(Dispatchers.Main) {
+                if (apiWebView === wv &&
+                    !isFinishing &&
+                    !isDestroyed &&
+                    !NetworkRecoveryPolicy.androidVerifying &&
+                    !NetworkRecoveryPolicy.androidSigningIn &&
+                    !androidLindoWebViewHost.isBridgeBusyOrModalVisible()
+                ) {
+                    loadBridgeOriginDocument(wv)
+                } else if (!nextReady.isCompleted) {
+                    nextReady.complete(false)
+                }
+            }
+            withTimeoutOrNull(4_000L) { nextReady.await() } == true && apiWebViewOriginHealthy
+        }
     }
 
     /**
@@ -5597,6 +6119,11 @@ class MainActivity : ComponentActivity() {
         ) {
             return null
         }
+        if (androidLindoWebViewHost.isRegistered() &&
+            (androidLindoWebViewHost.bridgeModalVisible || androidLindoWebViewHost.modalVisible)
+        ) {
+            return null
+        }
         if (pendingTransportRecycleOnNextUse && !isFinishing && !isDestroyed) {
             val recycleGen = apiWebViewGeneration
             val recycleReason = pendingTransportRecycleReason
@@ -5614,15 +6141,21 @@ class MainActivity : ComponentActivity() {
         val preBinWaitGen = apiWebViewGeneration
         val isReady = withTimeoutOrNull(8_000L) { apiWebViewReady.await() }
         if (isReady != true || !apiWebViewOriginHealthy) {
-            if (!UserPresenceService.isForeground) return null
-            val recovered = !isFinishing && !isDestroyed &&
-                rebuildApiWebView(
-                    reason = if (isReady == false) "bootstrap_origin_error" else "ready_await_timeout",
-                    force = isReady == false,
-                    expectedGeneration = preBinWaitGen
-                ) &&
-                apiWebViewOriginHealthy
-            if (!recovered) return null
+            // C1/C3: When unified Rust BridgeEngine owns the single apiWebView, never destroy apiWebView
+            // from image fetch; if idle-parked on about:blank (and Rust isn't busy), wake `/__lindo_bridge__` in-place.
+            if (androidLindoWebViewHost.isRegistered()) {
+                if (!ensureBridgeOriginDocumentInPlace()) return null
+            } else {
+                if (!UserPresenceService.isForeground) return null
+                val recovered = !isFinishing && !isDestroyed &&
+                    rebuildApiWebView(
+                        reason = if (isReady == false) "bootstrap_origin_error" else "ready_await_timeout",
+                        force = isReady == false,
+                        expectedGeneration = preBinWaitGen
+                    ) &&
+                    apiWebViewOriginHealthy
+                if (!recovered) return null
+            }
         }
 
         val maxBridgeBytes = 15 * 1024 * 1024
@@ -5780,6 +6313,274 @@ class MainActivity : ComponentActivity() {
                 do_.linux.lindo.core.network.looksLikeCloudflareChallenge(candidate.second))
     }
 
+    private data class PendingRustChallenge429(
+        val sessionGen: Long,
+        val verifyWindow: Long,
+        val softTicket: String?
+    )
+
+    private val rustBridgePendingChallenge429 =
+        java.util.concurrent.atomic.AtomicReference<PendingRustChallenge429?>(null)
+
+    private suspend fun executeHttpViaRustBridgeEngine(
+        url: String,
+        method: String,
+        formParams: Map<String, String>?,
+        headers: Map<String, String>
+    ): Pair<Int, String>? {
+        val upperMethod = method.uppercase()
+        val isRead = upperMethod == "GET" || upperMethod == "HEAD"
+        val isBackground = headers.any { (k, v) ->
+            k.equals("Discourse-Background", ignoreCase = true) && v.equals("true", ignoreCase = true)
+        } || url.contains("/message-bus/")
+        val isSilentTiming = url.contains("/topics/timings")
+        val isApiKeyRevoke = url.contains("/user-api-key/revoke")
+        // M6: Enforce foreground/background pause guard before invoking Rust BridgeEngine
+        // so backgrounded app state never wakes non-timings background traffic.
+        if (!UserPresenceService.isForeground && isBackground && !isSilentTiming && !isApiKeyRevoke) {
+            return 0 to "[BRIDGE_DIAG:app_paused] skippedInBg=true"
+        }
+        val requestAccount = UserApiKeyAuthManager.sessionGeneration
+        val verifyWindowAtDispatch = lastCompletedVerificationWindow
+        val dispatchedCfAtDispatch = CfClearanceAuthority.incumbent
+        val routeTicket = do_.linux.lindo.ech.EchGatewayManager.routeTicket()
+        val callerDiagSink = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.BridgeCallDiagSink]
+        val args = kotlinx.serialization.json.buildJsonObject {
+            put("url", kotlinx.serialization.json.JsonPrimitive(url))
+            put("method", kotlinx.serialization.json.JsonPrimitive(upperMethod))
+            if (!formParams.isNullOrEmpty()) {
+                put("form", kotlinx.serialization.json.buildJsonObject {
+                    formParams.forEach { (k, v) -> put(k, kotlinx.serialization.json.JsonPrimitive(v)) }
+                })
+            }
+            if (headers.isNotEmpty()) {
+                put("headers", kotlinx.serialization.json.buildJsonObject {
+                    headers.forEach { (k, v) -> put(k, kotlinx.serialization.json.JsonPrimitive(v)) }
+                })
+            }
+        }
+        val res = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
+            cmd = "site_request",
+            args = args,
+            isBackground = isBackground,
+            isRead = isRead
+        )
+        val obj = res.getOrNull() as? kotlinx.serialization.json.JsonObject
+        if (obj == null) {
+            val errMsg = res.exceptionOrNull()?.message.orEmpty()
+            if (errMsg.isBlank()) return null
+            // Round 14 (🔴 #1): Fail-safe default MUST be unconfirmed (`bridge_engine_err` +
+            // `targetDispatched = true`) so cancelled/aborted/unknown in-flight POST /posts.json
+            // calls NEVER auto-retry and duplicate posts. Only explicit structured pre-dispatch
+            // markers map to `csrf_failed` (pre-send abort).
+            val isExplicitPreSend = errMsg.contains("pre_send_abort") ||
+                errMsg.contains("csrf_failed") ||
+                errMsg.contains("内容尚未提交") ||
+                errMsg.contains("发送前的连接准备中断") ||
+                errMsg.contains("请先完成登录") ||
+                errMsg.contains("app_paused")
+            val isVerifyBlocked = errMsg.contains("请先完成已打开的站点验证") ||
+                errMsg.contains("正在进行站点验证")
+            val diagTag = when {
+                isVerifyBlocked -> "silent_blocked_during_verify"
+                isExplicitPreSend -> "csrf_failed"
+                else -> "bridge_engine_err"
+            }
+            if (diagTag == "bridge_engine_err") {
+                callerDiagSink?.targetDispatched = true
+            }
+            return 0 to "[BRIDGE_DIAG:$diagTag] $errMsg"
+        }
+        val status = obj["status"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() } ?: 0
+        val rawBody = (obj["body"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val isChallenge = (obj["isChallenge"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
+        val isUnauthenticated = (obj["isUnauthenticated"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
+        val rateLimitedMs = (obj["rateLimitedMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+        val diagObj = obj["diag"] as? kotlinx.serialization.json.JsonObject
+        val isLocalCooldown = diagObj?.get("localCooldown")?.let {
+            (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        } == true
+        val isSharedCsrf = diagObj?.get("sharedCsrf")?.let {
+            (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        } == true
+        val cfRay = (diagObj?.get("cfRay") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val retryAfter = (diagObj?.get("retryAfter") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val rateLimitReset = (diagObj?.get("rateLimitReset") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val cfMitigated = (diagObj?.get("cfMitigated") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val responseSource = (diagObj?.get("responseSource") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val targetDispatched = diagObj?.get("targetDispatched")?.let {
+            (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        }
+        // M6: Populate BridgeCallDiagSink so cfRay, Retry-After, RateLimit-Reset, and responseSource
+        // remain intact in Android diagnostics and rate-limit handling.
+        callerDiagSink?.apply {
+            if (!cfRay.isNullOrBlank()) this.cfRay = cfRay
+            if (!retryAfter.isNullOrBlank()) {
+                this.retryAfter = retryAfter
+            } else if (!isLocalCooldown && rateLimitedMs > 0L) {
+                this.retryAfter = ((rateLimitedMs + 999L) / 1000L).coerceAtLeast(1L).toString()
+            }
+            if (!rateLimitReset.isNullOrBlank()) this.rateLimitReset = rateLimitReset
+            if (!cfMitigated.isNullOrBlank() && cfMitigated.contains("challenge", ignoreCase = true)) {
+                this.challengeHeader = true
+            }
+            if (!responseSource.isNullOrBlank()) {
+                this.responseSource = responseSource
+            } else if (isLocalCooldown) {
+                this.responseSource = "local"
+            }
+            if (targetDispatched != null) {
+                this.targetDispatched = targetDispatched
+            } else {
+                this.targetDispatched = !isLocalCooldown
+            }
+            if (isUnauthenticated && !isChallenge) {
+                this.loggedOutHeader = true
+            }
+            this.isBackground = isBackground
+        }
+        // C2: Map Rust local synthetic pauses to Kotlin's recognized local sentinel responses so
+        // LinDoNetworkStack never mistakes them for live upstream CF 403/429 challenges.
+        if (isLocalCooldown || rawBody == "${CF_MITIGATED_CHALLENGE_PREFIX}verifying") {
+            return if (status == 429) {
+                LinuxDoRepository.localRateLimitResponse()
+            } else {
+                403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
+            }
+        }
+        // C2: Exclude action-level write JSON 429s (e.g. daily like cap wait_seconds=86400) from
+        // global read rate-limit freeze via canonical `shouldRecordGlobalServerRateLimit`.
+        if (status == 429 && rateLimitedMs > 0L && !isSilentTiming &&
+            LinuxDoRepository.shouldRecordGlobalServerRateLimit(isRead, isBackground, isChallenge, rawBody)
+        ) {
+            LinuxDoRepository.noteRateLimitHit(rateLimitedMs)
+        }
+        // M6: Report healthy foreground JSON reads to EchGatewayManager so SMART_AUTO 24h learning works.
+        val trimmedRawBody = rawBody.trimStart()
+        val isJsonOk = status in 200..299 && !isChallenge &&
+            (trimmedRawBody.startsWith("{") || trimmedRawBody.startsWith("["))
+        if (isRead && !isBackground && isJsonOk) {
+            do_.linux.lindo.ech.EchGatewayManager.noteSuccessfulRead(routeTicket)
+        }
+        val readKey = if (isRead) "${upperMethod}:${url.substringBefore('?')}" else null
+        val manualRetry = headers.any { (k, v) ->
+            k.equals("X-LinDo-Force-Retry", ignoreCase = true) && v == "1"
+        }
+        if (isJsonOk && !isBackground && !isSilentTiming) {
+            val pending = rustBridgePendingChallenge429.get()
+            if (pending != null) {
+                if (pending.sessionGen != requestAccount || pending.verifyWindow != verifyWindowAtDispatch) {
+                    rustBridgePendingChallenge429.compareAndSet(pending, null)
+                } else if (!isRead || NetworkPolicyEngine.cf429Classifier.confirm(readKey, manualRetry = manualRetry)) {
+                    rustBridgePendingChallenge429.compareAndSet(pending, null)
+                    if (!isRead) {
+                        NetworkPolicyEngine.cf429Classifier.reset()
+                    }
+                    CfClearanceAuthority.rehabilitateSoft429IfConfirmed(
+                        pending.softTicket ?: CfClearanceAuthority.incumbent
+                    )
+                }
+            }
+        }
+        val body = if (isChallenge && status in setOf(403, 429, 503) && !rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) {
+            CF_MITIGATED_CHALLENGE_PREFIX + rawBody
+        } else {
+            rawBody
+        }
+        // Round 15/16: Mirror foreground no-Retry-After challenge-429 soft-marking into Android's
+        // `NetworkPolicyEngine` / `CfClearanceAuthority` (skipping `sharedCsrf` waiters so one
+        // shared CSRF 429 exchange never double-counts across concurrent writers).
+        if (!isBackground && !isSilentTiming && !isSharedCsrf &&
+            status == 429 && isChallenge && rateLimitedMs <= 0L &&
+            requestAccount == UserApiKeyAuthManager.sessionGeneration &&
+            verifyWindowAtDispatch == lastCompletedVerificationWindow &&
+            !NetworkRecoveryPolicy.androidVerifying
+        ) {
+            val action = NetworkPolicyEngine.handleForegroundChallenge429(
+                status = 429,
+                rawBody = body,
+                retryAfterHeader = retryAfter,
+                rateLimitResetHeader = rateLimitReset,
+                operation = readKey,
+                manualRetry = manualRetry
+            )
+            if (action is ForegroundChallenge429Action.Backoff) {
+                val sessionHits = NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset()
+                val prevSoftTicket = rustBridgePendingChallenge429.get()
+                    ?.takeIf { it.sessionGen == requestAccount && it.verifyWindow == verifyWindowAtDispatch }
+                    ?.softTicket
+                val effectiveTicket = dispatchedCfAtDispatch ?: prevSoftTicket
+                rustBridgePendingChallenge429.set(
+                    PendingRustChallenge429(requestAccount, verifyWindowAtDispatch, effectiveTicket)
+                )
+                if (sessionHits >= 2 && !effectiveTicket.isNullOrBlank()) {
+                    CfClearanceAuthority.noteChallenged(effectiveTicket, soft429 = true)
+                }
+            }
+        }
+        return status to body
+    }
+
+    private suspend fun executeUploadViaRustBridgeEngine(
+        fileName: String,
+        mimeType: String,
+        rawBytes: ByteArray
+    ): Pair<Int, String>? {
+        val base64Bytes = withContext(Dispatchers.Default) {
+            android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
+        }
+        return executeUploadBase64ViaRustBridgeEngine(fileName, mimeType, base64Bytes)
+    }
+
+    private suspend fun executeUploadBase64ViaRustBridgeEngine(
+        fileName: String,
+        mimeType: String,
+        base64Bytes: String
+    ): Pair<Int, String>? {
+        val uploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.ActiveUploadTypeContext]
+            ?.uploadType?.takeIf { it.isNotBlank() } ?: "composer"
+        val args = kotlinx.serialization.json.buildJsonObject {
+            put("filename", kotlinx.serialization.json.JsonPrimitive(fileName))
+            put("mime", kotlinx.serialization.json.JsonPrimitive(mimeType))
+            put("dataBase64", kotlinx.serialization.json.JsonPrimitive(base64Bytes))
+            put("uploadType", kotlinx.serialization.json.JsonPrimitive(uploadType))
+        }
+        val res = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
+            cmd = "site_upload",
+            args = args,
+            isBackground = false,
+            isRead = false
+        )
+        val obj = res.getOrNull() as? kotlinx.serialization.json.JsonObject
+        if (obj == null) {
+            val errMsg = res.exceptionOrNull()?.message.orEmpty()
+            return if (errMsg.isNotBlank()) 0 to "[BRIDGE_DIAG:bridge_upload_err] $errMsg" else null
+        }
+        val status = obj["status"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() } ?: 0
+        val rawBody = (obj["body"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val isChallenge = (obj["isChallenge"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
+        val diagObj = obj["diag"] as? kotlinx.serialization.json.JsonObject
+        val isLocalCooldown = diagObj?.get("localCooldown")?.let {
+            (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        } == true
+        val isSharedCsrf = diagObj?.get("sharedCsrf")?.let {
+            (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        } == true
+        if (isLocalCooldown || rawBody == "${CF_MITIGATED_CHALLENGE_PREFIX}verifying") {
+            return if (status == 429) {
+                LinuxDoRepository.localRateLimitResponse()
+            } else {
+                403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
+            }
+        }
+        val body = if (isChallenge && status in setOf(403, 429, 503) && !rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) {
+            CF_MITIGATED_CHALLENGE_PREFIX + rawBody
+        } else {
+            rawBody
+        }
+        return status to body
+    }
+
     private suspend fun executeMultipartUploadViaWebViewBridge(
         fileName: String,
         mimeType: String,
@@ -5810,6 +6611,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun uploadOnce(fileName: String, mimeType: String, rawBytes: ByteArray): Pair<Int, String>? {
+        if (androidLindoWebViewHost.isRegistered() &&
+            (androidLindoWebViewHost.bridgeModalVisible || androidLindoWebViewHost.modalVisible)
+        ) {
+            return 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
+        }
         if (pendingTransportRecycleOnNextUse && !isFinishing && !isDestroyed) {
             val recycleGen = apiWebViewGeneration
             val recycleReason = pendingTransportRecycleReason
@@ -5827,15 +6633,19 @@ class MainActivity : ComponentActivity() {
         val preWaitGen = apiWebViewGeneration
         val isReady = withTimeoutOrNull(8_000L) { apiWebViewReady.await() }
         if (isReady != true || !apiWebViewOriginHealthy) {
-            val recovered = UserPresenceService.isForeground &&
-                !isFinishing &&
-                !isDestroyed &&
-                rebuildApiWebView(
-                    reason = if (isReady == false) "bootstrap_origin_error" else "ready_await_timeout",
-                    force = isReady == false,
-                    expectedGeneration = preWaitGen
-                ) &&
-                apiWebViewOriginHealthy
+            val recovered = if (androidLindoWebViewHost.isRegistered()) {
+                ensureBridgeOriginDocumentInPlace()
+            } else {
+                UserPresenceService.isForeground &&
+                    !isFinishing &&
+                    !isDestroyed &&
+                    rebuildApiWebView(
+                        reason = if (isReady == false) "bootstrap_origin_error" else "ready_await_timeout",
+                        force = isReady == false,
+                        expectedGeneration = preWaitGen
+                    ) &&
+                    apiWebViewOriginHealthy
+            }
             if (!recovered) {
                 return null
             }
@@ -5883,15 +6693,19 @@ class MainActivity : ComponentActivity() {
                 val postAcquireGen = apiWebViewGeneration
                 val readyAfterAcquire = withTimeoutOrNull(8_000L) { apiWebViewReady.await() }
                 if (readyAfterAcquire != true || !apiWebViewOriginHealthy) {
-                    val recovered = UserPresenceService.isForeground &&
-                        !isFinishing &&
-                        !isDestroyed &&
-                        rebuildApiWebView(
-                            reason = if (readyAfterAcquire == false) "bootstrap_origin_error" else "ready_await_timeout",
-                            force = readyAfterAcquire == false,
-                            expectedGeneration = postAcquireGen
-                        ) &&
-                        apiWebViewOriginHealthy
+                    val recovered = if (androidLindoWebViewHost.isRegistered()) {
+                        ensureBridgeOriginDocumentInPlace()
+                    } else {
+                        UserPresenceService.isForeground &&
+                            !isFinishing &&
+                            !isDestroyed &&
+                            rebuildApiWebView(
+                                reason = if (readyAfterAcquire == false) "bootstrap_origin_error" else "ready_await_timeout",
+                                force = readyAfterAcquire == false,
+                                expectedGeneration = postAcquireGen
+                            ) &&
+                            apiWebViewOriginHealthy
+                    }
                     if (!recovered) {
                         return null
                     }
@@ -5912,7 +6726,21 @@ class MainActivity : ComponentActivity() {
                 }
                 cookieStr
             }
-            LinuxDoRepository.requireBrowserWriteCredential(hasCookieNamed(preCookieStr, "_t"), false)
+            val hasBrowserSessionAtUpload = hasCookieNamed(preCookieStr, "_t")
+            val fallbackUserApiKey = if (!hasBrowserSessionAtUpload) {
+                UserApiKeyAuthManager.getApiKey()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val fallbackUserApiClientId = if (!fallbackUserApiKey.isNullOrBlank()) {
+                UserApiKeyAuthManager.getClientId().takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            LinuxDoRepository.requireBrowserWriteCredential(
+                hasBrowserSessionAtUpload,
+                !fallbackUserApiKey.isNullOrBlank()
+            )
             val launched = withContext(Dispatchers.Main) {
                 if (NetworkRecoveryPolicy.androidVerifying || NetworkRecoveryPolicy.androidSigningIn ||
                     requestAccount != UserApiKeyAuthManager.sessionGeneration) return@withContext false
@@ -5932,7 +6760,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val initialCachedCsrf = LinuxDoRepository.getCachedCsrfToken().orEmpty()
                 val currentCsrfOwner = csrfOwnerTag(preCookieStr)
-                val hasBrowserSessionCookie = hasCookieNamed(preCookieStr, "_t")
+                val hasBrowserSessionCookie = hasBrowserSessionAtUpload
+                val apiKeyQuoted = JSONObject.quote(fallbackUserApiKey.orEmpty())
+                val clientIdQuoted = JSONObject.quote(fallbackUserApiClientId.orEmpty())
 
                 val jsCode = """
                     (async function() {
@@ -6018,29 +6848,36 @@ class MainActivity : ComponentActivity() {
                                 'X-Requested-With': 'XMLHttpRequest',
                                 'Discourse-Present': 'true'
                             };
+                            const userApiKey = $apiKeyQuoted;
+                            const userApiClientId = $clientIdQuoted;
                             if ($hasBrowserSessionCookie) {
                                 hdrs['Discourse-Logged-In'] = 'true';
+                            } else if (userApiKey) {
+                                hdrs['User-Api-Key'] = userApiKey;
+                                if (userApiClientId) hdrs['User-Api-Client-Id'] = userApiClientId;
                             }
-                            const currentOwner = ${JSONObject.quote(currentCsrfOwner)};
-                            let ownerChanged = false;
-                            if (window.__lindoCsrfCookieOwner !== currentOwner) {
-                                ownerChanged = true;
-                                window.__lindoCsrf = null;
-                                window.__lindoCsrfPromise = null;
-                                window.__lindoCsrfCookieOwner = currentOwner;
+                            if ($hasBrowserSessionCookie || !userApiKey) {
+                                const currentOwner = ${JSONObject.quote(currentCsrfOwner)};
+                                let ownerChanged = false;
+                                if (window.__lindoCsrfCookieOwner !== currentOwner) {
+                                    ownerChanged = true;
+                                    window.__lindoCsrf = null;
+                                    window.__lindoCsrfPromise = null;
+                                    window.__lindoCsrfCookieOwner = currentOwner;
+                                }
+                                const kotlinCsrf = ${JSONObject.quote(initialCachedCsrf)};
+                                if (!kotlinCsrf) {
+                                    window.__lindoCsrf = null;
+                                } else if (!ownerChanged) {
+                                    window.__lindoCsrf = kotlinCsrf;
+                                }
+                                const csrf = await refreshCsrfToken(false);
+                                if (!csrf) {
+                                    reportUpload(csrfLastStatus || 0, csrfLastBody, csrfLastMitigated, csrfLastRetryAfter, 'csrf', csrfHeaders);
+                                    return;
+                                }
+                                hdrs['X-CSRF-Token'] = csrf;
                             }
-                            const kotlinCsrf = ${JSONObject.quote(initialCachedCsrf)};
-                            if (!kotlinCsrf) {
-                                window.__lindoCsrf = null;
-                            } else if (!ownerChanged) {
-                                window.__lindoCsrf = kotlinCsrf;
-                            }
-                            const csrf = await refreshCsrfToken(false);
-                            if (!csrf) {
-                                reportUpload(csrfLastStatus || 0, csrfLastBody, csrfLastMitigated, csrfLastRetryAfter, 'csrf', csrfHeaders);
-                                return;
-                            }
-                            hdrs['X-CSRF-Token'] = csrf;
                             const totalLen = (window.LinDoJsBridge && window.LinDoJsBridge.getUploadByteLength)
                                 ? window.LinDoJsBridge.getUploadByteLength(reqKey)
                                 : -1;
@@ -6304,21 +7141,33 @@ class MainActivity : ComponentActivity() {
                 )
             }
         } else if (runCatching { QrLoginManager.isQrLoginUri(dataUri) }.getOrDefault(false)) {
-            val accepted = QrLoginManager.acceptScannedQrPayload(dataUri)
             intent.data = null
-            if (accepted.isSuccess) {
-                finalizeIncomingAuthDeepLink(
-                    clearPendingRsa = false,
-                    isAuthorized = UserApiKeyAuthManager.isAuthorized(),
-                    prefs = prefs,
-                    persistSession = ::persistSessionToDisk
-                )
-            } else {
-                LinDoDiagnosticLogger.warn(
-                    DiagnosticCategory.AUTH,
-                    "QrLogin",
-                    "Rejected incoming QR deep link: ${accepted.exceptionOrNull()?.message ?: "invalid"}"
-                )
+            // Security: NEVER silently auto-redeem an external `lindo://qr-login?...` deep link
+            // without explicit user confirmation (prevents login-CSRF / forced account switch).
+            when (val parsed = runCatching { QrLoginManager.parsePayload(dataUri) }.getOrNull()) {
+                is do_.linux.lindo.core.network.QrParseResult.Valid -> {
+                    do_.linux.lindo.core.links.PlatformDeepLinkBridge.publishQrLogin(dataUri)
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.AUTH,
+                        "QrLogin",
+                        "Captured incoming QR login deep link for explicit user confirmation"
+                    )
+                }
+                is do_.linux.lindo.core.network.QrParseResult.Invalid -> {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.AUTH,
+                        "QrLogin",
+                        "Rejected incoming QR deep link: ${parsed.message}"
+                    )
+                    android.widget.Toast.makeText(this, parsed.message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                null -> {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.AUTH,
+                        "QrLogin",
+                        "Rejected incoming QR deep link: parse error"
+                    )
+                }
             }
         } else {
             val inAppRoute = runCatching {
@@ -6512,10 +7361,25 @@ class MainActivity : ComponentActivity() {
                 null
             }
 
+            // Hydrate persisted cf_clearance issue timestamp inside restorePersistedSession BEFORE
+            // onAuthStateChanged / syncHostSessionAuth fires so cold-start preserves real 10.5h age.
+            val restoredCf = getCookieValue(authoritativeCookies, "cf_clearance")
+            val savedCfHash = prefs.getString("cf_clearance_hash", null)
+            val savedCfUpdatedAtMs = prefs.getLong("cf_clearance_updated_at_ms", 0L)
+            val verifiedCfUpdatedAtMs = if (!restoredCf.isNullOrBlank() &&
+                savedCfUpdatedAtMs > 0L &&
+                !savedCfHash.isNullOrBlank() &&
+                sha256HexString(restoredCf) == savedCfHash
+            ) {
+                savedCfUpdatedAtMs
+            } else {
+                null
+            }
             UserApiKeyAuthManager.restorePersistedSession(
                 profile = effectiveProfile,
                 apiKey = savedApiKey,
-                rawCookies = authoritativeCookies
+                rawCookies = authoritativeCookies,
+                cfClearanceUpdatedAtMs = verifiedCfUpdatedAtMs
             )
             fun tTag(header: String) = LinDoDiagnosticLogger.secretTag("t", getCookieValue(header, "_t"))
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "SessionRestore",
@@ -6767,6 +7631,12 @@ class MainActivity : ComponentActivity() {
 
     @Volatile private var lastPersistedSessionTag: String? = null
 
+    private fun sha256HexString(raw: String): String = runCatching {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
     private fun persistSessionToDisk() {
         if (sessionRestoreIncomplete || activeInstance !== this || LinuxDoRepository.hasAccountMismatch()) return
         runCatching {
@@ -6799,6 +7669,23 @@ class MainActivity : ComponentActivity() {
             }
 
             val editor = prefs.edit()
+            // Major 3: Persist (cf_clearance_hash, cf_clearance_updated_at_ms) so 10.5h near-expiry
+            // silent refresh retains accurate ticket age across cold starts.
+            val liveCfRec = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]
+            val liveCfVal = liveCfRec?.value?.takeIf { it.isNotBlank() }
+            if (liveCfVal != null) {
+                val authSnap = do_.linux.lindo.core.network.CfClearanceAuthority.snapshot()
+                val effectiveCfTs = when {
+                    authSnap.updatedAtEpochMs > 0L && authSnap.incumbent == liveCfVal -> authSnap.updatedAtEpochMs
+                    liveCfRec.updatedAtEpochMs > 0L -> liveCfRec.updatedAtEpochMs
+                    else -> System.currentTimeMillis()
+                }
+                editor.putString("cf_clearance_hash", sha256HexString(liveCfVal))
+                editor.putLong("cf_clearance_updated_at_ms", effectiveCfTs)
+            } else {
+                editor.remove("cf_clearance_hash")
+                editor.remove("cf_clearance_updated_at_ms")
+            }
             val user = UserApiKeyAuthManager.currentUser?.takeIf { it.username != "linuxdo_user" }
             val apiKey = UserApiKeyAuthManager.getApiKey()
             val mergedCookieHeader = accountCookieSnapshot(CookieSentinel.buildCookieHeader(targetHost = "linux.do"))
@@ -6954,6 +7841,21 @@ class MainActivity : ComponentActivity() {
         do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady()
         val routeFlipped = do_.linux.lindo.ech.EchGatewayManager.consumeRouteStackFlip() || pendingVpnRouteFlipped
         pendingVpnRouteFlipped = false
+        // M3: Notify Rust BridgeEngine AFTER ECH reconciliation with the real canonical route signature
+        // (never a static "{}" before reconcile) so consecutive Wi-Fi/5G/VPN switches always recycle
+        // pools and reset stale challenge cooldowns & screentrack state.
+        val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+        val realSig = "${echSnap.active}|${echSnap.listenPort}|${echSnap.mode.name}|${echSnap.vpnActive}|${echSnap.bypassVpnBound}|${echSnap.physicalIface}|${activeTransportSignature}|${if (routeFlipped) System.nanoTime() else 0L}"
+        val netSnapJson = kotlinx.serialization.json.buildJsonObject {
+            put("signature", kotlinx.serialization.json.JsonPrimitive(realSig))
+            put("active", kotlinx.serialization.json.JsonPrimitive(echSnap.active))
+            put("listenPort", kotlinx.serialization.json.JsonPrimitive(echSnap.listenPort))
+            put("vpnActive", kotlinx.serialization.json.JsonPrimitive(echSnap.vpnActive))
+            put("bypassVpn", kotlinx.serialization.json.JsonPrimitive(echSnap.bypassVpnBound))
+            put("physicalIface", kotlinx.serialization.json.JsonPrimitive(echSnap.physicalIface))
+            put("routeFlipped", kotlinx.serialization.json.JsonPrimitive(routeFlipped))
+        }.toString()
+        do_.linux.lindo.core.NativeLindoCoreBridge.notifyNetworkChanged(netSnapJson)
         // Flush stale OkHttp connection pools & DoH cache on real network/VPN flips.
         LinuxDoRepository.evictHttpConnectionPools()
         do_.linux.lindo.core.network.SmartDohDns.clearCache()
@@ -7001,7 +7903,10 @@ class MainActivity : ComponentActivity() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
-                PlatformSessionRecovery.networkAvailable = cm.activeNetwork != null
+                val available = cm.activeNetwork != null
+                do_.linux.lindo.core.runUiSafeStateWrite {
+                    PlatformSessionRecovery.networkAvailable = available
+                }
                 if (network.networkHandle == activeValidatedNetworkHandle) {
                     val prevSig = activeTransportSignature.ifBlank { "none" }
                     activeValidatedNetworkHandle = 0L
@@ -7019,7 +7924,10 @@ class MainActivity : ComponentActivity() {
                 val hasValidatedInternet =
                     networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                PlatformSessionRecovery.networkAvailable = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                do_.linux.lindo.core.runUiSafeStateWrite {
+                    PlatformSessionRecovery.networkAvailable = hasInternet
+                }
                 if (!hasValidatedInternet) {
                     if (network.networkHandle == activeValidatedNetworkHandle) {
                         hadNetworkInterruption = true
@@ -7139,7 +8047,10 @@ class MainActivity : ComponentActivity() {
         val initiallyValidated = initialCaps != null &&
             initialCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             initialCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        PlatformSessionRecovery.networkAvailable = initialCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val initialInternet = initialCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        do_.linux.lindo.core.runUiSafeStateWrite {
+            PlatformSessionRecovery.networkAvailable = initialInternet
+        }
         if (initiallyValidated && initialNet != null) {
             activeValidatedNetworkHandle = initialNet.networkHandle
             activeTransportSignature = computeTransportSignature(cm, initialNet, initialCaps)
@@ -7173,6 +8084,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        androidLindoWebViewHost.unregister()
+        if (UserApiKeyAuthManager.onAuthStateChanged === activityAuthStateListener) {
+            UserApiKeyAuthManager.onAuthStateChanged = previousAuthStateListener
+        }
+        activityAuthStateListener = null
+        previousAuthStateListener = null
         unregisterNetworkRecoveryMonitor()
         releaseParkedLoginWebView("activity_destroy")
         takeHandoffVerifyWebView()?.let { runCatching { releaseNativeWebView(it) } }
@@ -7236,6 +8153,8 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.onPrepareManualRecovery = null
             UserApiKeyAuthManager.onPrepareFreshAuthExchange = null
             UserApiKeyAuthManager.onSyncCookieToPlatform = null
+            UserApiKeyAuthManager.onSyncCookieHeaderToPlatformSuspend = null
+            UserApiKeyAuthManager.onDirectDiscourseReadSuccess = null
             UserApiKeyAuthManager.onLogoutPlatformClear = null
             UserApiKeyAuthManager.webViewHttpExecutor = null
             UserApiKeyAuthManager.webViewJsonFetcher = null
@@ -7259,6 +8178,8 @@ class MainActivity : ComponentActivity() {
             do_.linux.lindo.ech.EchGatewayManager.clearRouteChangedListener()
             do_.linux.lindo.core.network.NetworkPolicyEngine.liveRuntimeMetaProvider = null
             do_.linux.lindo.ui.PlatformSessionRecovery.verifySession = null
+            do_.linux.lindo.ui.PlatformSessionRecovery.isBridgeModalVisible = null
+            do_.linux.lindo.ui.PlatformSessionRecovery.onDismissBridgeModal = null
             PlatformSessionRecovery.checkForumConnection = null
             PlatformSessionRecovery.forumConnection.reset()
             do_.linux.lindo.ui.PlatformSessionRecovery.onExpandVerifyPill = null
@@ -7311,15 +8232,27 @@ class MainActivity : ComponentActivity() {
         extraInfo: String = "",
         predicate: (PendingHttpMeta) -> Boolean
     ): Int {
+        // C6: Also cancel matching in-flight Rust BridgeEngine async calls (`site_request` / `discourse_call`)
+        // so PriorityGate(3, 1) slots & JS AbortControllers release immediately on app pause / route change / reap.
+        var aborted = do_.linux.lindo.core.NativeLindoCoreBridge.cancelMatchingAsyncCalls(tag) { meta ->
+            meta.cmd != "site_verify" &&
+                meta.cmd != "add_account_web_login" &&
+                predicate(
+                    PendingHttpMeta(
+                        isBackground = meta.isBackground,
+                        isRead = meta.isRead,
+                        createdAtWallMs = meta.createdAtWallMs
+                    )
+                )
+        }
         val toAbort = mutableListOf<String>()
         for ((reqId, meta) in pendingHttpMeta.entries) {
             if (predicate(meta)) {
                 toAbort += reqId
             }
         }
-        if (toAbort.isEmpty()) return 0
+        if (toAbort.isEmpty()) return aborted
         val nowWall = System.currentTimeMillis()
-        var aborted = 0
         val wv = apiWebView
         for (reqId in toAbort) {
             val meta = pendingHttpMeta.remove(reqId)
@@ -7370,6 +8303,7 @@ class MainActivity : ComponentActivity() {
         val pausedAt = lastPausedAtEpochMs
         lastPausedAtEpochMs = 0L
         UserPresenceService.setAppForeground(true)
+        do_.linux.lindo.core.NativeLindoCoreBridge.setForeground(true)
         do_.linux.lindo.ech.EchGatewayManager.refreshStatusAsync()
         requestHighRefreshRateDisplay()
         runCatching {
@@ -7386,10 +8320,11 @@ class MainActivity : ComponentActivity() {
         }
         var reapedStale = 0
         if (pausedMs >= 60_000L) {
-            // 休眠满 60s（如通勤切网解锁）：清理休眠前暂存的旧网络 WebView 与挂起验证窗，杜绝拿着旧网络态反复卡盾
+            // 休眠满 60s（如通勤切网解锁）：清理休眠前暂存的旧网络 WebView 与挂起验证窗，杜绝拿着旧网络态反复卡盾；
+            // 绝不关闭活跃登录弹窗（bridgeModalLoginMode == true），防止切去邮箱/验证器查 2FA 验证码返回时丢失登录页
             releaseParkedLoginWebView("long_resume")
             discardHandoffVerifyWebView()
-            if (!NetworkRecoveryPolicy.androidVerifying) {
+            if (!NetworkRecoveryPolicy.androidVerifying && !androidLindoWebViewHost.bridgeModalLoginMode) {
                 do_.linux.lindo.ui.PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume?.invoke()
             }
         }
@@ -7474,18 +8409,20 @@ class MainActivity : ComponentActivity() {
         restorePendingTimingsForActiveAccount()
         LinuxDoRepository.resumePendingSessionCheck()
         val hadPendingInteractive = do_.linux.lindo.core.network.NetworkPolicyEngine.consumePendingInteractiveVerify()
-        // 空闲临期（>= 10.5h）无感静默续期：即使当前票据仍“健康”也强制换新
-        if (do_.linux.lindo.core.network.NetworkPolicyEngine.shouldTriggerNearExpirySilentRefresh(
-                ageSecs = CfClearanceAuthority.ageSecs(),
-                activeFgRequests = LinuxDoRepository.inFlightForegroundCount(),
-                isVerifying = NetworkRecoveryPolicy.verifying
-            )
-        ) {
-            scheduleSilentChallengePrewarmIfNeeded(delayMs = 2_000L, reason = "near_expiry")
-        } else if (hadPendingInteractive) {
-            scheduleSilentChallengePrewarmIfNeeded(delayMs = 450L, reason = "resume_pending_interactive")
-        } else if (pausedMs >= 5_000L && UserApiKeyAuthManager.isAuthorized()) {
-            scheduleSilentChallengePrewarmIfNeeded(delayMs = 1_200L, reason = "resume")
+        // 空闲临期（>= 10.5h）无感静默续期：仅在非统一 BridgeEngine 托管模式使用旧双 WebView 预热
+        if (!androidLindoWebViewHost.isRegistered()) {
+            if (do_.linux.lindo.core.network.NetworkPolicyEngine.shouldTriggerNearExpirySilentRefresh(
+                    ageSecs = CfClearanceAuthority.ageSecs(),
+                    activeFgRequests = LinuxDoRepository.inFlightForegroundCount(),
+                    isVerifying = NetworkRecoveryPolicy.verifying
+                )
+            ) {
+                scheduleSilentChallengePrewarmIfNeeded(delayMs = 2_000L, reason = "near_expiry")
+            } else if (hadPendingInteractive) {
+                scheduleSilentChallengePrewarmIfNeeded(delayMs = 450L, reason = "resume_pending_interactive")
+            } else if (pausedMs >= 5_000L && UserApiKeyAuthManager.isAuthorized()) {
+                scheduleSilentChallengePrewarmIfNeeded(delayMs = 1_200L, reason = "resume")
+            }
         }
     }
 
@@ -7495,6 +8432,7 @@ class MainActivity : ComponentActivity() {
         lastPausedAtEpochMs = System.currentTimeMillis()
         ScreenTrackEngine.enqueueCurrentTopic()
         UserPresenceService.setAppForeground(false)
+        do_.linux.lindo.core.NativeLindoCoreBridge.setForeground(false)
         postOnCookieIo {
             runCatching {
                 do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
@@ -7782,7 +8720,8 @@ internal fun AndroidWebLoginModal(
     verifyPageUrl: String? = null,
     downloadClient: () -> okhttp3.OkHttpClient = { attachmentClient(MainActivity.currentWebViewCookieManager()::getCookie) },
     pendingPage: AndroidVerificationPage? = null,
-    onOriginReachedWithoutChallenge: (WebView?) -> Unit = onDismiss
+    onOriginReachedWithoutChallenge: (WebView?) -> Unit = onDismiss,
+    onVerifyHttpEvent: ((url: String, statusCode: Int, challenged: Boolean, interactive: Boolean) -> Unit)? = null
 ) {
     val purpose = remember(initialUrl) { webPagePurpose(initialUrl) }
     val verifying = purpose == WebPagePurpose.VERIFICATION
@@ -7978,7 +8917,7 @@ internal fun AndroidWebLoginModal(
         }
         completed = true
         do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
-        cookieManager.flush()
+        MainActivity.postOnCookieIo { runCatching { cookieManager.flush() } }
         CookieSentinel.syncFromAuthoritativeBrowserCookieString(rawCookies, verified = true)
         val sessionReadyMs = android.os.SystemClock.elapsedRealtime() - openedAtMs
         val loginTTag = LinDoDiagnosticLogger.secretTag("t", getCookieValue(rawCookies, "_t"))
@@ -9051,6 +9990,12 @@ internal fun AndroidWebLoginModal(
                                     challengeResponses++
                                 }
                                 if (!verifying || request.url.scheme != "https" || request.url.host != "linux.do") return
+                                onVerifyHttpEvent?.invoke(
+                                    request.url.toString(),
+                                    response.statusCode,
+                                    challenged,
+                                    challenged && challengeResponses >= 2
+                                )
                                 epochGate.onMainFrameHttpError(request.url.toString(), response.statusCode, challenged)
                                 val ray = response.responseHeaders.orEmpty().entries.firstOrNull { it.key.equals("cf-ray", true) }?.value
                                     ?.takeIf { it.matches(Regex("[a-fA-F0-9]{12,24}(?:-[A-Za-z0-9]{2,8})?")) }

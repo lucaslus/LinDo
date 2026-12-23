@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.EchRoutingMode
@@ -30,6 +31,8 @@ import do_.linux.lindo.core.network.SystemDnsClassification
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
@@ -1495,6 +1498,11 @@ object EchGatewayManager {
         return if (proxyOverrideActive && port > 0) "active:$port" else "cleared"
     }
 
+    /** Cold-start sync helper invoked right after Rust `BridgeEngine` registers its host executor. */
+    fun syncCurrentSnapshotToRustCore() {
+        runCatching { publishStatusFromNative() }
+    }
+
     private fun publishStatusFromNative() {
         val raw = if (NativeEchBridge.loaded) NativeEchBridge.nativeGetStatusJson() else "{}"
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
@@ -1534,6 +1542,38 @@ object EchGatewayManager {
         )
         val prevActiveCount = if (EchRoutingPolicy.snapshot.active) EchRoutingPolicy.snapshot.echHandshakeCount else 0L
         EchRoutingPolicy.publishSnapshot(snap)
+        if (NativeLindoCoreBridge.loaded) {
+            runCatching {
+                val syncRes = NativeLindoCoreBridge.callSync(
+                    "ug_sync_host_ech_snapshot",
+                    buildJsonObject {
+                        put("supported", snap.supported)
+                        put("active", snap.active)
+                        put("mode", snap.mode.prefValue)
+                        put("listenPort", snap.listenPort)
+                        put("stickyIp", snap.stickyIp)
+                        put("echHandshakeCount", snap.echHandshakeCount)
+                        put("lastEchAccepted", snap.lastEchAccepted)
+                        put("bypassVpnRequested", snap.bypassVpnRequested)
+                        put("bypassVpnBound", snap.bypassVpnBound)
+                        put("systemProxyDetected", isSystemHttpProxySet())
+                        put("tunActive", vpnNow)
+                        put("vpnActive", snap.vpnActive)
+                        put("vpnYielded", snap.vpnLockdownYielded)
+                        put("routeIface", snap.physicalIface)
+                        put("upstreamFakeIpDetected", snap.upstreamFakeIpDetected)
+                        put("lastError", snap.lastError)
+                    }
+                )
+                if (syncRes == null) {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "ug_sync_host_ech_snapshot returned null"
+                    )
+                }
+            }
+        }
         if (snap.active && snap.stickyIp.isNotBlank() && prevActiveCount == 0L && snap.echHandshakeCount > 0L) {
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK,

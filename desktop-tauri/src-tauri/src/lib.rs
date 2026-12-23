@@ -165,6 +165,10 @@ pub struct BootstrapPayload {
     pub recent_browser_login_ms: u64,
     state: BootstrapState,
     pub platform: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_qr_deeplink: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_qr_deeplink_error: Option<String>,
 }
 
 #[tauri::command]
@@ -194,12 +198,31 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
         "linux"
     }
     .to_string();
+    let (pending_qr_deeplink, pending_qr_deeplink_error) = engine.take_pending_qr_deeplink();
     Ok(BootstrapPayload {
         is_authorized,
         recent_browser_login_ms,
         state: snapshot,
         platform,
+        pending_qr_deeplink,
+        pending_qr_deeplink_error,
     })
+}
+
+#[tauri::command]
+fn clear_pending_qr_deeplink(engine: State<'_, Arc<BridgeEngine>>) {
+    engine.clear_pending_qr_deeplink();
+}
+
+#[tauri::command]
+async fn discourse_call(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+    op: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let host = tauri_host(&app);
+    engine.discourse_call(&host, &op, params).await
 }
 
 #[tauri::command]
@@ -3067,6 +3090,15 @@ async fn dismiss_challenge_loop_hint(
     Ok(())
 }
 
+#[tauri::command]
+async fn dismiss_reading_sync_verify_hint(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<(), String> {
+    engine.dismiss_reading_sync_verify_hint(Some(&tauri_host(&app)), None);
+    Ok(())
+}
+
 fn sanitize_save_dialog_filename(raw: &str, fallback: &str) -> String {
     let base = Path::new(raw)
         .file_name()
@@ -3980,11 +4012,6 @@ fn is_linux_do_host(host: &str) -> bool {
     h == "linux.do" || h == "www.linux.do"
 }
 
-fn is_ldstatic_host(host: &str) -> bool {
-    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    h == "ldstatic.com" || h.ends_with(".ldstatic.com")
-}
-
 #[cfg(test)]
 fn has_download_query_flag(parsed: &url::Url) -> bool {
     parsed.query_pairs().any(|(k, v)| {
@@ -4079,66 +4106,7 @@ fn is_safe_auto_open_path(path: &Path) -> bool {
 }
 
 fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err("无效的附件链接".to_string());
-    }
-    let parsed = url::Url::parse(trimmed).map_err(|_| "附件链接格式无效".to_string())?;
-    if parsed.scheme() != "https" {
-        return Err("仅支持通过 HTTPS 下载社区附件".to_string());
-    }
-    validate_attachment_redirect_url(&parsed)?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("附件链接包含非法凭据段".to_string());
-    }
-    let Some(host) = parsed.host_str() else {
-        return Err("附件链接缺少主机名".to_string());
-    };
-    let path = parsed.path();
-    let lower_path = path.to_ascii_lowercase();
-    if path.split('/').any(|seg| seg == "..") {
-        return Err("附件路径不合法".to_string());
-    }
-    if extract_lowercase_path_ext(&lower_path)
-        .as_deref()
-        .is_some_and(is_web_page_ext)
-    {
-        return Err("不支持将网页路径作为附件下载".to_string());
-    }
-
-    if is_linux_do_host(host) {
-        if lower_path == "/uploads/lookup-urls" || lower_path.starts_with("/uploads/lookup-urls/") {
-            return Err("不支持下载接口路径".to_string());
-        }
-        let valid_prefix = lower_path
-            .strip_prefix("/uploads/short-url/")
-            .or_else(|| lower_path.strip_prefix("/uploads/default/"))
-            .or_else(|| lower_path.strip_prefix("/secure-uploads/"))
-            .or_else(|| lower_path.strip_prefix("/uploads/"));
-        let Some(rest) = valid_prefix else {
-            return Err("仅支持下载 linux.do 社区上传附件".to_string());
-        };
-        if rest.trim_matches('/').is_empty() {
-            return Err("附件链接缺少文件名".to_string());
-        }
-        return Ok(parsed);
-    }
-
-    if is_ldstatic_host(host) {
-        let valid_prefix = lower_path
-            .strip_prefix("/original/")
-            .or_else(|| lower_path.strip_prefix("/uploads/"))
-            .or_else(|| lower_path.strip_prefix("/optimized/"));
-        let Some(rest) = valid_prefix else {
-            return Err("仅支持下载 ldstatic.com 附件资源".to_string());
-        };
-        if rest.trim_matches('/').is_empty() {
-            return Err("附件链接缺少文件名".to_string());
-        }
-        return Ok(parsed);
-    }
-
-    Err("仅支持下载 linux.do / ldstatic.com 社区附件".to_string())
+    lindo_core::validate_site_attachment_url(raw_url)
 }
 
 #[cfg(test)]
@@ -5618,7 +5586,9 @@ pub fn run() {
                             #[cfg(target_os = "linux")]
                             if let Err(err) = eng.handle_auth_redirect(&host, &arg).await {
                                 let _ = app_clone.emit("lindo://auth-completing", false);
-                                let _ = app_clone.emit("lindo://auth-notice", err);
+                                if !lower.starts_with("lindo://qr-login") {
+                                    let _ = app_clone.emit("lindo://auth-notice", err);
+                                }
                             }
                             #[cfg(not(target_os = "linux"))]
                             {
@@ -5762,7 +5732,11 @@ pub fn run() {
                             || lower.starts_with("lindo://")
                         {
                             let host = tauri_host(&handle);
-                            let _ = eng.handle_auth_redirect(&host, &arg).await;
+                            if let Err(err) = eng.handle_auth_redirect(&host, &arg).await {
+                                if !lower.starts_with("lindo://qr-login") {
+                                    let _ = handle.emit("lindo://auth-notice", err);
+                                }
+                            }
                         }
                     }
                 }
@@ -5776,10 +5750,11 @@ pub fn run() {
                         record_os_dropped_paths(paths);
                     }
                     WindowEvent::Focused(focused) => {
-                        bridge::set_main_window_active(*focused);
+                        let is_focused = *focused;
+                        bridge::set_main_window_active(is_focused);
                         let _ = window.emit("lindo://window-focus", *focused);
                         #[cfg(target_os = "windows")]
-                        if *focused {
+                        if is_focused {
                             win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
                         }
                     }
@@ -5814,6 +5789,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap_state,
+            clear_pending_qr_deeplink,
+            discourse_call,
             site_request,
             site_upload,
             cancel_site_upload,
@@ -5854,6 +5831,7 @@ pub fn run() {
             scan_vpn_bypass_clients,
             clear_network_memory,
             dismiss_challenge_loop_hint,
+            dismiss_reading_sync_verify_hint,
             export_diagnostic_log,
             quit_app
         ]);
@@ -5892,7 +5870,9 @@ pub fn run() {
                             let host = tauri_host(&app_clone);
                             if let Err(err) = eng.handle_auth_redirect(&host, &raw).await {
                                 let _ = app_clone.emit("lindo://auth-completing", false);
-                                let _ = app_clone.emit("lindo://auth-notice", err);
+                                if !lower.starts_with("lindo://qr-login") {
+                                    let _ = app_clone.emit("lindo://auth-notice", err);
+                                }
                             }
                         }
                     });

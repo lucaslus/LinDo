@@ -18,6 +18,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Cookie, ICoreWebView2CookieManager, ICoreWebView2Environment8, ICoreWebView2_19,
     ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
     COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
     COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
@@ -27,7 +32,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, GetCookiesCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NavigationCompletedEventArgs2, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
@@ -41,6 +46,8 @@ static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
+static BRIDGE_PROCESS_TERMINATED: AtomicBool = AtomicBool::new(false);
+static BRIDGE_BROWSER_PROCESS_EXITED: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
@@ -527,6 +534,33 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             log::warn!("WebView2 main navigation reporting unavailable");
         }
         let _ = core.add_ContentLoading(&content, &mut token);
+        let app_for_pf = app.clone();
+        let process_failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+            if let Some(ref a) = args {
+                let _ = unsafe { a.ProcessFailedKind(&mut kind) };
+            }
+            let is_browser_exited = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            let affects_document = is_browser_exited
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+            if !affects_document {
+                return Ok(());
+            }
+            if is_browser_exited {
+                BRIDGE_BROWSER_PROCESS_EXITED.store(true, Ordering::Release);
+            }
+            BRIDGE_PROCESS_TERMINATED.store(true, Ordering::Release);
+            BRIDGE_LOADING.store(false, Ordering::Release);
+            DOCUMENT_PENDING.store(false, Ordering::Release);
+            if let Some(engine) = app_for_pf.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+                engine.notify_verify_event();
+            }
+            Ok(())
+        }));
+        let _ = core.add_ProcessFailed(&process_failed, &mut token);
 
         // Block Discourse's ~35 MB Ember SPA JS/CSS/WebFont bundles strictly during hidden
         // `/about` fetch-origin bootstrap so V8 never compiles an 800 MB+ SPA heap in the background.
@@ -585,7 +619,20 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
 
 fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
-        return Ok(existing);
+        if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
+            let _ = existing.destroy();
+            for _ in 0..10 {
+                if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_some() {
+                return Err("旧 WebView2 桥接窗口仍在注销中，请稍后重试".to_string());
+            }
+        } else {
+            return Ok(existing);
+        }
     }
     let init_url: Url = "about:blank"
         .parse()
@@ -619,6 +666,8 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .map_err(|e| format!("无法初始化 WebView2 桥接实例: {e}"))?;
 
     observe_main_document(&wv, app)?;
+    BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
+    BRIDGE_BROWSER_PROCESS_EXITED.store(false, Ordering::Release);
     set_window_memory_low(&wv, true);
 
     wv.on_window_event({
@@ -1134,6 +1183,9 @@ pub async fn native_call(
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 wv.hide().map_err(|err| err.to_string())?;
                 set_window_memory_low(&wv, true);
+                if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
+                    let _ = wv.destroy();
+                }
             }
             Ok(json!({}))
         }
@@ -1220,7 +1272,8 @@ pub async fn native_call(
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
                 "maskVisible": Value::Null,
                 "maskMessage": "",
-                "processTerminated": false,
+                "processTerminated": BRIDGE_PROCESS_TERMINATED.load(Ordering::Acquire),
+                "browserProcessExited": BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire),
                 "bridgeUa": ua
             }))
         }
@@ -1239,6 +1292,8 @@ pub async fn native_call(
         "navigate" => {
             let wv = ensure_bridge_window(&app)?;
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
+            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
+            BRIDGE_BROWSER_PROCESS_EXITED.store(false, Ordering::Release);
             BRIDGE_LOADING.store(true, Ordering::Relaxed);
             NAVIGATION_ID.store(u64::MAX, Ordering::Release);
             DOCUMENT_PENDING.store(true, Ordering::Release);

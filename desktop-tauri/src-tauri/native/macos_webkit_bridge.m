@@ -1151,6 +1151,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property BOOL showingForumConnection;
 @property BOOL challengeOriginReached;
 @property BOOL challengeInteractiveRequired;
+@property BOOL forceStatusMask;
 @property NSInteger lastMainFrameHttpStatus;
 @property BOOL lastMainFrameWasCfChallenge;
 @property BOOL lastMainFrameOriginCommitted;
@@ -1270,6 +1271,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         _loginModeState = NO;
         _challengeOriginReached = NO;
         _challengeInteractiveRequired = NO;
+        _forceStatusMask = NO;
         _lastMainFrameHttpStatus = 0;
         _lastMainFrameWasCfChallenge = NO;
         _lastMainFrameOriginCommitted = NO;
@@ -1294,10 +1296,9 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     if ([eventName isEqualToString:@"interactive"]) {
         self.challengeInteractiveRequired = YES;
         self.userReloading = NO;
-        self.challengeOriginReached = NO;
-        self.postChallengeNavs = 0;
-        self.lastPostChallengeNavAt = 0.0;
-        if (!self.loginModeState && _panel && _panel.isVisible) {
+        // M4: Restore v1.1.76 4.5s smooth post-challenge mask hold so Turnstile auto-redirects
+        // never flash white/404; the 4.55s hold timer unveils any persistent 2nd Turnstile.
+        if (!self.loginModeState && _panel && _panel.isVisible && !self.challengeOriginReached && ![self isHoldingPostChallengeMask]) {
             [self setVerifyMask:NO dark:self.maskDarkState message:@""];
         }
         if (gEventReply) {
@@ -1306,6 +1307,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     } else if ([eventName isEqualToString:@"unloading"]) {
         if (!self.loginModeState && !self.userReloading) {
             // Instant 0ms mask cover BEFORE the post-challenge 404 navigation even starts!
+            self.forceStatusMask = YES;
             [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
         }
     }
@@ -1511,11 +1513,12 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 
 - (void)reloadPage:(id)sender {
     self.pendingHiddenRecoveryNeutralize = NO;
-    if (!self.loginModeState && !self.showingForumConnection) {
+    if (!self.loginModeState) {
         self.userReloading = YES;
         self.reloadEpoch += 1;
         self.challengeOriginReached = NO;
         self.challengeInteractiveRequired = NO;
+        self.forceStatusMask = YES;
         self.lastMainFrameHttpStatus = 0;
         self.lastMainFrameWasCfChallenge = NO;
         self.lastMainFrameOriginCommitted = NO;
@@ -1529,12 +1532,30 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
             NSURLRequest *req = [NSURLRequest requestWithURL:challengeUrl
                                                  cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                              timeoutInterval:20.0];
-            [_web loadRequest:req];
+            self.documentPending = YES;
+            __weak typeof(self) weakSelf = self;
+            lindoLoadProtectedRequest(_web, req, ^(WKNavigation *navigation, NSError *error) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (navigation && !error) {
+                    strongSelf.activeMainNavigation = navigation;
+                    strongSelf.documentPending = YES;
+                } else {
+                    strongSelf.documentPending = NO;
+                    if (error && error.code != NSURLErrorCancelled) [strongSelf failNavigation:error];
+                }
+            });
             return;
         }
     }
+    self.reloadEpoch += 1;
+    self.userReloading = YES;
     self.challengeOriginReached = NO;
-    [_web reload];
+    self.challengeInteractiveRequired = NO;
+    self.forceStatusMask = NO;
+    self.navigationError = nil;
+    self.documentPending = YES;
+    self.activeMainNavigation = [_web reload];
 }
 - (void)switchToBrowserAuth:(id)sender {
     self.cancelled = YES;
@@ -1594,11 +1615,12 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
 }
 - (void)setVerifyMask:(BOOL)visible dark:(BOOL)dark message:(NSString *)msg {
-    _maskVisibleState = visible && !self.loginModeState &&
-        (!self.showingForumConnection || self.challengeOriginReached || self.postChallengeNavs > 0);
+    _maskVisibleState = visible && self.panel.isVisible && !self.loginModeState &&
+        (!self.showingForumConnection || self.challengeOriginReached || self.forceStatusMask || self.postChallengeNavs > 0);
     _maskDarkState = dark;
     if (!visible) {
         _lastPostChallengeNavAt = 0.0;
+        _forceStatusMask = NO;
     }
     if (msg.length > 0) {
         _maskMessageState = [msg copy];
@@ -1606,9 +1628,9 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     [self applyMaskVisuals];
 }
 - (void)parkHiddenFrame {
+    if (_panel && _panel.isVisible) return;
     lindoCancelProtectedRequest(_web);
     _documentPending = NO;
-    if (_panel && _panel.isVisible) return;
     if (_web.superview) {
         [_web removeFromSuperview];
     }
@@ -1619,6 +1641,9 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     _documentPending = NO;
     _loginModeState = NO;
     _showingForumConnection = NO;
+    _challengeOriginReached = NO;
+    _challengeInteractiveRequired = NO;
+    _forceStatusMask = NO;
     _rescueBtnVisible = NO;
     if (_forceDirectBtn) _forceDirectBtn.hidden = YES;
     _postChallengeNavs = 0;
@@ -1686,6 +1711,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     // Keep `loginModeState` strictly for genuine login/OTP flows so showing the interactive
     // verification sheet (`showingForumConnection == YES`) never disables challenge response tracking!
     self.loginModeState = loginMode;
+    self.forceStatusMask = NO;
     BOOL useInteractiveSheet = loginMode || self.showingForumConnection;
     // Both /login, OTP confirmation, and interactive forum verification need direct WebView input.
     if (useInteractiveSheet) self.maskVisibleState = NO;
@@ -1734,6 +1760,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     self.lastMainFrameWasCfChallenge = NO;
     self.lastMainFrameOriginCommitted = NO;
     self.challengeOriginReached = NO;
+    self.challengeInteractiveRequired = NO;
     if (_panel && _panel.isVisible) {
         [_progress startAnimation:nil];
     }
@@ -1842,7 +1869,20 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         // `didFinishNavigation:` parks `_web` back to 1x1 once the recovered document neutralizes.
         [_web setFrame:NSMakeRect(0, 0, 1024, 700)];
     }
-    NSURL *recoverUrl = [NSURL URLWithString:@"https://linux.do/about"];
+    NSString *recoverUrlStr = @"https://linux.do/about";
+    if (!isHidden) {
+        NSString *liveHost = webView.URL.host.lowercaseString ?: @"";
+        NSString *livePath = webView.URL.path ?: @"";
+        self.challengeOriginReached = NO;
+        self.forceStatusMask = NO;
+        if (isForumHost(liveHost) && [livePath hasPrefix:@"/session/otp/"]) {
+            recoverUrlStr = webView.URL.absoluteString;
+        } else {
+            recoverUrlStr = self.loginModeState ? @"https://linux.do/login" : @"https://linux.do/challenge";
+        }
+        [self setVerifyMask:NO dark:self.maskDarkState message:@""];
+    }
+    NSURL *recoverUrl = [NSURL URLWithString:recoverUrlStr];
     if (recoverUrl) {
         self.lastMainTargetUrl = recoverUrl;
         self.retriedHstsSslOnce = NO;
@@ -1901,7 +1941,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     if ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102) return;
     self.userReloading = NO;
     self.navigationError = error.localizedDescription ?: @"Navigation failed";
-    if (!self.loginModeState && _panel && _panel.isVisible && _maskVisibleState) {
+    if (!self.loginModeState && _panel && _panel.isVisible) {
+        self.forceStatusMask = YES;
         [self setVerifyMask:YES dark:self.maskDarkState message:@"连接中断，请点右上角刷新重试"];
     }
     if (gEventReply) {
@@ -1952,7 +1993,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     NSString *navHost = url.host.lowercaseString ?: @"";
     NSString *navPath = url.path ?: @"";
     BOOL isPostTurnstileOriginPath = [navPath hasPrefix:@"/challenge"] || [navPath isEqualToString:@"/"] || navPath.length == 0;
-    if (allowed && !self.loginModeState && !self.showingForumConnection && !self.userReloading && self.challengeInteractiveRequired && isForumHost(navHost) && isPostTurnstileOriginPath) {
+    if (allowed && !self.loginModeState && !self.userReloading && self.challengeInteractiveRequired && isForumHost(navHost) && isPostTurnstileOriginPath) {
         self.postChallengeNavs += 1;
         self.lastPostChallengeNavAt = NSDate.date.timeIntervalSince1970;
         [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
@@ -1985,32 +2026,83 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
                 self.challengeOriginReached = NO;
+                self.forceStatusMask = NO;
                 self.lastMainFrameOriginCommitted = NO;
-                self.postChallengeNavs = 0;
-                self.lastPostChallengeNavAt = 0.0;
-                if (_maskVisibleState && [_maskMessageState isEqualToString:@"正在确认验证结果…"] && ![self isHoldingPostChallengeMask]) {
-                    [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
+                BOOL holdingPostChallenge = [self isHoldingPostChallengeMask];
+                if (!holdingPostChallenge) {
+                    self.postChallengeNavs = 0;
+                    self.lastPostChallengeNavAt = 0.0;
+                    if (_maskVisibleState) {
+                        if (self.showingForumConnection) {
+                            _maskVisibleState = NO;
+                            [self applyMaskVisuals];
+                        } else if ([_maskMessageState isEqualToString:@"正在确认验证结果…"]) {
+                            [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
+                        } else {
+                            [self applyMaskVisuals];
+                        }
+                    } else {
+                        [self applyMaskVisuals];
+                    }
+                } else {
+                    [self applyMaskVisuals];
+                    NSTimeInterval elapsed = NSDate.date.timeIntervalSince1970 - self.lastPostChallengeNavAt;
+                    NSTimeInterval remaining = 4.55 - MAX(0.0, elapsed);
+                    if (remaining < 0.15) remaining = 0.15;
+                    if (remaining > 4.55) remaining = 4.55;
+                    NSUInteger capturedEpoch = self.reloadEpoch;
+                    NSTimeInterval capturedPostAt = self.lastPostChallengeNavAt;
+                    __weak typeof(self) weakSelf = self;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        __strong typeof(weakSelf) strongSelf = weakSelf;
+                        if (!strongSelf) return;
+                        if (strongSelf.reloadEpoch != capturedEpoch || strongSelf.lastPostChallengeNavAt != capturedPostAt) return;
+                        strongSelf.postChallengeNavs = 0;
+                        strongSelf.lastPostChallengeNavAt = 0.0;
+                        if (!strongSelf.panel || !strongSelf.panel.isVisible || strongSelf.loginModeState) return;
+                        if (!strongSelf.lastMainFrameWasCfChallenge || strongSelf.challengeOriginReached || strongSelf.forceStatusMask) return;
+                        if (strongSelf.maskVisibleState) {
+                            if (strongSelf.showingForumConnection || strongSelf.challengeInteractiveRequired) {
+                                strongSelf.maskVisibleState = NO;
+                                [strongSelf applyMaskVisuals];
+                            } else if ([strongSelf.maskMessageState isEqualToString:@"正在确认验证结果…"]) {
+                                [strongSelf setVerifyMask:YES dark:strongSelf.maskDarkState message:@"校验连接中…"];
+                            } else {
+                                [strongSelf applyMaskVisuals];
+                            }
+                        }
+                    });
                 }
-            } else if (isChallengeRoutePath && http.statusCode == 404) {
-                self.challengeOriginReached = YES;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-                if (gEventReply) {
-                    sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"origin404" }, nil);
-                }
-            } else if (http.statusCode >= 200 && http.statusCode < 400) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-                if (gEventReply) {
-                    sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"forumResponse" }, nil);
-                }
-            } else if (http.statusCode == 404) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-            } else if (http.statusCode >= 500) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"站点临时繁忙，请点右上角刷新重试"];
             } else {
-                self.challengeOriginReached = NO;
+                self.challengeInteractiveRequired = NO;
+                if (isChallengeRoutePath && http.statusCode == 404) {
+                    self.challengeOriginReached = YES;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                    if (gEventReply) {
+                        sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"origin404" }, nil);
+                    }
+                } else if (http.statusCode >= 200 && http.statusCode < 400) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                    if (gEventReply) {
+                        sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"forumResponse" }, nil);
+                    }
+                } else if (http.statusCode == 404) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                } else if (http.statusCode >= 500) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"站点临时繁忙，请点右上角刷新重试"];
+                } else {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = NO;
+                    _maskVisibleState = NO;
+                    [self applyMaskVisuals];
+                }
             }
         }
     }
@@ -2785,6 +2877,9 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             BOOL visible = [p[@"visible"] boolValue];
             BOOL dark = p[@"dark"] ? [p[@"dark"] boolValue] : YES;
             NSString *msg = [p[@"message"] isKindOfClass:NSString.class] ? p[@"message"] : @"校验连接中…";
+            if (p[@"originReached"] != nil) {
+                gHost.challengeOriginReached = [p[@"originReached"] boolValue];
+            }
             [gHost setVerifyMask:visible dark:dark message:msg];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"status"]) {
@@ -2831,6 +2926,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.processTerminated = NO;
             gHost.challengeOriginReached = NO;
             gHost.challengeInteractiveRequired = NO;
+            gHost.forceStatusMask = NO;
             gHost.lastMainFrameHttpStatus = 0;
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;

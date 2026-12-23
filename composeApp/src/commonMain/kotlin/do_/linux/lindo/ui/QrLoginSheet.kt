@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +105,7 @@ internal fun QrLoginSheet(
     avatarTemplate: String? = null,
     animatedAvatar: String? = null,
     initialMode: QrLoginMode? = null,
+    initialToken: String? = null,
     onDismiss: () -> Unit,
     onAccepted: () -> Unit
 ) {
@@ -129,7 +132,13 @@ internal fun QrLoginSheet(
     // Redeem state (口令登录 [默认] / 从相册识图 / 扫码登录 — 3 Tab 共用一块内容区)
     var redeemTab by remember { mutableStateOf(QrRedeemTab.TOKEN) }
     var redeemError by remember { mutableStateOf<String?>(null) }
-    var manualText by remember { mutableStateOf("") }
+    var manualText by remember(initialToken) { mutableStateOf(initialToken.orEmpty()) }
+    var showDeepLinkBanner by remember(initialToken) { mutableStateOf(!initialToken.isNullOrBlank()) }
+    val deepLinkAccountHint = remember(initialToken) {
+        val raw = initialToken?.trim().orEmpty()
+        if (raw.isEmpty()) null
+        else (QrLoginManager.parsePayload(raw) as? QrParseResult.Valid)?.payload?.username?.trim()
+    }
     var redeeming by remember { mutableStateOf(false) }
     var handled by remember { mutableStateOf(false) }
 
@@ -507,27 +516,61 @@ internal fun QrLoginSheet(
 
                                     Spacer(Modifier.height(12.dp))
 
-                                    OutlinedTextField(
-                                        value = manualText,
-                                        onValueChange = {
-                                            manualText = it
-                                            redeemError = null
-                                        },
-                                        placeholder = { Text("粘贴 lindo://qr-login?... 登录口令", fontSize = 13.sp) },
-                                        singleLine = false,
-                                        minLines = 4,
-                                        maxLines = 5,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedContainerColor = palette.cardSurface,
-                                            unfocusedContainerColor = palette.cardSurface,
-                                            focusedTextColor = palette.inkPrimary,
-                                            unfocusedTextColor = palette.inkPrimary,
-                                            focusedBorderColor = palette.brandGold,
-                                            unfocusedBorderColor = palette.hairline
-                                        ),
-                                        modifier = Modifier.fillMaxWidth().weight(1f)
-                                    )
+                                    if (showDeepLinkBanner) {
+                                        val acct = deepLinkAccountHint?.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "未知账号"
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.cardSurface)
+                                                .border(1.dp, palette.brandGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "收到外部链接登录请求（链接声称账号 $acct，未校验），已隐藏明文口令。请确认来源可信且为本人账号后再点击「确认登录」。",
+                                                fontSize = 12.sp,
+                                                lineHeight = 18.sp,
+                                                color = palette.brandGold,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    showDeepLinkBanner = false
+                                                    manualText = ""
+                                                    redeemError = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                                modifier = Modifier.align(Alignment.End)
+                                            ) {
+                                                Text("切换手动粘贴", fontSize = 12.sp, color = palette.inkSecondary)
+                                            }
+                                        }
+                                    } else {
+                                        OutlinedTextField(
+                                            value = manualText,
+                                            onValueChange = {
+                                                manualText = it
+                                                showDeepLinkBanner = false
+                                                redeemError = null
+                                            },
+                                            placeholder = { Text("粘贴 lindo://qr-login?... 登录口令", fontSize = 13.sp) },
+                                            singleLine = false,
+                                            minLines = 4,
+                                            maxLines = 5,
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedContainerColor = palette.cardSurface,
+                                                unfocusedContainerColor = palette.cardSurface,
+                                                focusedTextColor = palette.inkPrimary,
+                                                unfocusedTextColor = palette.inkPrimary,
+                                                focusedBorderColor = palette.brandGold,
+                                                unfocusedBorderColor = palette.hairline
+                                            ),
+                                            modifier = Modifier.fillMaxWidth().weight(1f)
+                                        )
+                                    }
                                 }
 
                                 Spacer(Modifier.height(12.dp))
@@ -539,6 +582,7 @@ internal fun QrLoginSheet(
                                     OutlinedButton(
                                         onClick = {
                                             val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                            showDeepLinkBanner = false
                                             if (clip.isNotEmpty() && QrLoginManager.isQrLoginUri(clip)) {
                                                 manualText = clip
                                                 submitRawPayload(clip)

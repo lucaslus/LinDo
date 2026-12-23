@@ -129,6 +129,10 @@ export function invokeCore(_callId: number, _cmd: string, _argsJson: string): nu
   return -1;
 }
 
+export function cancelCore(_callId: number): number {
+  return 0;
+}
+
 export function setCoreForeground(_active: boolean): void {
   // No-op in device-free mock.
 }
@@ -235,6 +239,10 @@ class LibLindoEchMockApi {
 
   invokeCore(callId: number, cmd: string, argsJson: string): number {
     return invokeCore(callId, cmd, argsJson);
+  }
+
+  cancelCore(callId: number): number {
+    return cancelCore(callId);
   }
 
   setCoreForeground(active: boolean): void {

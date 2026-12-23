@@ -209,12 +209,41 @@ __attribute__((visibility("default"))) int lindo_macos_supports_wk_proxy(void) {
     return 0;
 }
 
+static BOOL gWebKitProxyBarrierPending = NO;
+static uint64_t gWebKitProxyBarrierGen = 0;
+static NSMutableArray<dispatch_block_t> *gWebKitProxyWaiters = nil;
+
+static void lindoFinishWebKitProxyBarrier(uint64_t gen) {
+    if (gen != gWebKitProxyBarrierGen) return;
+    gWebKitProxyBarrierPending = NO;
+    NSArray<dispatch_block_t> *waiters = gWebKitProxyWaiters;
+    gWebKitProxyWaiters = nil;
+    for (dispatch_block_t waiting in waiters) {
+        waiting();
+    }
+}
+
+static void lindoRunWhenWebKitProxyReady(dispatch_block_t block) {
+    if (!block) return;
+    if (!gWebKitProxyBarrierPending) {
+        block();
+        return;
+    }
+    if (!gWebKitProxyWaiters) {
+        gWebKitProxyWaiters = [NSMutableArray new];
+    }
+    [gWebKitProxyWaiters addObject:[block copy]];
+}
+
 __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_t port) {
     void (^applyBlock)(void) = ^{
         if (@available(iOS 17.0, *)) {
             WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
             if (!store) return;
-            if (gWebKitEchProxyPort == port) {
+            if (port > 0 && gWebKitEchProxyPort == port && store.proxyConfigurations.count == 1) {
+                return;
+            }
+            if (port == 0 && gWebKitEchProxyPort == 0 && store.proxyConfigurations.count == 0) {
                 return;
             }
             gWebKitEchProxyPort = 0;
@@ -232,16 +261,44 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];
                     gWebKitEchProxyPort = port;
+                    uint64_t seq = ++gWebKitProxyBarrierGen;
+                    gWebKitProxyBarrierPending = YES;
+                    CFAbsoluteTime barrierStart = CFAbsoluteTimeGetCurrent();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),
+                        dispatch_get_main_queue(), ^{
+                        lindoFinishWebKitProxyBarrier(seq);
+                    });
                     NSSet<NSString *> *types = [NSSet setWithObjects:
                         WKWebsiteDataTypeFetchCache,
                         WKWebsiteDataTypeDiskCache,
                         WKWebsiteDataTypeMemoryCache,
                         nil];
-                    [store removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
+                    [store removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{
+                        dispatch_block_t complete = ^{
+                            double elapsedMs = (CFAbsoluteTimeGetCurrent() - barrierStart) * 1000.0;
+                            if (elapsedMs < 50.0) {
+                                int64_t remainNs = (int64_t)((50.0 - elapsedMs) * (double)NSEC_PER_MSEC);
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, remainNs),
+                                    dispatch_get_main_queue(), ^{
+                                    lindoFinishWebKitProxyBarrier(seq);
+                                });
+                            } else {
+                                lindoFinishWebKitProxyBarrier(seq);
+                            }
+                        };
+                        if ([NSThread isMainThread]) {
+                            complete();
+                        } else {
+                            dispatch_async(dispatch_get_main_queue(), complete);
+                        }
+                    }];
+                    return;
                 }
             } else {
                 store.proxyConfigurations = @[];
             }
+            uint64_t seq = ++gWebKitProxyBarrierGen;
+            lindoFinishWebKitProxyBarrier(seq);
         }
     };
     if ([NSThread isMainThread]) {
@@ -609,6 +666,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 @property BOOL showingForumConnection;
 @property BOOL challengeOriginReached;
 @property BOOL challengeInteractiveRequired;
+@property BOOL forceStatusMask;
+@property BOOL documentPending;
 @property NSInteger lastMainFrameHttpStatus;
 @property BOOL lastMainFrameWasCfChallenge;
 @property BOOL lastMainFrameOriginCommitted;
@@ -698,6 +757,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
         _web.UIDelegate = self;
         _maskDarkState = YES;
         _maskMessageState = @"校验连接中…";
+        _forceStatusMask = NO;
+        _documentPending = NO;
         [self parkHiddenFrame];
     }
     return self;
@@ -712,17 +773,19 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
     if ([eventName isEqualToString:@"interactive"]) {
         self.challengeInteractiveRequired = YES;
         self.userReloading = NO;
-        self.challengeOriginReached = NO;
-        self.postChallengeNavs = 0;
-        self.lastPostChallengeNavAt = 0.0;
-        [self setVerifyMask:NO dark:self.maskDarkState message:self.maskMessageState];
+        // M4: Restore v1.1.76 4.5s smooth post-challenge mask hold so Turnstile auto-redirects
+        // never flash white/404; the 4.55s hold timer unveils any persistent 2nd Turnstile.
+        if (!self.loginModeState && self.sheetVisible && !self.challengeOriginReached && ![self isHoldingPostChallengeMask]) {
+            [self setVerifyMask:NO dark:self.maskDarkState message:self.maskMessageState];
+        }
         if (gEventReply) {
             sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"interactive" }, nil);
         }
     } else if ([eventName isEqualToString:@"unloading"]) {
-        if (!self.loginModeState && !self.showingForumConnection && !self.userReloading) {
+        if (!self.loginModeState && !self.userReloading) {
             self.postChallengeNavs += 1;
             self.lastPostChallengeNavAt = NSDate.date.timeIntervalSince1970;
+            self.forceStatusMask = YES;
             [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
         }
     }
@@ -754,6 +817,8 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 
 - (void)parkHiddenFrame {
     if (self.sheetVisible) return;
+    lindoCancelProtectedRequest(_web);
+    self.documentPending = NO;
     [self attachHiddenWebViewAtSize:CGSizeMake(1, 1)];
 }
 
@@ -771,6 +836,19 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
         if (!strongSelf) return;
         strongSelf.sheetVisible = NO;
         strongSelf.cancelled = YES;
+        strongSelf.maskVisibleState = NO;
+        strongSelf.documentPending = NO;
+        strongSelf.loginModeState = NO;
+        strongSelf.showingForumConnection = NO;
+        strongSelf.challengeOriginReached = NO;
+        strongSelf.challengeInteractiveRequired = NO;
+        strongSelf.forceStatusMask = NO;
+        strongSelf.rescueBtnVisible = NO;
+        strongSelf.postChallengeNavs = 0;
+        strongSelf.lastPostChallengeNavAt = 0.0;
+        strongSelf.web.alpha = 1.0;
+        if (strongSelf.maskSpinner) [strongSelf.maskSpinner stopAnimating];
+        if (strongSelf.maskView) strongSelf.maskView.hidden = YES;
         [strongSelf parkHiddenFrame];
         if (gEventReply) {
             sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"cancelled" }, nil);
@@ -893,10 +971,49 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 }
 
 - (void)onTapReload {
+    self.pendingHiddenRecoveryNeutralize = NO;
+    if (!self.loginModeState) {
+        self.userReloading = YES;
+        self.reloadEpoch += 1;
+        self.challengeOriginReached = NO;
+        self.challengeInteractiveRequired = NO;
+        self.forceStatusMask = YES;
+        self.lastMainFrameHttpStatus = 0;
+        self.lastMainFrameWasCfChallenge = NO;
+        self.lastMainFrameOriginCommitted = NO;
+        self.postChallengeNavs = 0;
+        self.lastPostChallengeNavAt = 0.0;
+        self.navigationError = nil;
+        [self setVerifyMask:YES dark:self.maskDarkState message:@"正在重新加载验证…"];
+        NSURL *challengeUrl = [NSURL URLWithString:@"https://linux.do/challenge"];
+        if (challengeUrl) {
+            [_web stopLoading];
+            NSURLRequest *req = [NSURLRequest requestWithURL:challengeUrl
+                                                 cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                             timeoutInterval:20.0];
+            __weak typeof(self) weakSelf = self;
+            lindoLoadProtectedRequest(_web, req, ^(WKNavigation *navigation, NSError *error) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (navigation && !error) {
+                    strongSelf.activeMainNavigation = navigation;
+                    strongSelf.documentPending = YES;
+                } else {
+                    strongSelf.documentPending = NO;
+                    if (error && error.code != NSURLErrorCancelled) [strongSelf failNavigation:error];
+                }
+            });
+            return;
+        }
+    }
     self.reloadEpoch += 1;
     self.userReloading = YES;
     self.challengeOriginReached = NO;
-    [_web reload];
+    self.challengeInteractiveRequired = NO;
+    self.forceStatusMask = NO;
+    self.navigationError = nil;
+    self.documentPending = YES;
+    self.activeMainNavigation = [_web reload];
 }
 
 - (void)onTapClose {
@@ -948,17 +1065,22 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 }
 
 - (void)setVerifyMask:(BOOL)visible dark:(BOOL)dark message:(NSString *)message {
-    self.maskVisibleState = visible && !self.loginModeState &&
-        (!self.showingForumConnection || self.challengeOriginReached || self.postChallengeNavs > 0);
+    self.maskVisibleState = visible && self.sheetVisible && !self.loginModeState &&
+        (!self.showingForumConnection || self.challengeOriginReached || self.forceStatusMask || self.postChallengeNavs > 0);
     self.maskDarkState = dark;
+    if (!visible) {
+        self.lastPostChallengeNavAt = 0.0;
+        self.forceStatusMask = NO;
+    }
     if (message.length > 0) self.maskMessageState = message;
     [self applyVisualTheme];
 }
 
-- (void)show:(BOOL)dark loginMode:(BOOL)loginMode {
+- (BOOL)show:(BOOL)dark loginMode:(BOOL)loginMode {
     self.pendingHiddenRecoveryNeutralize = NO;
     self.cancelled = NO;
     self.loginModeState = loginMode;
+    self.forceStatusMask = NO;
     BOOL useInteractiveSheet = loginMode || self.showingForumConnection;
     if (useInteractiveSheet) self.maskVisibleState = NO;
     self.maskDarkState = dark;
@@ -971,22 +1093,30 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
         _web.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [_webContainer addSubview:_web];
     }
-    self.sheetVisible = YES;
-    if (!_sheetVC.presentingViewController && !_sheetVC.isBeingDismissed && !_sheetVC.programmaticDismissInFlight) {
-        UIViewController *presenter = lindoTopMostViewController(_sheetVC);
-        if (presenter) {
-            [presenter presentViewController:_sheetVC animated:YES completion:nil];
-        }
+    if (_sheetVC.presentingViewController || _sheetVC.isBeingDismissed || _sheetVC.programmaticDismissInFlight) {
+        self.sheetVisible = YES;
+        return YES;
     }
+    UIViewController *presenter = lindoTopMostViewController(_sheetVC);
+    if (!presenter) {
+        self.sheetVisible = NO;
+        return NO;
+    }
+    self.sheetVisible = YES;
+    [presenter presentViewController:_sheetVC animated:YES completion:nil];
+    return YES;
 }
 
 - (void)hide {
     self.sheetVisible = NO;
     self.maskVisibleState = NO;
+    self.documentPending = NO;
     self.loginModeState = NO;
     self.showingForumConnection = NO;
     self.rescueBtnVisible = NO;
     self.challengeOriginReached = NO;
+    self.challengeInteractiveRequired = NO;
+    self.forceStatusMask = NO;
     self.postChallengeNavs = 0;
     self.lastPostChallengeNavAt = 0.0;
     [self applyVisualTheme];
@@ -1034,16 +1164,19 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)nav {
     (void)webView;
     self.activeMainNavigation = nav;
+    self.documentPending = YES;
     self.navigationError = nil;
     self.processTerminated = NO;
     self.lastMainFrameHttpStatus = 0;
     self.lastMainFrameWasCfChallenge = NO;
     self.lastMainFrameOriginCommitted = NO;
     self.challengeOriginReached = NO;
+    self.challengeInteractiveRequired = NO;
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)nav {
     if (nav != self.activeMainNavigation) return;
+    self.documentPending = NO;
     self.userReloading = NO;
     NSString *host = webView.URL.host ?: @"";
     if (isForumHost(host) && !self.lastMainFrameWasCfChallenge &&
@@ -1057,6 +1190,7 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)nav {
     if (nav != self.activeMainNavigation) return;
+    self.documentPending = NO;
     if (gEventReply) {
         sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"finished" }, nil);
     }
@@ -1080,6 +1214,7 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     self.processTerminated = YES;
+    self.documentPending = NO;
     BOOL isHidden = !self.sheetVisible;
     self.pendingHiddenRecoveryNeutralize = isHidden;
     if (gEventReply) {
@@ -1102,23 +1237,43 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
     if (isHidden) {
         [self attachHiddenWebViewAtSize:CGSizeMake(390, 720)];
     }
-    NSURL *recoverUrl = [NSURL URLWithString:@"https://linux.do/about"];
+    NSString *recoverUrlStr = @"https://linux.do/about";
+    if (!isHidden) {
+        NSString *liveHost = webView.URL.host.lowercaseString ?: @"";
+        NSString *livePath = webView.URL.path ?: @"";
+        self.challengeOriginReached = NO;
+        self.forceStatusMask = NO;
+        if (isForumHost(liveHost) && [livePath hasPrefix:@"/session/otp/"]) {
+            recoverUrlStr = webView.URL.absoluteString;
+        } else {
+            recoverUrlStr = self.loginModeState ? @"https://linux.do/login" : @"https://linux.do/challenge";
+        }
+        [self setVerifyMask:NO dark:self.maskDarkState message:@""];
+    }
+    NSURL *recoverUrl = [NSURL URLWithString:recoverUrlStr];
     if (recoverUrl) {
         __weak typeof(self) weakSelf = self;
         lindoLoadProtectedRequest(webView, [NSURLRequest requestWithURL:recoverUrl], ^(WKNavigation *navigation, NSError *error) {
-            if (navigation) weakSelf.activeMainNavigation = navigation;
+            if (navigation && !error) {
+                weakSelf.activeMainNavigation = navigation;
+                weakSelf.documentPending = YES;
+            } else {
+                weakSelf.documentPending = NO;
+            }
             if (error && error.code != NSURLErrorCancelled) [weakSelf failNavigation:error];
         });
     }
 }
 
 - (void)failNavigation:(NSError *)error {
+    self.documentPending = NO;
     self.pendingHiddenRecoveryNeutralize = NO;
     if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
     if ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102) return;
     self.userReloading = NO;
     self.navigationError = error.localizedDescription ?: @"Navigation failed";
-    if (!self.loginModeState && self.sheetVisible && self.maskVisibleState) {
+    if (!self.loginModeState && self.sheetVisible) {
+        self.forceStatusMask = YES;
         [self setVerifyMask:YES dark:self.maskDarkState message:@"连接中断，请点右上角刷新重试"];
     }
     if (gEventReply) {
@@ -1170,7 +1325,7 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
     NSString *navHost = url.host.lowercaseString ?: @"";
     NSString *navPath = url.path ?: @"";
     BOOL isPostTurnstileOriginPath = [navPath hasPrefix:@"/challenge"] || [navPath isEqualToString:@"/"] || navPath.length == 0;
-    if (allowed && !self.loginModeState && !self.showingForumConnection && !self.userReloading &&
+    if (allowed && !self.loginModeState && !self.userReloading &&
         self.challengeInteractiveRequired && isForumHost(navHost) && isPostTurnstileOriginPath) {
         self.postChallengeNavs += 1;
         self.lastPostChallengeNavAt = NSDate.date.timeIntervalSince1970;
@@ -1205,32 +1360,83 @@ static NSData *lindoConvertImageDataToPng(NSData *rawData) {
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
                 self.challengeOriginReached = NO;
+                self.forceStatusMask = NO;
                 self.lastMainFrameOriginCommitted = NO;
-                self.postChallengeNavs = 0;
-                self.lastPostChallengeNavAt = 0.0;
-                if (self.maskVisibleState && [self.maskMessageState isEqualToString:@"正在确认验证结果…"] && ![self isHoldingPostChallengeMask]) {
-                    [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
+                BOOL holdingPostChallenge = [self isHoldingPostChallengeMask];
+                if (!holdingPostChallenge) {
+                    self.postChallengeNavs = 0;
+                    self.lastPostChallengeNavAt = 0.0;
+                    if (self.maskVisibleState) {
+                        if (self.showingForumConnection) {
+                            self.maskVisibleState = NO;
+                            [self applyVisualTheme];
+                        } else if ([self.maskMessageState isEqualToString:@"正在确认验证结果…"]) {
+                            [self setVerifyMask:YES dark:self.maskDarkState message:@"校验连接中…"];
+                        } else {
+                            [self applyVisualTheme];
+                        }
+                    } else {
+                        [self applyVisualTheme];
+                    }
+                } else {
+                    [self applyVisualTheme];
+                    NSTimeInterval elapsed = NSDate.date.timeIntervalSince1970 - self.lastPostChallengeNavAt;
+                    NSTimeInterval remaining = 4.55 - MAX(0.0, elapsed);
+                    if (remaining < 0.15) remaining = 0.15;
+                    if (remaining > 4.55) remaining = 4.55;
+                    NSUInteger capturedEpoch = self.reloadEpoch;
+                    NSTimeInterval capturedPostAt = self.lastPostChallengeNavAt;
+                    __weak typeof(self) weakSelf = self;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        __strong typeof(weakSelf) strongSelf = weakSelf;
+                        if (!strongSelf) return;
+                        if (strongSelf.reloadEpoch != capturedEpoch || strongSelf.lastPostChallengeNavAt != capturedPostAt) return;
+                        strongSelf.postChallengeNavs = 0;
+                        strongSelf.lastPostChallengeNavAt = 0.0;
+                        if (!strongSelf.sheetVisible || !strongSelf.sheetVC.presentingViewController || strongSelf.loginModeState) return;
+                        if (!strongSelf.lastMainFrameWasCfChallenge || strongSelf.challengeOriginReached || strongSelf.forceStatusMask) return;
+                        if (strongSelf.maskVisibleState) {
+                            if (strongSelf.showingForumConnection || strongSelf.challengeInteractiveRequired) {
+                                strongSelf.maskVisibleState = NO;
+                                [strongSelf applyVisualTheme];
+                            } else if ([strongSelf.maskMessageState isEqualToString:@"正在确认验证结果…"]) {
+                                [strongSelf setVerifyMask:YES dark:strongSelf.maskDarkState message:@"校验连接中…"];
+                            } else {
+                                [strongSelf applyVisualTheme];
+                            }
+                        }
+                    });
                 }
-            } else if (isChallengeRoutePath && http.statusCode == 404) {
-                self.challengeOriginReached = YES;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-                if (gEventReply) {
-                    sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"origin404" }, nil);
-                }
-            } else if (http.statusCode >= 200 && http.statusCode < 400) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-                if (gEventReply) {
-                    sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"forumResponse" }, nil);
-                }
-            } else if (http.statusCode == 404) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
-            } else if (http.statusCode >= 500) {
-                self.challengeOriginReached = NO;
-                [self setVerifyMask:YES dark:self.maskDarkState message:@"站点临时繁忙，请点右上角刷新重试"];
             } else {
-                self.challengeOriginReached = NO;
+                self.challengeInteractiveRequired = NO;
+                if (isChallengeRoutePath && http.statusCode == 404) {
+                    self.challengeOriginReached = YES;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                    if (gEventReply) {
+                        sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"origin404" }, nil);
+                    }
+                } else if (http.statusCode >= 200 && http.statusCode < 400) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                    if (gEventReply) {
+                        sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"forumResponse" }, nil);
+                    }
+                } else if (http.statusCode == 404) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"正在确认验证结果…"];
+                } else if (http.statusCode >= 500) {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = YES;
+                    [self setVerifyMask:YES dark:self.maskDarkState message:@"站点临时繁忙，请点右上角刷新重试"];
+                } else {
+                    self.challengeOriginReached = NO;
+                    self.forceStatusMask = NO;
+                    self.maskVisibleState = NO;
+                    [self applyVisualTheme];
+                }
             }
         }
     }
@@ -1574,8 +1780,10 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.cancelled = NO;
             purgeSharedStorageAuthCookies(NO);
             installNetworkAndLifecycleMonitorsOnce();
-            prepareBridgeCookieStore(dataStore, ^{
-                sendReply(callback, request, @{}, nil);
+            lindoRunWhenWebKitProxyReady(^{
+                prepareBridgeCookieStore(dataStore, ^{
+                    sendReply(callback, request, @{}, nil);
+                });
             });
         } else if ([method isEqualToString:@"resetAccountBrowser"]) {
             [gBrowser invalidate];
@@ -1593,8 +1801,12 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"show"]) {
             gHost.showingForumConnection = [p[@"forumConnection"] boolValue];
-            [gHost show:[p[@"dark"] boolValue] loginMode:[p[@"login"] boolValue]];
-            sendReply(callback, request, @{}, nil);
+            BOOL presented = [gHost show:[p[@"dark"] boolValue] loginMode:[p[@"login"] boolValue]];
+            if (presented) {
+                sendReply(callback, request, @{}, nil);
+            } else {
+                sendReply(callback, request, nil, @"No active iOS view controller to present verification sheet");
+            }
         } else if ([method isEqualToString:@"hide"]) {
             [gHost hide];
             sendReply(callback, request, @{}, nil);
@@ -1609,6 +1821,9 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             BOOL visible = [p[@"visible"] boolValue];
             BOOL dark = p[@"dark"] ? [p[@"dark"] boolValue] : YES;
             NSString *msg = [p[@"message"] isKindOfClass:NSString.class] ? p[@"message"] : @"校验连接中…";
+            if (p[@"originReached"] != nil) {
+                gHost.challengeOriginReached = [p[@"originReached"] boolValue];
+            }
             [gHost setVerifyMask:visible dark:dark message:msg];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"status"]) {
@@ -1616,6 +1831,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 @"cancelled": @(gHost.cancelled),
                 @"loading": @(gHost.web.loading),
                 @"url": gHost.web.URL.absoluteString ?: @"",
+                @"documentPending": @(gHost.documentPending),
                 @"processTerminated": @(gHost.processTerminated),
                 @"origin404": @(gHost.challengeOriginReached),
                 @"interactiveRequired": @(gHost.challengeInteractiveRequired),
@@ -1660,6 +1876,8 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.processTerminated = NO;
             gHost.challengeOriginReached = NO;
             gHost.challengeInteractiveRequired = NO;
+            gHost.forceStatusMask = NO;
+            gHost.documentPending = NO;
             gHost.lastMainFrameHttpStatus = 0;
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;
@@ -1679,30 +1897,39 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                     [gHost attachHiddenWebViewAtSize:CGSizeMake(390, 720)];
                 }
             }
-            lindoLoadProtectedRequest(gHost.web, [NSURLRequest requestWithURL:url],
-                ^(WKNavigation *navigation, NSError *error) {
-                if (navigation) gHost.activeMainNavigation = navigation;
-                if (error && error.code != NSURLErrorCancelled) [gHost failNavigation:error];
-                sendReply(callback, request, error ? nil : @{}, error.localizedDescription);
+            lindoRunWhenWebKitProxyReady(^{
+                lindoLoadProtectedRequest(gHost.web, [NSURLRequest requestWithURL:url],
+                    ^(WKNavigation *navigation, NSError *error) {
+                    if (navigation && !error) {
+                        gHost.activeMainNavigation = navigation;
+                        gHost.documentPending = ![url.absoluteString isEqualToString:@"about:blank"];
+                    } else {
+                        gHost.documentPending = NO;
+                    }
+                    if (error && error.code != NSURLErrorCancelled) [gHost failNavigation:error];
+                    sendReply(callback, request, error ? nil : @{}, error.localizedDescription);
+                });
             });
         } else if ([method isEqualToString:@"evaluate"]) {
             NSString *body = [NSString stringWithFormat:@"return await (%@);", p[@"script"] ?: @"null"];
             BOOL isolated = [p[@"isolated"] boolValue];
             WKContentWorld *world = isolated ? WKContentWorld.defaultClientWorld : WKContentWorld.pageWorld;
-            [gHost.web callAsyncJavaScript:body
-                                 arguments:@{}
-                                   inFrame:nil
-                            inContentWorld:world
-                         completionHandler:^(id result, NSError *error) {
-                NSString *failure = nil;
-                if (error) {
-                    NSString *jsMsg = error.userInfo[@"WKJavaScriptExceptionMessage"];
-                    failure = jsMsg.length > 0
-                        ? [NSString stringWithFormat:@"WebKit JS exception (%@:%ld): %@", error.domain, (long)error.code, jsMsg]
-                        : [NSString stringWithFormat:@"WebKit operation failed (%@:%ld)", error.domain, (long)error.code];
-                }
-                sendReply(callback, request, result, failure);
-            }];
+            lindoRunWhenWebKitProxyReady(^{
+                [gHost.web callAsyncJavaScript:body
+                                     arguments:@{}
+                                       inFrame:nil
+                                inContentWorld:world
+                             completionHandler:^(id result, NSError *error) {
+                    NSString *failure = nil;
+                    if (error) {
+                        NSString *jsMsg = error.userInfo[@"WKJavaScriptExceptionMessage"];
+                        failure = jsMsg.length > 0
+                            ? [NSString stringWithFormat:@"WebKit JS exception (%@:%ld): %@", error.domain, (long)error.code, jsMsg]
+                            : [NSString stringWithFormat:@"WebKit operation failed (%@:%ld)", error.domain, (long)error.code];
+                    }
+                    sendReply(callback, request, result, failure);
+                }];
+            });
         } else if ([method isEqualToString:@"cookies"]) {
             purgeSharedStorageAuthCookies(NO);
             readBridgeCookies(dataStore, ^(NSArray<NSHTTPCookie *> *cookies) {

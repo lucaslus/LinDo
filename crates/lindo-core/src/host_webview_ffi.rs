@@ -39,6 +39,10 @@ thread_local! {
     static IN_WEBVIEW_DISPATCH_CALLBACK: Cell<usize> = const { Cell::new(0) };
 }
 
+pub(crate) fn is_in_webview_dispatch_callback() -> bool {
+    IN_WEBVIEW_DISPATCH_CALLBACK.with(|d| d.get() > 0)
+}
+
 fn executor_slot() -> &'static (Mutex<ExecutorState>, Condvar) {
     WEBVIEW_EXECUTOR.get_or_init(|| {
         (
@@ -113,9 +117,9 @@ pub extern "C" fn lindo_core_register_webview_executor(
     cmd_cb: Option<LindoCoreWebViewCommandCallback>,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Reject re-entrant register/unregister from inside an active `cmd_cb` BEFORE locking so
-        // cross-thread quiesce never deadlocks and the host cannot free a `user_ctx` still in use.
-        if IN_WEBVIEW_DISPATCH_CALLBACK.with(|d| d.get() > 0) {
+        // Reject re-entrant register/unregister from inside ANY active WebView or FFI host callback
+        // BEFORE locking so cross-domain quiesce never deadlocks.
+        if is_in_webview_dispatch_callback() || crate::ffi::is_in_ffi_host_callback() {
             return -4;
         }
         let clearing = cmd_cb.is_none();

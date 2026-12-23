@@ -504,6 +504,10 @@ pub fn get_status_json() -> String {
     serde_json::to_string(&payload).unwrap_or_else(|_| "{\"active\":false}".to_string())
 }
 
+pub fn current_network_handle() -> u64 {
+    net_bind::physical_handle()
+}
+
 fn new_jstring(env: &JNIEnv<'_>, text: &str) -> jstring {
     match env.new_string(text) {
         Ok(s) => s.into_raw(),

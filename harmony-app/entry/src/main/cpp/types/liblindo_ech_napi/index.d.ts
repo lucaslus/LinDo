@@ -30,6 +30,7 @@ export const startCore: (
   onOpenUrl?: (url: string) => void
 ) => number;
 export const invokeCore: (callId: number, cmd: string, argsJson: string) => number;
+export const cancelCore: (callId: number) => number;
 export const setCoreForeground: (active: boolean) => void;
 export const notifyCoreUiActivity: (activityJson: string) => void;
 export const notifyCoreNetworkChanged: (networkSnapshotJson: string) => void;

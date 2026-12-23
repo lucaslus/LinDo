@@ -80,6 +80,16 @@ int32_t lindo_core_invoke(
     const char *args_json_utf8
 );
 
+/**
+ * Best-effort cancellation of an in-flight `lindo_core_invoke(call_id, ...)` task.
+ * Aborts the Rust async task immediately, releases priority/concurrency slots and drops pending
+ * `PENDING_WEBVIEW_CALLS` entries, and best-effort aborts active JS `site_request` / `site_upload`
+ * `AbortController` fetches in the WebView bridge. (`site_fetch_media` and host-side `evaluate`
+ * IPC wrappers settle asynchronously on a best-effort basis.)
+ * Returns `1` if found & cancelled, `0` if already completed/unknown, `-1` if core not started.
+ */
+int32_t lindo_core_cancel(uint64_t call_id);
+
 /** Notifies `lindo-core` of UI foreground/scene visibility and active typing/composer guards. */
 void lindo_core_set_foreground(int32_t active);
 void lindo_core_notify_ui_activity(const char *activity_json_utf8);

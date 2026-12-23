@@ -19,6 +19,7 @@ import {
 } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
+import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../core/network/LindoCoreSyncDispatcher';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import {
@@ -2078,12 +2079,18 @@ export struct WebModalOverlay {
           }
         }
         DiagnosticLogger.info('NETWORK', 'WebModal', 'MainFrame HTTP ' + code.toString() + ' cf=' + cfMitigated + ' epoch=' + this.navEpoch.toString() + ' url=' + reqUrl);
+        if (this.mode === 'verify') {
+          HarmonyLindoWebViewHost.shared().noteMainFrameNavigation(reqUrl, code, isChallengeResp);
+        }
         if (isChallengeResp) {
           ArkWebApiBridge.shared().noteChallengedClearance();
           this.sawChallenge = true;
           this.noChallengePrompted = false;
           this.challengeCount += 1;
           this.noteChallengeResponseObserved();
+          if (this.mode === 'verify' && this.challengeCount >= 2) {
+            HarmonyLindoWebViewHost.shared().noteModalChallengeDetected(true);
+          }
           if (this.challengeCount >= 2) {
             this.revealVerifyCardNow();
           }

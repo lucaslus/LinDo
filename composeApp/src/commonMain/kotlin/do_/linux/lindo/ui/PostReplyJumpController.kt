@@ -977,6 +977,7 @@ internal fun TopicReaderTargetAndHistoryEffects(
         !changingReaderFilter &&
         posts.isNotEmpty() &&
         (targetPostNumber == null || (targetPostNumber <= 1 && !targetPostFooter) || jumpedToTargetFloor)
+    val pendingFloorSlot = remember(topicId) { IntArray(1) }
     LaunchedEffect(topicId, canPersistReadingFloor, readerListState, floorByPostId, posts.firstOrNull()?.postNumber) {
         if (!canPersistReadingFloor) return@LaunchedEffect
         val firstLoadedFloor = posts.firstOrNull()?.postNumber
@@ -999,14 +1000,22 @@ internal fun TopicReaderTargetAndHistoryEffects(
             )
         }.collectLatest { anchorFloor ->
             if (anchorFloor != null && anchorFloor > 0) {
-                TopicLastViewedFloorStore.record(topicId, anchorFloor)
+                pendingFloorSlot[0] = anchorFloor
+                // Debounce BEFORE synchronous JNI `TopicLastViewedFloorStore.record` during inertial flinging.
                 delay(450L)
+                TopicLastViewedFloorStore.record(topicId, anchorFloor)
+                pendingFloorSlot[0] = 0
                 TopicLastViewedFloorStore.flushPendingPersist()
             }
         }
     }
     DisposableEffect(topicId) {
         onDispose {
+            val pending = pendingFloorSlot[0]
+            if (pending > 0) {
+                pendingFloorSlot[0] = 0
+                TopicLastViewedFloorStore.record(topicId, pending)
+            }
             TopicLastViewedFloorStore.flushPendingPersist()
         }
     }
