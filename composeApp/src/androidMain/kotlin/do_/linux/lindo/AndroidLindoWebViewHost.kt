@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    single Android WebView host leases, mask, and modal state
+// Inputs/Events:  show/hide/navigate/evaluate/setCookies
+// Forbidden:      duplicating Rust verify_routing state transitions
+// Log tag:        [webview.android_host]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo
 
 import android.webkit.CookieManager

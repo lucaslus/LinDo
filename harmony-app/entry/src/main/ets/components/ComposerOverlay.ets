@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    composer draft/preview/image/mention state
+// Inputs/Events:  ComposerOverlay props
+// Forbidden:      auto-retrying unconfirmed post submissions
+// Log tag:        [harmony.composer]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { ChatToolSheet } from '../ui/ChatComposerToolsSheet';
 import { fileIo } from '@kit.CoreFileKit';

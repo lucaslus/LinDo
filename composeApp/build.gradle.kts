@@ -116,9 +116,6 @@ android {
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
-        }
     }
 
     signingConfigs {
@@ -150,12 +147,19 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // Keep x86_64 strictly on Debug builds for local emulators; AGP unions defaultConfig
+            // abiFilters with buildType abiFilters, so placing x86_64 in defaultConfig would leak
+            // ~8.7 MiB of unused x86_64 .so files into arm64 Release APKs.
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+        }
         getByName("release") {
             isMinifyEnabled = false
             // 复用 debug 签名以便直接覆盖升级现有安装，同时获得 Release 模式下的 ART AOT 编译与 Compose 高帧率跳过优化（消除 Debug 模式 3~5 倍的列表重组开销）
             signingConfig = signingConfigs.getByName("debug")
             ndk {
-                abiFilters.clear()
                 abiFilters += "arm64-v8a"
             }
         }

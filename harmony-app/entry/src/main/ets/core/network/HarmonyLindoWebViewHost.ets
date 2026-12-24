@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    single ArkWeb controller leases, exclusive flow count, modal state
+// Inputs/Events:  show/hide/navigate/evaluate/setCookies
+// Forbidden:      allowing background fetchBinaryOnce during active /challenge
+// Log tag:        [harmony.webview_host]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';

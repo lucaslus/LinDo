@@ -2,14 +2,36 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+function readDirConcat(dir: string, exts: string[]): string {
+  if (!fs.existsSync(dir)) return "";
+  return fs
+    .readdirSync(dir)
+    .filter((f) => exts.some((ext) => f.endsWith(ext)))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(dir, f), "utf8"))
+    .join("\n");
+}
+
 const ROOT = path.resolve(__dirname, "../..");
-const BRIDGE_RS = fs.readFileSync(path.join(ROOT, "../crates/lindo-core/src/bridge.rs"), "utf8");
-const MACOS_BRIDGE_M = fs.readFileSync(
-  path.join(ROOT, "src-tauri/native/macos_webkit_bridge.m"),
-  "utf8"
-);
-const LIB_RS = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");
-const APP_TSX = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
+const BRIDGE_RS = readDirConcat(path.join(ROOT, "../crates/lindo-core/src/bridge"), [".rs"]);
+const MACOS_BRIDGE_M = [
+  fs.readFileSync(path.join(ROOT, "src-tauri/native/macos_webkit_bridge.m"), "utf8"),
+  readDirConcat(path.join(ROOT, "src-tauri/native/macos"), [".m", ".h"]),
+].join("\n");
+const LIB_RS = [
+  fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8"),
+  readDirConcat(path.join(ROOT, "src-tauri/src/commands"), [".rs"]),
+  readDirConcat(path.join(ROOT, "src-tauri/src/attachments"), [".rs"]),
+  fs.existsSync(path.join(ROOT, "src-tauri/src/deeplink.rs"))
+    ? fs.readFileSync(path.join(ROOT, "src-tauri/src/deeplink.rs"), "utf8")
+    : "",
+].join("\n");
+const APP_TSX = [
+  fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8"),
+  readDirConcat(path.join(ROOT, "src/hooks"), [".ts", ".tsx"]),
+  readDirConcat(path.join(ROOT, "src/state"), [".ts", ".tsx"]),
+  readDirConcat(path.join(ROOT, "src/components/overlays"), [".ts", ".tsx"]),
+].join("\n");
 
 function extractNeutralizeJs(): string {
   const match = BRIDGE_RS.match(

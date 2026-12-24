@@ -38,12 +38,28 @@ const hostRustInvoker = (cmd, argsJson) => {
 lib.default = hostLindoCoreAddon
 load('core/site/LinuxDoEmojiCatalog')
 load('core/model/LinuxDoModels')
+load('ui/layout/ScrollPhysics')
+load('ui/layout/LayoutMetrics')
+load('core/storage/SessionModels')
+load('core/network/bridge/BridgeTypes')
+load('core/network/discourse/DiscourseClientModels')
+load('core/network/discourse/DiscourseMappers')
+load('core/network/discourse/TopicBookmarkIdCache')
+load('core/network/discourse/AvatarCache')
+load('core/network/discourse/UploadShortUrlResolver')
+load('core/network/discourse/NotificationReadQueue')
+load('core/network/discourse/NotificationService')
+load('core/network/discourse/SearchService')
+load('core/network/discourse/AuthExchangeService')
 const { LindoCoreSyncDispatcher: HostCoreSync } = load('core/network/LindoCoreSyncDispatcher')
 HostCoreSync.registerInvoker(hostRustInvoker)
 load('core/network/LindoCoreBridge')
 load('core/network/LindoDiscourseClient')
 load('core/network/WebBridgeContract')
 load('core/network/HarmonyLindoWebViewHost')
+load('core/network/policy/PolicyFallbackAdapters')
+load('core/network/bridge/CookieJarGateway')
+load('core/network/bridge/ChallengeLoopHint')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
 const {DiscourseClient:C}=load('core/network/DiscourseClient')
@@ -170,6 +186,11 @@ async function verifyProtectedStorage() {
       }
     })
   }
+  load('core/storage/PreferenceBackend')
+  load('core/storage/PreferencesStore')
+  load('core/storage/ReadingHistoryStore')
+  load('core/storage/LocalDraftStore')
+  load('core/storage/AccountVault')
   const {SessionStore:S, LocalDraftEntry, accountCookieSnapshot} = load('core/storage/SessionStore')
   assert.equal(accountCookieSnapshot('cf_clearance=old; _t=t==; _forum_session=f; other=no'), '_t=t==; _forum_session=f')
   assert.equal(accountCookieSnapshot('_t=; _forum_session=  ; another_t=bad'), '')
@@ -240,7 +261,7 @@ async function verifyAccountIsolation(S) {
     b.reloadOriginDocument=noop
     return {...env,jar}
   }
-  const detail=read('pages/TopicDetailView')
+  const detail=read('pages/topic/TopicTimingsQueue')
   const {TopicTimingsQueue:q}=load('queue',
     'import {NetworkPolicyEngine,DiscourseClient,ArkWebApiBridge,DiagnosticLogger} from "net";'+
     part(detail,'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings('))
@@ -673,8 +694,9 @@ function verifyFoldedReaderActions() {
 }
 
 function verifyLoginRoutes() {
+  load('auth/QrAndOAuthFlowCoordinator')
   const index=read('pages/Index')
-  const {Login}=load('login routes','import { SessionStore } from "api"; export class Login {'+
+  const {Login}=load('login routes','import { SessionStore, QrAndOAuthFlowCoordinator } from "api"; export class Login {'+
     part(index,'  private openQrLoginModal(', '  private copyQrGeneratedUri(')+'}')
   const results=[]
   const original=lib.SessionStore
@@ -2058,7 +2080,7 @@ async function repro(){
   {
     const {TopicTimingsQueue:queue,TopicDetailView:Clock}=load('reading clock',
       'import {NetworkPolicyEngine, DiscourseClient, ArkWebApiBridge, DiagnosticLogger, ReaderDwellReadTracker} from "net";'+
-      part(detail,'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings(')+
+      part(read('pages/topic/TopicTimingsQueue'),'class ConsolidatedTimingBatch {','export function clearPendingTopicTimings(')+
       'export class TopicDetailView { '+
       part(detail,'  private static readonly MIN_RUSH_FLUSH_GAP_MS:', '  private static readonly LIVE_POLL_')+
       part(detail,'  private onAppForegroundChanged()', '  private normalizeFilterModeInput(')+
@@ -2296,6 +2318,11 @@ async function verifyLoginStabilityAndRoutingV1171() {
     add: async attrs => { assets.set(alias(attrs), attrs) },
     remove: async attrs => assets.delete(alias(attrs))
   }
+  load('core/storage/PreferenceBackend')
+  load('core/storage/PreferencesStore')
+  load('core/storage/ReadingHistoryStore')
+  load('core/storage/LocalDraftStore')
+  load('core/storage/AccountVault')
   const { SessionStore: S, SavedAccountEntry } = load('core/storage/SessionStore')
   S.pref = prefs
   await S.initializeVault(prefs)

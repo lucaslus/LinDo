@@ -1,10 +1,25 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+function readDirConcat(dirUrl: URL, exts: string[]): string {
+  if (!existsSync(dirUrl)) return "";
+  return readdirSync(dirUrl)
+    .filter((f) => exts.some((ext) => f.endsWith(ext)))
+    .sort()
+    .map((f) => readFileSync(new URL(`${f}`, dirUrl), "utf8"))
+    .join("\n");
+}
+
 const plist = readFileSync(new URL("../../src-tauri/Info.plist", import.meta.url), "utf8");
-const native = readFileSync(new URL("../../src-tauri/native/macos_webkit_bridge.m", import.meta.url), "utf8");
-const setup = readFileSync(new URL("../../src-tauri/src/lib.rs", import.meta.url), "utf8");
+const native = [
+  readFileSync(new URL("../../src-tauri/native/macos_webkit_bridge.m", import.meta.url), "utf8"),
+  readDirConcat(new URL("../../src-tauri/native/macos/", import.meta.url), [".m", ".h"]),
+].join("\n");
+const setup = [
+  readFileSync(new URL("../../src-tauri/src/lib.rs", import.meta.url), "utf8"),
+  readDirConcat(new URL("../../src-tauri/src/commands/", import.meta.url), [".rs"]),
+].join("\n");
 
 describe("macOS ECH trust boundaries", () => {
   it("limits the ATS exceptions to domains terminated by the local gateway", () => {

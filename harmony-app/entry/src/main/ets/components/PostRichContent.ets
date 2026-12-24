@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    none (cooked HTML rich content renderer)
+// Inputs/Events:  PostRichContent segments
+// Forbidden:      direct network fetches bypassing ArkWebApiBridge
+// Log tag:        [harmony.rich_content]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { pasteboard } from '@kit.BasicServicesKit';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { FeatureLinks } from '../core/links/FeatureLinks';

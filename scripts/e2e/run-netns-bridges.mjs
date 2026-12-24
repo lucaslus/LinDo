@@ -17,7 +17,7 @@ function extract(file, start, end) {
   assert(body && body.includes("fetch("), "Missing production bridge template in " + file);
   return body;
 }
-const desktop = extract("crates/lindo-core/src/bridge.rs",
+const desktop = extract("crates/lindo-core/src/bridge/js_transport.rs",
   'pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"', '"#;');
 const android = extract("composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/AndroidWebViewBridgeContract.kt",
   'internal val ANDROID_HTTP_BRIDGE_TEMPLATE_JS: String = """', '""".trimIndent()');

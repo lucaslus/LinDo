@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    Connect report parsing & activity classification
+// Inputs/Events:  parseConnectHtml, fetchConnectReport
+// Forbidden:      UI rendering or auth mutation
+// Log tag:        [connect.activity_engine]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.core.connect
 
 import androidx.compose.runtime.getValue

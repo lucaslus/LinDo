@@ -1,10 +1,10 @@
 import { it, expect, vi, afterEach } from "vitest";
 import fs from "node:fs";
 const source = fs.readFileSync(
-  "../composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt",
+  "../composeApp/src/androidMain/kotlin/do_/linux/lindo/webview/ApiWebViewHostController.kt",
   "utf8",
 );
-const js = source.split('private val installBinaryBridgeHelperJs = """')[1].split('""".trimIndent()')[0];
+const js = source.split('internal val installBinaryBridgeHelperJs = """')[1].split('""".trimIndent()')[0];
 const window: any = { location: { origin: "https://linux.do" } };
 let invoke: () => Promise<void>, requests: ReturnType<typeof vi.fn>, result: ReturnType<typeof vi.fn>;
 function start(mock: (...args: any[]) => Promise<any>) {

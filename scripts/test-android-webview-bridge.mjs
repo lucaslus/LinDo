@@ -326,9 +326,9 @@ test('Cloudflare 403 challenge on /session/csrf.json never poisons foreground Li
 for (const blockedAt of ['csrf', 'target']) {
   test('multipart challenge identifies ' + blockedAt + ' without replaying the upload', async () => {
     const source = readFileSync(
-      new URL('../composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt', import.meta.url), 'utf8'
+      new URL('../composeApp/src/androidMain/kotlin/do_/linux/lindo/UploadBridgeChannel.kt', import.meta.url), 'utf8'
     );
-    const js = source.split('private suspend fun uploadOnce(')[1].split('val jsCode = """')[1]
+    const js = source.split('internal suspend fun MainActivity.uploadOnce(')[1].split('val jsCode = """')[1]
       .split('""".trimIndent()')[0]
       .replaceAll('$reqIdQuoted', '"test-id"')
       .replaceAll('$uploadTypeQuoted', '"composer"')

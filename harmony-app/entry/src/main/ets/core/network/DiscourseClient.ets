@@ -1,3 +1,4 @@
+// DO NOT ADD LOGIC: thin Discourse client facade delegating caches/services to ./discourse/*.
 import { MarkdownUploadController } from '../compose/ComposerUploadGuard';
 import { LindoCoreSyncDispatcher } from './LindoCoreBridge';
 import {
@@ -66,743 +67,145 @@ import { ArkWebApiBridge } from './ArkWebApiBridge';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
 import { BridgeHttpResponse, WebBridgeContract } from './WebBridgeContract';
 
-export interface TimingsSendResult {
-  ok: boolean;
-  rateLimited: boolean;
-  challengeRequired: boolean;
-  retryAfterMs: number;
-  transientError: boolean;
-}
-
-export class RawPostEditSnapshot {
-  raw: string = '';
-  postNumber: number = 0;
-  topicId: number = 0;
-
-  constructor(raw: string = '', postNumber: number = 0, topicId: number = 0) {
-    this.raw = raw;
-    this.postNumber = postNumber;
-    this.topicId = topicId;
-  }
-}
-
-export class UserSummaryStats {
-  daysVisited: number = 0;
-  timeReadSecs: number = 0;
-  topicsEntered: number = 0;
-  postsReadCount: number = 0;
-  likesReceived: number = 0;
-  likesGiven: number = 0;
-  topicCount: number = 0;
-  postCount: number = 0;
-  solvedCount: number = 0;
-}
-
-export class ApiResult<T> {
-  ok: boolean;
-  data: T | null;
-  status: number;
-  errorMessage: string;
-  challengeRequired: boolean;
-  authRequired: boolean;
-
-  constructor(
-    ok: boolean,
-    data: T | null,
-    status: number,
-    errorMessage: string = '',
-    challengeRequired: boolean = false,
-    authRequired: boolean = false
-  ) {
-    this.ok = ok;
-    this.data = data;
-    this.status = status;
-    this.errorMessage = errorMessage;
-    this.challengeRequired = challengeRequired;
-    this.authRequired = authRequired;
-  }
-}
-
-export class DraftLookup {
-  sequence: number = 0;
-  item: CloudDraftItem | null = null;
-}
-
-export class FeedPageResult {
-  topics: TopicSummary[] = [];
-  hasMore: boolean = false;
-  nextPage: number = 0;
-}
-
-export class NotificationPageResult {
-  items: NotificationItem[] = [];
-  nextPageUrl: string = '';
-}
-
-export class GlobalSearchBundle {
-  users: TopicUser[] = [];
-  tags: string[] = [];
-  tagItems: SearchTagItem[] = [];
-  hits: SearchHitItem[] = [];
-  hasMorePosts: boolean = false;
-}
-
-export class UploadMediaResult {
-  uploadId: number = 0;
-  shortUrl: string = '';
-  url: string = '';
-  originalFilename: string = '';
-  width: number = 0;
-  height: number = 0;
-  humanFilesize: string = '';
-}
-
-class CustomRangeTopCacheEntry {
-  cachedAtMs: number;
-  page: FeedPageResult;
-
-  constructor(cachedAtMs: number, page: FeedPageResult) {
-    this.cachedAtMs = cachedAtMs;
-    this.page = page;
-  }
-}
-
-export function buildCustomRangeTopSearchQuery(
-  afterDate: string,
-  beforeDate: string,
-  orderBy: string = 'likes',
-  categorySlug: string = '',
-  tag: string = ''
-): string {
-  if (LindoCoreSyncDispatcher.hasInvoker()) {
-    return LindoDiscourseClient.buildCustomRangeQuery(afterDate, beforeDate, orderBy, categorySlug, tag);
-  }
-  const isoRe: RegExp = /^\d{4}-\d{2}-\d{2}$/;
-  const cleanAfter: string = afterDate.trim();
-  const cleanBefore: string = beforeDate.trim();
-  if (!isoRe.test(cleanAfter) || !isoRe.test(cleanBefore)) {
-    throw new Error('日期格式需为 YYYY-MM-DD');
-  }
-  const effectiveAfter: string = cleanAfter <= cleanBefore ? cleanAfter : cleanBefore;
-  const effectiveBefore: string = cleanAfter <= cleanBefore ? cleanBefore : cleanAfter;
-  const rawOrder: string = orderBy.trim().toLowerCase();
-  const cleanOrder: string = (rawOrder === 'views' || rawOrder === 'posts') ? rawOrder : 'likes';
-  let out: string = 'in:first after:' + effectiveAfter + ' before:' + effectiveBefore + ' order:' + cleanOrder;
-  const cat: string = categorySlug.trim().replace(/^\/+|\/+$/g, '');
-  if (cat.length > 0) {
-    out += ' category:' + cat;
-  }
-  const cleanTag: string = tag.trim().replace(/^#+/, '').trim();
-  if (cleanTag.length > 0) {
-    out += ' tags:' + cleanTag;
-  }
-  return out;
-}
-
-/**
- * LINUX DO / Discourse API 客户端（全链路经 `ArkWebApiBridge` 同源发出）。
- */
-export class TagChoices {
-  browseOptions: SearchTagItem[] = [];
-  tags: string[] = [];
-  disabled: string[] = [];
-  disabledReasons: string[] = [];
-  requiredGroup: string = '';
-  forbiddenMessage: string = '';
-  maxTags: number = 5;
-
-  ruleHint(): string {
-    if (this.forbiddenMessage.length > 0) {
-      return this.forbiddenMessage;
-    }
-    return this.requiredGroup.length > 0 ? '请从「' + this.requiredGroup + '」选择必填标签' : '';
-  }
-}
-
-class SearchEntry<T> {
-  value: T;
-  expires: number;
-
-  constructor(value: T, ttl: number) {
-    this.value = value;
-    this.expires = Date.now() + ttl;
-  }
-}
-
-class SearchCache<T> {
-  private entries: Map<string, SearchEntry<T>> = new Map<string, SearchEntry<T>>();
-
-  get(key: string): T | undefined {
-    const entry = this.entries.get(key);
-    if (entry && entry.expires > Date.now()) {
-      return entry.value;
-    }
-    this.entries.delete(key);
-    return undefined;
-  }
-
-  put(key: string, value: T, ttl: number): void {
-    if (this.entries.size >= 40) {
-      const oldest = this.entries.keys().next();
-      if (!oldest.done) {
-        this.entries.delete(oldest.value);
-      }
-    }
-    this.entries.set(key, new SearchEntry<T>(value, ttl));
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
-}
+import {
+  ApiResult,
+  buildCustomRangeTopSearchQuery,
+  CustomRangeTopCacheEntry,
+  SearchCache,
+  DraftLookup,
+  FeedPageResult,
+  GlobalSearchBundle,
+  NotificationPageResult,
+  RawPostEditSnapshot,
+  TagChoices,
+  TimingsSendResult,
+  UploadMediaResult,
+  UserSummaryStats
+} from './discourse/DiscourseClientModels';
+import { DiscourseMappers } from './discourse/DiscourseMappers';
+import { TopicBookmarkIdCache } from './discourse/TopicBookmarkIdCache';
+import { AvatarCache } from './discourse/AvatarCache';
+import { UploadShortUrlResolver } from './discourse/UploadShortUrlResolver';
+import { NotificationReadQueue } from './discourse/NotificationReadQueue';
+import { NotificationService } from './discourse/NotificationService';
+import { SearchService } from './discourse/SearchService';
+import { AuthExchangeService } from './discourse/AuthExchangeService';
+export {
+  ApiResult,
+  buildCustomRangeTopSearchQuery,
+  DraftLookup,
+  FeedPageResult,
+  GlobalSearchBundle,
+  NotificationPageResult,
+  RawPostEditSnapshot,
+  TagChoices,
+  TimingsSendResult,
+  UploadMediaResult,
+  UserSummaryStats
+} from './discourse/DiscourseClientModels';
 
 export class DiscourseClient {
-  private static readonly tagPermissions = new SearchCache<boolean>();
-  private static readonly tagSearchCache = new SearchCache<TagChoices>();
   private static readonly searchPostCache = new SearchCache<PostItem>();
-  private static readonly fullSearchCache = new SearchCache<GlobalSearchBundle>();
   private static readonly readHistoryPageZero = new SearchCache<FeedPageResult>();
   private static readonly pendingReadHistory = new Map<string, Promise<ApiResult<FeedPageResult>>>();
   private static readonly BASE_URL: string = 'https://linux.do';
-  private static readonly MAX_LOCAL_READ_NOTIF_IDS: number = 1000;
-  private static readonly MAX_USER_AVATAR_CACHE: number = 500;
-  private static readonly MAX_TOPIC_BOOKMARK_CACHE: number = 300;
-  private static readonly MAX_SINGLE_POST_CACHE: number = 500;
+  private static base64Helper: util.Base64Helper = new util.Base64Helper();
   private static readonly MAX_CUSTOM_TOP_CACHE: number = 60;
   private static readonly CUSTOM_TOP_RANGE_CACHE_TTL_MS: number = 5 * 60_000;
-  private static readonly MAX_NO_AVATAR_CACHE: number = 256;
-  private static readonly MAX_SHORT_URL_CACHE: number = 400;
-  private static readonly SHORT_UPLOAD_PATH_RE: RegExp =
-    /^https?:\/\/(?:www\.)?linux\.do\/uploads\/short-url\/([A-Za-z0-9_.-]+)(?:[?#].*)?$/i;
-  private static readonly SHORT_UPLOAD_TOKEN_RE: RegExp = /^[A-Za-z0-9_.-]+$/;
-  private static readonly NO_AVATAR_TTL_MS: number = 8_000;
-  private static readonly MAX_AVATAR_CONCURRENCY: number = 2;
   public static readonly AUTHOR_FEEDBACK_USERNAME: string = 'jedilus';
-  private static readonly POST_FLOOR_READABLE_NOTIF_TYPES: Set<number> = new Set<number>([
-    1, 2, 3, 6, 9, 15, 17, 36, 37, 38, 801, 802
-  ]);
   private static categoryCache: Map<number, CategoryMeta> = new Map<number, CategoryMeta>();
   private static followFeedCursors: Map<string, string> = new Map<string, string>();
-  private static userAvatarCache: Map<string, string> = new Map<string, string>();
-  private static inFlightAvatarJobs: Map<string, Promise<string>> = new Map<string, Promise<string>>();
-  private static avatarActivePermits: number = 0;
-  private static avatarPermitWaiters: Array<() => void> = [];
-  private static noAvatarUntil: Map<string, number> = new Map<string, number>();
-  private static uploadShortUrlCache: Map<string, string> = new Map<string, string>();
-  private static inFlightShortUrlLookups: Map<string, Promise<string>> = new Map<string, Promise<string>>();
-  private static topicBookmarkIdCache: Map<number, number> = new Map<number, number>();
-  private static singlePostByFloorCache: Map<string, PostItem> = new Map<string, PostItem>();
   private static customRangeTopCache: Map<string, CustomRangeTopCacheEntry> = new Map<string, CustomRangeTopCacheEntry>();
-  private static locallyReadNotifIds: Set<number> = new Set<number>();
-  private static pendingMarkReadQueue: number[] = [];
-  private static pendingMarkReadSet: Set<number> = new Set<number>();
-  private static markReadDraining: boolean = false;
-  private static markReadNotBefore: number = 0;
-  private static markReadTimer: number = -1;
-  private static markReadEpoch: number = 0;
+  static get pendingMarkReadQueue(): number[] { return NotificationReadQueue.pendingMarkReadQueue; }
   private static topicReadFloorListener: ((topicId: number, maxFloor: number) => void) | null = null;
-  private static base64Helper: util.Base64Helper = new util.Base64Helper();
 
   static setTopicReadFloorListener(listener: ((topicId: number, maxFloor: number) => void) | null): void {
     DiscourseClient.topicReadFloorListener = listener;
   }
 
   static getCachedTopicBookmarkId(topicId: number): number {
-    return DiscourseClient.topicBookmarkIdCache.get(topicId) ?? 0;
+    return TopicBookmarkIdCache.get(topicId);
   }
 
   private static putTopicBookmarkId(topicId: number, bookmarkId: number): void {
-    if (topicId <= 0 || bookmarkId <= 0) {
-      return;
-    }
-    if (DiscourseClient.topicBookmarkIdCache.has(topicId)) {
-      DiscourseClient.topicBookmarkIdCache.delete(topicId);
-    } else if (DiscourseClient.topicBookmarkIdCache.size >= DiscourseClient.MAX_TOPIC_BOOKMARK_CACHE) {
-      const oldest: number | undefined = DiscourseClient.topicBookmarkIdCache.keys().next().value;
-      if (oldest !== undefined) {
-        DiscourseClient.topicBookmarkIdCache.delete(oldest);
-      }
-    }
-    DiscourseClient.topicBookmarkIdCache.set(topicId, bookmarkId);
+    TopicBookmarkIdCache.put(topicId, bookmarkId);
   }
 
   private static removeTopicBookmarkIdByBookmarkId(bookmarkId: number): void {
-    if (bookmarkId <= 0) {
-      return;
-    }
-    const keysToDelete: number[] = [];
-    DiscourseClient.topicBookmarkIdCache.forEach((val: number, key: number) => {
-      if (val === bookmarkId) {
-        keysToDelete.push(key);
-      }
-    });
-    for (let i = 0; i < keysToDelete.length; i++) {
-      DiscourseClient.topicBookmarkIdCache.delete(keysToDelete[i]);
-    }
+    TopicBookmarkIdCache.removeByBookmarkId(bookmarkId);
   }
 
   static clearAccountScopedCaches(): void {
-    DiscourseClient.tagPermissions.clear();
-    DiscourseClient.tagSearchCache.clear();
-    DiscourseClient.fullSearchCache.clear();
+    SearchService.clearCaches();
     DiscourseClient.readHistoryPageZero.clear();
     DiscourseClient.pendingReadHistory.clear();
     DiscourseClient.searchPostCache.clear();
     DiscourseClient.categoryCache.clear();
     DiscourseClient.followFeedCursors.clear();
-    DiscourseClient.topicBookmarkIdCache.clear();
-    DiscourseClient.singlePostByFloorCache.clear();
+    TopicBookmarkIdCache.clear();
     DiscourseClient.customRangeTopCache.clear();
-    DiscourseClient.noAvatarUntil.clear();
-    DiscourseClient.locallyReadNotifIds.clear();
-    DiscourseClient.pendingMarkReadQueue = [];
-    DiscourseClient.pendingMarkReadSet.clear();
-    DiscourseClient.markReadEpoch += 1;
-    DiscourseClient.markReadNotBefore = 0;
-    if (DiscourseClient.markReadTimer >= 0) {
-      clearTimeout(DiscourseClient.markReadTimer);
-      DiscourseClient.markReadTimer = -1;
-    }
+    AvatarCache.clearNegative();
+    NotificationReadQueue.clear();
     ChatRuntimeStore.clear();
   }
 
   private static putSinglePostCache(topicId: number, post: PostItem): void {
-    if (topicId <= 0 || post.postNumber <= 0) {
-      return;
-    }
-    const key: string = topicId.toString() + ':' + post.postNumber.toString();
-    if (DiscourseClient.singlePostByFloorCache.has(key)) {
-      DiscourseClient.singlePostByFloorCache.delete(key);
-    } else if (DiscourseClient.singlePostByFloorCache.size >= DiscourseClient.MAX_SINGLE_POST_CACHE) {
-      const oldest: string | undefined = DiscourseClient.singlePostByFloorCache.keys().next().value;
-      if (oldest !== undefined) {
-        DiscourseClient.singlePostByFloorCache.delete(oldest);
-      }
-    }
-    DiscourseClient.singlePostByFloorCache.set(key, post);
+    TopicBookmarkIdCache.putSinglePost(topicId, post);
   }
 
   static getCachedSinglePostByNumber(topicId: number, postNumber: number): PostItem | null {
-    if (topicId <= 0 || postNumber <= 0) {
-      return null;
-    }
-    return DiscourseClient.singlePostByFloorCache.get(topicId.toString() + ':' + postNumber.toString()) ?? null;
-  }
-
-  private static cleanAvatarUsername(username: string): string {
-    const trimmed: string = username.trim();
-    return trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed;
+    return TopicBookmarkIdCache.getSinglePost(topicId, postNumber);
   }
 
   static cacheUserAvatar(username: string, avatarTemplate: string): void {
-    const key: string = DiscourseClient.cleanAvatarUsername(username).toLowerCase();
-    const tpl: string = avatarTemplate.trim();
-    if (key.length === 0 || tpl.length === 0 || key === 'system' || key === 'linux do') {
-      return;
-    }
-    if (DiscourseClient.userAvatarCache.has(key)) {
-      DiscourseClient.userAvatarCache.delete(key);
-    } else if (DiscourseClient.userAvatarCache.size >= DiscourseClient.MAX_USER_AVATAR_CACHE) {
-      const oldestKey: string | undefined = DiscourseClient.userAvatarCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        DiscourseClient.userAvatarCache.delete(oldestKey);
-      }
-    }
-    DiscourseClient.userAvatarCache.set(key, tpl);
+    AvatarCache.cache(username, avatarTemplate);
   }
 
   static getCachedUserAvatar(username: string): string {
-    const key: string = DiscourseClient.cleanAvatarUsername(username).toLowerCase();
-    if (key.length === 0) {
-      return '';
-    }
-    return DiscourseClient.userAvatarCache.get(key) ?? '';
-  }
-
-  private static extractUsernameFromAvatarTemplate(tpl: string): string {
-    const clean: string = tpl.trim();
-    if (clean.length === 0) {
-      return '';
-    }
-    const m: RegExpExecArray | null = /\/user_avatar\/[^/]+\/([^/]+)\//i.exec(clean);
-    if (m === null) {
-      return '';
-    }
-    const candidate: string = (m[1] ?? '').trim();
-    return candidate.length > 0 ? candidate : '';
-  }
-
-  private static markNoAvatarNegative(key: string, nowMs: number): void {
-    if (DiscourseClient.noAvatarUntil.has(key)) {
-      DiscourseClient.noAvatarUntil.delete(key);
-    } else if (DiscourseClient.noAvatarUntil.size >= DiscourseClient.MAX_NO_AVATAR_CACHE) {
-      const oldest: string | undefined = DiscourseClient.noAvatarUntil.keys().next().value;
-      if (oldest !== undefined) {
-        DiscourseClient.noAvatarUntil.delete(oldest);
-      }
-    }
-    DiscourseClient.noAvatarUntil.set(key, nowMs + DiscourseClient.NO_AVATAR_TTL_MS);
-  }
-
-  private static acquireAvatarPermit(): Promise<void> {
-    if (DiscourseClient.avatarActivePermits < DiscourseClient.MAX_AVATAR_CONCURRENCY) {
-      DiscourseClient.avatarActivePermits += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve: () => void) => {
-      DiscourseClient.avatarPermitWaiters.push(() => {
-        DiscourseClient.avatarActivePermits += 1;
-        resolve();
-      });
-    });
-  }
-
-  private static releaseAvatarPermit(): void {
-    DiscourseClient.avatarActivePermits = Math.max(0, DiscourseClient.avatarActivePermits - 1);
-    if (
-      DiscourseClient.avatarActivePermits < DiscourseClient.MAX_AVATAR_CONCURRENCY &&
-      DiscourseClient.avatarPermitWaiters.length > 0
-    ) {
-      const next: (() => void) | undefined = DiscourseClient.avatarPermitWaiters.shift();
-      if (next !== undefined) {
-        next();
-      }
-    }
+    return AvatarCache.get(username);
   }
 
   static normalizeShortUploadKey(rawUrl: string): string {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return LindoDiscourseClient.normalizeShortUploadKey(rawUrl);
-    }
-    const trimmed: string = rawUrl.trim();
-    if (trimmed.length === 0) {
-      return '';
-    }
-    if (trimmed.toLowerCase().startsWith('upload://')) {
-      const cleanToken: string = trimmed.slice('upload://'.length).replace(/^\/+/, '').split('?')[0].split('#')[0];
-      return DiscourseClient.SHORT_UPLOAD_TOKEN_RE.test(cleanToken) ? ('upload://' + cleanToken) : '';
-    }
-    const m: RegExpExecArray | null = DiscourseClient.SHORT_UPLOAD_PATH_RE.exec(trimmed);
-    if (m === null) {
-      return '';
-    }
-    return 'upload://' + (m[1] ?? '');
+    return UploadShortUrlResolver.normalizeShortUploadKey(rawUrl);
   }
 
-  private static resolveUploadTargetUrl(rawTarget: string): string {
-    const t: string = rawTarget.trim();
-    if (t.length === 0) {
-      return '';
-    }
-    if (t.startsWith('//')) {
-      return 'https:' + t;
-    }
-    if (t.startsWith('/')) {
-      return DiscourseClient.BASE_URL + t;
-    }
-    if (/^http:\/\/(?:www\.)?linux\.do\//i.test(t)) {
-      return t.replace(/^http:\/\//i, 'https://');
-    }
-    return t;
+  static resolveUploadShortUrl(rawUrl: string): Promise<string> {
+    return UploadShortUrlResolver.resolve(rawUrl, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  private static putBoundedShortUrl(shortKey: string, fullUrl: string): void {
-    if (shortKey.length === 0 || fullUrl.length === 0) {
-      return;
-    }
-    if (DiscourseClient.uploadShortUrlCache.has(shortKey)) {
-      DiscourseClient.uploadShortUrlCache.delete(shortKey);
-    } else if (DiscourseClient.uploadShortUrlCache.size >= DiscourseClient.MAX_SHORT_URL_CACHE) {
-      const oldest: string | undefined = DiscourseClient.uploadShortUrlCache.keys().next().value;
-      if (oldest !== undefined) {
-        DiscourseClient.uploadShortUrlCache.delete(oldest);
-      }
-    }
-    DiscourseClient.uploadShortUrlCache.set(shortKey, fullUrl);
-  }
-
-  static async resolveUploadShortUrl(rawUrl: string): Promise<string> {
-    const shortKey: string = DiscourseClient.normalizeShortUploadKey(rawUrl);
-    if (shortKey.length === 0) {
-      return '';
-    }
-    const cached: string | undefined = DiscourseClient.uploadShortUrlCache.get(shortKey);
-    if (cached !== undefined && cached.length > 0) {
-      return cached;
-    }
-    const nowMs: number = Date.now();
-    if (
-      !ArkWebApiBridge.shared().hasAuthCookie() ||
-      NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
-      NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(nowMs) ||
-      DiscourseClient.getCfBlockUntilMs() > nowMs ||
-      ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() ||
-      ArkWebApiBridge.shared().isVerifyingOrHasInFlightForeground()
-    ) {
-      return '';
-    }
-    const existing: Promise<string> | undefined = DiscourseClient.inFlightShortUrlLookups.get(shortKey);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const expectedGen: number = ArkWebApiBridge.shared().getSessionGen();
-    const job: Promise<string> = (async (): Promise<string> => {
-      try {
-        const params: Record<string, Object> = {};
-        params['shortUrls'] = [shortKey];
-        params['singleAttempt'] = true;
-        params['background'] = true;
-        const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_upload_short_urls', params);
-        if (!res.ok) {
-          return '';
-        }
-        const root: Record<string, Object> | null = asRecord(res.data);
-        const resolvedRec: Record<string, Object> | null = asRecord(root !== null ? root['resolved'] : null);
-        if (resolvedRec === null) {
-          return '';
-        }
-        let resolvedForCaller: string = '';
-        const keys: string[] = Object.keys(resolvedRec);
-        for (let i = 0; i < keys.length; i++) {
-          const sUrl: string = keys[i];
-          const fullUrl: string = readStr(resolvedRec, sUrl, '').trim();
-          if (fullUrl.length > 0 && ArkWebApiBridge.shared().getSessionGen() === expectedGen) {
-            DiscourseClient.putBoundedShortUrl(sUrl, fullUrl);
-            if (sUrl === shortKey) {
-              resolvedForCaller = fullUrl;
-            }
-          }
-        }
-        return resolvedForCaller;
-      } catch (_err) {
-        return '';
-      }
-    })().finally(() => {
-      if (DiscourseClient.inFlightShortUrlLookups.get(shortKey) === job) {
-        DiscourseClient.inFlightShortUrlLookups.delete(shortKey);
-      }
-    });
-    DiscourseClient.inFlightShortUrlLookups.set(shortKey, job);
-    return job;
-  }
-
-  static async resolveUserAvatarTemplate(username: string): Promise<string> {
-    const clean: string = DiscourseClient.cleanAvatarUsername(username);
-    const key: string = clean.toLowerCase();
-    if (clean.length === 0 || key === 'l' || key === '楼层' || key === 'linuxdo' || key === 'linux_do' ||
-      key === 'discobot' || key === 'linuxdo_user' || key === 'system' || key === 'linux do' ||
-      key.startsWith('user_')) {
-      return '';
-    }
-    const cached: string = DiscourseClient.getCachedUserAvatar(clean);
-    if (cached.length > 0) {
-      return cached;
-    }
-    const nowMs: number = Date.now();
-    const negUntil: number | undefined = DiscourseClient.noAvatarUntil.get(key);
-    if (negUntil !== undefined) {
-      if (nowMs < negUntil) {
-        return '';
-      }
-      DiscourseClient.noAvatarUntil.delete(key);
-    }
-    const existingJob: Promise<string> | undefined = DiscourseClient.inFlightAvatarJobs.get(key);
-    if (existingJob !== undefined) {
-      return existingJob;
-    }
-    const job: Promise<string> = (async (): Promise<string> => {
-      await DiscourseClient.acquireAvatarPermit();
-      try {
-        const hitAfterWait: string = DiscourseClient.getCachedUserAvatar(clean);
-        if (hitAfterWait.length > 0) {
-          return hitAfterWait;
-        }
-        const cardParams: Record<string, Object> = {};
-        cardParams['username'] = clean;
-        cardParams['fallbackToProfileOn404'] = true;
-        cardParams['background'] = true;
-        const cardRes: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_user_card', cardParams);
-        if (!cardRes.ok) {
-          return '';
-        }
-        const cardData: Record<string, Object> | null = asRecord(cardRes.data);
-        const tpl: string = readStr(cardData, 'avatarTemplate', '').trim();
-        if (tpl.length > 0) {
-          DiscourseClient.noAvatarUntil.delete(key);
-          DiscourseClient.cacheUserAvatar(clean, tpl);
-          return tpl;
-        }
-        DiscourseClient.markNoAvatarNegative(key, Date.now());
-        return '';
-      } finally {
-        DiscourseClient.releaseAvatarPermit();
-      }
-    })().finally(() => {
-      DiscourseClient.inFlightAvatarJobs.delete(key);
-    });
-    DiscourseClient.inFlightAvatarJobs.set(key, job);
-    return job;
-  }
-
-  private static addBoundedLocalReadNotifId(id: number): boolean {
-    if (id <= 0) {
-      return false;
-    }
-    if (DiscourseClient.locallyReadNotifIds.has(id)) {
-      return false;
-    }
-    DiscourseClient.locallyReadNotifIds.add(id);
-    while (DiscourseClient.locallyReadNotifIds.size > DiscourseClient.MAX_LOCAL_READ_NOTIF_IDS) {
-      const oldest: number | undefined = DiscourseClient.locallyReadNotifIds.values().next().value;
-      if (oldest === undefined) {
-        break;
-      }
-      DiscourseClient.locallyReadNotifIds.delete(oldest);
-    }
-    return true;
+  static resolveUserAvatarTemplate(username: string): Promise<string> {
+    return AvatarCache.resolve(username, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
   static acknowledgeLocalNotificationRead(notificationId: number): void {
-    DiscourseClient.addBoundedLocalReadNotifId(notificationId);
+    NotificationReadQueue.acknowledgeLocal(notificationId);
   }
 
   static acknowledgeAllNotificationsRead(knownIds: number[]): void {
-    for (let i = 0; i < knownIds.length; i++) {
-      DiscourseClient.addBoundedLocalReadNotifId(knownIds[i]);
-    }
+    NotificationReadQueue.acknowledgeAll(knownIds);
   }
 
   static isNotificationAutoReadableByFloor(item: NotificationItem): boolean {
-    return item.topicId > 0 &&
-      item.postNumber > 0 &&
-      item.count <= 1 &&
-      DiscourseClient.POST_FLOOR_READABLE_NOTIF_TYPES.has(item.notificationType);
+    return NotificationReadQueue.isAutoReadableByFloor(item);
   }
 
   static enqueueAutoMarkNotificationRead(notificationId: number): void {
-    if (notificationId <= 0 || DiscourseClient.pendingMarkReadSet.has(notificationId)) {
-      return;
-    }
-    if (DiscourseClient.pendingMarkReadQueue.length >= 60) {
-      return;
-    }
-    DiscourseClient.pendingMarkReadSet.add(notificationId);
-    DiscourseClient.pendingMarkReadQueue.push(notificationId);
-    if (!DiscourseClient.markReadDraining) {
-      DiscourseClient.drainPendingMarkReadQueue();
-    }
+    NotificationReadQueue.enqueue(notificationId, (id: number, bg: boolean) => DiscourseClient.markNotificationRead(id, bg));
   }
 
   static resumeNotificationReads(): void {
-    if (DiscourseClient.pendingMarkReadQueue.length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
-      DiscourseClient.drainPendingMarkReadQueue();
-    }
-  }
-
-  private static pendingReadDelay(): number {
-    const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
-    return Math.max(0, DiscourseClient.markReadNotBefore - Date.now(),
-      NetworkPolicyEngine.getServerRateLimitRemainingMs(),
-      NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(), bridge.getPostVerifyBackgroundQuietRemainingMs(),
-      bridge.getBackgroundChallengeCooldownUntilMs() - Date.now());
-  }
-
-  private static async drainPendingMarkReadQueue(): Promise<void> {
-    if (DiscourseClient.markReadDraining || DiscourseClient.pendingMarkReadQueue.length === 0 ||
-      !ArkWebApiBridge.shared().isAppInForeground()) {
-      return;
-    }
-    if (DiscourseClient.markReadTimer >= 0) {
-      clearTimeout(DiscourseClient.markReadTimer);
-      DiscourseClient.markReadTimer = -1;
-    }
-    DiscourseClient.markReadDraining = true;
-    const epoch: number = DiscourseClient.markReadEpoch;
-    let retryDelay: number = 350;
-    try {
-      if (DiscourseClient.pendingReadDelay() > 0 || NetworkPolicyEngine.shouldBlockBackgroundForRateLimit() ||
-        ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive()) {
-        retryDelay = 3000;
-        return;
-      }
-      const id: number = DiscourseClient.pendingMarkReadQueue[0];
-      const res: ApiResult<boolean> = await DiscourseClient.markNotificationRead(id, true);
-      if (epoch !== DiscourseClient.markReadEpoch) {
-        return;
-      }
-      if (!res.ok && (res.challengeRequired || res.status === 429 || res.status === 0 || res.status >= 500)) {
-        retryDelay = 15000;
-        DiscourseClient.markReadNotBefore = Date.now() + retryDelay;
-        return;
-      }
-      DiscourseClient.pendingMarkReadQueue.shift();
-      DiscourseClient.pendingMarkReadSet.delete(id);
-      if (!res.ok) {
-        DiscourseClient.locallyReadNotifIds.delete(id);
-      }
-    } finally {
-      DiscourseClient.markReadDraining = false;
-      if (DiscourseClient.pendingMarkReadQueue.length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
-        DiscourseClient.markReadTimer = setTimeout(() => {
-          DiscourseClient.markReadTimer = -1;
-          DiscourseClient.drainPendingMarkReadQueue();
-        }, Math.max(retryDelay, DiscourseClient.pendingReadDelay() + 100));
-      }
-    }
+    NotificationReadQueue.resume((id: number, bg: boolean) => DiscourseClient.markNotificationRead(id, bg));
   }
 
   static overlayNotificationReadStates(
     items: NotificationItem[],
     confirmedFloorMap: Map<number, number>
   ): NotificationItem[] {
-    if (items.length === 0) {
-      return items;
-    }
-    if (DiscourseClient.pendingMarkReadQueue.length > 0 && DiscourseClient.pendingReadDelay() === 0) {
-      DiscourseClient.drainPendingMarkReadQueue();
-    }
-    const out: NotificationItem[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const item: NotificationItem = items[i];
-      if (item.read) {
-        out.push(item);
-        continue;
-      }
-      const readLocally: boolean = DiscourseClient.locallyReadNotifIds.has(item.id);
-      const confirmedFloor: number = confirmedFloorMap.get(item.topicId) ?? 0;
-      const readByFloor: boolean = DiscourseClient.isNotificationAutoReadableByFloor(item) &&
-        confirmedFloor >= item.postNumber;
-      if (readLocally || readByFloor) {
-        const newlyAdded: boolean = DiscourseClient.addBoundedLocalReadNotifId(item.id);
-        if (readByFloor && newlyAdded) {
-          DiscourseClient.enqueueAutoMarkNotificationRead(item.id);
-        }
-        const clone: NotificationItem = new NotificationItem();
-        clone.id = item.id;
-        clone.notificationType = item.notificationType;
-        clone.read = true;
-        clone.createdAtIso = item.createdAtIso;
-        clone.topicId = item.topicId;
-        clone.postNumber = item.postNumber;
-        clone.slug = item.slug;
-        clone.fancyTitle = item.fancyTitle;
-        clone.actorUsername = item.actorUsername;
-        clone.actingAvatarTemplate = item.actingAvatarTemplate;
-        clone.displayExcerpt = item.displayExcerpt;
-        clone.reactionIcon = item.reactionIcon;
-        clone.count = item.count;
-        clone.badgeId = item.badgeId;
-        clone.badgeName = item.badgeName;
-        clone.chatChannelId = item.chatChannelId;
-        clone.chatMessageId = item.chatMessageId;
-        clone.groupName = item.groupName;
-        clone.customActionLabel = item.customActionLabel;
-        out.push(clone);
-      } else {
-        out.push(item);
-      }
-    }
-    return out;
+    return NotificationReadQueue.overlayReadStates(
+      items,
+      confirmedFloorMap,
+      (id: number, bg: boolean) => DiscourseClient.markNotificationRead(id, bg)
+    );
   }
 
   static resolveAuthoritativeUnreadCount(
@@ -810,16 +213,7 @@ export class DiscourseClient {
     previousCachedCount: number,
     pageSizeLimit: number = 60
   ): number {
-    let pageUnread: number = 0;
-    for (let i = 0; i < pageZeroItems.length; i++) {
-      if (!pageZeroItems[i].read) {
-        pageUnread += 1;
-      }
-    }
-    if (pageZeroItems.length < pageSizeLimit || pageUnread < pageZeroItems.length) {
-      return pageUnread;
-    }
-    return Math.max(Math.max(0, previousCachedCount), pageUnread);
+    return NotificationReadQueue.resolveAuthoritativeUnreadCount(pageZeroItems, previousCachedCount, pageSizeLimit);
   }
 
   static getServerRateLimitUntilMs(): number {
@@ -976,18 +370,7 @@ export class DiscourseClient {
   }
 
   private static resolveCleanTopicTitle(rec: Record<string, Object> | null): string {
-    if (rec === null) {
-      return '';
-    }
-    const unicodeTitle: string = readStr(rec, 'unicode_title', '').trim();
-    if (unicodeTitle.length > 0) {
-      return stripHtmlToPlainText(unicodeTitle);
-    }
-    const rawTitle: string = readStr(rec, 'title', '').trim();
-    if (rawTitle.length > 0) {
-      return stripHtmlToPlainText(rawTitle);
-    }
-    return stripHtmlToPlainText(readStr(rec, 'fancy_title', ''));
+    return DiscourseMappers.resolveCleanTopicTitle(rec);
   }
 
   static async fetchCurrentUser(): Promise<ApiResult<CurrentUserProfile>> {
@@ -1050,54 +433,11 @@ export class DiscourseClient {
   }
 
   private static parseCurrentUser(resp: BridgeHttpResponse): ApiResult<CurrentUserProfile> {
-    if (resp.isCloudflareChallenge()) {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '需要完成站点安全验证', true, false);
-    }
-    if (resp.status === 401 || resp.status === 404 || resp.loggedOutHeader.toLowerCase() === 'true') {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '当前未登录', false, true);
-    }
-    if (resp.status < 200 || resp.status >= 300) {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
-    }
-    const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-    if (root === null || root['current_user'] === undefined) {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '暂时无法确认登录状态');
-    }
-    const userRec: Record<string, Object> | null = asRecord(root !== null ? root['current_user'] : null);
-    if (userRec === null) {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '未登录会话', false, true);
-    }
-    const profile: CurrentUserProfile = DiscourseClient.mapCurrentUser(userRec);
-    if (profile.id <= 0 || profile.username.length === 0 || profile.username.trim().toLowerCase() === 'linuxdo_user') {
-      return new ApiResult<CurrentUserProfile>(false, null, resp.status, '未登录会话', false, true);
-    }
-    return new ApiResult<CurrentUserProfile>(true, profile, resp.status);
+    return DiscourseMappers.parseCurrentUser(resp);
   }
 
   private static mapDiscourseCategory(rec: Record<string, Object>): CategoryMeta {
-    const c: CategoryMeta = new CategoryMeta();
-    c.id = readNum(rec, 'id', 0);
-    c.name = readStr(rec, 'name', '');
-    c.slug = readStr(rec, 'slug', '');
-    c.colorHex = readNonEmptyStr(rec, 'colorHex', '0088CC');
-    c.description = readStr(rec, 'description', '');
-    c.topicTemplate = readStr(rec, 'topicTemplate', '');
-    c.topicCount = readNum(rec, 'topicCount', 0);
-    c.parentCategoryId = readNum(rec, 'parentCategoryId', 0);
-    c.readRestricted = readBool(rec, 'readRestricted', false);
-    const subs: Object[] = asArray(rec['subcategories']);
-    for (let j = 0; j < subs.length; j++) {
-      const subRec: Record<string, Object> | null = asRecord(subs[j]);
-      if (subRec !== null) {
-        const subMeta: CategoryMeta = DiscourseClient.mapDiscourseCategory(subRec);
-        if (subMeta.id > 0) {
-          subMeta.parentCategoryId = c.id;
-          DiscourseClient.categoryCache.set(subMeta.id, subMeta);
-          c.subcategories.push(subMeta);
-        }
-      }
-    }
-    return c;
+    return DiscourseMappers.mapDiscourseCategory(rec, DiscourseClient.categoryCache);
   }
 
   static async fetchCategories(isBackground: boolean = false): Promise<ApiResult<CategoryMeta[]>> {
@@ -1403,226 +743,23 @@ export class DiscourseClient {
   }
 
   private static isUnauthenticated403(resp: BridgeHttpResponse): boolean {
-    if (resp.status === 401) {
-      return true;
-    }
-    if (resp.status !== 403) {
-      return false;
-    }
-    if (!ArkWebApiBridge.shared().hasAuthCookie()) {
-      return true;
-    }
-    return resp.loggedOutHeader.toLowerCase() === 'true' || resp.body.includes('not_logged_in');
+    return DiscourseMappers.isUnauthenticated403(resp);
   }
 
   private static isWriteSessionLost(resp: BridgeHttpResponse): boolean {
-    if (resp.isCloudflareChallenge()) {
-      return false;
-    }
-    return resp.status === 401 ||
-      resp.loggedOutHeader.toLowerCase() === 'true' ||
-      DiscourseClient.isUnauthenticated403(resp);
+    return DiscourseMappers.isWriteSessionLost(resp);
   }
 
   private static writeFailureResult<T>(resp: BridgeHttpResponse, fallbackMessage: string = ''): ApiResult<T> {
-    if (DiscourseClient.isWriteSessionLost(resp)) {
-      return new ApiResult<T>(false, null, resp.status > 0 ? resp.status : 401, '登录状态已失效，请重新登录', false, true);
-    }
-    const msg: string = fallbackMessage.length > 0 ? fallbackMessage : DiscourseClient.extractErrorMessage(resp);
-    return new ApiResult<T>(false, null, resp.status, msg, false, false);
+    return DiscourseMappers.writeFailureResult<T>(resp, fallbackMessage);
   }
 
   private static mapDiscourseBadge(rec: Record<string, Object>): GrantedBadgeItem | null {
-    const bid: number = readNum(rec, 'id', 0);
-    if (bid <= 0) {
-      return null;
-    }
-    const gb: GrantedBadgeItem = new GrantedBadgeItem();
-    gb.id = bid;
-    gb.name = readStr(rec, 'name', '');
-    gb.description = readStr(rec, 'description', '');
-    gb.longDescription = readStr(rec, 'longDescription', '');
-    gb.badgeTypeId = readNum(rec, 'badgeTypeId', 3);
-    gb.badgeGroupingId = readNum(rec, 'badgeGroupingId', 0);
-    gb.badgeGroupingName = readStr(rec, 'badgeGroupingName', '');
-    gb.grantCount = readPositiveNum(rec, 'grantCount', readPositiveNum(rec, 'count', 1));
-    gb.allowTitle = readBool(rec, 'allowTitle', false);
-    gb.granted = readBool(rec, 'isEarned', false);
-    gb.userBadgeId = readNum(rec, 'userBadgeId', 0);
-    gb.grantedAtIso = readStr(rec, 'grantedAt', '');
-    gb.imageUrl = readStr(rec, 'imageUrl', '');
-    gb.iconName = readStr(rec, 'icon', '');
-    return gb;
+    return DiscourseMappers.mapDiscourseBadge(rec);
   }
 
   private static mapDiscoursePostItem(rec: Record<string, Object>): PostItem {
-    const p: PostItem = new PostItem();
-    p.id = readNum(rec, 'id', 0);
-    p.topicId = readNum(rec, 'topicId', 0);
-    p.postNumber = readNum(rec, 'postNumber', 1);
-    p.userId = readNum(rec, 'userId', 0);
-    p.username = readStr(rec, 'username', '');
-    const dName: string = readStr(rec, 'displayUsername', '').trim();
-    p.displayName = dName.length > 0 ? dName : p.username;
-    p.avatarTemplate = readStr(rec, 'avatarTemplate', '');
-    p.animatedAvatar = readStr(rec, 'animatedAvatar', '');
-    p.primaryGroupName = readStr(rec, 'primaryGroupName', '');
-    p.flairUrl = readStr(rec, 'flairUrl', '');
-    p.userTitle = readStr(rec, 'userTitle', '');
-    const tlVal: Object | undefined = rec['trustLevel'];
-    p.trustLevel = typeof tlVal === 'number' && Number.isFinite(tlVal) ? tlVal : -1;
-    p.moderator = readBool(rec, 'moderator', false);
-    p.admin = readBool(rec, 'admin', false);
-    p.version = readNum(rec, 'version', 1);
-    p.postType = readNum(rec, 'postType', 1);
-    p.actionCode = readStr(rec, 'actionCode', '');
-    p.createdAtIso = readStr(rec, 'createdAt', '');
-    p.cookedHtml = readStr(rec, 'cooked', '');
-    p.segments = parseCookedSegments(p.cookedHtml);
-    p.replyToPostNumber = readNum(rec, 'replyToPostNumber', 0);
-    const replyUserRec: Record<string, Object> | null = asRecord(rec['replyToUser']);
-    p.replyToUsername = readStr(replyUserRec, 'username', '');
-    p.replyToAvatarTemplate = readStr(replyUserRec, 'avatarTemplate', '');
-    p.replyCount = readNum(rec, 'replyCount', 0);
-    p.isAcceptedAnswer = readBool(rec, 'acceptedAnswer', false);
-    p.canAcceptAnswer = readBool(rec, 'canAcceptAnswer', false) || readBool(rec, 'canUnacceptAnswer', false);
-    p.bookmarked = readBool(rec, 'bookmarked', false);
-    p.bookmarkId = readNum(rec, 'bookmarkId', 0);
-    p.bookmarkName = readStr(rec, 'bookmarkName', '');
-    p.bookmarkReminderAtIso = readStr(rec, 'bookmarkReminderAt', '');
-    p.isRead = readBool(rec, 'rawRead', false);
-    p.canViewEditHistory = readBool(rec, 'canViewEditHistory', false);
-    p.editReason = readStr(rec, 'editReason', '');
-    p.yours = readBool(rec, 'yours', false);
-    const rawCanEditVal: Object | undefined = rec['rawCanEdit'];
-    p.canEdit = typeof rawCanEditVal === 'boolean' ? rawCanEditVal : p.yours;
-    p.canDelete = readBool(rec, 'canDelete', false);
-    p.deletedAtIso = readStr(rec, 'deletedAt', '');
-    p.canBoost = readBool(rec, 'canBoost', false);
-    p.userSignature = readStr(rec, 'userSignature', '').trim();
-
-    const rawBoosts: Object[] = asArray(rec['boosts']);
-    for (let i = 0; i < rawBoosts.length; i++) {
-      const bRec: Record<string, Object> | null = asRecord(rawBoosts[i]);
-      if (bRec === null) {
-        continue;
-      }
-      const bid: number = readNum(bRec, 'id', 0);
-      if (bid <= 0) {
-        continue;
-      }
-      const chip: PostBoostChip = new PostBoostChip();
-      chip.id = bid;
-      const cookedBoost: string = readStr(bRec, 'cooked', '').trim();
-      let rawBoost: string = readStr(bRec, 'raw', '').trim();
-      chip.cookedHtml = cookedBoost.length > 0 ? cookedBoost : rawBoost;
-      if (rawBoost.length === 0 && cookedBoost.length > 0) {
-        rawBoost = cookedBoost
-          .replace(/<img\b[^>]*?(?:title|alt)="([^"]+)"[^>]*>/gi, '$1')
-          .replace(/<[^>]+>/g, '')
-          .trim();
-      }
-      chip.raw = rawBoost;
-      const bUser: Record<string, Object> | null = asRecord(bRec['user']);
-      chip.userId = readPositiveNum(bUser, 'id', 0);
-      chip.username = readStr(bUser, 'username', '');
-      chip.displayName = readStr(bUser, 'name', '');
-      chip.avatarTemplate = readStr(bUser, 'avatarTemplate', '');
-      chip.createdAtIso = readStr(bRec, 'createdAt', '');
-      chip.canDelete = readBool(bRec, 'canDelete', false);
-      if (chip.raw.length > 0 || chip.cookedHtml.length > 0) {
-        p.boosts.push(chip);
-      }
-    }
-
-    const seenBadges: Set<number> = new Set<number>();
-    const rawAuthorBadges: Object[] = asArray(rec['authorBadges']);
-    for (let i = 0; i < rawAuthorBadges.length; i++) {
-      const bRec: Record<string, Object> | null = asRecord(rawAuthorBadges[i]);
-      if (bRec !== null) {
-        const gb: GrantedBadgeItem | null = DiscourseClient.mapDiscourseBadge(bRec);
-        if (gb !== null && !seenBadges.has(gb.id)) {
-          seenBadges.add(gb.id);
-          p.authorBadges.push(gb);
-        }
-      }
-    }
-    const rawGrantedBadges: Object[] = asArray(rec['badgesGranted']);
-    for (let i = 0; i < rawGrantedBadges.length; i++) {
-      const bRec: Record<string, Object> | null = asRecord(rawGrantedBadges[i]);
-      if (bRec !== null) {
-        const gb: GrantedBadgeItem | null = DiscourseClient.mapDiscourseBadge(bRec);
-        if (gb !== null && !seenBadges.has(gb.id)) {
-          seenBadges.add(gb.id);
-          p.authorBadges.push(gb);
-        }
-      }
-    }
-
-    p.likeCount = readNum(rec, 'actionsLikeCount', readNum(rec, 'likeCount', 0));
-    p.likedByMe = readBool(rec, 'likedByMe', false);
-    const serverCanLikeVal: Object | undefined = rec['serverCanLike'];
-    p.canLike = p.yours ? false : (typeof serverCanLikeVal === 'boolean' ? serverCanLikeVal : true);
-
-    const rawReactions: Object[] = asArray(rec['reactions']);
-    let reactionSum: number = 0;
-    for (let i = 0; i < rawReactions.length; i++) {
-      const rRec: Record<string, Object> | null = asRecord(rawReactions[i]);
-      if (rRec !== null) {
-        const rid: string = readStr(rRec, 'id', '');
-        const rcnt: number = readNum(rRec, 'count', 0);
-        if (rid.length > 0 && rcnt > 0) {
-          p.reactions.push(new PostReactionChip(rid, rcnt));
-          reactionSum += rcnt;
-        }
-      }
-    }
-    if (reactionSum > 0) {
-      p.likeCount = Math.max(p.likeCount, reactionSum);
-    } else if (p.likeCount > 0 && p.reactions.length === 0) {
-      p.reactions.push(new PostReactionChip('heart', p.likeCount));
-    }
-    const curReactId: string = readStr(rec, 'currentUserReactionId', '');
-    if (curReactId.length > 0) {
-      p.myReactionId = curReactId;
-      if (curReactId === 'heart') {
-        p.likedByMe = true;
-      }
-    }
-
-    const rawPolls: Object[] = asArray(rec['polls']);
-    for (let i = 0; i < rawPolls.length; i++) {
-      const pr: Record<string, Object> | null = asRecord(rawPolls[i]);
-      if (pr === null) {
-        continue;
-      }
-      const m: PollModel = new PollModel();
-      m.name = readStr(pr, 'name', 'poll');
-      m.pollType = readStr(pr, 'pollType', 'regular') === 'multiple' ? 'multiple' : 'regular';
-      m.status = readStr(pr, 'status', 'open');
-      m.voters = readNum(pr, 'voters', 0);
-      m.resultsMode = readStr(pr, 'resultsMode', 'always');
-      const mvArr: Object[] = asArray(pr['myVotes']);
-      for (let j = 0; j < mvArr.length; j++) {
-        const s: string = String(mvArr[j]).trim();
-        if (s.length > 0) {
-          m.myVotes.push(s);
-        }
-      }
-      const rawOpts: Object[] = asArray(pr['options']);
-      for (let j = 0; j < rawOpts.length; j++) {
-        const oRec: Record<string, Object> | null = asRecord(rawOpts[j]);
-        if (oRec === null) {
-          continue;
-        }
-        const oid: string = readStr(oRec, 'id', '').trim();
-        if (oid.length > 0) {
-          m.options.push(new PollOptionModel(oid, readStr(oRec, 'text', ''), readNum(oRec, 'votes', 0)));
-        }
-      }
-      p.polls.push(m);
-    }
-    return p;
+    return DiscourseMappers.mapDiscoursePostItem(rec);
   }
 
   static async fetchTopicDetail(
@@ -1813,7 +950,7 @@ export class DiscourseClient {
       if (detail.bookmarked && detail.bookmarkId > 0) {
         DiscourseClient.putTopicBookmarkId(detail.id, detail.bookmarkId);
       } else if (!detail.bookmarked) {
-        DiscourseClient.topicBookmarkIdCache.delete(detail.id);
+        TopicBookmarkIdCache.removeTopic(detail.id);
       }
     }
 
@@ -1984,52 +1121,11 @@ export class DiscourseClient {
   }
 
   private static mapDiscoursePoll(pr: Record<string, Object>): PollModel {
-    const m: PollModel = new PollModel();
-    m.name = readStr(pr, 'name', 'poll');
-    m.pollType = readStr(pr, 'pollType', 'regular') === 'multiple' ? 'multiple' : 'regular';
-    m.status = readStr(pr, 'status', 'open');
-    m.voters = readNum(pr, 'voters', 0);
-    m.resultsMode = readStr(pr, 'resultsMode', 'always');
-    const mvArr: Object[] = asArray(pr['myVotes']);
-    for (let j = 0; j < mvArr.length; j++) {
-      const s: string = String(mvArr[j]).trim();
-      if (s.length > 0) {
-        m.myVotes.push(s);
-      }
-    }
-    const rawOpts: Object[] = asArray(pr['options']);
-    for (let j = 0; j < rawOpts.length; j++) {
-      const oRec: Record<string, Object> | null = asRecord(rawOpts[j]);
-      if (oRec === null) {
-        continue;
-      }
-      const oid: string = readStr(oRec, 'id', '').trim();
-      if (oid.length > 0) {
-        m.options.push(new PollOptionModel(oid, readStr(oRec, 'text', ''), readNum(oRec, 'votes', 0)));
-      }
-    }
-    return m;
+    return DiscourseMappers.mapDiscoursePoll(pr);
   }
 
   private static isPreSendLocalAbort(resp: BridgeHttpResponse): boolean {
-    if (resp.targetDispatched) {
-      return false;
-    }
-    if (resp.status === 401 || resp.status === 403 || resp.status === 422 || resp.status === 429) {
-      return false;
-    }
-    if (resp.body.startsWith('[BRIDGE_DIAG:bridge_engine_err]') ||
-      resp.body.startsWith('[BRIDGE_DIAG:account_changed]')) {
-      return false;
-    }
-    if (resp.responseSource === 'csrf' && (resp.status === 0 || resp.status === 408 || resp.status >= 500)) {
-      return true;
-    }
-    return resp.body.startsWith('[BRIDGE_DIAG:pre_send_abort]') ||
-      resp.body.startsWith('[BRIDGE_DIAG:origin_not_ready]') ||
-      resp.body.startsWith('[BRIDGE_DIAG:webview_unavailable]') ||
-      resp.body.startsWith('[BRIDGE_DIAG:csrf_') ||
-      resp.body.startsWith('[BRIDGE_DIAG:signing_in]');
+    return DiscourseMappers.isPreSendLocalAbort(resp);
   }
 
   static async createReply(topicId: number, rawText: string, replyToPostNumber: number = 0): Promise<ApiResult<PostItem>> {
@@ -2377,8 +1473,7 @@ export class DiscourseClient {
   }
 
   private static discourseFailureToApiResult<T>(res: DiscourseCallResult, fallbackMsg: string = '请求失败，请稍后重试'): ApiResult<T> {
-    const msg: string = res.errorMessageZh.trim().length > 0 ? res.errorMessageZh.trim() : fallbackMsg;
-    return new ApiResult<T>(false, null, res.status, msg, res.isChallenge, res.isUnauthenticated);
+    return DiscourseMappers.discourseFailureToApiResult<T>(res, fallbackMsg);
   }
 
   static async editTopicMeta(
@@ -2710,7 +1805,7 @@ export class DiscourseClient {
       delParams['bookmarkId'] = targetBookmarkId;
       const delRes: DiscourseCallResult = await DiscourseClient.callDiscourse('delete_bookmark', delParams);
       if (delRes.ok) {
-        DiscourseClient.topicBookmarkIdCache.delete(topicId);
+        TopicBookmarkIdCache.removeTopic(topicId);
         return new ApiResult<boolean>(true, false, delRes.status);
       }
       if (delRes.status !== 404) {
@@ -2721,7 +1816,7 @@ export class DiscourseClient {
     rmParams['topicId'] = topicId;
     const rmRes: DiscourseCallResult = await DiscourseClient.callDiscourse('remove_topic_bookmarks', rmParams);
     if (rmRes.ok) {
-      DiscourseClient.topicBookmarkIdCache.delete(topicId);
+      TopicBookmarkIdCache.removeTopic(topicId);
       return new ApiResult<boolean>(true, false, rmRes.status);
     }
     return DiscourseClient.discourseFailureToApiResult<boolean>(rmRes, '取消话题收藏失败');
@@ -3022,389 +2117,43 @@ export class DiscourseClient {
   }
 
   private static normalizeNotificationsLoadMoreUrl(raw: string): string {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return LindoDiscourseClient.normalizeNotificationsLoadMoreUrl(raw);
-    }
-    const trimmed: string = raw.trim();
-    if (trimmed.length === 0) {
-      return '';
-    }
-    let resolved: string = trimmed;
-    if (resolved.startsWith('/')) {
-      resolved = DiscourseClient.BASE_URL + resolved;
-    } else if (!resolved.startsWith('https://')) {
-      resolved = DiscourseClient.BASE_URL + '/' + resolved;
-    }
-    if (!resolved.startsWith(DiscourseClient.BASE_URL + '/notifications')) {
-      return '';
-    }
-    const qIdx: number = resolved.indexOf('?');
-    const pathPart: string = qIdx >= 0 ? resolved.slice(0, qIdx) : resolved;
-    const queryPart: string = qIdx >= 0 ? resolved.slice(qIdx) : '';
-    const jsonPath: string = pathPart.endsWith('.json') ? pathPart : (pathPart + '.json');
-    return jsonPath + queryPart;
+    return NotificationService.normalizeLoadMoreUrl(raw);
   }
 
-  static async fetchNotificationsPage(
+  static fetchNotificationsPage(
     nextPageUrl: string = '',
     isBackground: boolean = false
   ): Promise<ApiResult<NotificationPageResult>> {
-    const cleanNext: string = nextPageUrl.trim();
-    let normalizedNext: string = '';
-    if (cleanNext.length > 0) {
-      normalizedNext = DiscourseClient.normalizeNotificationsLoadMoreUrl(cleanNext);
-      if (normalizedNext.length === 0) {
-        return new ApiResult<NotificationPageResult>(true, new NotificationPageResult(), 200);
-      }
-    }
-    const params: Record<string, Object> = {};
-    params['background'] = isBackground;
-    if (normalizedNext.length > 0) {
-      params['nextPageUrl'] = normalizedNext;
-    }
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_notifications_page', params);
-    if (!res.ok) {
-      if (res.isChallenge) {
-        return new ApiResult<NotificationPageResult>(false, null, res.status, '需要完成站点安全验证', true, false);
-      }
-      if (res.status === 401 || res.status === 403) {
-        return new ApiResult<NotificationPageResult>(false, null, res.status, '登录后查看消息通知', false, true);
-      }
-      return DiscourseClient.discourseFailureToApiResult<NotificationPageResult>(res, '加载消息通知失败');
-    }
-    const root: Record<string, Object> | null = asRecord(res.data);
-    if (root === null) {
-      return new ApiResult<NotificationPageResult>(false, null, res.status, '响应格式异常，请稍后重试');
-    }
-    const warmups: Object[] = asArray(root['avatarWarmups']);
-    for (let i = 0; i < warmups.length; i++) {
-      const w: Record<string, Object> | null = asRecord(warmups[i]);
-      const u: string = readStr(w, 'username', '').trim();
-      const tpl: string = readStr(w, 'avatarTemplate', '').trim();
-      if (u.length > 0 && tpl.length > 0) {
-        DiscourseClient.cacheUserAvatar(u, tpl);
-      }
-    }
-    const pageOut: NotificationPageResult = new NotificationPageResult();
-    const rawItems: Object[] = asArray(root['items']);
-    for (let i = 0; i < rawItems.length; i++) {
-      const nRec: Record<string, Object> | null = asRecord(rawItems[i]);
-      if (nRec === null) {
-        continue;
-      }
-      const id: number = readNum(nRec, 'id', 0);
-      if (id <= 0) {
-        continue;
-      }
-      const item: NotificationItem = new NotificationItem();
-      item.id = id;
-      item.notificationType = readNum(nRec, 'notificationType', 0);
-      item.read = readBool(nRec, 'read', true);
-      item.createdAtIso = readStr(nRec, 'createdAt', '');
-      item.topicId = readNum(nRec, 'topicId', 0);
-      item.postNumber = readNum(nRec, 'postNumber', 1);
-      item.slug = readStr(nRec, 'slug', '');
-      const cnt: number = readNum(nRec, 'count', 0);
-      item.count = cnt > 0 ? cnt : 1;
-      item.badgeId = readNum(nRec, 'badgeId', 0);
-      item.badgeName = readStr(nRec, 'badgeName', '');
-      item.chatChannelId = readNum(nRec, 'chatChannelId', 0);
-      item.chatMessageId = readNum(nRec, 'chatMessageId', 0);
-      item.reactionIcon = readStr(nRec, 'reactionIcon', '');
-      item.actorUsername = readStr(nRec, 'actorUsername', '');
-      const primaryActor: string = readStr(nRec, 'primaryActor', '');
-      const rawTpl: string = readStr(nRec, 'actorAvatarTemplate', '').trim();
-      const resolvedTpl: string = rawTpl.length > 0
-        ? rawTpl
-        : (primaryActor.length > 0 ? DiscourseClient.getCachedUserAvatar(primaryActor) : '');
-      item.actingAvatarTemplate = resolvedTpl;
-      if (primaryActor.length > 0 && resolvedTpl.length > 0) {
-        DiscourseClient.cacheUserAvatar(primaryActor, resolvedTpl);
-      }
-      item.groupName = readStr(nRec, 'groupName', '');
-      item.customActionLabel = readStr(nRec, 'customActionLabel', '');
-      item.fancyTitle = readStr(nRec, 'title', '');
-      const excerpt: string = readStr(nRec, 'excerpt', '');
-      item.displayExcerpt = excerpt.length > 0 ? excerpt : item.fancyTitle;
-      pageOut.items.push(item);
-    }
-    pageOut.nextPageUrl = readStr(root, 'nextPageUrl', '');
-    return new ApiResult<NotificationPageResult>(true, pageOut, res.status);
+    return NotificationService.fetchPage(nextPageUrl, isBackground, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  static async markNotificationRead(notificationId: number, isBackground: boolean = false): Promise<ApiResult<boolean>> {
-    if (notificationId <= 0) {
-      return new ApiResult<boolean>(false, null, 0, '无效通知');
-    }
-    const params: Record<string, Object> = {};
-    params['notificationId'] = notificationId;
-    params['background'] = isBackground;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('mark_notifications_read', params);
-    if (res.ok) {
-      return new ApiResult<boolean>(true, true, res.status);
-    }
-    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '标记通知已读失败');
+  static markNotificationRead(notificationId: number, isBackground: boolean = false): Promise<ApiResult<boolean>> {
+    return NotificationService.markRead(notificationId, isBackground, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  static async markAllNotificationsRead(): Promise<ApiResult<boolean>> {
-    const params: Record<string, Object> = {};
-    params['background'] = false;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('mark_notifications_read', params);
-    if (res.ok) {
-      return new ApiResult<boolean>(true, true, res.status);
-    }
-    return DiscourseClient.discourseFailureToApiResult<boolean>(res, '标记全部已读失败');
+  static markAllNotificationsRead(): Promise<ApiResult<boolean>> {
+    return NotificationService.markAllRead((op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-
-  static async searchTopics(query: string): Promise<ApiResult<TopicSummary[]>> {
-    const trimmed: string = query.trim();
-    if (trimmed.length === 0) {
-      return new ApiResult<TopicSummary[]>(true, [], 200);
-    }
-    const params: Record<string, Object> = {};
-    params['query'] = trimmed;
-    params['page'] = 1;
-    params['omitPageOne'] = true;
-    params['background'] = true;
-    params['includeInlineUsers'] = false;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('search_community', params);
-    if (!res.ok) {
-      return DiscourseClient.discourseFailureToApiResult<TopicSummary[]>(res, '搜索话题失败');
-    }
-    const root: Record<string, Object> | null = asRecord(res.data);
-    const rawTopics: Object[] = asArray(root !== null ? root['topics'] : null);
-    const items: TopicSummary[] = [];
-    for (let i = 0; i < rawTopics.length; i++) {
-      const tRec: Record<string, Object> | null = asRecord(rawTopics[i]);
-      if (tRec !== null) {
-        items.push(DiscourseClient.mapDiscourseTopicSummary(tRec));
-      }
-    }
-    return new ApiResult<TopicSummary[]>(true, items, res.status);
+  static searchTopics(query: string): Promise<ApiResult<TopicSummary[]>> {
+    return SearchService.searchTopics(query, DiscourseClient.categoryCache, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  static async searchFullSite(query: string, page: number = 1): Promise<ApiResult<GlobalSearchBundle>> {
-    const trimmed: string = query.trim();
-    if (trimmed.length === 0) {
-      return new ApiResult<GlobalSearchBundle>(true, new GlobalSearchBundle(), 200);
-    }
-    const gen: number = ArkWebApiBridge.shared().getSessionGen();
-    const key: string = gen.toString() + '|search|' + trimmed + '|' + page.toString();
-    const cached = DiscourseClient.fullSearchCache.get(key);
-    if (cached) {
-      return new ApiResult<GlobalSearchBundle>(true, cached, 200);
-    }
-    const params: Record<string, Object> = {};
-    params['query'] = trimmed;
-    params['page'] = Math.max(1, page);
-    params['omitPageOne'] = true;
-    params['background'] = true;
-    params['includeInlineUsers'] = page === 1;
-    params['inlineUserLimit'] = 6;
-    params['inlineUserMaxLen'] = 32;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('search_community', params);
-    if (!res.ok) {
-      if (res.isChallenge) {
-        return new ApiResult<GlobalSearchBundle>(false, null, res.status, '搜索暂不可用，请稍后重试', false, false);
-      }
-      if (res.status === 401 || res.status === 403) {
-        const needsLogin: boolean = res.isUnauthenticated || res.status === 401;
-        const serverMsg: string = res.errorMessageZh.trim();
-        const deniedMsg: string = (serverMsg.length > 0 && !serverMsg.startsWith('请求失败'))
-          ? serverMsg
-          : '当前账号暂无权限查看此搜索结果';
-        return new ApiResult<GlobalSearchBundle>(
-          false,
-          null,
-          res.status,
-          needsLogin ? '登录后查看完整搜索结果' : deniedMsg,
-          false,
-          needsLogin
-        );
-      }
-      return new ApiResult<GlobalSearchBundle>(
-        false,
-        null,
-        res.status,
-        res.errorMessageZh.length > 0 ? res.errorMessageZh : '搜索暂不可用，请稍后重试',
-        false,
-        false
-      );
-    }
-    const root: Record<string, Object> | null = asRecord(res.data);
-    if (root === null) {
-      return new ApiResult<GlobalSearchBundle>(false, null, res.status, '响应格式异常，请稍后重试');
-    }
-    const bundle: GlobalSearchBundle = new GlobalSearchBundle();
-
-    const rawUsers: Object[] = asArray(root['users']);
-    for (let i = 0; i < rawUsers.length; i++) {
-      const uRec: Record<string, Object> | null = asRecord(rawUsers[i]);
-      if (uRec !== null) {
-        const u: TopicUser = DiscourseClient.mapDiscourseTopicUser(uRec);
-        if (u.username.trim().length > 0) {
-          if (u.avatarTemplate.length > 0) {
-            DiscourseClient.cacheUserAvatar(u.username, u.avatarTemplate);
-          }
-          bundle.users.push(u);
-        }
-      }
-    }
-
-    const rawTags: Object[] = asArray(root['tags']);
-    for (let i = 0; i < rawTags.length; i++) {
-      const tObj: Record<string, Object> | null = asRecord(rawTags[i]);
-      const nm: string = readStr(tObj, 'name', '').trim();
-      const cnt: number = readNum(tObj, 'topicCount', 0);
-      if (nm.length > 0) {
-        bundle.tags.push(nm);
-        bundle.tagItems.push(new SearchTagItem(nm, cnt));
-      }
-    }
-
-    const rawPosts: Object[] = asArray(root['posts']);
-    for (let i = 0; i < rawPosts.length; i++) {
-      const pRec: Record<string, Object> | null = asRecord(rawPosts[i]);
-      if (pRec === null) {
-        continue;
-      }
-      const hit: SearchHitItem = new SearchHitItem();
-      hit.topicId = readNum(pRec, 'topicId', 0);
-      hit.postNumber = readNum(pRec, 'postNumber', 1);
-      hit.title = readStr(pRec, 'title', '');
-      hit.blurb = readStr(pRec, 'blurb', '');
-      hit.username = readStr(pRec, 'username', '');
-      hit.avatarTemplate = readStr(pRec, 'avatarTemplate', '');
-      hit.categoryId = readNum(pRec, 'categoryId', 0);
-      hit.likeCount = readNum(pRec, 'likeCount', 0);
-      hit.postsCount = readNum(pRec, 'postsCount', 1);
-      hit.createdAtIso = readStr(pRec, 'createdAt', '');
-      hit.visited = readBool(pRec, 'visited', false);
-      if (hit.topicId > 0) {
-        bundle.hits.push(hit);
-      }
-    }
-
-    bundle.hasMorePosts = readBool(root, 'hasMore', false);
-    if (gen === ArkWebApiBridge.shared().getSessionGen()) {
-      DiscourseClient.fullSearchCache.put(key, bundle, 30000);
-    }
-    return new ApiResult<GlobalSearchBundle>(true, bundle, res.status);
+  static searchFullSite(query: string, page: number = 1): Promise<ApiResult<GlobalSearchBundle>> {
+    return SearchService.searchFullSite(query, page, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  static async searchMentionUsers(term: string): Promise<TopicUser[]> {
-    const params: Record<string, Object> = {};
-    params['term'] = term;
-    params['limit'] = 8;
-    params['background'] = true;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('search_mention_users', params);
-    if (!res.ok) {
-      return [];
-    }
-    const root: Record<string, Object> | null = asRecord(res.data);
-    const raw: Object[] = asArray(root !== null ? root['users'] : null);
-    const out: TopicUser[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      const rec: Record<string, Object> | null = asRecord(raw[i]);
-      if (rec !== null) {
-        out.push(DiscourseClient.mapDiscourseTopicUser(rec));
-      }
-    }
-    return out;
+  static searchMentionUsers(term: string): Promise<TopicUser[]> {
+    return SearchService.searchMentionUsers(term, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  // Only fetch site permissions when a typed tag has no match. Background failures
-  // never prompt for verification, and never enable speculative tag creation.
-  static async canCreateTag(): Promise<boolean> {
-    const gen = ArkWebApiBridge.shared().getSessionGen();
-    const key = gen.toString();
-    const cached = DiscourseClient.tagPermissions.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const params: Record<string, Object> = {};
-    params['background'] = true;
-    params['fallbackCategoriesJson'] = false;
-    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_site_categories', params);
-    if (gen !== ArkWebApiBridge.shared().getSessionGen()) {
-      return false;
-    }
-    const root: Record<string, Object> | null = res.ok ? asRecord(res.data) : null;
-    const allowed: boolean = readBool(root, 'canCreateTag', false);
-    DiscourseClient.tagPermissions.put(key, allowed, root === null ? 60000 : 300000);
-    return allowed;
+  static canCreateTag(): Promise<boolean> {
+    return SearchService.canCreateTag((op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
-  static async searchTags(query: string, categoryId: number, selectedTags: string[] = [],
+  static searchTags(query: string, categoryId: number, selectedTags: string[] = [],
     browse: boolean = false): Promise<TagChoices | null> {
-    const gen: number = ArkWebApiBridge.shared().getSessionGen();
-    const term: string = query.trim().replace(/^#/, '').trim().toLowerCase();
-    const key: string = gen.toString() + '|' + (browse ? 'browse' : ('cat:' + categoryId.toString())) +
-      '|' + term + '|' + selectedTags.map((t: string) => t.trim()).filter((t: string) => t.length > 0).join(',');
-    const cached = DiscourseClient.tagSearchCache.get(key);
-    if (cached) {
-      return cached;
-    }
-    const params: Record<string, Object> = {};
-    params['query'] = term;
-    params['lowercaseQuery'] = true;
-    params['background'] = true;
-    let res: DiscourseCallResult;
-    if (browse) {
-      params['maxResults'] = 100;
-      params['allowEmptyQuery'] = true;
-      res = await DiscourseClient.callDiscourse('search_browse_tags', params);
-    } else {
-      params['categoryId'] = categoryId;
-      params['selectedTags'] = selectedTags;
-      params['prioritizeRecentWhenBlank'] = false;
-      params['allowLimit5Fallback'] = false;
-      res = await DiscourseClient.callDiscourse('fetch_category_allowed_tags', params);
-    }
-    if (gen !== ArkWebApiBridge.shared().getSessionGen() || !res.ok) {
-      return null;
-    }
-    const root: Record<string, Object> | null = asRecord(res.data);
-    if (root === null) {
-      return null;
-    }
-    const choices = new TagChoices();
-    choices.requiredGroup = readStr(root, 'requiredGroup', '').trim();
-    choices.forbiddenMessage = readStr(root, 'forbiddenMessage', '').trim();
-    choices.maxTags = Math.max(0, readNum(root, 'maxTagsPerTopic', 5));
-    if (browse) {
-      for (const item of asArray(root['tags'])) {
-        const rec = asRecord(item);
-        if (!rec) {
-          continue;
-        }
-        const name: string = readStr(rec, 'name', '').trim();
-        if (name.length === 0) {
-          continue;
-        }
-        choices.browseOptions.push(new SearchTagItem(name, Math.max(0, readNum(rec, 'count', 0))));
-        choices.tags.push(name);
-      }
-    } else {
-      for (const item of asArray(root['options'])) {
-        const rec = asRecord(item);
-        if (!rec) {
-          continue;
-        }
-        const name: string = readStr(rec, 'name', '').trim();
-        if (name.length === 0) {
-          continue;
-        }
-        if (readBool(rec, 'disabled', false)) {
-          choices.disabled.push(name);
-          choices.disabledReasons.push(readNonEmptyStr(rec, 'reason', '此分类不可选择该标签'));
-        }
-        choices.tags.push(name);
-      }
-    }
-    DiscourseClient.tagSearchCache.put(key, choices, browse ? 300000 : 30000);
-    return choices;
+    return SearchService.searchTags(query, categoryId, selectedTags, browse, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
   static async fetchPublicUserCard(username: string, viewerUsername: string = ''): Promise<ApiResult<PublicUserCardModel>> {
@@ -3684,22 +2433,7 @@ export class DiscourseClient {
   }
 
   private static mapDiscourseTopicUser(rec: Record<string, Object> | null): TopicUser {
-    const u: TopicUser = new TopicUser();
-    if (rec === null) {
-      return u;
-    }
-    u.id = readNum(rec, 'id', readNum(rec, 'userId', 0));
-    u.username = readStr(rec, 'username', '');
-    u.name = readNonEmptyStr(rec, 'name', readNonEmptyStr(rec, 'displayName', u.username));
-    u.avatarTemplate = readNonEmptyStr(rec, 'avatarTemplate', readStr(rec, 'avatar_template', ''));
-    u.animatedAvatar = readNonEmptyStr(rec, 'animatedAvatar', readStr(rec, 'animated_avatar', ''));
-    u.primaryGroupName = readNonEmptyStr(rec, 'primaryGroupName', readStr(rec, 'primary_group_name', ''));
-    const flairObj: Record<string, Object> | null = asRecord(rec['flair']);
-    u.flairUrl = readNonEmptyStr(rec, 'flairUrl', readStr(flairObj, 'url', ''));
-    u.trustLevel = readNum(rec, 'trustLevel', -1);
-    u.admin = readBool(rec, 'admin', false);
-    u.moderator = readBool(rec, 'moderator', false);
-    return u;
+    return DiscourseMappers.mapDiscourseTopicUser(rec);
   }
 
   private static mapDiscourseTopicSummary(
@@ -3707,71 +2441,7 @@ export class DiscourseClient {
     privateMessages: boolean = false,
     viewerLower: string = ''
   ): TopicSummary {
-    const t: TopicSummary = new TopicSummary();
-    t.id = readNum(rec, 'id', 0);
-    t.title = readStr(rec, 'title', '');
-    t.slug = readStr(rec, 'slug', '');
-    t.postsCount = readNum(rec, 'postsCount', 1);
-    t.highestPostNumber = Math.max(readNum(rec, 'highestPostNumber', t.postsCount), t.postsCount);
-    t.lastReadPostNumber = readNum(rec, 'lastReadPostNumber', 0);
-    t.replyCount = Math.max(0, t.postsCount - 1, readNum(rec, 'replyCount', 0));
-    t.views = readNum(rec, 'views', 0);
-    t.likeCount = readNum(rec, 'likeCount', 0);
-    t.categoryId = readNum(rec, 'categoryId', 0);
-    t.archetype = readStr(rec, 'archetype', '');
-    const cachedCat: CategoryMeta | undefined = DiscourseClient.categoryCache.get(t.categoryId);
-    if (cachedCat !== undefined) {
-      t.categoryName = cachedCat.name;
-      t.categoryColorHex = cachedCat.colorHex;
-    } else {
-      t.categoryName = readStr(rec, 'categoryName', '');
-      t.categoryColorHex = readStr(rec, 'categoryColorHex', '');
-    }
-    if ((privateMessages || t.archetype === 'private_message') && t.categoryName.length === 0) {
-      t.categoryName = '私信';
-      t.categoryColorHex = '0EA5E9';
-    }
-    t.excerpt = readStr(rec, 'excerpt', '');
-    t.pinned = readBool(rec, 'pinned', false);
-    t.closed = readBool(rec, 'closed', false);
-    t.archived = readBool(rec, 'archived', false);
-    t.unseen = readBool(rec, 'unseen', false);
-    t.unreadPosts = Math.max(0, readNum(rec, 'unreadPosts', 0));
-    t.hasAcceptedAnswer = readBool(rec, 'hasAcceptedAnswer', false);
-    t.bookmarked = readBool(rec, 'bookmarked', false);
-    t.createdAtIso = readNonEmptyStr(rec, 'createdAtIso', readStr(rec, 'createdAt', ''));
-    t.lastPostedAtIso = readNonEmptyStr(rec, 'lastPostedAtIso', readNonEmptyStr(rec, 'lastPostedAt', t.createdAtIso));
-    t.tags = DiscourseClient.parseTagNames(rec['tags']);
-    const opRec: Record<string, Object> | null = asRecord(rec['originalPoster']);
-    const opUser: TopicUser | null = opRec !== null ? DiscourseClient.mapDiscourseTopicUser(opRec) : null;
-    if (privateMessages || t.archetype === 'private_message') {
-      const participants: Object[] = asArray(rec['participantAvatars']);
-      let counterparty: TopicUser | null = null;
-      let firstParticipant: TopicUser | null = null;
-      for (let i = 0; i < participants.length; i++) {
-        const pRec: Record<string, Object> | null = asRecord(participants[i]);
-        if (pRec === null) {
-          continue;
-        }
-        const u: TopicUser = DiscourseClient.mapDiscourseTopicUser(pRec);
-        if (u.username.trim().length === 0) {
-          continue;
-        }
-        if (firstParticipant === null) {
-          firstParticipant = u;
-        }
-        if (viewerLower.length > 0 && u.username.trim().toLowerCase() !== viewerLower && counterparty === null) {
-          counterparty = u;
-        }
-      }
-      const pmPoster: TopicUser | null = counterparty ?? opUser ?? firstParticipant;
-      if (pmPoster !== null) {
-        t.originalPoster = pmPoster;
-      }
-    } else if (opUser !== null) {
-      t.originalPoster = opUser;
-    }
-    return t;
+    return DiscourseMappers.mapDiscourseTopicSummary(rec, DiscourseClient.categoryCache, privateMessages, viewerLower);
   }
 
   private static async fetchReadTopicsPage(page: number, generation: number,
@@ -4030,24 +2700,7 @@ export class DiscourseClient {
   }
 
   private static mapDiscourseCloudDraft(rec: Record<string, Object>): CloudDraftItem | null {
-    const key: string = readStr(rec, 'draftKey', '').trim();
-    if (key.length === 0) {
-      return null;
-    }
-    const item: CloudDraftItem = new CloudDraftItem();
-    item.draftKey = key;
-    item.sequence = readNum(rec, 'sequence', 0);
-    item.action = readNonEmptyStr(rec, 'action', 'reply');
-    item.title = readStr(rec, 'title', '');
-    item.raw = readStr(rec, 'raw', '');
-    item.categoryId = readNum(rec, 'categoryId', 0);
-    item.topicId = readNum(rec, 'topicId', 0);
-    item.replyToPostNumber = readNum(rec, 'replyToPostNumber', 0);
-    item.editPostId = readNum(rec, 'postId', 0);
-    item.recipients = readStr(rec, 'recipients', '');
-    item.createdAtIso = readStr(rec, 'createdAt', '');
-    item.tags = DiscourseClient.parseTagNames(rec['tags']);
-    return item;
+    return DiscourseMappers.mapDiscourseCloudDraft(rec);
   }
 
   static async fetchCloudDrafts(): Promise<ApiResult<CloudDraftItem[]>> {
@@ -4622,260 +3275,24 @@ export class DiscourseClient {
     return DiscourseClient.fetchUserBadges('');
   }
 
-  private static randomHex(byteCount: number): string {
-    const chars: string = '0123456789abcdef';
-    try {
-      const rand: cryptoFramework.Random = cryptoFramework.createRandom();
-      const blob: cryptoFramework.DataBlob = rand.generateRandomSync(byteCount);
-      const bytes: Uint8Array = blob.data;
-      let hex: string = '';
-      for (let i = 0; i < bytes.length; i++) {
-        const b: number = bytes[i];
-        hex += chars.charAt((b >>> 4) & 0x0f) + chars.charAt(b & 0x0f);
-      }
-      if (hex.length === byteCount * 2) {
-        return hex;
-      }
-    } catch (_err) {
-      // fall through only if hardware RNG unavailable
-    }
-    let out: string = '';
-    for (let i = 0; i < byteCount * 2; i++) {
-      out += chars.charAt(Math.floor(Math.random() * 16));
-    }
-    return out;
+  static generateCrossDeviceQrUri(username: string): Promise<ApiResult<string>> {
+    return AuthExchangeService.generateCrossDeviceQrUri(username);
   }
 
-  private static async decryptRsaBase64(b64: string, priKey: cryptoFramework.PriKey): Promise<string> {
-    const cleaned: string = b64.replace(/\s+/g, '');
-    const cipherBytes: Uint8Array = DiscourseClient.base64Helper.decodeSync(cleaned);
-    const transforms: string[] = ['RSA2048|PKCS1', 'RSA|PKCS1'];
-    for (let i = 0; i < transforms.length; i++) {
-      try {
-        const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher(transforms[i]);
-        await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, priKey, null);
-        const plainBlob: cryptoFramework.DataBlob = await cipher.doFinal({ data: cipherBytes });
-        const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
-        return decoder.decodeToString(plainBlob.data);
-      } catch (_err) {
-        // try next transform
-      }
-    }
-    return '';
-  }
-
-  private static extractQueryParam(urlStr: string, key: string): string {
-    const qIdx: number = urlStr.indexOf('?');
-    if (qIdx < 0) {
-      return '';
-    }
-    const pairs: string[] = urlStr.slice(qIdx + 1).split('&');
-    for (let i = 0; i < pairs.length; i++) {
-      const eq: number = pairs[i].indexOf('=');
-      if (eq <= 0) {
-        continue;
-      }
-      const k: string = decodeURIComponent(pairs[i].slice(0, eq).split('+').join(' '));
-      if (k === key) {
-        return decodeURIComponent(pairs[i].slice(eq + 1).split('+').join(' '));
-      }
-    }
-    return '';
-  }
-
-  /**
-   * 1:1 对齐 Android 生成跨设备扫码登录二维码载荷 (`POST /user-api-key.json`)
-   */
-  static async generateCrossDeviceQrUri(username: string): Promise<ApiResult<string>> {
-    try {
-      const gen: cryptoFramework.AsyKeyGenerator = cryptoFramework.createAsyKeyGenerator('RSA2048');
-      const kp: cryptoFramework.KeyPair = await gen.generateKeyPair();
-      const publicPem: string = kp.pubKey.getEncodedPem('X509');
-      const nonce: string = DiscourseClient.randomHex(16);
-      const clientId: string = 'lindo_hm_qr_' + DiscourseClient.randomHex(8);
-      const body: string = [
-        'application_name=' + encodeURIComponent('Lindo QR Login'),
-        'client_id=' + encodeURIComponent(clientId),
-        'scopes=' + encodeURIComponent('one_time_password'),
-        'public_key=' + encodeURIComponent(publicPem),
-        'nonce=' + encodeURIComponent(nonce),
-        'auth_redirect=' + encodeURIComponent('discourse://auth_redirect')
-      ].join('&');
-      const headers: Map<string, string> = new Map<string, string>();
-      headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-      const resp: BridgeHttpResponse = await ArkWebApiBridge.shared().executeHttp(
-        DiscourseClient.BASE_URL + '/user-api-key.json',
-        'POST',
-        headers,
-        body
-      );
-      if (resp.isCloudflareChallenge()) {
-        return new ApiResult<string>(false, null, resp.status, '生成前需要完成安全验证', true, false);
-      }
-      if (resp.status < 200 || resp.status >= 300) {
-        return new ApiResult<string>(false, null, resp.status, DiscourseClient.extractErrorMessage(resp));
-      }
-      const root: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-      const redirectUrl: string = readStr(root, 'redirect_url', '').trim();
-      if (redirectUrl.length === 0) {
-        return new ApiResult<string>(false, null, resp.status, '服务端未返回授权结果，请先确认登录状态');
-      }
-      const rawPayload: string = DiscourseClient.extractQueryParam(redirectUrl, 'payload');
-      const rawOtp: string = DiscourseClient.extractQueryParam(redirectUrl, 'oneTimePassword').length > 0
-        ? DiscourseClient.extractQueryParam(redirectUrl, 'oneTimePassword')
-        : DiscourseClient.extractQueryParam(redirectUrl, 'one_time_password');
-      if (rawPayload.length === 0) {
-        return new ApiResult<string>(false, null, resp.status, '授权响应缺少加密载荷');
-      }
-      const payloadJson: string = await DiscourseClient.decryptRsaBase64(rawPayload, kp.priKey);
-      const payloadObj: Record<string, Object> | null = DiscourseClient.parseJsonObject(payloadJson);
-      if (payloadObj === null) {
-        return new ApiResult<string>(false, null, resp.status, '授权载荷解密失败');
-      }
-      if (readStr(payloadObj, 'nonce', '') !== nonce) {
-        return new ApiResult<string>(false, null, resp.status, '授权校验随机数不匹配');
-      }
-      const apiKey: string = readStr(payloadObj, 'key', '').trim();
-      let otp: string = '';
-      if (rawOtp.length > 0) {
-        otp = (await DiscourseClient.decryptRsaBase64(rawOtp, kp.priKey)).trim();
-      } else {
-        otp = readStr(payloadObj, 'one_time_password', '').trim();
-      }
-      if (apiKey.length === 0 || otp.length === 0) {
-        return new ApiResult<string>(false, null, resp.status, '一次性登录令牌解密失败');
-      }
-      const cleanUser: string = username.trim() === 'linuxdo_user' ? '' : username.trim();
-      const expiresAtMs: number = Date.now() + 5 * 60 * 1000;
-      return new ApiResult<string>(true, QrLoginCodec.encodePayload(apiKey, otp, cleanUser, expiresAtMs), 200);
-    } catch (_err) {
-      return new ApiResult<string>(false, null, 0, '生成跨设备登录二维码失败');
-    }
-  }
-
-  private static isOtpRejectedByServerBody(body: string): boolean {
-    const lower: string = body.toLowerCase();
-    return lower.includes('missing, invalid or expired token') ||
-      lower.includes('incorrect_otp') ||
-      lower.includes('invalid_token') ||
-      lower.includes('token has expired') ||
-      lower.includes('expired token') ||
-      lower.includes('not_found') ||
-      (lower.includes('id="login-form"') && lower.includes('login-account-name'));
-  }
-
-  /**
-   * 兑换 Discourse `one_time_password` 登录令牌（复用于跨设备 QR v2 扫码登录与系统浏览器 OAuth `auth_redirect` 一键授权）。
-   */
-  static async exchangeUserApiKeyOtp(
+  static exchangeUserApiKeyOtp(
     otp: string,
     apiKey: string = '',
     expectedUsername: string = ''
   ): Promise<ApiResult<CurrentUserProfile>> {
-    const cleanOtp: string = otp.trim();
-    if (cleanOtp.length === 0) {
-      return new ApiResult<CurrentUserProfile>(false, null, 400, '登录口令为空或无效');
-    }
-    try {
-      const result = await ArkWebApiBridge.shared().runOtpHandoff<ApiResult<CurrentUserProfile>>(
-        (previous: string) => DiscourseClient.verifyOtp(cleanOtp, expectedUsername.trim().toLowerCase(), previous),
-        (res: ApiResult<CurrentUserProfile>): string => res.ok && res.data !== null ? res.data.username : ''
-      );
-      if (result.ok && apiKey.trim().length > 0) {
-        const headers = new Map<string, string>();
-        headers.set('User-Api-Key', apiKey.trim());
-        ArkWebApiBridge.shared().executeHttp(DiscourseClient.BASE_URL + '/user-api-key/revoke.json',
-          'POST', headers, '', true);
-      }
-      return result;
-    } catch (_err) {
-      return new ApiResult<CurrentUserProfile>(false, null, 0, '登录交接未完成，请重试');
-    }
+    return AuthExchangeService.exchangeUserApiKeyOtp(otp, apiKey, expectedUsername);
   }
 
-  private static async verifyOtp(cleanOtp: string, expectedUser: string,
-    prevAuthCookie: string): Promise<ApiResult<CurrentUserProfile>> {
-    const otpHeaders: Map<string, string> = new Map<string, string>();
-    otpHeaders.set('Accept', 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8');
-    const otpResp = await ArkWebApiBridge.shared().executeOtpRequest(cleanOtp, otpHeaders);
-    if (otpResp.isCloudflareChallenge()) {
-      return new ApiResult<CurrentUserProfile>(false, null, otpResp.status, '兑换前需要完成安全验证', true, false);
-    }
-    if (otpResp.status === 0) {
-      return new ApiResult<CurrentUserProfile>(
-        false,
-        null,
-        0,
-        '无法连接到 linux.do，请检查网络后重试'
-      );
-    }
-    if (otpResp.status === 429) {
-      return new ApiResult<CurrentUserProfile>(
-        false,
-        null,
-        429,
-        '请求较频繁，请稍后再试'
-      );
-    }
-    if (!otpResp.targetDispatched || otpResp.responseSource !== 'target' ||
-      otpResp.status < 200 || otpResp.status >= 400 || DiscourseClient.isOtpRejectedByServerBody(otpResp.body)) {
-      return new ApiResult<CurrentUserProfile>(
-        false,
-        null,
-        otpResp.status,
-        '登录口令已失效或被拒绝，请重新授权'
-      );
-    }
-
-    const userRes = DiscourseClient.parseCurrentUser(await ArkWebApiBridge.shared().executeOtpRequest());
-    if (userRes.ok && userRes.data !== null) {
-      const actualUser: string = userRes.data.username.trim().toLowerCase();
-      if (expectedUser.length > 0 && actualUser !== expectedUser) {
-        DiagnosticLogger.warn('AUTH', 'OtpExchange', 'OTP session user mismatch: expected=' + expectedUser + ' actual=' + actualUser);
-        return new ApiResult<CurrentUserProfile>(
-          false,
-          null,
-          409,
-          '口令对应的账号未生效（当前仍为 @' + userRes.data.username + '），请重新授权后再试'
-        );
-      }
-      const nextAuthCookie: string = ArkWebApiBridge.shared().getAuthCookiePair();
-      if (!ArkWebApiBridge.shared().hasAuthCookie() || (expectedUser.length === 0 &&
-        ArkWebApiBridge.extractCookieValue(nextAuthCookie, '_t') === ArkWebApiBridge.extractCookieValue(prevAuthCookie, '_t'))) {
-        return new ApiResult<CurrentUserProfile>(false, null, 409, '登录口令未更新会话，请重新授权后再试');
-      }
-      DiagnosticLogger.info('AUTH', 'OtpExchange', 'Redeemed OTP session for @' + userRes.data.username);
-      return userRes;
-    }
-    if (userRes.challengeRequired) {
-      return new ApiResult<CurrentUserProfile>(false, null, userRes.status, '验证登录态前需要完成安全验证', true, false);
-    }
-    return new ApiResult<CurrentUserProfile>(
-      false,
-      null,
-      userRes.status,
-      userRes.errorMessage.length > 0 ? userRes.errorMessage : '口令兑换后未读取到登录态，请重试'
-    );
-  }
-
-  /**
-   * 兑换跨设备二维码/口令登录 v2 载荷（1:1 对齐 Android `OtpSessionExchange.kt`）
-   */
-  static async redeemQrLogin(payload: QrLoginPayload): Promise<ApiResult<CurrentUserProfile>> {
-    return DiscourseClient.exchangeUserApiKeyOtp(payload.otp, payload.apiKey, payload.username);
+  static redeemQrLogin(payload: QrLoginPayload): Promise<ApiResult<CurrentUserProfile>> {
+    return AuthExchangeService.redeemQrLogin(payload);
   }
 
   private static parseJsonObject(raw: string): Record<string, Object> | null {
-    const trimmed: string = raw.trim();
-    if (trimmed.length === 0 || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
-      return null;
-    }
-    try {
-      const parsed: Object = JSON.parse(trimmed) as Object;
-      return asRecord(parsed);
-    } catch (_err) {
-      return null;
-    }
+    return DiscourseMappers.parseJsonObject(raw);
   }
 
   private static async searchDirectoryUsersSilent(term: string, limit: number): Promise<TopicUser[]> {
@@ -4884,164 +3301,27 @@ export class DiscourseClient {
   }
 
   // Combined search can ignore directory failures. The user tab needs a retry state.
-  static async searchDirectoryUsers(term: string, limit: number = 20): Promise<ApiResult<GlobalSearchBundle>> {
-    const clean: string = term.trim().replace(/^[@＠]+/, '').trim();
-    const bundle: GlobalSearchBundle = new GlobalSearchBundle();
-    if (clean.length === 0) {
-      return new ApiResult<GlobalSearchBundle>(true, bundle, 200);
-    }
-    const cap: number = Math.max(1, Math.min(30, limit));
-    const unavailable: string = '用户搜索暂不可用，请稍后重试';
-    try {
-      const gen: number = ArkWebApiBridge.shared().getSessionGen();
-      const key: string = gen.toString() + '|dir|' + clean.toLowerCase() + '|' + cap.toString();
-      const cached = DiscourseClient.fullSearchCache.get(key);
-      if (cached) {
-        return new ApiResult<GlobalSearchBundle>(true, cached, 200);
-      }
-      const params: Record<string, Object> = {};
-      params['term'] = clean;
-      params['limit'] = cap;
-      params['background'] = true;
-      const res: DiscourseCallResult = await DiscourseClient.callDiscourse('search_directory_users', params);
-      if (gen !== ArkWebApiBridge.shared().getSessionGen() || !res.ok) {
-        return new ApiResult<GlobalSearchBundle>(false, null, res.status, unavailable);
-      }
-      const root: Record<string, Object> | null = asRecord(res.data);
-      if (root === null || !Array.isArray(root['users'])) {
-        return new ApiResult<GlobalSearchBundle>(false, null, res.status, unavailable);
-      }
-      const rawUsers: Object[] = asArray(root['users']);
-      for (let i = 0; i < rawUsers.length; i++) {
-        const rec: Record<string, Object> | null = asRecord(rawUsers[i]);
-        if (rec === null) {
-          continue;
-        }
-        const user: TopicUser = DiscourseClient.mapDiscourseTopicUser(rec);
-        user.username = user.username.trim();
-        if (user.username.length === 0) {
-          continue;
-        }
-        if (user.avatarTemplate.length > 0) {
-          DiscourseClient.cacheUserAvatar(user.username, user.avatarTemplate);
-        }
-        bundle.users.push(user);
-      }
-      DiscourseClient.fullSearchCache.put(key, bundle, 30000);
-      return new ApiResult<GlobalSearchBundle>(true, bundle, 200);
-    } catch (_err) {
-      return new ApiResult<GlobalSearchBundle>(false, null, 0, unavailable);
-    }
+  static searchDirectoryUsers(term: string, limit: number = 20): Promise<ApiResult<GlobalSearchBundle>> {
+    return SearchService.searchDirectoryUsers(term, limit, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
   private static extractErrorMessage(resp: BridgeHttpResponse): string {
-    if (resp.isPausedChallengeRead) {
-      return '站点正在限流检查，请稍后重试或去验证';
-    }
-    const parsed: Record<string, Object> | null = DiscourseClient.parseJsonObject(resp.body);
-    if (parsed !== null) {
-      const errs: Object[] = asArray(parsed['errors']);
-      if (errs.length > 0 && typeof errs[0] === 'string' && (errs[0] as string).trim().length > 0) {
-        return (errs[0] as string).trim();
-      }
-      const single: string = readStr(parsed, 'error', '').trim();
-      if (single.length > 0) {
-        return single;
-      }
-      const msgField: string = readStr(parsed, 'message', '').trim();
-      if (msgField.length > 0) {
-        return msgField;
-      }
-    }
-    if (resp.status === 413) {
-      return '文件过大，超出社区上传大小限制（HTTP 413），请压缩或更换较小的文件';
-    }
-    if (resp.status === 415) {
-      return '不支持该文件格式（HTTP 415），请更换社区允许的图片或附件类型';
-    }
-    if (resp.status === 429) {
-      return '请求过于频繁，请稍后重试';
-    }
-    if (resp.status === 0 || WebBridgeContract.isLocalGatewayTransportFailure502(resp.status, resp.body)) {
-      return '网络连接异常，请检查网络或重试';
-    }
-    return '请求失败 (HTTP ' + resp.status.toString() + ')';
+    return DiscourseMappers.extractErrorMessage(resp);
   }
 
   private static mapCurrentUser(rec: Record<string, Object>): CurrentUserProfile {
-    const profile: CurrentUserProfile = new CurrentUserProfile();
-    profile.id = readNum(rec, 'id', 0);
-    profile.username = readStr(rec, 'username', '');
-    profile.name = readStr(rec, 'name', '');
-    profile.avatarTemplate = readStr(rec, 'avatar_template', '');
-    profile.animatedAvatar = readStr(rec, 'animated_avatar', '');
-    profile.trustLevel = readNum(rec, 'trust_level', 0);
-    profile.title = readStr(rec, 'title', '');
-    profile.flairUrl = readStr(rec, 'flair_url', '');
-    profile.primaryGroupName = readStr(rec, 'primary_group_name', '');
-    profile.admin = readBool(rec, 'admin', false);
-    profile.moderator = readBool(rec, 'moderator', false);
-    profile.canInviteToForum = readBool(rec, 'can_invite_to_forum', false);
-    profile.canUseTemplates = readBool(rec, 'can_use_templates', true);
-    profile.unreadNotifications = readNum(rec, 'unread_notifications', 0);
-    profile.unreadHighPriorityNotifications = readNum(rec, 'unread_high_priority_notifications', 0);
-    profile.allUnreadNotificationsCount = readNum(rec, 'all_unread_notifications_count', 0);
-    profile.unreadPrivateMessages = readNum(rec, 'unread_private_messages', 0);
-    return profile;
+    return DiscourseMappers.mapCurrentUser(rec);
   }
 
   private static mapCategory(rec: Record<string, Object>): CategoryMeta {
-    const c: CategoryMeta = new CategoryMeta();
-    c.id = readNum(rec, 'id', 0);
-    c.name = readStr(rec, 'name', '');
-    c.slug = readStr(rec, 'slug', '');
-    c.colorHex = readStr(rec, 'color', '0088CC');
-    c.description = stripHtmlToPlainText(readStr(rec, 'description_text', readStr(rec, 'description', '')));
-    c.topicTemplate = readStr(rec, 'topic_template', '');
-    c.topicCount = readNum(rec, 'topic_count', 0);
-    c.parentCategoryId = readNum(rec, 'parent_category_id', 0);
-    c.readRestricted = readBool(rec, 'read_restricted', false);
-    return c;
+    return DiscourseMappers.mapCategory(rec);
   }
 
   private static parseTagNames(raw: Object | null | undefined): string[] {
-    const rawTags: Object[] = asArray(raw);
-    const out: string[] = [];
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < rawTags.length; i++) {
-      const tagItem: Object = rawTags[i];
-      let name: string = '';
-      if (typeof tagItem === 'string') {
-        name = tagItem.trim();
-      } else {
-        const tagRec: Record<string, Object> | null = asRecord(tagItem);
-        name = readNonEmptyStr(tagRec, 'name', readNonEmptyStr(tagRec, 'text', readNonEmptyStr(tagRec, 'slug', ''))).trim();
-      }
-      if (name.length > 0) {
-        const lower: string = name.toLowerCase();
-        if (!seen.has(lower)) {
-          seen.add(lower);
-          out.push(name);
-        }
-      }
-    }
-    return out;
+    return DiscourseMappers.parseTagNames(raw);
   }
 
   private static normalizeTagList(tags: string[]): string[] {
-    const out: string[] = [];
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < tags.length; i++) {
-      const clean: string = tags[i].trim();
-      if (clean.length === 0) {
-        continue;
-      }
-      const lower: string = clean.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        out.push(clean);
-      }
-    }
-    return out;
+    return DiscourseMappers.normalizeTagList(tags);
   }
 }

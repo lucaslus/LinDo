@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    chat panel draft/channel scroll state
+// Inputs/Events:  DirectChatUnread, DiscourseClient
+// Forbidden:      dropping expectedSession on chat sends
+// Log tag:        [harmony.chat_panel]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { RefreshActionIcon } from '../ui/RefreshActionIcon';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';

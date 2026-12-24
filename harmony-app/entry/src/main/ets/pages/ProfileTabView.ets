@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    profile/settings/connect UI state
+// Inputs/Events:  SessionStore, DiscourseClient, EchGatewayBridge
+// Forbidden:      mutating sessionGen outside AccountSession flow
+// Log tag:        [harmony.profile]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import { inputMethod } from '@kit.IMEKit';
 import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';

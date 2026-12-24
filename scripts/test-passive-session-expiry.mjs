@@ -68,7 +68,7 @@ test('a visible guest topic and an empty session 404 confirm expiry without fetc
 });
 
 test('the desktop window reports explicit guest evidence independently from the connection status', () => {
-  const bridge = read('../crates/lindo-core/src/bridge.rs');
+  const bridge = read('../crates/lindo-core/src/bridge/js_transport.rs');
   const windowProbe = bridge.match(/DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"([^]*?)"#;/)[1];
   const inspect = (doc, authorized) => vm.runInNewContext(
     '(' + windowProbe + ')(document, ' + (authorized ? inspector : 'null') + ')',
@@ -88,7 +88,7 @@ test('the desktop window reports explicit guest evidence independently from the 
 });
 
 test('a rendered desktop forum returns to the composer even after bootstrap nodes have been removed', () => {
-  const bridge = read('../crates/lindo-core/src/bridge.rs');
+  const bridge = read('../crates/lindo-core/src/bridge/js_transport.rs');
   const inspect = vm.runInNewContext(bridge.match(/DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"([^]*?)"#;/)[1],
     {location:{origin:'https://linux.do'}});
   const doc = ({header=true, content=true, interstitial=false, widgets=[]}={}) => ({
@@ -127,7 +127,7 @@ test('a rendered desktop forum returns to the composer even after bootstrap node
 test('desktop verification distinguishes rendered categories and hidden frames from a pending manual challenge', async () => {
   const {createRequire} = await import('node:module');
   const {JSDOM} = createRequire(new URL('../desktop-tauri/package.json', import.meta.url))('jsdom');
-  const bridge = read('../crates/lindo-core/src/bridge.rs');
+  const bridge = read('../crates/lindo-core/src/bridge/js_transport.rs');
   const probe = bridge.match(/DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"([^]*?)"#;/)[1];
   const frame = '<iframe src="https://challenges.cloudflare.com/"></iframe>';
   for (const [content, widget, passed] of [

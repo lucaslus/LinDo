@@ -164,14 +164,35 @@ async function runPartA(loader) {
   load('core/network/LindoDiscourseClient.ets');
   load('core/network/HarmonyLindoWebViewHost.ets');
   load('core/network/WebBridgeContract.ets');
-  const netMod = load('core/network/NetworkPolicyEngine.ets');
+  load('core/network/bridge/BridgeTypes.ets');
+  load('core/storage/SessionModels.ets');
+  load('core/network/discourse/DiscourseClientModels.ets');
+load('core/network/discourse/DiscourseMappers.ets');
+load('core/network/discourse/TopicBookmarkIdCache.ets');
+load('core/network/discourse/AvatarCache.ets');
+load('core/network/discourse/UploadShortUrlResolver.ets');
+load('core/network/discourse/NotificationReadQueue.ets');
+load('core/network/discourse/NotificationService.ets');
+load('core/network/discourse/SearchService.ets');
+load('core/network/discourse/AuthExchangeService.ets');
+load('core/network/policy/PolicyFallbackAdapters.ets');
+load('core/network/bridge/CookieJarGateway.ets');
+load('core/network/bridge/ChallengeLoopHint.ets');
+const netMod = load('core/network/NetworkPolicyEngine.ets');
   const bridgeMod = load('core/network/ArkWebApiBridge.ets');
-  const stateMod = load('state/AppState.ets');
+  load('ui/layout/ScrollPhysics.ets');
+  const stateMod = Object.assign({}, load('ui/layout/LayoutMetrics.ets'), load('state/AppState.ets'));
   load('core/render/DiscourseRichParser.ets');
   const exportMod = load('core/export/TopicExportEngine.ets');
   const sigMod = load('core/render/PostSignatureClassifier.ets');
   const chatMod = load('core/network/DirectChatUnread.ets');
-  const sessionMod = load('core/storage/SessionStore.ets');
+  load('core/storage/SessionModels.ets');
+load('core/storage/PreferenceBackend.ets');
+load('core/storage/PreferencesStore.ets');
+load('core/storage/ReadingHistoryStore.ets');
+load('core/storage/LocalDraftStore.ets');
+load('core/storage/AccountVault.ets');
+const sessionMod = load('core/storage/SessionStore.ets');
 
   const invariants = [];
 
@@ -337,7 +358,12 @@ async function runPartA(loader) {
 }
 
 async function makeMockBridgeHarness(loader) {
+  loader.load('core/network/bridge/BridgeTypes.ets');
+  loader.load('core/storage/SessionModels.ets');
+  loader.load('core/network/bridge/CookieJarGateway.ets');
+  loader.load('core/network/bridge/ChallengeLoopHint.ets');
   const bridgeMod = loader.load('core/network/ArkWebApiBridge.ets');
+  loader.load('core/network/policy/PolicyFallbackAdapters.ets');
   const netMod = loader.load('core/network/NetworkPolicyEngine.ets');
   const hostMod = loader.load('core/network/HarmonyLindoWebViewHost.ets');
   const clientMod = loader.load('core/network/LindoDiscourseClient.ets');

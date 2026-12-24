@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    active gateway lifecycle & Android CA/proxy binding
+// Inputs/Events:  start/stop/rotate/network-change
+// Forbidden:      duplicating DoH/ECH TLS logic outside native-ech
+// Log tag:        [ech.android_manager]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ech
 
 import android.content.Context

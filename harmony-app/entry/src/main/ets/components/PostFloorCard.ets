@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    none (presentational post floor card)
+// Inputs/Events:  PostItem props
+// Forbidden:      using @Prop for mutable shared state
+// Log tag:        [harmony.post_floor]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { image } from '@kit.ImageKit';
 import { immersiveMaterial, useImmersiveGlass } from '../core/theme/ImmersiveGlass';
 import { LengthMetrics } from '@kit.ArkUI';

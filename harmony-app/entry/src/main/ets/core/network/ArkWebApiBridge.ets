@@ -22,109 +22,24 @@ import {
   BridgeHttpResponse,
   WebBridgeContract
 } from './WebBridgeContract';
-
-interface DispatchOptions {
-  singleAttempt?: boolean;
-  allowDispatch?: () => boolean;
-  sessionCheck?: string;
-}
-
-export class BinaryFetchResult {
-  ok: boolean;
-  base64: string;
-  status: number;
-  transientFailure: boolean;
-  cfChallenge: boolean;
-  retryAfterMs: number;
-  tooLarge: boolean;
-  errorCode: string;
-
-  constructor(
-    ok: boolean,
-    base64: string = '',
-    status: number = 0,
-    transientFailure: boolean = false,
-    cfChallenge: boolean = false,
-    retryAfterMs: number = 0,
-    tooLarge: boolean = false,
-    errorCode: string = ''
-  ) {
-    this.ok = ok;
-    this.base64 = base64;
-    this.status = status;
-    this.transientFailure = transientFailure;
-    this.cfChallenge = cfChallenge;
-    this.retryAfterMs = retryAfterMs;
-    this.tooLarge = tooLarge;
-    this.errorCode = errorCode;
-  }
-}
-
-export class SvgWebRasterOutcome {
-  ok: boolean;
-  base64: string;
-  transientFailure: boolean;
-  reason: string;
-
-  constructor(
-    ok: boolean,
-    base64: string = '',
-    transientFailure: boolean = false,
-    reason: string = ''
-  ) {
-    this.ok = ok;
-    this.base64 = base64;
-    this.transientFailure = transientFailure;
-    this.reason = reason;
-  }
-}
-
-export type ChallengeLoopNetworkEnv = 'side_router_fake_ip' | 'local_vpn' | 'system_proxy' | 'direct';
-
-export const VERIFY_LOOP_GUIDE_URL: string = 'https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop';
-
-interface PendingHttpCall {
-  resolve: (resp: BridgeHttpResponse) => void;
-  timerId: number;
-  isBackground: boolean;
-  isRead: boolean;
-  url: string;
-  createdAtMs: number;
-}
-
-interface PendingBinaryCall {
-  resolve: (b64: string) => void;
-  timerId: number;
-}
-
-class AsyncSemaphore {
-  private readonly maxPermits: number;
-  private active: number = 0;
-  private waiters: Array<() => void> = [];
-
-  constructor(maxPermits: number) {
-    this.maxPermits = Math.max(1, maxPermits);
-  }
-
-  acquire(): Promise<void> {
-    if (this.active < this.maxPermits) {
-      this.active += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve: () => void) => {
-      this.waiters.push(resolve);
-    });
-  }
-
-  release(): void {
-    const next: (() => void) | undefined = this.waiters.shift();
-    if (next !== undefined) {
-      next();
-    } else {
-      this.active = Math.max(0, this.active - 1);
-    }
-  }
-}
+import {
+  AsyncSemaphore,
+  BinaryFetchResult,
+  ChallengeLoopNetworkEnv,
+  DispatchOptions,
+  PendingBinaryCall,
+  PendingHttpCall,
+  SvgWebRasterOutcome,
+  VERIFY_LOOP_GUIDE_URL
+} from './bridge/BridgeTypes';
+import { CookieJarGateway } from './bridge/CookieJarGateway';
+import { ChallengeLoopHint } from './bridge/ChallengeLoopHint';
+export {
+  BinaryFetchResult,
+  ChallengeLoopNetworkEnv,
+  SvgWebRasterOutcome,
+  VERIFY_LOOP_GUIDE_URL
+} from './bridge/BridgeTypes';
 
 /**
  * 注入至 ArkWeb `window.LinDoJsBridge` 的原生回调代理对象。
@@ -215,7 +130,6 @@ export class ArkWebApiBridge {
   private static readonly CSRF_COOLDOWN_MS: number = 30_000;
   private static readonly POST_FOREGROUND_BG_GATE_MS: number = 3_000;
   private static readonly POST_VERIFY_BG_QUIET_WINDOW_MS: number = 20_000;
-  private static readonly LOOP_DISMISS_TTL_MS: number = 24 * 3600_000;
   private static readonly LONG_PAUSE_RECYCLE_THRESHOLD_MS: number = 300_000;
   private static readonly SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: number = 5_000;
   private static readonly MAX_CHALLENGED_CLEARANCES: number = 4;
@@ -668,49 +582,8 @@ export class ArkWebApiBridge {
    * 清理 `linux.do` 全部生态子站的非 Cloudflare 会话 Cookie（对齐 Android `MainActivity.kt:4600-4608`），
    * 防止切换账号或退出登录后 `connect` / `credit` / `cdk` / `hub` / `lottery` 残留上一账号会话。
    */
-  async clearSubdomainCookies(): Promise<void> {
-    try {
-      for (let h = 0; h < ArkWebApiBridge.SUBDOMAIN_COOKIE_HOSTS.length; h++) {
-        const host: string = ArkWebApiBridge.SUBDOMAIN_COOKIE_HOSTS[h];
-        const origin: string = 'https://' + host;
-        const raw: string = webview.WebCookieManager.fetchCookieSync(origin) ?? '';
-        const names: Set<string> = new Set<string>();
-        names.add('_t');
-        names.add('_forum_session');
-        if (raw.length > 0) {
-          const segs: string[] = raw.split(';');
-          for (let i = 0; i < segs.length; i++) {
-            const eq: number = segs[i].indexOf('=');
-            if (eq > 0) {
-              const nm: string = segs[i].slice(0, eq).trim();
-              if (nm.length > 0) {
-                names.add(nm);
-              }
-            }
-          }
-        }
-        names.forEach((cookieName: string) => {
-          if (ArkWebApiBridge.CF_PRESERVED_COOKIE_NAMES.includes(cookieName) || cookieName.startsWith('cf_chl_')) {
-            return;
-          }
-          const specs: string[] = [
-            cookieName + '=; Max-Age=0; Path=/; Secure; HttpOnly',
-            cookieName + '=; Max-Age=0; Domain=' + host + '; Path=/; Secure; HttpOnly',
-            cookieName + '=; Max-Age=0; Domain=.' + host + '; Path=/; Secure; HttpOnly'
-          ];
-          for (let s = 0; s < specs.length; s++) {
-            try {
-              HarmonyLindoWebViewHost.safeConfigCookieSync(origin, specs[s], false, true);
-            } catch (_cfgErr) {
-              // ignore individual spec failures
-            }
-          }
-        });
-      }
-      await this.saveCookieAsyncBounded();
-    } catch (_err) {
-      // ignore subdomain cleanup errors
-    }
+  clearSubdomainCookies(): Promise<void> {
+    return CookieJarGateway.clearSubdomainCookies(() => this.saveCookieAsyncBounded());
   }
 
   isLoopHintVisible(): boolean {
@@ -866,84 +739,17 @@ export class ArkWebApiBridge {
     }
   }
 
-  async sanitizeStaleClearanceCookiesBeforeVerify(
+  sanitizeStaleClearanceCookiesBeforeVerify(
     maxDurationMs: number = 2500,
     purgeIfOnlyChallenged: boolean = false
   ): Promise<void> {
-    let mainRaw: string = '';
-    let wwwRaw: string = '';
-    try {
-      mainRaw = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
-      wwwRaw = webview.WebCookieManager.fetchCookieSync('https://www.linux.do') ?? '';
-    } catch (_err) {
-      return;
-    }
-    const mainVals: string[] = ArkWebApiBridge.extractAllCookieValues(mainRaw, 'cf_clearance');
-    const wwwVals: string[] = ArkWebApiBridge.extractAllCookieValues(wwwRaw, 'cf_clearance');
-    const combined: string[] = mainVals.concat(wwwVals);
-    let hasChallenged: boolean = false;
-    let allChallenged: boolean = combined.length > 0;
-    for (let i = 0; i < combined.length; i++) {
-      if (this.isClearanceChallenged(combined[i])) {
-        hasChallenged = true;
-      } else {
-        allChallenged = false;
-      }
-    }
-    const hasDuplicate: boolean = mainVals.length > 1 || wwwVals.length > 1 || (mainVals.length > 0 && wwwVals.length > 0);
-    // v1.1.63: 默认仅在重复 cf_clearance 冲突时清理；升级跳转 /challenge 前若场上仅剩已被拒票据，则单独过期 cf_clearance（完整保留 __cf_bm/_cfuvid/_t/WebStorage）
-    const shouldPurgeStale: boolean = hasDuplicate || (purgeIfOnlyChallenged && allChallenged);
-    if (!shouldPurgeStale) {
-      return;
-    }
-    const origins: string[] = ['https://linux.do', 'https://www.linux.do'];
-    const expireSpecs: string[] = [
-      'cf_clearance=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-      'cf_clearance=; Path=/; Secure; HttpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-      'cf_clearance=; Path=/; Domain=linux.do; Secure; HttpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-      'cf_clearance=; Path=/; Domain=.linux.do; Secure; HttpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-      'cf_clearance=; Path=/; Domain=.linux.do; Secure; HttpOnly; SameSite=None; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-      'cf_clearance=; Path=/; Domain=.linux.do; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-    ];
-    const maxRounds: number = 5;
-    const deadlineMs: number = Date.now() + Math.max(400, maxDurationMs);
-    let prevRemainingCf: number = combined.length > 0 ? combined.length : 999;
-    let remainingCf: number = combined.length;
-    let roundsRun: number = 0;
-    let timedOut: boolean = false;
-    try {
-      for (let round = 1; round <= maxRounds; round++) {
-        if (Date.now() >= deadlineMs) {
-          timedOut = true;
-          break;
-        }
-        roundsRun = round;
-        for (let oi = 0; oi < origins.length; oi++) {
-          for (let si = 0; si < expireSpecs.length; si++) {
-            HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], expireSpecs[si], false, true);
-          }
-        }
-        await this.saveCookieAsyncBounded();
-        const afterMain: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
-        const afterWww: string = webview.WebCookieManager.fetchCookieSync('https://www.linux.do') ?? '';
-        remainingCf =
-          ArkWebApiBridge.extractAllCookieValues(afterMain, 'cf_clearance').length +
-          ArkWebApiBridge.extractAllCookieValues(afterWww, 'cf_clearance').length;
-        if (remainingCf === 0 || remainingCf >= prevRemainingCf) {
-          break;
-        }
-        prevRemainingCf = remainingCf;
-      }
-      DiagnosticLogger.info(
-        'NETWORK',
-        'SiteVerify',
-        'Purged stale/duplicate cf_clearance before verify (rounds=' + roundsRun.toString() +
-          ', remainingCfCount=' + remainingCf.toString() + ', timedOut=' + (timedOut ? 'true' : 'false') +
-          ', duplicate=' + (hasDuplicate ? 'true' : 'false') + ', challenged=' + (hasChallenged ? 'true' : 'false') + ')'
-      );
-    } catch (err) {
-      DiagnosticLogger.warn('NETWORK', 'SiteVerify', 'sanitizeStaleClearanceCookiesBeforeVerify failed: ' + JSON.stringify(err));
-    }
+    return CookieJarGateway.sanitizeStaleClearanceCookiesBeforeVerify(
+      maxDurationMs,
+      purgeIfOnlyChallenged,
+      (hdr: string, nm: string) => ArkWebApiBridge.extractAllCookieValues(hdr, nm),
+      (val: string) => this.isClearanceChallenged(val),
+      () => this.saveCookieAsyncBounded()
+    );
   }
 
   clearBackgroundChallengeCooldown(force: boolean = false): void {
@@ -994,39 +800,12 @@ export class ArkWebApiBridge {
     return decision;
   }
 
-  private async currentNetworkSignature(): Promise<string> {
-    try {
-      const hasDefault: boolean = connection.hasDefaultNetSync();
-      if (!hasDefault) {
-        return 'offline';
-      }
-      const handle: connection.NetHandle = await connection.getDefaultNet();
-      const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
-      const bearer: string = (caps.bearerTypes ?? []).join(',');
-      return bearer.length > 0 ? ('net|' + bearer) : 'default';
-    } catch (_err) {
-      return 'default';
-    }
+  private currentNetworkSignature(): Promise<string> {
+    return ChallengeLoopHint.currentNetworkSignature();
   }
 
-  async resolveChallengeLoopNetworkEnv(): Promise<ChallengeLoopNetworkEnv> {
-    if (EchGatewayBridge.isFakeIpDetected()) {
-      return 'side_router_fake_ip';
-    }
-    if (EchGatewayBridge.hasSystemHttpProxyDetected()) {
-      return 'system_proxy';
-    }
-    try {
-      const handle: connection.NetHandle = await connection.getDefaultNet();
-      const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
-      const bearers: connection.NetBearType[] = caps.bearerTypes ?? [];
-      if (bearers.includes(connection.NetBearType.BEARER_VPN)) {
-        return 'local_vpn';
-      }
-    } catch (_err) {
-      // ignore
-    }
-    return 'direct';
+  resolveChallengeLoopNetworkEnv(): Promise<ChallengeLoopNetworkEnv> {
+    return ChallengeLoopHint.resolveEnv();
   }
 
   async noteVerifyPassed(challengeObserved: boolean): Promise<void> {
@@ -1073,10 +852,7 @@ export class ArkWebApiBridge {
   }
 
   async dismissChallengeLoopHint(): Promise<void> {
-    const sig: string = await this.currentNetworkSignature();
-    const map: Record<string, number> = SessionStore.loadChallengeLoopDismissMap();
-    map[sig] = Date.now() + ArkWebApiBridge.LOOP_DISMISS_TTL_MS;
-    SessionStore.saveChallengeLoopDismissMap(map);
+    await ChallengeLoopHint.dismiss();
     this.setLoopHintVisible(false);
   }
 
@@ -1086,10 +862,8 @@ export class ArkWebApiBridge {
       this.setLoopHintVisible(false);
       return;
     }
-    const sig: string = await this.currentNetworkSignature();
-    const map: Record<string, number> = SessionStore.loadChallengeLoopDismissMap();
-    const until: number = map[sig] ?? 0;
-    this.setLoopHintVisible(!(until > now));
+    const dismissed: boolean = await ChallengeLoopHint.isDismissed(now);
+    this.setLoopHintVisible(!dismissed);
   }
 
   private setLoopHintVisible(visible: boolean): void {

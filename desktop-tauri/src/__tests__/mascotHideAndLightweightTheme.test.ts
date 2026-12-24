@@ -378,10 +378,10 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
   });
 
   it("renders swaying mascot loader for earlier/later floors in standard theme and minimal spinner in lightweight theme", () => {
-    const readerSrc = fs.readFileSync(
-      path.resolve(__dirname, "../components/TopicReaderPane.tsx"),
-      "utf8"
-    );
+    const readerSrc = [
+      fs.readFileSync(path.resolve(__dirname, "../components/TopicReaderPane.tsx"), "utf8"),
+      fs.readFileSync(path.resolve(__dirname, "../components/reader/readerSections.tsx"), "utf8"),
+    ].join("\n");
     const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
     expect(readerSrc).toContain('data-lazy-reader-loading={label}');
     expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />');

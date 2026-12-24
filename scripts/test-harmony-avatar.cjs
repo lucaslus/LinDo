@@ -43,6 +43,26 @@ if (!legacy && fs.existsSync(root + 'core/network/LindoCoreSyncDispatcher.ets'))
 }
 load('core/site/LinuxDoEmojiCatalog')
 load('core/model/LinuxDoModels')
+for (const dep of [
+  'ui/layout/ScrollPhysics',
+  'ui/layout/LayoutMetrics',
+  'core/storage/SessionModels',
+  'core/network/bridge/BridgeTypes',
+  'core/network/discourse/DiscourseClientModels',
+  'core/network/discourse/DiscourseMappers',
+  'core/network/discourse/TopicBookmarkIdCache',
+  'core/network/discourse/AvatarCache',
+  'core/network/discourse/UploadShortUrlResolver',
+  'core/network/discourse/NotificationReadQueue',
+  'core/network/discourse/NotificationService',
+  'core/network/discourse/SearchService',
+  'core/network/discourse/AuthExchangeService',
+  'core/network/policy/PolicyFallbackAdapters',
+  'core/network/bridge/CookieJarGateway',
+  'core/network/bridge/ChallengeLoopHint',
+]) {
+  if (fs.existsSync(root + dep + '.ets')) load(dep)
+}
 load('core/network/WebBridgeContract')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')

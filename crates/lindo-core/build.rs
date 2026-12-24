@@ -3,6 +3,15 @@ fn main() {
     if target_os == "macos" {
         let macos_bridge = "../../desktop-tauri/src-tauri/native/macos_webkit_bridge.m";
         println!("cargo:rerun-if-changed={macos_bridge}");
+        for part in [
+            "LindoMacBridgeInternal.h",
+            "LindoMacProxyAndNetwork.m",
+            "LindoMacVerifyOverlay.m",
+            "LindoMacNavigationDelegate.m",
+            "LindoMacBridge.m",
+        ] {
+            println!("cargo:rerun-if-changed=../../desktop-tauri/src-tauri/native/macos/{part}");
+        }
         cc::Build::new()
             .file(macos_bridge)
             .flag("-fobjc-arc")
@@ -17,6 +26,17 @@ fn main() {
     } else if target_os == "ios" {
         let ios_bridge = "native/ios_webkit_bridge.m";
         println!("cargo:rerun-if-changed={ios_bridge}");
+        for part in [
+            "LindoIosBridgeInternal.h",
+            "LindoWebKitAuthAndCert.m",
+            "LindoWebKitProxyBarrier.m",
+            "LindoNetworkMonitor.m",
+            "LindoIosSheetController.m",
+            "LindoIosBridgeHost.m",
+            "LindoIosCookieAndDispatch.m",
+        ] {
+            println!("cargo:rerun-if-changed=native/ios/{part}");
+        }
         println!("cargo:rerun-if-changed=include/lindo_core.h");
         let target = std::env::var("TARGET").unwrap_or_default();
         let mut build = cc::Build::new();

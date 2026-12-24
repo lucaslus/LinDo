@@ -475,19 +475,36 @@ test("Pending feed banner state machine matches Mobile PendingFeedStateMachine.k
 
 test("Desktop background-only ECH, macOS challenge tunnel, and CF dismiss/typing UX contracts", () => {
   const repoRoot = path.resolve(__dirname, "..");
-  const secondarySrc = fs.readFileSync(
-    path.join(repoRoot, "desktop-tauri/src/components/SecondaryScreens.tsx"),
-    "utf8"
-  );
+  const screensDir = path.join(repoRoot, "desktop-tauri/src/screens");
+  const secondarySrc = [
+    fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/components/SecondaryScreens.tsx"), "utf8"),
+    ...(fs.existsSync(screensDir)
+      ? fs
+          .readdirSync(screensDir)
+          .filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"))
+          .sort()
+          .map((f) => fs.readFileSync(path.join(screensDir, f), "utf8"))
+      : []),
+  ].join("\n");
   assert.equal(secondarySrc.includes('title="网络加速 (ECH)"'), false);
   assert.equal(secondarySrc.includes('{ key: "ech_priority" as const, label: "直连优先" }'), false);
   assert.equal(secondarySrc.includes('{ key: "system_default" as const, label: "系统默认" }'), false);
   assert.equal(secondarySrc.includes("切换后立即生效，无需重启应用。"), false);
 
-  const macWebkitSrc = fs.readFileSync(
-    path.join(repoRoot, "desktop-tauri/src-tauri/native/macos_webkit_bridge.m"),
-    "utf8"
-  );
+  const macDir = path.join(repoRoot, "desktop-tauri/src-tauri/native/macos");
+  const macWebkitSrc = [
+    fs.readFileSync(
+      path.join(repoRoot, "desktop-tauri/src-tauri/native/macos_webkit_bridge.m"),
+      "utf8"
+    ),
+    ...(fs.existsSync(macDir)
+      ? fs
+          .readdirSync(macDir)
+          .filter((f) => f.endsWith(".m") || f.endsWith(".h"))
+          .sort()
+          .map((f) => fs.readFileSync(path.join(macDir, f), "utf8"))
+      : []),
+  ].join("\n");
   assert.ok(
     macWebkitSrc.includes('nw_proxy_config_add_match_domain(cfg, "challenges.cloudflare.com")'),
     "macOS WebKit proxy must route challenges.cloudflare.com through local ECH transparent TCP tunnel"
@@ -499,7 +516,15 @@ test("Desktop background-only ECH, macOS challenge tunnel, and CF dismiss/typing
   );
   assert.equal(macWebkitSrc.includes('isEqualToString:@"restoreCfClearance"'), false);
 
-  const appSrc = fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/App.tsx"), "utf8");
+  const appSrc = [
+    fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/App.tsx"), "utf8"),
+    ...(fs.existsSync(path.join(repoRoot, "desktop-tauri/src/components/overlays/ReadingSyncVerifyPill.tsx"))
+      ? [fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/components/overlays/ReadingSyncVerifyPill.tsx"), "utf8")]
+      : []),
+    ...(fs.existsSync(path.join(repoRoot, "desktop-tauri/src/hooks/useTauriEventBridge.ts"))
+      ? [fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/hooks/useTauriEventBridge.ts"), "utf8")]
+      : []),
+  ].join("\n");
   assert.ok(appSrc.includes('emit("lindo://ui-activity"'));
   assert.ok(appSrc.includes("连接需安全确认 · 去验证"));
 });

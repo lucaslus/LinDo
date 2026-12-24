@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    composer modal draft/toolbar/attachment state
+// Inputs/Events:  ComposerSheet composable
+// Forbidden:      bypassing MonotonicPersistGate or auto-retrying unconfirmed posts
+// Log tag:        [ui.composer_sheet]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.render.InlineReplyPreview

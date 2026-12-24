@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    none (sync N-API command dispatcher to Rust lindo-core)
+// Inputs/Events:  dispatchSync
+// Forbidden:      blocking network I/O on sync UI thread
+// Log tag:        [harmony.core_sync]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { asArray, asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 
 export type CoreSyncInvoker = (cmd: string, argsJson: string) => string;

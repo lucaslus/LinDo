@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    ArkUI page navigation, active tab/topic/sheet state, bootstrap orchestration
+// Inputs/Events:  EntryAbility AppStorage keys, DiscourseClient, ArkWebApiBridge
+// Forbidden:      bypassing HarmonyLindoWebViewHost exclusive flow lease
+// Log tag:        [harmony.index]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { immersiveMaterial } from '../core/theme/ImmersiveGlass';
 import { KeyCode } from '@kit.InputKit';
 import { common, Want } from '@kit.AbilityKit';
@@ -145,31 +152,15 @@ import {
   TopicDetailView
 } from './TopicDetailView';
 import { GuestLoginGuideSheet, WelcomeView } from './WelcomeView';
-
-const TOPIC_DETAIL_CACHE_TTL_MS: number = 90_000;
-const TOPIC_DETAIL_CACHE_MAX: number = 28;
-const HOT_TOPICS_CACHE_TTL_MS: number = 300_000;
-const FEED_REQUEST_TIMEOUT_MS: number = 34_000;
-
-class CachedTopicDetailEntry {
-  detail: TopicDetail;
-  cachedAtMs: number;
-
-  constructor(detail: TopicDetail, cachedAtMs: number) {
-    this.detail = detail;
-    this.cachedAtMs = cachedAtMs;
-  }
-}
-
-class CachedHotTopicsEntry {
-  topics: TopicSummary[];
-  cachedAtMs: number;
-
-  constructor(topics: TopicSummary[], cachedAtMs: number) {
-    this.topics = topics;
-    this.cachedAtMs = cachedAtMs;
-  }
-}
+import {
+  CachedHotTopicsEntry,
+  CachedTopicDetailEntry,
+  FEED_REQUEST_TIMEOUT_MS,
+  HOT_TOPICS_CACHE_TTL_MS,
+  TOPIC_DETAIL_CACHE_MAX,
+  TOPIC_DETAIL_CACHE_TTL_MS
+} from '../core/ui/TopicDetailCache';
+import { QrAndOAuthFlowCoordinator } from '../auth/QrAndOAuthFlowCoordinator';
 
 @Entry
 @Component
@@ -4232,13 +4223,13 @@ struct Index {
           } else {
             // M9 / R10: Verification cancelled/dismissed — unconditionally clear persisted OAuth state
             // and in-memory callbacks so stale persisted pending OAuth never lingers across cancel/restart.
-            SessionStore.clearPendingBrowserOAuth();
+            QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
             this.pendingBrowserOAuthUriAfterVerify = '';
             this.pendingQrRawAfterVerify = '';
           }
         } catch (_err) {
           releaseFlow();
-          SessionStore.clearPendingBrowserOAuth();
+          QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
           this.pendingBrowserOAuthUriAfterVerify = '';
           this.pendingQrRawAfterVerify = '';
         } finally {
@@ -4262,7 +4253,7 @@ struct Index {
 
   private async startWebLoginFlow(title: string = LinDoCopy.WEB_MODAL_LOGIN_TITLE): Promise<void> {
     this.pendingBrowserOAuthUriAfterVerify = '';
-    SessionStore.clearPendingBrowserOAuth();
+    QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
     if (this.currentUser !== null) {
       await this.persistCurrentUserAccount(this.currentUser);
       const backup: string = ArkWebApiBridge.shared().getAuthCookiePair();
@@ -4304,12 +4295,12 @@ struct Index {
       };
       ctx.startAbility(want).catch((err: BusinessError) => {
         DiagnosticLogger.warn('AUTH', 'BrowserOAuth', 'startAbility failed: ' + err.message);
-        SessionStore.clearPendingBrowserOAuth();
+        QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
         this.showToast('无法拉起系统浏览器，请改用应用内网页登录');
       });
     } catch (err) {
       DiagnosticLogger.warn('AUTH', 'BrowserOAuth', 'generateBrowserOAuthRequest failed: ' + JSON.stringify(err));
-      await SessionStore.clearPendingBrowserOAuth();
+      await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       this.showToast('启动系统浏览器授权失败，请重试');
     }
   }
@@ -4325,7 +4316,7 @@ struct Index {
     }
     const ageMs: number = Date.now() - pending.createdAtMs;
     if (ageMs < 0 || ageMs > QrLoginCodec.BROWSER_OAUTH_MAX_AGE_MS) {
-      await SessionStore.clearPendingBrowserOAuth();
+      await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       this.showToast('浏览器授权已超时，请重新发起');
       return;
     }
@@ -4335,7 +4326,7 @@ struct Index {
       pending.nonce
     );
     if (payload === null || payload.otp.trim().length === 0) {
-      await SessionStore.clearPendingBrowserOAuth();
+      await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       this.showToast('浏览器授权回调校验失败，请重试');
       return;
     }
@@ -4352,7 +4343,7 @@ struct Index {
     }
     if (res.ok && res.data !== null) {
       this.pendingBrowserOAuthUriAfterVerify = '';
-      await SessionStore.clearPendingBrowserOAuth();
+      await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       await SessionStore.clearPendingAddAccountBackupCookies();
       this.pendingAddAccountBackupCookies = '';
       ArkWebApiBridge.shared().notifyLoginSucceeded();
@@ -4387,12 +4378,12 @@ struct Index {
         this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
       } else {
         this.pendingBrowserOAuthUriAfterVerify = '';
-        await SessionStore.clearPendingBrowserOAuth();
+        await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
         this.showToast('安全确认后仍受限，请改用应用内网页登录');
       }
     } else {
       this.pendingBrowserOAuthUriAfterVerify = '';
-      await SessionStore.clearPendingBrowserOAuth();
+      await QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '浏览器授权失败，请重试');
     }
   }
@@ -4791,7 +4782,7 @@ struct Index {
     this.qrOverlayMode = this.currentUser === null || mode === 'scan' ? 'scan' : 'generate';
     if (this.qrOverlayMode === 'scan') {
       this.pendingBrowserOAuthUriAfterVerify = '';
-      SessionStore.clearPendingBrowserOAuth();
+      QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
     }
     this.qrStatusMsg = '';
     this.qrNeedsVerify = false;
@@ -5177,7 +5168,7 @@ struct Index {
     try {
       this.pendingBrowserOAuthUriAfterVerify = '';
       this.pendingDirectChatRecipientAfterLogin = '';
-      SessionStore.clearPendingBrowserOAuth();
+      QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
       if (this.currentUser !== null) {
         if (this.currentUser.username.toLowerCase() === acc.username.toLowerCase()) {
           this.showAccountSwitcher = false;
@@ -5238,7 +5229,7 @@ struct Index {
   private async handleLogout(): Promise<void> {
     this.pendingBrowserOAuthUriAfterVerify = '';
     this.pendingDirectChatRecipientAfterLogin = '';
-    SessionStore.clearPendingBrowserOAuth();
+    QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
     if (!await ArkWebApiBridge.shared().clearAllSessionData()) {
       this.showToast('退出未完成，请稍后重试');
       return;

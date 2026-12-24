@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    none (typed ArkTS client delegating 96 ops to Rust lindo-core)
+// Inputs/Events:  invokeCoreAsync, DiscourseCallResult
+// Forbidden:      duplicating Discourse protocol logic in ArkTS
+// Log tag:        [harmony.discourse_client]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { LindoCoreBridge, LindoCoreSyncDispatcher } from './LindoCoreBridge';
 import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 

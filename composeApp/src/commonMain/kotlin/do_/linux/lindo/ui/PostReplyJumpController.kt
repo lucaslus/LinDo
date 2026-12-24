@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    floor/reply jump scroll coordination
+// Inputs/Events:  PostReplyJumpController
+// Forbidden:      holding WebView references
+// Log tag:        [ui.reply_jump]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ui
 
 import androidx.compose.foundation.clickable

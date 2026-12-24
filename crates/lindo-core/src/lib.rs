@@ -1,5 +1,7 @@
 pub mod bridge;
 pub mod crypto_rsa;
+pub mod coordinators;
+pub mod deeplink;
 pub mod discourse;
 pub mod domain_coordinators;
 pub mod domains;
@@ -11,7 +13,9 @@ pub mod host_webview_ffi;
 #[cfg(not(any(target_os = "ios", all(target_os = "linux", target_env = "ohos"))))]
 pub mod jni_android;
 pub mod legacy;
+pub mod net;
 pub mod net_policy;
+pub mod stores;
 pub mod network_memory;
 pub mod platform_bridge;
 pub mod sync;

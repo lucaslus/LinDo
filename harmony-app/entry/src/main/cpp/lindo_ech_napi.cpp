@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    TSFN callback queue & native addon bindings
+// Inputs/Events:  lindo_ech_* & lindo_core_* N-API exports
+// Forbidden:      throwing uncaught C++ exceptions across N-API boundary
+// Log tag:        [harmony.napi]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 #include <atomic>
 #include <cmath>
 #include <cstdint>

@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    WebModalOverlay UI frame & theme chrome
+// Inputs/Events:  WebModalRequest
+// Forbidden:      bypassing HarmonyLindoWebViewHost
+// Log tag:        [harmony.web_modal]
+// Targeted test:  node scripts/test-harmony-static-gates.mjs
+
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';

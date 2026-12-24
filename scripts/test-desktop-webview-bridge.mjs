@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_RS_PATH = path.resolve(
   __dirname,
-  "../crates/lindo-core/src/bridge.rs"
+  "../crates/lindo-core/src/bridge/js_transport.rs"
 );
 
 function loadDesktopHttpBridgeTemplate() {
