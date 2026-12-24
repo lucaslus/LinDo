@@ -183,15 +183,15 @@ describe("Feishu clipboard paste & upload:// live preview", () => {
     const cdnUrl = "https://cdn3.ldstatic.com/original/4X/b/y/y/bYY1pnnffq5i73U6CGeZCe0KLuY.jpeg";
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        expect(args.method).toBe("POST");
-        expect(args.form).toEqual({ "short_urls[0]": shortUrl });
-        return jsonResponse([{ short_url: shortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call" && args?.op === "fetch_upload_short_urls") {
+        expect(args.params?.shortUrls).toEqual([shortUrl]);
+        expect(args.params?.background).toBe(true);
+        return { resolved: { [shortUrl]: cdnUrl } };
       }
       if (cmd === "site_fetch_media") {
         throw new Error("should not call site_fetch_media for CDN-resolved short-url");
       }
-      return jsonResponse({});
+      return {};
     });
 
     const mapped = await lookupUploadShortUrls([shortUrl]);
@@ -215,13 +215,18 @@ describe("Feishu clipboard paste & upload:// live preview", () => {
     rememberUploadShortUrl("upload://cached123.png", "https://cdn3.ldstatic.com/original/4X/cached123.png");
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        return jsonResponse([{ short_url: shortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_upload_short_urls") {
+          return { resolved: { [shortUrl]: cdnUrl } };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
-      if (cmd === "site_request" && String(args.url).includes("/drafts/")) {
-        return jsonResponse({ draft: null, draft_sequence: 0 });
-      }
-      return jsonResponse({ results: [] });
+      return {};
     });
 
     const el = mount(
@@ -266,19 +271,25 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     };
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args.url).includes("/drafts/new_topic.json")) {
-        return jsonResponse({
-          draft: JSON.stringify({
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return {
+          sequence: 12,
+          draft: {
+            draftKey: "new_topic",
+            sequence: 12,
             action: "createTopic",
+            actionCode: "NEW_TOPIC",
             title: "本地更新后的标题",
-            reply: "旧版云端正文（3秒前）",
+            raw: "旧版云端正文（3秒前）",
             categoryId: 4,
             tags: ["LINUX-DO", "开源推广"],
-          }),
-          draft_sequence: 12,
-        });
+          },
+        };
       }
-      return jsonResponse({ results: [] });
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
     });
 
     const el = mount(
@@ -375,7 +386,15 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
   });
 
   it("renders a full-width 3/4-screen bottom sheet container with centered editorial max-width and height expand toggle", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({ draft: null, draft_sequence: 0 }));
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return { sequence: 0, draft: null };
+      }
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
+    });
 
     const el = mount(
       React.createElement(ComposerModal, {
@@ -417,25 +436,31 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     try {
-      const searchUrls: string[] = [];
+      const searchCalls: Array<Record<string, unknown>> = [];
       invokeMock.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "site_request") {
-          const url = String(args?.url || "");
-          if (url.includes("/u/search/users.json")) {
-            searchUrls.push(url);
-            if (url.includes("term=neo")) {
-              return jsonResponse({
-                users: [{ username: "Neo", name: "始皇", avatar_template: "/a.png" }],
+        if (cmd === "discourse_call") {
+          if (args?.op === "search_mention_users") {
+            const params = (args?.params ?? {}) as Record<string, unknown>;
+            searchCalls.push(params);
+            if (params.term === "neo") {
+              return {
+                users: [{ username: "Neo", name: "始皇", avatarTemplate: "/a.png" }],
                 groups: [],
-              });
+              };
             }
-            return jsonResponse({
-              users: [{ username: "alice", name: "Alice", avatar_template: "/b.png" }],
+            return {
+              users: [{ username: "alice", name: "Alice", avatarTemplate: "/b.png" }],
               groups: [],
-            });
+            };
+          }
+          if (args?.op === "fetch_cloud_draft_by_key") {
+            return { sequence: 0, draft: null };
+          }
+          if (args?.op === "fetch_category_allowed_tags") {
+            return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
           }
         }
-        return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
+        return {};
       });
 
       const el = mount(
@@ -465,7 +490,7 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(185);
       });
-      expect(searchUrls.some((u) => u.includes("term=&") && u.includes("include_mentionable_groups=true"))).toBe(true);
+      expect(searchCalls.some((p) => p.term === "" && p.background === true)).toBe(true);
       expect(el.textContent).toContain("@alice");
 
       // 2. Typing Chinese immediately followed by '@neo' (no space) triggers mention search and inserts cleanly
@@ -502,7 +527,13 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
           height: args.mime.startsWith("image/") ? 200 : 0,
         });
       }
-      return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return { sequence: 0, draft: null };
+      }
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
     });
 
     const el = mount(

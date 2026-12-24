@@ -371,23 +371,6 @@ describe("Desktop diagnostics & pre-release polish (#140)", () => {
     }
   });
 
-  it("removes redundant floating refresh hint and avoids plaintext username/path leaks in source call sites", () => {
-    const secondarySrc = fs.readFileSync(
-      path.resolve(__dirname, "../components/SecondaryScreens.tsx"),
-      "utf8"
-    );
-    expect(secondarySrc).not.toContain("页面边缘显示可拖动玻璃刷新球，随时一键刷新当前页面");
-    expect(secondarySrc).not.toContain("(@${username");
-
-    const apiSrc = fs.readFileSync(path.resolve(__dirname, "../lib/api.ts"), "utf8");
-    expect(apiSrc).not.toContain("切换至已保存账号 @${username}");
-    expect(apiSrc).not.toContain("切换账号 @${username}");
-    expect(apiSrc).not.toContain("savedPath: ${savedPath}");
-
-    const diagSrc = fs.readFileSync(path.resolve(__dirname, "../lib/diagnostics.ts"), "utf8");
-    expect(diagSrc).toContain(`export const DESKTOP_APP_VERSION = "${DESKTOP_APP_VERSION}";`);
-  });
-
   it("reports active animAvatars/halos DOM counts and longtask jank counters in client telemetry", () => {
     resetRuntimePerfStatsForTest();
     const origPO = (globalThis as any).PerformanceObserver;

@@ -116,6 +116,7 @@ import {
   switchSavedAccount,
   switchToForceDirectAndRetrySiteWindow,
   triggerInteractiveVerifyOnce,
+  updateDesktopSessionContext,
 } from "./lib/api";
 import {
   applyPaletteToDocument,
@@ -2988,7 +2989,15 @@ export const App: React.FC = () => {
             setLoginHint("none");
           }
         }),
-        listen("lindo://state-updated", () => {
+        listen<{ rustSessionGeneration?: number; sessionGeneration?: number; isAuthorized?: boolean; username?: string | null } | null>("lindo://state-updated", ({ payload }) => {
+          const nextGen = payload?.rustSessionGeneration ?? payload?.sessionGeneration;
+          if ((typeof nextGen === "number" && nextGen > 0) || payload?.isAuthorized === false) {
+            updateDesktopSessionContext(
+              payload?.isAuthorized === false ? "" : payload?.username,
+              nextGen,
+              payload?.isAuthorized
+            );
+          }
           setLoginHint("none");
           syncFromRustStateRef.current().then((b) => {
             if (b.isAuthorized) {

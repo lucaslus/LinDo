@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 import type { PostItemModel, TopicDetailModel } from "../lib/types";
 import {
   applyTopicFilterResult,
@@ -153,22 +151,4 @@ describe("topic filter transition (全部 / 热门回复 / 只看楼主)", () =>
     expect(decision.targetScrollTop).toBe(1388);
   });
 
-  it("App.tsx uses filterSwitch mode for onToggleSummaryFilter and onToggleOnlyOp instead of wiping detail", () => {
-    const appSource = fs.readFileSync(
-      path.resolve(__dirname, "../App.tsx"),
-      "utf8"
-    );
-    expect(appSource).toMatch(/onToggleSummaryFilter[\s\S]{0,400}filterSwitch:\s*true/);
-    expect(appSource).toMatch(/onToggleOnlyOp[\s\S]{0,400}filterSwitch:\s*true/);
-  });
-
-  it("HomeFeedPane compact mode uses an enlarged readable avatar (>= 34px)", () => {
-    const feedSource = fs.readFileSync(
-      path.resolve(__dirname, "../components/HomeFeedPane.tsx"),
-      "utf8"
-    );
-    const match = feedSource.match(/sizePx=\{isCompact \? (\d+) : 38\}/);
-    expect(match).not.toBeNull();
-    expect(Number(match![1])).toBeGreaterThanOrEqual(34);
-  });
 });

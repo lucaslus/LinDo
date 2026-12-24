@@ -617,7 +617,13 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
     }).map_err(|e| e.to_string())
 }
 
-fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+static ENSURE_BRIDGE_WINDOW_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+async fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let _ensure_guard = ENSURE_BRIDGE_WINDOW_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
     if let Some(existing) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
         if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
             let _ = existing.destroy();
@@ -625,7 +631,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
                 if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_none() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                tokio::time::sleep(Duration::from_millis(15)).await;
             }
             if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_some() {
                 return Err("旧 WebView2 桥接窗口仍在注销中，请稍后重试".to_string());
@@ -1125,7 +1131,7 @@ pub async fn native_call(
             CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             register_windows_url_protocols_once();
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             purge_storage_auth_js(&wv);
             Ok(json!({}))
         }
@@ -1135,7 +1141,7 @@ pub async fn native_call(
                     .destroy()
                     .map_err(|e| format!("关闭旧账号网页失败: {e}"))?;
             }
-            let store = ensure_bridge_window(&app)?;
+            let store = ensure_bridge_window(&app).await?;
             clear_connect_cookies_native(&store).await?;
             Ok(json!({}))
         }
@@ -1154,7 +1160,7 @@ pub async fn native_call(
         }
         "show" => {
             HIDDEN_BOOTSTRAP_ONLY.store(false, Ordering::Release);
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             set_window_memory_low(&wv, false);
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1290,19 +1296,6 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "navigate" => {
-            let wv = ensure_bridge_window(&app)?;
-            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
-            BRIDGE_BROWSER_PROCESS_EXITED.store(false, Ordering::Release);
-            BRIDGE_LOADING.store(true, Ordering::Relaxed);
-            NAVIGATION_ID.store(u64::MAX, Ordering::Release);
-            DOCUMENT_PENDING.store(true, Ordering::Release);
-            NAVIGATION_ERROR.store(NO_NAVIGATION_ERROR, Ordering::Release);
-            MAIN_STATUS.store(0, Ordering::Release);
-            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
-            BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            CHALLENGE.begin_round();
-            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
@@ -1312,6 +1305,17 @@ pub async fn native_call(
             if !valid {
                 return Err("非法跳转域名".to_string());
             }
+            let wv = ensure_bridge_window(&app).await?;
+            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
+            BRIDGE_LOADING.store(true, Ordering::Relaxed);
+            NAVIGATION_ID.store(u64::MAX, Ordering::Release);
+            DOCUMENT_PENDING.store(true, Ordering::Release);
+            NAVIGATION_ERROR.store(NO_NAVIGATION_ERROR, Ordering::Release);
+            MAIN_STATUS.store(0, Ordering::Release);
+            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
+            BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
+            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let bg_bootstrap = params
                 .get("backgroundBootstrap")
                 .and_then(|v| v.as_bool())
@@ -1321,10 +1325,13 @@ pub async fn native_call(
             BRIDGE_PARKED_BLANK.store(parsed.as_str() == "about:blank", Ordering::Release);
             wv.navigate(parsed)
                 .map_err(|e| format!("WebView2 导航失败: {e}"))?;
+            // Only clear renderer-terminated flag AFTER navigation is accepted; never clear
+            // `BRIDGE_BROWSER_PROCESS_EXITED` here (owned exclusively by `ensure_bridge_window`).
+            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
             Ok(json!({}))
         }
         "evaluate" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let script = params.get("script").and_then(|v| v.as_str()).unwrap_or("null");
             let isolated = params
                 .get("isolated")
@@ -1366,7 +1373,7 @@ pub async fn native_call(
             eval_res
         }
         "cookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let list = read_forum_cookies_native(&wv, params["checkClearance"] == true).await?;
             let out: Vec<Value> = list
                 .into_iter()
@@ -1384,7 +1391,7 @@ pub async fn native_call(
             Ok(json!({ "cookies": out }))
         }
         "setCookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let incoming = params
                 .get("cookies")
                 .and_then(|v| v.as_array())
@@ -1438,7 +1445,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "sweepAuthCookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let mode = params
                 .get("mode")
                 .and_then(|v| v.as_str())
@@ -1569,7 +1576,7 @@ pub async fn native_call(
             Ok(json!({ "swept": !swept_marker.is_empty() }))
         }
         "clearCookies" | "deleteCookie" | "clearForumClearance" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let is_clear_all = method == "clearCookies";
             let clearance_only = method == "clearForumClearance";
             let target_name = params

@@ -221,18 +221,35 @@ fn bdd_notifications_helpers_pm_recipients_search_helpers_and_custom_range_query
         "in:first after:2026-06-01 before:2026-06-15 order:views category:develop tags:rust"
     );
 
-    // Search filter injection is rejected
-    let injected = run_sans_io_script(
+    // Subcategory `parent:slug` is allowed in categorySlug (matching Discourse `#parent:slug` / Desktop parity)
+    let subcat = run_sans_io_script(
         "bdd_pure",
         "build_custom_range_query",
         json!({
             "afterDate": "2026-06-01",
             "beforeDate": "2026-06-15",
-            "categorySlug": "dev status:open"
+            "orderBy": "likes",
+            "categorySlug": "develop:rust",
+            "tag": "async"
         }),
         |_| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        subcat["query"],
+        "in:first after:2026-06-01 before:2026-06-15 order:likes category:develop:rust tags:async"
     );
-    assert!(injected.is_err());
+
+    // Search filter injection & malformed colon syntax are rejected
+    for bad_params in [
+        json!({ "afterDate": "2026-06-01", "beforeDate": "2026-06-15", "categorySlug": "dev status:open" }),
+        json!({ "afterDate": "2026-06-01", "beforeDate": "2026-06-15", "categorySlug": ":develop" }),
+        json!({ "afterDate": "2026-06-01", "beforeDate": "2026-06-15", "categorySlug": "develop:" }),
+        json!({ "afterDate": "2026-06-01", "beforeDate": "2026-06-15", "categorySlug": "a:b:c" }),
+        json!({ "afterDate": "2026-06-01", "beforeDate": "2026-06-15", "tag": "rust:evil" }),
+    ] {
+        assert!(run_sans_io_script("bdd_pure", "build_custom_range_query", bad_params, |_| unreachable!()).is_err());
+    }
 
     let cost = run_sans_io_script(
         "bdd_pure",
@@ -259,7 +276,7 @@ fn bdd_notifications_helpers_pm_recipients_search_helpers_and_custom_range_query
         |_| unreachable!(),
     )
     .unwrap();
-    assert_eq!(small["label"], "关闭了该话题");
+    assert_eq!(small["label"], "已关闭此话题");
 
     let (is_limit, msg) = classify_boost_submit_failure(Some("You have already boosted this post"));
     assert!(is_limit);
@@ -732,4 +749,1031 @@ fn bdd_cloud_drafts_accept_dual_data_draft_fields_and_preserve_composer_metadata
         }
         other => panic!("unexpected save output: {other:?}"),
     }
+}
+
+#[test]
+fn bdd_feed_categories_emojis_about_and_upload_short_urls() {
+    let scope = "bdd_feed_meta";
+
+    // 1. fetch_site_categories falls back from empty /site.json to /categories.json?include_subcategories=true,
+    //    but stops immediately on 429 without firing a fallback request.
+    let mut cat_urls = Vec::new();
+    let cats = run_sans_io_script(
+        scope,
+        "fetch_site_categories",
+        json!({ "background": true, "fallbackCategoriesJson": true }),
+        |req| {
+            cat_urls.push(req.url.clone());
+            if req.url.ends_with("/site.json") {
+                HttpResponseInput {
+                    status: 200,
+                    body: r#"{"categories":[]}"#.into(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "category_list": {
+                            "categories": [{
+                                "id": 4,
+                                "name": "开发调优",
+                                "slug": "develop",
+                                "color": "0088CC",
+                                "subcategory_list": [{ "id": 42, "name": "Rust", "slug": "rust", "color": "DD4422" }]
+                            }]
+                        }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(cat_urls.len(), 2);
+    assert_eq!(cats["source"], "categories");
+    assert_eq!(cats["categories"][0]["id"], 4);
+    assert_eq!(cats["categories"][0]["subcategories"][0]["parentCategoryId"], 4);
+
+    let mut cat_429_calls = 0;
+    let cat_429 = run_sans_io_script(
+        scope,
+        "fetch_site_categories",
+        json!({ "background": true, "fallbackCategoriesJson": true }),
+        |_| {
+            cat_429_calls += 1;
+            HttpResponseInput { status: 429, body: "{}".into(), ..Default::default() }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(cat_429.status, 429);
+    assert_eq!(cat_429_calls, 1);
+
+    // 2. fetch_topic_feed parses topics + posters + pagination
+    let feed = run_sans_io_script(
+        scope,
+        "fetch_topic_feed",
+        json!({ "sort": "latest", "page": 0 }),
+        |req| {
+            assert!(req.url.contains("/latest.json"));
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "users": [{ "id": 7, "username": "alice", "name": "Alice", "avatar_template": "/a/{size}.png" }],
+                    "topic_list": {
+                        "more_topics_url": "/latest?page=1",
+                        "topics": [{
+                            "id": 9001,
+                            "title": "Unified Rust Feed",
+                            "slug": "unified-rust-feed",
+                            "posts_count": 5,
+                            "views": 120,
+                            "like_count": 12,
+                            "category_id": 4,
+                            "tags": ["rust", "lindo"],
+                            "posters": [{ "user_id": 7, "description": "Original Poster" }]
+                        }]
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(feed["hasMore"], true);
+    assert_eq!(feed["topics"][0]["id"], 9001);
+    assert_eq!(feed["topics"][0]["originalPoster"]["username"], "alice");
+
+    // 3. fetch_site_emojis & fetch_community_about & fetch_upload_short_urls
+    let emojis = run_sans_io_script(
+        scope,
+        "fetch_site_emojis",
+        json!({ "background": true }),
+        |req| {
+            assert!(req.url.ends_with("/emojis.json"));
+            HttpResponseInput {
+                status: 200,
+                body: json!({ "custom": [{ "name": "lindo_wave", "url": "/uploads/emoji/wave.png" }] }).to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(emojis["entries"][0]["name"], "lindo_wave");
+
+    let about = run_sans_io_script(
+        scope,
+        "fetch_community_about",
+        json!({ "background": false }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "about": {
+                    "title": "LINUX DO",
+                    "description": "真诚、友善、团结、专业",
+                    "version": "3.4.0",
+                    "admin_ids": [1],
+                    "moderator_ids": [2],
+                    "stats": { "topics_count": 100, "posts_count": 1000, "users_count": 500, "active_users_7_days": 80 }
+                },
+                "users": [
+                    { "id": 1, "username": "neo", "name": "Neo", "avatar_template": "/a.png" },
+                    { "id": 2, "username": "mod1", "name": "Mod", "avatar_template": "/b.png" }
+                ]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(about["title"], "LINUX DO");
+    assert_eq!(about["admins"][0]["username"], "neo");
+    assert_eq!(about["moderators"][0]["username"], "mod1");
+
+    let uploads = run_sans_io_script(
+        scope,
+        "fetch_upload_short_urls",
+        json!({ "shortUrls": ["upload://abc123.png"] }),
+        |req| {
+            assert_eq!(req.method, "POST");
+            assert!(req.url.ends_with("/uploads/lookup-urls"));
+            HttpResponseInput {
+                status: 200,
+                body: json!([{ "short_url": "upload://abc123.png", "url": "https://linux.do/uploads/default/original/abc123.png" }]).to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        uploads["resolved"]["upload://abc123.png"],
+        "https://linux.do/uploads/default/original/abc123.png"
+    );
+}
+
+#[test]
+fn bdd_topic_detail_post_stream_revisions_reactions_and_poll_voters() {
+    let scope = "bdd_topic_read";
+
+    // 1. fetch_topic_detail retries transient 502 once without track_visit when retryTransientWithoutTrack=true
+    let mut detail_urls = Vec::new();
+    let detail = run_sans_io_script(
+        scope,
+        "fetch_topic_detail",
+        json!({ "topicId": 500, "trackVisit": true, "retryTransientWithoutTrack": true }),
+        |req| {
+            detail_urls.push(req.url.clone());
+            if detail_urls.len() == 1 {
+                HttpResponseInput { status: 502, body: "Bad Gateway".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "id": 500,
+                        "title": "Topic 500",
+                        "slug": "topic-500",
+                        "posts_count": 2,
+                        "highest_post_number": 2,
+                        "category_id": 4,
+                        "tags": ["抽奖"],
+                        "badges": [{ "id": 9, "name": "架构师", "icon": "fa-star" }],
+                        "post_stream": {
+                            "stream": [101, 102],
+                            "posts": [
+                                {
+                                    "id": 101,
+                                    "post_number": 1,
+                                    "username": "alice",
+                                    "cooked": "<p>本帖回复扣除 10 社区点数</p>",
+                                    "badges_granted": [{ "badge_id": 9 }]
+                                },
+                                {
+                                    "id": 102,
+                                    "post_number": 2,
+                                    "username": "mod",
+                                    "post_type": 3,
+                                    "action_code": "closed.enabled",
+                                    "cooked": ""
+                                }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(detail_urls.len(), 2);
+    assert!(detail_urls[0].contains("track_visit=true"));
+    assert!(!detail_urls[1].contains("track_visit=true"));
+    assert_eq!(detail["posts"][0]["badgesGranted"][0]["name"], "架构师");
+    assert_eq!(detail["posts"][1]["actionCode"], "closed.enabled");
+    assert_eq!(detail["replyCost"], 10);
+
+    // 2. fetch_topic_tail_new_posts performs 2-step stream diff + batch post fetch
+    let tail = run_sans_io_script(
+        scope,
+        "fetch_topic_tail_new_posts",
+        json!({ "topicId": 500, "afterPostNumber": 2, "loadedPostIds": [101, 102], "maxFetch": 10 }),
+        |req| {
+            if req.url.contains("/posts.json?post_ids[]=") {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "post_stream": {
+                            "posts": [{ "id": 103, "post_number": 3, "username": "bob", "cooked": "<p>New reply</p>" }]
+                        }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "post_stream": { "stream": [101, 102, 103] } }).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(tail["newIds"], json!([103]));
+    assert_eq!(tail["posts"][0]["id"], 103);
+
+    // 3. fetch_post_by_number falls back to /posts/{fallbackPostId}.json on 404
+    let by_num = run_sans_io_script(
+        scope,
+        "fetch_post_by_number",
+        json!({ "topicId": 500, "postNumber": 3, "fallbackPostId": 103 }),
+        |req| {
+            if req.url.contains("/posts/by_number/") {
+                HttpResponseInput { status: 404, body: "{}".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "post_stream": {
+                            "posts": [{ "id": 103, "topic_id": 500, "post_number": 3, "username": "bob", "cooked": "<p>Found</p>" }]
+                        }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(by_num["post"]["id"], 103);
+
+    // 4. fetch_post_revisions, fetch_reaction_users, fetch_poll_voters
+    let rev = run_sans_io_script(
+        scope,
+        "fetch_post_revisions",
+        json!({ "postId": 101 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "current_revision": 2,
+                "first_revision": 2,
+                "previous_revision": null,
+                "next_revision": null,
+                "last_revision": 2,
+                "version_count": 2,
+                "username": "alice",
+                "edit_reason": "fix typo",
+                "body_changes": { "inline": "<ins>fixed</ins>" }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rev["currentRevision"], 2);
+    assert_eq!(rev["editReason"], "fix typo");
+
+    let react_users = run_sans_io_script(
+        scope,
+        "fetch_reaction_users",
+        json!({ "postId": 101 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "reaction_users": [{
+                    "id": "heart",
+                    "count": 1,
+                    "users": [{ "username": "bob", "name": "Bob", "avatar_template": "/b.png" }]
+                }]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(react_users["groups"][0]["id"], "heart");
+    assert_eq!(react_users["groups"][0]["users"][0]["username"], "bob");
+
+    let voters = run_sans_io_script(
+        scope,
+        "fetch_poll_voters",
+        json!({ "postId": 101, "pollName": "poll", "optionId": "opt1", "page": 1 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "voters": { "opt1": [{ "id": 2, "username": "bob", "avatar_template": "/b.png" }] }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(voters["voters"][0]["username"], "bob");
+}
+
+#[test]
+fn bdd_all_34_write_ops_never_retry_502_and_interactions_preserve_contracts() {
+    let scope = "bdd_all_writes";
+
+    // Exhaustive contract: EVERY write op in `is_write_op` MUST report retryable=false on 502
+    let all_write_cases: &[(&str, Value)] = &[
+        ("record_template_use", json!({ "id": 5 })),
+        ("create_topic", json!({ "title": "Valid Title Here", "raw": "Long enough body text", "categoryId": 4, "tags": [] })),
+        ("create_reply", json!({ "topicId": 10, "raw": "Reply body text" })),
+        ("update_post", json!({ "postId": 77, "raw": "Updated post body" })),
+        ("update_topic_metadata", json!({ "topicId": 12, "title": "Updated Title" })),
+        ("delete_post", json!({ "postId": 77 })),
+        ("toggle_post_reaction", json!({ "postId": 77, "reactionId": "heart", "allowCoreLikeFallback": false })),
+        ("toggle_core_post_like", json!({ "postId": 77, "currentlyLiked": false })),
+        ("create_post_boost", json!({ "postId": 77, "raw": "Nice!" })),
+        ("delete_post_boost", json!({ "boostId": 9 })),
+        ("vote_in_poll", json!({ "postId": 77, "pollName": "poll", "options": ["opt1"] })),
+        ("remove_poll_vote", json!({ "postId": 77, "pollName": "poll" })),
+        ("save_bookmark", json!({ "bookmarkableId": 77, "bookmarkableType": "Post" })),
+        ("delete_bookmark", json!({ "bookmarkId": 11 })),
+        ("remove_topic_bookmarks", json!({ "topicId": 12 })),
+        ("accept_solution", json!({ "postId": 77 })),
+        ("unaccept_solution", json!({ "postId": 77 })),
+        ("flag_post", json!({ "postId": 77, "flagTypeId": 4 })),
+        ("set_topic_notification_level", json!({ "topicId": 12, "level": 3 })),
+        ("send_private_message", json!({ "targetUsernames": "bob", "title": "Hi", "raw": "Body" })),
+        ("archive_private_message", json!({ "topicId": 55, "archived": true })),
+        ("invite_pm_user", json!({ "topicId": 55, "username": "carol" })),
+        ("remove_pm_user", json!({ "topicId": 55, "username": "carol" })),
+        ("save_cloud_draft", json!({ "draftKey": "new_topic", "sequence": 0, "replyRaw": "draft" })),
+        ("delete_cloud_draft", json!({ "draftKey": "new_topic", "sequence": 1 })),
+        ("toggle_follow_user", json!({ "username": "bob", "follow": true })),
+        ("request_user_archive", json!({})),
+        ("mark_notifications_read", json!({ "id": 100 })),
+        ("send_chat_message", json!({ "channelId": 7, "message": "hello" })),
+        ("mark_chat_read", json!({ "channelId": 7, "messageId": 99 })),
+        ("open_direct_chat_channel", json!({ "usernames": ["bob"] })),
+        ("update_user_profile", json!({ "username": "alice", "bioRaw": "hi" })),
+        ("set_user_badge_title", json!({ "username": "alice", "title": "架构师" })),
+    ];
+    for (op, params) in all_write_cases {
+        assert!(lindo_core::discourse::is_write_op(op), "{op} must be registered in is_write_op");
+        let err = run_sans_io_script(scope, op, params.clone(), |_| HttpResponseInput {
+            status: 502,
+            body: "Bad Gateway".into(),
+            ..Default::default()
+        })
+        .expect_err(&format!("{op} 502 must error"));
+        assert!(!err.retryable, "{op} 502 MUST NEVER be retryable");
+    }
+
+    // create_reply: enqueued moderation + pre_send_abort code
+    let queued = run_sans_io_script(
+        scope,
+        "create_reply",
+        json!({ "topicId": 10, "raw": "Needs review" }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: r#"{"action":"enqueued","pending_post":{"id":1}}"#.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(queued["enqueued"], true);
+
+    let pre_abort = run_sans_io_script(
+        scope,
+        "create_reply",
+        json!({ "topicId": 10, "raw": "Aborted before send" }),
+        |_| HttpResponseInput {
+            status: 0,
+            body: "csrf aborted".into(),
+            pre_send_abort: true,
+            target_dispatched: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(pre_abort.code, "pre_send_abort");
+
+    // toggle_post_reaction: 404 falls back to core post_actions when reactionId == heart; target_dispatched=false is rejected
+    let mut reaction_urls = Vec::new();
+    let fallback_like = run_sans_io_script(
+        scope,
+        "toggle_post_reaction",
+        json!({ "postId": 77, "reactionId": "heart", "currentlyReacted": false, "allowCoreLikeFallback": true }),
+        |req| {
+            reaction_urls.push(req.url.clone());
+            if req.url.contains("/discourse-reactions/") {
+                HttpResponseInput { status: 404, body: "{}".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "id": 77, "actions_summary": [{ "id": 2, "count": 1, "acted": true }] }).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(reaction_urls.len(), 2);
+    assert_eq!(fallback_like["reacted"], true);
+
+    let unconfirmed_react = run_sans_io_script(
+        scope,
+        "toggle_post_reaction",
+        json!({ "postId": 77, "reactionId": "heart" }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: "{}".into(),
+            target_dispatched: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(!unconfirmed_react.retryable);
+
+    // save_bookmark creates via POST /bookmarks.json and updates via PUT /bookmarks/{id}.json
+    let created_bm = run_sans_io_script(
+        scope,
+        "save_bookmark",
+        json!({ "bookmarkableId": 77, "bookmarkableType": "Post", "name": "稍后看" }),
+        |req| {
+            assert_eq!(req.method, "POST");
+            assert!(req.url.ends_with("/bookmarks.json"));
+            HttpResponseInput { status: 200, body: r#"{"id":321}"#.into(), ..Default::default() }
+        },
+    )
+    .unwrap();
+    assert_eq!(created_bm["id"], 321);
+
+    let updated_bm = run_sans_io_script(
+        scope,
+        "save_bookmark",
+        json!({ "bookmarkableId": 77, "existingBookmarkId": 321, "name": "已更新" }),
+        |req| {
+            assert_eq!(req.method, "PUT");
+            assert!(req.url.ends_with("/bookmarks/321.json"));
+            HttpResponseInput { status: 200, body: "{}".into(), ..Default::default() }
+        },
+    )
+    .unwrap();
+    assert_eq!(updated_bm["id"], 321);
+}
+
+#[test]
+fn bdd_search_community_http_batch_directory_link_picker_and_tags() {
+    let scope = "bdd_search";
+
+    // 1. search_community executes parallel HttpBatch (/search.json + /u/search/users.json)
+    //    and degrades gracefully when the secondary user search hits 429.
+    let mut urls = Vec::new();
+    let search_res = run_sans_io_script(
+        scope,
+        "search_community",
+        json!({ "query": "rust", "page": 1, "omitPageOne": true, "includeInlineUsers": true }),
+        |req| {
+            urls.push(req.url.clone());
+            if req.url.contains("/u/search/users.json") {
+                HttpResponseInput { status: 429, body: "{}".into(), ..Default::default() }
+            } else {
+                assert!(!req.url.contains("&page=1"));
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "posts": [{ "id": 10, "topic_id": 50, "post_number": 1, "username": "alice", "blurb": "Rust &amp; Tauri" }],
+                        "topics": [{ "id": 50, "title": "Rust Architecture", "posts_count": 3, "category_id": 4 }],
+                        "grouped_search_result": { "more_full_page_results": true }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(urls.len(), 2);
+    assert_eq!(search_res["hasMore"], true);
+    assert_eq!(search_res["posts"][0]["blurb"], "Rust & Tauri");
+
+    // 2. search_directory_users ranks exact -> prefix -> contains
+    let dir = run_sans_io_script(
+        scope,
+        "search_directory_users",
+        json!({ "term": "lin" }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "users": [
+                    { "id": 3, "username": "superlin" },
+                    { "id": 2, "username": "lindo" },
+                    { "id": 1, "username": "lin" }
+                ]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(dir["users"][0]["username"], "lin");
+    assert_eq!(dir["users"][1]["username"], "lindo");
+    assert_eq!(dir["users"][2]["username"], "superlin");
+
+    // 3. search_topics_for_link_picker falls back /search/query.json -> /search.json, but stops on 429
+    let mut picker_urls = Vec::new();
+    let picked = run_sans_io_script(
+        scope,
+        "search_topics_for_link_picker",
+        json!({ "query": "lindo" }),
+        |req| {
+            picker_urls.push(req.url.clone());
+            if req.url.contains("/search/query.json") {
+                HttpResponseInput { status: 200, body: r#"{"topics":[]}"#.into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "topics": [{ "id": 88, "title": "Lindo Guide", "slug": "lindo-guide", "posts_count": 4 }] }).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(picker_urls.len(), 2);
+    assert_eq!(picked["posts"][0]["topicId"], 88);
+
+    let mut picker_429_calls = 0;
+    assert!(run_sans_io_script(
+        scope,
+        "search_topics_for_link_picker",
+        json!({ "query": "lindo" }),
+        |_| {
+            picker_429_calls += 1;
+            HttpResponseInput { status: 429, body: "{}".into(), ..Default::default() }
+        },
+    )
+    .is_err());
+    assert_eq!(picker_429_calls, 1);
+
+    // 4. fetch_category_allowed_tags omits limit on primary and falls back to &limit=5 on 400
+    let mut tag_urls = Vec::new();
+    let allowed = run_sans_io_script(
+        scope,
+        "fetch_category_allowed_tags",
+        json!({ "categoryId": 4, "fallbackLimitFive": true }),
+        |req| {
+            tag_urls.push(req.url.clone());
+            if tag_urls.len() == 1 {
+                assert!(!req.url.contains("limit="));
+                HttpResponseInput { status: 400, body: "{}".into(), ..Default::default() }
+            } else {
+                assert!(req.url.contains("limit=5"));
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "results": [{ "text": "rust", "count": 42 }], "required_tag_group": { "name": "语言", "min_count": 1 } }).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(tag_urls.len(), 2);
+    assert_eq!(allowed["options"][0]["name"], "rust");
+    assert_eq!(allowed["requiredGroup"], "语言");
+}
+
+#[test]
+fn bdd_notifications_pm_chat_and_user_profile_http_batch() {
+    let scope = "bdd_social_msg";
+
+    // 1. fetch_notifications_page handles consolidated counts, dotted i18n keys, avatar warmup, and loadMore normalization
+    let notif = run_sans_io_script(
+        scope,
+        "fetch_notifications_page",
+        json!({ "limit": 60 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "load_more_notifications": "/notifications?offset=60&limit=60",
+                "notifications": [
+                    {
+                        "id": 7001,
+                        "notification_type": 5,
+                        "read": false,
+                        "topic_id": 500,
+                        "post_number": 2,
+                        "fancy_title": "架构统一讨论",
+                        "acting_user_avatar_template": "/user_avatar/linux.do/alice/{size}/1.png",
+                        "data": { "display_username": "3 个赞", "original_username": "alice", "count": 3 }
+                    },
+                    {
+                        "id": 7002,
+                        "notification_type": 14,
+                        "read": true,
+                        "topic_id": 501,
+                        "data": { "display_username": "alice", "message": "discourse_solved.accepted_notification" }
+                    }
+                ]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(notif["nextPageUrl"], "https://linux.do/notifications.json?offset=60&limit=60");
+    assert_eq!(notif["items"][0]["actorUsername"], "alice");
+    assert_eq!(notif["items"][0]["count"], 3);
+    assert_eq!(notif["items"][1]["actorAvatarTemplate"], "/user_avatar/linux.do/alice/{size}/1.png");
+    assert_eq!(notif["items"][1]["customActionLabel"], "采纳了你的回答为解决方案");
+
+    // 2. fetch_private_messages preserves participants & pagination
+    let pm_list = run_sans_io_script(
+        scope,
+        "fetch_private_messages",
+        json!({ "username": "alice", "page": 0 }),
+        |req| {
+            assert!(req.url.contains("/topics/private-messages/alice.json"));
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "users": [
+                        { "id": 1, "username": "alice", "avatar_template": "/a.png" },
+                        { "id": 2, "username": "bob", "avatar_template": "/b.png" }
+                    ],
+                    "topic_list": {
+                        "more_topics_url": "/topics/private-messages/alice?page=1",
+                        "topics": [{
+                            "id": 808,
+                            "title": "私信主题",
+                            "archetype": "private_message",
+                            "posts_count": 2,
+                            "posters": [{ "user_id": 1, "description": "Original Poster" }],
+                            "participants": [{ "user_id": 1 }, { "user_id": 2 }]
+                        }]
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(pm_list["hasMore"], true);
+    assert_eq!(pm_list["topics"][0]["participantAvatars"].as_array().unwrap().len(), 2);
+
+    // 3. Chat ops: Referer header on history & send, empty message rejected, message_id required
+    let mut chat_referer = None;
+    let sent = run_sans_io_script(
+        scope,
+        "send_chat_message",
+        json!({ "channelId": 42, "message": "Hello!" }),
+        |req| {
+            chat_referer = req.headers.get("Referer").cloned();
+            HttpResponseInput { status: 200, body: r#"{"message_id":999}"#.into(), ..Default::default() }
+        },
+    )
+    .unwrap();
+    assert_eq!(sent["messageId"], 999);
+    assert_eq!(chat_referer.as_deref(), Some("https://linux.do/chat/c/-/42"));
+
+    assert!(run_sans_io_script(
+        scope,
+        "send_chat_message",
+        json!({ "channelId": 42, "message": "   " }),
+        |_| unreachable!(),
+    )
+    .is_err());
+
+    // 4. fetch_public_user_profile executes 1-RTT HttpBatch (/u/{u}.json + /u/{u}/summary.json + /u/{viewer}/follow/following.json)
+    let mut profile_urls = Vec::new();
+    let profile = run_sans_io_script(
+        scope,
+        "fetch_public_user_profile",
+        json!({ "username": "bob", "viewerUsername": "alice", "includeSummary": true, "includeFollowingCheck": true }),
+        |req| {
+            profile_urls.push(req.url.clone());
+            if req.url.ends_with("/u/bob.json") {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "user": { "id": 2, "username": "bob", "name": "Bob", "trust_level": 3, "avatar_template": "/b.png" },
+                        "badges": [{ "id": 1, "name": "常客" }],
+                        "user_badges": [{ "badge_id": 1 }]
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            } else if req.url.ends_with("/u/bob/summary.json") {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "user_summary": { "days_visited": 100, "likes_received": 500, "posts_read_count": 9000 } }).to_string(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!([{ "id": 2, "username": "bob" }]).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(profile_urls.len(), 3);
+    assert_eq!(profile["username"], "bob");
+    assert_eq!(profile["isFollowing"], true);
+    assert_eq!(profile["daysVisited"], 100);
+
+    // 5. fetch_user_badges falls back to /user_badges.json?username=... on 404
+    let mut badge_urls = Vec::new();
+    let badges = run_sans_io_script(
+        scope,
+        "fetch_user_badges",
+        json!({ "username": "bob" }),
+        |req| {
+            badge_urls.push(req.url.clone());
+            if req.url.contains("/user-badges/") {
+                HttpResponseInput { status: 404, body: "{}".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "badges": [{ "id": 7, "name": "好贴", "allow_title": true }],
+                        "user_badges": [{ "badge_id": 7 }]
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(badge_urls.len(), 2);
+    assert_eq!(badges["badges"][0]["name"], "好贴");
+
+    // 6. fetch_user_follow_feed falls back /follow/posts/{u}.json -> /u/{u}/follow/feed.json on 404
+    let mut ff_urls = Vec::new();
+    let ff = run_sans_io_script(
+        scope,
+        "fetch_user_follow_feed",
+        json!({ "username": "alice", "page": 0 }),
+        |req| {
+            ff_urls.push(req.url.clone());
+            if req.url.contains("/follow/posts/") {
+                HttpResponseInput { status: 404, body: "{}".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "posts": [{ "id": 301, "topic_id": 99, "post_number": 1, "username": "bob", "excerpt": "Hello" }] }).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(ff_urls.len(), 2);
+    assert_eq!(ff["items"][0]["id"], 301);
+    assert_eq!(ff["items"][0]["topicId"], 99);
+
+    // 7. update_user_profile rejects unknown/out-of-range options, no-ops on empty payload, and encodes valid fields
+    assert!(run_sans_io_script(
+        scope,
+        "update_user_profile",
+        json!({ "username": "alice", "options": { "email_level": 99 } }),
+        |_| unreachable!(),
+    )
+    .is_err());
+
+    let noop_upd = run_sans_io_script(
+        scope,
+        "update_user_profile",
+        json!({ "username": "alice" }),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(noop_upd["ok"], true);
+
+    let updated = run_sans_io_script(
+        scope,
+        "update_user_profile",
+        json!({ "username": "alice", "bioRaw": "Rustacean", "location": "Earth", "options": { "email_level": 2 } }),
+        |req| {
+            assert_eq!(req.method, "PUT");
+            assert_eq!(req.form.as_ref().unwrap().get("bio_raw").map(String::as_str), Some("Rustacean"));
+            assert_eq!(req.form.as_ref().unwrap().get("email_level").map(String::as_str), Some("2"));
+            HttpResponseInput { status: 200, body: r#"{"user":{"username":"alice"}}"#.into(), ..Default::default() }
+        },
+    )
+    .unwrap();
+    assert_eq!(updated["ok"], true);
+
+    // 8. fetch_user_preferences never fans out to /user-badges/ when /u/{u}.json is 429-blocked,
+    //    and sends /user-badges/ strictly as a second background-only step after profile succeeds.
+    let mut blocked_urls = Vec::new();
+    let pref_429 = run_sans_io_script(
+        scope,
+        "fetch_user_preferences",
+        json!({ "username": "alice", "includeBadgeTitlesEndpoint": true }),
+        |req| {
+            blocked_urls.push(req.url.clone());
+            HttpResponseInput { status: 429, body: r#"{"errors":["slow down"]}"#.into(), ..Default::default() }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(pref_429.status, 429);
+    assert_eq!(blocked_urls, vec!["https://linux.do/u/alice.json"]);
+
+    let mut seq_calls: Vec<(String, bool)> = Vec::new();
+    let pref_ok = run_sans_io_script(
+        scope,
+        "fetch_user_preferences",
+        json!({ "username": "alice", "includeBadgeTitlesEndpoint": true }),
+        |req| {
+            seq_calls.push((req.url.clone(), req.is_background));
+            if req.url.ends_with("/u/alice.json") {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({ "user": { "username": "alice", "title": "Current" } }).to_string(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponseInput { status: 503, body: "unavailable".into(), ..Default::default() }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(pref_ok["title"], "Current");
+    assert_eq!(
+        seq_calls,
+        vec![
+            ("https://linux.do/u/alice.json".to_string(), false),
+            ("https://linux.do/user-badges/alice.json?grouped=true".to_string(), true),
+        ]
+    );
+}
+
+#[test]
+fn bdd_read_only_classification_bg_502_no_double_retry_timings_and_host_gen_serde() {
+    use lindo_core::bridge::ExpectedSession;
+    use lindo_core::discourse::is_read_only_op;
+
+    // 1. Strict read-only op classification excludes mutating `fetch_*` endpoints
+    assert!(is_read_only_op("fetch_topic_feed", &json!({})));
+    assert!(is_read_only_op("search_community", &json!({})));
+    assert!(!is_read_only_op("fetch_upload_short_urls", &json!({})));
+    assert!(!is_read_only_op("fetch_topic_ai_summary", &json!({})));
+    assert!(!is_read_only_op("fetch_topic_ai_summary", &json!({ "allowGenerate": true })));
+    assert!(is_read_only_op("fetch_topic_ai_summary", &json!({ "allowGenerate": false })));
+
+    // 2. Background fetch_topic_detail on HTTP 502 MUST NOT trigger secondary untracked retry
+    let mut bg_detail_calls = 0;
+    let bg_err = run_sans_io_script(
+        "bdd_bg_502",
+        "fetch_topic_detail",
+        json!({ "topicId": 500, "trackVisit": true, "background": true, "retryTransientWithoutTrack": true }),
+        |_| {
+            bg_detail_calls += 1;
+            HttpResponseInput { status: 502, body: "Bad Gateway".into(), ..Default::default() }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bg_err.status, 502);
+    assert_eq!(bg_detail_calls, 1, "background topic detail 502 must never double traffic");
+
+    // 3. send_topic_timings clamps to [100, 360_000], rejects HTML / unconfirmed target, and marks local deferrals
+    let mut clamped_form = None;
+    let ok_res = run_sans_io_script(
+        "bdd_timings",
+        "send_topic_timings",
+        json!({
+            "topicId": 99,
+            "topicTimeMs": 5000,
+            "includePresentHeader": false,
+            "timings": { "1": 10, "2": 999_999 }
+        }),
+        |req| {
+            assert!(!req.headers.contains_key("Discourse-Present"));
+            clamped_form = req.form.clone();
+            HttpResponseInput { status: 204, body: String::new(), target_dispatched: Some(true), ..Default::default() }
+        },
+    )
+    .unwrap();
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(clamped_form.as_ref().unwrap().get("timings[1]").map(String::as_str), Some("100"));
+    assert_eq!(clamped_form.as_ref().unwrap().get("timings[2]").map(String::as_str), Some("360000"));
+
+    let html_res = run_sans_io_script(
+        "bdd_timings",
+        "send_topic_timings",
+        json!({ "topicId": 99, "topicTimeMs": 1000, "timings": { "4": 1000 } }),
+        |_| HttpResponseInput { status: 200, body: "<html>login</html>".into(), target_dispatched: Some(true), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(html_res["ok"], false);
+
+    let csrf_only_res = run_sans_io_script(
+        "bdd_timings",
+        "send_topic_timings",
+        json!({ "topicId": 99, "topicTimeMs": 1000, "timings": { "4": 1000 } }),
+        |_| HttpResponseInput { status: 200, body: "{}".into(), target_dispatched: Some(false), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(csrf_only_res["ok"], false);
+    assert_eq!(csrf_only_res["transientError"], true);
+
+    let deferred_res = run_sans_io_script(
+        "bdd_timings",
+        "send_topic_timings",
+        json!({ "topicId": 99, "topicTimeMs": 1000, "timings": { "4": 1000 } }),
+        |_| HttpResponseInput { status: 0, body: "[BRIDGE_DIAG:silent_blocked_during_verify]".into(), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(deferred_res["locallyDeferred"], true);
+    assert_eq!(deferred_res["transientError"], false);
+
+    // 4. ExpectedSession accepts optional hostGeneration & keeps legacy generation backward compatibility
+    let legacy: ExpectedSession = serde_json::from_value(json!({ "username": "alice", "generation": 5 })).unwrap();
+    assert_eq!(legacy.generation, 5);
+    assert_eq!(legacy.host_generation, None);
+    let host_pinned: ExpectedSession = serde_json::from_value(json!({ "username": "alice", "hostGeneration": 12 })).unwrap();
+    assert_eq!(host_pinned.generation, 0);
+    assert_eq!(host_pinned.host_generation, Some(12));
+
+    // 5. Deeply nested topic reply tree (>140 JSON levels, exceeding serde_json's default 128 limit)
+    //    parses cleanly via `unbounded_depth` and caps output tree depth at 64.
+    let mut deep_json = String::from(r#"{"id":71,"post_number":71,"username":"u71","cooked":"<p>leaf</p>","children":[]}"#);
+    for idx in (1..=70).rev() {
+        deep_json = format!(
+            r#"{{"id":{idx},"post_number":{idx},"username":"u{idx}","cooked":"<p>n{idx}</p>","children":[{deep_json}]}}"#
+        );
+    }
+    let tree_body = format!(r#"{{"topic":{{"id":42}},"roots":[{deep_json}]}}"#);
+    let tree = run_sans_io_script(
+        "bdd_nested_deep",
+        "fetch_nested_topic_tree",
+        json!({ "topicId": 42, "page": 0 }),
+        |_| HttpResponseInput { status: 200, body: tree_body.clone(), ..Default::default() },
+    )
+    .expect("70-level nested reply tree (>140 JSON nesting) must parse without hitting serde_json 128 limit");
+    let mut depth = 0usize;
+    let mut cur = &tree["roots"][0];
+    while let Some(next) = cur["children"].as_array().and_then(|a| a.first()) {
+        depth += 1;
+        cur = next;
+    }
+    assert_eq!(depth, 64, "output nested tree must be bounded cleanly at MAX_NESTED_NODE_DEPTH=64");
+
+    // 6. Write 429 challenge preserves `is_challenge_429` and header-parsed `rate_limited_ms` even
+    //    when transport sets `is_challenge_429=true` without `is_challenge=true`.
+    let write_429 = run_sans_io_script(
+        "bdd_write_429",
+        "create_reply",
+        json!({ "topicId": 100, "raw": "hello world" }),
+        |_| HttpResponseInput {
+            status: 429,
+            body: String::new(),
+            is_challenge: false,
+            is_challenge_429: true,
+            rate_limited_ms: Some(12_000),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(write_429.code, "rate_limited");
+    assert!(write_429.is_challenge_429);
+    assert_eq!(write_429.rate_limited_ms, Some(12_000));
+
+    // 7. `fetch_topic_ai_summary` with `allowGenerate != false` is non-read-only, so transport
+    //    failures surface non-retryable unconfirmed semantics (never silently triggering a 2nd POST).
+    assert!(!lindo_core::discourse::is_read_only_op(
+        "fetch_topic_ai_summary",
+        &json!({ "topicId": 42, "allowGenerate": true })
+    ));
+    assert!(lindo_core::discourse::is_read_only_op(
+        "fetch_topic_ai_summary",
+        &json!({ "topicId": 42, "allowGenerate": false })
+    ));
+    let ai_err = lindo_core::discourse::types::DiscourseError::transport_error(
+        "request timeout",
+        true,
+    );
+    assert!(!ai_err.retryable);
+    assert!(ai_err.message_zh.contains("暂未确认"));
 }

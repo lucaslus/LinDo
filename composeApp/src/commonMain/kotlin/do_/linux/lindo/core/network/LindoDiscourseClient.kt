@@ -53,9 +53,12 @@ object LindoDiscourseClient {
         val status: Int,
         val body: String,
         val isChallenge: Boolean = false,
+        val isChallenge429: Boolean = false,
         val isUnauthenticated: Boolean = false,
         val localCooldown: Boolean = false,
-        val rateLimitedMs: Long? = null
+        val rateLimitedMs: Long? = null,
+        val preSendAbort: Boolean = false,
+        val targetDispatched: Boolean? = null
     )
 
     data class DiscourseCallFailure(
@@ -110,6 +113,17 @@ object LindoDiscourseClient {
         }
     }
 
+    fun isReadOnlyOp(op: String, params: JsonObject = JsonObject(emptyMap())): Boolean {
+        if (!op.startsWith("fetch_") && !op.startsWith("search_")) return false
+        if (op == "fetch_upload_short_urls") return false
+        if (op == "fetch_topic_ai_summary" &&
+            params["allowGenerate"]?.jsonPrimitive?.booleanOrNull != false
+        ) {
+            return false
+        }
+        return true
+    }
+
     /**
      * Execute any Discourse operation natively through Rust `BridgeEngine` (`LindoHttpTransport`)
      * when the unified async core + `LindoWebViewHost` is active, otherwise run the identical
@@ -139,7 +153,11 @@ object LindoDiscourseClient {
                 put("scope", SCOPE)
                 params.forEach { (k, v) -> put(k, v) }
             }
-            val isImplicitBackgroundOp = op == "record_template_use" || op == "send_topic_timings"
+            val isImplicitBackgroundOp =
+                op == "record_template_use" ||
+                    op == "send_topic_timings" ||
+                    (op == "save_cloud_draft" && params["background"]?.jsonPrimitive?.booleanOrNull != false) ||
+                    (op == "fetch_cloud_draft_by_key" && params["background"]?.jsonPrimitive?.booleanOrNull != false)
             val rawRes = NativeLindoCoreBridge.invokeAsync(
                 "discourse_call",
                 buildJsonObject {
@@ -147,7 +165,7 @@ object LindoDiscourseClient {
                     put("params", scopedParams)
                 },
                 isBackground = params["background"]?.jsonPrimitive?.booleanOrNull == true || isImplicitBackgroundOp,
-                isRead = op.startsWith("fetch_") || op.startsWith("search_")
+                isRead = isReadOnlyOp(op, params)
             )
             return rawRes.fold(
                 onSuccess = { Result.success(it) },
@@ -174,9 +192,12 @@ object LindoDiscourseClient {
                             put("status", reply.status)
                             put("body", reply.body)
                             put("isChallenge", reply.isChallenge)
+                            if (reply.isChallenge429) put("isChallenge429", true)
                             put("isUnauthenticated", reply.isUnauthenticated)
                             put("localCooldown", reply.localCooldown)
                             reply.rateLimitedMs?.let { put("rateLimitedMs", it) }
+                            if (reply.preSendAbort) put("preSendAbort", true)
+                            reply.targetDispatched?.let { put("targetDispatched", it) }
                         })
                     }
                     lastBatchReplies?.let { batch ->
@@ -186,9 +207,12 @@ object LindoDiscourseClient {
                                     put("status", reply.status)
                                     put("body", reply.body)
                                     put("isChallenge", reply.isChallenge)
+                                    if (reply.isChallenge429) put("isChallenge429", true)
                                     put("isUnauthenticated", reply.isUnauthenticated)
                                     put("localCooldown", reply.localCooldown)
                                     reply.rateLimitedMs?.let { put("rateLimitedMs", it) }
+                                    if (reply.preSendAbort) put("preSendAbort", true)
+                                    reply.targetDispatched?.let { put("targetDispatched", it) }
                                 })
                             }
                         })
@@ -354,7 +378,16 @@ object LindoDiscourseClient {
 
     internal fun normalizeFormEntries(form: Map<String, String>?): List<Pair<String, String>> {
         if (form.isNullOrEmpty()) return emptyList()
-        val arrayBases = setOf("tags", "options", "post_ids", "short_urls")
+        val arrayBases = setOf(
+            "tags",
+            "options",
+            "post_ids",
+            "short_urls",
+            "target_usernames",
+            "upload_ids",
+            "uploads",
+            "usernames"
+        )
         return form.entries.map { (k, v) ->
             val bracketIdx = k.indexOf('[')
             if (bracketIdx > 0 && k.endsWith(']')) {

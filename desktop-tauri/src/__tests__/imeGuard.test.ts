@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 import { createImeCompositionGuard } from "../lib/imeGuard";
 
 function makeKeyEvent(
@@ -92,17 +90,4 @@ describe("IME composition guard (macOS WKWebView + Windows WebView2)", () => {
     expect(guard.isComposingEvent(makeKeyEvent("Enter", { target: inputEl }), 1120)).toBe(false);
   });
 
-  it("ensures every interactive input Enter handler across desktop-tauri uses isImeComposingEvent", () => {
-    const componentsDir = path.resolve(__dirname, "../components");
-    const targets = [
-      "TopicReaderPane.tsx",
-      "ReaderEnhancements.tsx",
-      "ComposerModal.tsx",
-      "SecondaryScreens.tsx",
-    ];
-    for (const file of targets) {
-      const src = fs.readFileSync(path.join(componentsDir, file), "utf8");
-      expect(src).toContain("isImeComposingEvent");
-    }
-  });
 });

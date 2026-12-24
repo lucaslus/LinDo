@@ -60,7 +60,7 @@ int32_t lindo_core_start(
  * `clear_expired_notice`, `switch_account`, `logout_account`, `remove_saved_account`,
  * `add_account_web_login`, `import_manual_credential`, `generate_qr_login`,
  * `open_in_app_forum_panel`, `save_preferences`, `get_ech_status`, `get_diag_runtime_snapshot`,
- * `clear_local_caches`, `clear_network_memory`, `dismiss_challenge_loop_hint`,
+ * `clear_local_caches`, `clear_network_memory`, `dismiss_reading_sync_verify_hint`,
  * `record_read_floor`, `clear_read_history`, `save_local_draft`, `delete_local_draft`,
  * `save_pinned_topics`, `set_unread_badge`.
  *
@@ -71,6 +71,7 @@ int32_t lindo_core_start(
  * - `-2`: `cmd_utf8` is `NULL` or invalid UTF-8.
  * - `-3`: `args_json_utf8` is invalid UTF-8 or malformed JSON.
  * - `-4`: `call_id == 0` (reserved for push events).
+ * - `-5`: duplicate active `call_id` (an invocation with the same `call_id` is still in flight).
  * - `-99`: internal panic at FFI entry.
  * For ANY non-zero return code, `event_cb` is NEVER invoked.
  */

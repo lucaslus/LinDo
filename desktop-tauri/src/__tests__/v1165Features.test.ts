@@ -247,85 +247,81 @@ function baseReaderProps(overrides: Partial<React.ComponentProps<typeof TopicRea
  * ========================================================================== */
 describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Replies & Immersive Mode)", () => {
   it("parses topicMap participants and links directly from GET /t/{id}.json with 0 extra HTTP requests", async () => {
-    const requestedUrls: string[] = [];
+    const requestedOps: string[] = [];
     mockWindows("main");
     mockIPC((cmd, args: any) => {
-      if (cmd === "site_request") {
-        requestedUrls.push(String(args.url));
-        return {
-          status: 200,
-          body: JSON.stringify({
+      if (cmd === "discourse_call") {
+        requestedOps.push(String(args.op));
+        if (args.op === "fetch_topic_detail") {
+          return {
             id: 7701,
             title: "TopicMap 零请求解析验证",
-            posts_count: 12,
+            postsCount: 12,
             views: 640,
-            like_count: 35,
-            participant_count: 5,
-            created_at: "2026-03-01T08:00:00.000Z",
-            last_posted_at: "2026-03-03T12:00:00.000Z",
-            post_stream: {
-              stream: [8101, 8102],
-              posts: [
-                {
-                  id: 8101,
-                  post_number: 1,
-                  username: "alice",
-                  cooked: "<p>主贴</p>",
-                },
-                {
-                  id: 8102,
-                  post_number: 2,
-                  username: "bob",
-                  cooked: "<p>二楼</p>",
-                },
-              ],
-            },
-            details: {
-              created_by: { username: "alice" },
-              participants: [
-                {
-                  id: 11,
-                  username: "alice",
-                  name: "Alice",
-                  avatar_template: "/user_avatar/linux.do/alice/{size}/1.png",
-                  post_count: 4,
-                },
-                {
-                  id: 12,
-                  username: "bob",
-                  name: "Bob",
-                  avatar_template: "/user_avatar/linux.do/bob/{size}/2.png",
-                  post_count: 2,
-                },
-              ],
-              links: [
-                {
-                  url: "/t/topic/8800/3",
-                  title: "内部架构参考帖",
-                  clicks: 9,
-                  internal: true,
-                  attachment: false,
-                  reflection: false,
-                },
-                {
-                  url: "https://github.com/lucaslus/LinDo",
-                  title: "LinDo GitHub 仓库",
-                  domain: "github.com",
-                  clicks: 42,
-                  internal: false,
-                  attachment: false,
-                  reflection: false,
-                },
-              ],
-            },
-          }),
-        };
+            likeCount: 35,
+            participantCount: 5,
+            createdAt: "2026-03-01T08:00:00.000Z",
+            lastPostedAt: "2026-03-03T12:00:00.000Z",
+            stream: [8101, 8102],
+            posts: [
+              {
+                id: 8101,
+                topicId: 7701,
+                postNumber: 1,
+                username: "alice",
+                cooked: "<p>主贴</p>",
+              },
+              {
+                id: 8102,
+                topicId: 7701,
+                postNumber: 2,
+                username: "bob",
+                cooked: "<p>二楼</p>",
+              },
+            ],
+            createdBy: { username: "alice" },
+            participants: [
+              {
+                id: 11,
+                username: "alice",
+                name: "Alice",
+                avatarTemplate: "/user_avatar/linux.do/alice/{size}/1.png",
+                postCount: 4,
+              },
+              {
+                id: 12,
+                username: "bob",
+                name: "Bob",
+                avatarTemplate: "/user_avatar/linux.do/bob/{size}/2.png",
+                postCount: 2,
+              },
+            ],
+            links: [
+              {
+                url: "https://github.com/lucaslus/LinDo",
+                title: "LinDo GitHub 仓库",
+                domain: "github.com",
+                clicks: 42,
+                internal: false,
+                attachment: false,
+              },
+              {
+                url: "/t/topic/8800/3",
+                title: "内部架构参考帖",
+                domain: "linux.do",
+                clicks: 9,
+                internal: true,
+                attachment: false,
+              },
+            ],
+          };
+        }
       }
       return {};
     });
 
     const detail = await fetchTopicDetail(7701, { forceRefresh: true, trackVisit: false });
-    expect(requestedUrls).toHaveLength(1);
+    expect(requestedOps).toEqual(["fetch_topic_detail"]);
     expect(detail.topicMap).toBeDefined();
     expect(detail.topicMap?.participantCount).toBe(5);
     expect(detail.topicMap?.participants).toHaveLength(2);
@@ -334,40 +330,41 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
       username: "alice",
       postCount: 4,
     });
-    // Links sorted descending by clicks
+    // Links sorted descending by clicks, relative URLs normalized to https://linux.do
     expect(detail.topicMap?.links.map((l) => l.clicks)).toEqual([42, 9]);
     expect(detail.topicMap?.links[1].url).toBe("https://linux.do/t/topic/8800/3");
   });
 
   it("renders TopicMapCard below #1, supports upward in-place parent expansion & collapsed-by-default child replies in flatPostStreamLayout, and shows wide mini-timeline", async () => {
-    const requestedCalls: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const requestedCalls: Array<{ op: string; params: Record<string, any> }> = [];
     mockWindows("main");
     mockIPC((cmd, args: any) => {
-      if (cmd === "site_request") {
-        requestedCalls.push({ url: String(args.url), headers: args.headers });
-        if (String(args.url).includes("/posts/by_number/9001/2.json")) {
+      if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        requestedCalls.push({ op: String(args.op), params: p });
+        if (args.op === "fetch_post_by_number" && Number(p.topicId) === 9001 && Number(p.postNumber) === 2) {
           return {
-            status: 200,
-            body: JSON.stringify({
+            post: {
               id: 1002,
-              post_number: 2,
+              topicId: 9001,
+              postNumber: 2,
               username: "parent_author",
               name: "Parent Author",
               cooked: "<p>按需拉取的二楼父帖内容</p>",
-            }),
+            },
           };
         }
-        if (String(args.url).includes("/posts/1003/replies.json")) {
+        if (args.op === "fetch_post_replies" && Number(p.postId) === 1003) {
           return {
-            status: 200,
-            body: JSON.stringify([
+            replies: [
               {
                 id: 1005,
-                post_number: 5,
+                topicId: 9001,
+                postNumber: 5,
                 username: "child_replier",
                 cooked: "<p>展开后的子回复内容</p>",
               },
-            ]),
+            ],
           };
         }
       }
@@ -488,8 +485,10 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
     expect(
       requestedCalls.some(
         (c) =>
-          c.url.includes("/posts/by_number/9001/2.json") &&
-          c.headers?.["Discourse-Background"] === "true"
+          c.op === "fetch_post_by_number" &&
+          c.params.topicId === 9001 &&
+          c.params.postNumber === 2 &&
+          c.params.background === true
       )
     ).toBe(true);
     expect(
@@ -510,8 +509,9 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
     expect(
       requestedCalls.some(
         (c) =>
-          c.url.includes("/posts/1003/replies.json") &&
-          c.headers?.["Discourse-Background"] === "true"
+          c.op === "fetch_post_replies" &&
+          c.params.postId === 1003 &&
+          c.params.background === true
       )
     ).toBe(true);
     expect(floor3El.textContent).toContain("展开后的子回复内容");
@@ -764,72 +764,75 @@ describe("LD-024: Profile Split-Pane Workbench (Bookmarks, History, Drafts & Act
             },
           };
         }
+        if (cmd === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_feed") {
+            return {
+              topics: [{ id: 3101, title: "Rust 异步运行时调优指南", postsCount: 3 }],
+              hasMore: false,
+            };
+          }
+          if (args?.op === "fetch_user_bookmarks") {
+            return {
+              bookmarks: [],
+              hasMore: false,
+              rawBookmarks: [
+                {
+                  id: 501,
+                  topic_id: 3101,
+                  bookmarkable_id: 93101,
+                  bookmarkable_type: "Post",
+                  post_number: 3,
+                  title: "Rust 异步运行时调优指南",
+                  name: "#rust 核心干货",
+                  excerpt: "Tokio 调度器细节",
+                  user: { username: "alice" },
+                },
+                {
+                  id: 502,
+                  topic_id: 3102,
+                  bookmarkable_id: 93102,
+                  bookmarkable_type: "Post",
+                  post_number: 1,
+                  title: "Tauri 2 桌面端打包笔记",
+                  name: "#tauri 备忘",
+                  excerpt: "macOS 签名流程",
+                  user: { username: "bob" },
+                },
+              ],
+            };
+          }
+          if (args?.op === "fetch_read_history_topics") {
+            return { topics: [], hasMore: false };
+          }
+          if (args?.op === "fetch_cloud_drafts") {
+            return { drafts: [] };
+          }
+          if (args?.op === "fetch_cloud_draft_by_key") {
+            return { sequence: 0, draft: null };
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_notifications_page") {
+            return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          }
+          if (args?.op === "fetch_topic_detail" && Number(p.topicId) === 3101) {
+            return {
+              id: 3101,
+              title: "Rust 异步运行时调优指南",
+              postsCount: 3,
+              stream: [91, 92, 93],
+              posts: [
+                { id: 91, topicId: 3101, postNumber: 1, username: "alice", cooked: "<p>一楼</p>" },
+                { id: 93, topicId: 3101, postNumber: 3, username: "alice", cooked: "<p>书签定位的三楼内容</p>" },
+              ],
+            };
+          }
+          return {};
+        }
         if (cmd === "site_request") {
-          const url = new URL(args.url);
-          if (url.pathname === "/latest.json") {
-            return {
-              status: 200,
-              body: JSON.stringify({
-                topic_list: { topics: [{ id: 3101, title: "Rust 异步运行时调优指南" }] },
-              }),
-            };
-          }
-          if (url.pathname.includes("/bookmarks.json")) {
-            return {
-              status: 200,
-              body: JSON.stringify({
-                user_bookmark_list: {
-                  bookmarks: [
-                    {
-                      id: 501,
-                      topic_id: 3101,
-                      bookmarkable_id: 93101,
-                      bookmarkable_type: "Post",
-                      post_number: 3,
-                      title: "Rust 异步运行时调优指南",
-                      name: "#rust 核心干货",
-                      excerpt: "Tokio 调度器细节",
-                      user: { username: "alice" },
-                    },
-                    {
-                      id: 502,
-                      topic_id: 3102,
-                      bookmarkable_id: 93102,
-                      bookmarkable_type: "Post",
-                      post_number: 1,
-                      title: "Tauri 2 桌面端打包笔记",
-                      name: "#tauri 备忘",
-                      excerpt: "macOS 签名流程",
-                      user: { username: "bob" },
-                    },
-                  ],
-                },
-              }),
-            };
-          }
-          if (url.pathname === "/read.json") {
-            return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
-          }
-          if (url.pathname === "/drafts.json") {
-            return { status: 200, body: JSON.stringify({ drafts: [] }) };
-          }
-          if (url.pathname.startsWith("/t/3101")) {
-            return {
-              status: 200,
-              body: JSON.stringify({
-                id: 3101,
-                title: "Rust 异步运行时调优指南",
-                posts_count: 3,
-                post_stream: {
-                  stream: [91, 92, 93],
-                  posts: [
-                    { id: 91, post_number: 1, username: "alice", cooked: "<p>一楼</p>" },
-                    { id: 93, post_number: 3, username: "alice", cooked: "<p>书签定位的三楼内容</p>" },
-                  ],
-                },
-              }),
-            };
-          }
+          return { status: 200, body: "{}" };
         }
         return {};
       },
@@ -948,25 +951,27 @@ describe("LD-024: Profile Split-Pane Workbench (Bookmarks, History, Drafts & Act
             },
           };
         }
-        if (cmd === "site_request") {
-          const url = new URL(args.url);
-          if (url.pathname === "/latest.json") {
-            return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
+        if (cmd === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_feed") {
+            return { topics: [], hasMore: false };
           }
-          if (url.pathname.startsWith("/t/4101")) {
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_topic_detail" && Number(p.topicId) === 4101) {
             return {
-              status: 200,
-              body: JSON.stringify({
-                id: 4101,
-                title: "窄屏历史返回保留筛选测试帖",
-                posts_count: 1,
-                post_stream: {
-                  stream: [4101],
-                  posts: [{ id: 4101, post_number: 1, username: "alice", cooked: "<p>窄屏阅读正文</p>" }],
-                },
-              }),
+              id: 4101,
+              title: "窄屏历史返回保留筛选测试帖",
+              postsCount: 1,
+              stream: [4101],
+              posts: [{ id: 4101, topicId: 4101, postNumber: 1, username: "alice", cooked: "<p>窄屏阅读正文</p>" }],
             };
           }
+          return {};
+        }
+        if (cmd === "site_request") {
+          return { status: 200, body: "{}" };
         }
         return {};
       },
@@ -1217,47 +1222,36 @@ describe("LD-091: Hot / Top List Custom Date Range & Quarterly Period", () => {
       })
     ).toBe("in:first after:2026-01-01 before:2026-03-31 category:develop tags:rust order:views");
 
-    const searchCalls: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const searchCalls: Array<{ op: string; params: Record<string, any> }> = [];
     mockWindows("main");
     mockIPC((cmd, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args.url);
-        if (url.includes("/search.json")) {
-          searchCalls.push({ url, headers: args.headers });
-          return {
-            status: 200,
-            body: JSON.stringify({
-              posts: [
-                {
-                  id: 701,
-                  topic_id: 6601,
-                  post_number: 1,
-                  username: "rustacean",
-                  avatar_template: "/user_avatar/linux.do/rustacean/{size}/1.png",
-                  like_count: 99,
-                  blurb: "季度高赞帖摘要",
-                },
-              ],
-              topics: [
-                {
-                  id: 6601,
-                  title: "自定义日期区间高赞热帖",
-                  slug: "custom-top",
-                  category_id: 4,
-                  posts_count: 25,
-                  reply_count: 24,
-                  views: 4096,
-                  like_count: 99,
-                  highest_post_number: 25,
-                  tags: ["rust"],
-                  created_at: "2026-02-10T08:00:00.000Z",
-                  last_posted_at: "2026-02-12T08:00:00.000Z",
-                },
-              ],
-              grouped_search_result: { more_full_page_results: false },
-            }),
-          };
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_custom_range_top_topics") {
+        searchCalls.push({ op: args.op, params: args.params ?? {} });
+        return {
+          topics: [
+            {
+              id: 6601,
+              title: "自定义日期区间高赞热帖",
+              slug: "custom-top",
+              categoryId: 4,
+              postsCount: 25,
+              replyCount: 24,
+              views: 4096,
+              likeCount: 99,
+              highestPostNumber: 25,
+              tags: ["rust"],
+              excerpt: "季度高赞帖摘要",
+              createdAt: "2026-02-10T08:00:00.000Z",
+              lastPostedAt: "2026-02-12T08:00:00.000Z",
+              originalPoster: {
+                userId: 701,
+                username: "rustacean",
+                avatarTemplate: "/user_avatar/linux.do/rustacean/{size}/1.png",
+              },
+            },
+          ],
+          hasMore: false,
+        };
       }
       return {};
     });
@@ -1269,7 +1263,12 @@ describe("LD-091: Hot / Top List Custom Date Range & Quarterly Period", () => {
       bypassShortCache: true,
     });
     expect(searchCalls).toHaveLength(1);
-    expect(searchCalls[0].headers?.["Discourse-Background"]).toBe("true");
+    expect(searchCalls[0].params).toMatchObject({
+      afterDate: "2026-02-01",
+      beforeDate: "2026-02-28",
+      orderBy: "likes",
+      background: true,
+    });
     expect(result.topics[0]).toMatchObject({
       id: 6601,
       title: "自定义日期区间高赞热帖",
@@ -1407,32 +1406,47 @@ describe("LD-092: Multi-Tab Browser Click Mode (Left-Click Overwrite vs Middle/C
             },
           };
         }
-        if (cmd === "site_request") {
-          const pathname = new URL(args.url).pathname;
-          if (pathname === "/latest.json") {
-            return { status: 200, body: JSON.stringify({ topic_list: { topics } }) };
-          }
-          const matched = topics.find((t) => pathname.startsWith(`/t/${t.id}`));
-          if (matched) {
+        if (cmd === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_feed") {
             return {
-              status: 200,
-              body: JSON.stringify({
-                ...matched,
-                posts_count: 1,
-                post_stream: {
-                  stream: [matched.id],
-                  posts: [
-                    {
-                      id: matched.id,
-                      post_number: 1,
-                      username: "lindo_dev",
-                      cooked: `<p>${matched.title} 正文</p>`,
-                    },
-                  ],
-                },
-              }),
+              topics: topics.map((t) => ({ id: t.id, title: t.title, postsCount: 1 })),
+              hasMore: false,
             };
           }
+          if (args?.op === "fetch_topic_detail") {
+            const matched = topics.find((t) => t.id === Number(p.topicId));
+            if (matched) {
+              return {
+                id: matched.id,
+                title: matched.title,
+                postsCount: 1,
+                stream: [matched.id],
+                posts: [
+                  {
+                    id: matched.id,
+                    topicId: matched.id,
+                    postNumber: 1,
+                    username: "lindo_dev",
+                    cooked: `<p>${matched.title} 正文</p>`,
+                  },
+                ],
+              };
+            }
+          }
+          if (args?.op === "fetch_cloud_draft_by_key") {
+            return { sequence: 0, draft: null };
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_notifications_page") {
+            return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          }
+          return {};
+        }
+        if (cmd === "site_request") {
+          return { status: 200, body: "{}" };
         }
         return {};
       },

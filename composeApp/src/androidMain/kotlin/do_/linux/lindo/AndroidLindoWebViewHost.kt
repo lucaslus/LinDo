@@ -14,11 +14,14 @@ import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.SavedAccounts
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.core.runUiSafeStateWrite
+import do_.linux.lindo.ech.EchGatewayManager
 import do_.linux.lindo.ui.PlatformSessionRecovery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -78,15 +82,29 @@ internal class AndroidLindoWebViewHost(
     private val onClearForumClearance: (suspend () -> Unit)? = null
 ) : LindoWebViewHostExecutor {
 
+    private data class PendingEval(val nonce: String, val reaper: Job)
+
     private val json = Json { ignoreUnknownKeys = true }
+    private val evalNonceRng = SecureRandom()
     private val registered = AtomicBoolean(false)
     private val outerSiteVerifyActive = AtomicBoolean(false)
+    private val switchingDirectActive = AtomicBoolean(false)
     private val persistCookieMutex = Mutex()
     private val rendererCrashRecoveryPending = AtomicBoolean(false)
-    private val pendingEvalJobs = ConcurrentHashMap<Long, Job>()
+    private val pendingEvalJobs = ConcurrentHashMap<Long, PendingEval>()
     private val consecutiveEvalTimeouts = java.util.concurrent.atomic.AtomicInteger(0)
     private var coreEventUnsub: (() -> Unit)? = null
     private var openUrlCallback: ((String) -> Boolean)? = null
+
+    private fun nextEvalNonce(): String {
+        val bytes = ByteArray(16)
+        evalNonceRng.nextBytes(bytes)
+        val sb = StringBuilder(32)
+        for (b in bytes) {
+            sb.append(String.format("%02x", b.toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
 
     private fun syncAndroidVerifyingFlag() {
         do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying =
@@ -135,8 +153,34 @@ internal class AndroidLindoWebViewHost(
         private set
     var bridgeCurrentUrl by mutableStateOf("")
         private set
+    var bridgeSwitchingDirect by mutableStateOf(false)
+        private set
     var webViewAttachEpoch by mutableIntStateOf(0)
         private set
+
+    /**
+     * Switches ECH routing to `FORCE_DIRECT` on the host lifecycle coroutine scope (not the modal
+     * composable's scope, which would cancel if the user closes the overlay mid-switch) with an
+     * atomic debounce lock so double-taps cannot race.
+     */
+    fun switchToForceDirect(onReloadWebView: () -> Unit) {
+        if (!switchingDirectActive.compareAndSet(false, true)) return
+        runUiSafeStateWrite { bridgeSwitchingDirect = true }
+        scope.launch {
+            try {
+                EchRoutingPolicy.selectMode(EchRoutingMode.FORCE_DIRECT)
+                EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
+                if (NativeLindoCoreBridge.isAsyncCoreStarted()) {
+                    NativeLindoCoreBridge.invokeAsync("switch_site_window_to_force_direct")
+                } else {
+                    withContext(Dispatchers.Main) { onReloadWebView() }
+                }
+            } finally {
+                switchingDirectActive.set(false)
+                runUiSafeStateWrite { bridgeSwitchingDirect = false }
+            }
+        }
+    }
 
     fun consumeRendererCrashRecoveryPending(): Boolean =
         rendererCrashRecoveryPending.getAndSet(false)
@@ -171,19 +215,25 @@ internal class AndroidLindoWebViewHost(
      */
     inner class CoreEvalJsBridge {
         @JavascriptInterface
-        fun resolve(reqIdStr: String, resultJson: String) {
+        fun resolve(reqIdStr: String, nonce: String, resultJson: String) {
             val reqId = reqIdStr.toLongOrNull() ?: return
-            val timerJob = pendingEvalJobs.remove(reqId) ?: return
-            timerJob.cancel()
+            val pending = pendingEvalJobs[reqId] ?: return
+            // Cryptographic per-call nonce prevents spoofed cross-origin subframe callbacks
+            // from resolving or aborting an active top-frame evaluation.
+            if (pending.nonce != nonce) return
+            if (!pendingEvalJobs.remove(reqId, pending)) return
+            pending.reaper.cancel()
             consecutiveEvalTimeouts.set(0)
             NativeLindoCoreBridge.completeWebViewCommand(reqId, true, resultJson.ifBlank { "null" })
         }
 
         @JavascriptInterface
-        fun reject(reqIdStr: String, errorMsg: String) {
+        fun reject(reqIdStr: String, nonce: String, errorMsg: String) {
             val reqId = reqIdStr.toLongOrNull() ?: return
-            val timerJob = pendingEvalJobs.remove(reqId) ?: return
-            timerJob.cancel()
+            val pending = pendingEvalJobs[reqId] ?: return
+            if (pending.nonce != nonce) return
+            if (!pendingEvalJobs.remove(reqId, pending)) return
+            pending.reaper.cancel()
             consecutiveEvalTimeouts.set(0)
             val payload = buildJsonObject {
                 put("error", errorMsg.ifBlank { "WebView JS evaluation failed" })
@@ -236,8 +286,8 @@ internal class AndroidLindoWebViewHost(
         if (pendingEvalJobs.isEmpty()) return
         val errJson = buildJsonObject { put("error", reason) }.toString()
         pendingEvalJobs.keys.toList().forEach { reqId ->
-            val job = pendingEvalJobs.remove(reqId) ?: return@forEach
-            job.cancel()
+            val pending = pendingEvalJobs.remove(reqId) ?: return@forEach
+            pending.reaper.cancel()
             NativeLindoCoreBridge.completeWebViewCommand(reqId, false, errJson)
         }
     }
@@ -569,10 +619,10 @@ internal class AndroidLindoWebViewHost(
         processTerminated = true
         originCommitted = false
         failAllPendingEvals("WebView render process gone")
-        if (willAutoRecover && modalVisible) {
-            // B2/M3: Keep `loading = true` and suppress `lastNavigationError` while `MainActivity`
-            // recreates the persistent WebView, AND arm `rendererCrashRecoveryPending` so the new
-            // instance unconditionally loads `recoverTarget` instead of being blocked by `!loading`.
+        if (willAutoRecover) {
+            // Keep `loading = true` and suppress `lastNavigationError` while `MainActivity`
+            // recreates the persistent WebView (both visible modal AND silent pre-modal verify/login),
+            // and arm `rendererCrashRecoveryPending` so the new instance unconditionally loads `recoverTarget`.
             rendererCrashRecoveryPending.set(true)
             loading = true
             lastNavigationError = ""
@@ -722,6 +772,7 @@ internal class AndroidLindoWebViewHost(
                         }
                         runWithNavLock {
                             cancelled = false
+                            processTerminated = false
                             origin404 = false
                             interactiveRequired = false
                             mainFrameStatus = 0
@@ -753,10 +804,12 @@ internal class AndroidLindoWebViewHost(
                             NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"WebView unavailable"}""")
                             return@launch
                         }
+                        val evalNonce = nextEvalNonce()
                         val effectiveTimeoutMs = (if (timeoutMs > 0L) timeoutMs else 25_000L) + 2_000L
                         val reaper = scope.launch(Dispatchers.Default) {
                             delay(effectiveTimeoutMs)
-                            if (pendingEvalJobs.remove(reqId) != null) {
+                            val expired = pendingEvalJobs[reqId]
+                            if (expired != null && expired.nonce == evalNonce && pendingEvalJobs.remove(reqId, expired)) {
                                 NativeLindoCoreBridge.completeWebViewCommand(
                                     reqId,
                                     false,
@@ -773,8 +826,10 @@ internal class AndroidLindoWebViewHost(
                                 }
                             }
                         }
-                        pendingEvalJobs[reqId] = reaper
+                        val pendingEntry = PendingEval(evalNonce, reaper)
+                        pendingEvalJobs.put(reqId, pendingEntry)?.reaper?.cancel()
                         val reqIdQuoted = JSONObject.quote(reqId.toString())
+                        val nonceQuoted = JSONObject.quote(evalNonce)
                         val wrapped = """
                             (() => {
                               if (!window.LinDoCoreEval) return "__LINDO_NO_BRIDGE__";
@@ -785,10 +840,10 @@ $script
                                   );
                                   const __raw = JSON.stringify(__res === undefined ? null : __res);
                                   const __out = typeof __raw === 'string' ? __raw : 'null';
-                                  if (window.LinDoCoreEval) window.LinDoCoreEval.resolve($reqIdQuoted, __out);
+                                  if (window.LinDoCoreEval) window.LinDoCoreEval.resolve($reqIdQuoted, $nonceQuoted, __out);
                                 } catch (err) {
                                   const __msg = err && err.message ? String(err.message) : String(err);
-                                  if (window.LinDoCoreEval) window.LinDoCoreEval.reject($reqIdQuoted, __msg);
+                                  if (window.LinDoCoreEval) window.LinDoCoreEval.reject($reqIdQuoted, $nonceQuoted, __msg);
                                 }
                               })();
                               return "__LINDO_EVAL_DISPATCHED__";
@@ -797,12 +852,25 @@ $script
                         withContext(Dispatchers.Main) {
                             wv.evaluateJavascript(wrapped) { syncResult ->
                                 if (syncResult != null && syncResult.contains("__LINDO_NO_BRIDGE__")) {
-                                    pendingEvalJobs.remove(reqId)?.cancel()
-                                    NativeLindoCoreBridge.completeWebViewCommand(
-                                        reqId,
-                                        false,
-                                        """{"error":"LinDoCoreEval JS bridge not injected in current document"}"""
-                                    )
+                                    if (pendingEvalJobs.remove(reqId, pendingEntry)) {
+                                        pendingEntry.reaper.cancel()
+                                        NativeLindoCoreBridge.completeWebViewCommand(
+                                            reqId,
+                                            false,
+                                            """{"error":"LinDoCoreEval JS bridge not injected in current document"}"""
+                                        )
+                                    }
+                                } else if (syncResult == null || syncResult == "null" || !syncResult.contains("__LINDO_EVAL_DISPATCHED__")) {
+                                    // Android WebView immediately invokes the callback with "null" on JS syntax errors
+                                    // or aborted documents; fail fast instead of hanging until the 27s reaper fires.
+                                    if (pendingEvalJobs.remove(reqId, pendingEntry)) {
+                                        pendingEntry.reaper.cancel()
+                                        NativeLindoCoreBridge.completeWebViewCommand(
+                                            reqId,
+                                            false,
+                                            """{"error":"WebView JS evaluation failed to dispatch (syntax error or detached document)"}"""
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1100,7 +1168,7 @@ $script
                     }
                 }
             } catch (err: Throwable) {
-                pendingEvalJobs.remove(reqId)?.cancel()
+                pendingEvalJobs.remove(reqId)?.reaper?.cancel()
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName.orEmpty()
                 NativeLindoCoreBridge.completeWebViewCommand(
                     reqId,
@@ -1120,8 +1188,8 @@ $script
 
         internal fun isLiveReloadableLinuxDoUrl(rawUrl: String): Boolean {
             if (!isAllowedLinuxDoUrl(rawUrl)) return false
-            val cleanPath = rawUrl.substringBefore('#').substringBefore('?').trimEnd('/')
-            return !cleanPath.endsWith("/__lindo_bridge__", ignoreCase = true)
+            val cleanPath = rawUrl.substringBefore('#').substringBefore('?').trimEnd('/').lowercase()
+            return !cleanPath.endsWith("/__lindo_bridge__") && !cleanPath.contains("/session/otp/")
         }
 
         internal fun extractCookieValue(header: String, cookieName: String): String {

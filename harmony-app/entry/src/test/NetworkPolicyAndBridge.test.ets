@@ -6,14 +6,10 @@ import {
   BackgroundChallengeTracker,
   ChallengeLoopDetector,
   challengeReadKey,
-  EchDirectMicroPacer,
   ForegroundChallenge429Result,
   isPassiveBackgroundPollUrl,
   NetworkPolicyEngine,
-  PriorityGate,
-  PriorityPermit,
   ReadingTimingBackoff,
-  SlidingWindowPacer,
 } from '../main/ets/core/network/NetworkPolicyEngine';
 import {
   RouteDecision,
@@ -38,13 +34,10 @@ import {
   BridgeHttpRequestConfig,
   BridgeHttpResponse,
   BridgeTimeoutBudget,
-  ClearanceSettleTracker,
-  POST_CHALLENGE_SETTLE_404_BUDGET_MS,
   WebBridgeContract,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   describeChallengeWidgetSubresourceBlocked,
-  describeCircuitBreakerRecovery,
   describeDirectFailedWithEchDisabled,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
@@ -126,13 +119,8 @@ export default function networkPolicyAndBridgeTest(): void {
       );
       expect(first.kind).assertEqual('short_cooldown');
       expect(first.cooldownMs).assertEqual(30_000);
-      expect(NetworkPolicyEngine.isChallenge429BackingOff(now + 1_000)).assertTrue();
+      expect(NetworkPolicyEngine.getCf429BackoffRemainingMs(now + 1_000) > 0).assertTrue();
       expect(NetworkPolicyEngine.isPausedChallengeRead(readKey, now + 1_000)).assertTrue();
-
-      // Manual recovery grants a one-shot manual retry token for the paused read
-      NetworkPolicyEngine.prepareForManualRecovery(now + 4_000);
-      expect(NetworkPolicyEngine.consumeManualChallengeRetry(readKey, now + 4_500)).assertTrue();
-      expect(NetworkPolicyEngine.consumeManualChallengeRetry(readKey, now + 4_600)).assertFalse();
 
       // After first 30s backoff expires, repeated manual hit on same read escalates with 60s backoff
       const second: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
@@ -148,7 +136,7 @@ export default function networkPolicyAndBridgeTest(): void {
 
       // Verify pass clears CF 429 backoff cleanly
       NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
-      expect(NetworkPolicyEngine.isChallenge429BackingOff(now + 32_000)).assertFalse();
+      expect(NetworkPolicyEngine.getCf429BackoffRemainingMs(now + 32_000)).assertEqual(0);
       expect(NetworkPolicyEngine.isPausedChallengeRead(readKey, now + 32_000)).assertFalse();
     });
 
@@ -175,23 +163,13 @@ export default function networkPolicyAndBridgeTest(): void {
 
       NetworkPolicyEngine.resetForTest();
 
-      // Long 30s server cooldown blocks background & auto foreground probe; manual recovery MUST NOT clear active Retry-After
+      // Long 30s server cooldown blocks background; manual recovery MUST NOT clear active Retry-After
       NetworkPolicyEngine.recordServerRateLimit(30_000, now);
       expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 1_000)).assertTrue();
-      expect(NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe(now + 1_000)).assertFalse();
 
       NetworkPolicyEngine.prepareForManualRecovery(now + 2_000);
       expect(NetworkPolicyEngine.getServerRateLimitUntilMs(now + 2_000) > now + 2_000).assertTrue();
       expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 2_000)).assertTrue();
-
-      // Short 5s cooldown allows a single foreground probe
-      NetworkPolicyEngine.resetForTest();
-      NetworkPolicyEngine.recordServerRateLimit(5_000, now);
-      expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 1_000)).assertTrue();
-      expect(NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe(now + 1_000)).assertTrue();
-      expect(NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe(now + 1_000)).assertFalse();
-      NetworkPolicyEngine.releaseForegroundRateLimitProbe(false);
-      expect(NetworkPolicyEngine.isForegroundRateLimitProbeActive()).assertFalse();
     });
 
     it('networkHistory_dnsClassificationHysteresisProxyAndPersistence', 0, () => {
@@ -305,58 +283,23 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(script).assertContain('Discourse-Background');
     });
 
-    it('v1163_pacerSlotSpacingBucketBurstPriorityBypassAndEarlyRetryCap', 0, async () => {
-      // 1. SlidingWindowPacer +100ms tail slot spacing when window is full
-      const pacer: SlidingWindowPacer = new SlidingWindowPacer(2, 3000);
-      expect(pacer.reserveDelayMs(1000)).assertEqual(0);
-      expect(pacer.reserveDelayMs(1000)).assertEqual(0);
-      expect(pacer.reserveDelayMs(1000)).assertEqual(3000);
-      expect(pacer.reserveDelayMs(1000)).assertEqual(3100);
-
-      // 2. AdaptiveTokenBucket scales burst ceiling proportionally after 429
+    it('v1163_bucketBurstAndRetryAfterFallbackPrecedence', 0, () => {
+      // 1. AdaptiveTokenBucket lowers rate and scales burst ceiling after 429
       const bucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.0, 6.0);
-      expect(bucket.currentMaxBurst()).assertEqual(6.0);
+      expect(bucket.currentRate()).assertEqual(2.0);
+      expect(bucket.total429s()).assertEqual(0);
       bucket.onTrue429(2000);
-      expect(bucket.currentMaxBurst() < 6.0).assertTrue();
-      expect(bucket.currentMaxBurst() >= 2.0).assertTrue();
+      expect(bucket.currentRate() < 2.0).assertTrue();
+      expect(bucket.total429s()).assertEqual(1);
+      expect(bucket.reserveDelayMs(2000, 6.0) > 0).assertTrue();
 
-      // 3. PriorityGate lets foreground bypass a queued low waiter blocked on maxLowInflight
-      const gate: PriorityGate = new PriorityGate(3, 1, 4000);
-      const low1: PriorityPermit = await gate.acquire('low', 1000);
-      let low2Resolved: boolean = false;
-      const low2Promise: Promise<PriorityPermit> = gate.acquire('low', 1000).then((p: PriorityPermit): PriorityPermit => {
-        low2Resolved = true;
-        return p;
-      });
-      const fgPermit: PriorityPermit = await gate.acquire('normal', 1010);
-      expect(low2Resolved).assertFalse();
-      expect(gate.getInflightCount()).assertEqual(2);
-      fgPermit.release();
-      low1.release();
-      const low2: PriorityPermit = await low2Promise;
-      expect(low2Resolved).assertTrue();
-      low2.release();
-
-      // 4. zero/expired Retry-After must NOT mask X-RateLimit-Reset or body wait_seconds
+      // 2. zero/expired Retry-After must NOT mask X-RateLimit-Reset or body wait_seconds
       const now: number = 1_900_000_000_000;
       const waitBody: string = '{"extras":{"wait_seconds":12}}';
       expect(NetworkPolicyEngine.serverRetryAfterMs('0', '8', waitBody, now)).assertEqual(8_000);
       expect(NetworkPolicyEngine.effectiveRetryAfter(429, '0', '1900000008', now)).assertEqual('8');
       expect(NetworkPolicyEngine.serverRetryAfterMs('0', '0', waitBody, now)).assertEqual(12_000);
       expect(NetworkPolicyEngine.serverRetryAfterMs('0', '', '', now)).assertEqual(0);
-
-      // 5. Cf429AdaptiveClassifier earlyRetryUsed allows at most 1 early manual retry per active window,
-      //    and automatic recovery (explicitRetry=false) never arms a manual retry bypass
-      const rk: string = challengeReadKey(2, 'GET', 'https://linux.do/top.json');
-      NetworkPolicyEngine.handleForegroundChallenge429(429, '<html>challenge</html>', '', false, now, rk);
-      NetworkPolicyEngine.prepareForManualRecovery(now + 1_000, false);
-      expect(NetworkPolicyEngine.consumeManualChallengeRetry(rk, now + 1_100)).assertFalse();
-
-      NetworkPolicyEngine.prepareForManualRecovery(now + 2_000, true);
-      expect(NetworkPolicyEngine.consumeManualChallengeRetry(rk, now + 2_100)).assertTrue();
-      // Second manual retry inside same 30s backoff window is blocked by earlyRetryUsed
-      NetworkPolicyEngine.prepareForManualRecovery(now + 3_000, true);
-      expect(NetworkPolicyEngine.consumeManualChallengeRetry(rk, now + 3_100)).assertFalse();
     });
 
     it('v1163_releaseCheckBackoff_scopesOriginForQuotaAndEndpointForPlain403', 0, () => {
@@ -387,31 +330,8 @@ export default function networkPolicyAndBridgeTest(): void {
       checks.check(latest, now + 11_000);
     });
 
-    it('v1163_clearanceSettleTracker_sharedCsrfFailureAndCircuitBreakerGuidance', 0, () => {
-      // 1. Budget expiry ends polling WITHOUT falsely claiming a fresh clearance settled
-      const start: number = 1_800_000_000_000;
-      const timeoutTracker: ClearanceSettleTracker = new ClearanceSettleTracker(
-        ['cf_stale_1'],
-        start,
-        1250,
-        POST_CHALLENGE_SETTLE_404_BUDGET_MS
-      );
-      expect(timeoutTracker.evaluateAll(['cf_stale_1'], start + 2_000)).assertFalse();
-      expect(timeoutTracker.settledClearance).assertEqual('');
-      expect(timeoutTracker.evaluateAll(['cf_stale_1'], start + POST_CHALLENGE_SETTLE_404_BUDGET_MS)).assertTrue();
-      expect(timeoutTracker.settledClearance).assertEqual('');
-
-      // 2. Fresh clearance must stay stable across the full 1250ms window; mid-window rotation resets timer
-      const settleTracker: ClearanceSettleTracker = new ClearanceSettleTracker(['cf_old'], start);
-      expect(settleTracker.evaluateAll(['cf_old', 'cf_fresh_a'], start + 250)).assertFalse();
-      expect(settleTracker.settledClearance).assertEqual('');
-      // Rotated before 1250ms elapsed -> stability clock resets at start + 1000
-      expect(settleTracker.evaluateAll(['cf_fresh_b'], start + 1_000)).assertFalse();
-      expect(settleTracker.evaluateAll(['cf_fresh_b'], start + 2_000)).assertFalse();
-      expect(settleTracker.evaluateAll(['cf_fresh_b'], start + 2_250)).assertTrue();
-      expect(settleTracker.settledClearance).assertEqual('cf_fresh_b');
-
-      // 3. BridgeHttpResponse carries rateLimitReset & JS bridge script extracts x-ratelimit-reset + coalesces failed CSRF
+    it('v1163_sharedCsrfFailureAndRateLimitResetPropagation', 0, () => {
+      // BridgeHttpResponse carries rateLimitReset & JS bridge script extracts x-ratelimit-reset + coalesces failed CSRF
       const resp: BridgeHttpResponse = new BridgeHttpResponse(
         429,
         '{"extras":{"wait_seconds":15}}',
@@ -445,13 +365,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(writeScript).assertContain('x-ratelimit-reset');
       expect(writeScript).assertContain('csrf_shared');
       expect(writeScript).assertContain('sharedCsrfFailure');
-
-      // 4. Non-destructive circuit-breaker guidance only offers system switch when BOTH ECH and VPN/proxy are active
-      expect(describeCircuitBreakerRecovery(true, true)).assertContain('切换为跟随系统网络');
-      expect(describeCircuitBreakerRecovery(true, false).includes('切换为跟随系统网络')).assertFalse();
-      expect(describeCircuitBreakerRecovery(true, false)).assertContain('重新加载重试');
-      expect(describeCircuitBreakerRecovery(false, true)).assertContain('challenges.cloudflare.com');
-      expect(describeCircuitBreakerRecovery(false, false)).assertContain('切换网络环境');
     });
 
     it('v1164_cf429SessionHits_accumulatesAcrossReadsAndGatesVerifyAttention', 0, () => {
@@ -618,7 +531,7 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(NetworkPolicyEngine.isMediaInCooldown(8_999)).assertTrue();
       expect(NetworkPolicyEngine.canResumePostImage(5_000, false, 0)).assertFalse();
       expect(NetworkPolicyEngine.isMediaInCooldown(9_000)).assertFalse();
-      expect(Math.abs(NetworkPolicyEngine.currentMediaRate() - 1.1) < 0.01).assertTrue();
+      expect(NetworkPolicyEngine.canResumePostImage(9_000, false, 0)).assertTrue();
 
       NetworkPolicyEngine.noteMediaRateLimit(false, '120', 10_000);
       expect(NetworkPolicyEngine.isMediaInCooldown(69_999)).assertTrue();
@@ -689,19 +602,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, false)).assertEqual(6_000);
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 2, false)).assertEqual(30_000);
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, true)).assertEqual(30_000);
-
-      // 5. ECH direct micro-pacer lets first 3 requests in 6s pass at 0ms, then pads 280ms only when echActive=true
-      const micro: EchDirectMicroPacer = new EchDirectMicroPacer();
-      const m0: number = 900_000;
-      for (let i = 0; i < 6; i++) {
-        expect(micro.reserveDelayMs(false, m0)).assertEqual(0);
-      }
-      for (let i = 0; i < 3; i++) {
-        expect(micro.reserveDelayMs(true, m0)).assertEqual(0);
-      }
-      expect(micro.reserveDelayMs(true, m0)).assertEqual(280);
-      expect(micro.reserveDelayMs(true, m0)).assertEqual(560);
-      expect(micro.reserveDelayMs(true, m0 + 6_600)).assertEqual(0);
     });
 
     it('v1165_widgetSubresourceBlockAndSmartAutoRecoveryHelpers', 0, () => {

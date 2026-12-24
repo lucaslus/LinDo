@@ -256,18 +256,24 @@ describe("forum writing and reading", () => {
   it.each(["title", "body"])("submits only the changed first-post %s", async (field) => {
     const published = vi.fn();
     const edited = vi.fn();
-    const writes: { url: string; form: Record<string, string> }[] = [];
+    const writes: Array<{ op: string; params: Record<string, any> }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "discourse_call" && args?.op === "update_topic_metadata") {
-        writes.push({ url: `https://linux.do/t/-/${args.params?.topicId}.json`, form: { title: String(args.params?.title || "") } });
-        return { ok: true, title: args.params?.title };
+      if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        if (args?.op === "update_topic_metadata") {
+          writes.push({ op: "update_topic_metadata", params: { topicId: p.topicId, title: p.title } });
+          return { ok: true, title: p.title };
+        }
+        if (args?.op === "update_post") {
+          writes.push({ op: "update_post", params: { postId: p.postId, raw: p.raw } });
+          return { post: { id: 9, postNumber: 1, topicId: 7, username: "alice", cooked: "" } };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
+        return {};
       }
-      if (cmd !== "site_request") return {};
-      if (args.method === "PUT") {
-        writes.push(args);
-        return jsonResponse({ post: { id: 9, post_number: 1, topic_id: 7, username: "alice" } });
-      }
-      return jsonResponse({ results: [] });
+      return jsonResponse({});
     });
     const el = mountElement(React.createElement(ComposerModal, {
       request: { action: "EDIT", topicId: 7, postId: 9, postNumber: 1, initialTitle: field === "body" ? "旧帖" : "原来的话题标题足够长", initialCategoryId: 42, initialRaw: field === "title" ? "旧文" : "原来的帖子正文" },
@@ -281,8 +287,9 @@ describe("forum writing and reading", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="保存"]')!.click(); });
-    expect(writes.map((r) => [new URL(r.url).pathname, r.form])).toEqual(field === "title"
-      ? [["/t/-/7.json", { title: value }]] : [["/posts/9.json", { "post[raw]": value }]]);
+    expect(writes).toEqual(field === "title"
+      ? [{ op: "update_topic_metadata", params: { topicId: 7, title: value } }]
+      : [{ op: "update_post", params: { postId: 9, raw: value } }]);
     expect(published).toHaveBeenCalledOnce();
     if (field === "title") expect(edited).toHaveBeenCalledWith(7, { title: value });
   });
@@ -290,18 +297,24 @@ describe("forum writing and reading", () => {
   it("edits a private-message first post without category or tag requirements", async () => {
     const published = vi.fn();
     const edited = vi.fn();
-    const writes: { url: string; form: Record<string, string> }[] = [];
+    const writes: Array<{ op: string; params: Record<string, any> }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "discourse_call" && args?.op === "update_topic_metadata") {
-        writes.push({ url: `https://linux.do/t/-/${args.params?.topicId}.json`, form: { title: String(args.params?.title || "") } });
-        return { ok: true, title: args.params?.title };
+      if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        if (args?.op === "update_topic_metadata") {
+          writes.push({ op: "update_topic_metadata", params: { topicId: p.topicId, title: p.title } });
+          return { ok: true, title: p.title };
+        }
+        if (args?.op === "update_post") {
+          writes.push({ op: "update_post", params: { postId: p.postId, raw: p.raw } });
+          return { post: { id: 9, postNumber: 1, topicId: 7, username: "alice", cooked: "" } };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: "必选标签组", forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
+        return {};
       }
-      if (cmd !== "site_request") return {};
-      if (args.method === "PUT") {
-        writes.push(args);
-        return jsonResponse({ post: { id: 9, post_number: 1, topic_id: 7, username: "alice" } });
-      }
-      return jsonResponse({ results: [], required_tag_group: { name: "必选标签组", min_count: 1 } });
+      return jsonResponse({});
     });
     const el = mountElement(React.createElement(ComposerModal, {
       request: { action: "EDIT", topicId: 7, postId: 9, postNumber: 1, isPrivateMessage: true, initialTitle: "原来的私信标题足够长", initialRaw: "原来的私信正文" },
@@ -322,9 +335,9 @@ describe("forum writing and reading", () => {
     });
     await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="保存"]')!.click(); });
     expect(el.textContent).not.toContain("需选标签");
-    expect(writes.map((r) => [new URL(r.url).pathname, r.form])).toEqual([
-      ["/t/-/7.json", { title: "修改后的私信标题足够长" }],
-      ["/posts/9.json", { "post[raw]": "修改后的私信正文" }],
+    expect(writes).toEqual([
+      { op: "update_topic_metadata", params: { topicId: 7, title: "修改后的私信标题足够长" } },
+      { op: "update_post", params: { postId: 9, raw: "修改后的私信正文" } },
     ]);
     expect(edited).toHaveBeenCalledWith(7, { title: "修改后的私信标题足够长" });
     expect(published).toHaveBeenCalledOnce();
@@ -332,11 +345,15 @@ describe("forum writing and reading", () => {
 
   it("compares a resumed edit draft with the published original and submits its saved text", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "discourse_call" && args?.op === "fetch_post_raw") {
-        return { raw: "原来的正文" };
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_post_raw") {
+          return { raw: "原来的正文" };
+        }
+        if (args?.op === "update_post") {
+          return { post: { id: 9, topicId: 7, postNumber: 3, username: "alice", cooked: "" } };
+        }
+        return {};
       }
-      if (cmd !== "site_request") return {};
-      if (args.url.endsWith("/posts/9.json")) return jsonResponse({ id: 9, topic_id: 7, post_number: 3, raw: "原来的正文" });
       return jsonResponse({});
     });
     const published = vi.fn();
@@ -347,8 +364,9 @@ describe("forum writing and reading", () => {
     await flushPromises();
     expect(el.querySelector("textarea")!.value).toBe("上次保存的修改正文");
     await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="保存"]')!.click(); });
-    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
-      method: "PUT", form: { "post[raw]": "上次保存的修改正文" },
+    expect(invokeMock).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+      op: "update_post",
+      params: expect.objectContaining({ postId: 9, raw: "上次保存的修改正文" }),
     }));
     expect(published).toHaveBeenCalledOnce();
   });
@@ -394,9 +412,23 @@ describe("forum writing and reading", () => {
   it("preserves the badge when marking all notifications read fails", async () => {
     const cleared = vi.fn();
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      if (args.url.includes("mark-read")) return jsonResponse({ errors: ["操作失败"] }, 503);
-      return jsonResponse({ notifications: [] });
+      if (cmd === "discourse_call") {
+        if (args?.op === "mark_notifications_read") {
+          throw JSON.stringify({
+            code: "transient",
+            messageZh: "操作失败",
+            status: 503,
+            retryable: false,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "操作失败",
+          });
+        }
+        if (args?.op === "fetch_notifications_page") {
+          return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        }
+      }
+      return jsonResponse({});
     });
     const el = mountElement(React.createElement(MessagesView, {
       isAuthorized: true, currentUser: CURRENT_USER, selectedTopicId: null, onOpenNotificationTopic: vi.fn(),
@@ -409,32 +441,57 @@ describe("forum writing and reading", () => {
   });
 
   it("sends both category and tag filters for a sorted feed", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({ topic_list: { topics: [], more_topics_url: null } }));
+    invokeMock.mockResolvedValue({ topics: [], hasMore: false });
     const page = await fetchTopicFeed({ sort: "top", categoryId: 4, tag: "kotlin", topPeriod: "weekly" });
     expect(page.hasMore).toBe(false);
-    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
-      url: "https://linux.do/tags/c/develop/4/kotlin/l/top.json?no_definitions=true&period=weekly",
+    expect(invokeMock).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+      op: "fetch_topic_feed",
+      params: expect.objectContaining({
+        sort: "top",
+        categoryId: 4,
+        categorySlug: "develop",
+        tag: "kotlin",
+        topPeriod: "weekly",
+        page: 0,
+      }),
     }));
 
     invokeMock.mockClear();
     await fetchTopicFeed({ sort: "hot" });
-    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
-      url: "https://linux.do/hot.json?no_definitions=true",
+    expect(invokeMock).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+      op: "fetch_topic_feed",
+      params: expect.objectContaining({
+        sort: "hot",
+        categoryId: null,
+        tag: null,
+        page: 0,
+      }),
     }));
 
     invokeMock.mockClear();
     await fetchTopicFeed({ sort: "hot", categoryId: 4, tag: "kotlin", page: 1 });
-    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
-      url: "https://linux.do/tags/c/develop/4/kotlin/l/hot.json?no_definitions=true&page=1",
+    expect(invokeMock).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+      op: "fetch_topic_feed",
+      params: expect.objectContaining({
+        sort: "hot",
+        categoryId: 4,
+        categorySlug: "develop",
+        tag: "kotlin",
+        page: 1,
+      }),
     }));
   });
 
   it("uses the follow cursor after filtering and lists each topic once", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const more = !new URL(args.url).searchParams.has("created_before");
-      const topic = { id: more ? 7 : 9, tags: [more ? "one" : "two"] };
-      return jsonResponse({ posts: [4, 3].map((n) => ({ topic, post_number: n, created_at: "2026-11-20" })), extras: { has_more: more } });
+      if (cmd !== "discourse_call" || args?.op !== "fetch_topic_feed") return {};
+      const more = !args.params?.createdBefore;
+      const topic = { id: more ? 7 : 9, title: "", tags: [more ? "one" : "two"], postsCount: 4 };
+      return {
+        topics: [topic, topic],
+        hasMore: more,
+        nextCursor: more ? "2026-11-20" : null,
+      };
     });
     const params = { username: "alice", sort: "follow", tag: "two" };
     await expect(fetchTopicFeed(params)).resolves.toEqual({ topics: [], hasMore: true });
@@ -565,8 +622,15 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
     expect(confirmed[confirmed.length - 1]).toEqual([501, 1]);
   });
 
-  it("sendTopicTimingsBatch sends real dwell ms & X-SILENCE-LOGGER / Discourse-Present / Discourse-Logged-In headers", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({ ok: true }));
+  it("sendTopicTimingsBatch forwards real dwell ms & isPresent to unified Rust send_topic_timings", async () => {
+    invokeMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      isChallenge: false,
+      isRateLimited: false,
+      isUnauthenticated: false,
+      localCooldown: false,
+    });
     const outcome = await sendTopicTimingsBatch({
       topicId: 888,
       topicTimeMs: 4320,
@@ -574,31 +638,39 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       isPresent: true,
     });
     expect(outcome).toBe("ok");
-    const call = invokeMock.mock.calls.find((c) => c[0] === "site_request")!;
-    expect(call[1].url).toBe("https://linux.do/topics/timings");
-    expect(call[1].form).toEqual({
-      topic_id: "888",
-      topic_time: "4320",
-      "timings[1]": "4320",
-      "timings[2]": "2150",
-    });
-    expect(call[1].headers).toMatchObject({
-      "X-SILENCE-LOGGER": "true",
-      "Discourse-Present": "true",
-      "Discourse-Logged-In": "true",
-      "Discourse-Background": "true",
+    const call = invokeMock.mock.calls.find(
+      (c) => c[0] === "discourse_call" && c[1]?.op === "send_topic_timings"
+    )!;
+    expect(call[1].params).toMatchObject({
+      topicId: 888,
+      topicTimeMs: 4320,
+      timings: { "1": 4320, "2": 2150 },
+      isPresent: true,
+      background: true,
     });
   });
 
   it("tells native timing deferrals apart from a real 429, including a challenge with a wait", async () => {
     const batch = { topicId: 1, topicTimeMs: 1000, timings: { 1: 1000 }, isPresent: true };
-    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 429), rateLimitedMs: 80_000, diag: { localCooldown: true } });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 429, isChallenge: false, isRateLimited: true, isUnauthenticated: false,
+      localCooldown: true, retryAfterMs: 80_000,
+    });
     expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 80_000, local: true });
-    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 429), rateLimitedMs: 8000, isChallenge: true });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 429, isChallenge: true, isRateLimited: true, isUnauthenticated: false,
+      localCooldown: false, retryAfterMs: 8000,
+    });
     expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 8000, local: false });
-    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 403), isChallenge: true });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 403, isChallenge: true, isRateLimited: false, isUnauthenticated: false,
+      localCooldown: false,
+    });
     expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 90_000, local: true });
-    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 403), isChallenge: false });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
+      localCooldown: false,
+    });
     expect(await sendTopicTimingsBatch(batch)).toBe("drop");
   });
 
@@ -755,10 +827,19 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
     const timestamp = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(timestamp);
     const catalogRequests = vi.fn()
-      .mockReturnValueOnce(jsonResponse({}, 503))
-      .mockReturnValue(jsonResponse([{ name: "bili_057", url: "/uploads/bili_057.png" }]));
+      .mockRejectedValueOnce(
+        JSON.stringify({
+          code: "transient",
+          messageZh: "加载自定义表情失败",
+          status: 503,
+          retryable: true,
+          isChallenge: false,
+          isUnauthenticated: false,
+        })
+      )
+      .mockResolvedValue({ entries: [{ group: "default", name: "bili_057", url: "/uploads/bili_057.png" }] });
     invokeMock.mockImplementation(async (cmd: string, args: any) =>
-      cmd === "site_request" && args?.url.endsWith("/emojis.json") ? catalogRequests() : jsonResponse({})
+      cmd === "discourse_call" && args?.op === "fetch_site_emojis" ? catalogRequests() : jsonResponse({})
     );
     try {
       const fallback = await loadCatalog();
@@ -785,6 +866,15 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
         return {};
       }
       if (cmd === "discourse_call") {
+        if (args?.op === "fetch_site_emojis") {
+          return {
+            entries: [
+              { group: "custom_linuxdo", name: "lindo_cat", url: "/uploads/emojis/lindo_cat.png" },
+              { group: "custom_linuxdo", name: "lark_068", url: "/uploads/emojis/lark_068.png" },
+              { group: "custom_linuxdo", name: "bili_057", url: "/uploads/emojis/bili_057.png" },
+            ],
+          };
+        }
         if (args?.op === "fetch_cloud_draft_by_key") {
           return {
             sequence: 7,
@@ -804,36 +894,8 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
           deleteCalls.push({ cmd: "delete_cloud_draft", args });
           return { deleted: true };
         }
-      }
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        const method = String(args?.method || "GET");
-        if (url.includes("/emojis.json")) {
-          return jsonResponse({
-            custom_linuxdo: [
-              { name: "lindo_cat", url: "/uploads/emojis/lindo_cat.png" },
-              { name: "lark_068", url: "/uploads/emojis/lark_068.png" },
-              { name: "bili_057", url: "/uploads/emojis/bili_057.png" },
-            ],
-          });
-        }
-        if (method === "GET" && url.includes("/drafts/new_topic.json")) {
-          return jsonResponse({
-            draft: JSON.stringify({
-              title: "云端冲突标题",
-              reply: "这是来自云端的新正文",
-              categoryId: 4,
-              tags: ["Claude"],
-            }),
-            draft_sequence: 7,
-          });
-        }
-        if (method === "DELETE" && url.includes("/drafts/new_topic.json")) {
-          deleteCalls.push({ cmd: "delete_cloud_draft", args });
-          return jsonResponse({ ok: true });
-        }
-        if (url.includes("/tags/filter/search.json")) {
-          return jsonResponse({ results: [] });
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
         }
       }
       return jsonResponse({});
@@ -933,13 +995,18 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
 
     // Cross-action EDIT guard: a REPLY cloud draft on topic 777 must NOT trigger a conflict banner in EDIT mode!
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (url.includes("/drafts/topic_777.json")) {
-        return jsonResponse({
-          draft: JSON.stringify({ action: "reply", reply: "之前写到一半的回复草稿" }),
-          draft_sequence: 5,
-        });
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key" && args.params?.draftKey === "topic_777") {
+        return {
+          sequence: 5,
+          draft: {
+            draftKey: "topic_777",
+            sequence: 5,
+            action: "reply",
+            actionCode: "REPLY",
+            raw: "之前写到一半的回复草稿",
+            tags: [],
+          },
+        };
       }
       return jsonResponse({});
     });
@@ -972,17 +1039,34 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     const openTopic = vi.fn();
     const reads: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const path = new URL(args.url).pathname;
-      reads.push(path);
-      if (path === "/notifications.json") {
+      if (cmd !== "discourse_call") return {};
+      reads.push(String(args?.op || ""));
+      if (args?.op === "fetch_notifications_page") {
         await pending;
-        return jsonResponse({ notifications: [1, 2, 3].map((id) => ({
-          id, read: id === 1, notification_type: 2, topic_id: 200 + id, post_number: 1,
-          data: { display_username: "alice", topic_title: "通知" + id },
-        })) });
+        return {
+          items: [1, 2, 3].map((id) => ({
+            id,
+            read: id === 1,
+            notificationType: 2,
+            topicId: 200 + id,
+            postNumber: 1,
+            actorUsername: "alice",
+            title: "通知" + id,
+          })),
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
       }
-      return jsonResponse({ topic_list: { topics: [{ id: 99, title: "已读私信", posts_count: 1 }] } });
+      if (args?.op === "fetch_private_messages") {
+        return {
+          topics: [{ id: 99, title: "已读私信", postsCount: 1, originalPoster: { id: 1, username: "alice", avatarTemplate: "" } }],
+          hasMore: false,
+          moreTopicsUrl: null,
+          perPage: 30,
+          page: 0,
+        };
+      }
+      return {};
     });
     function MessagesPane() {
       const [jumpNonce, jump] = React.useReducer((n: number) => n + 1, 0);
@@ -1018,7 +1102,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
       root.scrollTop = 395;
       act(() => findButtonByText(el, "最新未读")!.click());
       expect(root.scrollTop).toBe(70);
-      expect(reads).toEqual(["/notifications.json"]);
+      expect(reads).toEqual(["fetch_notifications_page"]);
       act(() => findButtonByText(el, "私信")!.click());
       await flushPromises();
       root.scrollTop = 180;
@@ -1042,7 +1126,9 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "discourse_call" && args?.op === "archive_private_message") {
+      if (cmd !== "discourse_call") return {};
+      const p = args?.params ?? {};
+      if (args?.op === "archive_private_message") {
         writes++;
         await pending;
         throw JSON.stringify({
@@ -1054,18 +1140,27 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
           isUnauthenticated: false,
         });
       }
-      if (cmd !== "site_request") return {};
-      const path = new URL(args.url).pathname;
-      if (path.startsWith("/topics/private-messages")) {
-        reads.push(path);
-        const unread = path.includes("-unread/");
-        return jsonResponse({
-          topic_list: { topics: [{ id: unread ? 92 : 91, title: unread ? "未读会话" : "普通会话",
-            posts_count: 1, posters: [{ user_id: 1 }] }] },
-          users: [{ id: 1, username: "alice" }],
-        });
+      if (args?.op === "fetch_private_messages") {
+        const box = String(p.box || "inbox");
+        reads.push(box);
+        const unread = box === "unread";
+        return {
+          topics: [{
+            id: unread ? 92 : 91,
+            title: unread ? "未读会话" : "普通会话",
+            postsCount: 1,
+            originalPoster: { id: 1, username: "alice", avatarTemplate: "" },
+          }],
+          hasMore: false,
+          moreTopicsUrl: null,
+          perPage: 30,
+          page: 0,
+        };
       }
-      return jsonResponse({ notifications: [], csrf: "fixture" });
+      if (args?.op === "fetch_notifications_page") {
+        return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      }
+      return {};
     });
     const el = mountElement(React.createElement(MessagesView, {
       isAuthorized: true, isDark: false, currentUser: CURRENT_USER, selectedTopicId: null,
@@ -1078,7 +1173,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     act(() => button("写私信").click());
     act(() => button("返回私信箱").click());
     await flushPromises();
-    expect(reads).toEqual(["/topics/private-messages/lucas.json"]);
+    expect(reads).toEqual(["inbox"]);
     act(() => button("归档私信").click());
     await flushPromises();
     expect(button("归档私信").disabled).toBe(true);
@@ -1098,83 +1193,99 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     const pmPage0 = Array.from({ length: 25 }, (_, i) => ({
       id: 3000 + i,
       title: `私信对话 #${i + 1}`,
-      posts_count: 2,
-      highest_post_number: 2,
-      last_posted_at: "2026-11-26T00:00:00Z",
-      posters: [{ user_id: 1 }],
+      postsCount: 2,
+      highestPostNumber: 2,
+      lastPostedAt: "2026-11-26T00:00:00Z",
+      originalPoster: { id: 1, username: "alice", avatarTemplate: "" },
     }));
     const pmPage1 = [
       {
         id: 3999,
         title: "第二页私信对话",
-        posts_count: 1,
-        highest_post_number: 1,
-        last_posted_at: "2026-11-20T00:00:00Z",
-        posters: [{ user_id: 1 }],
+        postsCount: 1,
+        highestPostNumber: 1,
+        lastPostedAt: "2026-11-20T00:00:00Z",
+        originalPoster: { id: 1, username: "alice", avatarTemplate: "" },
       },
     ];
     const notifsPage0 = Array.from({ length: 55 }, (_, i) => ({
       id: 8000 + i,
-      notification_type: 2,
+      notificationType: 2,
       read: false,
-      created_at: "2026-11-26T00:00:00Z",
-      topic_id: 100 + i,
-      post_number: 2,
-      data: { display_username: "alice", topic_title: `回复通知 #${i + 1}` },
+      createdAt: "2026-11-26T00:00:00Z",
+      topicId: 100 + i,
+      postNumber: 2,
+      actorUsername: "alice",
+      title: `回复通知 #${i + 1}`,
     }));
 
-    const notifUrls: string[] = [];
+    const notifUrls: Array<string | null> = [];
     const mailboxReads: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "site_upload") {
         return jsonResponse({ original_filename: args.filename, short_url: "upload://logfile", url: "https://linux.do/uploads/logs.zip" });
       }
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (url.includes("/notifications.json")) {
-        notifUrls.push(url);
-        expect(url).not.toContain("offset=");
-      }
-      if (url.includes("/notifications.json") && url.includes("before_id=8054")) {
-        return jsonResponse({
-          notifications: [
-            {
-              id: 8999,
-              notification_type: 1,
-              read: false,
-              created_at: "2026-11-24T00:00:00Z",
-              topic_id: 999,
-              post_number: 3,
-              data: { display_username: "bob", topic_title: "更早一页的提及通知" },
-            },
-          ],
-        });
-      }
-      if (url.includes("/notifications.json")) {
-        return jsonResponse({
-          notifications: notifsPage0,
-          load_more_notifications:
+      if (cmd !== "discourse_call") return {};
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_notifications_page") {
+        const nextUrl = (p.nextPageUrl ?? null) as string | null;
+        notifUrls.push(nextUrl);
+        if (nextUrl) expect(nextUrl).not.toContain("offset=");
+        if (nextUrl && nextUrl.includes("before_id=8054")) {
+          return {
+            items: [
+              {
+                id: 8999,
+                notificationType: 1,
+                read: false,
+                createdAt: "2026-11-24T00:00:00Z",
+                topicId: 999,
+                postNumber: 3,
+                actorUsername: "bob",
+                title: "更早一页的提及通知",
+              },
+            ],
+            nextPageUrl: null,
+            avatarWarmups: [],
+          };
+        }
+        return {
+          items: notifsPage0,
+          nextPageUrl:
             "/notifications?before_created_at=2026-11-26T00%3A00%3A00.000000Z&before_id=8054&limit=60&username=lucas",
-        });
+          avatarWarmups: [],
+        };
       }
-      if (url.includes("/topics/private-messages")) mailboxReads.push(new URL(url).pathname);
-      if (url.includes("private-messages-sent/")) {
-        return jsonResponse({
-          topic_list: { topics: [{ ...pmPage1[0], posters: [{ user_id: 42 }],
-            participants: [{ user_id: 42 }, { user_id: 1 }], unread: 2 }] },
-          users: [{ id: 42, username: "lucas" }, { id: 1, username: "alice", name: "小林" }],
-        });
+      if (args?.op === "fetch_private_messages") {
+        const box = String(p.box || "inbox");
+        const page = Number(p.page || 0);
+        mailboxReads.push(box);
+        if (box === "sent") {
+          return {
+            topics: [{
+              ...pmPage1[0],
+              originalPoster: { id: 42, username: "lucas", avatarTemplate: "" },
+              participantAvatars: [
+                { id: 42, username: "lucas", avatarTemplate: "" },
+                { id: 1, username: "alice", name: "小林", avatarTemplate: "" },
+              ],
+              unreadPosts: 2,
+            }],
+            hasMore: false,
+            moreTopicsUrl: null,
+            perPage: 30,
+            page,
+          };
+        }
+        if (box === "new" || box === "unread" || box === "archive") {
+          return { topics: [pmPage1[0]], hasMore: false, moreTopicsUrl: null, perPage: 30, page };
+        }
+        if (page === 1) {
+          return { topics: pmPage1, hasMore: false, moreTopicsUrl: null, perPage: 30, page: 1 };
+        }
+        return { topics: pmPage0, hasMore: true, moreTopicsUrl: "/topics/private-messages/lucas.json?page=1", perPage: 25, page: 0 };
       }
-      if (url.includes("private-messages-new/") || url.includes("private-messages-unread/") || url.includes("private-messages-archive/")) {
-        return jsonResponse({ topic_list: { topics: [pmPage1[0]] }, users: [{ id: 1, username: "alice" }] });
-      }
-      if (url.includes("private-messages/lucas.json?page=1")) {
-        return jsonResponse({ topic_list: { topics: pmPage1 }, users: [{ id: 1, username: "alice" }] });
-      }
-      if (url.includes("private-messages/lucas.json?page=0")) {
-        return jsonResponse({ topic_list: { topics: pmPage0 }, users: [{ id: 1, username: "alice" }] });
-      }
-      return jsonResponse({});
+      return {};
     });
 
     const el = mountElement(
@@ -1210,7 +1321,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     await flushPromises();
     expect(el.textContent).toContain("更早一页的提及通知");
     expect(notifUrls).toEqual([
-      "https://linux.do/notifications.json?limit=60&silent=true",
+      null,
       "https://linux.do/notifications.json?before_created_at=2026-11-26T00%3A00%3A00.000000Z&before_id=8054&limit=60&username=lucas",
     ]);
 
@@ -1229,7 +1340,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     await flushPromises();
     expect(el.textContent).toContain("第二页私信对话");
 
-    expect(mailboxReads).toEqual(Array(2).fill("/topics/private-messages/lucas.json"));
+    expect(mailboxReads).toEqual(["inbox", "inbox"]);
     expect(el.querySelector('button[aria-label="归档私信"] svg')).toBeTruthy();
     for (const [name, segment] of [["已发送", "sent"], ["新消息", "new"], ["未读", "unread"], ["已归档", "archive"]]) {
       const count = mailboxReads.length;
@@ -1239,7 +1350,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
       expect(tab).toBeTruthy();
       act(() => tab!.click());
       await flushPromises();
-      expect(mailboxReads.slice(count)).toEqual(["/topics/private-messages-" + segment + "/lucas.json"]);
+      expect(mailboxReads.slice(count)).toEqual([segment]);
       expect(el.textContent).toContain("第二页私信对话");
       if (segment === "sent") {
         expect(el.textContent).toContain("小林");
@@ -1299,6 +1410,33 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
         return {};
       }
       if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        if (args?.op === "fetch_user_bookmarks") {
+          if (Number(p.page || 0) === 1) {
+            return {
+              bookmarks: [],
+              rawBookmarks: [{ id: 2, topic_id: 202, title: "第二页书签", post_number: 4 }],
+              hasMore: false,
+            };
+          }
+          return {
+            bookmarks: [],
+            rawBookmarks: [
+              {
+                id: 1,
+                topic_id: 201,
+                title: "带备注和提醒的书签",
+                linked_post_number: 7,
+                name: "周末细读",
+                reminder_at: "2026-12-01T09:00:00Z",
+                excerpt: "这是一段书签摘录",
+                category_id: 4,
+                updated_at: "2026-11-25T10:00:00Z",
+              },
+            ],
+            hasMore: true,
+          };
+        }
         if (args?.op === "fetch_cloud_drafts") {
           return {
             drafts: [
@@ -1326,77 +1464,22 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
           };
         }
         if (args?.op === "delete_cloud_draft") {
-          deletedCloudKeys.push(String(args.params?.draftKey || ""));
+          deletedCloudKeys.push(String(p.draftKey || ""));
           return { deleted: true };
         }
-      }
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      const method = String(args?.method || "GET");
-      if (url.includes("/bookmarks.json?page=1")) {
-        return jsonResponse({
-          user_bookmark_list: {
-            bookmarks: [{ id: 2, topic_id: 202, title: "第二页书签", post_number: 4 }],
-          },
-        });
-      }
-      if (url.includes("/bookmarks.json")) {
-        return jsonResponse({
-          user_bookmark_list: {
-            more_bookmarks_url: "/u/lucas/bookmarks.json?page=1",
-            bookmarks: [
-              {
-                id: 1,
-                topic_id: 201,
-                title: "带备注和提醒的书签",
-                linked_post_number: 7,
-                name: "周末细读",
-                reminder_at: "2026-12-01T09:00:00Z",
-                excerpt: "这是一段书签摘录",
-                category_id: 4,
-                updated_at: "2026-11-25T10:00:00Z",
-              },
+        if (args?.op === "fetch_user_badges") {
+          return {
+            badges: [],
+            rawBadges: [
+              { id: 1, name: "黄金贡献", description: "金徽章", badge_type_id: 1, allow_title: true, grant_count: 10 },
+              { id: 2, name: "白银活跃", description: "银徽章", badge_type_id: 2, allow_title: false, grant_count: 50 },
             ],
-          },
-        });
-      }
-      if (url.includes("/drafts.json")) {
-        return jsonResponse({
-          drafts: [
-            {
-              draft_key: "topic_555",
-              sequence: 3,
-              topic_id: 555,
-              data: JSON.stringify({ action: "reply", reply: "云端同步回复" }),
-            },
-            {
-              draft_key: "new_private_message",
-              sequence: 1,
-              data: JSON.stringify({
-                action: "privateMessage",
-                title: "给 alice 的私信",
-                reply: "你好",
-                recipients: "alice",
-              }),
-            },
-          ],
-        });
-      }
-      if (method === "DELETE" && url.includes("/drafts/")) {
-        deletedCloudKeys.push(url);
-        return jsonResponse({ ok: true });
-      }
-      if (url.includes("/user-badges/lucas.json")) {
-        return jsonResponse({
-          badges: [
-            { id: 1, name: "黄金贡献", description: "金徽章", badge_type_id: 1, allow_title: true, grant_count: 10 },
-            { id: 2, name: "白银活跃", description: "银徽章", badge_type_id: 2, allow_title: false, grant_count: 50 },
-          ],
-          user_badges: [
-            { id: 11, badge_id: 1, count: 1 },
-            { id: 12, badge_id: 2, count: 1 },
-          ],
-        });
+            rawUserBadges: [
+              { id: 11, badge_id: 1, count: 1 },
+              { id: 12, badge_id: 2, count: 1 },
+            ],
+          };
+        }
       }
       return jsonResponse({});
     });
@@ -1498,53 +1581,54 @@ describe("P1-9: BadgeDetailModal /badges/{id}.json + title equip & mutual-follow
     const putForms: any[] = [];
     const followCalls: Array<{ username: string; followers: boolean; myUsername: string | null }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "discourse_call" && args?.op === "fetch_user_follow_list") {
-        followCalls.push({
-          username: String(args.params?.username || ""),
-          followers: Boolean(args.params?.followers),
-          myUsername: args.params?.myUsername ?? null,
-        });
-        return {
-          users: [
-            {
-              username: "mutual_friend",
-              displayName: "Mutual",
-              bio: "Rust core dev",
-              trustLevel: 3,
-              title: "热心佬友",
-              avatarTemplate: "",
-              isFollowing: true,
+      if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        if (args?.op === "fetch_user_follow_list") {
+          followCalls.push({
+            username: String(p.username || ""),
+            followers: Boolean(p.followers),
+            myUsername: p.myUsername ?? null,
+          });
+          return {
+            users: [
+              {
+                username: "mutual_friend",
+                displayName: "Mutual",
+                bio: "Rust core dev",
+                trustLevel: 3,
+                title: "热心佬友",
+                avatarTemplate: "",
+                isFollowing: true,
+              },
+              {
+                username: "fan_only",
+                displayName: "Fan",
+                bio: "",
+                trustLevel: 1,
+                avatarTemplate: "",
+                isFollowing: false,
+              },
+            ],
+          };
+        }
+        if (args?.op === "fetch_badge_detail" && Number(p.badgeId) === 55) {
+          return {
+            badge: {
+              id: 55,
+              name: "核心建设者",
+              description: "短说明",
+              longDescription: "详细解锁规则：累计提交 10 次优质贡献",
+              badgeTypeId: 1,
+              grantCount: 320,
+              allowTitle: true,
             },
-            {
-              username: "fan_only",
-              displayName: "Fan",
-              bio: "",
-              trustLevel: 1,
-              avatarTemplate: "",
-              isFollowing: false,
-            },
-          ],
-        };
-      }
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      const method = String(args?.method || "GET");
-      if (url.endsWith("/badges/55.json")) {
-        return jsonResponse({
-          badge: {
-            id: 55,
-            name: "核心建设者",
-            description: "短说明",
-            long_description: "详细解锁规则：累计提交 10 次优质贡献",
-            badge_type_id: 1,
-            grant_count: 320,
-            allow_title: true,
-          },
-        });
-      }
-      if (method === "PUT" && url.includes("/u/lucas.json")) {
-        putForms.push(args?.form);
-        return jsonResponse({ user: { username: "lucas" } });
+            rawBadge: {},
+          };
+        }
+        if (args?.op === "update_user_profile" && p.username === "lucas") {
+          putForms.push(p);
+          return { ok: true };
+        }
       }
       return jsonResponse({});
     });
@@ -1606,44 +1690,57 @@ describe("P1-10: Search 1-char CJK, hot keywords, retryable pagination & Home ca
 
     let failPage2 = true;
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (url.includes("/search.json") && url.includes("page=2")) {
+      if (cmd !== "discourse_call" || args?.op !== "search_community") return {};
+      const page = Number(args.params?.page || 1);
+      if (page === 2) {
         if (failPage2) {
-          return jsonResponse({ errors: ["临时波动"] }, 500);
+          throw JSON.stringify({
+            code: "transient",
+            messageZh: "临时波动",
+            status: 500,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "临时波动",
+          });
         }
-        return jsonResponse({
+        return {
           posts: [
             {
-              id: 202,
-              topic_id: 9002,
-              post_number: 1,
+              id: "202",
+              topicId: 9002,
+              postNumber: 1,
+              title: "猫猫第二页话题",
               username: "bob",
               blurb: "第二页命中",
-              created_at: "2026-11-25T00:00:00Z",
+              createdAt: "2026-11-25T00:00:00Z",
+              postsCount: 18,
             },
           ],
-          topics: [{ id: 9002, title: "猫猫第二页话题", posts_count: 18 }],
-          grouped_search_result: { more_full_page_results: false },
-        });
+          topics: [],
+          users: [],
+          tags: [],
+          hasMore: false,
+        };
       }
-      if (url.includes("/search.json")) {
-        return jsonResponse({
-          posts: [
-            {
-              id: 201,
-              topic_id: 9001,
-              post_number: 1,
-              username: "alice",
-              blurb: "单字中文搜索命中",
-              created_at: "2026-11-26T00:00:00Z",
-            },
-          ],
-          topics: [{ id: 9001, title: "关于猫的讨论", posts_count: 42 }],
-          grouped_search_result: { more_full_page_results: true },
-        });
-      }
-      return jsonResponse({});
+      return {
+        posts: [
+          {
+            id: "201",
+            topicId: 9001,
+            postNumber: 1,
+            title: "关于猫的讨论",
+            username: "alice",
+            blurb: "单字中文搜索命中",
+            createdAt: "2026-11-26T00:00:00Z",
+            postsCount: 42,
+          },
+        ],
+        topics: [],
+        users: [],
+        tags: [],
+        hasMore: true,
+      };
     });
 
     const el = mountElement(
@@ -1746,10 +1843,20 @@ describe("P1-11: Reader archived reply lock & non-contiguous middle-gap floor lo
     };
     let reads = 0;
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd === "site_request" && String(args?.url).includes("/t/900/posts.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_posts_by_ids" && Number(args.params?.topicId) === 900) {
         reads++;
-        return reads === 1 ? jsonResponse({ errors: ["读取失败"] }, 503)
-          : jsonResponse({ post_stream: { posts: [{ id: 11, post_number: 2, username: "local", cooked: "old" }] } });
+        if (reads === 1) {
+          throw JSON.stringify({
+            code: "transient",
+            messageZh: "读取失败",
+            status: 503,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "读取失败",
+          });
+        }
+        return { posts: [{ id: 11, topicId: 900, postNumber: 2, username: "local", cooked: "old" }] };
       }
       return jsonResponse({});
     });
@@ -1808,16 +1915,14 @@ describe("P1-11: Reader archived reply lock & non-contiguous middle-gap floor lo
     };
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/t/900/posts.json")) {
-        return jsonResponse({
-          post_stream: {
-            posts: [
-              { id: 11, post_number: 2, username: "user2", cooked: "<p>补全楼层 2</p>", created_at: "2026-11-25T10:05:00Z" },
-              { id: 12, post_number: 3, username: "user3", cooked: "<p>补全楼层 3</p>", created_at: "2026-11-25T10:06:00Z" },
-              { id: 13, post_number: 4, username: "user4", cooked: "<p>补全楼层 4</p>", created_at: "2026-11-25T10:07:00Z" },
-            ],
-          },
-        });
+      if (cmd === "discourse_call" && args?.op === "fetch_posts_by_ids" && Number(args.params?.topicId) === 900) {
+        return {
+          posts: [
+            { id: 11, topicId: 900, postNumber: 2, username: "user2", cooked: "<p>补全楼层 2</p>", createdAt: "2026-11-25T10:05:00Z" },
+            { id: 12, topicId: 900, postNumber: 3, username: "user3", cooked: "<p>补全楼层 3</p>", createdAt: "2026-11-25T10:06:00Z" },
+            { id: 13, topicId: 900, postNumber: 4, username: "user4", cooked: "<p>补全楼层 4</p>", createdAt: "2026-11-25T10:07:00Z" },
+          ],
+        };
       }
       return jsonResponse({});
     });
@@ -1861,7 +1966,7 @@ describe("P1-11: Reader archived reply lock & non-contiguous middle-gap floor lo
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(invokeMock.mock.calls.some(([, args]) => args?.url?.includes("/posts/10/replies.json"))).toBe(false);
+    expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === "discourse_call" && args?.op === "fetch_post_replies")).toBe(false);
     expect(intersections.size).toBe(1);
     const visible = [...intersections.values()][0];
     act(() => visible(false));
@@ -1908,47 +2013,48 @@ describe("P1-11: Reader archived reply lock & non-contiguous middle-gap floor lo
 describe("Composer Link Picker default tab (引用社区帖子 default + recents + 1-char CJK + 外部链接)", () => {
   it("opens ComposerModal Link Picker on 引用社区帖子 by default with recent topics & 1-char CJK search, supports 外部链接, and resets default on reopen/Cmd+K", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (url.includes("/latest.json")) {
-        return jsonResponse({
-          users: [{ id: 1, username: "alice", name: "Alice", avatar_template: "/a.png" }],
-          topic_list: {
-            topics: [
-              {
-                id: 8101,
-                title: "近期预加载社区帖子一",
-                slug: "recent-1",
-                posts_count: 12,
-                views: 200,
-                like_count: 5,
-                created_at: "2026-11-26T00:00:00Z",
-                last_posted_at: "2026-11-26T01:00:00Z",
-                posters: [{ user_id: 1 }],
-              },
-            ],
-          },
-        });
-      }
-      if (url.includes("/search/query.json")) {
-        return jsonResponse({
-          posts: [
+      if (cmd !== "discourse_call") return {};
+      if (args?.op === "fetch_topic_feed") {
+        return {
+          topics: [
             {
-              id: 501,
-              topic_id: 8202,
-              post_number: 1,
-              username: "catlover",
-              blurb: "单字中文命中",
-              created_at: "2026-11-26T00:00:00Z",
+              id: 8101,
+              title: "近期预加载社区帖子一",
+              slug: "recent-1",
+              postsCount: 12,
+              views: 200,
+              likeCount: 5,
+              createdAt: "2026-11-26T00:00:00Z",
+              lastPostedAt: "2026-11-26T01:00:00Z",
+              originalPoster: { userId: 1, username: "alice", name: "Alice", avatarTemplate: "/a.png" },
             },
           ],
-          topics: [{ id: 8202, title: "关于猫的精选帖子", posts_count: 8 }],
-        });
+          hasMore: false,
+        };
       }
-      if (url.includes("/tags/filter/search.json")) {
-        return jsonResponse({ results: [] });
+      if (args?.op === "search_topics_for_link_picker") {
+        return {
+          posts: [
+            {
+              id: "501",
+              topicId: 8202,
+              postNumber: 1,
+              title: "关于猫的精选帖子",
+              username: "catlover",
+              blurb: "单字中文命中",
+              createdAt: "2026-11-26T00:00:00Z",
+              postsCount: 8,
+            },
+          ],
+        };
       }
-      return jsonResponse({});
+      if (args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      if (args?.op === "fetch_cloud_draft_by_key") {
+        return { sequence: 0, draft: null };
+      }
+      return {};
     });
 
     const el = mountElement(
@@ -2045,31 +2151,28 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
   it("opens PM composer Link Picker on 引用社区帖子 by default and allows switching to 外部链接", async () => {
     await clearLocalCachesInRust();
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (url.includes("/notifications.json")) return jsonResponse({ notifications: [] });
-      if (url.includes("private-messages/")) return jsonResponse({ topic_list: { topics: [] }, users: [] });
-      if (url.includes("/latest.json")) {
-        return jsonResponse({
-          users: [{ id: 1, username: "alice", avatar_template: "/a.png" }],
-          topic_list: {
-            topics: [
-              {
-                id: 8303,
-                title: "私信引用预加载帖子",
-                slug: "pm-recent",
-                posts_count: 3,
-                views: 50,
-                like_count: 1,
-                created_at: "2026-11-26T00:00:00Z",
-                last_posted_at: "2026-11-26T01:00:00Z",
-                posters: [{ user_id: 1 }],
-              },
-            ],
-          },
-        });
+      if (cmd !== "discourse_call") return {};
+      if (args?.op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (args?.op === "fetch_private_messages") return { topics: [], hasMore: false, moreTopicsUrl: null, perPage: 30, page: 0 };
+      if (args?.op === "fetch_topic_feed") {
+        return {
+          topics: [
+            {
+              id: 8303,
+              title: "私信引用预加载帖子",
+              slug: "pm-recent",
+              postsCount: 3,
+              views: 50,
+              likeCount: 1,
+              createdAt: "2026-11-26T00:00:00Z",
+              lastPostedAt: "2026-11-26T01:00:00Z",
+              originalPoster: { userId: 1, username: "alice", avatarTemplate: "/a.png" },
+            },
+          ],
+          hasMore: false,
+        };
       }
-      return jsonResponse({});
+      return {};
     });
 
     const el = mountElement(

@@ -106,6 +106,26 @@ impl HttpRequestSpec {
         }
     }
 
+    pub fn delete_form(
+        url: impl Into<String>,
+        form: BTreeMap<String, String>,
+        operation_tag: impl Into<String>,
+    ) -> Self {
+        Self {
+            method: "DELETE".to_string(),
+            url: url.into(),
+            form: Some(form),
+            json_body: None,
+            headers: BTreeMap::new(),
+            is_background: false,
+            is_write: true,
+            allow_unauthenticated: false,
+            preserve_failure: true,
+            referer: None,
+            operation_tag: operation_tag.into(),
+        }
+    }
+
     pub fn with_background(mut self, bg: bool) -> Self {
         self.is_background = bg;
         if bg {
@@ -147,6 +167,10 @@ pub struct HttpResponseInput {
     pub local_cooldown: bool,
     #[serde(default)]
     pub rate_limited_ms: Option<u64>,
+    #[serde(default)]
+    pub pre_send_abort: bool,
+    #[serde(default)]
+    pub target_dispatched: Option<bool>,
 }
 
 /// Canonical error emitted by any Discourse business operation across all 4 platforms.
@@ -208,13 +232,110 @@ impl DiscourseError {
         Self::from_http_inner(status, body, is_challenge, is_unauthenticated, fallback_zh, true)
     }
 
+    /// Canonical write-response error validator shared across all Discourse write domains:
+    /// uniformly checks challenge / 429-challenge (propagating `is_challenge_429` & header
+    /// `rate_limited_ms`), Discourse unauthenticated envelopes, non-2xx HTTP status, and
+    /// optional 2xx JSON business-error envelopes (`{"success": false}` / `{"errors": [...]}`).
+    pub fn check_write_http_response(
+        resp: &HttpResponseInput,
+        fallback_zh: &str,
+        check_2xx_envelope: bool,
+    ) -> Option<Self> {
+        let unauth = resp.is_unauthenticated
+            || crate::discourse::error_codec::is_discourse_unauthenticated(
+                resp.status,
+                &resp.body,
+                resp.is_challenge,
+            );
+        if resp.is_challenge || resp.is_challenge_429 {
+            let mut err = Self::from_http_write(resp.status, &resp.body, true, false, fallback_zh);
+            if resp.is_challenge_429 {
+                err.is_challenge_429 = true;
+            }
+            err.rate_limited_ms = err.rate_limited_ms.or(resp.rate_limited_ms);
+            return Some(err);
+        }
+        if !(200..300).contains(&resp.status) {
+            let mut err = Self::from_http_write(resp.status, &resp.body, false, unauth, fallback_zh);
+            err.rate_limited_ms = err.rate_limited_ms.or(resp.rate_limited_ms);
+            return Some(err);
+        }
+        if check_2xx_envelope {
+            if let Some(err) =
+                Self::check_2xx_business_error(resp.status, &resp.body, unauth, fallback_zh)
+            {
+                return Some(err);
+            }
+        }
+        None
+    }
+
+    /// Stricter write-submission validator for content publishing (`create_topic`, `create_reply`,
+    /// `update_post`, `delete_post`, etc.): distinguishes pre-send aborts (`pre_send_abort`) and
+    /// ambiguous network/5xx timeouts (`unconfirmed`, draft preserved) before delegating to
+    /// [`Self::check_write_http_response`].
+    pub fn check_write_submission_response(
+        resp: &HttpResponseInput,
+        default_fail_zh: &str,
+    ) -> Option<Self> {
+        if resp.pre_send_abort {
+            let mut err = Self::from_http_write(
+                resp.status,
+                &resp.body,
+                false,
+                false,
+                "网络连接或会话尚未就绪，本次内容尚未发出，请直接重试",
+            );
+            err.code = "pre_send_abort".to_string();
+            let trimmed = resp.body.trim();
+            if !trimmed.is_empty() && err.raw_error.is_none() {
+                err.raw_error = Some(trimmed.to_string());
+            }
+            return Some(err);
+        }
+        let unauth = resp.is_unauthenticated
+            || crate::discourse::error_codec::is_discourse_unauthenticated(
+                resp.status,
+                &resp.body,
+                resp.is_challenge,
+            );
+        if resp.is_challenge || resp.is_challenge_429 {
+            return Self::check_write_http_response(resp, default_fail_zh, false);
+        }
+        if unauth {
+            return Some(Self::from_http_write(
+                resp.status,
+                &resp.body,
+                false,
+                true,
+                default_fail_zh,
+            ));
+        }
+        if resp.status == 0 || resp.status == 408 || resp.status >= 500 {
+            let mut err = Self::from_http_write(
+                resp.status,
+                &resp.body,
+                false,
+                false,
+                "未能确认提交结果，草稿已保留。请先核对站内记录，避免重复发送",
+            );
+            err.code = "unconfirmed".to_string();
+            return Some(err);
+        }
+        Self::check_write_http_response(resp, default_fail_zh, true)
+    }
+
     pub fn transport_error(msg: impl Into<String>, is_write: bool) -> Self {
         let raw = msg.into();
-        let is_challenge = raw.contains("站点验证") || raw.contains("安全验证");
-        let is_unauthenticated = raw.contains("登录")
+        let is_stale_session = raw.contains("账号已切换") || raw.contains("会话已切换");
+        let is_challenge = !is_stale_session && (raw.contains("站点验证") || raw.contains("安全验证"));
+        let is_unauthenticated = !is_stale_session
+            && raw.contains("登录")
             && (raw.contains("失效") || raw.contains("已丢失") || raw.contains("重新登录"));
         Self {
-            code: if is_challenge {
+            code: if is_stale_session {
+                "stale_session"
+            } else if is_challenge {
                 "challenge"
             } else if is_unauthenticated {
                 "unauthenticated"
@@ -222,13 +343,31 @@ impl DiscourseError {
                 "transport_error"
             }
             .to_string(),
-            message_zh: if raw.trim().is_empty() {
+            message_zh: if is_stale_session && is_write && !raw.contains("未发送") {
+                "账号已切换，提交结果暂未确认，请先刷新核对后再操作".to_string()
+            } else if is_write
+                && !is_stale_session
+                && !is_challenge
+                && !is_unauthenticated
+                && !raw.contains("未发送")
+                && !raw.contains("发送已取消")
+                && !raw.contains("登录账号")
+                && !raw.contains("请先完成")
+            {
+                "请求超时或中断，提交结果暂未确认，请先刷新核对后再操作".to_string()
+            } else if raw.trim().is_empty() {
                 "网络请求失败，请稍后重试".to_string()
             } else {
                 raw.clone()
             },
             status: 0,
-            retryable: if is_write { is_challenge } else { true },
+            retryable: if is_stale_session {
+                false
+            } else if is_write {
+                is_challenge
+            } else {
+                true
+            },
             is_challenge,
             is_challenge_429: false,
             is_unauthenticated,
@@ -252,7 +391,8 @@ impl DiscourseError {
             return None;
         }
         let val: Value = serde_json::from_str(trimmed).ok()?;
-        let explicit_false = val.get("success").and_then(Value::as_bool) == Some(false);
+        let explicit_false = val.get("success").and_then(Value::as_bool) == Some(false)
+            || val.get("ok").and_then(Value::as_bool) == Some(false);
         let explicit_failed = val
             .get("failed")
             .and_then(Value::as_str)
@@ -312,6 +452,8 @@ impl DiscourseError {
         };
         let message_zh = if is_challenge && status != 429 {
             "需要完成站点验证".to_string()
+        } else if is_challenge_429 {
+            "站点安全检查返回 HTTP 429，请稍后再试".to_string()
         } else {
             raw.as_deref()
                 .map(crate::discourse::error_codec::translate_error_zh)
@@ -458,6 +600,10 @@ pub struct TopicTimingsOutcome {
     pub is_unauthenticated: bool,
     #[serde(default)]
     pub local_cooldown: bool,
+    #[serde(default)]
+    pub locally_deferred: bool,
+    #[serde(default)]
+    pub transient_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
 }

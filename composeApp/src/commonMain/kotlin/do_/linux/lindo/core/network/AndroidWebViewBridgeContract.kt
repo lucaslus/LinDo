@@ -62,22 +62,66 @@ object AndroidWebViewBridgeContract {
         )
     }
 
+    private fun fallbackTimeouts(isRead: Boolean, isBackground: Boolean): AndroidBridgeTimeoutBudget =
+        when {
+            isBackground && isRead -> AndroidBridgeTimeoutBudget(
+                csrfHeaderTimeoutMs = 0L,
+                csrfBodyTimeoutMs = 0L,
+                csrfMaxAttempts = 0,
+                headerTimeoutMs = 7_500L,
+                bodyTimeoutMs = 5_000L,
+                jsHardCapMs = 13_000L,
+                kotlinTimeoutMs = 19_000L
+            )
+            isBackground && !isRead -> AndroidBridgeTimeoutBudget(
+                csrfHeaderTimeoutMs = 3_500L,
+                csrfBodyTimeoutMs = 2_500L,
+                csrfMaxAttempts = 1,
+                headerTimeoutMs = 6_500L,
+                bodyTimeoutMs = 4_500L,
+                jsHardCapMs = 16_000L,
+                kotlinTimeoutMs = 22_000L
+            )
+            !isBackground && isRead -> AndroidBridgeTimeoutBudget(
+                csrfHeaderTimeoutMs = 0L,
+                csrfBodyTimeoutMs = 0L,
+                csrfMaxAttempts = 0,
+                headerTimeoutMs = 10_000L,
+                bodyTimeoutMs = 12_000L,
+                jsHardCapMs = 22_500L,
+                kotlinTimeoutMs = 28_500L
+            )
+            else -> AndroidBridgeTimeoutBudget(
+                csrfHeaderTimeoutMs = 4_000L,
+                csrfBodyTimeoutMs = 3_000L,
+                csrfMaxAttempts = 2,
+                headerTimeoutMs = 14_000L,
+                bodyTimeoutMs = 10_000L,
+                jsHardCapMs = 30_000L,
+                kotlinTimeoutMs = 36_000L
+            )
+        }
+
     fun computeTimeouts(isRead: Boolean, isBackground: Boolean): AndroidBridgeTimeoutBudget {
-        val obj = NativeLindoCoreBridge.callSyncObject(
-            "ug_bridge_compute_timeouts",
-            buildJsonObject {
-                put("isRead", isRead)
-                put("isBackground", isBackground)
-            }
-        )
+        val fb = fallbackTimeouts(isRead, isBackground)
+        if (!NativeLindoCoreBridge.loaded) return fb
+        val obj = runCatching {
+            NativeLindoCoreBridge.callSyncObject(
+                "ug_bridge_compute_timeouts",
+                buildJsonObject {
+                    put("isRead", isRead)
+                    put("isBackground", isBackground)
+                }
+            )
+        }.getOrNull() ?: return fb
         return AndroidBridgeTimeoutBudget(
-            csrfHeaderTimeoutMs = obj["csrfHeaderTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-            csrfBodyTimeoutMs = obj["csrfBodyTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-            csrfMaxAttempts = obj["csrfMaxAttempts"]?.jsonPrimitive?.intOrNull ?: 0,
-            headerTimeoutMs = obj["headerTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 10_000L,
-            bodyTimeoutMs = obj["bodyTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 12_000L,
-            jsHardCapMs = obj["jsHardCapMs"]?.jsonPrimitive?.longOrNull ?: 22_500L,
-            kotlinTimeoutMs = obj["nativeTimeoutMs"]?.jsonPrimitive?.longOrNull ?: 28_500L
+            csrfHeaderTimeoutMs = (obj["csrfHeaderTimeoutMs"] as? JsonPrimitive)?.longOrNull ?: fb.csrfHeaderTimeoutMs,
+            csrfBodyTimeoutMs = (obj["csrfBodyTimeoutMs"] as? JsonPrimitive)?.longOrNull ?: fb.csrfBodyTimeoutMs,
+            csrfMaxAttempts = (obj["csrfMaxAttempts"] as? JsonPrimitive)?.intOrNull ?: fb.csrfMaxAttempts,
+            headerTimeoutMs = (obj["headerTimeoutMs"] as? JsonPrimitive)?.longOrNull ?: fb.headerTimeoutMs,
+            bodyTimeoutMs = (obj["bodyTimeoutMs"] as? JsonPrimitive)?.longOrNull ?: fb.bodyTimeoutMs,
+            jsHardCapMs = (obj["jsHardCapMs"] as? JsonPrimitive)?.longOrNull ?: fb.jsHardCapMs,
+            kotlinTimeoutMs = (obj["nativeTimeoutMs"] as? JsonPrimitive)?.longOrNull ?: fb.kotlinTimeoutMs
         )
     }
 
@@ -109,7 +153,7 @@ object AndroidWebViewBridgeContract {
         )
         return buildMap {
             obj.forEach { (k, v) ->
-                v.jsonPrimitive.contentOrNull?.let { put(k, it) }
+                (v as? JsonPrimitive)?.contentOrNull?.let { put(k, it) }
             }
         }
     }

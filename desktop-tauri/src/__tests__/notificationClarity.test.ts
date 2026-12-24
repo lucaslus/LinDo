@@ -92,54 +92,81 @@ describe("Notification semantics, full Discourse enum coverage, and inline actio
     expect(formatNotificationGroupSummary(16, "vip", 5)).toBe("群组「vip」有 5 条新消息");
 
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd === "site_request" && String(args?.url).includes("/notifications.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            notifications: [
-              {
-                id: 7001,
-                notification_type: 800,
-                read: false,
-                created_at: "2026-12-11T10:00:00Z",
-                data: {
-                  display_username: "wenjuhe",
-                },
-              },
-              {
-                id: 7002,
-                notification_type: 14,
-                read: false,
-                topic_id: 5001,
-                post_number: 3,
-                fancy_title: "Tauri 打包问题请教",
-                created_at: "2026-12-11T09:50:00Z",
-                data: {
-                  display_username: "op_author",
-                  message: "solved.accepted_notification",
-                },
-              },
-              {
-                id: 7003,
-                notification_type: 22,
-                read: true,
-                created_at: "2026-12-11T09:40:00Z",
-                data: {
-                  group_name: "trust_level_3",
-                },
-              },
-              {
-                id: 7004,
-                notification_type: 14,
-                read: true,
-                created_at: "2026-12-11T09:30:00Z",
-                data: {
-                  display_username: "bot_user",
-                  message: "obscure_plugin.raw_english_key",
-                },
-              },
-            ],
-          }),
+          items: [
+            {
+              id: 7001,
+              notificationType: 800,
+              isPrivateMessage: false,
+              read: false,
+              createdAt: "2026-12-11T10:00:00Z",
+              topicId: null,
+              postNumber: 1,
+              title: "",
+              primaryActor: "wenjuhe",
+              actorUsername: "wenjuhe",
+              actorAvatarTemplate: null,
+              excerpt: null,
+              count: 0,
+              isConsolidatedReplies: false,
+              customActionLabel: null,
+            },
+            {
+              id: 7002,
+              notificationType: 14,
+              isPrivateMessage: false,
+              read: false,
+              topicId: 5001,
+              postNumber: 3,
+              title: "Tauri 打包问题请教",
+              createdAt: "2026-12-11T09:50:00Z",
+              primaryActor: "op_author",
+              actorUsername: "op_author",
+              actorAvatarTemplate: null,
+              excerpt: null,
+              count: 0,
+              isConsolidatedReplies: false,
+              customActionLabel: "采纳了你的回答为解决方案",
+            },
+            {
+              id: 7003,
+              notificationType: 22,
+              isPrivateMessage: false,
+              read: true,
+              topicId: null,
+              postNumber: 1,
+              title: "已通过加入群组「trust_level_3」的申请",
+              createdAt: "2026-12-11T09:40:00Z",
+              primaryActor: null,
+              actorUsername: "",
+              actorAvatarTemplate: null,
+              excerpt: null,
+              count: 0,
+              isConsolidatedReplies: false,
+              groupName: "trust_level_3",
+              customActionLabel: null,
+            },
+            {
+              id: 7004,
+              notificationType: 14,
+              isPrivateMessage: false,
+              read: true,
+              topicId: null,
+              postNumber: 1,
+              title: "",
+              createdAt: "2026-12-11T09:30:00Z",
+              primaryActor: "bot_user",
+              actorUsername: "bot_user",
+              actorAvatarTemplate: null,
+              excerpt: null,
+              count: 0,
+              isConsolidatedReplies: false,
+              customActionLabel: null,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
       return { status: 200, body: "{}" };
@@ -231,38 +258,61 @@ describe("Notification semantics, full Discourse enum coverage, and inline actio
 
   it("renders '关注了你' for 800 follow without duplicate tag, and renders lightweight inline action tags on titled notifications in MessagesView", async () => {
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd === "site_request" && String(args?.url).includes("/notifications.json")) {
-        return {
-          status: 200,
-          body: JSON.stringify({
-            notifications: [
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_notifications_page") {
+          return {
+            items: [
               {
                 id: 8101,
-                notification_type: 800,
+                notificationType: 800,
+                isPrivateMessage: false,
                 read: false,
-                created_at: "2026-12-11T10:00:00Z",
-                data: { display_username: "wenjuhe" },
+                createdAt: "2026-12-11T10:00:00Z",
+                topicId: null,
+                postNumber: 1,
+                title: "",
+                primaryActor: "wenjuhe",
+                actorUsername: "wenjuhe",
+                count: 0,
+                isConsolidatedReplies: false,
               },
               {
                 id: 8102,
-                notification_type: 801,
+                notificationType: 801,
+                isPrivateMessage: false,
                 read: false,
-                topic_id: 9901,
-                post_number: 1,
-                fancy_title: "想要办一张外币卡",
-                created_at: "2026-12-11T09:58:00Z",
-                data: { display_username: "wlz" },
+                topicId: 9901,
+                postNumber: 1,
+                title: "想要办一张外币卡",
+                createdAt: "2026-12-11T09:58:00Z",
+                primaryActor: "wlz",
+                actorUsername: "wlz",
+                count: 0,
+                isConsolidatedReplies: false,
               },
               {
                 id: 8103,
-                notification_type: 22,
+                notificationType: 22,
+                isPrivateMessage: false,
                 read: true,
-                created_at: "2026-12-11T09:50:00Z",
-                data: { group_name: "trust_level_3" },
+                topicId: null,
+                postNumber: 1,
+                title: "已通过加入群组「trust_level_3」的申请",
+                createdAt: "2026-12-11T09:50:00Z",
+                primaryActor: null,
+                actorUsername: "",
+                groupName: "trust_level_3",
+                count: 0,
+                isConsolidatedReplies: false,
               },
             ],
-          }),
-        };
+            nextPageUrl: null,
+            avatarWarmups: [],
+          };
+        }
+        if (args?.op === "mark_notifications_read") {
+          return { ok: true, notificationId: args?.params?.notificationId ?? null };
+        }
       }
       return { status: 200, body: "{}" };
     });

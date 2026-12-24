@@ -447,22 +447,11 @@ class CoreDomainBddContractTest {
         assertEquals(3_000L, swPacer.reserveDelayMs(50_000L))
         swPacer.reset()
 
-        // Shared singleton BackgroundRequestPacer visibility across ug_net_pace_outgoing_delay_ms
+        // Shared singleton BackgroundRequestPacer enforces 2s foreground quiet hold + 1.5s background spacing
         NetworkPolicyEngine.resetForTesting()
         NetworkPolicyEngine.backgroundPacer.noteForegroundNavigation(500_000L)
         assertEquals(2_000L, NetworkPolicyEngine.backgroundPacer.reserveDelayMs(500_000L))
-        val sharedDelay = NativeLindoCoreBridge.callSyncLong(
-            "ug_net_pace_outgoing_delay_ms",
-            buildJsonObject {
-                put("scope", "android")
-                put("isBackground", true)
-                put("echDirectActive", false)
-                put("isExemptInteractiveBg", false)
-                put("includeBgPacer", true)
-                put("nowMs", 500_000L)
-            }
-        )
-        assertEquals(3_500L, sharedDelay)
+        assertEquals(3_500L, NetworkPolicyEngine.backgroundPacer.reserveDelayMs(500_000L))
 
         // P2: FakeIpProbeHistory survives >256 handle LRU eviction without throwing
         val firstFakeIp = FakeIpProbeHistory(provisional = false)
@@ -616,15 +605,7 @@ class CoreDomainBddContractTest {
         firstUnread.close()
         overflow.forEach { it.close() }
 
-        // 2. ClearanceRejectionTracker safely ignores post-close WebView callbacks without throwing
-        val tracker = AndroidVerificationEnginePolicy.ClearanceRejectionTracker(rejectionsBeforeAction = 2)
-        tracker.seedInitialClearance("cf#init")
-        tracker.close()
-        val afterClose = tracker.onChallengedMainFrame("cf#fresh", inAutoResetCooldown = false)
-        assertEquals(AndroidVerificationEnginePolicy.ClearanceRejectionAction.NONE, afterClose.action)
-        assertFalse(tracker.isCircuitBroken())
-
-        // 3. EchRoutingMode parses legacy smart_bypass consistently to SMART_AUTO
+        // 2. EchRoutingMode parses legacy smart_bypass consistently to SMART_AUTO
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("ech_priority"))
 

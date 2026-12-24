@@ -31,6 +31,8 @@ export interface DiscourseHttpReply {
   isUnauthenticated?: boolean;
   localCooldown?: boolean;
   rateLimitedMs?: number;
+  preSendAbort?: boolean;
+  targetDispatched?: boolean;
 }
 
 export type DiscourseHttpExecutor = (spec: DiscourseHttpSpec) => Promise<DiscourseHttpReply>;
@@ -60,6 +62,7 @@ export class LindoDiscourseClient {
   static readonly SCOPE: string = 'harmony';
   private static readonly MAX_STEPS: number = 32;
   private static readonly ASYNC_INVOKE_TIMEOUT_MS: number = 60_000;
+  private static readonly ASYNC_WRITE_INVOKE_TIMEOUT_MS: number = 90_000;
   private static readonly VERIFY_INVOKE_TIMEOUT_MS: number = 320_000;
   private static readonly UPLOAD_INVOKE_TIMEOUT_MS: number = 105_000;
   private static asyncCoreReady: boolean = false;
@@ -76,21 +79,44 @@ export class LindoDiscourseClient {
     return LindoDiscourseClient.ASYNC_INVOKE_TIMEOUT_MS;
   }
 
+  static isReadOnlyOp(op: string, params?: Record<string, Object>): boolean {
+    if (!op.startsWith('fetch_') && !op.startsWith('search_')) {
+      return false;
+    }
+    if (op === 'fetch_upload_short_urls') {
+      return false;
+    }
+    if (op === 'fetch_topic_ai_summary' && (params === undefined || params['allowGenerate'] !== false)) {
+      return false;
+    }
+    return true;
+  }
+
   static markAsyncCoreReady(ready: boolean): void {
     LindoDiscourseClient.asyncCoreReady = ready;
   }
 
-  static rejectAllPending(reason: string): void {
+  static rejectAllPending(_reason: string): void {
     const ids: number[] = Array.from(LindoDiscourseClient.pendingAsync.keys());
     const entries: Array<PendingAsyncInvoker> = Array.from(LindoDiscourseClient.pendingAsync.values());
     LindoDiscourseClient.pendingAsync.clear();
-    const result: DiscourseCallResult = {
+    const readResult: DiscourseCallResult = {
       ok: false,
       data: null,
       errorCode: 'host_unregistered',
-      errorMessageZh: reason.trim().length > 0 ? reason : '宿主页面已注销',
+      errorMessageZh: '宿主页面已注销',
       status: 0,
       retryable: true,
+      isChallenge: false,
+      isUnauthenticated: false,
+    };
+    const writeResult: DiscourseCallResult = {
+      ok: false,
+      data: null,
+      errorCode: 'unconfirmed',
+      errorMessageZh: '宿主页面已重置，提交结果暂未确认，请先刷新核对后再操作',
+      status: 0,
+      retryable: false,
       isChallenge: false,
       isUnauthenticated: false,
     };
@@ -101,7 +127,7 @@ export class LindoDiscourseClient {
       if (entries[i].timerId >= 0) {
         clearTimeout(entries[i].timerId);
       }
-      entries[i].resolve(result);
+      entries[i].resolve(entries[i].isRead ? readResult : writeResult);
     }
   }
 
@@ -112,11 +138,25 @@ export class LindoDiscourseClient {
         cancelIds.push(id);
       }
     });
-    const result: DiscourseCallResult = {
+    const isSessionSwitch: boolean =
+      reason === 'login_succeeded' || reason === 'owner_changed' || reason.includes('session');
+    const readResult: DiscourseCallResult = {
       ok: false,
       data: null,
-      errorCode: 'aborted',
-      errorMessageZh: reason.trim().length > 0 ? reason : '请求已取消',
+      errorCode: isSessionSwitch ? 'stale_session' : 'aborted',
+      errorMessageZh: isSessionSwitch ? '账号已切换，请求已取消' : '请求已取消',
+      status: 0,
+      retryable: false,
+      isChallenge: false,
+      isUnauthenticated: false,
+    };
+    const writeResult: DiscourseCallResult = {
+      ok: false,
+      data: null,
+      errorCode: isSessionSwitch ? 'stale_session' : 'unconfirmed',
+      errorMessageZh: isSessionSwitch
+        ? '账号已切换，提交结果暂未确认，请先刷新核对后再操作'
+        : '请求已中断，提交结果暂未确认，请先刷新核对后再操作',
       status: 0,
       retryable: false,
       isChallenge: false,
@@ -131,13 +171,13 @@ export class LindoDiscourseClient {
           clearTimeout(entry.timerId);
         }
         LindoCoreBridge.cancelCore(id);
-        entry.resolve(result);
+        entry.resolve(entry.isRead ? readResult : writeResult);
       }
     }
     return cancelIds.length;
   }
 
-  static cancelPendingBackgroundReads(reason: string): number {
+  static cancelPendingBackgroundReads(_reason: string): number {
     const cancelIds: number[] = [];
     LindoDiscourseClient.pendingAsync.forEach((entry: PendingAsyncInvoker, id: number) => {
       if (entry.isBackground && entry.isRead && entry.cmd !== 'site_verify' && entry.cmd !== 'add_account_web_login') {
@@ -148,7 +188,7 @@ export class LindoDiscourseClient {
       ok: false,
       data: null,
       errorCode: 'app_paused',
-      errorMessageZh: reason.trim().length > 0 ? reason : '后台请求已取消',
+      errorMessageZh: '应用处于后台，后台请求已暂停',
       status: 0,
       retryable: false,
       isChallenge: false,
@@ -185,11 +225,21 @@ export class LindoDiscourseClient {
         staleIds.push(id);
       }
     });
-    const result: DiscourseCallResult = {
+    const readResult: DiscourseCallResult = {
       ok: false,
       data: null,
       errorCode: 'stale_after_pause',
       errorMessageZh: '请求在后台休眠期间已过期',
+      status: 0,
+      retryable: false,
+      isChallenge: false,
+      isUnauthenticated: false,
+    };
+    const writeResult: DiscourseCallResult = {
+      ok: false,
+      data: null,
+      errorCode: 'unconfirmed',
+      errorMessageZh: '请求在后台休眠期间已中断，提交结果暂未确认，请先刷新核对后再操作',
       status: 0,
       retryable: false,
       isChallenge: false,
@@ -204,7 +254,7 @@ export class LindoDiscourseClient {
           clearTimeout(entry.timerId);
         }
         LindoCoreBridge.cancelCore(id);
-        entry.resolve(result);
+        entry.resolve(entry.isRead ? readResult : writeResult);
       }
     }
     return staleIds.length;
@@ -522,6 +572,82 @@ export class LindoDiscourseClient {
     return readStr(rec, 'term', '');
   }
 
+  static localizeSmallActionCode(actionCode: string): string {
+    const args: Record<string, Object> = {};
+    args['actionCode'] = actionCode;
+    const res: DiscourseCallResult = LindoDiscourseClient.callPure('localize_small_action_code', args);
+    if (!res.ok) {
+      return '系统状态变更';
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    const label: string = readStr(rec, 'label', '');
+    return label.length > 0 ? label : '系统状态变更';
+  }
+
+  static normalizePmRecipients(recipients: string): string {
+    const args: Record<string, Object> = {};
+    args['recipients'] = recipients;
+    const res: DiscourseCallResult = LindoDiscourseClient.callPure('normalize_pm_recipients', args);
+    if (!res.ok) {
+      return '';
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    return readStr(rec, 'recipients', '');
+  }
+
+  static classifyBoostError(rawError: string): string {
+    const args: Record<string, Object> = {};
+    args['rawError'] = rawError;
+    const res: DiscourseCallResult = LindoDiscourseClient.callPure('classify_boost_error', args);
+    if (!res.ok) {
+      return rawError.trim().length > 0 ? rawError.trim() : '发送短评失败，请稍后重试';
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    const msg: string = readStr(rec, 'messageZh', '');
+    return msg.length > 0 ? msg : '发送短评失败，请稍后重试';
+  }
+
+  static resolveTopicReplyCost(apiReplyCost: number, tags: string[], opPostCookedHtml: string): number {
+    const args: Record<string, Object> = {};
+    if (apiReplyCost > 0) {
+      args['apiReplyCost'] = apiReplyCost;
+    }
+    args['tags'] = tags;
+    if (opPostCookedHtml.length > 0) {
+      args['opPostCookedHtml'] = opPostCookedHtml;
+    }
+    const res: DiscourseCallResult = LindoDiscourseClient.callPure('resolve_topic_reply_cost', args);
+    if (!res.ok) {
+      return apiReplyCost > 0 ? apiReplyCost : 0;
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    return readNum(rec, 'replyCost', 0);
+  }
+
+  static extractNewTailIds(loadedPostIds: number[], candidatePostIds: number[], batchLimit: number = 20): number[] {
+    const args: Record<string, Object> = {};
+    args['loadedPostIds'] = loadedPostIds;
+    args['candidatePostIds'] = candidatePostIds;
+    args['batchLimit'] = batchLimit;
+    const res: DiscourseCallResult = LindoDiscourseClient.callPure('extract_new_tail_ids', args);
+    if (!res.ok) {
+      return [];
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    const raw: Object = rec !== null ? (rec['newIds'] ?? []) : [];
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const out: number[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const n: number = Number(raw[i]);
+      if (Number.isFinite(n) && n > 0) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
   static invokeCoreAsync(
     cmd: string,
     args: Record<string, Object>,
@@ -543,8 +669,10 @@ export class LindoDiscourseClient {
           timedOut.resolve({
             ok: false,
             data: null,
-            errorCode: 'timeout',
-            errorMessageZh: '请求超时，请稍后重试',
+            errorCode: timedOut.isRead ? 'timeout' : 'unconfirmed',
+            errorMessageZh: timedOut.isRead
+              ? '请求超时，请稍后重试'
+              : '请求超时，提交结果暂未确认，请先刷新核对后再操作',
             status: 0,
             retryable: false,
             isChallenge: false,
@@ -593,9 +721,15 @@ export class LindoDiscourseClient {
     const callArgs: Record<string, Object> = {};
     callArgs['op'] = op;
     callArgs['params'] = scopedParams;
-    const isBg: boolean = readBool(params, 'background', false);
-    const isRead: boolean = op.startsWith('fetch_') || op.startsWith('search_');
-    return LindoDiscourseClient.invokeCoreAsync('discourse_call', callArgs, undefined, isBg, isRead);
+    const isImplicitBg: boolean =
+      op === 'record_template_use' ||
+      op === 'send_topic_timings' ||
+      (op === 'save_cloud_draft' && params['background'] !== false) ||
+      (op === 'fetch_cloud_draft_by_key' && params['background'] !== false);
+    const isBg: boolean = readBool(params, 'background', false) || isImplicitBg;
+    const isRead: boolean = LindoDiscourseClient.isReadOnlyOp(op, params);
+    const timeoutMs: number | undefined = isRead ? undefined : LindoDiscourseClient.ASYNC_WRITE_INVOKE_TIMEOUT_MS;
+    return LindoDiscourseClient.invokeCoreAsync('discourse_call', callArgs, timeoutMs, isBg, isRead);
   }
 
   private static decodeSyncStepDone(raw: string): DiscourseCallResult {
@@ -643,7 +777,14 @@ export class LindoDiscourseClient {
         const idxStr: string = k.slice(bracketIdx + 1, k.length - 1);
         const idxNum: number = Number(idxStr);
         if (
-          (base === 'tags' || base === 'options' || base === 'post_ids' || base === 'short_urls') &&
+          (base === 'tags' ||
+            base === 'options' ||
+            base === 'post_ids' ||
+            base === 'short_urls' ||
+            base === 'target_usernames' ||
+            base === 'upload_ids' ||
+            base === 'uploads' ||
+            base === 'usernames') &&
           /^\d+$/.test(idxStr) &&
           Number.isFinite(idxNum)
         ) {
@@ -736,12 +877,34 @@ export class LindoDiscourseClient {
         isUnauthenticated: false,
       };
     }
+    if (trimmed.includes('账号已切换') || trimmed.includes('会话已切换')) {
+      return {
+        ok: false,
+        data: null,
+        errorCode: 'stale_session',
+        errorMessageZh: trimmed,
+        status: 0,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+      };
+    }
+    if (trimmed.includes('登录状态暂时无法确认')) {
+      return {
+        ok: false,
+        data: null,
+        errorCode: 'session_uncertain',
+        errorMessageZh: trimmed,
+        status: 0,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+      };
+    }
     const isAuthText: boolean =
       trimmed.includes('登录状态已失效') ||
       trimmed.includes('登录态已失效') ||
-      trimmed.includes('未登录') ||
-      trimmed.includes('账号已切换') ||
-      trimmed.includes('登录状态暂时无法确认');
+      trimmed.includes('未登录');
     if (isAuthText) {
       return {
         ok: false,

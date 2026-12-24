@@ -1280,6 +1280,99 @@ pub fn step_connect_uploads(
                 data: json!({ "key": normalize_short_upload_key(raw) }),
             }
         }
+        "fetch_upload_short_urls" => {
+            let single_attempt = params
+                .get("singleAttempt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(resp) = http {
+                if resp.is_challenge || resp.is_unauthenticated || !(200..300).contains(&resp.status) {
+                    return DiscourseStepOutput::Done {
+                        data: json!({ "resolved": {} }),
+                    };
+                }
+                let mut resolved = serde_json::Map::new();
+                if let Ok(parsed) = serde_json::from_str::<Value>(resp.body.trim()) {
+                    let list_slice: &[Value] = if let Some(arr) = parsed.as_array() {
+                        arr.as_slice()
+                    } else if let Some(arr) = parsed.get("uploads").and_then(Value::as_array) {
+                        arr.as_slice()
+                    } else {
+                        &[]
+                    };
+                    for item in list_slice {
+                        let s_url = item
+                            .get("short_url")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        let raw_target = item
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        if s_url.len() > 9
+                            && s_url[..9].eq_ignore_ascii_case("upload://")
+                            && !raw_target.is_empty()
+                            && !raw_target.to_ascii_lowercase().contains("/uploads/short-url/")
+                        {
+                            let full_url = if raw_target.starts_with("https://")
+                                || raw_target.starts_with("http://")
+                            {
+                                raw_target.to_string()
+                            } else if raw_target.starts_with("//") {
+                                format!("https:{raw_target}")
+                            } else if raw_target.starts_with('/') {
+                                format!("{LINUX_DO_ORIGIN}{raw_target}")
+                            } else {
+                                format!("{LINUX_DO_ORIGIN}/{raw_target}")
+                            };
+                            resolved.insert(s_url.to_string(), json!(full_url));
+                        }
+                    }
+                }
+                return DiscourseStepOutput::Done {
+                    data: json!({ "resolved": Value::Object(resolved) }),
+                };
+            }
+            let mut form = BTreeMap::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut idx = 0usize;
+            if let Some(arr) = params.get("shortUrls").and_then(Value::as_array) {
+                for item in arr {
+                    if idx >= 50 {
+                        break;
+                    }
+                    if let Some(raw) = item.as_str() {
+                        if let Some(key) = normalize_short_upload_key(raw) {
+                            if seen.insert(key.clone()) {
+                                form.insert(format!("short_urls[{idx}]"), key);
+                                idx += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if idx == 0 {
+                return DiscourseStepOutput::Done {
+                    data: json!({ "resolved": {} }),
+                };
+            }
+            let mut req = HttpRequestSpec::post_form(
+                format!("{LINUX_DO_ORIGIN}/uploads/lookup-urls"),
+                form,
+                "fetch_upload_short_urls",
+            )
+            .with_background(true);
+            req.is_write = false;
+            if single_attempt {
+                req = req.with_header("X-LinDo-Single-Attempt", "1");
+            }
+            DiscourseStepOutput::Http {
+                request: req,
+                next_state: json!({ "stage": "done" }),
+            }
+        }
         "send_topic_timings" => {
             let topic_id = params.get("topicId").and_then(Value::as_i64).unwrap_or(0);
             let topic_time = params
@@ -1295,7 +1388,31 @@ pub fn step_connect_uploads(
             if let Some(resp) = http {
                 let unauth = resp.is_unauthenticated
                     || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
-                let ok = (200..300).contains(&resp.status) && !resp.is_challenge && !unauth;
+                let trimmed = resp.body.trim();
+                let is_html = trimmed.starts_with('<');
+                let biz_err =
+                    DiscourseError::check_2xx_business_error(resp.status, &resp.body, unauth, "")
+                        .is_some();
+                let locally_deferred = resp.local_cooldown
+                    || (resp.status == 0
+                        && (resp.body.contains("silent_blocked_during_verify")
+                            || resp.body.contains("app_paused")));
+                let ok = (200..300).contains(&resp.status)
+                    && !resp.is_challenge
+                    && !unauth
+                    && resp.target_dispatched != Some(false)
+                    && !is_html
+                    && !biz_err;
+                let transient_error = !ok
+                    && !resp.is_challenge
+                    && resp.status != 429
+                    && !unauth
+                    && !locally_deferred
+                    && (resp.status == 0
+                        || resp.status == 408
+                        || (500..=599).contains(&resp.status)
+                        || ((200..300).contains(&resp.status)
+                            && resp.target_dispatched == Some(false)));
                 let outcome = TopicTimingsOutcome {
                     ok,
                     status: resp.status,
@@ -1303,6 +1420,8 @@ pub fn step_connect_uploads(
                     is_rate_limited: resp.status == 429,
                     is_unauthenticated: unauth,
                     local_cooldown: resp.local_cooldown,
+                    locally_deferred,
+                    transient_error,
                     retry_after_ms: resp.rate_limited_ms,
                 };
                 return DiscourseStepOutput::Done {
@@ -1314,7 +1433,7 @@ pub fn step_connect_uploads(
             if let Some(map) = params.get("timings").and_then(Value::as_object) {
                 for (post_num, ms_val) in map {
                     if let Some(ms) = ms_val.as_i64().filter(|&v| v > 0) {
-                        form.insert(format!("timings[{post_num}]"), ms.max(100).to_string());
+                        form.insert(format!("timings[{post_num}]"), ms.clamp(100, 360_000).to_string());
                         valid_count += 1;
                     }
                 }
@@ -1327,6 +1446,8 @@ pub fn step_connect_uploads(
                     is_rate_limited: false,
                     is_unauthenticated: false,
                     local_cooldown: false,
+                    locally_deferred: false,
+                    transient_error: false,
                     retry_after_ms: None,
                 };
                 return DiscourseStepOutput::Done {
@@ -1335,15 +1456,26 @@ pub fn step_connect_uploads(
             }
             form.insert("topic_id".to_string(), topic_id.to_string());
             form.insert("topic_time".to_string(), topic_time.to_string());
-            let req = HttpRequestSpec::post_form(
+            let is_present = params
+                .get("isPresent")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let include_present = params
+                .get("includePresentHeader")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut req = HttpRequestSpec::post_form(
                 format!("{LINUX_DO_ORIGIN}/topics/timings"),
                 form,
                 "send_topic_timings",
             )
             .with_background(true)
-            .with_header("Discourse-Present", "true")
+            .with_header("Discourse-Logged-In", "true")
             .with_header("X-SILENCE-LOGGER", "true")
             .with_referer(format!("{LINUX_DO_ORIGIN}/t/{topic_id}"));
+            if include_present {
+                req = req.with_header("Discourse-Present", if is_present { "true" } else { "false" });
+            }
             DiscourseStepOutput::Http {
                 request: req,
                 next_state: json!({ "topicId": topic_id }),

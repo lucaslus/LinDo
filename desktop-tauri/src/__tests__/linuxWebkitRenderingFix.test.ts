@@ -1,11 +1,15 @@
+/**
+ * @vitest-environment jsdom
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const DESKTOP_ROOT = path.resolve(__dirname, "../..");
+const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
 const APP_CSS_PATH = path.join(DESKTOP_ROOT, "src/styles/app.css");
 const MAIN_TSX_PATH = path.join(DESKTOP_ROOT, "src/main.tsx");
-const PLATFORM_BRIDGE_RS_PATH = path.join(DESKTOP_ROOT, "../crates/lindo-core/src/platform_bridge.rs");
+const PLATFORM_BRIDGE_RS_PATH = path.join(REPO_ROOT, "crates/lindo-core/src/platform_bridge.rs");
 const LINUX_BRIDGE_RS_PATH = path.join(DESKTOP_ROOT, "src-tauri/src/linux_webview_bridge.rs");
 
 function readUtf8(filePath: string): string {

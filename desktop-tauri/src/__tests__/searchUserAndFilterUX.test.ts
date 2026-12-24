@@ -3,9 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
+  buildDiscourseSearchQuery,
   extractInlineUserSearchTerm,
   mergeSearchUserHits,
   searchCommunity,
+  searchDirectoryUsers,
 } from "../lib/api";
 import { GlobalSearchModal } from "../components/SecondaryScreens";
 import { extractPastedLinuxDoTopicLink } from "../lib/cooked";
@@ -66,47 +68,70 @@ describe("P0-02 Global Search & User Search UX", () => {
   it("searchCommunity merges /u/search/users.json hits and gracefully degrades when user endpoint returns 429", async () => {
     mockWindows("main");
     let failUsers429 = false;
-    const requestedPaths: string[] = [];
+    const calledOps: Array<{ op: string; params: Record<string, any> }> = [];
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      requestedPaths.push(url.pathname + url.search);
-      if (url.pathname === "/u/search/users.json") {
+      if (cmd !== "discourse_call") return {};
+      calledOps.push({ op: args.op, params: args.params ?? {} });
+      if (args.op === "search_directory_users") {
         if (failUsers429) {
-          return { status: 429, body: JSON.stringify({ errors: ["rate limited"] }) };
+          throw JSON.stringify({
+            code: "rate_limited",
+            messageZh: "请求过于频繁，请稍后重试",
+            status: 429,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "rate limited",
+          });
         }
         return {
-          status: 200,
-          body: JSON.stringify({
-            users: [
-              { username: "wpd", name: "WPD 佬友", avatar_template: "/u/wpd/{size}.png", trust_level: 3 },
-            ],
-          }),
+          users: [
+            { username: "wpd", name: "WPD 佬友", avatarTemplate: "/u/wpd/{size}.png", trustLevel: 3 },
+          ],
         };
       }
-      if (url.pathname === "/search.json") {
+      if (args.op === "search_community") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            posts: [{ id: 11, topic_id: 201, post_number: 1, username: "wpd", blurb: "搜索功能优化建议" }],
-            topics: [{ id: 201, title: "搜索体验反馈", posts_count: 5 }],
-            users: [],
-          }),
+          posts: [
+            {
+              id: "11",
+              topicId: 201,
+              postNumber: 1,
+              title: "搜索体验反馈",
+              username: "wpd",
+              blurb: "搜索功能优化建议",
+              postsCount: 5,
+            },
+          ],
+          topics: [],
+          users: failUsers429
+            ? []
+            : [{ username: "wpd", name: "WPD 佬友", avatarTemplate: "/u/wpd/{size}.png", trustLevel: 3 }],
+          tags: [],
+          hasMore: false,
         };
       }
-      return { status: 200, body: "{}" };
+      return {};
     });
 
     const first = await searchCommunity("@wpd", 1);
     expect(first.posts).toHaveLength(1);
     expect(first.users.map((u) => u.username)).toEqual(["wpd"]);
-    expect(requestedPaths.some((p) => p.startsWith("/u/search/users.json?term=wpd"))).toBe(true);
+    expect(
+      calledOps.some(
+        (c) =>
+          c.op === "search_community" &&
+          c.params.query === "@wpd" &&
+          c.params.includeInlineUsers === true
+      )
+    ).toBe(true);
 
-    // 429 on user directory must NOT fail primary post search
+    // 429 on user directory must NOT fail primary post search or background directory lookup
     failUsers429 = true;
     const degraded = await searchCommunity("wpd", 1);
     expect(degraded.posts).toHaveLength(1);
     expect(degraded.users).toEqual([]);
+    await expect(searchDirectoryUsers("wpd", 6, true, false)).resolves.toEqual([]);
   });
 
   it("GlobalSearchModal supports dedicated Users scope, inline user cards, author autocomplete, and auto-refresh on sort/filter", async () => {
@@ -114,33 +139,51 @@ describe("P0-02 Global Search & User Search UX", () => {
     const searchQueries: string[] = [];
     const userQueries: string[] = [];
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/u/search/users.json") {
-        userQueries.push(url.searchParams.get("term") || "");
+      if (cmd !== "discourse_call") return {};
+      const params = args.params ?? {};
+      if (args.op === "search_directory_users") {
+        userQueries.push(String(params.term || ""));
         return {
-          status: 200,
-          body: JSON.stringify({
-            users: [
-              { username: "wpd", name: "WPD 佬友", avatar_template: "/u/wpd/{size}.png", trust_level: 3 },
-              { username: "wpd_dev", name: "WPD Dev", avatar_template: "/u/wpd_dev/{size}.png", trust_level: 2 },
-            ],
-          }),
+          users: [
+            { username: "wpd", name: "WPD 佬友", avatarTemplate: "/u/wpd/{size}.png", trustLevel: 3 },
+            { username: "wpd_dev", name: "WPD Dev", avatarTemplate: "/u/wpd_dev/{size}.png", trustLevel: 2 },
+          ],
         };
       }
-      if (url.pathname === "/search.json") {
-        const q = url.searchParams.get("q") || "";
+      if (args.op === "search_community") {
+        const q = buildDiscourseSearchQuery(
+          String(params.query || ""),
+          params.order,
+          params.filters
+        );
         searchQueries.push(q);
+        const inlineTerm = params.includeInlineUsers
+          ? extractInlineUserSearchTerm(String(params.query || ""), params.filters)
+          : null;
         return {
-          status: 200,
-          body: JSON.stringify({
-            posts: [{ id: 21, topic_id: 301, post_number: 1, username: "wpd", blurb: `命中 ${q}` }],
-            topics: [{ id: 301, title: `结果：${q}`, posts_count: 8 }],
-            users: [],
-          }),
+          posts: [
+            {
+              id: "21",
+              topicId: 301,
+              postNumber: 1,
+              title: `结果：${q}`,
+              username: "wpd",
+              blurb: `命中 ${q}`,
+              postsCount: 8,
+            },
+          ],
+          topics: [],
+          users: inlineTerm
+            ? [
+                { username: "wpd", name: "WPD 佬友", avatarTemplate: "/u/wpd/{size}.png", trustLevel: 3 },
+                { username: "wpd_dev", name: "WPD Dev", avatarTemplate: "/u/wpd_dev/{size}.png", trustLevel: 2 },
+              ]
+            : [],
+          tags: [],
+          hasMore: false,
         };
       }
-      return { status: 200, body: "{}" };
+      return {};
     });
 
     const inspectedUsers: string[] = [];
@@ -301,6 +344,10 @@ describe("P0-02 Global Search & User Search UX", () => {
       if (cmd === "discourse_call" && args?.op === "fetch_post_location_by_id") {
         postLookupCalls.push(`https://linux.do/posts/${args.params?.postId}.json`);
         return { topicId: 445566, postNumber: 19 };
+      }
+      if (cmd === "discourse_call" && args?.op === "search_community") {
+        searchCalls.push(String(args.params?.query || ""));
+        return { posts: [], topics: [], users: [], tags: [], hasMore: false };
       }
       if (cmd !== "site_request") return {};
       const url = new URL(args.url);

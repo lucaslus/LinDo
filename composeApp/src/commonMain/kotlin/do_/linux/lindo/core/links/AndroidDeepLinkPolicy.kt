@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -60,6 +59,7 @@ object PlatformDeepLinkBridge {
 
     fun publishQrLogin(rawUri: String?): Boolean {
         val clean = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (!do_.linux.lindo.core.network.QrLoginManager.isQrLoginUri(clean)) return false
         pendingIncomingQrLoginUri.value = clean
         return true
     }

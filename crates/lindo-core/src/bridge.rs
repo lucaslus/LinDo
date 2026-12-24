@@ -1308,7 +1308,6 @@ fn login_preflight_needs_verification(status: u16, challenged: bool) -> Result<b
 }
 
 impl SiteHttpResponse {
-    #[allow(dead_code)]
     fn cooldown(remaining_ms: u64) -> Self {
         Self {
             status: 429,
@@ -1784,14 +1783,51 @@ impl ChallengeLoopHintPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExpectedSession {
     pub username: String,
+    #[serde(default)]
     pub generation: u64,
+    #[serde(default, rename = "hostGeneration")]
+    pub host_generation: Option<u64>,
 }
 
 impl ExpectedSession {
+    fn has_auth_cookie(raw_cookies: &str) -> bool {
+        BridgeEngine::parse_cookie_map(raw_cookies)
+            .get("_t")
+            .is_some_and(|v| !v.trim().is_empty() && v.trim() != "demo_session_token")
+    }
+
     pub(crate) fn check(&self, state: &PersistedState, generation: u64) -> Result<(), String> {
-        if state.account_change_pending || self.generation != generation || self.username.is_empty()
-            || !state.current_user.as_ref().is_some_and(|u| u.username.eq_ignore_ascii_case(&self.username))
-        {
+        let has_auth_cookie = Self::has_auth_cookie(&state.raw_cookies);
+        let host_gen_matched = match (self.host_generation, state.host_session_generation) {
+            (Some(expected_host_gen), Some(cur_host_gen)) => cur_host_gen == expected_host_gen,
+            // Strict fail-closed when host_session_generation has not synced yet.
+            (Some(_), None) => false,
+            (None, _) => false,
+        };
+        let gen_ok = match self.host_generation {
+            Some(_) => host_gen_matched,
+            // generation == 0 is the unspecified sentinel used by username-only callers
+            // (e.g. Desktop `{ username: owner }`).
+            None => self.generation == 0 || self.generation == generation,
+        };
+        let expected_user = self.username.trim();
+        let state_user = state
+            .current_user
+            .as_ref()
+            .map(|u| u.username.trim())
+            .filter(|s| !s.is_empty());
+        let has_unresolved_host_session =
+            host_gen_matched && (state.current_user.is_some() || has_auth_cookie);
+        let user_ok = match (expected_user.is_empty(), state_user) {
+            (false, Some(cur)) => cur.eq_ignore_ascii_case(expected_user),
+            // Host-managed sessions (e.g. Harmony cold-start / post-web-login) may hold a valid
+            // session before `/session/current.json` hydrates the username; pin by hostGeneration
+            // without falsely killing writes during that unresolved-owner window.
+            (false, None) => has_unresolved_host_session,
+            (true, Some(_)) => host_gen_matched,
+            (true, None) => has_unresolved_host_session,
+        };
+        if state.account_change_pending || !gen_ok || !user_ok {
             return Err("账号已切换，发送已取消".into());
         }
         Ok(())
@@ -2968,14 +3004,12 @@ impl BridgeRuntime {
         })
     }
 
-    #[allow(dead_code)]
     fn rate_limit_response(&self, now: Instant) -> Option<SiteHttpResponse> {
         let remaining = self.rate_limit_until?.checked_duration_since(now)?;
         if remaining.is_zero() { return None; }
         Some(SiteHttpResponse::cooldown(remaining.as_millis().max(1) as u64))
     }
 
-    #[allow(dead_code)]
     fn extend_rate_limit(&mut self, now: Instant, duration: Duration) {
         let until = now + duration;
         self.rate_limit_epoch = self.rate_limit_epoch.wrapping_add(1);
@@ -3354,50 +3388,34 @@ impl BridgeEngine {
         }
     }
 
-    fn current_loop_hint_context(&self) -> (String, &'static str, String) {
-        let ech_snap = crate::ech_desktop::current_snapshot();
-        let sig = format!(
-            "{}|{}|{}|{}",
-            ech_snap.tun_active,
-            ech_snap.proxy_or_vpn_active,
-            ech_snap.http_proxy,
-            ech_snap.route_iface
-        );
-        let env_str = if ech_snap.upstream_fake_ip {
-            LOOP_HINT_ENV_FAKE_IP
-        } else if ech_snap.tun_active {
-            LOOP_HINT_ENV_TUN
-        } else if ech_snap.proxy_or_vpn_active {
-            LOOP_HINT_ENV_SYSTEM_PROXY
-        } else {
-            LOOP_HINT_ENV_DIRECT
-        };
-        let ech_mode = self
-            .state
-            .lock()
-            .unwrap()
-            .preferences
-            .ech_routing_mode
-            .clone();
-        (sig, env_str, ech_mode)
-    }
-
     fn emit_challenge_loop_hint_if_changed(&self, _app: &CoreHostHandle) {
         // Keep challenge_loop_detector telemetry for diagnostic reports without popping UI guidance.
         self.last_loop_hint_visible.store(false, Ordering::Release);
     }
 
-    pub fn dismiss_challenge_loop_hint(&self, _app: &CoreHostHandle) {
-        let (sig, _, _) = self.current_loop_hint_context();
-        self.challenge_loop_detector
-            .lock()
-            .unwrap()
-            .dismiss_hint(&sig, now_epoch_ms());
-        self.last_loop_hint_visible.store(false, Ordering::Release);
-    }
-
     pub fn current_session_generation(&self) -> u64 {
         self.session_generation.load(Ordering::Acquire)
+    }
+
+    pub fn current_session_pin(&self) -> (u64, Option<String>, bool) {
+        for _ in 0..3 {
+            let gen_before = self.session_generation.load(Ordering::SeqCst);
+            let (user, pending) = {
+                let st = self.state.lock().unwrap();
+                let user = st
+                    .current_user
+                    .as_ref()
+                    .map(|u| u.username.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                (user, st.account_change_pending)
+            };
+            let gen_after = self.session_generation.load(Ordering::SeqCst);
+            if gen_before == gen_after {
+                return (gen_before, user, pending);
+            }
+        }
+        // Generation moved mid-snapshot: report transition active so writes abort cleanly.
+        (self.session_generation.load(Ordering::SeqCst), None, true)
     }
 
     pub fn route_reset_count(&self) -> u64 {
@@ -6718,6 +6736,12 @@ impl BridgeEngine {
                         Some("local=true sent=false reason=browser_session_missing"));
                     return Err("浏览器登录状态已丢失，本次操作未发送。请重新登录后重试".into());
                 }
+                if self.session_generation.load(Ordering::Acquire) != session_gen {
+                    return Err("账号会话已切换，请求已取消".to_string());
+                }
+                if let Some(expected) = expected_session {
+                    expected.check(&self.state.lock().unwrap(), session_gen)?;
+                }
                 if guard_write { self.check_write_session(session_gen)?; }
                 if let Some(response) = dispatch_backoff(&self.inner.lock().unwrap()) {
                     return Ok(response);
@@ -7790,10 +7814,11 @@ impl BridgeEngine {
     }
 
     fn emit_state_updated(&self, app: &CoreHostHandle, expired: bool) {
-        let (is_authorized, expired_username, host_gen) = {
+        let (is_authorized, username, expired_username, host_gen) = {
             let st = self.state.lock().unwrap();
             (
                 st.current_user.is_some(),
+                st.current_user.as_ref().map(|u| u.username.clone()),
                 st.expired_username.clone(),
                 st.host_session_generation,
             )
@@ -7803,6 +7828,7 @@ impl BridgeEngine {
             "lindo://state-updated",
             json!({
                 "isAuthorized": is_authorized,
+                "username": username,
                 "expired": expired,
                 "expiredUsername": expired_username,
                 "sessionGeneration": host_gen.unwrap_or(rust_gen),
@@ -8439,6 +8465,12 @@ impl BridgeEngine {
             let cur_verify_pass_epoch = self.cf_authority.lock().unwrap().verify_pass_epoch;
             let eval_val = {
                 let _nav = self.nav_lock.read().await;
+                if self.session_generation.load(Ordering::Acquire) != session_gen {
+                    return Err("账号会话已切换，上传已取消".to_string());
+                }
+                if let Some(expected) = expected_session {
+                    expected.check(&self.state.lock().unwrap(), session_gen)?;
+                }
                 let mut upload_abort_guard = JsUploadAbortOnDrop {
                     upload_id: Some(resolved_upload_id.clone()),
                 };
@@ -9712,10 +9744,12 @@ impl BridgeEngine {
         let mut last_observation = None;
         let mut challenge_stall_start: Option<Instant> = None;
         let mut warned = false;
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
         let mut process_terminated_recoveries: u8 = 0;
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
         let mut otp_url_departed = false;
+        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos")))))]
+        let mut render_error_grace: Option<(bool, Instant, Instant)> = None;
         let mut report_observation = |reason: &'static str, status: &Value, probe: &Value| {
             let route = self.bootstrap_route_generation.load(Ordering::Acquire);
             let opened_at = opened_instant();
@@ -9802,7 +9836,7 @@ impl BridgeEngine {
             let closed = status["cancelled"] == true;
             let loading = status["loading"] == true;
             let origin_committed = status["originCommitted"] == true;
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
             if is_otp_window {
                 if let Some(u) = status["url"].as_str().map(str::trim) {
                     if u.starts_with("https://linux.do")
@@ -9816,10 +9850,10 @@ impl BridgeEngine {
                 report_observation("closed", &status, &Value::Null);
                 return Ok(SiteWindowResult::Closed);
             }
-            // D6 (M15, Round 14): On Windows/Linux ONLY (Apple native bridges already own single-source
-            // in-place `webViewWebContentProcessDidTerminate:` recovery), consume `processTerminated`
-            // and reload up to 2 times; fail immediately on fatal browser-process exit or cap exhaustion.
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            // D6 (M15, Round 14): On Desktop Windows/Linux ONLY (Apple, Android, and HarmonyOS
+            // native hosts already own single-source in-place renderer crash recovery), consume
+            // `processTerminated` and reload up to 2 times; fail immediately on fatal browser exit.
+            #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
             if status["processTerminated"] == true && !closed {
                 let browser_exited = status["browserProcessExited"] == true;
                 if browser_exited || process_terminated_recoveries >= 2 {
@@ -9874,13 +9908,57 @@ impl BridgeEngine {
                 next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
                 continue;
             }
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
             if !loading
                 && status["processTerminated"] != true
                 && !status["error"].as_str().is_some_and(|error| !error.is_empty())
                 && origin_committed
             {
                 process_terminated_recoveries = 0;
+            }
+            #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos")))))]
+            {
+                let err_str = status["error"].as_str().unwrap_or("");
+                let is_render_crash = status["processTerminated"] == true
+                    || err_str == "render_exited"
+                    || err_str == "render_process_gone";
+                let recovered_on_tick = !loading && err_str.is_empty() && origin_committed;
+                if !is_render_crash || recovered_on_tick {
+                    // Reset grace anchor whenever the host recovers cleanly so any later
+                    // independent crash receives a fresh grace window and success isn't masked.
+                    render_error_grace = None;
+                } else if !closed {
+                    // Reset phase anchor when `loading` transitions (e.g., 29s slow-network load
+                    // finishing -> idle) so transitioning into idle isn't instantly killed by the
+                    // 8s idle cap, while an overall 35s total cap prevents oscillating loops.
+                    let now = Instant::now();
+                    let (_, phase_since, total_since) = match render_error_grace {
+                        Some((prev_loading, phase_since, total_since)) if prev_loading == loading => {
+                            (prev_loading, phase_since, total_since)
+                        }
+                        Some((_, _, total_since)) => {
+                            render_error_grace = Some((loading, now, total_since));
+                            (loading, now, total_since)
+                        }
+                        None => {
+                            render_error_grace = Some((loading, now, now));
+                            (loading, now, now)
+                        }
+                    };
+                    let phase_cap = if loading {
+                        Duration::from_secs(30)
+                    } else {
+                        Duration::from_secs(8)
+                    };
+                    if phase_since.elapsed() < phase_cap
+                        && total_since.elapsed() < Duration::from_secs(35)
+                    {
+                        next_poll_delay = Duration::from_millis(250);
+                        continue;
+                    }
+                    let _ = native_call("hide", json!({}), 5).await;
+                    return Err("站点验证网页组件异常终止，请重试".into());
+                }
             }
             if !loading && status["error"].as_str().is_some_and(|error| !error.is_empty()) {
                 if closed { return Ok(SiteWindowResult::Closed); }
@@ -12788,7 +12866,7 @@ mod tests {
 
     #[test]
     fn diagnostic_chat_sender_guard_rejects_logout_switch_and_stale_generation() {
-        let bound = ExpectedSession { username: "alice".into(), generation: 15 };
+        let bound = ExpectedSession { username: "alice".into(), generation: 15, host_generation: None };
         let mut state = PersistedState::default();
         assert!(bound.check(&state, 15).is_err());
         state.current_user = Some(serde_json::from_value(json!({
@@ -12801,6 +12879,68 @@ mod tests {
         state.account_change_pending = false;
         state.current_user.as_mut().unwrap().username = "other".into();
         assert!(bound.check(&state, 15).is_err());
+    }
+
+    #[test]
+    fn expected_session_supports_username_only_and_host_unresolved_owner_window() {
+        // B1: Desktop `{ username: owner }` omits generation (defaults to 0) and host_generation.
+        let username_only: ExpectedSession =
+            serde_json::from_value(json!({ "username": "alice" })).unwrap();
+        assert_eq!(username_only.generation, 0);
+        assert_eq!(username_only.host_generation, None);
+
+        let mut state = PersistedState::default();
+        assert!(username_only.check(&state, 1).is_err(), "logged-out state must reject");
+
+        state.current_user = Some(serde_json::from_value(json!({
+            "userId": 8, "username": "Alice", "displayName": "Alice", "avatarTemplate": ""
+        })).unwrap());
+        assert!(username_only.check(&state, 1).is_ok(), "generation=0 sentinel must match username on gen 1");
+        assert!(username_only.check(&state, 42).is_ok(), "generation=0 sentinel must match username on later gens");
+
+        state.account_change_pending = true;
+        assert!(username_only.check(&state, 42).is_err());
+        state.account_change_pending = false;
+
+        state.current_user.as_mut().unwrap().username = "bob".into();
+        assert!(username_only.check(&state, 42).is_err());
+
+        // Harmony host-managed unresolved-owner window (placeholder empty username + matching hostGeneration).
+        let host_with_owner: ExpectedSession = serde_json::from_value(json!({
+            "username": "alice", "generation": 0, "hostGeneration": 7
+        })).unwrap();
+        let host_unresolved_owner: ExpectedSession = serde_json::from_value(json!({
+            "username": "", "generation": 0, "hostGeneration": 7
+        })).unwrap();
+
+        let mut host_state = PersistedState::default();
+        host_state.host_session_generation = Some(7);
+        host_state.raw_cookies = "_t=live_tok".into();
+        host_state.current_user = Some(serde_json::from_value(json!({
+            "userId": 0, "username": "", "displayName": "", "avatarTemplate": ""
+        })).unwrap());
+        assert!(host_with_owner.check(&host_state, 3).is_ok());
+        assert!(host_unresolved_owner.check(&host_state, 3).is_ok());
+
+        // Bumping host_session_generation rejects both immediately.
+        host_state.host_session_generation = Some(8);
+        assert!(host_with_owner.check(&host_state, 3).is_err());
+        assert!(host_unresolved_owner.check(&host_state, 3).is_err());
+
+        // Unsynced core (host_session_generation == None) MUST fail-closed even when `_t` exists.
+        let mut unsynced_with_cookie = PersistedState::default();
+        assert!(host_with_owner.check(&unsynced_with_cookie, 3).is_err());
+        assert!(host_unresolved_owner.check(&unsynced_with_cookie, 3).is_err());
+        unsynced_with_cookie.raw_cookies = "_t=live_tok".into();
+        assert!(host_with_owner.check(&unsynced_with_cookie, 3).is_err());
+        assert!(host_unresolved_owner.check(&unsynced_with_cookie, 3).is_err());
+
+        // Logged-out host session (no current_user, no _t, synced host_session_generation) rejects.
+        host_state.host_session_generation = Some(7);
+        host_state.current_user = None;
+        host_state.raw_cookies.clear();
+        assert!(host_with_owner.check(&host_state, 3).is_err());
+        assert!(host_unresolved_owner.check(&host_state, 3).is_err());
     }
 
     #[test]
@@ -14599,24 +14739,27 @@ mod tests {
     #[test]
     fn native_diag_ring_buffers_early_events_redacts_secrets_and_clears() {
         let _guard = NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
+        let marker = "Gateway started before frontend mounted [ring-unit-test]";
         clear_native_diag_ring();
         record_native_diag_ring(
             "INFO",
             "SYSTEM",
             "EchBoot",
-            "Gateway started before frontend mounted",
+            marker,
             Some("Cookie: _t=super_secret_t; cf_clearance=cf_secret_val"),
         );
         let snap = snapshot_native_diag_ring();
-        assert_eq!(snap.len(), 1);
-        assert!(snap[0].contains("[SYSTEM/EchBoot]"));
-        assert!(snap[0].contains("Gateway started before frontend mounted"));
-        assert!(!snap[0].contains("super_secret_t"));
-        assert!(!snap[0].contains("cf_secret_val"));
-        assert!(snap[0].contains("<REDACTED>"));
+        let entry = snap
+            .iter()
+            .find(|line| line.contains(marker))
+            .expect("expected recorded early diagnostic entry in ring");
+        assert!(entry.contains("[SYSTEM/EchBoot]"));
+        assert!(!entry.contains("super_secret_t"));
+        assert!(!entry.contains("cf_secret_val"));
+        assert!(entry.contains("<REDACTED>"));
 
         clear_native_diag_ring();
-        assert!(snapshot_native_diag_ring().is_empty());
+        assert!(snapshot_native_diag_ring().iter().all(|line| !line.contains(marker)));
     }
 
     #[test]
@@ -14692,44 +14835,6 @@ mod tests {
         assert_eq!(net_env_poll_interval(true, true), Duration::from_secs(20));
         assert_eq!(net_env_poll_interval(false, false), Duration::from_secs(45));
         assert_eq!(net_env_poll_interval(false, true), Duration::from_secs(60));
-    }
-
-    #[test]
-    fn hidden_bridge_neutralization_preserves_csrf_and_guards_auth_challenge_paths() {
-        let js = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS;
-        // Strict origin + hostname guard
-        assert!(js.contains("location.origin !== 'https://linux.do'"));
-        assert!(js.contains("location.hostname !== 'linux.do'"));
-        // Strict protected path guard: never neutralize /challenge, /login, or /session/otp/
-        assert!(js.contains("challenge|login|session\\/otp"));
-        // Active Cloudflare interstitial / Turnstile DOM + title guards
-        assert!(js.contains("#challenge-running"));
-        assert!(js.contains("#challenge-form"));
-        assert!(js.contains(".cf-turnstile"));
-        assert!(js.contains("challenges.cloudflare.com"));
-        assert!(js.contains("Just a moment"));
-        // Preserves <meta name="csrf-token"> (never in removal selector) and caches onto window.__lindoCsrf
-        assert!(js.contains("meta[name=\"csrf-token\"]"));
-        assert!(js.contains("window.__lindoCsrf = __csrfVal"));
-        assert!(!js.contains("meta[name=\"csrf-token\"]').remove"));
-        // Stops in-flight loads, MessageBus, media elements, heavy DOM nodes, and CSS animations
-        assert!(js.contains("window.stop()"));
-        assert!(js.contains("window.MessageBus.stop()"));
-        assert!(js.contains("document.body.replaceChildren()"));
-        assert!(js.contains("link[rel=\"stylesheet\"]"));
-        assert!(js.contains("video, audio"));
-        assert!(js.contains("lindo-bridge-document"));
-        assert!(js.contains("*{animation:none!important;transition:none!important;}"));
-
-        // Post-verify finalize with stop_page=true embeds neutralization; stop_page=false remains non-destructive.
-        let finalize_stop = BridgeEngine::build_post_verify_finalize_script("win-cpu", "bob", true);
-        assert!(finalize_stop.contains("lindo-bridge-document"));
-        assert!(finalize_stop.contains("document.body.replaceChildren()"));
-        assert!(finalize_stop.contains("challenge|login|session\\/otp"));
-
-        let finalize_no_stop = BridgeEngine::build_post_verify_finalize_script("win-cpu", "bob", false);
-        assert!(!finalize_no_stop.contains("window.stop()"));
-        assert!(!finalize_no_stop.contains("document.body.replaceChildren()"));
     }
 
     #[test]

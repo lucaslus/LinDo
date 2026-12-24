@@ -294,9 +294,8 @@ internal object BrowserEnvironmentReset {
 
             // Once destructive wipe starts, run under NonCancellable so modal dismissal cannot leave `_t` missing.
             withContext(NonCancellable) {
-                // 3. Tear down handoff view and abort in-flight bridge work on Main thread.
+                // 3. Abort in-flight bridge work on Main thread.
                 withContext(Dispatchers.Main) {
-                    MainActivity.discardHandoffVerifyWebView()
                     activity.abortAllInFlightBridgeWorkForReset("env_reset")
                 }
 

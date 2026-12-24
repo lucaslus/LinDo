@@ -6,6 +6,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,21 +28,23 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import do_.linux.lindo.core.NativeLindoCoreBridge
-import do_.linux.lindo.core.network.EchRoutingMode
-import do_.linux.lindo.core.network.EchRoutingPolicy
-import do_.linux.lindo.ech.EchGatewayManager
-import kotlinx.coroutines.launch
 
 /**
  * Full-screen overlay that hosts `MainActivity`'s single persistent `apiWebView` whenever Rust
@@ -61,7 +65,6 @@ internal fun AndroidBridgeWebModalOverlay(
 ) {
     if (!host.bridgeModalVisible) return
 
-    val scope = rememberCoroutineScope()
     val bgColor = if (isDarkTheme) Color(0xFF141518) else Color(0xFFFAFAFB)
     val barColor = if (isDarkTheme) Color(0xFF1C1E23) else Color(0xFFFFFFFF)
     val inkPrimary = if (isDarkTheme) Color(0xFFF3F4F6) else Color(0xFF18181B)
@@ -96,16 +99,25 @@ internal fun AndroidBridgeWebModalOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "关闭",
-                color = inkSecondary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "关闭验证窗口"
+                    }
                     .clickable { host.noteModalDismissedByUser() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "关闭",
+                    color = inkSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (host.bridgeModalLoginMode) "登录 LINUX DO" else "站点安全验证",
@@ -125,38 +137,49 @@ internal fun AndroidBridgeWebModalOverlay(
                 )
             }
             if (host.bridgeRescueVisible) {
-                Text(
-                    text = "切换内置直连",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                val switching = host.bridgeSwitchingDirect
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(accentBg)
-                        .clickable {
-                            scope.launch {
-                                EchRoutingPolicy.selectMode(EchRoutingMode.FORCE_DIRECT)
-                                EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
-                                if (NativeLindoCoreBridge.isAsyncCoreStarted()) {
-                                    NativeLindoCoreBridge.invokeAsync("switch_site_window_to_force_direct")
-                                } else {
-                                    onReloadWebView()
-                                }
-                            }
+                        .background(if (switching) accentBg.copy(alpha = 0.6f) else accentBg)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (switching) "正在切换内置直连" else "切换内置直连"
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .clickable(enabled = !switching) {
+                            host.switchToForceDirect(onReloadWebView)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (switching) "切换中…" else "切换内置直连",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "刷新验证页面"
+                    }
+                    .clickable { onReloadWebView() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "刷新",
+                    color = inkPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
-            Text(
-                text = "刷新",
-                color = inkPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onReloadWebView() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
         }
         HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         if (host.bridgeLoading) {
@@ -167,6 +190,7 @@ internal fun AndroidBridgeWebModalOverlay(
             )
         }
         val attachEpoch = host.webViewAttachEpoch
+        var lastAttachedEpoch by remember { mutableIntStateOf(-1) }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -176,13 +200,15 @@ internal fun AndroidBridgeWebModalOverlay(
                         ViewCompat.setOnApplyWindowInsetsListener(container) { _, _ ->
                             WindowInsetsCompat.CONSUMED
                         }
+                        lastAttachedEpoch = attachEpoch
                         onAttachWebView(container)
                     }
                 },
                 update = { container ->
-                    @Suppress("UNUSED_VARIABLE")
-                    val _epoch = attachEpoch
-                    onAttachWebView(container)
+                    if (lastAttachedEpoch != attachEpoch) {
+                        lastAttachedEpoch = attachEpoch
+                        onAttachWebView(container)
+                    }
                 }
             )
             if (host.bridgeMaskVisible) {
@@ -192,7 +218,11 @@ internal fun AndroidBridgeWebModalOverlay(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(maskBg)
-                        .clickable(enabled = true, onClick = {}),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(

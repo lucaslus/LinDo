@@ -222,8 +222,8 @@ describe("P0-3: SiteBadgesModal snake_case -> GrantedBadge camelCase mapping", (
     });
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/badges.json")) {
-        return jsonResponse({ badges: rawBadges });
+      if (cmd === "discourse_call" && args?.op === "fetch_all_site_badges") {
+        return { badges: [], rawBadges };
       }
       return jsonResponse({});
     });
@@ -351,6 +351,94 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "discourse_call") {
+        const p = args?.params ?? {};
+        if (args?.op === "fetch_public_user_profile" && p.username === "alice") {
+          return {
+            id: 42,
+            username: "alice",
+            displayName: "Alice Lin",
+            avatarTemplate: "/user_avatar/linux.do/alice/{size}/1.png",
+            trustLevel: 3,
+            moderator: true,
+            title: "核心维护者",
+            bioExcerptHtml:
+              '欢迎访问 <a href="https://example.org/blog">我的博客</a> 和 <a href="https://linux.do/t/topic/8888/3">精华帖</a>',
+            primaryGroupName: "devs",
+            createdAt: "2024-03-15T08:00:00Z",
+            lastSeenAt: "2026-11-25T12:00:00Z",
+            location: "上海",
+            websiteUrl: "https://alice.dev",
+            websiteName: "alice.dev",
+            likesReceived: 1280,
+            likesGiven: 340,
+            daysVisited: 265,
+            timeReadSeconds: 72000,
+            topicsEntered: 980,
+            postsReadCount: 15400,
+            topicCount: 12,
+            postCount: 45,
+            solvedCount: 18,
+            badgeCount: 2,
+            canFollow: true,
+            status: { emoji: "☕", description: "写代码中" },
+            badges: [
+              {
+                id: 10,
+                name: "精选徽章",
+                description: "简介",
+                badgeTypeId: 2,
+                grantCount: 88,
+              },
+            ],
+          };
+        }
+        if (args?.op === "fetch_user_actions") {
+          if (String(p.filter || "") === "4" && Number(p.offset || 0) === 20) {
+            return { items: [], rawActions: topicPage1 };
+          }
+          if (String(p.filter || "") === "4") {
+            return { items: [], rawActions: topicPage0 };
+          }
+          return {
+            items: [],
+            rawActions: [
+              {
+                topic_id: 7001,
+                post_number: 5,
+                title: "最新一条回复动态",
+                excerpt: "动态正文摘录",
+                action_type: 5,
+                created_at: "2026-11-26T01:00:00Z",
+                category_id: 4,
+              },
+            ],
+          };
+        }
+        if (args?.op === "fetch_user_badges") {
+          return {
+            badges: [],
+            rawBadges: [
+              {
+                id: 10,
+                name: "精选徽章",
+                description: "优质回复获得",
+                badge_type_id: 2,
+                grant_count: 88,
+              },
+              {
+                id: 20,
+                name: "常驻老友",
+                description: "连续活跃",
+                badge_type_id: 1,
+                grant_count: 15,
+              },
+            ],
+            rawUserBadges: [
+              { id: 901, badge_id: 10, count: 3, granted_at: "2025-08-01T00:00:00Z" },
+              { id: 902, badge_id: 20, count: 1, granted_at: "2025-09-12T00:00:00Z" },
+            ],
+          };
+        }
         if (args?.op === "fetch_user_follow_list") {
           return {
             users: (options?.followingList ?? []).map((u) => ({
@@ -372,114 +460,8 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
               isUnauthenticated: false,
             });
           }
-          return { ok: true, following: Boolean(args.params?.follow) };
+          return { ok: true, following: Boolean(p.follow) };
         }
-      }
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      const method = String(args?.method || "GET");
-
-      if (url.endsWith("/u/alice.json")) {
-        return jsonResponse({
-          user: {
-            id: 42,
-            username: "alice",
-            name: "Alice Lin",
-            avatar_template: "/user_avatar/linux.do/alice/{size}/1.png",
-            trust_level: 3,
-            moderator: true,
-            title: "核心维护者",
-            bio_excerpt:
-              '欢迎访问 <a href="https://example.org/blog">我的博客</a> 和 <a href="https://linux.do/t/topic/8888/3">精华帖</a>',
-            primary_group_name: "devs",
-            created_at: "2024-03-15T08:00:00Z",
-            last_seen_at: "2026-11-25T12:00:00Z",
-            location: "上海",
-            website: "https://alice.dev",
-            website_name: "alice.dev",
-            badge_count: 2,
-            can_follow: true,
-            status: { emoji: "☕", description: "写代码中" },
-          },
-          badges: [
-            {
-              id: 10,
-              name: "精选徽章",
-              description: "简介",
-              badge_type_id: 2,
-              grant_count: 88,
-            },
-          ],
-        });
-      }
-      if (url.endsWith("/u/alice/summary.json")) {
-        return jsonResponse({
-          user_summary: {
-            likes_received: 1280,
-            likes_given: 340,
-            days_visited: 265,
-            time_read: 72000,
-            topics_entered: 980,
-            posts_read_count: 15400,
-            topic_count: 12,
-            post_count: 45,
-            solved_count: 18,
-          },
-        });
-      }
-      if (url.includes("/u/lucas/follow/following.json")) {
-        return jsonResponse(options?.followingList ?? []);
-      }
-      if (url.includes("/user_actions.json") && url.includes("filter=4") && url.includes("offset=20")) {
-        return jsonResponse({ user_actions: topicPage1 });
-      }
-      if (url.includes("/user_actions.json") && url.includes("filter=4")) {
-        return jsonResponse({ user_actions: topicPage0 });
-      }
-      if (url.includes("/user_actions.json")) {
-        return jsonResponse({
-          user_actions: [
-            {
-              topic_id: 7001,
-              post_number: 5,
-              title: "最新一条回复动态",
-              excerpt: "动态正文摘录",
-              action_type: 5,
-              created_at: "2026-11-26T01:00:00Z",
-              category_id: 4,
-            },
-          ],
-        });
-      }
-      if (url.includes("/user-badges/alice.json")) {
-        return jsonResponse({
-          badges: [
-            {
-              id: 10,
-              name: "精选徽章",
-              description: "优质回复获得",
-              badge_type_id: 2,
-              grant_count: 88,
-            },
-            {
-              id: 20,
-              name: "常驻老友",
-              description: "连续活跃",
-              badge_type_id: 1,
-              grant_count: 15,
-            },
-          ],
-          user_badges: [
-            { id: 901, badge_id: 10, count: 3, granted_at: "2025-08-01T00:00:00Z" },
-            { id: 902, badge_id: 20, count: 1, granted_at: "2025-09-12T00:00:00Z" },
-          ],
-        });
-      }
-      if (url.includes("/follow/alice.json") && (method === "PUT" || method === "DELETE")) {
-        if (options?.failToggleFollow) {
-          return jsonResponse({ errors: ["操作过于频繁"] }, 422);
-        }
-        return jsonResponse({ ok: true });
       }
       return jsonResponse({});
     });
@@ -667,17 +649,32 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
     // 3) Load failure -> error + Retry button recovers cleanly
     let shouldFail = true;
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = String(args?.url || "");
-      if (shouldFail && (url.includes("/u/broken.json") || url.includes("/u/broken/card.json"))) {
-        return jsonResponse({ errors: ["暂时无法访问"] }, 500);
+      if (cmd !== "discourse_call") return {};
+      if (args?.op === "fetch_public_user_profile" && args.params?.username === "broken") {
+        if (shouldFail) {
+          throw JSON.stringify({
+            code: "transient",
+            messageZh: "暂时无法访问",
+            status: 500,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "暂时无法访问",
+          });
+        }
+        return {
+          id: 9,
+          username: "broken",
+          displayName: "Recovered User",
+          trustLevel: 2,
+          avatarTemplate: "",
+          badges: [],
+        };
       }
-      if (url.includes("/u/broken.json")) {
-        return jsonResponse({
-          user: { id: 9, username: "broken", name: "Recovered User", trust_level: 2 },
-        });
+      if (args?.op === "fetch_user_actions") {
+        return { items: [], rawActions: [] };
       }
-      return jsonResponse({});
+      return {};
     });
 
     const errEl = mountElement(

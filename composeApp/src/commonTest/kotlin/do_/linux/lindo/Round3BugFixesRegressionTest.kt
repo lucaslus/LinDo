@@ -1445,7 +1445,7 @@ class Round3BugFixesRegressionTest {
                         """.trimIndent()
                     }
                 }
-                url.contains("/429_probe.json") -> 429 to """{"errors":["Slow down"]}"""
+                url.contains("/hot.json") -> 429 to """{"errors":["Slow down"]}"""
                 else -> 404 to """{"errors":["not found"]}"""
             }
         }) {
@@ -1469,7 +1469,7 @@ class Round3BugFixesRegressionTest {
 
             // 3. Network restore signal clears transient rate limit lock and notifies UI listener
             runCatching {
-                LinuxDoRepository.fetchTopics(path = "/429_probe.json", categoryId = null, page = 0)
+                LinuxDoRepository.fetchTopics(path = "hot.json", categoryId = null, page = 0)
             }
             assertTrue(LinuxDoRepository.isRateLimitedNow())
             var restoreCount = 0
@@ -1557,7 +1557,7 @@ class Round3BugFixesRegressionTest {
                             }
                         """.trimIndent()
                     }
-                } else if (url.contains("/429_seed.json")) {
+                } else if (url.contains("/hot.json")) {
                     429 to """{"errors":["Slow down"]}"""
                 } else {
                     404 to """{"errors":["not found"]}"""
@@ -1569,7 +1569,7 @@ class Round3BugFixesRegressionTest {
                 assertEquals(9902, recoveredTopics.first().id)
 
                 // Manual refresh preparation also clears transient 429 cooldown and invokes transport health check
-                runCatching { LinuxDoRepository.fetchTopics(path = "/429_seed.json", categoryId = null, page = 0) }
+                runCatching { LinuxDoRepository.fetchTopics(path = "hot.json", categoryId = null, page = 0) }
                 assertTrue(LinuxDoRepository.isRateLimitedNow())
                 LinuxDoRepository.prepareForManualRecovery()
                 assertFalse(LinuxDoRepository.isRateLimitedNow())

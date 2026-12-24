@@ -388,13 +388,20 @@ internal object NativeLindoCoreBridge {
         predicate: (ActiveAsyncCallMeta) -> Boolean
     ): Int {
         if (!loaded) return 0
-        val matched = activeAsyncMeta.entries.filter { (_, meta) -> predicate(meta) }.map { it.key }
+        val matched = activeAsyncMeta.entries.filter { (_, meta) -> predicate(meta) }
+            .map { it.key to it.value.isRead }
         var aborted = 0
-        for (callId in matched) {
+        for ((callId, isRead) in matched) {
             activeAsyncMeta.remove(callId)
             val deferred = pendingAsyncCalls.remove(callId)
             if (deferred != null && !deferred.isCompleted) {
-                if (deferred.complete(Result.failure(IllegalStateException("[$tag] request_cancelled")))) {
+                val safeTag = tag.replace("\"", "").replace("\\", "")
+                val errJson = if (isRead) {
+                    """{"code":"aborted","messageZh":"请求已取消","status":0,"retryable":false,"isChallenge":false,"isUnauthenticated":false,"rawError":"[$safeTag] request_cancelled"}"""
+                } else {
+                    """{"code":"unconfirmed","messageZh":"网络切换或页面回收中断了请求，提交结果暂未确认，请先刷新核对后再操作","status":0,"retryable":false,"isChallenge":false,"isUnauthenticated":false,"rawError":"[$safeTag] request_cancelled"}"""
+                }
+                if (deferred.complete(Result.failure(IllegalStateException(errJson)))) {
                     aborted++
                 }
             }

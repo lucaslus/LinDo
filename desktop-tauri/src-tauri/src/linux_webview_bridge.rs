@@ -1335,15 +1335,6 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "navigate" => {
-            let wv = ensure_bridge_window(&app)?;
-            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
-            set_bridge_last_error("");
-            MAIN_STATUS.store(0, Ordering::Release);
-            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
-            BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            CHALLENGE.begin_round();
-            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
@@ -1353,6 +1344,14 @@ pub async fn native_call(
             if !valid {
                 return Err("非法跳转域名".to_string());
             }
+            let wv = ensure_bridge_window(&app)?;
+            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
+            set_bridge_last_error("");
+            MAIN_STATUS.store(0, Ordering::Release);
+            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
+            BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
+            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let target_str = parsed.as_str().to_string();
             let cur_port = ACTIVE_PROXY_PORT.load(Ordering::SeqCst);
             DOCUMENT_PENDING.store(true, Ordering::Release);
@@ -1365,6 +1364,8 @@ pub async fn native_call(
                 inner.load_uri(&target_str);
             })
             .map_err(|e| format!("WebKitGTK 导航失败: {e}"))?;
+            // Only clear terminated flag after load_uri succeeds so a dead WebView is never falsely marked healthy.
+            BRIDGE_PROCESS_TERMINATED.store(false, Ordering::Release);
             Ok(json!({}))
         }
         "evaluate" => {

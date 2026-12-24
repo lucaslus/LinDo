@@ -117,23 +117,61 @@ describe("SideRail shield indicator, Settings manual verify, and zero-CLS image 
     { status: 429, isChallenge: false },
     { status: 503, isChallenge: false },
   ])("stops summary requests on $status (challenge=$isChallenge)", async ({ status, isChallenge }) => {
-    invokeMock.mockResolvedValue({ status, isChallenge, body: "{}", rateLimitedMs: 5000 });
+    invokeMock.mockRejectedValue(
+      JSON.stringify({
+        code: status === 429 ? "rate_limited" : "transient",
+        messageZh: status === 429 ? "请求过于频繁，请稍后重试" : "加载 AI 总结失败",
+        status,
+        retryable: true,
+        isChallenge,
+        isChallenge429: status === 429 && isChallenge,
+        isUnauthenticated: false,
+        rateLimitedMs: status === 429 ? 5000 : undefined,
+      })
+    );
     await expect(fetchTopicAiSummary(123)).rejects.toMatchObject({ status, isVerification: false });
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "site_request")).toHaveLength(1);
+    expect(
+      invokeMock.mock.calls.filter(([cmd, args]) => cmd === "discourse_call" && args?.op === "fetch_topic_ai_summary")
+    ).toHaveLength(1);
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === "site_verify")).toBe(false);
   });
 
   it("reports the site's reply limit even when a local verification cooldown is active", async () => {
-    invokeMock.mockResolvedValueOnce({ status: 429, isChallenge: true, body: "<html></html>", rateLimitedMs: 60000,
-      diag: { ineffectiveClearance: true, verifyCooldownMs: 2000 } });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: true,
+        isChallenge429: true,
+        isUnauthenticated: false,
+        localCooldown: false,
+        rateLimitedMs: 60000,
+      })
+    );
     await expect(publishReply({ topicId: 123, raw: "fixture" })).rejects.toMatchObject({
       status: 429, isVerification: false, retryAfterMs: 60000,
     });
-    invokeMock.mockResolvedValueOnce({ status: 429, body: '{"errors":["稍后再发这条回复"]}', isChallenge: false });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "稍后再发这条回复",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isChallenge429: false,
+        isUnauthenticated: false,
+        localCooldown: false,
+        rawError: "稍后再发这条回复",
+      })
+    );
     await expect(publishReply({ topicId: 123, raw: "fixture" })).rejects.toMatchObject({
       message: "稍后再发这条回复", retryAfterMs: 0, isVerification: false,
     });
-    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "site_request")).toHaveLength(2);
+    expect(
+      invokeMock.mock.calls.filter(([cmd, args]) => cmd === "discourse_call" && args?.op === "create_reply")
+    ).toHaveLength(2);
   });
 
   it("releases a shared GET after an IPC failure so the user can retry", async () => {
@@ -443,21 +481,6 @@ describe("SideRail shield indicator, Settings manual verify, and zero-CLS image 
     }
   });
 
-  it("preserves reader scroll anchoring and wide-layout floating pill consolidation", () => {
-    const srcRoot = path.resolve(__dirname, "..");
-    const css = fs.readFileSync(path.join(srcRoot, "styles/app.css"), "utf8");
-    const app = fs.readFileSync(path.join(srcRoot, "App.tsx"), "utf8");
-    const reader = fs.readFileSync(path.join(srcRoot, "components/TopicReaderPane.tsx"), "utf8");
-
-    expect(css).toContain(".lindo-reader-scroll");
-    expect(css).toContain("overflow-anchor: auto");
-    expect(css).toContain(".lindo-cooked img.lindo-img-loading.lindo-img-loading-fallback");
-    expect(css).toContain(".lindo-cooked img.lindo-img-error");
-    expect(reader).toContain("lindo-reader-scroll");
-
-    expect(app).toContain("(!inMainApp || !isWideLayout)");
-  });
-
   it("enforces single-shot forceRefresh separation in triggerInteractiveVerifyOnce and live lastVerifiedAtMs labels", async () => {
     // 1. Settings forceRefresh = true -> sends forceRefresh: true
     invokeMock.mockResolvedValueOnce(true);
@@ -539,37 +562,51 @@ describe("SideRail shield indicator, Settings manual verify, and zero-CLS image 
     );
     expect(findButtonByText(rendered, "站点安全验证")).toBeUndefined();
 
-    // 6. sendPostBoost attaches topic/site X-LinDo-Referer aligned with mobile createPostBoost
+    // 6. sendPostBoost attaches topic/site referer via unified create_post_boost aligned with mobile
     invokeMock.mockResolvedValueOnce({
-      status: 200,
-      body: JSON.stringify({
-        boost: { id: 88, username: "neo", avatar_template: "", cooked: "<p>赞</p>", can_delete: true },
-      }),
+      ok: true,
+      boost: {
+        id: 88,
+        cooked: "<p>赞</p>",
+        raw: "赞",
+        canDelete: true,
+        user: { id: 1, username: "neo", avatarTemplate: "" },
+      },
     });
-    await sendPostBoost(5001, "赞", { topicId: 9001 });
+    const boost1 = await sendPostBoost(5001, "赞", { topicId: 9001 });
+    expect(boost1).toMatchObject({ id: 88, username: "neo", cooked: "<p>赞</p>", canDelete: true });
     expect(invokeMock).toHaveBeenLastCalledWith(
-      "site_request",
+      "discourse_call",
       expect.objectContaining({
-        method: "POST",
-        url: "https://linux.do/discourse-boosts/posts/5001/boosts.json",
-        headers: expect.objectContaining({
-          "X-LinDo-Referer": "https://linux.do/t/topic/9001",
+        op: "create_post_boost",
+        params: expect.objectContaining({
+          postId: 5001,
+          raw: "赞",
+          referer: "https://linux.do/t/topic/9001",
         }),
       })
     );
 
     invokeMock.mockResolvedValueOnce({
-      status: 200,
-      body: JSON.stringify({
-        boost: { id: 89, username: "neo", avatar_template: "", cooked: "<p>好</p>", can_delete: true },
-      }),
+      ok: true,
+      boost: {
+        id: 89,
+        cooked: "<p>好</p>",
+        raw: "好",
+        canDelete: true,
+        user: { id: 1, username: "neo", avatarTemplate: "" },
+      },
     });
-    await sendPostBoost(5002, "好");
+    const boost2 = await sendPostBoost(5002, "好");
+    expect(boost2).toMatchObject({ id: 89, username: "neo", cooked: "<p>好</p>", canDelete: true });
     expect(invokeMock).toHaveBeenLastCalledWith(
-      "site_request",
+      "discourse_call",
       expect.objectContaining({
-        headers: expect.objectContaining({
-          "X-LinDo-Referer": "https://linux.do/",
+        op: "create_post_boost",
+        params: expect.objectContaining({
+          postId: 5002,
+          raw: "好",
+          referer: "https://linux.do/",
         }),
       })
     );

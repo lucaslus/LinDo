@@ -120,6 +120,7 @@ verify_android_so_exports() {
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync \
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeStartCore \
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeInvokeCore \
+    Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCancelCore \
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeRegisterWebViewExecutor \
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeSetForeground \
     Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyUiActivity \

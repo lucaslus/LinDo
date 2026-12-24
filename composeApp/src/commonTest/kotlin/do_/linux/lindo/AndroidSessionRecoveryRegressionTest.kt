@@ -334,21 +334,7 @@ class AndroidSessionRecoveryRegressionTest {
     }
 
     @Test fun explicitLogoutOn403OrEmptyCookieReadCannotReseedAndPreflightCannotDeny() {
-        val policy = AndroidVerificationEnginePolicy
-        assertFalse(policy.isTargetLogout(true, false, "csrf", true))
-        assertFalse(policy.isTargetLogout(true, false, "local", false))
-        assertFalse(policy.isTargetLogout(true, true, "target", true))
-        val header = policy.isTargetLogout(true, false, "target", true)
-        assertTrue(header)
-        for (status in listOf(200, 401, 403)) {
-            assertTrue(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", null, status, false, latestCookiesNonBlank = false))
-            assertFalse(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", "new", status, false, latestCookiesNonBlank = true))
-            assertFalse(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", null, status, true, latestCookiesNonBlank = false))
-        }
-        assertTrue(repo.noteBrowserSessionLoss("saved", auth.sessionGeneration, header))
+        assertTrue(repo.noteBrowserSessionLoss("saved", auth.sessionGeneration, true))
         assertFalse(repo.sessionReseedGuard.canRestore("saved", auth.sessionGeneration, forSessionProbe = true))
         CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=next")
         assertTrue(repo.noteBrowserSessionLoss("next", auth.sessionGeneration, true))

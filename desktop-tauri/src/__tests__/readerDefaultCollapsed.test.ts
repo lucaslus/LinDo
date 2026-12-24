@@ -54,24 +54,64 @@ async function boot(
           },
         };
       }
-      if (cmd === "site_request") {
-        const pathname = new URL(args.url).pathname;
-        if (pathname === "/latest.json") {
-          return { status: 200, body: JSON.stringify({ topic_list: { topics } }) };
-        }
-        const matched = topics.find((t) => pathname.startsWith(`/t/${t.id}`));
-        if (matched) {
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_topic_feed") {
           return {
-            status: 200,
-            body: JSON.stringify({
-              ...matched,
-              posts_count: 1,
-              post_stream: {
-                stream: [matched.id],
-                posts: [{ id: matched.id, post_number: 1, username: "reader", cooked: "<p>正文</p>" }],
-              },
-            }),
+            topics: topics.map((t) => ({
+              id: t.id,
+              title: t.title,
+              slug: "topic",
+              postsCount: 1,
+              replyCount: 0,
+              views: 10,
+              likeCount: 0,
+              highestPostNumber: 1,
+              unreadPosts: 0,
+              unseen: false,
+              pinned: false,
+              closed: false,
+              archived: false,
+              bookmarked: false,
+              hasAcceptedAnswer: false,
+              tags: [],
+              createdAt: "2026-12-20T00:00:00Z",
+              lastPostedAt: "2026-12-20T00:00:00Z",
+              originalPoster: { userId: 7, username: "reader", name: "reader", avatarTemplate: "" },
+            })),
+            hasMore: false,
           };
+        }
+        if (args?.op === "fetch_topic_detail") {
+          const matched = topics.find((t) => t.id === Number(args?.params?.topicId));
+          if (matched) {
+            return {
+              id: matched.id,
+              title: matched.title,
+              postsCount: 1,
+              highestPostNumber: 1,
+              stream: [matched.id],
+              posts: [
+                {
+                  id: matched.id,
+                  topicId: matched.id,
+                  postNumber: 1,
+                  username: "reader",
+                  displayUsername: "reader",
+                  cooked: "<p>正文</p>",
+                  createdAt: "2026-12-20T00:00:00Z",
+                },
+              ],
+            };
+          }
+        }
+        if (args?.op === "fetch_site_categories") {
+          return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+        }
+        if (args?.op === "fetch_notifications_page") {
+          return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        }
+        if (args?.op === "fetch_chat_channels") {
+          return { rawRoot: { direct_message_channels: [], public_channels: [] } };
         }
       }
       return {};

@@ -46,90 +46,6 @@ pub enum VerifyTicketOutcome {
     Absent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CleanIpProbeResult {
-    /// Navigation/document still committing (`native_loading || !site_dom_ready`) or transient eval/fetch abort (`status == 0`).
-    /// Caller may wait cleanly up to the tight settle cap (NEVER reload `/challenge`).
-    TransientRetry,
-    /// Confirmed HTTP 2xx from `/session/csrf.json` without `cf-mitigated: challenge`.
-    Clean200,
-    /// Definitive HTTP challenge/error (`status > 0` and either `cf-mitigated: challenge` or non-2xx).
-    DefinitiveBlocked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CleanIpSettleAction {
-    WaitNoReload,
-    Proceed { clean_ip_csrf_200_ok: bool },
-}
-
-pub const MAX_CLEAN_IP_SETTLE_TICKS: u32 = 16; // ~3.5s at 220ms/tick
-pub const MAX_CLEAN_IP_PROBE_ATTEMPTS: u32 = 3; // initial + at most 2 transient retries
-
-pub fn classify_clean_ip_xhr_response(status: u16, cf_mitigated: &str) -> CleanIpProbeResult {
-    if status == 0 {
-        CleanIpProbeResult::TransientRetry
-    } else if (200..300).contains(&status) && !cf_mitigated.eq_ignore_ascii_case("challenge") {
-        CleanIpProbeResult::Clean200
-    } else {
-        CleanIpProbeResult::DefinitiveBlocked
-    }
-}
-
-/// Bounded zero-reload WKWebView settle & clean-IP probe decision:
-/// - Waits (without reloading `/challenge`) while `!page_settled && settle_ticks < MAX_CLEAN_IP_SETTLE_TICKS`
-///   so macOS `decidePolicyForNavigationResponse` (`origin404` pushed mid-commit) does not race
-///   `WKHTTPCookieStore` cookie flush or abort `fetch('/session/csrf.json')` on `about:blank`.
-/// - Retries transient `status == 0` / eval-abort errors at most `MAX_CLEAN_IP_PROBE_ATTEMPTS - 1` times
-///   within the settle cap (still zero `/challenge` reloads).
-/// - Exits immediately on `Clean200` (`true`), `DefinitiveBlocked` (`false`), or cap exhaustion (`false`).
-pub fn decide_clean_ip_settle_action(
-    page_settled: bool,
-    settle_ticks: u32,
-    probe_result: Option<CleanIpProbeResult>,
-    probe_attempts: u32,
-) -> CleanIpSettleAction {
-    if !page_settled && settle_ticks < MAX_CLEAN_IP_SETTLE_TICKS {
-        return CleanIpSettleAction::WaitNoReload;
-    }
-    match probe_result {
-        Some(CleanIpProbeResult::Clean200) => CleanIpSettleAction::Proceed {
-            clean_ip_csrf_200_ok: true,
-        },
-        Some(CleanIpProbeResult::DefinitiveBlocked) => CleanIpSettleAction::Proceed {
-            clean_ip_csrf_200_ok: false,
-        },
-        Some(CleanIpProbeResult::TransientRetry) => {
-            if probe_attempts < MAX_CLEAN_IP_PROBE_ATTEMPTS
-                && settle_ticks < MAX_CLEAN_IP_SETTLE_TICKS
-            {
-                CleanIpSettleAction::WaitNoReload
-            } else {
-                CleanIpSettleAction::Proceed {
-                    clean_ip_csrf_200_ok: false,
-                }
-            }
-        }
-        None => CleanIpSettleAction::Proceed {
-            clean_ip_csrf_200_ok: false,
-        },
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForceRefreshOutcomeDecision {
-    /// Brand-new unchallenged `cf_clearance` minted -> PASS.
-    PassRotated,
-    /// Healthy existing `cf_clearance` reused (ONLY when `!effective_force_refresh && !had_challenged`) -> PASS.
-    PassExistingValid,
-    /// Cookie store empty after single purge + clean origin pass (for `force_refresh`, confirmed by `/session/csrf.json` 200 without `cf-mitigated: challenge`) -> PASS (zero-loop clean IP exit).
-    PassCleanIpNoCookie,
-    /// Perform at most ONE purge + navigate (strictly forbidden if `stale_purged_once` is already true).
-    PurgeOnceAndNavigate,
-    /// Stop cleanly without looping or reloading `/challenge`.
-    FailNoLoop,
-}
-
 /// Invariant 1: `force_refresh` is strictly manual-only and non-sticky.
 /// Non-Manual presentations (`Silent`, `Proactive`, `Pill`, `Blocking`) MUST ALWAYS clamp to `false`.
 pub fn effective_force_refresh(requested: VerifyPresentation, force_refresh: bool) -> bool {
@@ -145,47 +61,6 @@ pub fn strip_cf_cookies_preserving_session(raw_cookies: &str) -> String {
         .filter(|s| !s.is_empty() && !s.starts_with("cf_clearance="))
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-/// Pure anti-loop decision table for `/challenge` origin-pass evaluation:
-/// - Invariant 2: `PurgeOnceAndNavigate` is NEVER returned when `stale_purged_once` is already true.
-/// - Invariant 3: On clean IPs where Cloudflare issues no `cf_clearance` after purge, a confirmed
-///   non-challenge `/session/csrf.json` 200 OK exits cleanly as `PassCleanIpNoCookie` (zero loop).
-/// - Stale unchanged `cf_clearance` after purge NEVER falsely passes (`FailNoLoop`).
-pub fn evaluate_force_refresh_decision(
-    ticket_outcome: VerifyTicketOutcome,
-    effective_force_refresh: bool,
-    had_challenged_before_verify: bool,
-    stale_purged_once: bool,
-    clean_ip_csrf_200_ok: bool,
-    _is_silent_or_proactive: bool,
-) -> ForceRefreshOutcomeDecision {
-    match ticket_outcome {
-        VerifyTicketOutcome::Rotated => ForceRefreshOutcomeDecision::PassRotated,
-        VerifyTicketOutcome::ExistingValid => {
-            if effective_force_refresh || had_challenged_before_verify {
-                ForceRefreshOutcomeDecision::FailNoLoop
-            } else {
-                ForceRefreshOutcomeDecision::PassExistingValid
-            }
-        }
-        VerifyTicketOutcome::StaleUnchallenged404 => {
-            if !stale_purged_once {
-                ForceRefreshOutcomeDecision::PurgeOnceAndNavigate
-            } else {
-                ForceRefreshOutcomeDecision::FailNoLoop
-            }
-        }
-        VerifyTicketOutcome::Absent => {
-            if had_challenged_before_verify && !stale_purged_once {
-                ForceRefreshOutcomeDecision::PurgeOnceAndNavigate
-            } else if clean_ip_csrf_200_ok {
-                ForceRefreshOutcomeDecision::PassCleanIpNoCookie
-            } else {
-                ForceRefreshOutcomeDecision::FailNoLoop
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -226,10 +101,28 @@ impl CfClearanceAuthority {
         auth
     }
 
+    pub fn challenged_values(&self) -> &VecDeque<String> {
+        &self.challenged_values
+    }
+
+    pub fn hard_challenged_values(&self) -> &VecDeque<String> {
+        &self.hard_challenged_values
+    }
+
+    pub fn challenged_last(&self) -> Option<&str> {
+        self.challenged_values.back().map(String::as_str).or(self.last_challenged.as_deref())
+    }
+
+    pub fn clear_incumbent(&mut self) {
+        self.incumbent = None;
+        self.updated_at_ms = 0;
+    }
+
     pub fn is_challenged(&self, value: &str) -> bool {
         let trimmed = value.trim();
         !trimmed.is_empty()
             && (self.challenged_values.iter().any(|v| v == trimmed)
+                || self.hard_challenged_values.iter().any(|v| v == trimmed)
                 || self.last_challenged.as_deref() == Some(trimmed))
     }
 
@@ -297,6 +190,47 @@ impl CfClearanceAuthority {
         self.last_verify_rotated_value = Some(trimmed.to_string());
         self.last_verify_rotated_at_ms = now_ms;
         self.confirm_healthy(trimmed, now_ms);
+    }
+
+    /// Authoritative active-verify rotation commit (used by host-verified clearance events):
+    /// rehabilitates ONLY `value` from any prior challenged blacklist and preserves its original
+    /// issue timestamp (`issue_updated_at_ms` / incumbent / challenged-history) so 11h natural
+    /// rotation age stays accurate while arming the 30s fresh-rotation window at `now_ms`.
+    pub fn note_verify_rotated_with_issue_ts(
+        &mut self,
+        value: &str,
+        now_ms: u64,
+        issue_updated_at_ms: Option<u64>,
+    ) {
+        let clean = value.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.challenged_values.retain(|v| v != clean);
+        self.hard_challenged_values.retain(|v| v != clean);
+        if self.last_challenged.as_deref() == Some(clean) {
+            self.last_challenged = self.challenged_values.back().cloned();
+        }
+        let known_challenged_ts = self
+            .challenged_issue_timestamps
+            .iter()
+            .find(|(v, _)| v == clean)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(0);
+        self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+        let prev_same_incumbent = self.incumbent.as_deref() == Some(clean);
+        self.last_verify_rotated_value = Some(clean.to_string());
+        self.last_verify_rotated_at_ms = now_ms;
+        self.incumbent = Some(clean.to_string());
+        if let Some(ts) = issue_updated_at_ms.filter(|&t| t > 0) {
+            self.updated_at_ms = ts;
+        } else if prev_same_incumbent && self.updated_at_ms > 0 {
+            // Preserve existing incumbent's original issue timestamp.
+        } else if known_challenged_ts > 0 {
+            self.updated_at_ms = known_challenged_ts;
+        } else {
+            self.updated_at_ms = now_ms;
+        }
     }
 
     pub fn is_freshly_rotated_within(&self, value: &str, max_age_ms: u64, now_ms: u64) -> bool {
@@ -375,13 +309,16 @@ impl CfClearanceAuthority {
             }
             self.challenged_values.retain(|v| v != &dead);
             self.challenged_values.push_back(dead.clone());
+            while self.challenged_values.len() > 4 {
+                self.challenged_values.pop_front();
+            }
             if !soft_429 {
+                // Keep hard-challenged tickets in an independent bounded queue so 4 subsequent
+                // soft-429 tickets can never evict an active hard-challenge marker.
                 self.hard_challenged_values.retain(|v| v != &dead);
                 self.hard_challenged_values.push_back(dead.clone());
-            }
-            while self.challenged_values.len() > 4 {
-                if let Some(oldest) = self.challenged_values.pop_front() {
-                    self.hard_challenged_values.retain(|v| v != &oldest);
+                while self.hard_challenged_values.len() > 4 {
+                    self.hard_challenged_values.pop_front();
                 }
             }
             self.last_challenged = Some(dead);
@@ -394,25 +331,42 @@ impl CfClearanceAuthority {
         now_ms: u64,
     ) -> bool {
         let clean = healthy_value.unwrap_or("").trim();
-        if !self.hard_challenged_values.is_empty()
-            || (!clean.is_empty() && self.is_hard_challenged(clean))
-        {
+        // Never blindly clear the soft-challenged queue when no confirmed healthy ticket is supplied.
+        if clean.is_empty() {
             return false;
         }
-        let had_soft = !self.challenged_values.is_empty() || self.last_challenged.is_some();
-        if !had_soft {
+        // Only block rehabilitation when `clean` ITSELF was hard-challenged — an unrelated
+        // older hard-challenged ticket in `hard_challenged_values` must never block a newer
+        // rotated ticket from recovering after a transient soft-429.
+        if self.is_hard_challenged(clean) {
             return false;
         }
-        self.challenged_values.clear();
-        self.last_challenged = None;
-        if !clean.is_empty() {
-            let saved_ts = self
-                .challenged_issue_timestamps
-                .iter()
-                .find(|(v, _)| v == clean)
-                .map(|(_, ts)| *ts)
-                .unwrap_or(0);
-            self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+        let was_soft = self.challenged_values.iter().any(|v| v == clean)
+            || self.last_challenged.as_deref() == Some(clean);
+        if !was_soft {
+            return false;
+        }
+        self.challenged_values.retain(|v| v != clean);
+        if self.last_challenged.as_deref() == Some(clean) {
+            self.last_challenged = self.challenged_values.back().cloned();
+        }
+        let saved_ts = self
+            .challenged_issue_timestamps
+            .iter()
+            .find(|(v, _)| v == clean)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(0);
+        self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
+        // Only restore `clean` as the active incumbent if there isn't already a newer healthy
+        // incumbent; otherwise rehabilitating an older soft-429 ticket would roll back a freshly
+        // rotated healthy ticket and its issue timestamp.
+        let should_restore_incumbent = self.incumbent.is_none()
+            || self.incumbent.as_deref() == Some(clean)
+            || self
+                .incumbent
+                .as_deref()
+                .is_some_and(|inc| self.is_challenged(inc));
+        if should_restore_incumbent {
             self.incumbent = Some(clean.to_string());
             if saved_ts > 0 {
                 self.updated_at_ms = saved_ts;
@@ -729,10 +683,6 @@ impl VerifyPresentation {
     pub fn allows_panel_ui(self) -> bool {
         self >= Self::Blocking
     }
-
-    pub fn allows_ui(self) -> bool {
-        self.allows_panel_ui()
-    }
 }
 
 // ============================================================================
@@ -801,83 +751,6 @@ impl Cf429AdaptiveClassifier {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RotatedXhrProbeOutcome {
-    ConfirmedPass,
-    AdoptRotatedUnderRateLimit,
-    TransientAbortRetryable,
-    RejectMarkChallenged,
-    RejectDoNotRepoll,
-}
-
-/// Evaluates same-origin `/session/csrf.json` XHR probe outcome for a rotated `cf_clearance` candidate
-/// (100% isomorphic with Android `ManualForceRefreshPolicy::evaluateRotatedXhrProbe`):
-/// - `200..=299` without challenge -> `ConfirmedPass`;
-/// - `0` (navigation/network abort) -> `TransientAbortRetryable`;
-/// - `429` (rate limit, even with `cf-mitigated: challenge`):
-///   - first hit (`transient_retry_count < max_transient_retries`) -> `TransientAbortRetryable`;
-///   - after retry when `candidate_rotated && candidate_post_challenge_navs >= 1` -> `AdoptRotatedUnderRateLimit` (NEVER blacklist!);
-///   - otherwise -> `RejectDoNotRepoll` (NEVER `RejectMarkChallenged`!);
-/// - `500..=599`: retry once, then `RejectDoNotRepoll` (NEVER `RejectMarkChallenged`!);
-/// - `403` (or non-429/non-5xx challenge) -> `RejectMarkChallenged`.
-pub fn evaluate_rotated_xhr_probe(
-    status: u16,
-    challenged: bool,
-    candidate_rotated: bool,
-    candidate_post_challenge_navs: u32,
-    transient_retry_count: u32,
-    max_transient_retries: u32,
-) -> RotatedXhrProbeOutcome {
-    if (200..300).contains(&status) && !challenged {
-        RotatedXhrProbeOutcome::ConfirmedPass
-    } else if status == 0 {
-        RotatedXhrProbeOutcome::TransientAbortRetryable
-    } else if status == 429 {
-        if transient_retry_count < max_transient_retries {
-            RotatedXhrProbeOutcome::TransientAbortRetryable
-        } else if candidate_rotated && candidate_post_challenge_navs >= 1 {
-            RotatedXhrProbeOutcome::AdoptRotatedUnderRateLimit
-        } else {
-            RotatedXhrProbeOutcome::RejectDoNotRepoll
-        }
-    } else if (500..600).contains(&status) {
-        if transient_retry_count < max_transient_retries {
-            RotatedXhrProbeOutcome::TransientAbortRetryable
-        } else {
-            RotatedXhrProbeOutcome::RejectDoNotRepoll
-        }
-    } else if status == 403 || challenged {
-        RotatedXhrProbeOutcome::RejectMarkChallenged
-    } else {
-        RotatedXhrProbeOutcome::RejectDoNotRepoll
-    }
-}
-
-/// Holds the post-Turnstile confirmation mask across macOS/Windows/Linux when `/challenge`
-/// re-renders a secondary challenge page after Turnstile form submission (`post_challenge_navs >= 1`)
-/// while the WebView cookie store flushes the rotated `cf_clearance` or `/session/csrf.json` XHR settles.
-pub fn should_hold_post_challenge_confirm_mask(
-    post_challenge_navs: u32,
-    elapsed_since_nav_ms: u64,
-    document_ready: bool,
-    elapsed_since_doc_ready_ms: u64,
-    has_unfailed_rotated_candidate: bool,
-) -> bool {
-    if post_challenge_navs < 1 {
-        return false;
-    }
-    if elapsed_since_nav_ms >= 4_500 {
-        return false;
-    }
-    if !document_ready {
-        return true;
-    }
-    if elapsed_since_doc_ready_ms < 650 {
-        return true;
-    }
-    has_unfailed_rotated_candidate
 }
 
 /// Returns `(should_continue_waiting, should_clear_expected_nonce)` for in-window navigation
@@ -3380,7 +3253,8 @@ mod tests {
         assert!(auth.has_healthy_incumbent());
         assert_eq!(auth.updated_at_ms, issued_ms);
 
-        // Hard challenge (403/503) MUST NEVER rehabilitate on 2xx
+        // Hard challenge (403/503) MUST NEVER rehabilitate on 2xx; empty healthy value also refuses
+        assert!(!auth.rehabilitate_soft_429_if_confirmed(None, issued_ms + 90_000));
         auth.note_challenged(Some("cf_ticket_1"));
         assert!(auth.is_hard_challenged("cf_ticket_1"));
         assert!(!auth.rehabilitate_soft_429_if_confirmed(
@@ -3389,6 +3263,37 @@ mod tests {
         ));
         assert!(auth.is_challenged("cf_ticket_1"));
         assert!(!auth.has_healthy_incumbent());
+
+        // Four subsequent soft-429 tickets MUST NOT evict the earlier hard-challenge marker,
+        // while an unrelated soft-429 ticket (`cf_soft_5`) CAN still rehabilitate on its own 2xx
+        // without un-marking `cf_ticket_1`.
+        for idx in 2..=5 {
+            auth.note_challenged_soft_429(Some(&format!("cf_soft_{idx}")));
+        }
+        assert!(auth.is_hard_challenged("cf_ticket_1"));
+        assert!(auth.is_challenged("cf_ticket_1"));
+        assert!(!auth.rehabilitate_soft_429_if_confirmed(
+            Some("cf_ticket_1"),
+            issued_ms + 180_000
+        ));
+        assert!(auth.rehabilitate_soft_429_if_confirmed(
+            Some("cf_soft_5"),
+            issued_ms + 180_000
+        ));
+        assert!(auth.is_hard_challenged("cf_ticket_1"));
+        assert!(auth.is_challenged("cf_ticket_1"));
+        assert!(!auth.is_challenged("cf_soft_5"));
+
+        // Rehabilitating an older soft-429 ticket MUST NOT roll back a newer healthy incumbent
+        // or its timestamp.
+        auth.confirm_healthy("cf_newer_healthy", issued_ms + 240_000);
+        assert!(auth.rehabilitate_soft_429_if_confirmed(
+            Some("cf_soft_4"),
+            issued_ms + 250_000
+        ));
+        assert!(!auth.is_challenged("cf_soft_4"));
+        assert_eq!(auth.incumbent.as_deref(), Some("cf_newer_healthy"));
+        assert_eq!(auth.updated_at_ms, issued_ms + 240_000);
     }
 
     #[test]
@@ -3413,58 +3318,6 @@ mod tests {
         assert!(stripped.contains("_forum_session=sess_xyz"));
         assert!(stripped.contains("__cf_bm=bm_abc"));
         assert!(!stripped.contains("cf_clearance="));
-    }
-
-    #[test]
-    fn force_refresh_enforces_single_purge_clean_ip_exit_and_rejects_stale_cookie() {
-        let mut auth = CfClearanceAuthority::default();
-        auth.confirm_healthy("cf_old", 1_700_000_000_000);
-        let mut stale_cf = std::collections::HashSet::new();
-        stale_cf.insert("cf_old".to_string());
-
-        // 1. After single pre-navigate purge (`stale_purged_once = true`), brand-new cookie -> PassRotated
-        let rotated = auth.evaluate_verify_outcome(
-            &stale_cf,
-            &["cf_new_fresh".to_string()],
-            true, // require_fresh = had_challenged || effective_force_refresh
-            true,
-        );
-        assert_eq!(rotated, VerifyTicketOutcome::Rotated);
-        assert_eq!(
-            evaluate_force_refresh_decision(rotated, true, false, true, false, false),
-            ForceRefreshOutcomeDecision::PassRotated
-        );
-
-        // 2. Clean-IP zero-loop exit: cookie store empty after purge AND `/session/csrf.json` returns 200 OK -> PassCleanIpNoCookie (NEVER loops or reloads!)
-        let absent = auth.evaluate_verify_outcome(&stale_cf, &[], true, true);
-        assert_eq!(absent, VerifyTicketOutcome::Absent);
-        assert_eq!(
-            evaluate_force_refresh_decision(absent, true, false, true, true, false),
-            ForceRefreshOutcomeDecision::PassCleanIpNoCookie
-        );
-
-        // 3. Clean-IP probe still challenged (`clean_ip_csrf_200_ok = false`) after purge -> FailNoLoop (zero infinite reload!)
-        assert_eq!(
-            evaluate_force_refresh_decision(absent, true, false, true, false, false),
-            ForceRefreshOutcomeDecision::FailNoLoop
-        );
-
-        // 4. Stale unchanged `cf_old` somehow persisted after purge -> StaleUnchallenged404 + FailNoLoop (never falsely accepted, never purged a second time!)
-        let stale_unchanged =
-            auth.evaluate_verify_outcome(&stale_cf, &["cf_old".to_string()], true, true);
-        assert_eq!(stale_unchanged, VerifyTicketOutcome::StaleUnchallenged404);
-        assert_eq!(
-            evaluate_force_refresh_decision(stale_unchanged, true, false, true, true, false),
-            ForceRefreshOutcomeDecision::FailNoLoop
-        );
-
-        // 5. Reactive non-force verify with healthy existing cookie -> PassExistingValid
-        let healthy = auth.evaluate_verify_outcome(&stale_cf, &["cf_old".to_string()], false, true);
-        assert_eq!(healthy, VerifyTicketOutcome::ExistingValid);
-        assert_eq!(
-            evaluate_force_refresh_decision(healthy, false, false, false, false, false),
-            ForceRefreshOutcomeDecision::PassExistingValid
-        );
     }
 
     #[test]
@@ -3521,86 +3374,6 @@ mod tests {
     }
 
     #[test]
-    fn clean_ip_probe_settle_handles_webkit_commit_race_transient_and_definitive_outcomes() {
-        // 1. Response classifier separates transient abort (status=0) from Clean200 and DefinitiveBlocked
-        assert_eq!(
-            classify_clean_ip_xhr_response(0, ""),
-            CleanIpProbeResult::TransientRetry
-        );
-        assert_eq!(
-            classify_clean_ip_xhr_response(200, ""),
-            CleanIpProbeResult::Clean200
-        );
-        assert_eq!(
-            classify_clean_ip_xhr_response(200, "challenge"),
-            CleanIpProbeResult::DefinitiveBlocked
-        );
-        assert_eq!(
-            classify_clean_ip_xhr_response(403, "challenge"),
-            CleanIpProbeResult::DefinitiveBlocked
-        );
-        assert_eq!(
-            classify_clean_ip_xhr_response(403, ""),
-            CleanIpProbeResult::DefinitiveBlocked
-        );
-
-        // 2. While WKWebView is still mid-commit (`!page_settled`), wait cleanly without reloading `/challenge`
-        assert_eq!(
-            decide_clean_ip_settle_action(false, 1, None, 0),
-            CleanIpSettleAction::WaitNoReload
-        );
-        assert_eq!(
-            decide_clean_ip_settle_action(false, MAX_CLEAN_IP_SETTLE_TICKS - 1, None, 0),
-            CleanIpSettleAction::WaitNoReload
-        );
-        // Bounded cap: if document never settles after MAX_CLEAN_IP_SETTLE_TICKS, exit cleanly (false -> FailNoLoop)
-        assert_eq!(
-            decide_clean_ip_settle_action(false, MAX_CLEAN_IP_SETTLE_TICKS, None, 0),
-            CleanIpSettleAction::Proceed {
-                clean_ip_csrf_200_ok: false
-            }
-        );
-
-        // 3. Once settled, transient nav/eval abort (`status=0`) retries within tight attempt cap without reload
-        assert_eq!(
-            decide_clean_ip_settle_action(true, 2, Some(CleanIpProbeResult::TransientRetry), 1),
-            CleanIpSettleAction::WaitNoReload
-        );
-        assert_eq!(
-            decide_clean_ip_settle_action(true, 3, Some(CleanIpProbeResult::TransientRetry), 2),
-            CleanIpSettleAction::WaitNoReload
-        );
-        // At MAX_CLEAN_IP_PROBE_ATTEMPTS -> bounded exit (no infinite loop!)
-        assert_eq!(
-            decide_clean_ip_settle_action(
-                true,
-                4,
-                Some(CleanIpProbeResult::TransientRetry),
-                MAX_CLEAN_IP_PROBE_ATTEMPTS
-            ),
-            CleanIpSettleAction::Proceed {
-                clean_ip_csrf_200_ok: false
-            }
-        );
-
-        // 4. Clean 200 immediately proceeds as `true` -> PassCleanIpNoCookie
-        assert_eq!(
-            decide_clean_ip_settle_action(true, 2, Some(CleanIpProbeResult::Clean200), 1),
-            CleanIpSettleAction::Proceed {
-                clean_ip_csrf_200_ok: true
-            }
-        );
-
-        // 5. Definitive 403/challenge immediately proceeds as `false` -> FailNoLoop (zero retries!)
-        assert_eq!(
-            decide_clean_ip_settle_action(true, 2, Some(CleanIpProbeResult::DefinitiveBlocked), 1),
-            CleanIpSettleAction::Proceed {
-                clean_ip_csrf_200_ok: false
-            }
-        );
-    }
-
-    #[test]
     fn simultaneous_reservations_stagger_only_the_queued_tail() {
         let now = Instant::now();
         let mut pacer = SlidingWindowPacer::new(6, Duration::from_secs(3));
@@ -3649,21 +3422,6 @@ mod tests {
     }
 
     #[test]
-    fn post_challenge_confirm_mask_holds_across_slow_commit_and_rotated_candidate_with_hard_cap() {
-        assert!(!should_hold_post_challenge_confirm_mask(0, 50, false, 0, true));
-        // Slow VPN navigation not yet committed at 1.1s -> hold mask
-        assert!(should_hold_post_challenge_confirm_mask(1, 1_100, false, 0, false));
-        // Just committed 40ms ago after 1.1s navigation -> 650ms post-commit settle holds mask
-        assert!(should_hold_post_challenge_confirm_mask(1, 1_140, true, 40, false));
-        // Settled >650ms with rotated candidate awaiting XHR -> hold mask
-        assert!(should_hold_post_challenge_confirm_mask(1, 1_900, true, 800, true));
-        // Settled >650ms with NO candidate -> release mask so genuine re-challenge is interactive
-        assert!(!should_hold_post_challenge_confirm_mask(1, 1_900, true, 800, false));
-        // Hard 4.5s cap prevents permanent mask stall
-        assert!(!should_hold_post_challenge_confirm_mask(1, 4_600, true, 3_500, true));
-    }
-
-    #[test]
     fn non_force_absent_ticket_requires_csrf_200_and_freshly_rotated_30s_guard_matches_mobile() {
         let mut auth = CfClearanceAuthority::default();
         // Cold-boot / select_winner must NOT mark a cookie as freshly rotated in active verify
@@ -3680,32 +3438,6 @@ mod tests {
         // Challenging the ticket immediately revokes 30s rotation protection
         auth.note_challenged(Some("cf_live_rot"));
         assert!(!auth.is_freshly_rotated_within("cf_live_rot", 30_000, 23_000));
-
-        // Passive verify (`effective_force_refresh = false`) hitting bare `/challenge` 404 (`Absent`) after pre-purge:
-        // MUST fail when `/session/csrf.json` is not 200 OK (no zero-ticket false pass!)
-        assert_eq!(
-            evaluate_force_refresh_decision(
-                VerifyTicketOutcome::Absent,
-                false,
-                true,
-                true,
-                false,
-                false
-            ),
-            ForceRefreshOutcomeDecision::FailNoLoop
-        );
-        // Only passes when `/session/csrf.json` is confirmed 200 OK
-        assert_eq!(
-            evaluate_force_refresh_decision(
-                VerifyTicketOutcome::Absent,
-                false,
-                true,
-                true,
-                true,
-                false
-            ),
-            ForceRefreshOutcomeDecision::PassCleanIpNoCookie
-        );
     }
 
     #[test]
@@ -3796,10 +3528,6 @@ mod tests {
         let stale: std::collections::HashSet<String> = ["cf_rot_1".to_string()].into_iter().collect();
         let outcome_35s = auth.evaluate_verify_outcome(&stale, &["cf_rot_1".to_string()], true, true);
         assert_eq!(outcome_35s, VerifyTicketOutcome::StaleUnchallenged404);
-        assert_eq!(
-            evaluate_force_refresh_decision(outcome_35s, false, true, false, false, false),
-            ForceRefreshOutcomeDecision::PurgeOnceAndNavigate
-        );
     }
 
     #[test]
@@ -3900,48 +3628,6 @@ mod tests {
             coord.join_or_start(VerifyPresentation::Blocking, t0 + Duration::from_secs(17), false),
             VerifyJoin::Leader { round: 3, .. }
         ));
-    }
-    #[test]
-    fn v1124_rotated_xhr_probe_never_blacklists_429_or_5xx_and_adopts_post_submit_429() {
-        // 1. 200 OK without challenge -> ConfirmedPass
-        assert_eq!(
-            evaluate_rotated_xhr_probe(200, false, true, 1, 0, 1),
-            RotatedXhrProbeOutcome::ConfirmedPass
-        );
-        // 2. 429 with cf-mitigated: challenge on 1st attempt -> TransientAbortRetryable (1.5s backoff)
-        assert_eq!(
-            evaluate_rotated_xhr_probe(429, true, true, 1, 0, 1),
-            RotatedXhrProbeOutcome::TransientAbortRetryable
-        );
-        // 3. 429 with cf-mitigated: challenge on 2nd attempt after post-Turnstile submit redirect (navs >= 1)
-        //    -> AdoptRotatedUnderRateLimit (NEVER blacklist brand-new rotated cf_clearance!)
-        assert_eq!(
-            evaluate_rotated_xhr_probe(429, true, true, 1, 1, 1),
-            RotatedXhrProbeOutcome::AdoptRotatedUnderRateLimit
-        );
-        // 4. 429 before Turnstile submit redirect (navs == 0) after retry -> RejectDoNotRepoll (still NOT RejectMarkChallenged!)
-        assert_eq!(
-            evaluate_rotated_xhr_probe(429, true, true, 0, 1, 1),
-            RotatedXhrProbeOutcome::RejectDoNotRepoll
-        );
-        // 5. 502 / 503 transient 5xx -> retry once, then RejectDoNotRepoll (never RejectMarkChallenged!)
-        assert_eq!(
-            evaluate_rotated_xhr_probe(502, false, true, 1, 0, 1),
-            RotatedXhrProbeOutcome::TransientAbortRetryable
-        );
-        assert_eq!(
-            evaluate_rotated_xhr_probe(503, true, true, 1, 1, 1),
-            RotatedXhrProbeOutcome::RejectDoNotRepoll
-        );
-        // 6. Genuine 403 -> RejectMarkChallenged immediately
-        assert_eq!(
-            evaluate_rotated_xhr_probe(403, true, true, 1, 0, 1),
-            RotatedXhrProbeOutcome::RejectMarkChallenged
-        );
-        // 8. Post-challenge mask holds across 1.5s 429/5xx backoff while candidate is unfailed,
-        //    and releases promptly (>650ms doc settle) once 403 rejects the candidate so 1st retry shield is never deadlocked!
-        assert!(should_hold_post_challenge_confirm_mask(1, 1_800, true, 1_600, true));
-        assert!(!should_hold_post_challenge_confirm_mask(1, 900, true, 750, false));
     }
 
     #[test]

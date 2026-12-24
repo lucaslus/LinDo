@@ -16,13 +16,52 @@ it.each([429, 200])("loads badge metadata in the background only after a valid p
   mockWindows("main");
   const reads: string[] = [];
   mockIPC((command, args: any) => {
-    if (command !== "site_request") return {};
-    if (args.url.includes("/user-badges/")) {
-      reads.push("badges:" + args.headers?.["Discourse-Background"]);
-      return { status: 503, body: "not available" };
+    if (command !== "discourse_call") return {};
+    if (args.op === "fetch_user_badges") {
+      reads.push("badges:" + args.params?.background);
+      return Promise.reject(JSON.stringify({
+        code: "transient",
+        messageZh: "加载用户徽章失败",
+        status: 503,
+        retryable: true,
+        isChallenge: false,
+        isUnauthenticated: false,
+      }));
     }
-    reads.push("profile");
-    return { status, body: JSON.stringify({user: {username: "reader"}}), isChallenge: status === 429 };
+    if (args.op === "fetch_user_preferences") {
+      reads.push("profile");
+      if (status === 429) {
+        return Promise.reject(JSON.stringify({
+          code: "rate_limited",
+          messageZh: "请求过于频繁，请稍后重试",
+          status: 429,
+          retryable: true,
+          isChallenge: true,
+          isChallenge429: true,
+          isUnauthenticated: false,
+        }));
+      }
+      return {
+        username: "reader",
+        options: {},
+        canEditBio: false,
+        displayName: "",
+        email: "",
+        bioRaw: "",
+        title: "",
+        location: "",
+        website: "",
+        trustLevel: 1,
+        createdAtText: "",
+        twoFactorEnabled: null,
+        hideProfileAndPresence: false,
+        allowPrivateMessages: true,
+        activeDeviceCount: null,
+        associatedAccounts: [],
+        availableTitles: [],
+      };
+    }
+    return {};
   });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
@@ -44,6 +83,18 @@ it("does not request history, read receipts or verification for each incoming ch
   mockWindows("main");
   const calls: string[] = [];
   mockIPC((command, args: any) => {
+    if (command === "discourse_call") {
+      calls.push(`${args.op}:${args.params?.channelId ?? ""}`);
+      return Promise.reject(JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: true,
+        isChallenge429: true,
+        isUnauthenticated: false,
+      }));
+    }
     if (command === "site_request") {
       calls.push(args.method + " " + new URL(args.url).pathname);
       return { status: 429, body: '{"errors":["busy"]}', isChallenge: true };
@@ -60,7 +111,7 @@ it("does not request history, read receipts or verification for each incoming ch
         updates: { 7: seq }, onWeb: vi.fn(),
       })));
     }
-    expect(calls).toEqual(["GET /chat/api/channels/7/messages"]);
+    expect(calls).toEqual(["fetch_chat_history:7"]);
     expect(host.querySelector(".chat-history")?.textContent).toContain("重新加载");
     expect(host.querySelector(".chat-history button.primary:not(:disabled)")).toBeNull();
   } finally {
@@ -121,16 +172,51 @@ it.each(["chat", "profile"] as const)(
     const writes: any[] = [];
     mockWindows("main");
     mockIPC((command, args: any) => {
-      if (command !== "site_request") return {};
-      if (args.method !== "GET") {
-        writes.push([new URL(args.url).pathname, args.method, args.form]);
-        return { status: 429, body: '{"errors":["slow down"]}', isChallenge: true };
+      if (command !== "discourse_call") return {};
+      if (args.op === "fetch_chat_history") {
+        return { rawRoot: { messages: [{ id: 1, message: "上一条" }] } };
       }
-      const body =
-        page === "chat"
-          ? { messages: [{ id: 1, message: "上一条" }] }
-          : { user: { username: "me", name: "Me", user_option: { email_level: 1 } } };
-      return { status: 200, body: JSON.stringify(body) };
+      if (args.op === "fetch_user_preferences") {
+        return {
+          username: "me",
+          displayName: "Me",
+          canEditBio: false,
+          options: { email_level: 1 },
+          email: "",
+          bioRaw: "",
+          title: "",
+          location: "",
+          website: "",
+          trustLevel: 1,
+          createdAtText: "",
+          twoFactorEnabled: null,
+          hideProfileAndPresence: false,
+          allowPrivateMessages: true,
+          activeDeviceCount: null,
+          associatedAccounts: [],
+          availableTitles: [],
+        };
+      }
+      if (args.op === "fetch_user_badges") {
+        return { badges: [], rawBadges: [], rawUserBadges: [] };
+      }
+      if (args.op === "send_chat_message" || args.op === "update_user_profile") {
+        const cleanParams = Object.fromEntries(
+          Object.entries(args.params || {}).filter(([k, v]) => k !== "scope" && v !== undefined)
+        );
+        writes.push([args.op, cleanParams]);
+        return Promise.reject(JSON.stringify({
+          code: "rate_limited",
+          messageZh: "操作过于频繁，请稍后再试",
+          status: 429,
+          retryable: true,
+          isChallenge: true,
+          isChallenge429: true,
+          isUnauthenticated: false,
+          rawError: "slow down",
+        }));
+      }
+      return {};
     });
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
@@ -155,8 +241,8 @@ it.each(["chat", "profile"] as const)(
       expect(field.value).toBe("修改内容");
       expect(writes).toEqual([
         page === "chat"
-          ? ["/chat/7.json", "POST", { message: "修改内容" }]
-          : ["/u/me.json", "PUT", { name: "修改内容" }],
+          ? ["send_chat_message", { channelId: 7, message: "修改内容", replyToId: null, uploadId: null }]
+          : ["update_user_profile", { username: "me", displayName: "修改内容", options: {} }],
       ]);
     } finally {
       await act(async () => root.unmount());

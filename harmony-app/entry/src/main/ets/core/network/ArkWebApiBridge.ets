@@ -10,39 +10,18 @@ import { LindoDiscourseClient, DiscourseCallResult } from './LindoDiscourseClien
 import { HarmonyLindoWebViewHost } from './HarmonyLindoWebViewHost';
 import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
 import {
-  AttemptBudget,
   BackgroundChallengeDecision,
   BackgroundChallengeTracker,
   ForegroundChallenge429Result,
   NetworkPolicyEngine,
-  PriorityPermit,
-  RequestPriority,
   challengeReadKey,
   isPassiveBackgroundPollUrl
 } from './NetworkPolicyEngine';
 import { sha256Hex } from './NetworkHistory';
 import {
-  BridgeHttpRequestConfig,
   BridgeHttpResponse,
-  BridgeTimeoutBudget,
-  ClearanceSettleTracker,
-  FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS,
-  POST_CHALLENGE_SETTLE_404_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_MAX_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_POLL_MS,
-  POST_CHALLENGE_SETTLE_WINDOW_MS,
-  WebBridgeContract,
-  describeCircuitBreakerRecovery
+  WebBridgeContract
 } from './WebBridgeContract';
-
-export {
-  ClearanceSettleTracker,
-  FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS,
-  POST_CHALLENGE_SETTLE_404_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_MAX_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_POLL_MS,
-  POST_CHALLENGE_SETTLE_WINDOW_MS
-};
 
 interface DispatchOptions {
   singleAttempt?: boolean;
@@ -101,110 +80,8 @@ export class SvgWebRasterOutcome {
 }
 
 export type ChallengeLoopNetworkEnv = 'side_router_fake_ip' | 'local_vpn' | 'system_proxy' | 'direct';
-export type ChallengeRejectionAction = 'none' | 'circuit_break';
 
 export const VERIFY_LOOP_GUIDE_URL: string = 'https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop';
-
-class VerifyTraceHit {
-  id: string;
-  window: number;
-  at: number;
-
-  constructor(id: string, window: number, at: number) {
-    this.id = id;
-    this.window = window;
-    this.at = at;
-  }
-}
-
-class VerificationReadTrace {
-  private pending: Map<string, VerifyTraceHit> = new Map<string, VerifyTraceHit>();
-  private static readonly RETENTION_MS: number = 10 * 60_000;
-  private static readonly RAY_RE: RegExp = /^[a-fA-F0-9]{12,24}(?:-[A-Za-z0-9]{2,8})?$/;
-
-  recentForegroundRequests(now: number): string[] {
-    const out: string[] = [];
-    this.pending.forEach((hit: VerifyTraceHit, key: string) => {
-      if (!key.startsWith('bg:') && now - hit.at <= VerificationReadTrace.RETENTION_MS) {
-        out.push(hit.id);
-      }
-    });
-    return out.length > 4 ? out.slice(out.length - 4) : out;
-  }
-
-  observe(
-    url: string,
-    background: boolean,
-    id: string,
-    window: number,
-    dispatchedAt: number,
-    now: number,
-    status: number,
-    challenged: boolean,
-    cfRay: string
-  ): string {
-    const staleKeys: string[] = [];
-    this.pending.forEach((hit: VerifyTraceHit, key: string) => {
-      if (now - hit.at > VerificationReadTrace.RETENTION_MS) {
-        staleKeys.push(key);
-      }
-    });
-    for (let i = 0; i < staleKeys.length; i++) {
-      this.pending.delete(staleKeys[i]);
-    }
-    if (!challenged && this.pending.size === 0) {
-      return '';
-    }
-    if (!url.startsWith('https://linux.do/')) {
-      return '';
-    }
-    const routePart: string = url.slice('https://linux.do/'.length).split('?')[0].split('/')[0];
-    let label: string = '';
-    if (routePart === 't') {
-      label = 'topic';
-    } else if (routePart === 'notifications.json') {
-      label = 'notifications';
-    } else if (routePart === 'chat') {
-      label = 'chat';
-    } else if (routePart === 'user_actions.json') {
-      label = 'activity';
-    } else if (routePart === 'u') {
-      label = 'user';
-    } else if (
-      routePart === 'latest.json' || routePart === 'new.json' ||
-      routePart === 'unread.json' || routePart === 'top.json' || routePart === 'hot.json'
-    ) {
-      label = 'feed';
-    } else {
-      return '';
-    }
-    const key: string = (background ? 'bg:' : 'fg:') + url;
-    const prev: VerifyTraceHit | undefined = this.pending.get(key);
-    if (prev !== undefined && (dispatchedAt <= prev.at || window < prev.window)) {
-      return '';
-    }
-    if (prev === undefined && !challenged) {
-      return '';
-    }
-    this.pending.delete(key);
-    if (challenged) {
-      if (this.pending.size >= 32) {
-        const iter = this.pending.keys().next();
-        if (!iter.done) {
-          this.pending.delete(iter.value);
-        }
-      }
-      this.pending.set(key, new VerifyTraceHit(id, window, now));
-    }
-    const ray: string = VerificationReadTrace.RAY_RE.test(cfRay.trim()) ? cfRay.trim() : 'none';
-    const result: string = prev === undefined ? 'challenge' : 'next_same_get';
-    return 'event=' + result + ' request=' + id + ' previous=' + (prev !== undefined ? prev.id : 'none') +
-      ' route=' + label + ' bg=' + (background ? 'true' : 'false') + ' window=' + window.toString() +
-      ' previousWindow=' + (prev !== undefined ? prev.window : 0).toString() +
-      ' status=' + status.toString() + ' challenge=' + (challenged ? 'true' : 'false') +
-      ' ray=' + ray + ' gapMs=' + (prev !== undefined ? (now - prev.at) : 0).toString();
-  }
-}
 
 interface PendingHttpCall {
   resolve: (resp: BridgeHttpResponse) => void;
@@ -339,7 +216,6 @@ export class ArkWebApiBridge {
   private static readonly POST_FOREGROUND_BG_GATE_MS: number = 3_000;
   private static readonly POST_VERIFY_BG_QUIET_WINDOW_MS: number = 20_000;
   private static readonly LOOP_DISMISS_TTL_MS: number = 24 * 3600_000;
-  private static readonly AUTO_RESET_COOLDOWN_MS: number = 10 * 60_000;
   private static readonly LONG_PAUSE_RECYCLE_THRESHOLD_MS: number = 300_000;
   private static readonly SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: number = 5_000;
   private static readonly MAX_CHALLENGED_CLEARANCES: number = 4;
@@ -359,37 +235,6 @@ export class ArkWebApiBridge {
     '__cfuvid',
     '__cflb'
   ];
-  private static readonly PUBLIC_ANONYMOUS_SUBRESOURCE_PREFIXES: string[] = [
-    '/user_avatar/',
-    '/letter_avatar',
-    '/images/',
-    '/stylesheets/',
-    '/svg-sprite/',
-    '/extra-locales/',
-    '/favicon',
-    '/manifest.webmanifest'
-  ];
-
-  static isPublicAnonymousSubresourceUrl(rawUrl: string): boolean {
-    const trimmed: string = rawUrl.trim();
-    if (trimmed.length === 0) {
-      return false;
-    }
-    let pathPart: string = trimmed;
-    const schemeIdx: number = pathPart.indexOf('://');
-    if (schemeIdx >= 0) {
-      const slashIdx: number = pathPart.indexOf('/', schemeIdx + 3);
-      pathPart = slashIdx >= 0 ? pathPart.slice(slashIdx) : '/';
-    }
-    const cleanPath: string = pathPart.split('?')[0].split('#')[0].toLowerCase();
-    for (let i = 0; i < ArkWebApiBridge.PUBLIC_ANONYMOUS_SUBRESOURCE_PREFIXES.length; i++) {
-      if (cleanPath.startsWith(ArkWebApiBridge.PUBLIC_ANONYMOUS_SUBRESOURCE_PREFIXES[i])) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   static isOriginAttachment(url: string): boolean {
     return /^https:\/\/linux\.do\/(?:uploads|secure-uploads|secure-media-uploads)\//i.test(url.trim());
   }
@@ -432,7 +277,6 @@ export class ArkWebApiBridge {
   private inFlightForegroundCount: number = 0;
   private lastForegroundFinishedAtMs: number = 0;
   private lastActivityMs: number = 0;
-  private lastPresenceLogMs: number = 0;
   private readonly binaryTotalSemaphore: AsyncSemaphore = new AsyncSemaphore(3);
   private readonly binaryEmojiSemaphore: AsyncSemaphore = new AsyncSemaphore(2);
   private readonly binaryAvatarSemaphore: AsyncSemaphore = new AsyncSemaphore(1);
@@ -441,14 +285,10 @@ export class ArkWebApiBridge {
   private writeChallengeStreak: number = 0;
   private challengedClearances: Set<string> = new Set<string>();
   private hardChallengedClearances: Set<string> = new Set<string>();
-  private localGuardLogLastAtMs: Map<string, number> = new Map<string, number>();
-  private verificationWindowSeq: number = 0;
   private verifyPassedSeq: number = 0;
-  private lastSilentPrewarmAtMs: number = 0;
   private loopHintVisibleState: boolean = false;
   private sessionCheckInFlight: boolean = false;
   private sessionCheckPromise: Promise<string> | null = null;
-  private readTrace: VerificationReadTrace = new VerificationReadTrace();
 
   // v1.1.62/v1.1.64 登录交接锁、验证状态与被动掉登录防抖/防回种状态
   private loginOwners: Set<Object> = new Set<Object>();
@@ -462,17 +302,7 @@ export class ArkWebApiBridge {
   private previousValidTToken: string = '';
   private previousValidTGeneration: number = -1;
   private coldStartFallbackCookiePair: string = '';
-  private spaceHomeReadTail: Promise<void> = Promise.resolve();
-  private lastHomeReadDispatchedAtMs: number = 0;
-  private static readonly HOME_READ_SPACING_MS: number = 350;
-
-  // Cross-modal ClearanceRejectionTracker (对齐 Android AndroidVerificationEnginePolicy.ClearanceRejectionTracker)
-  private lastAutoResetAtMs: number = 0;
-  private rejectionLastClearanceTag: string = '';
-  private rejectionFreshCount: number = 0;
-  private rejectionResetAttempted: boolean = false;
-  private rejectionCircuitBroken: boolean = false;
-  private rejectionRustHandle: number = -1;
+  private persistCookieChain: Promise<void> = Promise.resolve();
 
   // AccountSessionGate RW-barrier (对齐 Android SavedAccounts.kt AccountSessionGate，仅最外层账号操作进入写队列)
   private accountGateReaders: number = 0;
@@ -532,10 +362,6 @@ export class ArkWebApiBridge {
     this.backgroundChallengeUntilMs = 0;
   }
 
-  getCsrfOwnerTag(): string {
-    return this.csrfOwnerTag;
-  }
-
   noteCoreVerifiedClearance(cfValue: string, updatedAtMs: number): void {
     const clean: string = cfValue.trim();
     if (clean.length === 0) {
@@ -567,11 +393,11 @@ export class ArkWebApiBridge {
       this.pendingRendererExitRecovery = false;
       return;
     }
-    if (HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval()) {
+    if (HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval(true)) {
       return;
     }
     this.pendingRendererExitRecovery = false;
-    this.reloadOriginDocument(true);
+    this.reloadOriginDocument(true, true);
   }
 
   isVerifying(): boolean {
@@ -712,134 +538,12 @@ export class ArkWebApiBridge {
     return 'cf:' + hex;
   }
 
-  private ensureRejectionHandle(): number {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return -1;
-    }
-    if (this.rejectionRustHandle <= 0) {
-      this.rejectionRustHandle = Math.floor(HarmonyRustSync.callNum(
-        'ug_rejection_create',
-        HarmonyRustSync.scopedPrefix() + ',"rejectionsBeforeAction":2}',
-        0
-      ));
-    }
-    return this.rejectionRustHandle;
-  }
-
   private clearChallengedClearances(): void {
     if (LindoCoreSyncDispatcher.hasInvoker()) {
       HarmonyRustSync.callBool('ug_cf_reset', HarmonyRustSync.scopedPrefix() + '}');
     }
     this.challengedClearances.clear();
     this.hardChallengedClearances.clear();
-  }
-
-  seedChallengeRejectionInitialTag(tag: string = ''): void {
-    const effective: string = tag.trim().length > 0 ? tag.trim() : this.getCurrentClearanceTag();
-    const cleaned: string = effective === 'none' ? '' : effective;
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.ensureRejectionHandle();
-      if (handle > 0) {
-        HarmonyRustSync.callBool(
-          'ug_rejection_seed',
-          HarmonyRustSync.scopedPrefix() +
-            ',"handle":' + handle.toString() +
-            ',"tag":' + HarmonyRustSync.encodeNullableStr(cleaned.length > 0 ? cleaned : null) + '}'
-        );
-        return;
-      }
-    }
-    this.rejectionLastClearanceTag = cleaned;
-  }
-
-  canRunCrossModalAutoReset(nowMs: number = Date.now()): boolean {
-    if (this.lastAutoResetAtMs <= 0) {
-      return true;
-    }
-    const elapsed: number = nowMs - this.lastAutoResetAtMs;
-    return elapsed < 0 || elapsed >= ArkWebApiBridge.AUTO_RESET_COOLDOWN_MS;
-  }
-
-  markCrossModalAutoReset(nowMs: number = Date.now()): void {
-    this.lastAutoResetAtMs = nowMs;
-    this.rejectionResetAttempted = true;
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.ensureRejectionHandle();
-      if (handle > 0) {
-        const isBroken: boolean = HarmonyRustSync.callBool(
-          'ug_rejection_is_broken',
-          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
-        );
-        if (!isBroken) {
-          HarmonyRustSync.callBool(
-            'ug_rejection_on_forum_reached',
-            HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
-          );
-        }
-      }
-    }
-    this.rejectionFreshCount = 0;
-    this.rejectionLastClearanceTag = '';
-  }
-
-  static describeCircuitBreakerRecovery(echActive: boolean, vpnOrProxyActive: boolean): string {
-    return describeCircuitBreakerRecovery(echActive, vpnOrProxyActive);
-  }
-
-  /**
-   * 跨弹窗 `ClearanceRejectionTracker`（对齐 Android v1.1.63 `ClearanceRejectionTracker`）：
-   * - 仅统计「新签发的不同 `cf_clearance` 指纹」连续被拒次数，重复同一票据不计次；
-   * - 连续 2 张新票据被拒 -> 直接返回 `'circuit_break'` 熔断止损，绝不自动清空 `__cf_bm` / `_cfuvid` / Turnstile `WebStorage` 信任连续性。
-   */
-  recordChallengeRejection(clearanceTag: string): ChallengeRejectionAction {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.ensureRejectionHandle();
-      if (handle > 0) {
-        const cleanArg: string = clearanceTag.trim();
-        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-          'ug_rejection_on_challenged',
-          HarmonyRustSync.scopedPrefix() +
-            ',"handle":' + handle.toString() +
-            ',"observedClearanceTag":' + HarmonyRustSync.encodeNullableStr(cleanArg.length > 0 ? cleanArg : null) +
-            ',"inAutoResetCooldown":false}'
-        );
-        return readStr(res, 'action', 'none') === 'circuit_break' ? 'circuit_break' : 'none';
-      }
-    }
-    if (this.rejectionCircuitBroken) {
-      return 'circuit_break';
-    }
-    const cleanTag: string = clearanceTag.trim();
-    if (cleanTag.length === 0 || cleanTag === 'none') {
-      this.rejectionLastClearanceTag = '';
-      return 'none';
-    }
-    if (cleanTag === this.rejectionLastClearanceTag) {
-      return 'none';
-    }
-    this.rejectionLastClearanceTag = cleanTag;
-    this.rejectionFreshCount += 1;
-    if (this.rejectionFreshCount >= 2) {
-      this.rejectionCircuitBroken = true;
-      return 'circuit_break';
-    }
-    return 'none';
-  }
-
-  clearChallengeRejectionTracker(): void {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.ensureRejectionHandle();
-      if (handle > 0) {
-        HarmonyRustSync.callBool(
-          'ug_rejection_on_forum_reached',
-          HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
-        );
-      }
-    }
-    this.rejectionLastClearanceTag = '';
-    this.rejectionFreshCount = 0;
-    this.rejectionResetAttempted = false;
-    this.rejectionCircuitBroken = false;
   }
 
   clearManualRecoveryCooldowns(explicitRetry: boolean = true): void {
@@ -879,7 +583,6 @@ export class ArkWebApiBridge {
     this.writeChallengeStreak = 0;
     this.lastCsrfClearAtMs = 0;
     this.clearChallengedClearances();
-    this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.resetOnNetworkChange();
     if (!HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
@@ -1004,7 +707,7 @@ export class ArkWebApiBridge {
           }
         });
       }
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
     } catch (_err) {
       // ignore subdomain cleanup errors
     }
@@ -1012,19 +715,6 @@ export class ArkWebApiBridge {
 
   isLoopHintVisible(): boolean {
     return this.loopHintVisibleState;
-  }
-
-  getVerificationWindow(): number {
-    return this.verificationWindowSeq;
-  }
-
-  bumpVerificationWindow(): number {
-    this.verificationWindowSeq += 1;
-    return this.verificationWindowSeq;
-  }
-
-  recentForegroundVerifyRequests(): string[] {
-    return this.readTrace.recentForegroundRequests(Date.now());
   }
 
   private addChallengedClearanceCapped(raw: string, soft429: boolean = false): void {
@@ -1075,85 +765,33 @@ export class ArkWebApiBridge {
     }
   }
 
-  rehabilitateSoft429IfConfirmed(): boolean {
+  rehabilitateSoft429IfConfirmed(healthyCf?: string): boolean {
+    const liveCf: string = (healthyCf !== undefined && healthyCf.trim().length > 0)
+      ? healthyCf.trim()
+      : ArkWebApiBridge.extractCookieValue(this.readCookies(), 'cf_clearance').trim();
+    if (liveCf.length === 0) {
+      return false;
+    }
     if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_cf_snapshot',
-        HarmonyRustSync.scopedPrefix() + ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
-      );
-      if (snap !== null) {
-        const hardRaw: Object | undefined = snap['hardChallengedValues'];
-        if (Array.isArray(hardRaw) && (hardRaw as Object[]).length > 0) {
-          return false;
-        }
-      }
       const removedAny: boolean = HarmonyRustSync.callBool(
         'ug_cf_rehabilitate_soft_429',
         HarmonyRustSync.scopedPrefix() +
-          ',"healthyValue":null' +
+          ',"healthyValue":' + HarmonyRustSync.encodeStr(liveCf) +
           ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
       );
-      NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+      if (removedAny) {
+        NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+      }
       return removedAny;
     }
-    if (this.hardChallengedClearances.size > 0) {
+    if (this.hardChallengedClearances.has(liveCf)) {
       return false;
     }
-    const removedAny: boolean = this.challengedClearances.size > 0;
+    const removedAny: boolean = this.challengedClearances.delete(liveCf);
     if (removedAny) {
-      this.challengedClearances.clear();
+      NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     }
-    NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     return removedAny;
-  }
-
-  private logForegroundLocalGuardBlock(
-    method: string,
-    url: string,
-    reason: string,
-    remainMs: number,
-    sameChallengedOp: boolean | null = null
-  ): void {
-    const normPath: string = DiagnosticLogger.normalizePathForTelemetry(url);
-    const dedupeKey: string = method.toUpperCase() + '|' + normPath + '|' + reason;
-    const now: number = Date.now();
-    const prev: number = this.localGuardLogLastAtMs.get(dedupeKey) ?? 0;
-    if (now - prev < 1500) {
-      return;
-    }
-    if (this.localGuardLogLastAtMs.size >= 48) {
-      this.localGuardLogLastAtMs.clear();
-    }
-    this.localGuardLogLastAtMs.set(dedupeKey, now);
-    const sameSuffix: string = sameChallengedOp !== null
-      ? (', sameChallengedOp=' + (sameChallengedOp ? 'true' : 'false'))
-      : '';
-    DiagnosticLogger.info(
-      'NETWORK',
-      'LocalGuard',
-      method.toUpperCase() + ' ' + normPath + ' -> blocked locally (reason=' + reason +
-        ', remainMs=' + Math.max(0, Math.floor(remainMs)).toString() + sameSuffix +
-        ', cf429Hits=' + NetworkPolicyEngine.getCf429ConsecutiveHits().toString() +
-        ', cf429SessionHits=' + NetworkPolicyEngine.getCf429SessionHits().toString() +
-        ', verifyAttention=' + (NetworkPolicyEngine.isVerifyAttentionNeeded() ? 'true' : 'false') + ')'
-    );
-  }
-
-  getChallengedClearance(): string {
-    const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_cf_inspect_values',
-        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
-      );
-      return readStr(res, 'firstChallenged', '');
-    }
-    for (let i = 0; i < vals.length; i++) {
-      if (this.challengedClearances.has(vals[i])) {
-        return vals[i];
-      }
-    }
-    return '';
   }
 
   isClearanceChallenged(val: string): boolean {
@@ -1196,25 +834,33 @@ export class ArkWebApiBridge {
     return false;
   }
 
-  areAllClearancesChallenged(): boolean {
-    const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_cf_inspect_values',
-        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
-      );
-      return readBool(res, 'allChallenged', false);
-    }
-    return vals.length > 0 && !this.hasHealthyUnchallengedClearance();
-  }
-
   readCurrentClearanceValues(): string[] {
     return ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
   }
 
+  private async saveCookieAsyncBounded(timeoutMs: number = 2000): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      let settled: boolean = false;
+      const done = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer: number = setTimeout(done, timeoutMs);
+      try {
+        webview.WebCookieManager.saveCookieAsync().then(done, done);
+      } catch (_err) {
+        done();
+      }
+    });
+  }
+
   async flushCookiesAsync(): Promise<void> {
     try {
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
     } catch (_err) {
       // ignore flush errors
     }
@@ -1277,7 +923,7 @@ export class ArkWebApiBridge {
             HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], expireSpecs[si], false, true);
           }
         }
-        await webview.WebCookieManager.saveCookieAsync();
+        await this.saveCookieAsyncBounded();
         const afterMain: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
         const afterWww: string = webview.WebCookieManager.fetchCookieSync('https://www.linux.do') ?? '';
         remainingCf =
@@ -1388,7 +1034,6 @@ export class ArkWebApiBridge {
     this.clearBackgroundChallengeCooldown(true);
     this.lastCsrfClearAtMs = 0;
     this.clearChallengedClearances();
-    this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
     const now: number = Date.now();
@@ -1401,13 +1046,13 @@ export class ArkWebApiBridge {
 
   notifyLoginSucceeded(): void {
     this.sessionGen += 1;
+    LindoDiscourseClient.cancelAllPending('login_succeeded');
     this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
     this.postVerifyBgQuietUntilMs = 0;
     this.lastCsrfClearAtMs = 0;
     this.cachedCsrf = '';
     this.clearChallengedClearances();
-    this.clearChallengeRejectionTracker();
     this.bgChallengeTracker.reset();
     this.passiveMissKey = '';
     this.latestPrivateReadKey = '';
@@ -1480,7 +1125,9 @@ export class ArkWebApiBridge {
       () => this.csrfOwnerTag,
       (cfValue: string, updatedAtMs: number) => {
         this.noteCoreVerifiedClearance(cfValue, updatedAtMs);
-      }
+      },
+      (rawCookies: string, expectedGen: number, expectedOwner: string, refreshSavedUsername: string) =>
+        this.persistVerifiedSessionCookiesSerialized(rawCookies, expectedGen, expectedOwner, refreshSavedUsername)
     );
     this.markOriginNavigationStarted();
     DiagnosticLogger.info('NETWORK', 'ApiBridge', 'Attached hidden ArkWeb controller');
@@ -1562,9 +1209,9 @@ export class ArkWebApiBridge {
       this.pendingRendererExitRecovery = false;
       return;
     }
-    if (!HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval()) {
+    if (!HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval(true)) {
       this.pendingRendererExitRecovery = false;
-      this.reloadOriginDocument(true);
+      this.reloadOriginDocument(true, true);
     } else {
       this.pendingRendererExitRecovery = true;
     }
@@ -1593,6 +1240,7 @@ export class ArkWebApiBridge {
       EchGatewayBridge.syncBrowserUserAgent(this.cachedUserAgent);
     }
     this.clearOriginReloadInFlight();
+    this.pendingRendererExitRecovery = false;
     this.originReady = true;
     const waiters: Array<(ok: boolean) => void> = this.originReadyWaiters.slice();
     this.originReadyWaiters = [];
@@ -1606,6 +1254,7 @@ export class ArkWebApiBridge {
     // 文档已提交到 https://linux.do 同源且挑战 DOM 已被隐藏宿主中和，
     // 保持 originReady=true 以免后续 API 调用触发死循环 reload，同时通知 UI 展示安全确认入口。
     this.clearOriginReloadInFlight();
+    this.pendingRendererExitRecovery = false;
     this.originReady = true;
     const waiters: Array<(ok: boolean) => void> = this.originReadyWaiters.slice();
     this.originReadyWaiters = [];
@@ -1650,11 +1299,13 @@ export class ArkWebApiBridge {
     }
   }
 
-  reloadOriginDocument(force: boolean = false): void {
+  reloadOriginDocument(force: boolean = false, ignoreLoading: boolean = false): void {
     if (HarmonyLindoWebViewHost.shared().isRegistered() &&
-      HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval()) {
+      HarmonyLindoWebViewHost.shared().hasActiveNavigationOrEval(ignoreLoading)) {
       // C3/C8: Never hijack the shared single ArkWeb controller while Rust BridgeEngine owns
       // an active verification/login modal, navigation, or in-flight JS evaluation.
+      // (`ignoreLoading = true` is passed only from renderer-exit recovery where `loading` was set
+      // by `noteRenderExited` itself.)
       return;
     }
     const ctrl: webview.WebviewController | null = this.controller;
@@ -1705,9 +1356,9 @@ export class ArkWebApiBridge {
       // Resolving the name of the already authenticated cold-start session (including when _t rotated in-flight) is not a switch.
       if (this.csrfOwnerTag !== 'guest' || !confirmedExistingToken) {
         this.sessionGen += 1;
+        LindoDiscourseClient.cancelAllPending('owner_changed');
       }
       this.csrfOwnerTag = next;
-      this.lastPresenceLogMs = 0;
       this.cachedCsrf = '';
       this.lastCsrfClearAtMs = 0;
     } else if (this.csrfOwnerTag !== next) {
@@ -1841,7 +1492,6 @@ export class ArkWebApiBridge {
       const keepCfClearance: boolean = preservedCfClearance.length > 0 && !this.isClearanceHardChallenged(preservedCfClearance);
       const preservedCfBm: string = ArkWebApiBridge.extractCookieValue(preSwitchRawCookies, '__cf_bm');
       this.clearChallengedClearances();
-      this.clearChallengeRejectionTracker();
       this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();
       NetworkPolicyEngine.clearMediaCooldown();
@@ -1903,7 +1553,7 @@ export class ArkWebApiBridge {
           );
         }
         try {
-          await webview.WebCookieManager.saveCookieAsync();
+          await this.saveCookieAsyncBounded();
         } catch (_flushErr) {
           // ignore
         }
@@ -1917,7 +1567,7 @@ export class ArkWebApiBridge {
             true
           );
           try {
-            await webview.WebCookieManager.saveCookieAsync();
+            await this.saveCookieAsyncBounded();
           } catch (_retryFlushErr) {
             // ignore
           }
@@ -2051,61 +1701,160 @@ export class ArkWebApiBridge {
     if (!this.accountGateWriterActive || !this.loginOwners.has(this)) {
       return this.staleSessionResponse();
     }
+    const otpGen: number = this.sessionGen;
     const read = otp.length === 0;
     const method = read ? 'GET' : 'POST';
     const url = WebBridgeContract.LINUX_DO_ORIGIN + (read ? '/session/current.json' : '/session/otp/' + encodeURIComponent(otp));
-    const key = read ? challengeReadKey(this.sessionGen, method, url) : '';
+    const key = read ? challengeReadKey(otpGen, method, url) : '';
     if (NetworkPolicyEngine.getServerRateLimitRemainingMs() > 0 || (read && NetworkPolicyEngine.isPausedChallengeRead(key))) {
       return new BridgeHttpResponse(429, '请求较频繁，请稍后再试');
     }
-    return this.executeHttpOnce(this.sessionGen, url, method, read, headers, '', false, false, false, key,
-      false, WebBridgeContract.LINUX_DO_ORIGIN + '/', new AttemptBudget(method, 0), true);
+    if (!await HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady(1500)) {
+      return new BridgeHttpResponse(
+        0,
+        '[BRIDGE_DIAG:native_unavailable] 核心网络组件未就绪，请重启应用后重试',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'local',
+        false
+      );
+    }
+    if (!this.accountGateWriterActive || !this.loginOwners.has(this) || otpGen !== this.sessionGen) {
+      return this.staleSessionResponse();
+    }
+    return this.executeHttpViaRustBridgeEngine(
+      url,
+      method,
+      headers,
+      '',
+      false,
+      WebBridgeContract.LINUX_DO_ORIGIN + '/',
+      otpGen
+    );
   }
 
-  async persistAuthCookiesToStore(confirmedOtp: boolean = false, rotatedFromToken: string = ''): Promise<void> {
+  async persistAuthCookiesToStore(
+    confirmedOtp: boolean = false,
+    rotatedFromToken: string = '',
+    expectedGen: number = -1
+  ): Promise<void> {
     if (this.loginOwners.has(this) && !confirmedOtp) {
       return;
     }
-    const raw: string = this.readCookies();
-    const tVal: string = ArkWebApiBridge.extractCookieValue(raw, '_t');
-    const sessVal: string = ArkWebApiBridge.extractCookieValue(raw, '_forum_session');
-    const parts: string[] = [];
-    if (tVal.length > 0 && tVal !== 'demo_session_token') {
-      parts.push('_t=' + tVal);
-    }
-    if (sessVal.length > 0) {
-      parts.push('_forum_session=' + sessVal);
-    }
-    const pair: string = parts.join('; ');
-    if (pair.length > 0 && tVal.length > 0 && tVal !== 'demo_session_token') {
-      const owner = this.csrfOwnerTag;
-      const gen = this.sessionGen;
-      this.coldStartFallbackCookiePair = '';
-      await SessionStore.saveSessionCookies(pair);
-      if (gen !== this.sessionGen ||
-        (owner !== 'guest' && this.csrfOwnerTag !== 'guest' && owner.toLowerCase() !== this.csrfOwnerTag.toLowerCase()) ||
-        tVal !== ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t')) {
+    const enqueuedGen: number = expectedGen >= 0 ? expectedGen : this.sessionGen;
+    const runPersist = async (): Promise<void> => {
+      if (!confirmedOtp && (this.isSigningIn() || this.accountGateWriterActive || this.accountGatePendingWriters > 0)) {
         return;
       }
-      this.lastPersistedRuntimeT = tVal;
-      const effectiveOwner: string = this.csrfOwnerTag !== 'guest' ? this.csrfOwnerTag : owner;
-      if (effectiveOwner !== 'guest') {
-        await SessionStore.refreshSavedAccountCookiesIfPresent(effectiveOwner, pair).catch(() => {
-          DiagnosticLogger.warn('AUTH', 'ApiBridge', 'Could not persist refreshed account');
-        });
-      } else if (rotatedFromToken.trim().length > 0) {
-        await SessionStore.refreshSavedAccountCookiesMatchingOldT(
-          rotatedFromToken.trim(),
-          pair,
-          SessionStore.loadLastUsername()
-        ).catch(() => {});
+      if (enqueuedGen !== this.sessionGen) {
+        return;
       }
+      const owner: string = this.csrfOwnerTag;
+      const gen: number = this.sessionGen;
+      const raw: string = this.readCookies();
+      const tVal: string = ArkWebApiBridge.extractCookieValue(raw, '_t');
+      const sessVal: string = ArkWebApiBridge.extractCookieValue(raw, '_forum_session');
+      const parts: string[] = [];
+      if (tVal.length > 0 && tVal !== 'demo_session_token') {
+        parts.push('_t=' + tVal);
+      }
+      if (sessVal.length > 0) {
+        parts.push('_forum_session=' + sessVal);
+      }
+      const pair: string = parts.join('; ');
+      if (pair.length > 0 && tVal.length > 0 && tVal !== 'demo_session_token') {
+        if (!confirmedOtp && (this.suspectOrRevokedT.has(tVal) || gen !== this.sessionGen ||
+          this.accountGateWriterActive || this.accountGatePendingWriters > 0)) {
+          return;
+        }
+        if (enqueuedGen !== this.sessionGen) {
+          return;
+        }
+        this.coldStartFallbackCookiePair = '';
+        await SessionStore.saveSessionCookies(pair);
+        if (gen !== this.sessionGen ||
+          (owner !== 'guest' && this.csrfOwnerTag !== 'guest' && owner.toLowerCase() !== this.csrfOwnerTag.toLowerCase()) ||
+          tVal !== ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t')) {
+          return;
+        }
+        this.lastPersistedRuntimeT = tVal;
+        if (!confirmedOtp && (this.isSigningIn() || this.accountGateWriterActive || this.accountGatePendingWriters > 0)) {
+          return;
+        }
+        const effectiveOwner: string = this.csrfOwnerTag !== 'guest' ? this.csrfOwnerTag : owner;
+        if (effectiveOwner !== 'guest') {
+          await SessionStore.refreshSavedAccountCookiesIfPresent(effectiveOwner, pair).catch(() => {
+            DiagnosticLogger.warn('AUTH', 'ApiBridge', 'Could not persist refreshed account');
+          });
+        } else if (rotatedFromToken.trim().length > 0) {
+          await SessionStore.refreshSavedAccountCookiesMatchingOldT(
+            rotatedFromToken.trim(),
+            pair,
+            SessionStore.loadLastUsername()
+          ).catch(() => {});
+        }
+      }
+      try {
+        await this.saveCookieAsyncBounded();
+      } catch (_err) {
+        // ignore flush error
+      }
+    };
+    // Always serialize on `persistCookieChain` (including `confirmedOtp === true`) so an older
+    // in-flight non-OTP `saveSessionCookies` can never finish after login and overwrite the new pair.
+    const chained: Promise<void> = this.persistCookieChain.then(runPersist, runPersist);
+    this.persistCookieChain = chained.catch(() => {
+      // keep chain alive
+    });
+    return chained;
+  }
+
+  /**
+   * Serializes a session cookie persist on `persistCookieChain` with execution-time generation
+   * and owner re-validation right before writing HUKS, preventing late push events or restore
+   * callbacks from bypassing the persist chain and clobbering a newer account session.
+   */
+  persistVerifiedSessionCookiesSerialized(
+    rawCookies: string,
+    expectedGen: number,
+    expectedOwner: string,
+    refreshSavedUsername: string = ''
+  ): Promise<boolean> {
+    const cleanCookies: string = rawCookies.trim();
+    const cleanOwner: string = expectedOwner.trim();
+    if (cleanCookies.length === 0 || cleanOwner.length === 0 || cleanOwner === 'guest') {
+      return Promise.resolve(false);
     }
-    try {
-      await webview.WebCookieManager.saveCookieAsync();
-    } catch (_err) {
-      // ignore flush error
-    }
+    const runPersist = async (): Promise<boolean> => {
+      if (this.isSigningIn() || this.accountGateWriterActive || this.accountGatePendingWriters > 0) {
+        return false;
+      }
+      if (expectedGen !== this.sessionGen) {
+        return false;
+      }
+      const liveOwner: string = this.csrfOwnerTag.trim();
+      if (liveOwner.length === 0 || liveOwner === 'guest' || liveOwner.toLowerCase() !== cleanOwner.toLowerCase()) {
+        return false;
+      }
+      await SessionStore.saveSessionCookies(cleanCookies);
+      if (expectedGen !== this.sessionGen || this.csrfOwnerTag.trim().toLowerCase() !== cleanOwner.toLowerCase()) {
+        return false;
+      }
+      const refreshUser: string = refreshSavedUsername.trim();
+      if (refreshUser.length > 0 && refreshUser !== 'linuxdo_user') {
+        await SessionStore.refreshSavedAccountCookiesIfPresent(refreshUser, cleanCookies).catch(() => {
+          // ignore
+        });
+      }
+      return true;
+    };
+    const chained: Promise<boolean> = this.persistCookieChain.then(runPersist, runPersist);
+    this.persistCookieChain = chained.then(() => undefined, () => undefined);
+    return chained;
   }
 
   async restoreAuthCookiesFromStore(missingOnly: boolean = false): Promise<boolean> {
@@ -2233,7 +1982,7 @@ export class ArkWebApiBridge {
         restoredFs = true;
       }
       try {
-        await webview.WebCookieManager.saveCookieAsync();
+        await this.saveCookieAsyncBounded();
       } catch (_flushErr) {
         // ignore
       }
@@ -2271,56 +2020,6 @@ export class ArkWebApiBridge {
     return afterT.length > 0 && afterT !== beforeT;
   }
 
-  /**
-   * Level-1 浏览器环境原地重置（对齐 Android `BrowserEnvironmentReset.resetInPlace`）：
-   * 清空全部 Cookie、WebStorage 与 HTTP 缓存，但自动回填 `_t` 与 `_forum_session` 保持登录态。
-   */
-  async resetBrowserEnvironmentPreserveLogin(): Promise<boolean> {
-    const beforeCookies: string = this.readCookies();
-    const savedT: string = ArkWebApiBridge.extractCookieValue(beforeCookies, '_t');
-    const savedSession: string = ArkWebApiBridge.extractCookieValue(beforeCookies, '_forum_session');
-
-    this.abortAllPending('browser_env_reset');
-    this.cachedCsrf = '';
-    this.clearChallengedClearances();
-
-    try {
-      webview.WebCookieManager.clearAllCookiesSync();
-      webview.WebStorage.deleteAllData();
-      if (this.controller !== null) {
-        this.controller.removeCache(true);
-      }
-      if (savedT.length > 0) {
-        HarmonyLindoWebViewHost.safeConfigCookieSync(
-          WebBridgeContract.LINUX_DO_ORIGIN,
-          '_t=' + savedT + ArkWebApiBridge.COOKIE_MAX_AGE_ATTR,
-          false,
-          true
-        );
-      }
-      if (savedSession.length > 0) {
-        HarmonyLindoWebViewHost.safeConfigCookieSync(
-          WebBridgeContract.LINUX_DO_ORIGIN,
-          '_forum_session=' + savedSession + '; Path=/; Secure; HttpOnly; SameSite=Lax',
-          false,
-          true
-        );
-      }
-      try {
-        await webview.WebCookieManager.saveCookieAsync();
-      } catch (_flushErr) {
-        // ignore
-      }
-      HarmonyLindoWebViewHost.shared().resetBrowserChallengeState();
-      this.reloadOriginDocument();
-      DiagnosticLogger.info('NETWORK', 'BrowserEnv', 'Level-1 ArkWeb reset completed (authPreserved=' + (savedT.length > 0 ? 'true' : 'false') + ')');
-      return true;
-    } catch (err) {
-      DiagnosticLogger.error('NETWORK', 'BrowserEnv', 'Level-1 ArkWeb reset failed: ' + JSON.stringify(err));
-      return false;
-    }
-  }
-
   async clearAllSessionData(
     expectedGen: number = this.sessionGen,
     expired: boolean = false,
@@ -2353,7 +2052,6 @@ export class ArkWebApiBridge {
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
       this.clearChallengedClearances();
-      this.clearChallengeRejectionTracker();
       this.bgChallengeTracker.reset();
       NetworkPolicyEngine.clearCfBlock();
       NetworkPolicyEngine.clearMediaCooldown();
@@ -2399,7 +2097,7 @@ export class ArkWebApiBridge {
             // ignore
           }
         }
-        await webview.WebCookieManager.saveCookieAsync();
+        await this.saveCookieAsyncBounded();
       } catch (_err) {
         // ignore
       }
@@ -2532,7 +2230,6 @@ export class ArkWebApiBridge {
       this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
-      this.clearChallengeRejectionTracker();
       try {
         const expireSpecs: string[] = [
           '_rt=; Path=/; Max-Age=0; Secure; HttpOnly',
@@ -2546,7 +2243,7 @@ export class ArkWebApiBridge {
           HarmonyLindoWebViewHost.safeConfigCookieSync(WebBridgeContract.LINUX_DO_ORIGIN, expireSpecs[i], false, true);
         }
         await this.clearSubdomainCookies();
-        await webview.WebCookieManager.saveCookieAsync();
+        await this.saveCookieAsyncBounded();
         return !this.hasAuthCookie();
       } catch (_err) {
         return false;
@@ -2590,53 +2287,6 @@ export class ArkWebApiBridge {
       (nowMs - this.lastForegroundFinishedAtMs) < ArkWebApiBridge.POST_FOREGROUND_BG_GATE_MS;
   }
 
-  private async waitForForegroundQuietWindow(): Promise<void> {
-    const deadlineMs: number = Date.now() + ArkWebApiBridge.POST_FOREGROUND_BG_GATE_MS;
-    while (Date.now() < deadlineMs) {
-      const now: number = Date.now();
-      const quietElapsed: number = this.lastForegroundFinishedAtMs > 0
-        ? (now - this.lastForegroundFinishedAtMs)
-        : ArkWebApiBridge.POST_FOREGROUND_BG_GATE_MS;
-      if (this.inFlightForegroundCount <= 0 && quietElapsed >= ArkWebApiBridge.POST_FOREGROUND_BG_GATE_MS) {
-        return;
-      }
-      const stepMs: number = Math.min(220, Math.max(50, deadlineMs - now));
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(() => resolve(), stepMs);
-      });
-    }
-  }
-
-  private static isSpacedHomeBackgroundUrl(url: string): boolean {
-    return url.includes('/notifications.json') ||
-      url.includes('/chat/api/me/channels') ||
-      url.includes('/site.json') ||
-      url.includes('/drafts.json') ||
-      url.includes('/categories.json') ||
-      url.includes('/posts/by_number/') ||
-      url.includes('/topics/timings') ||
-      url.includes('/card.json');
-  }
-
-  private spaceHomeBackgroundRead(): Promise<void> {
-    const task = async (): Promise<void> => {
-      const now: number = Date.now();
-      const elapsed: number = now - this.lastHomeReadDispatchedAtMs;
-      if (this.lastHomeReadDispatchedAtMs > 0 && elapsed < ArkWebApiBridge.HOME_READ_SPACING_MS) {
-        const waitMs: number = ArkWebApiBridge.HOME_READ_SPACING_MS - elapsed;
-        await new Promise<void>((resolve: () => void) => {
-          setTimeout(() => resolve(), waitMs);
-        });
-      }
-      this.lastHomeReadDispatchedAtMs = Date.now();
-    };
-    const next: Promise<void> = this.spaceHomeReadTail.then(task, task);
-    this.spaceHomeReadTail = next.catch(() => {
-      // keep chain alive
-    });
-    return next;
-  }
-
   private staleSessionResponse(): BridgeHttpResponse {
     return new BridgeHttpResponse(
       0,
@@ -2654,17 +2304,6 @@ export class ArkWebApiBridge {
 
   static isActiveSessionInvalidationProbe(sessionCheck?: string): boolean {
     return sessionCheck === 'auth-denial' || sessionCheck === 'confirm' || sessionCheck === 'fallback';
-  }
-
-  private static isExemptDirectLinkPreviewUrl(rawUrl: string): boolean {
-    const qIdx: number = rawUrl.indexOf('?');
-    const base: string = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
-    const prefix: string = 'https://linux.do/t/';
-    if (!base.startsWith(prefix) || !base.endsWith('.json')) {
-      return false;
-    }
-    const idPart: string = base.slice(prefix.length, base.length - 5);
-    return idPart.length > 0 && /^\d+$/.test(idPart);
   }
 
   private static parseFormUrlEncoded(raw: string): Record<string, string> {
@@ -2728,7 +2367,9 @@ export class ArkWebApiBridge {
     const isRead: boolean = upperMethod === 'GET' || upperMethod === 'HEAD';
     const isSilentTiming: boolean = url.includes('/topics/timings');
     const routeTicket: string = EchGatewayBridge.getRouteTicket();
-    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), 'cf_clearance');
+    const dispatchedCookies: string = this.readCookies();
+    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, 'cf_clearance');
+    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, '_t');
     const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
     const dispatchedRateLimitEpoch: number = NetworkPolicyEngine.getRateLimitEpoch();
     const isEffectiveBg: boolean = isBackground || isPassiveBackgroundPollUrl(upperMethod, url);
@@ -2765,10 +2406,11 @@ export class ArkWebApiBridge {
     args['url'] = url;
     args['method'] = upperMethod;
     args['headers'] = headersObj as Object;
-    if ((!isRead || isSilentTiming) && this.csrfOwnerTag !== 'guest' && this.csrfOwnerTag.length > 0) {
+    if ((!isRead || isSilentTiming) && !url.includes('/session/otp/') && this.csrfOwnerTag !== 'guest' && this.csrfOwnerTag.length > 0) {
       const expSession: Record<string, Object> = {};
       expSession['username'] = this.csrfOwnerTag;
-      expSession['generation'] = requestGen;
+      expSession['generation'] = 0;
+      expSession['hostGeneration'] = requestGen;
       args['expectedSession'] = expSession as Object;
     }
     const trimmedBody: string = formBody.trim();
@@ -2828,7 +2470,7 @@ export class ArkWebApiBridge {
           '{"errors":["not_logged_in"],"error_type":"not_logged_in"}',
           '',
           '',
-          '1',
+          'true',
           '',
           '',
           '',
@@ -2909,7 +2551,7 @@ export class ArkWebApiBridge {
       body,
       isChallenge ? 'challenge' : '',
       retryAfterSec,
-      isUnauthenticated ? '1' : '',
+      isUnauthenticated ? 'true' : '',
       readStr(diagRec, 'cfRay', ''),
       '',
       '',
@@ -2959,6 +2601,16 @@ export class ArkWebApiBridge {
             NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowChlMs);
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
             this.noteChallenge429(nowChlMs);
+            if (missingCfCold) {
+              if (this.onColdChallengePauseTimings !== null) {
+                try {
+                  this.onColdChallengePauseTimings();
+                } catch (_err) {
+                  // ignore callback errors
+                }
+              }
+              NetworkPolicyEngine.setVerifyAttentionNeeded(true);
+            }
           } else {
             const waitMs: number = rateLimitedMs > 0
               ? rateLimitedMs
@@ -3034,10 +2686,104 @@ export class ArkWebApiBridge {
             this.clearBackgroundChallengeCooldown(false);
           }
         }
+        // 记录近期成功私密读时间戳并清除陈旧被动掉登录标记（兼容同会话 _t 轮换）
+        const livePostT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+        const effectivePrivateT: string = (livePostT.length > 0 && livePostT !== 'demo_session_token') ? livePostT : dispatchedT;
+        if (
+          isJsonOk &&
+          requestGen === this.sessionGen &&
+          effectivePrivateT.length > 0 &&
+          (url.includes('/notifications.json') || url.includes('/chat/api/me/channels') ||
+            (url.includes('/session/current.json') && this.isCurrentSessionProbeDenied(resp) === 'alive'))
+        ) {
+          if (dispatchedT.length > 0 && effectivePrivateT !== dispatchedT) {
+            this.recordSameSessionRotation(requestGen, dispatchedT, effectivePrivateT);
+          }
+          const activeProbeKey: string = this.buildAuthCheckKey(requestGen, this.csrfOwnerTag, effectivePrivateT);
+          const dispatchedProbeKey: string = dispatchedT.length > 0
+            ? this.buildAuthCheckKey(requestGen, this.csrfOwnerTag, dispatchedT)
+            : activeProbeKey;
+          const rotatedFromT: string = this.peekSameSessionRotatedFromToken(requestGen, effectivePrivateT);
+          const rotatedOriginKey: string = rotatedFromT.length > 0
+            ? this.buildAuthCheckKey(requestGen, this.csrfOwnerTag, rotatedFromT)
+            : '';
+          this.latestPrivateReadKey = activeProbeKey;
+          this.latestPrivateReadAtMs = Date.now();
+          if (
+            this.passiveMissKey === activeProbeKey ||
+            this.passiveMissKey === dispatchedProbeKey ||
+            (rotatedOriginKey.length > 0 && this.passiveMissKey === rotatedOriginKey)
+          ) {
+            this.passiveMissKey = '';
+            this.passiveMissAtMs = 0;
+          }
+        }
+        // 服务端轮换新 `_t` 后实时同步回存至 SessionStore 与多账号槽位（覆盖冷启首拍 csrfOwnerTag === 'guest' 阶段）
+        if (
+          requestGen === this.sessionGen &&
+          !this.isSigningIn() &&
+          !isUnauthenticated
+        ) {
+          const postT: string = livePostT;
+          const rotatedOnThisCall: boolean = dispatchedT.length > 0 && postT.length > 0 && postT !== dispatchedT;
+          if (
+            postT.length > 0 &&
+            postT !== 'demo_session_token' &&
+            !this.suspectOrRevokedT.has(postT) &&
+            (postT !== this.lastPersistedRuntimeT || rotatedOnThisCall)
+          ) {
+            if (rotatedOnThisCall) {
+              this.recordSameSessionRotation(requestGen, dispatchedT, postT);
+            }
+            const mustAwaitCookieSync: boolean =
+              !isRead || url.toLowerCase().includes('/session/') || this.csrfOwnerTag === 'guest';
+            const originOldT: string = rotatedOnThisCall ? dispatchedT : '';
+            if (mustAwaitCookieSync) {
+              await this.persistAuthCookiesToStore(false, originOldT, requestGen);
+            } else {
+              this.persistAuthCookiesToStore(false, originOldT, requestGen).catch(() => {});
+            }
+          }
+        }
       } else if (status === 0 || status >= 400) {
         DiagnosticLogger.recordHttpFailure(upperMethod, url, status, elapsedMs, 'RustBridge', '', false, isBackground);
         if (!isBackground && isRead && NetworkPolicyEngine.isTransientTransportFailure(status, body)) {
           NetworkPolicyEngine.scheduleReadRecoveryCanary('fg_get_status_' + status.toString());
+        }
+      }
+      // 被动掉登录不确定窗同步（不重复发网络探测，权威探测由 Rust BridgeEngine confirm_passive_expiry 驱动；
+      // 同步更新 passiveMissKey 以保证 uploadMultipartBase64 的 ensureWriteSessionReady 同样感知不确定态；排除遥测）
+      if (!url.includes('/session/current.json') && !isTelemetryPoll && !isChallenge && status !== 429 &&
+        resp.targetDispatched && responseSource !== 'csrf' && responseSource !== 'guest') {
+        const lowerUrl: string = url.toLowerCase();
+        const isPublicStatic2xx: boolean = status >= 200 && status < 300 && (
+          lowerUrl.includes('/emojis.json') ||
+          lowerUrl.includes('/about.json') ||
+          lowerUrl.includes('/site.json') ||
+          lowerUrl.includes('/site/basic-info.json') ||
+          (isEffectiveBg && /\/u\/[^/?#]+\.json(?:[?#]|$)/i.test(lowerUrl))
+        );
+        const loggedOutHdr: boolean = !isPublicStatic2xx && isUnauthenticated;
+        const jsonNotLoggedIn: boolean = status === 403 &&
+          body.trim().startsWith('{') && body.includes('not_logged_in');
+        const unauthWrite401: boolean = !isRead && status === 401;
+        const currentT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+        const rotatedInSameSession: boolean = currentT.length > 0 && currentT !== dispatchedT;
+        if (
+          (loggedOutHdr || jsonNotLoggedIn || unauthWrite401) &&
+          !rotatedInSameSession &&
+          requestGen === this.sessionGen &&
+          !this.isSigningIn() &&
+          !this.isVerifying() &&
+          this.csrfOwnerTag !== 'guest' &&
+          dispatchedT.length > 0 &&
+          (currentT.length === 0 || dispatchedT === currentT)
+        ) {
+          const probeKey: string = this.buildAuthCheckKey(requestGen, this.csrfOwnerTag, dispatchedT);
+          if (this.passiveMissKey !== probeKey) {
+            this.passiveMissKey = probeKey;
+            this.passiveMissAtMs = Date.now();
+          }
         }
       }
       // C2 & M7: Only record global rate limit on reads or non-JSON gateway/CF 429s; action-level write JSON 429s
@@ -3045,13 +2791,20 @@ export class ArkWebApiBridge {
       const isActionWriteJson429: boolean =
         !isRead && !isChallenge && body.trim().startsWith('{') && responseSource === 'target';
       const isWriteCsrf429: boolean = !isRead && !isChallenge && responseSource === 'csrf';
-      if (status === 429 && rateLimitedMs > 0 && !isSilentTiming && !isActionWriteJson429) {
-        if (isWriteCsrf429) {
+      const effectiveRateLimitedMs: number = rateLimitedMs > 0
+        ? rateLimitedMs
+        : (status === 429 ? NetworkPolicyEngine.parseRetryAfterMs(retryAfterSec, resp.rateLimitReset, body) : 0);
+      if (status === 429 && !isChallenge && !isActionWriteJson429) {
+        if (isSilentTiming) {
+          NetworkPolicyEngine.deferReadingTimings(this.sessionGen);
+        } else if (isWriteCsrf429) {
           NetworkPolicyEngine.onTrue429(Date.now());
-        } else if (isBackground) {
-          NetworkPolicyEngine.recordBackgroundRateLimit(rateLimitedMs);
-        } else {
-          NetworkPolicyEngine.recordServerRateLimit(rateLimitedMs);
+        } else if (effectiveRateLimitedMs > 0) {
+          if (isEffectiveBg) {
+            NetworkPolicyEngine.recordBackgroundRateLimit(effectiveRateLimitedMs);
+          } else {
+            NetworkPolicyEngine.recordServerRateLimit(effectiveRateLimitedMs);
+          }
         }
       }
     }
@@ -3088,36 +2841,11 @@ export class ArkWebApiBridge {
       return new BridgeHttpResponse(0, '[BRIDGE_DIAG:app_paused] skippedInBg=true');
     }
 
-    // 统一单通道模式：当 Rust BridgeEngine 与单实例 ArkWeb 宿主均就绪时，所有 linux.do 请求直接走 BridgeEngine::site_request，
-    // 并在切入 Rust 前保留同类 GET 的 `NetworkPolicyEngine.shareRead` 在途合并（M6）。
-    if (HarmonyLindoWebViewHost.shared().isAsyncBridgeReady() && HarmonyLindoWebViewHost.isAllowedLinuxDoUrl(url)) {
-      const canShareUnifiedRead: boolean =
-        isRead && !isOtpExchange && !isCsrfUrl && !isTestConnection && formBody.length === 0 &&
-        !(rawHeaders !== undefined && rawHeaders.get('X-LinDo-Force-Retry') === '1');
-      if (canShareUnifiedRead) {
-        const coalesceKey: string = (options?.singleAttempt === true ? 'once:' : '') +
-          (isEffectiveBg ? 'bg:' : 'fg:') + this.sessionGen.toString() + ':' + url;
-        return NetworkPolicyEngine.shareRead(coalesceKey, () =>
-          this.executeHttpViaRustBridgeEngine(url, upperMethod, rawHeaders, formBody, isEffectiveBg, referer, requestGen, options)
-        );
-      }
-      return this.executeHttpViaRustBridgeEngine(url, upperMethod, rawHeaders, formBody, isEffectiveBg, referer, requestGen, options);
-    }
-
     if (isSilentTiming && NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(this.sessionGen) > 0) {
       return new BridgeHttpResponse(429, '{"localCooldown":true,"reason":"timings_backoff"}');
     }
 
-    if (isEffectiveBg && !isApiKeyRevoke && this.isBackgroundChallengeCooldownActive()) {
-      return new BridgeHttpResponse(403, 'cooldown', 'challenge');
-    }
-
-    // 429 冷却门控：阻断后台请求（含独立后台读冷却与 CF 429 退避窗）
-    if (isEffectiveBg && !isApiKeyRevoke && NetworkPolicyEngine.shouldBlockBackgroundForRateLimit()) {
-      return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
-    }
-
-    // 过盾后 20s 后台静默期：压制被动后台轮询与阅读曝光，但放行主动退登确认探针（对齐 v1.1.66-beta.4）
+    // 过盾后 20s 后台静默期：压制被动后台轮询与阅读曝光，但放行主动退登确认探针
     if (
       isEffectiveBg &&
       !isApiKeyRevoke &&
@@ -3128,711 +2856,51 @@ export class ArkWebApiBridge {
       return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
     }
 
-    // 前台读操作若处于按操作维度的 CF 429 退避期内（30s/60s）或跨操作缓冲期（6s 首次软 429 / 30s 升级）且未声明手动重试，返回 pausedChallengeRead
-    const readKey: string = isRead ? challengeReadKey(this.sessionGen, upperMethod, url) : '';
-    const manualChallengeRetry: boolean = !isEffectiveBg && isRead && !isOtpExchange && !isTestConnection
-      ? NetworkPolicyEngine.consumeManualChallengeRetry(readKey)
-      : false;
-    const sameOpPaused: boolean = !isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && !manualChallengeRetry &&
-      NetworkPolicyEngine.isPausedChallengeRead(readKey);
-    const crossOpRemainMs: number = (!isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && !manualChallengeRetry && !sameOpPaused)
-      ? NetworkPolicyEngine.getForegroundChallenge429CrossOpRemainingMs()
-      : 0;
-    if (sameOpPaused || crossOpRemainMs > 0) {
-      this.logForegroundLocalGuardBlock(
-        upperMethod,
-        url,
-        sameOpPaused ? 'challenge429_same_op' : 'challenge429_cross_op',
-        sameOpPaused ? NetworkPolicyEngine.getCf429BackoffRemainingMs() : crossOpRemainMs,
-        sameOpPaused
+    if (!HarmonyLindoWebViewHost.isAllowedLinuxDoUrl(url)) {
+      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:invalid_url] Blocked non-linux.do request', '', '', '', '', '', '', 'local', false);
+    }
+
+    // 统一单通道模式：所有 linux.do HTTP 请求仅通过 Rust BridgeEngine::site_request 派发；
+    // 若原生核心或单实例 ArkWeb 宿主尚未就绪，等待启动附着窗口后 fail-closed，不再回退双轨 ArkTS HTTP 引擎。
+    if (!await HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady(1500)) {
+      return new BridgeHttpResponse(
+        0,
+        '[BRIDGE_DIAG:native_unavailable] 核心网络组件未就绪，请重启应用后重试',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'local',
+        false
       );
-      const pausedResp: BridgeHttpResponse = new BridgeHttpResponse(429, '站点正在限流检查，请稍后重试或去验证', 'challenge');
-      pausedResp.isPausedChallengeRead = true;
-      return pausedResp;
     }
 
-    // 写请求发包前强制校验浏览器登录凭据，并在被动掉登录不确定窗口 (30s) 内先完成 /session/current.json 复核（对齐 v1.1.63/v1.1.64-beta.1）
-    if (!isRead && !isMessageBus && !isOtpExchange && !isApiKeyRevoke && !isCsrfUrl) {
-      const deniedWrite: BridgeHttpResponse | null = await this.ensureWriteSessionReady(isSilentTiming);
-      if (deniedWrite !== null) {
-        return deniedWrite;
-      }
-    }
-
+    // Re-check session generation, login handoff, and foreground pause AFTER startup readiness wait
+    // so a login modal or background transition that began during the wait never races cookies.
     if (requestGen !== this.sessionGen) {
       return this.staleSessionResponse();
     }
-    const singleAttempt = options?.singleAttempt === true;
-    const canCoalesce: boolean = isRead && !isOtpExchange && !isCsrfUrl && !isTestConnection && !manualChallengeRetry && formBody.length === 0;
-    if (canCoalesce) {
-      const coalesceKey: string = (singleAttempt ? 'once:' : '') + (isEffectiveBg ? 'bg:' : 'fg:') + this.sessionGen.toString() + ':' + url;
-      return NetworkPolicyEngine.shareRead(coalesceKey, async () => {
-        const send = (heldProbe: boolean = false): Promise<BridgeHttpResponse> => this.executeHttpWithPolicy(
-          url, upperMethod, isRead, rawHeaders, formBody, isEffectiveBg, isBackground,
-          isSilentTiming, isApiKeyRevoke, isOtpExchange, isTestConnection, readKey, manualChallengeRetry, referer, requestGen, options, heldProbe
-        );
-        const wasLimited: boolean = NetworkPolicyEngine.getServerRateLimitRemainingMs() > 0;
-        const first: BridgeHttpResponse = await send();
-        if (singleAttempt || isEffectiveBg || wasLimited || first.status !== 429 || first.isCloudflareChallenge() ||
-          !first.targetDispatched || NetworkPolicyEngine.getServerRateLimitRemainingMs() <= 0 ||
-          !NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe()) {
-          return first;
-        }
-        let failed: boolean = false;
-        try {
-          if (!await NetworkPolicyEngine.waitHeldForegroundRateLimitWindow() || requestGen !== this.sessionGen ||
-            !this.isAppInForeground() || this.isSigningIn() || this.isVerifying()) {
-            return first;
-          }
-          const retry: BridgeHttpResponse = await send(true);
-          failed = retry.status === 429 && !retry.isCloudflareChallenge();
-          return retry;
-        } finally {
-          NetworkPolicyEngine.releaseForegroundRateLimitProbe(failed);
-        }
-      });
+    if (this.isSigningIn() && !isApiKeyRevoke) {
+      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:signing_in] skippedDuringLoginHandoff=true');
+    }
+    if (!this.isAppInForeground() && isEffectiveBg && !isSilentTiming && !isApiKeyRevoke) {
+      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:app_paused] skippedInBg=true');
     }
 
-    return this.executeHttpWithPolicy(
-      url, upperMethod, isRead, rawHeaders, formBody, isEffectiveBg, isBackground,
-      isSilentTiming, isApiKeyRevoke, isOtpExchange, isTestConnection, readKey, manualChallengeRetry, referer, requestGen, options
-    );
-  }
-
-  private async executeHttpWithPolicy(
-    url: string,
-    upperMethod: string,
-    isRead: boolean,
-    rawHeaders: Map<string, string> | undefined,
-    formBody: string,
-    isEffectiveBg: boolean,
-    isBackground: boolean,
-    isSilentTiming: boolean,
-    isApiKeyRevoke: boolean,
-    isOtpExchange: boolean,
-    isTestConnection: boolean,
-    readKey: string,
-    manualChallengeRetry: boolean,
-    referer: string,
-    entrySessionGen: number,
-    options?: DispatchOptions,
-    heldProbe: boolean = false
-  ): Promise<BridgeHttpResponse> {
-    const singleAttempt = options?.singleAttempt === true;
-    let acquiredFgRlProbe: boolean = false;
-    if (!isEffectiveBg && isRead && !isOtpExchange && !isTestConnection && NetworkPolicyEngine.getServerRateLimitRemainingMs() > 0) {
-      if (singleAttempt || heldProbe || !await NetworkPolicyEngine.acquireForegroundRateLimitWindow()) {
-        return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
-      }
-      acquiredFgRlProbe = NetworkPolicyEngine.isForegroundRateLimitProbeActive();
-    }
-
-    if (isEffectiveBg && !isSilentTiming && !isApiKeyRevoke) {
-      await this.waitForForegroundQuietWindow();
-      if (ArkWebApiBridge.isSpacedHomeBackgroundUrl(url)) {
-        await this.spaceHomeBackgroundRead();
-      }
-      if (!this.isAppInForeground() || this.isSigningIn()) {
-        return new BridgeHttpResponse(0, '[BRIDGE_DIAG:app_paused] skippedAfterQuietWait=true');
-      }
-      if (this.isBackgroundChallengeCooldownActive()) {
-        return new BridgeHttpResponse(403, 'cooldown', 'challenge');
-      }
-      if (NetworkPolicyEngine.shouldBlockBackgroundForRateLimit()) {
-        return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
-      }
-      if (this.isPostVerifyBackgroundQuietActive() &&
-        !ArkWebApiBridge.isActiveSessionInvalidationProbe(options?.sessionCheck) &&
-        isPassiveBackgroundPollUrl(upperMethod, url)) {
-        return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
-      }
-    }
-
-    const priority: RequestPriority = isEffectiveBg ? 'low' : (!isRead ? 'high' : 'normal');
-    const permit: PriorityPermit = await NetworkPolicyEngine.acquirePermit(priority);
-    const budget: AttemptBudget = new AttemptBudget(upperMethod, (!singleAttempt && !isEffectiveBg && isRead && !isOtpExchange && !isTestConnection) ? 1 : 0);
-    let originLostRetried: boolean = false;
-
-    try {
-      while (true) {
-        if (!isOtpExchange && !isApiKeyRevoke && !isTestConnection) {
-          await NetworkPolicyEngine.paceOutgoingRequest(
-            isEffectiveBg,
-            EchGatewayBridge.isEchDirectActive(),
-            isRead,
-            isSilentTiming ||
-              ArkWebApiBridge.isActiveSessionInvalidationProbe(options?.sessionCheck) ||
-              ArkWebApiBridge.isExemptDirectLinkPreviewUrl(url)
-          );
-        }
-        await this.acquireAccountReadGate();
-        let response: BridgeHttpResponse;
-        try {
-          if (entrySessionGen !== this.sessionGen || (options?.allowDispatch && !options.allowDispatch())) {
-            return this.staleSessionResponse();
-          }
-          if (isRead && !isOtpExchange && !isTestConnection && !isSilentTiming &&
-            NetworkPolicyEngine.getServerRateLimitRemainingMs() > 0) {
-            return new BridgeHttpResponse(429, '{"localCooldown":true,"errors":["请求较频繁，请稍后再试"]}');
-          }
-          response = await this.executeHttpOnce(
-            entrySessionGen,
-            url,
-            upperMethod,
-            isRead,
-            rawHeaders,
-            formBody,
-            isEffectiveBg,
-            isBackground,
-            isSilentTiming,
-            readKey,
-            manualChallengeRetry,
-            referer,
-            budget,
-            false,
-            options
-          );
-        } finally {
-          this.releaseAccountReadGate();
-        }
-
-        if (entrySessionGen !== this.sessionGen) {
-          return this.staleSessionResponse();
-        }
-        if (response.supersededRead) {
-          continue;
-        }
-        // 前台幂等 GET 遇到 origin_lost 时重载同源文档后透明重试 1 次
-        if (!singleAttempt && !isEffectiveBg && isRead && !isOtpExchange && !originLostRetried &&
-          response.status === 0 && response.body.includes('[BRIDGE_DIAG:origin_lost]')) {
-          originLostRetried = true;
-          this.reloadOriginDocument(true);
-          const restored: boolean = await this.waitForOriginReady(6000);
-          if (restored && this.isAppInForeground()) {
-            DiagnosticLogger.info('NETWORK', 'ApiBridge', 'Retrying foreground GET once after origin_lost recovery: ' + url);
-            continue;
-          }
-        }
-
-        // 前台幂等 GET 遇到瞬时传输故障 (0/502/503/504) 按 AttemptBudget 退避重试 1 次
-        const isChallenged: boolean = response.isCloudflareChallenge();
-        if (!isEffectiveBg && !isChallenged &&
-          NetworkPolicyEngine.isTransientTransportFailure(response.status, response.body) &&
-          budget.consumeTransient()) {
-          if (response.status === 0 || WebBridgeContract.isLocalGatewayTransportFailure502(response.status, response.body)) {
-            EchGatewayBridge.rotateStickyIp('fg_transient_retry');
-          }
-          DiagnosticLogger.info(
-            'NETWORK',
-            'ApiBridge',
-            'Retrying foreground GET once after transient status=' + response.status.toString() + ' url=' + url
-          );
-          await new Promise<void>((resolve: () => void) => {
-            setTimeout(() => resolve(), 450);
-          });
-          const retryNow: number = Date.now();
-          if (
-            this.isAppInForeground() &&
-            !this.isSigningIn() &&
-            !this.isVerifying() &&
-            this.sessionGen === entrySessionGen &&
-            NetworkPolicyEngine.getServerRateLimitRemainingMs(retryNow) <= 0 &&
-            NetworkPolicyEngine.getCfBlockUntilMs(retryNow) <= retryNow &&
-            !NetworkPolicyEngine.isChallenge429BackingOff(retryNow)
-          ) {
-            continue;
-          }
-        }
-
-        if (acquiredFgRlProbe) {
-          const stillOrdinary429: boolean = response.status === 429 && !isChallenged;
-          NetworkPolicyEngine.releaseForegroundRateLimitProbe(stillOrdinary429);
-          acquiredFgRlProbe = false;
-        }
-
-        // 若前台读最终仍因瞬时故障失败，注册 4s -> 8s -> 16s 金丝雀自动恢复通知
-        if (!singleAttempt && !isEffectiveBg && isRead && !isChallenged &&
-          NetworkPolicyEngine.isTransientTransportFailure(response.status, response.body)) {
-          NetworkPolicyEngine.scheduleReadRecoveryCanary('fg_get_status_' + response.status.toString());
-        }
-
-        return response;
-      }
-    } finally {
-      if (acquiredFgRlProbe) {
-        NetworkPolicyEngine.releaseForegroundRateLimitProbe(false);
-      }
-      permit.release();
-    }
-  }
-
-  private async executeHttpOnce(
-    entrySessionGen: number,
-    url: string,
-    upperMethod: string,
-    isRead: boolean,
-    rawHeaders: Map<string, string> | undefined,
-    formBody: string,
-    isEffectiveBg: boolean,
-    isBackground: boolean,
-    isSilentTiming: boolean,
-    readKey: string,
-    manualChallengeRetry: boolean,
-    referer: string,
-    budgetForRead: AttemptBudget,
-    otpHandoff: boolean = false,
-    options?: DispatchOptions
-  ): Promise<BridgeHttpResponse> {
-    if (!this.originReady && this.controller !== null) {
-      this.reloadOriginDocument();
-    }
-    const ready: boolean = await this.waitForOriginReady(9000);
-    if (ready && this.cachedUserAgent.length > 0) {
-      await this.prepareStartupBrowser();
-    }
-    const ctrl: webview.WebviewController | null = this.controller;
-    if (!ready || ctrl === null) {
-      DiagnosticLogger.warn('NETWORK', 'ApiBridge', 'Aborting ' + upperMethod + ' ' + url + ' (hidden ArkWeb origin not reachable)');
-      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:not_ready] Hidden ArkWeb origin not ready');
-    }
-
-    if ((options?.allowDispatch && !options.allowDispatch()) ||
-      (options?.singleAttempt && (!this.isAppInForeground() || this.isVerifying())) ||
-      entrySessionGen !== this.sessionGen || (this.isSigningIn() && !otpHandoff &&
-      !url.includes('/user-api-key/revoke'))) {
-      return this.staleSessionResponse();
-    }
-    if (!isRead && !isSilentTiming && !url.includes('/session/otp/') && !url.includes('/session/csrf') &&
-      !url.includes('/message-bus/') && !url.includes('/user-api-key/revoke') && this.sessionChangedWhileQueued()) {
-      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:session_uncertain] 登录状态发生变化，操作未发送');
-    }
-    const budget: BridgeTimeoutBudget = WebBridgeContract.computeTimeouts(isRead, isBackground);
-    const reqId: string = 'hm_' + (++this.reqSeq).toString() + '_' + Date.now().toString();
-    const headerMap: Map<string, string> = rawHeaders ?? new Map<string, string>();
-    const hasSession: boolean = this.hasAuthCookie();
-    const sanitizedHeaders: Record<string, string> = WebBridgeContract.sanitizeJsHeaders(headerMap, hasSession);
-    WebBridgeContract.applyPresenceHeaders(sanitizedHeaders, hasSession, isEffectiveBg,
-      this.isAppInForeground(), this.lastActivityMs, Date.now());
-    const csrfCooldownActive: boolean = this.lastCsrfClearAtMs > 0 &&
-      (Date.now() - this.lastCsrfClearAtMs) < ArkWebApiBridge.CSRF_COOLDOWN_MS;
-    const dispatchedWindow: number = this.verificationWindowSeq;
-    const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
-    const dispatchedSessionGen: number = this.sessionGen;
-    const dispatchedCookies: string = this.readCookies();
-    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, '_t');
-    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, 'cf_clearance');
-    const dispatchedRateLimitEpoch: number = NetworkPolicyEngine.getRateLimitEpoch();
-    const dispatchedRouteTicket: string = EchGatewayBridge.getRouteTicket();
-    const dispatchedVpn: boolean = EchGatewayBridge.isVpnRoute();
-    const dispatchedAtMs: number = Date.now();
-    const trackForeground: boolean = !isEffectiveBg;
-    if (trackForeground) {
-      this.inFlightForegroundCount += 1;
-    }
-
-    const cfg: BridgeHttpRequestConfig = new BridgeHttpRequestConfig(
-      reqId,
-      url,
-      upperMethod,
-      sanitizedHeaders,
-      formBody,
-      referer,
-      this.csrfOwnerTag,
-      this.cachedCsrf,
-      csrfCooldownActive,
-      isEffectiveBg,
-      budget
-    );
-    const script: string = WebBridgeContract.buildHttpBridgeScript(cfg);
-
-    let response: BridgeHttpResponse;
-    try {
-      response = await new Promise<BridgeHttpResponse>((resolve: (resp: BridgeHttpResponse) => void) => {
-        const timerId: number = setTimeout(() => {
-          this.pendingCalls.delete(reqId);
-          this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(reqId) + ');');
-          resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:native_timeout] Timeout after ' + budget.nativeTimeoutMs.toString() + 'ms'));
-        }, budget.nativeTimeoutMs);
-
-        this.pendingCalls.set(reqId, {
-          resolve: resolve,
-          timerId: timerId,
-          isBackground: isEffectiveBg,
-          isRead: isRead,
-          url: url,
-          createdAtMs: dispatchedAtMs
-        });
-        this.runBridgeScript(ctrl, script, reqId);
-      });
-    } finally {
-      if (trackForeground) {
-        this.inFlightForegroundCount = Math.max(0, this.inFlightForegroundCount - 1);
-        this.lastForegroundFinishedAtMs = Date.now();
-      }
-    }
-
-    if (dispatchedSessionGen !== this.sessionGen) {
-      return this.staleSessionResponse();
-    }
-    const elapsedMs: number = Math.max(0, Date.now() - dispatchedAtMs);
-    const isChallenged: boolean = response.isCloudflareChallenge();
-    if (hasSession && response.targetDispatched && response.responseSource === 'target' &&
-      response.status >= 200 && response.status < 300 && !isChallenged &&
-      response.loggedOutHeader.toLowerCase() !== 'true' && sanitizedHeaders['Discourse-Present'] === 'true' &&
-      (this.lastPresenceLogMs === 0 || Date.now() - this.lastPresenceLogMs >= 3600000)) {
-      this.lastPresenceLogMs = Date.now();
-      DiagnosticLogger.info('NETWORK', 'Activity', 'Authenticated foreground XHR with presence status=' +
-        response.status.toString());
-    }
-    if (hasSession && !isEffectiveBg && sanitizedHeaders['Discourse-Track-View'] === '1' &&
-      response.targetDispatched && response.responseSource === 'target' && response.status >= 200 &&
-      response.status < 300 && !isChallenged && response.loggedOutHeader.toLowerCase() !== 'true') {
-      DiagnosticLogger.info('NETWORK', 'Activity', 'Topic view request status=' + response.status.toString());
-    }
-    if (WebBridgeContract.requiresExternalStickyRotateForLocal502(response.status, response.body)) {
-      EchGatewayBridge.rotateStickyIp('local_gw_502');
-    }
-    if (!isSilentTiming) {
-      if (response.csrfSource === 'shared' && !response.targetDispatched) {
-        DiagnosticLogger.info(
-          'NETWORK',
-          'SharedCsrf',
-          'Skipped duplicate CSRF preflight failure for ' + upperMethod + ' ' +
-            DiagnosticLogger.normalizePathForTelemetry(url) + ' sharedStatus=' + response.status.toString()
-        );
-      } else if (response.status >= 200 && response.status < 300 && !isChallenged) {
-        DiagnosticLogger.recordHttpObservation(upperMethod, url, response.status, elapsedMs, 'ArkWeb', false, isEffectiveBg);
-      } else {
-        const detail: string = WebBridgeContract.isLocalGatewayTransportFailure502(response.status, response.body)
-          ? ('local_gw_502=' + response.body.trim().slice(0, 96))
-          : (response.cfRay.length > 0 ? ('cfRay=' + response.cfRay) : '');
-        DiagnosticLogger.recordHttpFailure(upperMethod, url, response.status, elapsedMs, 'ArkWeb', detail, isChallenged, isEffectiveBg);
-      }
-    }
-    if (isRead && response.responseSource === 'target' && response.targetDispatched) {
-      const traceMsg: string = this.readTrace.observe(
-        url,
-        isBackground,
-        reqId.slice(0, 8),
-        dispatchedWindow,
-        dispatchedAtMs,
-        Date.now(),
-        response.status,
-        isChallenged,
-        response.cfRay
+    const canShareUnifiedRead: boolean =
+      isRead && !isOtpExchange && !isCsrfUrl && !isTestConnection && formBody.length === 0 &&
+      this.forceNextRetryUntilMs <= Date.now() &&
+      !(rawHeaders !== undefined && rawHeaders.get('X-LinDo-Force-Retry') === '1');
+    if (canShareUnifiedRead) {
+      const coalesceKey: string = (options?.singleAttempt === true ? 'once:' : '') +
+        (isEffectiveBg ? 'bg:' : 'fg:') + this.sessionGen.toString() + ':' + url;
+      return NetworkPolicyEngine.shareRead(coalesceKey, () =>
+        this.executeHttpViaRustBridgeEngine(url, upperMethod, rawHeaders, formBody, isEffectiveBg, referer, requestGen, options)
       );
-      if (traceMsg.length > 0) {
-        DiagnosticLogger.info('NETWORK', 'VerifyRead', traceMsg);
-      }
     }
-
-    if (response.responseSource === 'csrf' && (response.status === 429 || response.status === 503 || isChallenged)) {
-      this.lastCsrfClearAtMs = Date.now();
-    }
-    // Do not attribute a late response from the old transport to the current connection.
-    // A fresh foreground read shares the normal one-shot retry budget. No writes or 429s.
-    if (isChallenged && response.status === 403 && response.targetDispatched &&
-      isRead && upperMethod === 'GET' && !isBackground && !isEffectiveBg && !isSilentTiming &&
-      !manualChallengeRetry && formBody.length === 0 && dispatchedRouteTicket.length > 0 &&
-      dispatchedRouteTicket !== EchGatewayBridge.getRouteTicket() && dispatchedVpn !== EchGatewayBridge.isVpnRoute() &&
-      this.isAppInForeground() && !this.isSigningIn() && !this.isVerifying() &&
-      NetworkPolicyEngine.getServerRateLimitRemainingMs() <= 0 && !NetworkPolicyEngine.isChallenge429BackingOff() &&
-      NetworkPolicyEngine.getCfBlockUntilMs() <= Date.now() && budgetForRead.consumeTransient()) {
-      response.supersededRead = true;
-      return response;
-    }
-    if (isChallenged) {
-      if (response.status === 429 && !isEffectiveBg) {
-        // 对齐 Android v1.1.64-beta.2：按操作键 30s/60s 退避；同一未验证周期累计 >=2 次真实 challenge-429 时软标记票据（2xx 可康复）
-        const action: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
-          429,
-          response.body,
-          response.retryAfter,
-          manualChallengeRetry,
-          Date.now(),
-          readKey.length > 0 ? readKey : url
-        );
-        if (action.kind === 'short_cooldown' || action.kind === 'escalate_passive_attention') {
-          const nowChlMs: number = Date.now();
-          const currentCfVals: string[] = this.readCurrentClearanceValues();
-          const missingClearanceColdChallenge: boolean =
-            currentCfVals.length === 0 &&
-            !this.hasHealthyUnchallengedClearance() &&
-            response.retryAfter.trim().length === 0;
-          const markedSoft: boolean = action.sessionHits >= 2;
-          if (markedSoft && dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-            this.noteChallengedClearance(dispatchedCf, true);
-          }
-          if (!isRead || action.kind === 'escalate_passive_attention') {
-            this.noteBackgroundChallenge(!isRead, isSilentTiming || url.includes('/message-bus/'));
-          }
-          const globalCooldownMs: number = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
-            action.cooldownMs,
-            action.sessionHits,
-            missingClearanceColdChallenge
-          );
-          NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowChlMs);
-          NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
-          await this.noteChallenge429(nowChlMs);
-          const echDirectActive: boolean = EchGatewayBridge.isEchDirectActive();
-          const rotatedStickyOnChl429: boolean = NetworkPolicyEngine.challengeLoopDetector
-            .shouldRotateEchStickyIpOnChallenge429(echDirectActive, this.isVerifying(), nowChlMs);
-          if (rotatedStickyOnChl429) {
-            const passAgeSecs: number = NetworkPolicyEngine.challengeLoopDetector.lastPassAgeSecs(nowChlMs);
-            const chlCount: number = NetworkPolicyEngine.challengeLoopDetector.recentChallenge429Count(nowChlMs);
-            const stickyLabel: string = EchGatewayBridge.getStickyIp().trim();
-            DiagnosticLogger.info(
-              'NETWORK',
-              'EchGateway',
-              'Rotating sticky IP (30m penalty) after short-interval challenge-429 (stickyIp=' +
-                (stickyLabel.length > 0 ? stickyLabel : 'auto') +
-                ', lastPassAge=' + passAgeSecs.toString() + 's, chl429=' + chlCount.toString() + ')'
-            );
-            EchGatewayBridge.rotateStickyIpForChallenge('fg_short_interval_challenge_429');
-          }
-          if (missingClearanceColdChallenge) {
-            if (this.onColdChallengePauseTimings !== null) {
-              try {
-                this.onColdChallengePauseTimings();
-              } catch (_err) {
-                // ignore callback errors
-              }
-            }
-            NetworkPolicyEngine.setVerifyAttentionNeeded(true);
-          }
-          DiagnosticLogger.info(
-            'NETWORK',
-            'SiteVerify',
-            'Foreground API challenge-429 (request=' + reqId.slice(0, 8) +
-              ', method=' + upperMethod +
-              ', backoffMs=' + action.cooldownMs.toString() +
-              ', globalGuardMs=' + globalCooldownMs.toString() +
-              ', hits=' + action.consecutiveHits.toString() + '/' + action.sessionHits.toString() +
-              ', markedChallenged=' + (markedSoft ? 'true' : 'false') +
-              ', missingCf=' + (missingClearanceColdChallenge ? 'true' : 'false') +
-              ', stickyRotated=' + (rotatedStickyOnChl429 ? 'true' : 'false') +
-              ', autoPopup=false)'
-          );
-        } else {
-          const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(response.retryAfter, response.rateLimitReset, response.body);
-          NetworkPolicyEngine.recordServerRateLimit(waitMs);
-        }
-      } else {
-        const nowChlOtherMs: number = Date.now();
-        const isTelemetryPoll: boolean = isSilentTiming || url.includes('/message-bus/');
-        if (isEffectiveBg) {
-          // 1:1 对齐 Android BackgroundChallengeTracker：后台撞盾绝不拉起 90s 全局 cfBlock，
-          // 后台 429 绝不硬毒化 cf_clearance，仅当追踪器明确决策淘汰且仍在同轮验证内时按派发票据精准标记。
-          if (isSilentTiming) {
-            NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
-            if (response.status !== 429 && dispatchedCf.length > 0) {
-              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
-            }
-          }
-          const bgDecision: BackgroundChallengeDecision = this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
-          if (response.status === 429) {
-            NetworkPolicyEngine.challengeLoopDetector.noteBackgroundChallenge429(nowChlOtherMs);
-          } else {
-            if (
-              !isTelemetryPoll &&
-              bgDecision.invalidateClearance &&
-              dispatchedVerifyPassSeq === this.verifyPassedSeq &&
-              dispatchedCf.length > 0
-            ) {
-              this.noteChallengedClearance(dispatchedCf, false);
-            }
-            if (
-              bgDecision.requestPrewarm &&
-              !this.isVerifying() &&
-              !this.originReloadInFlight &&
-              (nowChlOtherMs - this.lastSilentPrewarmAtMs >= 45_000)
-            ) {
-              this.lastSilentPrewarmAtMs = nowChlOtherMs;
-              this.reloadOriginDocument(false);
-            }
-          }
-        } else {
-          if (!isTelemetryPoll) {
-            if (dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-              this.noteChallengedClearance(dispatchedCf, false);
-            }
-            NetworkPolicyEngine.noteCfChallenge(nowChlOtherMs);
-          } else if (isSilentTiming) {
-            NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlOtherMs);
-            if (response.status !== 429 && dispatchedCf.length > 0) {
-              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
-            }
-          }
-          this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
-          if (response.status === 429) {
-            await this.noteChallenge429(nowChlOtherMs);
-          }
-          if (NetworkPolicyEngine.challengeLoopDetector.shouldRotateEchStickyIpOnChallenge429(
-            EchGatewayBridge.isEchDirectActive(),
-            this.isVerifying(),
-            nowChlOtherMs
-          )) {
-            EchGatewayBridge.rotateStickyIpForChallenge('fg_short_interval_challenge_' + response.status.toString());
-          }
-        }
-      }
-    } else if (response.status === 429) {
-      // 1:1 对齐 v1.1.68/v1.1.70：/topics/timings 429 仅激活 ReadingTimingBackoff(120s-300s)，绝不降速全局令牌桶或冻结通知/聊天后台读；
-      // 普通后台读 429 写入独立 backgroundReadWaitUntilMs；写操作 JSON 429 仅触发令牌桶降速。
-      const trimmed429: string = response.body.trim();
-      const isActionOnlyWrite429: boolean = !isRead && trimmed429.startsWith('{');
-      const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(response.retryAfter, response.rateLimitReset, response.body);
-      if (isSilentTiming) {
-        NetworkPolicyEngine.deferReadingTimings(this.sessionGen);
-      } else if (isActionOnlyWrite429) {
-        NetworkPolicyEngine.onTrue429();
-      } else if (isEffectiveBg) {
-        NetworkPolicyEngine.recordBackgroundRateLimit(waitMs);
-      } else {
-        NetworkPolicyEngine.recordServerRateLimit(waitMs);
-      }
-    } else if (response.status >= 200 && response.status < 300) {
-      if (isSilentTiming) {
-        NetworkPolicyEngine.noteTimingsHealthy();
-      }
-      const trimmedOk: string = response.body.trim();
-      const isJsonOk: boolean = trimmedOk.startsWith('{') || trimmedOk.startsWith('[');
-      if (isJsonOk && !isEffectiveBg) {
-        this.bgChallengeTracker.noteHealthyResponse(!isRead);
-        EchGatewayBridge.noteSuccessfulRead(dispatchedRouteTicket);
-        const hadPending429Read: boolean = isRead && NetworkPolicyEngine.hasPendingChallenge429Read();
-        const confirmed429: boolean = NetworkPolicyEngine.onHealthy2xx(
-          isRead ? readKey : null,
-          manualChallengeRetry,
-          dispatchedRateLimitEpoch,
-          Date.now()
-        );
-        if (!isSilentTiming && (!isRead || (hadPending429Read && confirmed429 && !this.unresolvedWriteChallenge))) {
-          if (!isRead) {
-            NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
-          }
-          this.rehabilitateSoft429IfConfirmed();
-        }
-      } else {
-        NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
-      }
-      // 记录近期成功私密读时间戳，用于在被动掉登录确认窗内压制陈旧的登出误判（兼容同会话 _t 轮换，对齐 8a9a397）
-      const livePostT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
-      const effectivePrivateT: string = (livePostT.length > 0 && livePostT !== 'demo_session_token') ? livePostT : dispatchedT;
-      if (
-        isJsonOk &&
-        dispatchedSessionGen === this.sessionGen &&
-        effectivePrivateT.length > 0 &&
-        (url.includes('/notifications.json') || url.includes('/chat/api/me/channels') ||
-          (url.includes('/session/current.json') && this.isCurrentSessionProbeDenied(response) === 'alive'))
-      ) {
-        if (dispatchedT.length > 0 && effectivePrivateT !== dispatchedT) {
-          this.recordSameSessionRotation(dispatchedSessionGen, dispatchedT, effectivePrivateT);
-        }
-        const activeProbeKey: string = this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, effectivePrivateT);
-        const dispatchedProbeKey: string = dispatchedT.length > 0
-          ? this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, dispatchedT)
-          : activeProbeKey;
-        const rotatedFromT: string = this.peekSameSessionRotatedFromToken(dispatchedSessionGen, effectivePrivateT);
-        const rotatedOriginKey: string = rotatedFromT.length > 0
-          ? this.buildAuthCheckKey(dispatchedSessionGen, this.csrfOwnerTag, rotatedFromT)
-          : '';
-        this.latestPrivateReadKey = activeProbeKey;
-        this.latestPrivateReadAtMs = Date.now();
-        if (
-          this.passiveMissKey === activeProbeKey ||
-          this.passiveMissKey === dispatchedProbeKey ||
-          (rotatedOriginKey.length > 0 && this.passiveMissKey === rotatedOriginKey)
-        ) {
-          this.passiveMissKey = '';
-          this.passiveMissAtMs = 0;
-        }
-      }
-      if (!isRead) {
-        this.lastCsrfClearAtMs = 0;
-        this.clearBackgroundChallengeCooldown(true);
-      } else if (!isBackground) {
-        this.clearBackgroundChallengeCooldown(false);
-      }
-      // v1.1.64–v1.1.71: 服务端轮换新 `_t` 后实时同步回存至 SessionStore、多账号槽位并强制刷盘（含冷启首拍 csrfOwnerTag === 'guest' 阶段）
-      if (
-        dispatchedSessionGen === this.sessionGen &&
-        !this.isSigningIn() &&
-        response.loggedOutHeader.toLowerCase() !== 'true'
-      ) {
-        const postT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
-        const rotatedOnThisCall: boolean = dispatchedT.length > 0 && postT.length > 0 && postT !== dispatchedT;
-        if (
-          postT.length > 0 &&
-          postT !== 'demo_session_token' &&
-          !this.suspectOrRevokedT.has(postT) &&
-          (postT !== this.lastPersistedRuntimeT || rotatedOnThisCall)
-        ) {
-          if (rotatedOnThisCall) {
-            this.recordSameSessionRotation(dispatchedSessionGen, dispatchedT, postT);
-          }
-          if (postT !== this.lastPersistedRuntimeT) {
-            const prevTag: string = DiagnosticLogger.secretTag('t', this.lastPersistedRuntimeT || dispatchedT);
-            const nextTag: string = DiagnosticLogger.secretTag('t', postT);
-            DiagnosticLogger.info(
-              'AUTH',
-              'RuntimeCookie',
-              'Synced rotated _t to SessionStore (stage=http_response, t=' + prevTag + '->' + nextTag +
-                ', profile=' + this.csrfOwnerTag + ')'
-            );
-          }
-          const mustAwaitCookieSync: boolean =
-            !isRead || url.toLowerCase().includes('/session/') || this.csrfOwnerTag === 'guest';
-          const originOldT: string = rotatedOnThisCall ? dispatchedT : '';
-          if (mustAwaitCookieSync) {
-            await this.persistAuthCookiesToStore(false, originOldT);
-          } else {
-            this.persistAuthCookiesToStore(false, originOldT);
-          }
-        }
-      }
-    }
-    if (!url.includes('/session/current.json') && !isChallenged && response.status !== 429 &&
-      response.targetDispatched && response.responseSource !== 'csrf') {
-      const lowerUrl: string = url.toLowerCase();
-      const isPublicStatic2xx: boolean = response.status >= 200 && response.status < 300 && (
-        lowerUrl.includes('/emojis.json') ||
-        lowerUrl.includes('/about.json') ||
-        lowerUrl.includes('/site.json') ||
-        lowerUrl.includes('/site/basic-info.json') ||
-        (isEffectiveBg && /\/u\/[^/?#]+\.json(?:[?#]|$)/i.test(lowerUrl))
-      );
-      const loggedOutHdr: boolean = !isPublicStatic2xx && response.loggedOutHeader.toLowerCase() === 'true';
-      const jsonNotLoggedIn: boolean = response.status === 403 &&
-        response.body.trim().startsWith('{') && response.body.includes('not_logged_in');
-      const unauthWrite401: boolean = !isRead && response.status === 401;
-      const currentT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
-      const rotatedInSameSession: boolean = currentT.length > 0 && currentT !== dispatchedT;
-      if (
-        (loggedOutHdr || jsonNotLoggedIn || unauthWrite401) &&
-        !rotatedInSameSession &&
-        dispatchedSessionGen === this.sessionGen &&
-        !this.isSigningIn() &&
-        !this.isVerifying() &&
-        this.csrfOwnerTag !== 'guest' &&
-        dispatchedT.length > 0 &&
-        (currentT.length === 0 || dispatchedT === currentT)
-      ) {
-        if (loggedOutHdr) {
-          DiagnosticLogger.warn(
-            'AUTH',
-            'LoggedOutHeader',
-            'Observed Discourse-Logged-Out header on ' + upperMethod + ' ' +
-              DiagnosticLogger.normalizePathForTelemetry(url) +
-              ' (status=' + response.status.toString() +
-              ', t=' + DiagnosticLogger.secretTag('t', dispatchedT) +
-              ', bg=' + (isEffectiveBg ? 'true' : 'false') + ')'
-          );
-        }
-        this.verifySessionExpiryInBackground(isRead, dispatchedSessionGen, this.csrfOwnerTag, dispatchedT);
-      }
-    }
-    return response;
+    return this.executeHttpViaRustBridgeEngine(url, upperMethod, rawHeaders, formBody, isEffectiveBg, referer, requestGen, options);
   }
 
   private buildAuthCheckKey(gen: number, owner: string, token: string): string {

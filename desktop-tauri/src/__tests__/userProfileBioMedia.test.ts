@@ -88,27 +88,29 @@ describe("UserProfileModal & SafeForumExcerptHtml bio badge media (#177)", () =>
 
     try {
       invokeMock.mockImplementation(async (cmd, args) => {
-        if (cmd === "site_request" && String(args?.url).includes("/u/wenjuhe.json")) {
-          return {
-            status: 200,
-            body: JSON.stringify({
-              user: {
-                id: 12345,
-                username: "wenjuhe",
-                name: "温酒和",
-                trust_level: 3,
-                avatar_template: "/user_avatar/linux.do/wenjuhe/{size}/1.png",
-                bio_excerpt:
-                  '<p><img src="/uploads/default/original/3X/a/b/tg.png" alt="TG Badge"> ' +
-                  '<a href="https://t.me/pleasure_list"><img src="https://img.shields.io/badge/Telegram-Channel-blue" alt="Telegram Channel"></a><br>' +
-                  "Pleasure list 愉悦清单~ (音乐频道)</p>",
-              },
+        if (cmd === "discourse_call") {
+          if (args?.op === "fetch_public_user_profile" && args.params?.username === "wenjuhe") {
+            return {
+              id: 12345,
+              username: "wenjuhe",
+              displayName: "温酒和",
+              trustLevel: 3,
+              avatarTemplate: "/user_avatar/linux.do/wenjuhe/{size}/1.png",
+              bioExcerptHtml:
+                '<p><img src="/uploads/default/original/3X/a/b/tg.png" alt="TG Badge"> ' +
+                '<a href="https://t.me/pleasure_list"><img src="https://img.shields.io/badge/Telegram-Channel-blue" alt="Telegram Channel"></a><br>' +
+                "Pleasure list 愉悦清单~ (音乐频道)</p>",
               badges: [],
-            }),
-          };
-        }
-        if (cmd === "site_request" && String(args?.url).includes("user_actions.json")) {
-          return { status: 200, body: JSON.stringify({ user_actions: [] }) };
+              canFollow: true,
+            };
+          }
+          if (args?.op === "fetch_user_actions") {
+            return { items: [], rawActions: [] };
+          }
+          if (args?.op === "fetch_user_follow_list") {
+            return { users: [] };
+          }
+          return {};
         }
         if (cmd === "site_fetch_media" && String(args?.url).includes("/uploads/default/original/3X/a/b/tg.png")) {
           return {

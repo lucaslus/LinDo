@@ -276,13 +276,17 @@ fn step_fetch_cloud_draft_by_key(
             error: DiscourseError::invalid_params("草稿键不能为空"),
         };
     }
+    let background = params
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let Some(resp) = http else {
         return DiscourseStepOutput::Http {
             request: HttpRequestSpec::get(
                 format!("{LINUX_DO_ORIGIN}/drafts/{}.json", encode_url_component(draft_key)),
                 "fetch_cloud_draft_by_key",
             )
-            .with_background(true),
+            .with_background(background),
             next_state: json!({ "stage": "done" }),
         };
     };
@@ -299,20 +303,53 @@ fn step_fetch_cloud_draft_by_key(
             ),
         };
     }
+    if let Some(err) =
+        DiscourseError::check_2xx_business_error(resp.status, &resp.body, unauth, "查询云端草稿失败")
+    {
+        return DiscourseStepOutput::Error { error: err };
+    }
     let Ok(root) = serde_json::from_str::<Value>(resp.body.trim()) else {
-        return DiscourseStepOutput::Error {
-            error: DiscourseError::from_http(resp.status, &resp.body, false, false, "草稿响应格式无效"),
-        };
+        let mut err = DiscourseError::from_http(resp.status, &resp.body, false, false, "草稿响应格式无效");
+        err.code = "invalid_payload".to_string();
+        return DiscourseStepOutput::Error { error: err };
     };
-    let sequence = root
-        .get("draft_sequence")
-        .or_else(|| root.get("sequence"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let has_seq_field = root.get("draft_sequence").is_some() || root.get("sequence").is_some();
+    let has_draft_field = root.get("draft").is_some() || root.get("data").is_some();
+    if !has_seq_field && !has_draft_field {
+        let mut err = DiscourseError::from_http(resp.status, &resp.body, false, false, "草稿响应格式无效");
+        err.code = "invalid_payload".to_string();
+        return DiscourseStepOutput::Error { error: err };
+    }
+    let sequence = if has_seq_field {
+        let Some(seq) = root
+            .get("draft_sequence")
+            .or_else(|| root.get("sequence"))
+            .and_then(Value::as_i64)
+            .filter(|&v| v >= 0)
+        else {
+            let mut err =
+                DiscourseError::from_http(resp.status, &resp.body, false, false, "草稿响应缺少有效版本号");
+            err.code = "invalid_payload".to_string();
+            return DiscourseStepOutput::Error { error: err };
+        };
+        seq
+    } else {
+        0
+    };
     let draft_obj: Option<Value> = match root.get("draft").or_else(|| root.get("data")) {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
         Some(v) if v.is_object() => Some(v.clone()),
         Some(Value::String(s)) if s.trim_start().starts_with('{') => {
-            serde_json::from_str::<Value>(s.trim()).ok()
+            match serde_json::from_str::<Value>(s.trim()) {
+                Ok(v) if v.is_object() => Some(v),
+                _ => {
+                    let mut err =
+                        DiscourseError::from_http(resp.status, &resp.body, false, false, "草稿内容解析失败");
+                    err.code = "invalid_payload".to_string();
+                    return DiscourseStepOutput::Error { error: err };
+                }
+            }
         }
         _ => None,
     };
@@ -406,12 +443,16 @@ fn step_save_cloud_draft(
         form.insert("draft_key".to_string(), draft_key.to_string());
         form.insert("sequence".to_string(), sequence.to_string());
         form.insert("data".to_string(), Value::Object(data_map).to_string());
+        let background = params
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let mut req = HttpRequestSpec::post_form(
             format!("{LINUX_DO_ORIGIN}/drafts.json"),
             form,
             "save_cloud_draft",
         )
-        .with_background(true);
+        .with_background(background);
         if let Some(tid) = topic_id.filter(|&v| v > 0) {
             req = req.with_referer(format!("{LINUX_DO_ORIGIN}/t/{tid}"));
         }
@@ -420,29 +461,38 @@ fn step_save_cloud_draft(
             next_state: json!({ "stage": "done" }),
         };
     };
-    let unauth = resp.is_unauthenticated
-        || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
-    if resp.is_challenge || !(200..300).contains(&resp.status) {
-        return DiscourseStepOutput::Error {
-            error: DiscourseError::from_http(
-                resp.status,
-                &resp.body,
-                resp.is_challenge,
-                unauth,
-                "保存云端草稿失败",
-            ),
-        };
-    }
-    if let Some(err) = DiscourseError::check_2xx_business_error(resp.status, &resp.body, unauth, "保存云端草稿失败") {
+    if let Some(err) = DiscourseError::check_write_http_response(resp, "保存云端草稿失败", true) {
         return DiscourseStepOutput::Error { error: err };
     }
-    let draft_seq = serde_json::from_str::<Value>(resp.body.trim())
-        .ok()
+    let parsed_root = serde_json::from_str::<Value>(resp.body.trim()).ok();
+    if parsed_root
+        .as_ref()
+        .and_then(|v| v.get("conflict"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError {
+                code: "conflict".to_string(),
+                message_zh: "云端版本已变化，请核对草稿".to_string(),
+                status: 409,
+                retryable: false,
+                is_challenge: false,
+                is_challenge_429: false,
+                is_unauthenticated: false,
+                local_cooldown: false,
+                rate_limited_ms: None,
+                raw_error: Some("conflict".to_string()),
+            },
+        };
+    }
+    let draft_seq = parsed_root
+        .as_ref()
         .and_then(|v| v.get("draft_sequence").and_then(Value::as_i64));
     let Some(seq) = draft_seq else {
-        return DiscourseStepOutput::Error {
-            error: DiscourseError::from_http(resp.status, &resp.body, false, false, "保存草稿响应缺少 draft_sequence"),
-        };
+        let mut err = DiscourseError::from_http_write(resp.status, &resp.body, false, false, "保存草稿响应缺少 draft_sequence");
+        err.code = "invalid_payload".to_string();
+        return DiscourseStepOutput::Error { error: err };
     };
     DiscourseStepOutput::Done {
         data: json!({ "draftSequence": seq }),
@@ -492,20 +542,7 @@ fn step_delete_cloud_draft(
             next_state: json!({ "stage": "delete" }),
         },
         ("delete", Some(resp)) => {
-            let unauth = resp.is_unauthenticated
-                || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
-            if resp.is_challenge || !(200..300).contains(&resp.status) {
-                return DiscourseStepOutput::Error {
-                    error: DiscourseError::from_http_write(
-                        resp.status,
-                        &resp.body,
-                        resp.is_challenge,
-                        unauth,
-                        "删除云端草稿失败",
-                    ),
-                };
-            }
-            if let Some(err) = DiscourseError::check_2xx_business_error(resp.status, &resp.body, unauth, "删除云端草稿失败") {
+            if let Some(err) = DiscourseError::check_write_http_response(resp, "删除云端草稿失败", true) {
                 return DiscourseStepOutput::Error { error: err };
             }
             if !verify {

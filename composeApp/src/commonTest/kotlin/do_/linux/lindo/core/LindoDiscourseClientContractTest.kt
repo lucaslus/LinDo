@@ -51,7 +51,7 @@ class LindoDiscourseClientContractTest {
             PostItemModel(id = 11, postNumber = 2, userId = 2, username = "u2", cookedHtml = "<p>b</p>")
         )
         assertEquals(listOf(12, 13), TopicTailRefresh.extractNewTailIds(loaded, listOf(10, 11, 12, 12, 13)))
-        assertEquals("关闭了该话题", LindoDiscourseClient.localizeSmallActionCode("closed.enabled"))
+        assertEquals("已关闭此话题", LindoDiscourseClient.localizeSmallActionCode("closed.enabled"))
 
         // Domain 7: PM recipients normalization
         assertEquals(

@@ -362,7 +362,7 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
   it("self-heals legacy unverified pinned topics corrupted by mid-thread commenter avatars back to details.created_by OP and never picks mid-thread posts[0]", async () => {
     stubObservers();
     const savedPayloads: PinnedTopicRecord[][] = [];
-    const requestedHeaders: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const discourseCalls: Array<{ op: string; params?: Record<string, unknown> }> = [];
     mockWindows("main");
     mockIPC(
       (command, args: any) => {
@@ -392,41 +392,44 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
           savedPayloads.push(args?.topics ?? []);
           return args?.topics ?? [];
         }
-        if (command === "site_request") {
-          const url = String(args?.url || "");
-          requestedHeaders.push({ url, headers: args?.headers });
-          if (url.includes("/t/990011.json")) {
+        if (command === "discourse_call") {
+          discourseCalls.push({ op: String(args?.op || ""), params: args?.params });
+          if (args?.op === "fetch_topic_detail" && args?.params?.topicId === 990011) {
             return {
-              status: 200,
-              body: JSON.stringify({
-                id: 990011,
-                title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
-                category_id: 14,
-                tags: ["开源推广", "LINUX-DO"],
-                details: {
-                  created_by: {
-                    id: 1,
-                    username: "jedilus",
-                    name: "Lucas",
-                    avatar_template: "/user_avatar/linux.do/jedilus/{size}/777.png",
-                  },
+              id: 990011,
+              title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
+              categoryId: 14,
+              tags: ["开源推广", "LINUX-DO"],
+              createdBy: {
+                id: 1,
+                username: "jedilus",
+                name: "Lucas",
+                avatarTemplate: "/user_avatar/linux.do/jedilus/{size}/777.png",
+              },
+              // Even if post_stream only had mid-thread posts (no #1), createdBy OP must win!
+              stream: [50480],
+              posts: [
+                {
+                  id: 50480,
+                  topicId: 990011,
+                  postNumber: 480,
+                  username: "doraemon_replier",
+                  avatarTemplate: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                  cooked: "<p>前排支持</p>",
+                  topicOwner: false,
                 },
-                // Even if post_stream only had mid-thread posts (no #1), created_by OP must win!
-                post_stream: {
-                  stream: [50480],
-                  posts: [
-                    {
-                      id: 50480,
-                      post_number: 480,
-                      username: "doraemon_replier",
-                      avatar_template: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
-                      cooked: "<p>前排支持</p>",
-                    },
-                  ],
-                },
-              }),
+              ],
             };
           }
+          if (args?.op === "fetch_topic_feed") {
+            return { topics: [], hasMore: false };
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+          }
+          return {};
+        }
+        if (command === "site_request") {
           return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
         }
         return {};
@@ -446,10 +449,12 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
       await Promise.resolve();
     });
 
-    const healReq = requestedHeaders.find((r) => r.url.includes("/t/990011.json"));
+    const healReq = discourseCalls.find(
+      (r) => r.op === "fetch_topic_detail" && r.params?.topicId === 990011
+    );
     expect(healReq).toBeDefined();
-    expect(healReq!.headers?.["Discourse-Background"]).toBe("true");
-    expect(healReq!.url).not.toContain("track_visit=true");
+    expect(healReq!.params?.background).toBe(true);
+    expect(healReq!.params?.trackVisit).toBe(false);
 
     expect(savedPayloads.length).toBeGreaterThan(0);
     const latestSaved = savedPayloads.at(-1)!;

@@ -78,7 +78,6 @@ import {
   parseMiniAppLinkOnly,
   parseSavedMiniApp,
 } from '../main/ets/core/links/DeepLinkPolicy';
-import { describeCircuitBreakerRecovery } from '../main/ets/core/network/WebBridgeContract';
 
 function makeTopic(id: number, postsCount: number, highestPostNumber: number, pinned: boolean = false): TopicSummary {
   const t: TopicSummary = new TopicSummary();
@@ -904,12 +903,6 @@ export default function siteRulesAndFloorStoreTest(): void {
 
       const doc: string = buildSignatureWebViewDocument('<img src="https://shields.io/badge/a-b-blue" />', false);
       expect(doc).assertContain('<meta name="referrer" content="no-referrer" />');
-
-      // Circuit breaker copy only suggests switching to system network when BOTH ECH and VPN/proxy are active
-      expect(describeCircuitBreakerRecovery(true, true)).assertContain('切换为跟随系统网络');
-      expect(describeCircuitBreakerRecovery(true, false).includes('切换为跟随系统网络')).assertFalse();
-      expect(describeCircuitBreakerRecovery(false, true).includes('切换为跟随系统网络')).assertFalse();
-      expect(describeCircuitBreakerRecovery(false, false).includes('切换为跟随系统网络')).assertFalse();
     });
   });
 }

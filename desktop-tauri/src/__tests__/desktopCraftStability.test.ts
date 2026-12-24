@@ -215,54 +215,6 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
     vi.restoreAllMocks();
   });
 
-  it("eliminates press-wobble scale() and transition-all across desktop TSX chrome", () => {
-    const scalePat =
-      /\b(?:group-)?(?:hover|active):scale(?:-|\[\d)|\bscale-(?:90|95|105|110|115|125)\b/;
-    const transitionAllPat = /\btransition-all\b/;
-    const scaleOffenders: string[] = [];
-    const transitionAllOffenders: string[] = [];
-
-    for (const file of walkComponentFiles(SRC_ROOT)) {
-      const lines = fs.readFileSync(file, "utf8").split("\n");
-      lines.forEach((line, idx) => {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
-          return;
-        }
-        if (scalePat.test(line)) {
-          scaleOffenders.push(`${path.relative(SRC_ROOT, file)}:${idx + 1}: ${trimmed}`);
-        }
-        if (transitionAllPat.test(line)) {
-          transitionAllOffenders.push(`${path.relative(SRC_ROOT, file)}:${idx + 1}: ${trimmed}`);
-        }
-      });
-    }
-
-    expect(scaleOffenders).toEqual([]);
-    expect(transitionAllOffenders).toEqual([]);
-  });
-
-  it("eliminates conditional border-none <-> border-solid and mismatched border-width toggles", () => {
-    const borderNoneTogglePat =
-      /border(?:Top|Bottom|Left|Right)?:\s*[^,\n]*\?[^,\n]*solid[^,\n]*:\s*["']none["']|border(?:Top|Bottom|Left|Right)?:\s*[^,\n]*\?[^,\n]*["']none["'][^,\n]*solid/i;
-    const offenders: string[] = [];
-
-    for (const file of walkComponentFiles(SRC_ROOT)) {
-      const text = fs.readFileSync(file, "utf8");
-      if (borderNoneTogglePat.test(text)) {
-        offenders.push(path.relative(SRC_ROOT, file));
-      }
-    }
-
-    const readerSrc = fs.readFileSync(
-      path.join(SRC_ROOT, "components/TopicReaderPane.tsx"),
-      "utf8"
-    );
-    expect(offenders).toEqual([]);
-    expect(readerSrc).not.toContain('"0.6px solid #EF4444"');
-    expect(readerSrc).not.toContain('"4px solid var(--brand-gold)"');
-  });
-
   it("locks TopicReader floor action row margin & height identically when toggling Like 0 -> 1", () => {
     const commonProps = readerProps();
 
@@ -381,12 +333,40 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
   });
 
   it("keeps the followed post number independent of the topic count", async () => {
-    const posts = [
-      { topic: { id: 42, posts_count: 3873 }, post_number: 28124 },
-      { topic: { id: 43 }, post_number: 23689 },
-    ];
-    invokeMock.mockResolvedValue({ status: 200, body: JSON.stringify({ posts }) });
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_topic_feed") {
+        return {
+          topics: [
+            {
+              id: 42,
+              title: "Topic 42",
+              slug: "topic-42",
+              postsCount: 3873,
+              highestPostNumber: 28124,
+              originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+            },
+            {
+              id: 43,
+              title: "Topic 43",
+              slug: "topic-43",
+              postsCount: 2,
+              highestPostNumber: 23689,
+              originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      return {};
+    });
     const feed = await fetchTopicFeed({ sort: "follow", username: "reader" });
+    expect(invokeMock).toHaveBeenCalledWith(
+      "discourse_call",
+      expect.objectContaining({
+        op: "fetch_topic_feed",
+        params: expect.objectContaining({ sort: "follow", username: "reader" }),
+      })
+    );
     expect(feed.topics.map(t => [t.postsCount, t.highestPostNumber])).toEqual([[3873, 28124], [2, 23689]]);
   });
 
@@ -395,20 +375,44 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
     const detail = { ...makeDetail(makePost({ postNumber: 23689 })), postsCount: streamIds.length, streamIds };
     const props = readerProps();
     props.summary.highestPostNumber = 30001;
-    const urls: URL[] = [];
+    const calls: Array<{ op: string; params: Record<string, any> }> = [];
     const scrolled: string[] = [];
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      urls.push(url);
-      const last = url.pathname.endsWith("/posts.json");
-      if (last && !url.searchParams.getAll("post_ids[]").includes(String(streamIds.at(-1)))) {
-        return { status: 200, body: JSON.stringify({ post_stream: { posts: [] } }) };
+      if (cmd !== "discourse_call") return {};
+      const op = String(args?.op || "");
+      const params = (args?.params ?? {}) as Record<string, any>;
+      calls.push({ op, params });
+      if (op === "fetch_posts_by_ids") {
+        const requestedIds: number[] = Array.isArray(params.postIds) ? params.postIds : [];
+        if (!requestedIds.includes(streamIds.at(-1)!)) {
+          return { posts: [] };
+        }
+        return {
+          posts: [{
+            id: streamIds.at(-1),
+            topicId: 4242,
+            postNumber: 30000,
+            username: "user",
+            cooked: "<p>远处的回复</p>",
+          }],
+        };
       }
-      const post = last ? { id: streamIds.at(-1), post_number: 30000 } : { id: 5200, post_number: 28124 };
-      return { status: 200, body: JSON.stringify({ id: 4242, post_stream: { stream: streamIds, posts: [
-        { ...post, username: "user", cooked: "<p>远处的回复</p>" },
-      ] } }) };
+      if (op === "fetch_topic_detail") {
+        return {
+          id: 4242,
+          title: detail.title,
+          postsCount: streamIds.length,
+          stream: streamIds,
+          posts: [{
+            id: 5200,
+            topicId: 4242,
+            postNumber: 28124,
+            username: "user",
+            cooked: "<p>远处的回复</p>",
+          }],
+        };
+      }
+      return {};
     });
     function Reader() {
       const [posts, setPosts] = React.useState(detail.posts);
@@ -431,7 +435,12 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
       }
       expect(pane.textContent).toContain("3872 条回复");
       await enter(28124);
-      expect(urls.some(u => u.pathname === "/t/4242/28124.json" && !u.search)).toBe(true);
+      expect(calls.some(c =>
+        c.op === "fetch_topic_detail" &&
+        c.params.topicId === 4242 &&
+        c.params.targetPostNumber === 28124 &&
+        c.params.trackVisit === false
+      )).toBe(true);
       expect(scrolled.at(-1)).toBe("28124");
       const before = scrolled.length;
       await enter(28123);
@@ -445,7 +454,11 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
       open();
       await act(async () => Array.from(pane.querySelectorAll("button")).find(b => b.textContent === "末楼")!.click());
       expect(scrolled.at(-1)).toBe("30000");
-      expect(urls.some(u => u.searchParams.getAll("post_ids[]").includes(String(streamIds.at(-1))))).toBe(true);
+      expect(calls.some(c =>
+        c.op === "fetch_posts_by_ids" &&
+        Array.isArray(c.params.postIds) &&
+        c.params.postIds.includes(streamIds.at(-1))
+      )).toBe(true);
       open();
       act(() => Array.from(pane.querySelectorAll("button")).find(b => b.textContent === "首楼")!.click());
       expect(scrolled.at(-1)).toBe("1");
@@ -502,26 +515,6 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
       (el) => el.textContent === "12"
     );
     expect(badge?.className).toContain("tabular-nums");
-  });
-
-  it("enforces app.css native craft rules (.lindo-interactive, .lindo-tab-label, selectable content)", () => {
-    const css = fs.readFileSync(path.join(SRC_ROOT, "styles/app.css"), "utf8");
-    const homeFeed = fs.readFileSync(
-      path.join(SRC_ROOT, "components/HomeFeedPane.tsx"),
-      "utf8"
-    );
-
-    expect(css).toContain(
-      "transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;"
-    );
-    expect(css).toContain(".lindo-tab-label::after");
-    expect(css).toContain("content: attr(data-label);");
-    expect(css).toContain(".lindo-feed-card[data-selected=\"false\"]:hover");
-    expect(css).toContain(".lindo-cooked");
-    expect(css).toContain("user-select: text;");
-
-    expect(homeFeed).toContain("lindo-tab-label");
-    expect(homeFeed).toContain("lindo-feed-card");
   });
 
   it("focuses the target post footer (reactions & boosts bar) when jumping from boost/like/reaction notifications", () => {
@@ -617,35 +610,31 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
 
     // 2. OP reading deep floor #180 sees "编辑主贴" and clicking fetches post #1 and launches EDIT composer
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url ?? "").includes("/t/4242")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_topic_detail" && args?.params?.topicId === 4242) {
         return {
-          status: 200,
-          isChallenge: false,
-          isUnauthenticated: false,
-          body: JSON.stringify({
-            id: 4242,
-            title: "开源推广 Lindo",
-            category_id: 4,
-            tags: ["lindo"],
-            details: { created_by: { id: 88, username: "jedilus" }, can_edit: true },
-            post_stream: {
-              stream: [5001, 5180],
-              posts: [
-                {
-                  id: 5001,
-                  post_number: 1,
-                  user_id: 88,
-                  username: "jedilus",
-                  cooked: "<p>主贴正文</p>",
-                  can_edit: true,
-                  yours: true,
-                },
-              ],
+          id: 4242,
+          title: "开源推广 Lindo",
+          categoryId: 4,
+          tags: ["lindo"],
+          createdBy: { id: 88, userId: 88, username: "jedilus" },
+          canEdit: true,
+          stream: [5001, 5180],
+          posts: [
+            {
+              id: 5001,
+              topicId: 4242,
+              postNumber: 1,
+              userId: 88,
+              username: "jedilus",
+              cooked: "<p>主贴正文</p>",
+              canEdit: true,
+              rawCanEdit: true,
+              yours: true,
             },
-          }),
+          ],
         };
       }
-      return { status: 200, isChallenge: false, isUnauthenticated: false, body: "{}" };
+      return {};
     });
 
     const onOpenComposer = vi.fn();

@@ -163,6 +163,7 @@ impl From<&PersistedState> for BootstrapState {
 pub struct BootstrapPayload {
     pub is_authorized: bool,
     pub recent_browser_login_ms: u64,
+    pub session_generation: u64,
     state: BootstrapState,
     pub platform: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +203,7 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
     Ok(BootstrapPayload {
         is_authorized,
         recent_browser_login_ms,
+        session_generation: engine.current_session_generation(),
         state: snapshot,
         platform,
         pending_qr_deeplink,
@@ -3082,15 +3084,6 @@ async fn recheck_ech_status(
 }
 
 #[tauri::command]
-async fn dismiss_challenge_loop_hint(
-    app: AppHandle,
-    engine: State<'_, Arc<BridgeEngine>>,
-) -> Result<(), String> {
-    engine.dismiss_challenge_loop_hint(&tauri_host(&app));
-    Ok(())
-}
-
-#[tauri::command]
 async fn dismiss_reading_sync_verify_hint(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
@@ -5830,7 +5823,6 @@ pub fn run() {
             recheck_ech_status,
             scan_vpn_bypass_clients,
             clear_network_memory,
-            dismiss_challenge_loop_hint,
             dismiss_reading_sync_verify_hint,
             export_diagnostic_log,
             quit_app

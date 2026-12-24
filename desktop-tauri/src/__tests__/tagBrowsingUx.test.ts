@@ -205,23 +205,19 @@ describe("GitHub Issue #8: Desktop tag browsing & editing UX", () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
 
     const [cmd, args] = invokeMock.mock.calls[0];
-    expect(cmd).toBe("site_request");
-    expect(args.url).toBe("https://linux.do/tags/filter/search.json?q=Claude");
-    expect(args.url).not.toContain("filterForInput");
-    expect(args.url).not.toContain("limit=");
-    expect(args.headers?.["Discourse-Background"]).toBe("true");
+    expect(cmd).toBe("discourse_call");
+    expect(args.op).toBe("search_browse_tags");
+    expect(args.params).toMatchObject({
+      query: "Claude",
+      maxResults: 24,
+      background: true,
+    });
 
     resolveFirst({
-      status: 200,
-      body: JSON.stringify({
-        results: [
-          { id: "Claude", name: "Claude", count: 1280 },
-          { id: "claude", name: "claude", count: 999 },
-          { id: "claude-code", text: "claude-code", topic_count: 420 },
-        ],
-      }),
-      isChallenge: false,
-      isUnauthenticated: false,
+      tags: [
+        { name: "Claude", count: 1280 },
+        { name: "claude-code", count: 420 },
+      ],
     });
 
     const [r1, r2] = await Promise.all([p1, p2]);
@@ -239,31 +235,36 @@ describe("GitHub Issue #8: Desktop tag browsing & editing UX", () => {
     // After 5-minute TTL expires, it re-fetches
     vi.advanceTimersByTime(5 * 60 * 1000 + 1000);
     invokeMock.mockResolvedValueOnce({
-      status: 200,
-      body: JSON.stringify({ results: [{ name: "Claude", count: 1290 }] }),
-      isChallenge: false,
-      isUnauthenticated: false,
+      tags: [{ name: "Claude", count: 1290 }],
     });
     const r4 = await searchBrowseTags("claude");
     expect(r4).toEqual([{ name: "Claude", count: 1290 }]);
     expect(invokeMock).toHaveBeenCalledTimes(2);
 
     // 429 rate limit silently returns [] and does NOT poison cache
-    invokeMock.mockResolvedValueOnce({
-      status: 429,
-      body: JSON.stringify({ errors: ["Too many requests"] }),
-      isChallenge: false,
-      isUnauthenticated: false,
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isUnauthenticated: false,
+      })
+    );
     expect(await searchBrowseTags("rate-limited")).toEqual([]);
 
     // Cloudflare challenge silently returns [] without throwing
-    invokeMock.mockResolvedValueOnce({
-      status: 403,
-      body: "<html>Just a moment...</html>",
-      isChallenge: true,
-      isUnauthenticated: false,
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "challenge",
+        messageZh: "需要完成站点验证",
+        status: 403,
+        retryable: true,
+        isChallenge: true,
+        isUnauthenticated: false,
+      })
+    );
     expect(await searchBrowseTags("rate-limited")).toEqual([]);
     expect(invokeMock).toHaveBeenCalledTimes(4);
 

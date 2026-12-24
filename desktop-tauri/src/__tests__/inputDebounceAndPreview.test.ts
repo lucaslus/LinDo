@@ -322,9 +322,18 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     const cdnUrl = "https://cdn3.ldstatic.com/original/4X/finalToken12345.png";
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        lookupRequests.push(args.form);
-        return jsonResponse([{ short_url: finalShortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_upload_short_urls") {
+          const shortUrls = Array.isArray(args?.params?.shortUrls) ? args.params.shortUrls : [];
+          lookupRequests.push(shortUrls);
+          return { resolved: { [finalShortUrl]: cdnUrl } };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
       return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
     });
@@ -371,7 +380,7 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     await flushMicrotasks(6);
 
     expect(lookupRequests).toHaveLength(1);
-    expect(lookupRequests[0]).toEqual({ "short_urls[0]": finalShortUrl });
+    expect(lookupRequests[0]).toEqual([finalShortUrl]);
     expect(el.querySelector<HTMLImageElement>(".lindo-cooked img")?.getAttribute("src")).toBe(cdnUrl);
   });
 
@@ -379,9 +388,20 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     vi.useFakeTimers();
     const mentionQueries: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args.url).includes("/u/search/users.json")) {
-        mentionQueries.push(String(args.url));
-        return jsonResponse({ users: [{ username: "zhongwen", name: "中文用户", avatar_template: "" }] });
+      if (cmd === "discourse_call") {
+        if (args?.op === "search_mention_users") {
+          mentionQueries.push(String(args?.params?.term ?? ""));
+          return {
+            users: [{ username: "zhongwen", name: "中文用户", avatarTemplate: "" }],
+            groups: [],
+          };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
       return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
     });
@@ -432,7 +452,7 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     });
     await flushMicrotasks();
     expect(mentionQueries).toHaveLength(1);
-    expect(decodeURIComponent(mentionQueries[0])).toContain("term=中文");
+    expect(mentionQueries[0]).toBe("中文");
   });
 });
 

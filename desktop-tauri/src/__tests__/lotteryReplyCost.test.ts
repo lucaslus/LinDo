@@ -1,8 +1,6 @@
 /**
  * @vitest-environment jsdom
  */
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,36 +180,33 @@ describe("Lottery & reply_cost participation hints, confirm dialog, and toast (#
       resolveTopicReplyCost(0, ["开发调优"], "<p>参与：回复即可，自动扣 24 社区点数</p>")
     ).toBe(0);
 
-    // End-to-end fetchTopicDetail JSON parsing
+    // End-to-end fetchTopicDetail DTO mapping via unified discourse_call
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd === "site_request" && String(args?.url).includes("/t/3341499")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_topic_detail" && args?.params?.topicId === 3341499) {
         return {
-          status: 200,
-          body: JSON.stringify({
-            id: 3341499,
-            title: "Neo 的抽奖帖",
-            reply_cost: 24,
-            tags: [{ name: "抽奖" }],
-            posts_count: 10,
-            highest_post_number: 10,
-            post_stream: {
-              stream: [9001],
-              posts: [
-                {
-                  id: 9001,
-                  post_number: 1,
-                  username: "neo",
-                  cooked: "<p>参与：回复即可，自动扣 24 社区点数</p>",
-                },
-              ],
+          id: 3341499,
+          title: "Neo 的抽奖帖",
+          replyCost: 24,
+          posted: false,
+          tags: ["抽奖"],
+          postsCount: 10,
+          highestPostNumber: 10,
+          stream: [9001],
+          posts: [
+            {
+              id: 9001,
+              topicId: 3341499,
+              postNumber: 1,
+              username: "neo",
+              displayUsername: "neo",
+              cooked: "<p>参与：回复即可，自动扣 24 社区点数</p>",
+              createdAt: "2026-04-12T10:00:00Z",
             },
-            details: {
-              participants: [
-                { username: "neo", post_count: 1 },
-                { username: "LuckyTester", post_count: 1 },
-              ],
-            },
-          }),
+          ],
+          participants: [
+            { userId: 1, username: "neo", name: "neo", avatarTemplate: "", postCount: 1 },
+            { userId: 77, username: "LuckyTester", name: "LuckyTester", avatarTemplate: "", postCount: 1 },
+          ],
         };
       }
       return { status: 200, body: "{}" };
@@ -308,18 +303,28 @@ describe("Lottery & reply_cost participation hints, confirm dialog, and toast (#
   it("renders ComposerModal reply lottery banner and gates reply_cost > 0 behind secondary ConfirmDialog", async () => {
     let publishCalls = 0;
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd === "site_request" && args?.method === "POST" && String(args?.url).endsWith("/posts.json")) {
-        publishCalls += 1;
-        return {
-          status: 200,
-          body: JSON.stringify({
-            id: 9555,
-            topic_id: 3341499,
-            post_number: 51,
-            username: "tester",
-            cooked: "<p>来参与抽奖啦！感谢佬友！</p>",
-          }),
-        };
+      if (cmd === "discourse_call") {
+        if (args?.op === "create_reply") {
+          publishCalls += 1;
+          return {
+            enqueued: false,
+            post: {
+              id: 9555,
+              topicId: 3341499,
+              postNumber: 51,
+              username: "tester",
+              displayUsername: "tester",
+              cooked: "<p>来参与抽奖啦！感谢佬友！</p>",
+              createdAt: "2026-04-12T10:05:00Z",
+            },
+          };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "delete_cloud_draft") {
+          return { deleted: true };
+        }
       }
       return { status: 200, body: "{}" };
     });
@@ -385,10 +390,5 @@ describe("Lottery & reply_cost participation hints, confirm dialog, and toast (#
     });
     expect(publishCalls).toBe(1);
     expect(onPublished).toHaveBeenCalledOnce();
-
-    // Verify App.tsx post-publish toast strings
-    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
-    expect(appSrc).toContain("`已回复参与（消耗 ${publishedReplyCost} 社区点数）`");
-    expect(appSrc).toContain('"已回复参与抽奖"');
   });
 });

@@ -3,7 +3,6 @@ package do_.linux.lindo
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.shouldHideInlinedChildFloor
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.update.MobileUpdateInfo
@@ -147,35 +146,8 @@ class GithubIssuesTddUnitTest {
     }
 
     @Test
-    fun timingsVerifyStability_directChallengeReloadSnoozeAndBackoff() {
-        // 1. Direct challenge start when unresolved timings challenge exists with empty clearances
-        assertTrue(
-            AndroidVerificationEnginePolicy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = "https://linux.do/",
-                currentClearances = emptySet(),
-                isHardChallenged = { false },
-                hasUnresolvedWriteChallenge = false,
-                shouldRecheckReadAfterVpnChange = false,
-                hasUnresolvedTimingsChallenge = true
-            )
-        )
-
-        // 2. Reload during fresh-clearance session does NOT prematurely complete on unchallenged root HTML
-        assertEquals(
-            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.ESCALATE_TO_CHALLENGE_ROUTE,
-            AndroidVerificationEnginePolicy.evaluateForumDocumentCompletion(
-                challengeObserved = false,
-                pageFinished = true,
-                hasHealthyClearance = false,
-                challengeFallbackAttempted = false,
-                reloadedAfterChallenge = true,
-                freshClearanceRotated = false,
-                recheckReadAfterVpnChange = false,
-                requireFreshClearance = true
-            )
-        )
-
-        // 3. NetworkPolicyEngine snooze & unresolved-verify suppression
+    fun timingsVerifyStability_snoozeAndBackoff() {
+        // NetworkPolicyEngine snooze & unresolved-verify suppression
         NetworkPolicyEngine.resetReadingSyncChallengeState()
         assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))

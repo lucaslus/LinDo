@@ -181,17 +181,15 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
 
   it("Item 5: places 热门话题 as the very first section on DiscoverView", async () => {
     mockWindows("main");
-    mockIPC((cmd) => {
-      if (cmd === "site_request") {
+    mockIPC((cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_topic_feed") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            topic_list: {
-              topics: [{ id: 88, title: "今日热榜第一帖", posts_count: 15, views: 500 }],
-            },
-            users: [],
-          }),
+          topics: [{ id: 88, title: "今日热榜第一帖", postsCount: 15, views: 500 }],
+          hasMore: false,
         };
+      }
+      if (cmd === "site_request") {
+        return { status: 200, body: "{}" };
       }
       return {};
     });
@@ -293,26 +291,37 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
             },
           };
         }
-        if (cmd === "site_request") {
-          const pathname = new URL(args.url).pathname;
-          if (pathname === "/latest.json") {
+        if (cmd === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_feed" && p.sort === "latest") {
             latestFetchCount += 1;
-            return { status: 200, body: JSON.stringify({ topic_list: { topics } }) };
-          }
-          const matched = topics.find((t) => pathname.startsWith(`/t/${t.id}`));
-          if (matched) {
             return {
-              status: 200,
-              body: JSON.stringify({
-                ...matched,
-                posts_count: 1,
-                post_stream: {
-                  stream: [matched.id],
-                  posts: [{ id: matched.id, post_number: 1, username: "reader", cooked: "<p>正文</p>" }],
-                },
-              }),
+              topics: topics.map((t) => ({ id: t.id, title: t.title, postsCount: 1 })),
+              hasMore: false,
             };
           }
+          if (args?.op === "fetch_topic_detail") {
+            const matched = topics.find((t) => t.id === Number(p.topicId));
+            if (matched) {
+              return {
+                id: matched.id,
+                title: matched.title,
+                postsCount: 1,
+                stream: [matched.id],
+                posts: [{ id: matched.id, topicId: matched.id, postNumber: 1, username: "reader", cooked: "<p>正文</p>" }],
+              };
+            }
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_notifications_page") {
+            return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          }
+          return {};
+        }
+        if (cmd === "site_request") {
+          return { status: 200, body: "{}" };
         }
         return {};
       },
@@ -525,30 +534,34 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
             },
           };
         }
+        if (cmd === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_feed") {
+            if (p.sort === "latest") {
+              latestCalls += 1;
+              return {
+                topics: [{ id: 1000 + latestCalls, title: `动态第 ${latestCalls} 轮话题`, postsCount: 1 }],
+                hasMore: false,
+              };
+            }
+            if (p.sort === "new") {
+              newCalls += 1;
+              return {
+                topics: [{ id: 2000 + newCalls, title: `新帖第 ${newCalls} 轮话题`, postsCount: 1 }],
+                hasMore: false,
+              };
+            }
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_notifications_page") {
+            return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          }
+          return {};
+        }
         if (cmd === "site_request") {
-          const pathname = new URL(args.url).pathname;
-          if (pathname === "/latest.json") {
-            latestCalls += 1;
-            return {
-              status: 200,
-              body: JSON.stringify({
-                topic_list: {
-                  topics: [{ id: 1000 + latestCalls, title: `动态第 ${latestCalls} 轮话题` }],
-                },
-              }),
-            };
-          }
-          if (pathname === "/new.json") {
-            newCalls += 1;
-            return {
-              status: 200,
-              body: JSON.stringify({
-                topic_list: {
-                  topics: [{ id: 2000 + newCalls, title: `新帖第 ${newCalls} 轮话题` }],
-                },
-              }),
-            };
-          }
+          return { status: 200, body: "{}" };
         }
         return {};
       },

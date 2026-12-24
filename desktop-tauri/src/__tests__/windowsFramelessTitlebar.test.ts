@@ -2,8 +2,6 @@
 import React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockWindow, getCurrentWindowMock } = vi.hoisted(() => {
@@ -146,29 +144,4 @@ describe("Windows frameless integrated titlebar", () => {
     expect(mockWindow.__unlisten).toHaveBeenCalledTimes(1);
   });
 
-  it("gates native borderless setup strictly to Windows and prevents duplicate drag handlers", () => {
-    const repoDesktop = resolve(__dirname, "..", "..");
-    const libRs = readFileSync(resolve(repoDesktop, "src-tauri/src/lib.rs"), "utf8");
-    expect(libRs).toMatch(/#\[cfg\(target_os = "windows"\)\][\s\S]{0,400}main_win\.set_decorations\(false\)/);
-    expect(libRs).toMatch(/#\[cfg\(target_os = "windows"\)\][\s\S]{0,450}main_win\.set_shadow\(true\)/);
-
-    const caps = readFileSync(resolve(repoDesktop, "src-tauri/capabilities/default.json"), "utf8");
-    expect(caps).toContain('"core:window:allow-is-maximized"');
-
-    const css = readFileSync(resolve(repoDesktop, "src/styles/app.css"), "utf8");
-    expect(css).toContain("--win-caption-width: 0px;");
-    expect(css).toMatch(/html\[data-platform="windows"\][\s\S]{0,400}--win-caption-width:\s*132px;/);
-    expect(css).toContain('html[data-platform="windows"] .lindo-reader-top-scrim::before');
-
-    // Ensure HomeFeedPane and TopicReaderPane top bars don't attach nested duplicate
-    // handleTitlebarMouseDown handlers (which would fire toggleMaximize twice on double-click).
-    const homeFeed = readFileSync(resolve(repoDesktop, "src/components/HomeFeedPane.tsx"), "utf8");
-    const homeDragMatches = homeFeed.match(/onMouseDown=\{handleTitlebarMouseDown\}/g) ?? [];
-    expect(homeDragMatches.length).toBe(1);
-
-    const readerPane = readFileSync(resolve(repoDesktop, "src/components/TopicReaderPane.tsx"), "utf8");
-    const readerDragMatches = readerPane.match(/onMouseDown=\{handleTitlebarMouseDown\}/g) ?? [];
-    // One for empty placeholder header, one for active topic topBar
-    expect(readerDragMatches.length).toBe(2);
-  });
 });

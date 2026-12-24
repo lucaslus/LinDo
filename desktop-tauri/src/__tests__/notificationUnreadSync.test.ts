@@ -84,49 +84,63 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     let notifFetches = 0;
     let serverHighPriorityUnread = 0;
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/notifications.json") {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         notifFetches += 1;
         return {
-          status: 200,
-          body: JSON.stringify({
-            notifications:
-              serverHighPriorityUnread > 0
-                ? [
-                    {
-                      id: 902,
-                      notification_type: 2,
-                      read: false,
-                      created_at: "2026-12-11T02:20:00Z",
-                      topic_id: 500,
-                      post_number: 3,
-                      data: { topic_title: "新回复通知", original_username: "cos0" },
-                    },
-                    {
-                      id: 901,
-                      notification_type: 2,
-                      read: true,
-                      created_at: "2026-12-11T01:00:00Z",
-                      topic_id: 400,
-                      post_number: 1,
-                      data: { topic_title: "旧通知", original_username: "old" },
-                    },
-                  ]
-                : [
-                    {
-                      id: 901,
-                      notification_type: 2,
-                      read: true,
-                      created_at: "2026-12-11T01:00:00Z",
-                      topic_id: 400,
-                      post_number: 1,
-                      data: { topic_title: "旧通知", original_username: "old" },
-                    },
-                  ],
-          }),
+          items:
+            serverHighPriorityUnread > 0
+              ? [
+                  {
+                    id: 902,
+                    notificationType: 2,
+                    isPrivateMessage: false,
+                    read: false,
+                    createdAt: "2026-12-11T02:20:00Z",
+                    topicId: 500,
+                    postNumber: 3,
+                    title: "新回复通知",
+                    primaryActor: "cos0",
+                    actorUsername: "cos0",
+                    count: 0,
+                    isConsolidatedReplies: false,
+                  },
+                  {
+                    id: 901,
+                    notificationType: 2,
+                    isPrivateMessage: false,
+                    read: true,
+                    createdAt: "2026-12-11T01:00:00Z",
+                    topicId: 400,
+                    postNumber: 1,
+                    title: "旧通知",
+                    primaryActor: "old",
+                    actorUsername: "old",
+                    count: 0,
+                    isConsolidatedReplies: false,
+                  },
+                ]
+              : [
+                  {
+                    id: 901,
+                    notificationType: 2,
+                    isPrivateMessage: false,
+                    read: true,
+                    createdAt: "2026-12-11T01:00:00Z",
+                    topicId: 400,
+                    postNumber: 1,
+                    title: "旧通知",
+                    primaryActor: "old",
+                    actorUsername: "old",
+                    count: 0,
+                    isConsolidatedReplies: false,
+                  },
+                ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
+      if (cmd !== "site_request") return {};
+      const url = new URL(args.url);
       if (url.pathname === "/session/current.json") {
         return {
           status: 200,
@@ -172,18 +186,32 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     const lanes: string[] = [];
     mockIPC(async (cmd, args: any) => {
       if (cmd === "set_unread_badge") badgeWrites.push(args.count);
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        lanes.push(args?.params?.background ? "bg" : "fg");
+        return {
+          items: [
+            {
+              id: newReply ? 92 : 91,
+              notificationType: 2,
+              isPrivateMessage: false,
+              read: !newReply,
+              createdAt: "",
+              title: "",
+              actorUsername: "",
+              count: 0,
+              isConsolidatedReplies: false,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
+      }
       if (cmd !== "site_request") return {};
       if (args.url.endsWith("/session/current.json")) {
         if (waitForList) await new Promise<void>(resolve => { finishSession = resolve; });
         return { status: 200, body: JSON.stringify({
           current_user: { id: 42, username: "reader", unread_notifications: 1 },
         }) };
-      }
-      if (args.url.includes("/notifications.json")) {
-        lanes.push(args.headers?.["Discourse-Background"] === "true" ? "bg" : "fg");
-        return { status: 200, body: JSON.stringify({ notifications: [
-          { id: newReply ? 92 : 91, notification_type: 2, read: !newReply, data: {} },
-        ] }) };
       }
       throw new Error("Unexpected request");
     });
@@ -205,13 +233,34 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     let finish!: () => void;
     let nextAccount = false;
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      if (args.method === "PUT") {
+      if (cmd !== "discourse_call") return {};
+      if (args?.op === "mark_notifications_read") {
         if (nextAccount) await new Promise<void>(resolve => { finish = resolve; });
-        return { status: 200, body: '{"success":"OK"}' };
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
       }
-      const row = { id: 44, notification_type: nextAccount ? 2 : 6, topic_id: 19, post_number: 1, read: false };
-      return { status: 200, body: JSON.stringify({ notifications: [row] }) };
+      if (args?.op === "fetch_notifications_page") {
+        const nType = nextAccount ? 2 : 6;
+        return {
+          items: [
+            {
+              id: 44,
+              notificationType: nType,
+              isPrivateMessage: nType === 6,
+              topicId: 19,
+              postNumber: 1,
+              read: false,
+              createdAt: "",
+              title: "",
+              actorUsername: "",
+              count: 0,
+              isConsolidatedReplies: false,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
+      }
+      return {};
     });
     await fetchNotificationsPage(null, true);
     await markAllNotificationsRead();
@@ -238,23 +287,68 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     mockIPC((cmd, args: any) => {
       if (cmd === "bootstrap_state") return { platform: "macos", isAuthorized: true,
         state: { currentUser: { userId: 42, username: "reader" }, unreadNotifications: 3 } };
+      if (cmd === "discourse_call") {
+        switch (args?.op) {
+          case "fetch_topic_feed":
+            return { topics: [], hasMore: false };
+          case "fetch_site_categories":
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+          case "fetch_chat_channels":
+            return {
+              rawRoot: {
+                direct_message_channels: [{ id: 7, current_user_membership: { muted: false } }],
+                tracking: { channel_tracking: { 7: { unread_count: 3 } } },
+              },
+            };
+          case "fetch_notifications_page":
+            return {
+              items: [
+                { id: 10, notificationType: 2, isPrivateMessage: false, topicId: 42, postNumber: 1, read: false, createdAt: "", title: "", actorUsername: "", count: 0, isConsolidatedReplies: false },
+                { id: 11, notificationType: 5, isPrivateMessage: false, topicId: 43, postNumber: 1, read: false, createdAt: "", title: "", actorUsername: "", count: 0, isConsolidatedReplies: false },
+                { id: 12, notificationType: 6, isPrivateMessage: true, topicId: 45, postNumber: 1, read: false, createdAt: "", title: "", actorUsername: "", count: 0, isConsolidatedReplies: false },
+                { id: 13, notificationType: 6, isPrivateMessage: true, topicId: 45, postNumber: 2, read: false, createdAt: "", title: "", actorUsername: "", count: 0, isConsolidatedReplies: false },
+              ],
+              nextPageUrl: null,
+              avatarWarmups: [],
+            };
+          case "mark_notifications_read":
+            return { ok: true, notificationId: args?.params?.notificationId ?? null };
+          case "fetch_private_messages":
+            inboxRequests.push(Boolean(args?.params?.background));
+            return {
+              topics: [
+                {
+                  id: 45,
+                  title: "Inbox",
+                  slug: "inbox",
+                  postsCount: highest,
+                  highestPostNumber: highest,
+                  unseen: true,
+                  unreadPosts: 0,
+                  views: 0,
+                  likeCount: 0,
+                  closed: false,
+                  archived: false,
+                  bookmarked: false,
+                  createdAt: "",
+                  lastPostedAt: "",
+                  originalPoster: { id: 2, username: "bob", avatarTemplate: "" },
+                  participantAvatars: [],
+                },
+              ],
+              hasMore: false,
+              moreTopicsUrl: null,
+              perPage: 30,
+              page: 0,
+            };
+          default:
+            return {};
+        }
+      }
       if (cmd !== "site_request") return {};
       switch (new URL(args.url).pathname) {
         case "/session/current.json":
           return ok({ current_user: { id: 42, username: "reader", all_unread_notifications_count: 3, unread_private_messages: 1 } });
-        case "/chat/api/me/channels":
-          return ok({ direct_message_channels: [{ id: 7, current_user_membership: { muted: false } }],
-            tracking: { channel_tracking: { 7: { unread_count: 3 } } } });
-        case "/notifications.json":
-          return ok({ notifications: [
-            { id: 10, notification_type: 2, topic_id: 42, read: false, data: {} },
-            { id: 11, notification_type: 5, topic_id: 43, read: false, data: {} },
-            { id: 12, notification_type: 6, topic_id: 45, post_number: 1, read: false, data: {} },
-            { id: 13, notification_type: 6, topic_id: 45, post_number: 2, read: false, data: {} },
-          ] });
-        case "/topics/private-messages/reader.json":
-          inboxRequests.push(args.headers?.["Discourse-Background"] === "true");
-          return ok({ topic_list: { topics: [{ id: 45, title: "Inbox", unseen: true, highest_post_number: highest }] } });
         default: return ok({});
       }
     }, { shouldMockEvents: true });
@@ -316,6 +410,18 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           },
         };
       }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_topic_feed") {
+          return { topics: [], hasMore: false };
+        }
+        if (args?.op === "fetch_site_categories") {
+          return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+        }
+        if (args?.op === "fetch_chat_channels") {
+          return { rawRoot: { direct_message_channels: [], public_channels: [] } };
+        }
+        return {};
+      }
       if (cmd !== "site_request") return {};
       const url = new URL(args.url);
       if (url.pathname === "/session/current.json") {
@@ -345,9 +451,6 @@ describe("Foreground unread notification parsing and live badge sync", () => {
       if (url.pathname.includes("/message-bus/")) {
         messageBusHits += 1;
         return { status: 404, body: "Not Found" };
-      }
-      if (url.pathname === "/latest.json" || url.pathname === "/top.json") {
-        return { status: 200, body: JSON.stringify({ users: [], topic_list: { topics: [] } }) };
       }
       return { status: 200, body: "{}" };
     }, { shouldMockEvents: true });
@@ -450,6 +553,26 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           },
         };
       }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_site_categories") {
+          siteHits += 1;
+          return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+        }
+        if (args?.op === "fetch_topic_feed") {
+          if (feedChallenged) {
+            throw JSON.stringify({
+              code: "challenge",
+              messageZh: "需要完成站点安全验证",
+              status: 403,
+              retryable: true,
+              isChallenge: true,
+              isUnauthenticated: false,
+            });
+          }
+          return { topics: [], hasMore: false };
+        }
+        return {};
+      }
       if (cmd !== "site_request") return {};
       const url = new URL(args.url);
       if (url.pathname === "/session/current.json") {
@@ -468,20 +591,6 @@ describe("Foreground unread notification parsing and live badge sync", () => {
             },
           }),
         };
-      }
-      if (url.pathname === "/site.json") {
-        siteHits += 1;
-        return { status: 200, body: JSON.stringify({ categories: [] }) };
-      }
-      if (url.pathname === "/latest.json" || url.pathname === "/top.json") {
-        if (feedChallenged) {
-          return {
-            status: 403,
-            isChallenge: true,
-            body: "<!--lindo-cf-challenge--><html><title>Just a moment...</title></html>",
-          };
-        }
-        return { status: 200, body: JSON.stringify({ users: [], topic_list: { topics: [] } }) };
       }
       return { status: 200, body: "{}" };
     }, { shouldMockEvents: true });
@@ -515,9 +624,7 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     let resolveFirst!: (val: any) => void;
 
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/notifications.json") {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         fetchCount += 1;
         if (fetchCount === 1) {
           return await new Promise((resolve) => {
@@ -525,23 +632,27 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           });
         }
         return {
-          status: 200,
-          body: JSON.stringify({
-            notifications: [
-              {
-                id: 950,
-                notification_type: 43,
-                read: false,
-                created_at: "2026-12-15T06:20:00Z",
-                topic_id: 700,
-                post_number: 5,
-                data: { topic_title: "开源推广 Lindo", original_username: "Zorabi" },
-              },
-            ],
-          }),
+          items: [
+            {
+              id: 950,
+              notificationType: 43,
+              isPrivateMessage: false,
+              read: false,
+              createdAt: "2026-12-15T06:20:00Z",
+              topicId: 700,
+              postNumber: 5,
+              title: "开源推广 Lindo",
+              primaryActor: "Zorabi",
+              actorUsername: "Zorabi",
+              count: 0,
+              isConsolidatedReplies: false,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      return { status: 200, body: "{}" };
+      return {};
     });
 
     const stalePromise = fetchNotificationsPage(null, false);
@@ -555,7 +666,7 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     expect(freshPage.items[0].read).toBe(false);
 
     // Resolving the older in-flight GET afterward must NOT poison shortNotifCache with 0 unread
-    resolveFirst({ status: 200, body: JSON.stringify({ notifications: [] }) });
+    resolveFirst({ items: [], nextPageUrl: null, avatarWarmups: [] });
     await stalePromise;
 
     const cachedAfter = await fetchNotificationsPage(null, false);
@@ -573,53 +684,72 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     let notifFetchCount = 0;
 
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/notifications.json") {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         notifFetchCount += 1;
         if (failNextNotifFetch) {
           failNextNotifFetch = false;
-          return { status: 500, body: "{}" };
+          throw JSON.stringify({
+            code: "http_500",
+            messageZh: "服务器错误",
+            status: 500,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+          });
         }
         return {
-          status: 200,
-          body: JSON.stringify({
-            notifications: serverHasNewBoost
-              ? [
-                  {
-                    id: 991,
-                    notification_type: 43,
-                    read: false,
-                    created_at: "2026-12-15T06:24:00Z",
-                    topic_id: 701,
-                    post_number: 12,
-                    data: { topic_title: "开源推广 Lindo", original_username: "Zorabi" },
-                  },
-                  {
-                    id: 990,
-                    notification_type: 2,
-                    read: true,
-                    created_at: "2026-12-15T06:10:00Z",
-                    topic_id: 701,
-                    post_number: 10,
-                    data: { topic_title: "开源推广 Lindo", original_username: "old" },
-                  },
-                ]
-              : [
-                  {
-                    id: 990,
-                    notification_type: 2,
-                    read: true,
-                    created_at: "2026-12-15T06:10:00Z",
-                    topic_id: 701,
-                    post_number: 10,
-                    data: { topic_title: "开源推广 Lindo", original_username: "old" },
-                  },
-                ],
-          }),
+          items: serverHasNewBoost
+            ? [
+                {
+                  id: 991,
+                  notificationType: 43,
+                  isPrivateMessage: false,
+                  read: false,
+                  createdAt: "2026-12-15T06:24:00Z",
+                  topicId: 701,
+                  postNumber: 12,
+                  title: "开源推广 Lindo",
+                  primaryActor: "Zorabi",
+                  actorUsername: "Zorabi",
+                  count: 0,
+                  isConsolidatedReplies: false,
+                },
+                {
+                  id: 990,
+                  notificationType: 2,
+                  isPrivateMessage: false,
+                  read: true,
+                  createdAt: "2026-12-15T06:10:00Z",
+                  topicId: 701,
+                  postNumber: 10,
+                  title: "开源推广 Lindo",
+                  primaryActor: "old",
+                  actorUsername: "old",
+                  count: 0,
+                  isConsolidatedReplies: false,
+                },
+              ]
+            : [
+                {
+                  id: 990,
+                  notificationType: 2,
+                  isPrivateMessage: false,
+                  read: true,
+                  createdAt: "2026-12-15T06:10:00Z",
+                  topicId: 701,
+                  postNumber: 10,
+                  title: "开源推广 Lindo",
+                  primaryActor: "old",
+                  actorUsername: "old",
+                  count: 0,
+                  isConsolidatedReplies: false,
+                },
+              ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      return { status: 200, body: "{}" };
+      return {};
     });
 
     // Warm shortNotifCache with 0 unread (simulates recent visit to Messages before new unread arrived)

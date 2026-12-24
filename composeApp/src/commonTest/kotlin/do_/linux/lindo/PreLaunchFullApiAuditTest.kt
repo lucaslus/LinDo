@@ -432,19 +432,19 @@ class PreLaunchFullApiAuditTest {
         // 2.5 importCloudflareClearanceInput clears challenge cooldown & transient rate limit
         withMockHttp(
             handler = { url, _, _, _ ->
-                if (url.contains("rate_hit")) {
+                if (url.contains("/hot.json")) {
                     429 to """{"errors":["Too Many Requests"]}"""
                 } else {
                     503 to "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>_cf_chl_opt</body></html>"
                 }
             }
         ) {
-            runCatching { LinuxDoRepository.fetchTopics(path = "rate_hit.json", background = true) }
+            runCatching { LinuxDoRepository.fetchTopics(path = "hot.json", background = true) }
             assertTrue(LinuxDoRepository.isRateLimitedNow())
             // 后台请求撞盾不再拉全局熔断；前台撞盾才会
-            runCatching { LinuxDoRepository.fetchTopics(path = "cf_hit.json", background = true) }
+            runCatching { LinuxDoRepository.fetchTopics(path = "new.json", background = true) }
             assertFalse(LinuxDoRepository.isChallengeCooldownActive())
-            runCatching { LinuxDoRepository.fetchTopics(path = "cf_hit.json", background = false) }
+            runCatching { LinuxDoRepository.fetchTopics(path = "new.json", background = false) }
             assertTrue(LinuxDoRepository.isChallengeCooldownActive())
         }
 

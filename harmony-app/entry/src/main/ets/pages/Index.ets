@@ -920,10 +920,6 @@ struct Index {
     DiscourseClient.resumeNotificationReads();
     const nowMs: number = Date.now();
     const pausedMs: number = this.lastHiddenAtMs > 0 ? Math.max(0, nowMs - this.lastHiddenAtMs) : 0;
-    if (pausedMs >= 60000 && this.webModalMode === 'verify') {
-      this.webModalMode = 'none';
-      DiagnosticLogger.info('NETWORK', 'SiteVerify', 'Auto-dismissed stale verify modal after long background resume');
-    }
     this.lastHiddenAtMs = 0;
     this.startForegroundPollTimers();
     if (pausedMs > 0 && this.homeReadyForSession && !this.showWelcome && !this.showUpdateDialog &&
@@ -4196,47 +4192,61 @@ struct Index {
   }
 
   private openWebModal(mode: WebModalMode, title: string, url: string, compactSheet: boolean = false): void {
-    if (mode === 'verify' && HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
-      // Round 14 (🔴 #8a): Guard against double-tap re-entry so a duplicate click never fires
-      // a second `site_verify` or clears pending OAuth/QR callbacks.
+    if (mode === 'verify') {
+      // Round 14 (🔴 #8a): Guard against double-tap re-entry BEFORE awaiting cold-start readiness so
+      // duplicate clicks never fire a second `site_verify` or clear pending OAuth/QR callbacks.
       if (this.coreSiteVerifyInFlight) {
         return;
       }
       this.coreSiteVerifyInFlight = true;
-      const verifyArgs: Record<string, Object> = {};
-      verifyArgs['login'] = false;
-      verifyArgs['isDark'] = this.palette.isDark;
-      verifyArgs['manual'] = true;
-      verifyArgs['forceRefresh'] = false;
-      const cleanUrl: string = url.trim();
-      if (cleanUrl.startsWith('https://linux.do/')) {
-        verifyArgs['url'] = cleanUrl;
-      }
-      HarmonyLindoWebViewHost.shared().beginCoreExclusiveFlow();
-      let flowReleased: boolean = false;
-      const releaseFlow = (): void => {
-        if (!flowReleased) {
-          flowReleased = true;
+      const startVerify = async (): Promise<void> => {
+        if (!await HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady(1500)) {
           this.coreSiteVerifyInFlight = false;
-          HarmonyLindoWebViewHost.shared().endCoreExclusiveFlow();
+          this.showToast('核心网络组件未就绪，请稍后重试');
+          return;
         }
-      };
-      LindoDiscourseClient.invokeCoreAsync('site_verify', verifyArgs).then((res) => {
-        // Major 5: Release exclusive lease BEFORE recovery triggers media/QR/OAuth retries.
-        releaseFlow();
-        if (res.ok && res.data === true) {
-          this.handleCoreSiteVerifyPassed();
-        } else {
-          // M9: Verification cancelled/dismissed — clear stale pending OAuth/QR callbacks.
+        const verifyArgs: Record<string, Object> = {};
+        verifyArgs['login'] = false;
+        verifyArgs['isDark'] = this.palette.isDark;
+        verifyArgs['manual'] = true;
+        verifyArgs['forceRefresh'] = false;
+        const cleanUrl: string = url.trim();
+        if (cleanUrl.startsWith('https://linux.do/')) {
+          verifyArgs['url'] = cleanUrl;
+        }
+        HarmonyLindoWebViewHost.shared().beginCoreExclusiveFlow();
+        let flowReleased: boolean = false;
+        const releaseFlow = (): void => {
+          if (!flowReleased) {
+            flowReleased = true;
+            this.coreSiteVerifyInFlight = false;
+            HarmonyLindoWebViewHost.shared().endCoreExclusiveFlow();
+          }
+        };
+        try {
+          const res = await LindoDiscourseClient.invokeCoreAsync('site_verify', verifyArgs);
+          // Major 5: Release exclusive lease BEFORE recovery triggers media/QR/OAuth retries.
+          releaseFlow();
+          if (res.ok && res.data === true) {
+            this.handleCoreSiteVerifyPassed();
+          } else {
+            // M9 / R10: Verification cancelled/dismissed — unconditionally clear persisted OAuth state
+            // and in-memory callbacks so stale persisted pending OAuth never lingers across cancel/restart.
+            SessionStore.clearPendingBrowserOAuth();
+            this.pendingBrowserOAuthUriAfterVerify = '';
+            this.pendingQrRawAfterVerify = '';
+          }
+        } catch (_err) {
+          releaseFlow();
+          SessionStore.clearPendingBrowserOAuth();
           this.pendingBrowserOAuthUriAfterVerify = '';
           this.pendingQrRawAfterVerify = '';
+        } finally {
+          releaseFlow();
         }
-      }).catch(() => {
-        releaseFlow();
-        this.pendingBrowserOAuthUriAfterVerify = '';
-        this.pendingQrRawAfterVerify = '';
-      }).finally(() => {
-        releaseFlow();
+      };
+      startVerify().catch(() => {
+        this.coreSiteVerifyInFlight = false;
       });
       return;
     }
@@ -4389,18 +4399,10 @@ struct Index {
 
   private handleCloseWebModal(): void {
     const wasLogin: boolean = this.webModalMode === 'login';
-    const wasVerify: boolean = this.webModalMode === 'verify';
     const wasChat: boolean = this.webModalIsChat;
     this.webModalMode = 'none';
     this.webModalCompactSheet = false;
     this.webModalIsChat = false;
-    if (wasVerify) {
-      HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
-    }
-    if (wasVerify && this.pendingBrowserOAuthUriAfterVerify.length > 0) {
-      this.pendingBrowserOAuthUriAfterVerify = '';
-      SessionStore.clearPendingBrowserOAuth();
-    }
     if (wasLogin && this.pendingAddAccountBackupCookies.length > 0 && !ArkWebApiBridge.shared().hasAuthCookie()) {
       const backup: string = this.pendingAddAccountBackupCookies;
       const activeUser: CurrentUserProfile | null = this.currentUser;
@@ -4419,8 +4421,13 @@ struct Index {
             return;
           }
           ArkWebApiBridge.shared().setCsrfOwner(expectedUsername, true);
-          await SessionStore.saveSessionCookies(backup);
-          if (this.currentUser === null ||
+          const persisted: boolean = await ArkWebApiBridge.shared().persistVerifiedSessionCookiesSerialized(
+            backup,
+            restoredGen,
+            expectedUsername
+          );
+          if (!persisted ||
+            this.currentUser === null ||
             this.currentUser.username !== expectedUsername ||
             ArkWebApiBridge.shared().getSessionGen() !== restoredGen
           ) {
@@ -4444,13 +4451,15 @@ struct Index {
         ArkWebApiBridge.shared().clearAuthCookiesOnlyForAddAccount().catch(() => {
           // ignore cleanup failure
         }).finally(() => {
-          HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
-            false,
-            '',
-            0,
-            ArkWebApiBridge.shared().getSessionGen(),
-            ArkWebApiBridge.shared().readCookies()
-          );
+          if (this.currentUser === null && !ArkWebApiBridge.shared().isSigningIn()) {
+            HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
+              false,
+              '',
+              0,
+              ArkWebApiBridge.shared().getSessionGen(),
+              ArkWebApiBridge.shared().readCookies()
+            );
+          }
         });
       }
     }
@@ -7130,7 +7139,7 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
-      // 全屏内嵌 ArkWeb 模态层（置于 QrLoginSheet / 引导抽屉之上以承载就地安全确认）
+      // 全屏内嵌 ArkWeb 模态层（承载登录与生态浏览；安全验证统一走 Rust BridgeEngine 单通道）
       if (this.webModalMode !== 'none') {
         Stack() {
           WebModalOverlay({
@@ -7142,7 +7151,6 @@ struct Index {
             topAvoidVp: this.topAvoidVp,
             bottomAvoidVp: this.bottomAvoidVp,
             windowWidthVp: this.windowWidthVp,
-            loopHintVisible: this.loopHintVisible,
             enableAnimations: this.enableAnimations,
             onClose: () => {
               this.handleCloseWebModal();
@@ -7152,67 +7160,6 @@ struct Index {
             },
             onLoginSucceeded: () => {
               this.finishWebModalLoginSucceeded();
-            },
-            onVerifyPassed: () => {
-              HarmonyLindoWebViewHost.shared().noteModalVerifyPassed();
-              this.webModalMode = 'none';
-              this.webModalCompactSheet = false;
-              this.webModalIsChat = false;
-              this.refreshEchStatusState();
-              const hadFeedChallenge: boolean = this.feedChallenge;
-              const hadTopicChallenge: boolean = this.topicChallenge;
-              const hadHotChallenge: boolean = this.hotChallenge;
-              this.feedChallenge = false;
-              this.topicChallenge = false;
-              this.hotChallenge = false;
-              this.qrNeedsVerify = false;
-              DiscourseClient.prepareForManualRecovery(false);
-              this.bumpMediaRecoveryEpoch();
-              this.showToast('安全确认已通过');
-              const pendingOAuthUri: string = this.pendingBrowserOAuthUriAfterVerify;
-              this.pendingBrowserOAuthUriAfterVerify = '';
-              if (pendingOAuthUri.length > 0) {
-                this.handleBrowserOAuthRedirectUri(pendingOAuthUri, true);
-                return;
-              }
-              const pendingQr: string = this.pendingQrRawAfterVerify;
-              this.pendingQrRawAfterVerify = '';
-              if (pendingQr.length > 0 && !this.qrAutoRetriedAfterVerify) {
-                this.qrAutoRetriedAfterVerify = true;
-                this.showQrSheet = true;
-                this.redeemQrText(pendingQr, true);
-                return;
-              }
-              if (this.showQrSheet && this.qrOverlayMode === 'generate' && this.qrGeneratedUri.length === 0) {
-                this.generateCrossDeviceQr();
-                return;
-              }
-              if (!this.showWelcome) {
-                // 暂时标记曾受挑战的视图使单视图恢复器精准命中唯一前台视图，避免并发重拉 3~4 个接口
-                if (hadTopicChallenge && this.topicError.length === 0 && this.activeTopicDetail === null) {
-                  this.topicError = '需要完成站点安全验证';
-                }
-                if (hadFeedChallenge && this.feedError.length === 0) {
-                  this.feedError = '需要完成站点安全验证';
-                }
-                if (hadHotChallenge && this.hotError.length === 0) {
-                  this.hotError = '需要完成站点安全验证';
-                }
-                this.recoverSingleVisibleSurface(true);
-                this.schedulePostVerifyUnreadSync();
-              }
-            },
-            onOriginReachedWithoutChallenge: () => {
-              this.webModalMode = 'none';
-              this.webModalCompactSheet = false;
-              this.webModalIsChat = false;
-              this.showToast('已返回原页面，可稍后重试');
-            },
-            onResetEnv: () => {
-              this.showToast('已重置浏览器安全环境');
-            },
-            onOpenExternalGuide: (guideUrl: string) => {
-              this.openSystemBrowserDirect(guideUrl);
             },
             onToast: (msg: string) => {
               this.showToast(msg);

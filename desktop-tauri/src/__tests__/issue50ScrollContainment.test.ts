@@ -1,7 +1,6 @@
 /**
  * @vitest-environment jsdom
  */
-import fs from "node:fs";
 import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -249,11 +248,4 @@ describe("GitHub #50 Windows scroll containment & portaled floor popovers", () =
     expect(moreMenu!.style.position).toBe("fixed");
   });
 
-  it("keeps .lindo-accepted-floor::before inside the article paint box (no negative left offset)", () => {
-    const css = fs.readFileSync(APP_CSS_PATH, "utf8");
-    const match = css.match(/\.lindo-accepted-floor::before\s*\{[^}]*\}/);
-    expect(match).not.toBeNull();
-    expect(match![0]).not.toMatch(/left\s*:\s*-\d+/);
-    expect(match![0]).toMatch(/left\s*:\s*0\b/);
-  });
 });

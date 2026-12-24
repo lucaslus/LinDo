@@ -316,9 +316,51 @@ describe("GitHub #45 nested inline reply deduplication", () => {
         }
         return { status: 200, body: "{}", isChallenge: false, isUnauthenticated: false };
       }
-      if (cmd === "discourse_call" && args?.op === "delete_post") {
-        deleteCalls.push({ url: `https://linux.do/posts/${args.params?.postId}.json`, method: "DELETE" });
-        return { ok: true };
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_post_replies" && args?.params?.postId === 4542) {
+          // Canonical Rust DTO: omitted can_delete -> rawCanDelete: null with yours: true,
+          // while explicit can_delete: false -> rawCanDelete: false.
+          return {
+            replies: [
+              {
+                id: 4543,
+                topicId: 9045,
+                postNumber: 3,
+                username: "me",
+                name: "Me",
+                displayUsername: "Me",
+                cooked: "<p>我的嵌套回复</p>",
+                createdAt: "2026-12-21T10:00:00Z",
+                replyToPostNumber: 2,
+                yours: true,
+                canEdit: false,
+                rawCanEdit: null,
+                canDelete: false,
+                rawCanDelete: null,
+              },
+              {
+                id: 4544,
+                topicId: 9045,
+                postNumber: 4,
+                username: "me",
+                name: "Me",
+                displayUsername: "Me",
+                cooked: "<p>服务端明确禁止删除</p>",
+                createdAt: "2026-12-21T10:01:00Z",
+                replyToPostNumber: 2,
+                yours: true,
+                canEdit: false,
+                rawCanEdit: null,
+                canDelete: false,
+                rawCanDelete: false,
+              },
+            ],
+          };
+        }
+        if (args?.op === "delete_post") {
+          deleteCalls.push({ url: `https://linux.do/posts/${args.params?.postId}.json`, method: "DELETE" });
+          return { ok: true };
+        }
       }
       return {};
     });

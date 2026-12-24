@@ -69,9 +69,6 @@ enum class VerifyPresentation(val level: Int) {
     BLOCKING(2),
     MANUAL(3);
 
-    fun allowsPillUi(): Boolean = level >= PILL.level
-    fun allowsPanelUi(): Boolean = level >= BLOCKING.level
-
     companion object {
         fun fromLevel(level: Int): VerifyPresentation = entries.firstOrNull { it.level == level } ?: MANUAL
     }
@@ -1594,200 +1591,8 @@ internal class ReadingTimingBackoff {
     }
 }
 
-enum class SilentVerifyTrigger { FOREGROUND, PREWARM }
-
-enum class SilentProbeSignal {
-    PENDING,
-    PASSED,
-    INTERACTIVE_REQUIRED,
-    GONE
-}
-
-sealed interface SilentVerifyStep {
-    data object Continue : SilentVerifyStep
-    data object Pass : SilentVerifyStep
-    data object HoldForTyping : SilentVerifyStep
-    data class Escalate(val reason: String) : SilentVerifyStep
-    data class Abandon(val reason: String) : SilentVerifyStep
-    data class Fail(val reason: String) : SilentVerifyStep
-}
-
-object SilentVerifyPolicy {
-    const val FOREGROUND_BUDGET_MS = 8_000L
-    const val PREWARM_BUDGET_MS = 20_000L
-    const val PILL_AFTER_MS = 2_000L
-    const val USER_DISMISS_SNOOZE_MS = 180_000L
-    const val ACTIVE_TYPING_GUARD_MS = 2_500L
-
-    fun budgetMs(trigger: SilentVerifyTrigger): Long = when (trigger) {
-        SilentVerifyTrigger.FOREGROUND -> FOREGROUND_BUDGET_MS
-        SilentVerifyTrigger.PREWARM -> PREWARM_BUDGET_MS
-    }
-
-    @Suppress("UNUSED_PARAMETER")
-    fun isInteractiveConfirmed(interactiveBegin: Boolean, widgetMountedDurationMs: Long = 0L): Boolean =
-        interactiveBegin
-
-    fun shouldShowPill(trigger: SilentVerifyTrigger, elapsedMs: Long): Boolean =
-        trigger == SilentVerifyTrigger.FOREGROUND && elapsedMs >= PILL_AFTER_MS
-
-    fun shouldAllowProactivePrewarm(isAuthorized: Boolean, reason: String): Boolean =
-        isAuthorized && reason.isNotBlank()
-
-    fun decide(
-        trigger: SilentVerifyTrigger,
-        signal: SilentProbeSignal,
-        elapsedMs: Long,
-        appForeground: Boolean,
-        userRequestedPanel: Boolean = false,
-        isForegroundWrite: Boolean = false,
-        isUserDismissSnoozed: Boolean = false,
-        isUserActivelyTyping: Boolean = false
-    ): SilentVerifyStep {
-        val obj = safeJniObject(
-            "ug_silent_verify_decide",
-            buildJsonObject {
-                put("trigger", trigger.name)
-                put("signal", signal.name)
-                put("elapsedMs", elapsedMs)
-                put("appForeground", appForeground)
-                put("userRequestedPanel", userRequestedPanel)
-                put("isForegroundWrite", isForegroundWrite)
-                put("isUserDismissSnoozed", isUserDismissSnoozed)
-                put("isUserActivelyTyping", isUserActivelyTyping)
-            }
-        )
-        val reason = obj["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        return when (obj["step"]?.jsonPrimitive?.contentOrNull) {
-            "pass" -> SilentVerifyStep.Pass
-            "hold_for_typing" -> SilentVerifyStep.HoldForTyping
-            "escalate" -> SilentVerifyStep.Escalate(reason)
-            "abandon" -> SilentVerifyStep.Abandon(reason)
-            "fail" -> SilentVerifyStep.Fail(reason)
-            else -> SilentVerifyStep.Continue
-        }
-    }
-
-    fun backgroundChallengeArmsGlobalPause(isBackgroundRequest: Boolean): Boolean = !isBackgroundRequest
-}
-
-enum class ForceRefreshEval {
-    WAIT_FOR_CHALLENGE,
-    PROBE_CSRF_ONCE,
-    PASS_NEW_TICKET,
-    PASS_CLEAN_IP_NO_COOKIE,
-    REJECT_STALE_UNCHANGED,
-    REJECT_CHALLENGED_OR_FAILED
-}
-
-enum class RotatedXhrProbeOutcome {
-    CONFIRMED_PASS,
-    ADOPT_ROTATED_UNDER_RATE_LIMIT,
-    TRANSIENT_ABORT_RETRYABLE,
-    REJECT_MARK_CHALLENGED,
-    REJECT_DO_NOT_REPOLL
-}
-
 object ManualForceRefreshPolicy {
     val CF_PURGEABLE_COOKIE_NAMES: Set<String> = setOf("cf_clearance")
-
-    fun allowForceRefresh(
-        requestedForceRefresh: Boolean,
-        presentation: VerifyPresentation,
-        isExplicitSettingsTrigger: Boolean,
-        appForeground: Boolean
-    ): Boolean = requestedForceRefresh &&
-        presentation == VerifyPresentation.MANUAL &&
-        isExplicitSettingsTrigger &&
-        appForeground
-
-    fun shouldPurgeBeforeInitialLoad(
-        forceRefresh: Boolean,
-        alreadyPurgedInModal: Boolean,
-        isVerificationFlow: Boolean
-    ): Boolean = forceRefresh && isVerificationFlow && !alreadyPurgedInModal
-
-    fun evaluateOutcome(
-        forceRefresh: Boolean,
-        freshClearance: String?,
-        purgedStaleClearances: Set<String>,
-        originReached: Boolean,
-        hasChallengeOrWidget: Boolean,
-        csrfProbeStatus: Int? = null,
-        csrfProbeChallenged: Boolean = false
-    ): ForceRefreshEval {
-        val tag = safeJniString(
-            "ug_manual_force_refresh_eval",
-            buildJsonObject {
-                put("forceRefresh", forceRefresh)
-                put("freshClearance", freshClearance?.let(::JsonPrimitive) ?: JsonNull)
-                put("purgedStaleClearances", buildJsonArray { purgedStaleClearances.forEach { add(JsonPrimitive(it)) } })
-                put("originReached", originReached)
-                put("hasChallengeOrWidget", hasChallengeOrWidget)
-                put("csrfProbeStatus", csrfProbeStatus?.let(::JsonPrimitive) ?: JsonNull)
-                put("csrfProbeChallenged", csrfProbeChallenged)
-            }
-        )
-        return ForceRefreshEval.entries.firstOrNull { it.name == tag } ?: ForceRefreshEval.WAIT_FOR_CHALLENGE
-    }
-
-    fun evaluateRotatedXhrProbe(
-        status: Int,
-        challenged: Boolean,
-        candidateRotated: Boolean = false,
-        candidatePostChallengeNavs: Int = 0,
-        transientRetryCount: Int = 0,
-        maxTransientRetries: Int = 0
-    ): RotatedXhrProbeOutcome {
-        val tag = safeJniString(
-            "ug_evaluate_rotated_xhr_probe",
-            buildJsonObject {
-                put("status", status)
-                put("challenged", challenged)
-                put("candidateRotated", candidateRotated)
-                put("candidatePostChallengeNavs", candidatePostChallengeNavs)
-                put("transientRetryCount", transientRetryCount)
-                put("maxTransientRetries", maxTransientRetries)
-            }
-        )
-        return RotatedXhrProbeOutcome.entries.firstOrNull { it.name == tag }
-            ?: RotatedXhrProbeOutcome.REJECT_DO_NOT_REPOLL
-    }
-
-    fun shouldHoldPostChallengeConfirmMask(
-        postChallengeNavCount: Int,
-        elapsedSincePostChallengeNavMs: Long,
-        hasUnfailedRotatedCandidate: Boolean,
-        isRotatedProbeInFlight: Boolean,
-        documentReady: Boolean = true,
-        elapsedSinceDocReadyMs: Long = elapsedSincePostChallengeNavMs,
-        settleGraceMs: Long = 650L,
-        maxConfirmHoldMs: Long = 4_500L
-    ): Boolean = safeJniBool(
-        "ug_should_hold_post_challenge_mask",
-        buildJsonObject {
-            put("postChallengeNavCount", postChallengeNavCount)
-            put("elapsedSincePostChallengeNavMs", elapsedSincePostChallengeNavMs)
-            put("hasUnfailedRotatedCandidate", hasUnfailedRotatedCandidate)
-            put("isRotatedProbeInFlight", isRotatedProbeInFlight)
-            put("documentReady", documentReady)
-            put("elapsedSinceDocReadyMs", elapsedSinceDocReadyMs)
-            put("settleGraceMs", settleGraceMs)
-            put("maxConfirmHoldMs", maxConfirmHoldMs)
-        }
-    )
-
-    fun shouldCompleteVerifyOnUserDismiss(
-        observedClearances: Collection<String>,
-        initialClearances: Set<String>,
-        purgedStaleClearances: Set<String> = emptySet(),
-        probedFailedClearances: Set<String> = emptySet()
-    ): Boolean = CfClearanceAuthority.selectRotatedVerifyCandidate(
-        observedClearances = observedClearances,
-        initialClearances = initialClearances,
-        purgedStaleClearances = purgedStaleClearances,
-        probedFailedClearances = probedFailedClearances
-    ) != null
 
     fun stripRejectedStaleClearance(
         rawCookies: String,
@@ -1879,11 +1684,6 @@ object NetworkPolicyEngine {
         val detected = challengeLoopDetector.noteChallenge429(nowMs, background)
         refreshChallengeLoopHintState(nowMs)
         return detected
-    }
-
-    fun dismissChallengeLoopHint(nowMs: Long = System.currentTimeMillis()) {
-        challengeLoopDetector.dismissHint(currentEffectiveNetworkSignature(), nowMs)
-        runUiSafeStateWrite { challengeLoopHintVisible = false }
     }
 
     fun currentChallengeLoopNetworkEnv(): ChallengeLoopNetworkEnv {
@@ -2283,13 +2083,6 @@ object NetworkPolicyEngine {
         safeJniBool(
             "ug_is_session_cookie_allowed_migration",
             buildJsonObject { put("cookieName", cookieName) }
-        )
-
-    fun normalizeDnsServerListSignature(rawDnsCsv: String): String =
-        safeJniString(
-            "ug_normalize_dns_sig",
-            buildJsonObject { put("rawDnsCsv", rawDnsCsv) },
-            default = rawDnsCsv.trim()
         )
 
     fun normalizeEffectiveNetworkSignature(rawSig: String): String =

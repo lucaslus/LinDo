@@ -339,11 +339,16 @@ async function runPartA(loader) {
 async function makeMockBridgeHarness(loader) {
   const bridgeMod = loader.load('core/network/ArkWebApiBridge.ets');
   const netMod = loader.load('core/network/NetworkPolicyEngine.ets');
+  const hostMod = loader.load('core/network/HarmonyLindoWebViewHost.ets');
+  const clientMod = loader.load('core/network/LindoDiscourseClient.ets');
   netMod.NetworkPolicyEngine.resetForTest();
 
   const B = bridgeMod.ArkWebApiBridge;
   const bridge = new B();
   B.shared = () => bridge;
+  const host = hostMod.HarmonyLindoWebViewHost.shared();
+  host.isAsyncBridgeReady = () => true;
+  host.awaitAsyncBridgeReady = async () => true;
   const calls = [];
   const events = { passiveLoggedOut: 0 };
   bridge.originReady = true;
@@ -361,22 +366,39 @@ async function makeMockBridgeHarness(loader) {
     bridge.onPassiveLoggedOut = () => { events.passiveLoggedOut++; };
   }
 
-  const win = { location: { origin: 'https://linux.do', protocol: 'https:' }, LinDoJsBridge: bridge.proxyObject };
-  const request = async (url, options) => {
+  clientMod.LindoDiscourseClient.invokeCoreAsync = async (_cmd, args) => {
+    const url = String(args?.url || '');
     const u = new URL(url);
-    const call = { url, pathname: u.pathname, options };
+    const call = { url, pathname: u.pathname, options: { method: args?.method || 'GET', headers: args?.headers || {} } };
     calls.push(call);
     const reply = await new Promise((resolve) => { call.reply = resolve; });
     const status = reply.status ?? 200;
+    const hdrs = new Headers(reply.headers || {});
+    const isChallenge = (hdrs.get('cf-mitigated') || '').toLowerCase().includes('challenge');
+    const isUnauthenticated = (hdrs.get('discourse-logged-out') || '').toLowerCase() === 'true';
     return {
+      ok: true,
+      data: {
+        status,
+        body: reply.body || '',
+        isChallenge,
+        isUnauthenticated,
+        rateLimitedMs: 0,
+        diag: {
+          retryAfter: hdrs.get('retry-after') || '',
+          cfRay: hdrs.get('cf-ray') || '',
+          responseSource: 'target',
+          targetDispatched: true,
+        },
+      },
+      errorCode: '',
+      errorMessageZh: '',
       status,
-      ok: status >= 200 && status < 300,
-      headers: new Headers(reply.headers || {}),
-      text: async () => reply.body || '',
+      retryable: false,
+      isChallenge,
+      isUnauthenticated,
     };
   };
-  const ctx = { window: win, document: { querySelector: () => null }, fetch: request, AbortController, setTimeout, clearTimeout, URL };
-  bridge.controller = { runJavaScript: async (script) => vm.runInNewContext(script, ctx) };
   return { bridge, calls, events };
 }
 

@@ -38,18 +38,54 @@ async function resumeScenario(serverWait = 0) {
       },
     };
     if (cmd === "site_verify") { verifications++; return false; }
+    if (cmd === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed" && args?.params?.sort === "latest") {
+        if (args?.params?.background === true) {
+          polls.push(Date.now());
+          if (serverWait) {
+            throw JSON.stringify({
+              code: "rate_limited",
+              messageZh: "请求过于频繁，请稍后重试",
+              status: 429,
+              retryable: true,
+              isChallenge: false,
+              isChallenge429: false,
+              isUnauthenticated: false,
+              rateLimitedMs: serverWait,
+            });
+          }
+          throw JSON.stringify({
+            code: "rate_limited",
+            messageZh: "请求过于频繁，请稍后重试",
+            status: 429,
+            retryable: true,
+            isChallenge: true,
+            isChallenge429: true,
+            isUnauthenticated: false,
+          });
+        }
+        foregroundReads++;
+        return {
+          topics: [{
+            id: 481,
+            title: "测试主题",
+            slug: "test-topic",
+            postsCount: 1,
+            highestPostNumber: 1,
+            originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+          }],
+          hasMore: false,
+        };
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
+    }
     if (cmd !== "site_request") return {};
     const path = new URL(args.url).pathname;
     if (path === "/session/current.json") return { status: 200, body: '{"current_user":{"id":42,"username":"reader"}}' };
-    if (path === "/latest.json") {
-      if (args.headers?.["Discourse-Background"] === "true") {
-        polls.push(Date.now());
-        if (serverWait) return { status: 429, rateLimitedMs: serverWait, body: "{}" };
-        return { status: 429, isChallenge: true, body: "<html>Just a moment...</html>" };
-      }
-      foregroundReads++;
-      return { status: 200, body: '{"users":[],"topic_list":{"topics":[{"id":481,"title":"测试主题","posts_count":1}]}}' };
-    }
     return { status: 200, body: "{}" };
   }, { shouldMockEvents: true });
   host = document.body.appendChild(document.createElement("div"));
@@ -139,13 +175,40 @@ it("auto-heals an empty offline home feed when returning to the window without f
       },
     };
     if (cmd === "site_verify") { verifications++; return false; }
-    if (cmd !== "site_request") return {};
-    const path = new URL(args.url).pathname;
-    if (path === "/latest.json") {
-      feedCalls++;
-      if (!online) throw "站点连接失败：The Internet connection appears to be offline.";
-      return { status: 200, body: '{"users":[],"topic_list":{"topics":[{"id":512,"title":"断网重连后自动恢复的话题","posts_count":2}]}}' };
+    if (cmd === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed" && args?.params?.sort === "latest") {
+        feedCalls++;
+        if (!online) {
+          throw JSON.stringify({
+            code: "transport_error",
+            messageZh: "站点连接失败：The Internet connection appears to be offline.",
+            status: 0,
+            retryable: true,
+            isChallenge: false,
+            isChallenge429: false,
+            isUnauthenticated: false,
+            rawError: "站点连接失败：The Internet connection appears to be offline.",
+          });
+        }
+        return {
+          topics: [{
+            id: 512,
+            title: "断网重连后自动恢复的话题",
+            slug: "recovered-topic",
+            postsCount: 2,
+            highestPostNumber: 2,
+            originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+          }],
+          hasMore: false,
+        };
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
     }
+    if (cmd !== "site_request") return {};
     return { status: 200, body: "{}" };
   }, { shouldMockEvents: true });
 

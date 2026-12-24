@@ -171,13 +171,17 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
   });
 
   it("prefers selected_tag_ids[] when IDs are known and falls back to selected_tags[] otherwise", async () => {
-    const requestedUrls: string[] = [];
+    const requestedParams: Array<Record<string, any>> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        requestedUrls.push(String(args?.url || ""));
-        return jsonResponse({
-          results: [{ id: 42, name: "快问快答", count: 100 }],
-        });
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        requestedParams.push(args?.params ?? {});
+        return {
+          options: [{ id: 42, name: "快问快答", count: 100, disabled: false, reason: null }],
+          requiredGroup: null,
+          forbiddenMessage: null,
+          forbidden: false,
+          maxTagsPerTopic: 5,
+        };
       }
       return {};
     });
@@ -186,15 +190,16 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       快问快答: 42,
       "linux-do": 88,
     });
-    expect(requestedUrls[0]).toContain("selected_tag_ids%5B%5D=42");
-    expect(requestedUrls[0]).toContain("selected_tag_ids%5B%5D=88");
-    expect(requestedUrls[0]).not.toContain("selected_tags%5B%5D=");
+    expect(requestedParams[0]?.categoryId).toBe(4);
+    expect(requestedParams[0]?.selectedTagIds).toEqual([42, 88]);
+    expect(requestedParams[0]?.selectedTags).toEqual(["快问快答", "LINUX-DO"]);
 
     await fetchCategoryAllowedTags(4, "", ["快问快答", "未知标签"], {
       快问快答: 42,
     });
-    expect(requestedUrls[1]).toContain("selected_tags%5B%5D=");
-    expect(requestedUrls[1]).not.toContain("selected_tag_ids%5B%5D=");
+    expect(requestedParams[1]?.categoryId).toBe(4);
+    expect(requestedParams[1]?.selectedTagIds).toBeUndefined();
+    expect(requestedParams[1]?.selectedTags).toEqual(["快问快答", "未知标签"]);
   });
 
   it("auto-resumes challenged attachments once after verification completes without auto-publishing or looping", async () => {
@@ -317,6 +322,18 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
         return null;
       }
       if (cmd === "discourse_call") {
+        if (args?.op === "fetch_category_allowed_tags") {
+          return {
+            options: [{ id: 10, name: "开源推广", count: 50, disabled: false, reason: null }],
+            requiredGroup: null,
+            forbiddenMessage: null,
+            forbidden: false,
+            maxTagsPerTopic: 5,
+          };
+        }
+        if (args?.op === "create_topic") {
+          return { enqueued: true, topicId: 0 };
+        }
         if (args?.op === "fetch_cloud_draft_by_key") {
           return {
             sequence: 446,
@@ -413,13 +430,12 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     });
 
     invokeMock.mockImplementation((cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/tags/filter/search.json")) {
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_category_allowed_tags") {
           return tagsPromise;
         }
-        if (url.includes("/drafts/new_topic.json")) {
-          return Promise.resolve(jsonResponse({ draft: null, draft_sequence: 0 }));
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return Promise.resolve({ sequence: 0, draft: null });
         }
       }
       return Promise.resolve(jsonResponse({}));
@@ -452,7 +468,13 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     expect(el.textContent).toContain("正在核验当前版块标签规则，请稍候再点发布");
 
     await act(async () => {
-      resolveTags(jsonResponse({ results: [{ id: 1, name: "软件开发", count: 10 }] }));
+      resolveTags({
+        options: [{ id: 1, name: "软件开发", count: 10, disabled: false, reason: null }],
+        requiredGroup: null,
+        forbiddenMessage: null,
+        forbidden: false,
+        maxTagsPerTopic: 5,
+      });
     });
     await flush(8);
     expect(el.textContent).not.toContain("正在核验当前版块标签规则，请稍候再点发布");
@@ -576,24 +598,27 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     ).toBeTruthy();
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/notifications.json")) {
-          return jsonResponse({
-            notifications: [
-              {
-                id: 5001,
-                notification_type: 20,
-                read: false,
-                created_at: new Date().toISOString(),
-                topic_id: 9988,
-                post_number: 1,
-                fancy_title: "【开源推广 Lindo】终于见面了",
-                data: { post_url: "/t/lindo/9988/1" },
-              },
-            ],
-          });
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        return {
+          items: [
+            {
+              id: 5001,
+              notificationType: 20,
+              isPrivateMessage: false,
+              read: false,
+              createdAt: new Date().toISOString(),
+              topicId: 9988,
+              postNumber: 1,
+              title: "【开源推广 Lindo】终于见面了",
+              primaryActor: null,
+              actorUsername: "",
+              count: 0,
+              isConsolidatedReplies: false,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
       }
       return jsonResponse({});
     });

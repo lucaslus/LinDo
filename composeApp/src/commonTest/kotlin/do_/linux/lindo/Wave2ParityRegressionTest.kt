@@ -6,13 +6,10 @@ import do_.linux.lindo.core.copy.SearchSortOrder
 import do_.linux.lindo.core.copy.TopicNotificationLevel
 import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.DiscourseMessageBusClient
-import do_.linux.lindo.core.network.ForceRefreshEval
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.ManualForceRefreshPolicy
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.SilentVerifyPolicy
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.VerifyPresentation
 import do_.linux.lindo.ui.PlatformWebLoginHost
 import do_.linux.lindo.ui.formatSiteVerifyStatusLabel
 import do_.linux.lindo.core.render.DiscourseAstParser
@@ -454,46 +451,6 @@ class Wave2ParityRegressionTest {
 
     @Test
     fun forceRefreshPolicyEnforcesSingleShotPurgeCleanIpExitAndPreservesLoginSessionCookie() {
-        // Invariant 1: strictly manual + explicit Settings trigger + foreground (non-sticky!)
-        assertTrue(
-            ManualForceRefreshPolicy.allowForceRefresh(
-                requestedForceRefresh = true,
-                presentation = VerifyPresentation.MANUAL,
-                isExplicitSettingsTrigger = true,
-                appForeground = true
-            )
-        )
-        assertFalse(
-            ManualForceRefreshPolicy.allowForceRefresh(
-                requestedForceRefresh = true,
-                presentation = VerifyPresentation.SILENT,
-                isExplicitSettingsTrigger = true,
-                appForeground = true
-            )
-        )
-        assertFalse(
-            ManualForceRefreshPolicy.allowForceRefresh(
-                requestedForceRefresh = true,
-                presentation = VerifyPresentation.BLOCKING,
-                isExplicitSettingsTrigger = false,
-                appForeground = true
-            ),
-            "Reactive blocking verify must NEVER force-purge"
-        )
-        assertFalse(
-            ManualForceRefreshPolicy.allowForceRefresh(
-                requestedForceRefresh = true,
-                presentation = VerifyPresentation.MANUAL,
-                isExplicitSettingsTrigger = true,
-                appForeground = false
-            ),
-            "Background must NEVER force-refresh"
-        )
-        assertFalse(
-            SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "cold_start"),
-            "Welcome unauthenticated prewarm guard must remain intact"
-        )
-
         // One-shot consume resets immediately to false (never sticky across modals!)
         PlatformWebLoginHost.resetForTest()
         PlatformWebLoginHost.armOneShotForceRefresh(true)
@@ -503,12 +460,7 @@ class Wave2ParityRegressionTest {
         assertFalse(PlatformWebLoginHost.consumeOneShotForceRefresh(isVerificationFlow = false), "Non-verification flow must consume & clamp to false")
         assertFalse(PlatformWebLoginHost.peekOneShotForceRefreshForTest())
 
-        // Invariant 2: single purge only before initial load, NEVER a second time in same modal
-        assertTrue(ManualForceRefreshPolicy.shouldPurgeBeforeInitialLoad(forceRefresh = true, alreadyPurgedInModal = false, isVerificationFlow = true))
-        assertFalse(ManualForceRefreshPolicy.shouldPurgeBeforeInitialLoad(forceRefresh = true, alreadyPurgedInModal = true, isVerificationFlow = true))
-        assertFalse(ManualForceRefreshPolicy.shouldPurgeBeforeInitialLoad(forceRefresh = false, alreadyPurgedInModal = false, isVerificationFlow = true))
-
-        // Invariant 2b: purging CF cookies NEVER deletes _t or _forum_session login cookies!
+        // Purging CF cookies NEVER deletes _t or _forum_session login cookies!
         CookieSentinel.ingestRawCookieString("_t=secret_login_token; _forum_session=sess_123; cf_clearance=old_cf_abc; __cf_bm=bm_1", domain = "linux.do")
         CookieSentinel.purgeCfCookiesOnly(domain = "linux.do")
         val remaining = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")
@@ -517,59 +469,7 @@ class Wave2ParityRegressionTest {
         assertEquals(null, remaining["cf_clearance"], "cf_clearance must be purged")
         assertEquals("bm_1", remaining["__cf_bm"]?.value, "__cf_bm bot-management cookie MUST be preserved")
 
-        // Invariant 3: outcome evaluation (new ticket pass, clean-IP 200 zero-loop pass, stale rejection, challenge wait)
         val staleSet = setOf("old_cf_abc")
-        // Brand-new cf_clearance + origin reached -> PASS_NEW_TICKET
-        assertEquals(
-            ForceRefreshEval.PASS_NEW_TICKET,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = "brand_new_cf_xyz",
-                purgedStaleClearances = staleSet,
-                originReached = true,
-                hasChallengeOrWidget = false,
-                csrfProbeStatus = null,
-                csrfProbeChallenged = false
-            )
-        )
-        // Clean IP: cf_clearance empty after pre-load purge + Discourse origin 404/DOM reached without challenge -> PASS immediately (ZERO secondary probe!)
-        assertEquals(
-            ForceRefreshEval.PASS_CLEAN_IP_NO_COOKIE,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = null,
-                purgedStaleClearances = staleSet,
-                originReached = true,
-                hasChallengeOrWidget = false,
-                csrfProbeStatus = null,
-                csrfProbeChallenged = false
-            )
-        )
-        assertEquals(
-            ForceRefreshEval.PASS_CLEAN_IP_NO_COOKIE,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = "",
-                purgedStaleClearances = staleSet,
-                originReached = true,
-                hasChallengeOrWidget = false,
-                csrfProbeStatus = 200,
-                csrfProbeChallenged = false
-            )
-        )
-        // Stale unchanged cf_clearance is STRICTLY rejected (NEVER accepted as passed, NEVER triggers reload loop!)
-        assertEquals(
-            ForceRefreshEval.REJECT_STALE_UNCHANGED,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = "old_cf_abc",
-                purgedStaleClearances = staleSet,
-                originReached = true,
-                hasChallengeOrWidget = false,
-                csrfProbeStatus = 200,
-                csrfProbeChallenged = false
-            )
-        )
         // Rejected stale cf_clearance MUST be stripped before syncing to CookieSentinel so CfClearanceAuthority NEVER re-adopts it
         do_.linux.lindo.core.network.CfClearanceAuthority.reset()
         CookieSentinel.purgeCfCookiesOnly(domain = "linux.do")
@@ -597,33 +497,6 @@ class Wave2ParityRegressionTest {
         assertEquals("brand_new_cf_xyz", CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value)
         do_.linux.lindo.core.network.CfClearanceAuthority.reset()
 
-        // Absent cookie + /session/csrf.json challenged -> REJECT cleanly (NO infinite reload!)
-        assertEquals(
-            ForceRefreshEval.REJECT_CHALLENGED_OR_FAILED,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = "",
-                purgedStaleClearances = staleSet,
-                originReached = true,
-                hasChallengeOrWidget = false,
-                csrfProbeStatus = 403,
-                csrfProbeChallenged = true
-            )
-        )
-        // Turnstile widget mounted -> WAIT_FOR_CHALLENGE (never bypass/auto-click)
-        assertEquals(
-            ForceRefreshEval.WAIT_FOR_CHALLENGE,
-            ManualForceRefreshPolicy.evaluateOutcome(
-                forceRefresh = true,
-                freshClearance = null,
-                purgedStaleClearances = staleSet,
-                originReached = false,
-                hasChallengeOrWidget = true,
-                csrfProbeStatus = null,
-                csrfProbeChallenged = false
-            )
-        )
-
         // Status label formatting parity
         val now = 1_700_000_000_000L
         assertEquals("校验中…", formatSiteVerifyStatusLabel(isVerifying = true, attentionNeeded = true, lastVerifiedAtMs = now, nowMs = now))
@@ -645,7 +518,7 @@ class Wave2ParityRegressionTest {
     }
 
     @Test
-    fun rotatedClearanceXhrConfirmDismissPromotionAndSyntheticPausePreventInfiniteVerifyLoop() {
+    fun rotatedClearanceSelectionAndSyntheticPausePreventInfiniteVerifyLoop() {
         do_.linux.lindo.core.network.CfClearanceAuthority.reset()
         try {
             val initialSet = setOf("incumbent_cf_001")
@@ -684,52 +557,11 @@ class Wave2ParityRegressionTest {
                 )
             )
 
-            // 3. XHR probe outcome classification matches PC bridge.rs parity
-            assertEquals(
-                do_.linux.lindo.core.network.RotatedXhrProbeOutcome.CONFIRMED_PASS,
-                ManualForceRefreshPolicy.evaluateRotatedXhrProbe(status = 200, challenged = false)
-            )
-            assertEquals(
-                do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_MARK_CHALLENGED,
-                ManualForceRefreshPolicy.evaluateRotatedXhrProbe(status = 200, challenged = true)
-            )
-            assertEquals(
-                do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_MARK_CHALLENGED,
-                ManualForceRefreshPolicy.evaluateRotatedXhrProbe(status = 403, challenged = false)
-            )
-            assertEquals(
-                do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_DO_NOT_REPOLL,
-                ManualForceRefreshPolicy.evaluateRotatedXhrProbe(status = 429, challenged = false)
-            )
-            assertEquals(
-                do_.linux.lindo.core.network.RotatedXhrProbeOutcome.TRANSIENT_ABORT_RETRYABLE,
-                ManualForceRefreshPolicy.evaluateRotatedXhrProbe(status = 0, challenged = false)
-            )
-
-            // 4. User closing (×) modal:
-            //    - Genuine cancel before rotation -> false (arms snooze + pill)
-            //    - Closing after Turnstile rotated fresh_rotated_cf_002 -> true (promotes to connection check!)
-            //    - Closing after candidate failed XHR or was marked challenged -> false
-            assertFalse(
-                ManualForceRefreshPolicy.shouldCompleteVerifyOnUserDismiss(
-                    observedClearances = listOf("incumbent_cf_001"),
-                    initialClearances = initialSet,
-                    purgedStaleClearances = emptySet(),
-                    probedFailedClearances = probedFailed
-                )
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldCompleteVerifyOnUserDismiss(
-                    observedClearances = listOf("fresh_rotated_cf_002"),
-                    initialClearances = initialSet,
-                    purgedStaleClearances = purgedSet,
-                    probedFailedClearances = probedFailed
-                ),
-                "Closing modal after cf_clearance already rotated must promote to connection verification"
-            )
+            // 3. Probed-failed and challenged candidates are rejected by selectRotatedVerifyCandidate
             probedFailed.add("bad_rotated_cf_003")
-            assertFalse(
-                ManualForceRefreshPolicy.shouldCompleteVerifyOnUserDismiss(
+            assertEquals(
+                null,
+                do_.linux.lindo.core.network.CfClearanceAuthority.selectRotatedVerifyCandidate(
                     observedClearances = listOf("bad_rotated_cf_003"),
                     initialClearances = initialSet,
                     purgedStaleClearances = purgedSet,
@@ -737,8 +569,9 @@ class Wave2ParityRegressionTest {
                 )
             )
             do_.linux.lindo.core.network.CfClearanceAuthority.noteChallenged("challenged_cf_004")
-            assertFalse(
-                ManualForceRefreshPolicy.shouldCompleteVerifyOnUserDismiss(
+            assertEquals(
+                null,
+                do_.linux.lindo.core.network.CfClearanceAuthority.selectRotatedVerifyCandidate(
                     observedClearances = listOf("challenged_cf_004"),
                     initialClearances = initialSet,
                     purgedStaleClearances = purgedSet,
@@ -746,7 +579,7 @@ class Wave2ParityRegressionTest {
                 )
             )
 
-            // 5. Local synthetic pause short-circuit is distinguished from real network Cloudflare challenge HTML
+            // 4. Local synthetic pause short-circuit is distinguished from real network Cloudflare challenge HTML
             assertTrue(
                 do_.linux.lindo.core.network.LinuxDoRepository.isLocalPausedVerificationResponse(
                     "${do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX}<html>需要完成站点验证</html>"

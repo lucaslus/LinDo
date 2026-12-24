@@ -6,6 +6,7 @@
 //!   for Desktop, iOS 15.0+, Android (`AndroidLindoWebViewHost`), and HarmonyOS (`HarmonyLindoWebViewHost`).
 //! - Canonical cross-platform DTOs (`types.rs`) and Chinese error codec (`error_codec.rs`).
 
+pub mod chat;
 pub mod connect_uploads;
 pub mod drafts;
 pub mod error_codec;
@@ -37,9 +38,18 @@ pub fn is_write_op(op: &str) -> bool {
     matches!(
         op,
         "record_template_use"
+            | "create_topic"
+            | "create_reply"
+            | "update_post"
             | "update_topic_metadata"
             | "delete_post"
+            | "toggle_post_reaction"
+            | "toggle_core_post_like"
+            | "create_post_boost"
             | "delete_post_boost"
+            | "vote_in_poll"
+            | "remove_poll_vote"
+            | "save_bookmark"
             | "delete_bookmark"
             | "remove_topic_bookmarks"
             | "accept_solution"
@@ -48,12 +58,54 @@ pub fn is_write_op(op: &str) -> bool {
             | "set_topic_notification_level"
             | "send_private_message"
             | "archive_private_message"
+            | "invite_pm_user"
+            | "remove_pm_user"
             | "save_cloud_draft"
             | "delete_cloud_draft"
             | "toggle_follow_user"
             | "request_user_archive"
             | "send_topic_timings"
+            | "mark_notifications_read"
+            | "send_chat_message"
+            | "mark_chat_read"
+            | "open_direct_chat_channel"
+            | "update_user_profile"
+            | "set_user_badge_title"
     )
+}
+
+/// Returns true strictly for pure read-only Discourse operations.
+/// Excludes mutating/POST endpoints that carry a `fetch_` prefix
+/// (`fetch_upload_short_urls` and `fetch_topic_ai_summary` when generation is enabled).
+pub fn is_read_only_op(op: &str, params: &Value) -> bool {
+    if !op.starts_with("fetch_") && !op.starts_with("search_") {
+        return false;
+    }
+    if op == "fetch_upload_short_urls" {
+        return false;
+    }
+    if op == "fetch_topic_ai_summary"
+        && params.get("allowGenerate").and_then(Value::as_bool) != Some(false)
+    {
+        return false;
+    }
+    true
+}
+
+fn stale_session_err_json(msg: &str) -> String {
+    let err = DiscourseError {
+        code: "stale_session".to_string(),
+        message_zh: msg.to_string(),
+        status: 0,
+        retryable: false,
+        is_challenge: false,
+        is_challenge_429: false,
+        is_unauthenticated: false,
+        local_cooldown: false,
+        rate_limited_ms: None,
+        raw_error: None,
+    };
+    serde_json::to_string(&err).unwrap_or(err.message_zh)
 }
 
 /// Stateless Sans-IO step router for all unified Discourse business operations.
@@ -83,51 +135,113 @@ pub fn step_discourse_op_with_batch(
     }
     let out = match op {
         // Domain 1: Site & Metadata
-        "record_template_use" => site_meta::step_site_meta(op, params, http),
+        "record_template_use"
+        | "fetch_site_categories"
+        | "fetch_forum_templates"
+        | "fetch_site_emojis"
+        | "fetch_community_about" => site_meta::step_site_meta(op, params, step_state, http),
         // Domain 2: Topic Feeds & Discovery
-        "build_custom_range_query" | "fetch_read_history_topics" => {
-            feed::step_feed(scope, op, params, http)
+        "build_custom_range_query"
+        | "fetch_read_history_topics"
+        | "fetch_topic_feed"
+        | "fetch_custom_range_top_topics" => {
+            feed::step_feed(scope, op, params, step_state, http)
         }
-        // Domain 3: Topic Detail & AI Summary
+        // Domain 3: Topic Detail & Post Stream
         "resolve_topic_reply_cost"
         | "extract_new_tail_ids"
         | "localize_small_action_code"
         | "fetch_post_location_by_id"
-        | "fetch_topic_ai_summary" => topic_read::step_topic_read(op, params, step_state, http),
-        // Domain 4: Post Editing / Deletion
-        "fetch_post_raw" | "update_topic_metadata" | "delete_post" => {
-            post_write::step_post_write(op, params, step_state, http)
+        | "fetch_topic_ai_summary"
+        | "fetch_topic_detail"
+        | "fetch_posts_by_ids"
+        | "fetch_new_topic_replies"
+        | "fetch_topic_tail_new_posts"
+        | "fetch_post_by_number"
+        | "fetch_post_by_id"
+        | "fetch_post_replies"
+        | "fetch_nested_topic_tree"
+        | "fetch_nested_topic_children"
+        | "fetch_post_revisions"
+        | "fetch_reaction_users"
+        | "fetch_poll_voters" => {
+            topic_read::step_topic_read(scope, op, params, step_state, http, http_batch)
         }
-        // Domain 5: Post Interactions, Bookmarks, Solutions & Flags
-        "delete_post_boost"
+        // Domain 4: Post Creation / Editing / Deletion
+        "fetch_post_raw"
+        | "create_topic"
+        | "create_reply"
+        | "update_post"
+        | "update_topic_metadata"
+        | "delete_post" => post_write::step_post_write(op, params, step_state, http),
+        // Domain 5: Post Interactions, Polls, Bookmarks, Solutions & Flags
+        "toggle_post_reaction"
+        | "toggle_core_post_like"
+        | "create_post_boost"
+        | "delete_post_boost"
+        | "vote_in_poll"
+        | "remove_poll_vote"
+        | "save_bookmark"
         | "delete_bookmark"
         | "remove_topic_bookmarks"
         | "accept_solution"
         | "unaccept_solution"
         | "flag_post"
         | "set_topic_notification_level" => {
-            interactions::step_interactions(scope, op, params, http)
+            interactions::step_interactions(scope, op, params, step_state, http)
         }
         // Domain 6: Notifications
         "translate_notification_message"
         | "format_notification_group_summary"
-        | "normalize_notifications_load_more" => notifications::step_notifications(op, params),
+        | "normalize_notifications_load_more"
+        | "parse_notifications_payload"
+        | "fetch_notifications_page"
+        | "mark_notifications_read" => notifications::step_notifications(op, params, step_state, http),
         // Domain 7: Private Messages
-        "normalize_pm_recipients" | "send_private_message" | "archive_private_message" => {
-            private_messages::step_private_messages(op, params, http)
-        }
+        "normalize_pm_recipients"
+        | "fetch_private_messages"
+        | "send_private_message"
+        | "archive_private_message"
+        | "invite_pm_user"
+        | "remove_pm_user" => private_messages::step_private_messages(scope, op, params, http),
+        // Domain 7b: Direct & Public Chat
+        "fetch_chat_channels"
+        | "fetch_chat_history"
+        | "send_chat_message"
+        | "mark_chat_read"
+        | "open_direct_chat_channel" => chat::step_chat(op, params, http),
         // Domain 8: Search & Mentions
-        "extract_inline_user_term" => search_tags::step_search_tags(op, params),
+        "extract_inline_user_term"
+        | "search_community"
+        | "search_directory_users"
+        | "search_mention_users"
+        | "search_topics_for_link_picker"
+        | "fetch_category_allowed_tags"
+        | "search_browse_tags" => {
+            search_tags::step_search_tags(scope, op, params, step_state, http, http_batch)
+        }
         // Domain 9: Cloud Drafts
         "fetch_cloud_drafts"
         | "fetch_cloud_draft_by_key"
         | "save_cloud_draft"
         | "delete_cloud_draft" => drafts::step_drafts(op, params, step_state, http),
-        // Domain 10: Users, Social & Account Archive
+        // Domain 10: Users, Social, Badges, Bookmarks & Preferences
         "fetch_pending_posts"
         | "toggle_follow_user"
         | "fetch_user_follow_list"
-        | "request_user_archive" => {
+        | "request_user_archive"
+        | "fetch_public_user_profile"
+        | "fetch_user_card"
+        | "fetch_user_summary"
+        | "fetch_user_actions"
+        | "fetch_user_bookmarks"
+        | "fetch_user_badges"
+        | "fetch_all_site_badges"
+        | "fetch_badge_detail"
+        | "fetch_user_follow_feed"
+        | "fetch_user_preferences"
+        | "update_user_profile"
+        | "set_user_badge_title" => {
             users_social::step_users_social(scope, op, params, step_state, http, http_batch)
         }
         // Domain 11: Connect HTML, Short-URLs & Topic Timings
@@ -135,6 +249,7 @@ pub fn step_discourse_op_with_batch(
         | "build_connect_profile_report"
         | "build_connect_session_baseline"
         | "normalize_short_upload_key"
+        | "fetch_upload_short_urls"
         | "send_topic_timings" => connect_uploads::step_connect_uploads(op, params, http),
         // Pure helper shared across domains
         "classify_boost_error" => {
@@ -271,10 +386,41 @@ pub async fn execute_async(
         .get("scope")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    let expected_session: Option<ExpectedSession> = params
+    let explicit_expected_session: Option<ExpectedSession> = params
         .get("expectedSession")
         .filter(|v| !v.is_null())
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let is_read_only = is_read_only_op(op, &params);
+    let is_write = is_write_op(op);
+    let has_write_side_effect = is_write || !is_read_only;
+    let is_data_returning_read = !is_write || op == "fetch_upload_short_urls" || op == "fetch_topic_ai_summary";
+    let (entry_rust_gen, entry_user, entry_switching) = engine.current_session_pin();
+    if entry_switching && has_write_side_effect {
+        return Err(stale_session_err_json("正在切换账号，操作未发送，请稍后再试"));
+    }
+    let expected_session: Option<ExpectedSession> = explicit_expected_session.or_else(|| {
+        if has_write_side_effect {
+            entry_user.as_ref().map(|uname| ExpectedSession {
+                username: uname.clone(),
+                generation: entry_rust_gen,
+                host_generation: None,
+            })
+        } else {
+            None
+        }
+    });
+
+    let stale_msg_for = |write_op: bool, dispatched: bool| -> &'static str {
+        if write_op {
+            if dispatched {
+                "账号已切换，提交结果暂未确认，请先刷新核对后再操作"
+            } else {
+                "账号已切换，操作未发送"
+            }
+        } else {
+            "账号已切换，请求已取消"
+        }
+    };
 
     let force_retry = params
         .get("forceRetry")
@@ -283,6 +429,7 @@ pub async fn execute_async(
     let mut step_state: Option<Value> = None;
     let mut last_http: Option<HttpResponseInput> = None;
     let mut last_batch: Option<Vec<HttpResponseInput>> = None;
+    let mut dispatched_any_http = false;
 
     for step_idx in 0..MAX_SANS_IO_STEPS {
         match step_discourse_op_with_batch(
@@ -293,7 +440,18 @@ pub async fn execute_async(
             last_http.as_ref(),
             last_batch.as_deref(),
         ) {
-            DiscourseStepOutput::Done { data } => return Ok(data),
+            DiscourseStepOutput::Done { data } => {
+                // Discard stale read/data-returning payloads (including side-effect reads like
+                // `fetch_topic_ai_summary` and `fetch_upload_short_urls`) so Account A data never
+                // populates Account B UI, while never turning committed user writes into fake errors.
+                if dispatched_any_http
+                    && is_data_returning_read
+                    && engine.current_session_generation() != entry_rust_gen
+                {
+                    return Err(stale_session_err_json("账号已切换，请求已取消"));
+                }
+                return Ok(data);
+            }
             DiscourseStepOutput::Error { error } => {
                 return Err(serde_json::to_string(&error).unwrap_or(error.message_zh));
             }
@@ -301,19 +459,31 @@ pub async fn execute_async(
                 mut request,
                 next_state,
             } => {
+                let req_is_write = request.is_write || has_write_side_effect;
+                if engine.current_session_generation() != entry_rust_gen {
+                    return Err(stale_session_err_json(stale_msg_for(
+                        req_is_write,
+                        dispatched_any_http,
+                    )));
+                }
                 if force_retry && step_idx == 0 {
                     request
                         .headers
                         .insert("X-LinDo-Force-Retry".to_string(), "1".to_string());
                 }
-                let is_write = request.is_write || is_write_op(op);
+                let prev_dispatched = dispatched_any_http;
+                dispatched_any_http = true;
                 step_state = Some(next_state);
                 last_batch = None;
                 last_http = Some(
                     dispatch_http_via_bridge(engine, app, request, expected_session.as_ref())
                         .await
                         .map_err(|msg| {
-                            let err = DiscourseError::transport_error(msg, is_write);
+                            let mut err = DiscourseError::transport_error(msg, req_is_write);
+                            if err.code == "stale_session" && req_is_write && prev_dispatched {
+                                err.message_zh =
+                                    "账号已切换，提交结果暂未确认，请先刷新核对后再操作".to_string();
+                            }
                             serde_json::to_string(&err).unwrap_or(err.message_zh)
                         })?,
                 );
@@ -322,7 +492,15 @@ pub async fn execute_async(
                 requests,
                 next_state,
             } => {
-                let is_write_batch = is_write_op(op) || requests.iter().any(|r| r.is_write);
+                let is_write_batch = has_write_side_effect || requests.iter().any(|r| r.is_write);
+                if engine.current_session_generation() != entry_rust_gen {
+                    return Err(stale_session_err_json(stale_msg_for(
+                        is_write_batch,
+                        dispatched_any_http,
+                    )));
+                }
+                let prev_dispatched = dispatched_any_http;
+                dispatched_any_http = true;
                 let exp_ref = expected_session.as_ref();
                 let mut futs: Vec<
                     Pin<Box<dyn Future<Output = Result<HttpResponseInput, String>> + Send + '_>>,
@@ -340,7 +518,11 @@ pub async fn execute_async(
                     match res {
                         Ok(r) => collected.push(r),
                         Err(msg) if idx == 0 => {
-                            let err = DiscourseError::transport_error(msg, is_write_batch);
+                            let mut err = DiscourseError::transport_error(msg, is_write_batch);
+                            if err.code == "stale_session" && is_write_batch && prev_dispatched {
+                                err.message_zh =
+                                    "账号已切换，提交结果暂未确认，请先刷新核对后再操作".to_string();
+                            }
                             return Err(serde_json::to_string(&err).unwrap_or(err.message_zh));
                         }
                         Err(msg) => {
@@ -433,15 +615,35 @@ fn site_resp_to_input(resp: crate::bridge::SiteHttpResponse) -> HttpResponseInpu
         .as_ref()
         .is_some_and(|d| d.is_challenge_429)
         || (resp.status == 429 && resp.is_challenge);
+    let target_dispatched = resp.diag.as_ref().and_then(|d| d.target_dispatched);
+    let pre_send_abort = target_dispatched == Some(false)
+        && !resp.is_challenge
+        && !resp.is_unauthenticated
+        && resp.status != 429
+        && !(200..300).contains(&resp.status);
+    let mut headers = BTreeMap::new();
+    if let Some(diag) = resp.diag.as_ref() {
+        if let Some(ra) = diag.retry_after.as_ref().filter(|s| !s.is_empty()) {
+            headers.insert("retry-after".to_string(), ra.clone());
+        }
+        if let Some(rl) = diag.rate_limit_reset.as_ref().filter(|s| !s.is_empty()) {
+            headers.insert("x-ratelimit-reset".to_string(), rl.clone());
+        }
+        if let Some(ct) = diag.content_type.as_ref().filter(|s| !s.is_empty()) {
+            headers.insert("content-type".to_string(), ct.clone());
+        }
+    }
     HttpResponseInput {
         status: resp.status,
         body: resp.body,
-        headers: BTreeMap::new(),
+        headers,
         is_challenge: resp.is_challenge,
         is_challenge_429,
         is_unauthenticated: resp.is_unauthenticated,
         local_cooldown: resp.diag.as_ref().is_some_and(|d| d.local_cooldown),
         rate_limited_ms: resp.rate_limited_ms,
+        pre_send_abort,
+        target_dispatched,
     }
 }
 
@@ -640,5 +842,250 @@ mod tests {
             json!("true"),
             "dispatch_http_via_bridge must forward Discourse-Background: true for background ops"
         );
+    }
+
+    #[test]
+    fn multi_step_write_aborts_with_stale_session_on_mid_flight_account_switch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let backend = Arc::new(MockHost {
+            events: Mutex::new(Vec::new()),
+        });
+        let host = CoreHostHandle::from_arc(Arc::clone(&backend) as Arc<dyn CoreHostBackend>);
+        let engine = Arc::new(BridgeEngine::new(PersistedState::default()));
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("harmony".into()),
+            username: Some("alice".into()),
+            is_logged_in: true,
+            session_generation: Some(10),
+            raw_cookies: Some("_t=tok_alice; cf_clearance=cf_ok".into()),
+            user_api_key: Some("key_alice".into()),
+            ..Default::default()
+        });
+        let eng_for_hook = Arc::clone(&engine);
+        let step_hits = Arc::new(Mutex::new(0usize));
+        let step_hits_hook = Arc::clone(&step_hits);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "init" | "navigate" => Ok(json!(true)),
+                "status" => Ok(json!({
+                    "url": "https://linux.do/about",
+                    "title": "LINUX DO",
+                    "loading": false,
+                    "forum": true,
+                    "originCommitted": true,
+                    "mainFrameStatus": 200,
+                    "userAgent": "LindoTest/1.0"
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [{ "name": "cf_clearance", "value": "cf_ok", "domain": ".linux.do", "hostOnly": false }]
+                })),
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("__lindoLeavingNonce") {
+                        return Ok(json!({ "state": "ready", "csrf": true, "guest": false }));
+                    }
+                    let mut n = step_hits_hook.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        eng_for_hook.sync_host_session_auth(HostSessionAuthSync {
+                            scope: Some("harmony".into()),
+                            username: Some("bob".into()),
+                            is_logged_in: true,
+                            session_generation: Some(11),
+                            raw_cookies: Some("_t=tok_bob; cf_clearance=cf_ok".into()),
+                            user_api_key: Some("key_bob".into()),
+                            ..Default::default()
+                        });
+                    }
+                    Ok(json!({
+                        "status": 200,
+                        "body": r#"{"success":"OK"}"#,
+                        "responseSource": "target",
+                        "targetDispatched": true
+                    }))
+                }
+                _ => Ok(json!(true)),
+            });
+
+        let err_str = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+                engine
+                    .discourse_call(
+                        &host,
+                        "delete_cloud_draft",
+                        json!({
+                            "scope": "harmony",
+                            "draftKey": "topic_99",
+                            "sequence": 1,
+                            "verify": true,
+                            "expectedSession": { "username": "alice", "generation": 0, "hostGeneration": 10 }
+                        }),
+                    )
+                    .await
+            }))
+            .expect_err("multi-step write must abort with stale_session when account switches mid-flight");
+        let err_json: Value = serde_json::from_str(&err_str).expect("structured DiscourseError JSON");
+        assert_eq!(err_json["code"], "stale_session", "unexpected err_json={err_json}");
+        assert!(
+            err_json["messageZh"].as_str().unwrap_or("").contains("暂未确认"),
+            "dispatched write stale error must use unconfirmed wording: {err_json}"
+        );
+        assert_eq!(*step_hits.lock().unwrap(), 1, "step 2 verify GET must NOT run under bob's session");
+    }
+
+    #[test]
+    fn mid_flight_account_switch_uses_unconfirmed_wording_for_writes_and_drops_stale_reads() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let backend = Arc::new(MockHost {
+            events: Mutex::new(Vec::new()),
+        });
+        let host = CoreHostHandle::from_arc(Arc::clone(&backend) as Arc<dyn CoreHostBackend>);
+
+        // 1. Single-step write whose account switched during in-flight HTTP fetch:
+        //    bridge discards cross-account response AND DiscourseError MUST report unconfirmed
+        //    wording (`暂未确认`, retryable=false) rather than "请求已取消"/"未发送" so the user
+        //    never double-posts.
+        let write_engine = Arc::new(BridgeEngine::new(PersistedState::default()));
+        write_engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("harmony".into()),
+            username: Some("alice".into()),
+            is_logged_in: true,
+            session_generation: Some(10),
+            raw_cookies: Some("_t=tok_alice; cf_clearance=cf_ok".into()),
+            user_api_key: Some("key_alice".into()),
+            ..Default::default()
+        });
+        let eng_w = Arc::clone(&write_engine);
+        let write_hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "init" | "navigate" => Ok(json!(true)),
+                "status" => Ok(json!({
+                    "url": "https://linux.do/about",
+                    "title": "LINUX DO",
+                    "loading": false,
+                    "forum": true,
+                    "originCommitted": true,
+                    "mainFrameStatus": 200,
+                    "userAgent": "LindoTest/1.0"
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [{ "name": "cf_clearance", "value": "cf_ok", "domain": ".linux.do", "hostOnly": false }]
+                })),
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("__lindoLeavingNonce") {
+                        return Ok(json!({ "state": "ready", "csrf": true, "guest": false }));
+                    }
+                    if script.contains("/drafts/topic_77") {
+                        eng_w.sync_host_session_auth(HostSessionAuthSync {
+                            scope: Some("harmony".into()),
+                            username: Some("bob".into()),
+                            is_logged_in: true,
+                            session_generation: Some(11),
+                            raw_cookies: Some("_t=tok_bob; cf_clearance=cf_ok".into()),
+                            user_api_key: Some("key_bob".into()),
+                            ..Default::default()
+                        });
+                    }
+                    Ok(json!({
+                        "status": 200,
+                        "body": r#"{"success":"OK"}"#,
+                        "responseSource": "target",
+                        "targetDispatched": true
+                    }))
+                }
+                _ => Ok(json!(true)),
+            });
+        let write_err = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(write_hook, async {
+                write_engine
+                    .discourse_call(
+                        &host,
+                        "delete_cloud_draft",
+                        json!({
+                            "scope": "harmony",
+                            "draftKey": "topic_77",
+                            "sequence": 1,
+                            "verify": false,
+                            "expectedSession": { "username": "alice", "generation": 0, "hostGeneration": 10 }
+                        }),
+                    )
+                    .await
+            }))
+            .expect_err("mid-fetch switched write must return stale_session unconfirmed error");
+        let write_err_json: Value = serde_json::from_str(&write_err).unwrap();
+        assert_eq!(write_err_json["code"], "stale_session");
+        assert_eq!(write_err_json["retryable"], false);
+        assert!(
+            write_err_json["messageZh"].as_str().unwrap_or("").contains("暂未确认"),
+            "write stale error must use unconfirmed wording: {write_err_json}"
+        );
+
+        // 2. Pure read whose session switched before Done MUST still abort with stale_session so
+        //    Account A's data never backfills Account B's UI.
+        let read_engine = Arc::new(BridgeEngine::new(PersistedState::default()));
+        read_engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("desktop".into()),
+            username: Some("alice".into()),
+            is_logged_in: true,
+            session_generation: Some(20),
+            raw_cookies: Some("_t=tok_alice; cf_clearance=cf_ok".into()),
+            ..Default::default()
+        });
+        let eng_r = Arc::clone(&read_engine);
+        let read_hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "init" | "navigate" => Ok(json!(true)),
+                "status" => Ok(json!({
+                    "url": "https://linux.do/about",
+                    "title": "LINUX DO",
+                    "loading": false,
+                    "forum": true,
+                    "originCommitted": true,
+                    "mainFrameStatus": 200,
+                    "userAgent": "LindoTest/1.0"
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [{ "name": "cf_clearance", "value": "cf_ok", "domain": ".linux.do", "hostOnly": false }]
+                })),
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("__lindoLeavingNonce") {
+                        return Ok(json!({ "state": "ready", "csrf": true, "guest": false }));
+                    }
+                    if script.contains("/notifications.json") {
+                        eng_r.sync_host_session_auth(HostSessionAuthSync {
+                            scope: Some("desktop".into()),
+                            username: Some("bob".into()),
+                            is_logged_in: true,
+                            session_generation: Some(21),
+                            raw_cookies: Some("_t=tok_bob; cf_clearance=cf_ok".into()),
+                            ..Default::default()
+                        });
+                    }
+                    Ok(json!({
+                        "status": 200,
+                        "body": r#"{"notifications":[]}"#,
+                        "responseSource": "target",
+                        "targetDispatched": true
+                    }))
+                }
+                _ => Ok(json!(true)),
+            });
+        let read_err = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(read_hook, async {
+                read_engine
+                    .discourse_call(&host, "fetch_notifications_page", json!({ "scope": "desktop" }))
+                    .await
+            }))
+            .expect_err("stale read payload must be dropped on account switch");
+        let err_json: Value = serde_json::from_str(&read_err).unwrap();
+        assert_eq!(err_json["code"], "stale_session");
     }
 }

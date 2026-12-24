@@ -13,11 +13,11 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
@@ -130,14 +130,15 @@ object QrLoginManager {
         )
         return result.fold(
             onSuccess = { el ->
-                val obj = el.jsonObject
+                val obj = el as? kotlinx.serialization.json.JsonObject
+                    ?: return@fold QrParseResult.Invalid("无效的登录二维码")
                 QrParseResult.Valid(
                     QrLoginPayload(
-                        version = obj["version"]?.jsonPrimitive?.intOrNull ?: CURRENT_VERSION,
-                        apiKey = obj["apiKey"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        otp = obj["otp"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        username = obj["username"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        expiresAtEpochMs = obj["expiresAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                        version = (obj["version"] as? JsonPrimitive)?.intOrNull ?: CURRENT_VERSION,
+                        apiKey = (obj["apiKey"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        otp = (obj["otp"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        username = (obj["username"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        expiresAtEpochMs = (obj["expiresAtEpochMs"] as? JsonPrimitive)?.longOrNull ?: 0L
                     )
                 )
             },

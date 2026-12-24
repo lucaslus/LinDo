@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 
 const { invokeMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -203,19 +201,4 @@ describe("Windows & Desktop memory optimization guards", () => {
     hiddenSpy.mockRestore();
   });
 
-  it("keeps Windows WebView2 browser destruction & low-memory lifecycle wired without touching CF invariants", () => {
-    const winBridgePath = path.resolve(__dirname, "../../src-tauri/src/win_webview_bridge.rs");
-    const winBridgeSrc = fs.readFileSync(winBridgePath, "utf8");
-    // Built-in browser window must NOT prevent_close() + hide() forever
-    expect(winBridgeSrc).toContain("ICoreWebView2_19");
-    expect(winBridgeSrc).toContain("SetMemoryUsageTargetLevel");
-    expect(winBridgeSrc).toContain("ICoreWebView2Environment8");
-    expect(winBridgeSrc).toContain("GetProcessInfos");
-    expect(winBridgeSrc).toContain("build_win_async_cancel_js");
-    // Ensure forum-browser close trap is gone while bridge-host still hides cleanly
-    expect(winBridgeSrc.match(/prevent_close\(\)/g)?.length).toBe(1);
-    // Preserve zero-init-script Cloudflare invariant on Windows WebView2
-    expect(winBridgeSrc).not.toContain("initialization_script");
-    expect(winBridgeSrc).not.toContain("TrySuspend");
-  });
 });

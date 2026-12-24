@@ -107,14 +107,38 @@ describe("Desktop opt-in Beta update flow", () => {
   it.each([200,429,503])("boots a remembered guest once, HTTP %i never prompts for an account", async status => {
     vi.stubGlobal("IntersectionObserver", class { observe(){} unobserve(){} disconnect(){} });
     writeGuestChoice("browse");
-    const reads: string[] = [];
+    const feedSorts: string[] = [];
+    const authOnlyReads: string[] = [];
     mockWindows("main");
     mockIPC((command, args: any) => {
       if (command === "bootstrap_state") return {
         platform:"windows", isAuthorized:false, state:{preferences:DEFAULT_PREFS}
       };
+      if (command === "discourse_call") {
+        const op = String(args?.op || "");
+        if (/notification|chat|private_message|user_preference/i.test(op)) authOnlyReads.push(op);
+        if (op === "fetch_topic_feed") {
+          feedSorts.push(String(args?.params?.sort || ""));
+          if (status === 200) return { topics: [], hasMore: false };
+          return Promise.reject(JSON.stringify({
+            code: status === 429 ? "rate_limited" : "transient",
+            messageZh: "busy",
+            status,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "busy",
+          }));
+        }
+        if (op === "fetch_site_categories") {
+          return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        }
+        return {};
+      }
       if (command === "site_request") {
-        reads.push(args.url);
+        if (/session|notifications|chat|private-messages/.test(String(args?.url || ""))) {
+          authOnlyReads.push(String(args.url));
+        }
         return {status, body:status===200 ? '{"topic_list":{"topics":[]}}' : '{"errors":["busy"]}'};
       }
       return {};
@@ -123,8 +147,8 @@ describe("Desktop opt-in Beta update flow", () => {
     document.body.appendChild(activeContainer);
     activeRoot = createRoot(activeContainer);
     await act(async () => activeRoot!.render(React.createElement(App)));
-    expect(reads.filter(url=>url.includes("/latest.json"))).toHaveLength(1);
-    expect(reads.filter(url=>/session|notifications|chat|private-messages/.test(url))).toEqual([]);
+    expect(feedSorts.filter(sort => sort === "latest")).toHaveLength(1);
+    expect(authOnlyReads).toEqual([]);
     expect(activeContainer.textContent).not.toContain("先逛逛");
     expect(activeContainer.textContent).not.toContain("二维码 / 口令登录");
     expect(readGuestChoice()).toBe("browse");
@@ -275,6 +299,15 @@ describe("Desktop opt-in Beta update flow", () => {
             resolveInstall = resolve;
           });
         }
+        if (command === "discourse_call") {
+          const op = String(args?.op || "");
+          if (op === "fetch_topic_feed") return { topics: [], hasMore: false };
+          if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+          if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+          if (op === "fetch_private_messages") return { topics: [], hasMore: false, moreTopicsUrl: null, perPage: 30, page: 0 };
+          return {};
+        }
         if (command === "site_request") {
           return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
         }
@@ -308,7 +341,7 @@ describe("Desktop opt-in Beta update flow", () => {
       expect(prompt.textContent).toContain("检查 Beta 版本");
       act(() => findExactButton(prompt,"取消")!.click());
     }
-    expect(ipcCalls.slice(callsBefore).filter(call => ["site_request","plugin:opener|open_url","open_in_app_url",
+    expect(ipcCalls.slice(callsBefore).filter(call => ["site_request","discourse_call","plugin:opener|open_url","open_in_app_url",
       "check_beta_app_update","download_and_install_update"].includes(call.cmd))).toEqual([]);
     post.remove();
 

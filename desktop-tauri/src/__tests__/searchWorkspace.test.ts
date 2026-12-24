@@ -27,18 +27,48 @@ it.each(["macos", "windows", "linux"])("reopens search from the keyboard and sid
   mockIPC(async (cmd, args: any) => {
     if (cmd === "bootstrap_state") return { platform, isAuthorized: true,
       state: {currentUser: {userId: 22, username: "searchtester"}, preferences: {autoOpenFirstTopic:false}} };
-    if (cmd !== "site_request") return {};
-    const url = new URL(args.url);
-    let data: unknown = {};
-    if (url.pathname === "/search.json") {
-      const page = Number(url.searchParams.get("page"));
-      reads.push(url.search);
-      const posts = [{id: 800 + page, topic_id: 400 + page, post_number: 1, username: "reader"}];
-      if (page === 2) posts.push({id: 850, topic_id: 402, post_number: 8, username: "other"});
-      data = {posts,
-        topics: [{id: 400 + page, title: "命中第" + page + "页"}], grouped_search_result: {more_full_page_results:page === 1}};
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "search_community") {
+        const page = Number(p.page || 1);
+        reads.push(JSON.stringify({ q: p.query ?? "", page, order: p.order ?? null, filters: p.filters ?? null }));
+        const posts = [{
+          id: String(800 + page),
+          topicId: 400 + page,
+          postNumber: 1,
+          title: "命中第" + page + "页",
+          username: "reader",
+          blurb: "",
+          createdAt: "",
+          likeCount: 0,
+          postsCount: 1,
+        }];
+        if (page === 2) {
+          posts.push({
+            id: "850",
+            topicId: 402,
+            postNumber: 8,
+            title: "命中第2页",
+            username: "other",
+            blurb: "",
+            createdAt: "",
+            likeCount: 0,
+            postsCount: 1,
+          });
+        }
+        return { posts, topics: [], users: [], tags: [], hasMore: page === 1 };
+      }
+      if (args?.op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (args?.op === "fetch_site_categories") return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      if (args?.op === "fetch_topic_detail") {
+        const tid = Number(p.topicId || 0);
+        return { id: tid, title: "", postsCount: 0, stream: [], posts: [] };
+      }
+      if (args?.op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      return {};
     }
-    return {status:200, body:JSON.stringify(data)};
+    if (cmd !== "site_request") return {};
+    return {status:200, body:"{}"};
   }, {shouldMockEvents:true});
   const host = document.body.appendChild(document.createElement("div"));
   let root = createRoot(host);

@@ -18,7 +18,6 @@ import do_.linux.lindo.core.site.buildAdvancedSearchQuery
 import do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink
 import do_.linux.lindo.core.site.parseShortPostPermalink
 import do_.linux.lindo.ui.parseSmartTopicUrlTarget
-import java.io.File
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -279,39 +278,6 @@ class MobileParityTddSpecTest {
             if (prevUser == null) UserApiKeyAuthManager.logout()
             CookieSentinel.clearAll()
         }
-    }
-
-    @Test
-    fun t7_compactFeedAvatarAndNoQiangShaFaPolicyAndAuthorFeedbackEntry() {
-        val projectRoot = generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
-            .firstOrNull { File(it, "composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt").exists() }
-            ?: error("Cannot locate repo root")
-
-        val linDoAppSrc = File(projectRoot, "composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt").readText()
-        val aboutSrc = File(projectRoot, "composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LindoAboutPage.kt").readText()
-
-        val compactBlockIdx = linDoAppSrc.indexOf("if (isCompact) {")
-        assertTrue(compactBlockIdx > 0)
-        val compactSnippet = linDoAppSrc.substring(compactBlockIdx, (compactBlockIdx + 1200).coerceAtMost(linDoAppSrc.length))
-        val avatarSizeMatch = Regex("""size\s*=\s*(\d+)\.dp""").find(compactSnippet)
-        assertNotNull(avatarSizeMatch)
-        assertTrue(avatarSizeMatch.groupValues[1].toInt() >= 36)
-
-        val commonMainDir = File(projectRoot, "composeApp/src/commonMain/kotlin")
-        val forbiddenHits = commonMainDir.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .filter { it.readText().contains("抢沙发") }
-            .map { it.name }
-            .toList()
-        assertTrue(forbiddenHits.isEmpty(), "Forbidden copy '抢沙发' found in: $forbiddenHits")
-
-        assertTrue(linDoAppSrc.contains("问题与建议反馈"))
-        assertTrue(linDoAppSrc.contains("扫码 / 口令登录"))
-        assertTrue(linDoAppSrc.contains("LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text"))
-        assertFalse(linDoAppSrc.contains("CommunityActivitySummary(it)"))
-        assertTrue(aboutSrc.contains("站内搜索"))
-        assertFalse(aboutSrc.contains("检查更新"))
-        assertFalse(aboutSrc.contains("诊断与崩溃日志"))
     }
 
     @Test

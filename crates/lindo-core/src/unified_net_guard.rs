@@ -25,14 +25,8 @@ pub const VERIFY_RECENT_PASS_COALESCE_MS: i64 = 8_000;
 pub const VERIFY_REPLY_PROMPT_QUIET_MS: i64 = 5 * 60_000;
 pub const VERIFY_PILL_DELAY_MS: i64 = 2_000;
 
-pub const SILENT_FOREGROUND_BUDGET_MS: i64 = 8_000;
-pub const SILENT_PREWARM_BUDGET_MS: i64 = 20_000;
 pub const SILENT_USER_DISMISS_SNOOZE_MS: i64 = 180_000;
 pub const SILENT_ACTIVE_TYPING_GUARD_MS: i64 = 2_500;
-
-pub const POST_CHALLENGE_SETTLE_WINDOW_MS: i64 = 1_250;
-pub const POST_CHALLENGE_SETTLE_MAX_BUDGET_MS: i64 = 2_500;
-pub const POST_CHALLENGE_SETTLE_404_BUDGET_MS: i64 = 8_000;
 
 pub const LONG_PAUSE_RECYCLE_THRESHOLD_MS: i64 = 300_000;
 pub const SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: i64 = 5_000;
@@ -1566,348 +1560,133 @@ impl TimeoutBlackholeDetectorState {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ClearanceSettleTrackerState {
-    initial_clean_set: HashSet<String>,
-    started_at_ms: i64,
-    settle_window_ms: i64,
-    max_budget_ms: i64,
-    last_observed: Option<String>,
-    stable_since_ms: i64,
-    pub settled_clearance: Option<String>,
-}
-
-impl ClearanceSettleTrackerState {
-    pub fn new(
-        initial_clearances: &[String],
-        started_at_ms: i64,
-        settle_window_ms: i64,
-        max_budget_ms: i64,
-    ) -> Self {
-        let initial_clean_set = initial_clearances
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        Self {
-            initial_clean_set,
-            started_at_ms,
-            settle_window_ms,
-            max_budget_ms,
-            last_observed: None,
-            stable_since_ms: started_at_ms,
-            settled_clearance: None,
-        }
-    }
-
-    pub fn evaluate_all(&mut self, observed: &[String], now_ms: i64) -> (bool, Option<String>) {
-        self.settled_clearance = None;
-        let expired = (now_ms - self.started_at_ms) >= self.max_budget_ms;
-        let fresh = observed
-            .iter()
-            .map(|s| s.trim())
-            .rfind(|s| !s.is_empty() && !self.initial_clean_set.contains(*s))
-            .map(str::to_string);
-        match fresh {
-            Some(ref f) if self.last_observed.as_deref() == Some(f.as_str()) => {
-                if (now_ms - self.stable_since_ms) >= self.settle_window_ms {
-                    self.settled_clearance = Some(f.clone());
-                }
-            }
-            other => {
-                self.last_observed = other;
-                self.stable_since_ms = now_ms;
-            }
-        }
-        let done = expired || self.settled_clearance.is_some();
-        (done, self.settled_clearance.clone())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ClearanceRejectionTrackerState {
-    rejections_before_action: i32,
-    last_observed_clearance_tag: Option<String>,
-    fresh_rejections_in_phase: i32,
-    circuit_broken: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClearanceRejectionOutcomeOut {
-    pub action: &'static str,
-    pub rejected_fresh_ticket: bool,
-    pub fresh_rejections_in_phase: i32,
-    pub reset_already_performed: bool,
-    pub observed_clearance_tag: Option<String>,
-}
-
-impl ClearanceRejectionTrackerState {
-    pub fn new(rejections_before_action: i32) -> Self {
-        Self {
-            rejections_before_action: rejections_before_action.max(1),
-            last_observed_clearance_tag: None,
-            fresh_rejections_in_phase: 0,
-            circuit_broken: false,
-        }
-    }
-
-    fn clean_tag(tag: Option<&str>) -> Option<String> {
-        tag.map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "none")
-            .map(str::to_string)
-    }
-
-    pub fn seed_initial_clearance(&mut self, tag: Option<&str>) {
-        self.last_observed_clearance_tag = Self::clean_tag(tag);
-    }
-
-    pub fn on_challenged_main_frame(
-        &mut self,
-        observed_tag: Option<&str>,
-        in_auto_reset_cooldown: bool,
-    ) -> ClearanceRejectionOutcomeOut {
-        let clean = Self::clean_tag(observed_tag);
-        if self.circuit_broken {
-            return ClearanceRejectionOutcomeOut {
-                action: "circuit_break",
-                rejected_fresh_ticket: false,
-                fresh_rejections_in_phase: self.fresh_rejections_in_phase,
-                reset_already_performed: in_auto_reset_cooldown,
-                observed_clearance_tag: clean,
-            };
-        }
-        let Some(ref tag) = clean else {
-            self.last_observed_clearance_tag = None;
-            return ClearanceRejectionOutcomeOut {
-                action: "none",
-                rejected_fresh_ticket: false,
-                fresh_rejections_in_phase: self.fresh_rejections_in_phase,
-                reset_already_performed: in_auto_reset_cooldown,
-                observed_clearance_tag: None,
-            };
-        };
-        if self.last_observed_clearance_tag.as_deref() == Some(tag.as_str()) {
-            return ClearanceRejectionOutcomeOut {
-                action: "none",
-                rejected_fresh_ticket: false,
-                fresh_rejections_in_phase: self.fresh_rejections_in_phase,
-                reset_already_performed: in_auto_reset_cooldown,
-                observed_clearance_tag: clean,
-            };
-        }
-        self.last_observed_clearance_tag = Some(tag.clone());
-        self.fresh_rejections_in_phase += 1;
-        let action = if self.fresh_rejections_in_phase >= self.rejections_before_action {
-            self.circuit_broken = true;
-            "circuit_break"
-        } else {
-            "none"
-        };
-        ClearanceRejectionOutcomeOut {
-            action,
-            rejected_fresh_ticket: true,
-            fresh_rejections_in_phase: self.fresh_rejections_in_phase,
-            reset_already_performed: in_auto_reset_cooldown,
-            observed_clearance_tag: clean,
-        }
-    }
-
-    pub fn on_forum_reached(&mut self) {
-        self.last_observed_clearance_tag = None;
-        self.fresh_rejections_in_phase = 0;
-        self.circuit_broken = false;
-    }
-
-    pub fn on_manual_reload(&mut self) {
-        self.circuit_broken = false;
-        self.fresh_rejections_in_phase = 0;
-    }
-
-    pub fn is_circuit_broken(&self) -> bool {
-        self.circuit_broken
-    }
-}
-
 // ============================================================================
-// CfClearanceAuthority (Superset supporting Android + HarmonyOS + Desktop)
+// CfClearanceAuthority Thin Adapter (Delegates 100% to canonical net_policy::CfClearanceAuthority)
 // ============================================================================
 
+/// Thin i64/FFI adapter delegating all `cf_clearance` invariants directly to the single
+/// canonical [`crate::net_policy::CfClearanceAuthority`] state machine (zero dual-track duplication).
 #[derive(Debug, Default, Clone)]
 pub struct UnifiedCfClearanceAuthority {
-    pub incumbent: Option<String>,
-    pub challenged_values: VecDeque<String>,
-    pub hard_challenged_values: VecDeque<String>,
-    pub challenged_issue_timestamps: VecDeque<(String, i64)>,
-    pub updated_at_epoch_ms: i64,
-    pub total_rotations: i32,
-    pub last_verify_rotated_value: Option<String>,
-    pub last_verify_rotated_at_epoch_ms: i64,
+    inner: crate::net_policy::CfClearanceAuthority,
 }
 
 impl UnifiedCfClearanceAuthority {
+    #[inline]
+    fn to_u64(ms: i64) -> u64 {
+        ms.max(0) as u64
+    }
+
+    pub fn incumbent(&self) -> Option<&str> {
+        self.inner.incumbent.as_deref()
+    }
+
+    pub fn challenged_values(&self) -> &VecDeque<String> {
+        self.inner.challenged_values()
+    }
+
+    pub fn hard_challenged_values(&self) -> &VecDeque<String> {
+        self.inner.hard_challenged_values()
+    }
+
+    pub fn updated_at_epoch_ms(&self) -> i64 {
+        i64::try_from(self.inner.updated_at_ms).unwrap_or(i64::MAX)
+    }
+
+    pub fn total_rotations(&self) -> i32 {
+        i32::try_from(self.inner.total_rotations).unwrap_or(i32::MAX)
+    }
+
     pub fn is_challenged(&self, value: &str) -> bool {
-        let clean = value.trim();
-        !clean.is_empty() && self.challenged_values.iter().any(|v| v == clean)
+        self.inner.is_challenged(value)
     }
 
     pub fn is_hard_challenged(&self, value: &str) -> bool {
-        let clean = value.trim();
-        !clean.is_empty() && self.hard_challenged_values.iter().any(|v| v == clean)
+        self.inner.is_hard_challenged(value)
     }
 
     pub fn challenged_last(&self) -> Option<&str> {
-        self.challenged_values.back().map(String::as_str)
+        self.inner.challenged_last()
     }
 
     pub fn has_healthy_incumbent(&self) -> bool {
-        match self.incumbent.as_deref().map(str::trim) {
-            Some(inc) if !inc.is_empty() => !self.is_challenged(inc),
-            _ => false,
-        }
+        self.inner.has_healthy_incumbent()
     }
 
     pub fn age_secs(&self, now_ms: i64) -> Option<i64> {
-        let inc = self.incumbent.as_deref()?;
-        if inc.is_empty() || self.updated_at_epoch_ms <= 0 {
-            return None;
-        }
-        Some((now_ms - self.updated_at_epoch_ms).max(0) / 1_000)
+        self.inner
+            .age_secs(Self::to_u64(now_ms))
+            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
     }
 
     pub fn confirm_healthy(&mut self, value: &str, now_ms: i64) {
-        let clean = value.trim();
-        if clean.is_empty() || self.is_challenged(clean) {
-            return;
-        }
-        if self.incumbent.as_deref() != Some(clean) {
-            self.incumbent = Some(clean.to_string());
-            self.updated_at_epoch_ms = now_ms;
-        } else if self.updated_at_epoch_ms <= 0 {
-            self.updated_at_epoch_ms = now_ms;
-        }
+        self.inner.confirm_healthy(value, Self::to_u64(now_ms));
     }
 
-    pub fn note_verify_rotated(&mut self, value: &str, now_ms: i64, issue_updated_at_ms: Option<i64>) {
-        let clean = value.trim();
-        if clean.is_empty() {
-            return;
-        }
-        // M1: An authoritative active-verify pass (including verified_without_rotation)
-        // rehabilitates ONLY the verified ticket from any prior challenged blacklist.
-        // Keep `last_verify_rotated_at_epoch_ms` anchored at `now_ms` so the 30s fresh window works,
-        // while preserving `issue_updated_at_ms` (or existing incumbent timestamp) for 11h rotation age.
-        self.challenged_values.retain(|v| v != clean);
-        self.hard_challenged_values.retain(|v| v != clean);
-        let known_challenged_ts = self
-            .challenged_issue_timestamps
-            .iter()
-            .find(|(v, _)| v == clean)
-            .map(|(_, ts)| *ts)
-            .unwrap_or(0);
-        self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
-        let prev_same_incumbent = self.incumbent.as_deref() == Some(clean);
-        self.last_verify_rotated_value = Some(clean.to_string());
-        self.last_verify_rotated_at_epoch_ms = now_ms;
-        self.incumbent = Some(clean.to_string());
-        if let Some(ts) = issue_updated_at_ms.filter(|&t| t > 0) {
-            self.updated_at_epoch_ms = ts;
-        } else if prev_same_incumbent && self.updated_at_epoch_ms > 0 {
-            // Preserve existing incumbent's original issue timestamp.
-        } else if known_challenged_ts > 0 {
-            self.updated_at_epoch_ms = known_challenged_ts;
-        } else {
-            self.updated_at_epoch_ms = now_ms;
-        }
+    pub fn note_verify_rotated(
+        &mut self,
+        value: &str,
+        now_ms: i64,
+        issue_updated_at_ms: Option<i64>,
+    ) {
+        self.inner.note_verify_rotated_with_issue_ts(
+            value,
+            Self::to_u64(now_ms),
+            issue_updated_at_ms.filter(|&t| t > 0).map(Self::to_u64),
+        );
     }
 
     pub fn is_freshly_rotated_within(&self, value: &str, max_age_ms: i64, now_ms: i64) -> bool {
-        let clean = value.trim();
-        if clean.is_empty() || self.is_challenged(clean) {
-            return false;
-        }
-        let Some(rotated) = self.last_verify_rotated_value.as_deref() else {
-            return false;
-        };
-        if clean != rotated || self.last_verify_rotated_at_epoch_ms <= 0 {
-            return false;
-        }
-        (now_ms - self.last_verify_rotated_at_epoch_ms).max(0) <= max_age_ms
+        self.inner
+            .is_freshly_rotated_within(value, Self::to_u64(max_age_ms), Self::to_u64(now_ms))
     }
 
     pub fn fresh_verify_rotated_age_secs(&self, now_ms: i64) -> Option<i64> {
-        let rotated = self.last_verify_rotated_value.as_deref()?.trim();
-        if rotated.is_empty() || self.last_verify_rotated_at_epoch_ms <= 0 || self.is_challenged(rotated)
-        {
-            return None;
-        }
-        Some((now_ms - self.last_verify_rotated_at_epoch_ms).max(0) / 1_000)
+        self.inner
+            .fresh_verify_rotated_age_secs(Self::to_u64(now_ms))
+            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
     }
 
-    fn push_challenged_token(&mut self, token: &str, soft_429: bool) {
-        let clean = token.trim();
-        if clean.is_empty() {
-            return;
-        }
-        if self.incumbent.as_deref() == Some(clean) {
-            if self.updated_at_epoch_ms > 0 {
-                let ts = self.updated_at_epoch_ms;
-                self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
-                self.challenged_issue_timestamps
-                    .push_back((clean.to_string(), ts));
-                while self.challenged_issue_timestamps.len() > 4 {
-                    self.challenged_issue_timestamps.pop_front();
-                }
-            }
-            self.incumbent = None;
-        }
-        if self.last_verify_rotated_value.as_deref() == Some(clean) {
-            self.last_verify_rotated_value = None;
-            self.last_verify_rotated_at_epoch_ms = 0;
-        }
-        self.challenged_values.retain(|v| v != clean);
-        self.challenged_values.push_back(clean.to_string());
-        if !soft_429 {
-            self.hard_challenged_values.retain(|v| v != clean);
-            self.hard_challenged_values.push_back(clean.to_string());
-        }
-        while self.challenged_values.len() > 4 {
-            if let Some(oldest) = self.challenged_values.pop_front() {
-                self.hard_challenged_values.retain(|v| v != &oldest);
-            }
-        }
-    }
-
-    pub fn note_challenged(&mut self, carried_value: Option<&str>, extra_values: &[String], soft_429: bool) {
+    pub fn note_challenged(
+        &mut self,
+        carried_value: Option<&str>,
+        extra_values: &[String],
+        soft_429: bool,
+    ) {
         let carried = carried_value.map(str::trim).filter(|s| !s.is_empty());
         if let Some(val) = carried {
-            self.push_challenged_token(val, soft_429);
+            if soft_429 {
+                self.inner.note_challenged_soft_429(Some(val));
+            } else {
+                self.inner.note_challenged(Some(val));
+            }
         } else if extra_values.is_empty() {
-            if let Some(inc) = self.incumbent.clone() {
-                self.push_challenged_token(&inc, soft_429);
+            if soft_429 {
+                self.inner.note_challenged_soft_429(None);
+            } else {
+                self.inner.note_challenged(None);
             }
         }
         for v in extra_values {
-            self.push_challenged_token(v, soft_429);
+            let clean = v.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if soft_429 {
+                self.inner.note_challenged_soft_429(Some(clean));
+            } else {
+                self.inner.note_challenged(Some(clean));
+            }
         }
     }
 
-    pub fn rehabilitate_soft_429_if_confirmed(&mut self, healthy_value: Option<&str>, now_ms: i64) -> bool {
-        let clean = healthy_value.unwrap_or("").trim();
-        if !self.hard_challenged_values.is_empty()
-            || (!clean.is_empty() && self.is_hard_challenged(clean))
-        {
-            return false;
-        }
-        let removed_any = !self.challenged_values.is_empty();
-        if removed_any {
-            self.challenged_values.clear();
-        }
-        if !clean.is_empty() {
-            self.confirm_healthy(clean, now_ms);
-        }
-        removed_any
+    pub fn rehabilitate_soft_429_if_confirmed(
+        &mut self,
+        healthy_value: Option<&str>,
+        now_ms: i64,
+    ) -> bool {
+        self.inner
+            .rehabilitate_soft_429_if_confirmed(healthy_value, Self::to_u64(now_ms))
     }
 
     pub fn evaluate_verify_outcome(
@@ -1937,122 +1716,45 @@ impl UnifiedCfClearanceAuthority {
         purged_stale: &[String],
         probed_failed: &[String],
     ) -> Option<String> {
-        let init: HashSet<&str> = initial_clearances.iter().map(|s| s.trim()).collect();
-        let purged: HashSet<&str> = purged_stale.iter().map(|s| s.trim()).collect();
-        let failed: HashSet<&str> = probed_failed.iter().map(|s| s.trim()).collect();
-        observed
+        let mut excluded: HashSet<String> = initial_clearances
             .iter()
-            .map(|s| s.trim())
-            .rfind(|s| {
-                !s.is_empty()
-                    && !init.contains(s)
-                    && !purged.contains(s)
-                    && !failed.contains(s)
-                    && !self.is_challenged(s)
-            })
+            .chain(purged_stale.iter())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let failed: HashSet<String> = probed_failed
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        excluded.retain(|s| !s.is_empty());
+        self.inner
+            .select_rotated_verify_candidate(observed, &excluded, &failed)
             .map(str::to_string)
     }
 
-    pub fn select_winner(&mut self, observed: &[String], verified: bool, now_ms: i64) -> Option<String> {
-        let cleaned: Vec<String> = observed
+    pub fn select_winner(
+        &mut self,
+        observed: &[String],
+        verified: bool,
+        now_ms: i64,
+    ) -> Option<String> {
+        let candidates: Vec<(String, bool)> = observed
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .map(|s| (s.to_string(), false))
             .collect();
-        let unchallenged: Vec<&String> = cleaned.iter().filter(|v| !self.is_challenged(v)).collect();
-
-        if verified && !cleaned.is_empty() {
-            let rotated = unchallenged
-                .iter()
-                .rev()
-                .find(|v| Some(v.as_str()) != self.incumbent.as_deref())
-                .map(|v| (*v).clone())
-                .or_else(|| unchallenged.last().map(|v| (*v).clone()))
-                .or_else(|| {
-                    cleaned
-                        .iter()
-                        .rev()
-                        .find(|v| !self.challenged_values.iter().any(|c| c == *v))
-                        .cloned()
-                });
-            if let Some(rot) = rotated {
-                if self.incumbent.as_deref() != Some(rot.as_str()) {
-                    let known_ts = self
-                        .challenged_issue_timestamps
-                        .iter()
-                        .find(|(v, _)| v == &rot)
-                        .map(|(_, ts)| *ts)
-                        .unwrap_or(0);
-                    self.total_rotations += 1;
-                    self.incumbent = Some(rot.clone());
-                    // Remove ONLY the winning ticket from blacklists (never whitewash unrelated poisoned tickets)
-                    // and restore its historical issue timestamp if previously known.
-                    self.challenged_values.retain(|v| v != &rot);
-                    self.hard_challenged_values.retain(|v| v != &rot);
-                    self.challenged_issue_timestamps.retain(|(v, _)| v != &rot);
-                    self.updated_at_epoch_ms = if known_ts > 0 { known_ts } else { now_ms };
-                } else {
-                    // M1: Preserve original issue timestamp set by `note_verify_rotated(..., Some(ts))`
-                    // when confirming the unchanged incumbent, and remove ONLY this ticket from blacklists.
-                    self.challenged_values.retain(|v| v != &rot);
-                    self.hard_challenged_values.retain(|v| v != &rot);
-                    self.challenged_issue_timestamps.retain(|(v, _)| v != &rot);
-                    if self.updated_at_epoch_ms <= 0 {
-                        self.updated_at_epoch_ms = now_ms;
-                    }
-                }
-                return Some(rot);
-            }
-        }
-
-        if let Some(current_inc) = self.incumbent.clone() {
-            if !current_inc.is_empty() && !self.is_challenged(&current_inc) {
-                let within_ttl = self.updated_at_epoch_ms <= 0
-                    || (now_ms - self.updated_at_epoch_ms) < CF_NATURAL_ROTATION_AGE_MS;
-                if within_ttl && unchallenged.iter().any(|v| v.as_str() == current_inc.as_str()) {
-                    if self.updated_at_epoch_ms <= 0 {
-                        self.updated_at_epoch_ms = now_ms;
-                    }
-                    return Some(current_inc);
-                }
-            }
-        }
-
-        if let Some(natural) = unchallenged.last().map(|v| (*v).clone()) {
-            let changed = self.incumbent.as_deref() != Some(natural.as_str());
-            if changed {
-                self.total_rotations += 1;
-                self.incumbent = Some(natural.clone());
-                self.updated_at_epoch_ms = now_ms;
-            } else if self.updated_at_epoch_ms <= 0 {
-                self.updated_at_epoch_ms = now_ms;
-            }
-            return Some(natural);
-        }
-
-        if observed.is_empty() {
-            if let Some(current_inc) = self.incumbent.clone() {
-                if !current_inc.is_empty()
-                    && !self.is_challenged(&current_inc)
-                    && self.updated_at_epoch_ms > 0
-                    && (now_ms - self.updated_at_epoch_ms) <= CF_COLD_SEED_MAX_AGE_MS
-                {
-                    return Some(current_inc);
-                }
-            }
-        }
-
-        None
+        self.inner
+            .select_winner(&candidates, verified, Self::to_u64(now_ms))
     }
 
     pub fn clear_incumbent(&mut self) {
-        self.incumbent = None;
-        self.updated_at_epoch_ms = 0;
+        self.inner.clear_incumbent();
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.inner.reset();
     }
 }
 
@@ -2340,158 +2042,6 @@ impl VerifyCoordinatorState {
             "lastPassedRound": self.last_passed_round
         })
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn silent_verify_decide(
-    trigger: &str,
-    signal: &str,
-    elapsed_ms: i64,
-    app_foreground: bool,
-    user_requested_panel: bool,
-    is_foreground_write: bool,
-    is_user_dismiss_snoozed: bool,
-    is_user_actively_typing: bool,
-) -> Value {
-    if signal == "PASSED" {
-        return json!({ "step": "pass" });
-    }
-    if signal == "GONE" {
-        return json!({ "step": "fail", "reason": "webview_gone" });
-    }
-    if !app_foreground {
-        return json!({ "step": "abandon", "reason": "app_backgrounded" });
-    }
-    if user_requested_panel {
-        return json!({ "step": "escalate", "reason": "user_expanded_pill" });
-    }
-    let is_prewarm = trigger == "PREWARM";
-    if signal == "INTERACTIVE_REQUIRED" {
-        if is_user_dismiss_snoozed {
-            return json!({ "step": "abandon", "reason": "snoozed_by_user_dismiss" });
-        }
-        if is_foreground_write {
-            return json!({ "step": "escalate", "reason": "interactive_required" });
-        }
-        if is_prewarm {
-            return json!({ "step": "abandon", "reason": "background_requires_user" });
-        }
-        if is_user_actively_typing {
-            return json!({ "step": "hold_for_typing" });
-        }
-        return json!({ "step": "escalate", "reason": "interactive_required" });
-    }
-    let budget = if is_prewarm {
-        SILENT_PREWARM_BUDGET_MS
-    } else {
-        SILENT_FOREGROUND_BUDGET_MS
-    };
-    if elapsed_ms >= budget {
-        if is_prewarm {
-            return json!({ "step": "abandon", "reason": "prewarm_timeout" });
-        }
-        if is_user_dismiss_snoozed {
-            return json!({ "step": "abandon", "reason": "snoozed_by_user_dismiss" });
-        }
-        if !is_foreground_write && is_user_actively_typing {
-            return json!({ "step": "hold_for_typing" });
-        }
-        return json!({ "step": "escalate", "reason": "foreground_budget_exhausted" });
-    }
-    json!({ "step": "continue" })
-}
-
-pub fn manual_force_refresh_evaluate_outcome(
-    force_refresh: bool,
-    fresh_clearance: Option<&str>,
-    purged_stale: &[String],
-    origin_reached: bool,
-    has_challenge_or_widget: bool,
-    csrf_probe_status: Option<i32>,
-    csrf_probe_challenged: bool,
-) -> &'static str {
-    if !force_refresh {
-        return if origin_reached && !has_challenge_or_widget {
-            "PASS_NEW_TICKET"
-        } else {
-            "WAIT_FOR_CHALLENGE"
-        };
-    }
-    if has_challenge_or_widget || !origin_reached {
-        return "WAIT_FOR_CHALLENGE";
-    }
-    let clean_fresh = fresh_clearance.unwrap_or("").trim();
-    if !clean_fresh.is_empty() {
-        return if purged_stale.iter().any(|s| s.trim() == clean_fresh) {
-            "REJECT_STALE_UNCHANGED"
-        } else {
-            "PASS_NEW_TICKET"
-        };
-    }
-    if csrf_probe_challenged || csrf_probe_status.is_some_and(|st| !(200..=299).contains(&st)) {
-        return "REJECT_CHALLENGED_OR_FAILED";
-    }
-    "PASS_CLEAN_IP_NO_COOKIE"
-}
-
-pub fn evaluate_rotated_xhr_probe(
-    status: i32,
-    challenged: bool,
-    candidate_rotated: bool,
-    candidate_post_challenge_navs: i32,
-    transient_retry_count: i32,
-    max_transient_retries: i32,
-) -> &'static str {
-    if (200..=299).contains(&status) && !challenged {
-        "CONFIRMED_PASS"
-    } else if status <= 0 {
-        "TRANSIENT_ABORT_RETRYABLE"
-    } else if status == 429 {
-        if transient_retry_count < max_transient_retries {
-            "TRANSIENT_ABORT_RETRYABLE"
-        } else if candidate_rotated && candidate_post_challenge_navs >= 1 {
-            "ADOPT_ROTATED_UNDER_RATE_LIMIT"
-        } else {
-            "REJECT_DO_NOT_REPOLL"
-        }
-    } else if (500..=599).contains(&status) {
-        if transient_retry_count < max_transient_retries {
-            "TRANSIENT_ABORT_RETRYABLE"
-        } else {
-            "REJECT_DO_NOT_REPOLL"
-        }
-    } else if status == 403 || challenged {
-        "REJECT_MARK_CHALLENGED"
-    } else {
-        "REJECT_DO_NOT_REPOLL"
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn should_hold_post_challenge_confirm_mask(
-    post_challenge_nav_count: i32,
-    elapsed_since_post_challenge_nav_ms: i64,
-    has_unfailed_rotated_candidate: bool,
-    is_rotated_probe_in_flight: bool,
-    document_ready: bool,
-    elapsed_since_doc_ready_ms: i64,
-    settle_grace_ms: i64,
-    max_confirm_hold_ms: i64,
-) -> bool {
-    if post_challenge_nav_count < 1 {
-        return false;
-    }
-    let safe_nav_elapsed = elapsed_since_post_challenge_nav_ms.max(0);
-    if safe_nav_elapsed >= max_confirm_hold_ms {
-        return false;
-    }
-    if !document_ready {
-        return true;
-    }
-    if elapsed_since_doc_ready_ms.max(0) < settle_grace_ms {
-        return true;
-    }
-    is_rotated_probe_in_flight || has_unfailed_rotated_candidate
 }
 
 pub fn strip_rejected_stale_clearance(raw_cookies: &str, purged_stale: &[String]) -> String {
@@ -2847,25 +2397,6 @@ pub fn parse_chromium_major_version(raw: &str) -> i32 {
         }
     }
     0
-}
-
-pub fn decide_ech_gateway_route(
-    mode: &str,
-    vpn_now: bool,
-    has_sys_proxy: bool,
-    upstream_fake_ip_detected: bool,
-    has_ipv4_route: bool,
-    can_bind_phys: bool,
-) -> Value {
-    decide_ech_gateway_route_full(
-        mode,
-        vpn_now,
-        has_sys_proxy,
-        true,
-        upstream_fake_ip_detected,
-        has_ipv4_route,
-        can_bind_phys,
-    )
 }
 
 pub fn decide_ech_gateway_route_full(
@@ -4435,8 +3966,6 @@ pub struct UnifiedNetEngineState {
     fg_challenge_429_cooldown_until_ms: i64,
     cf_block_until_ms: i64,
     verify_attention_needed: bool,
-    fg_probe_in_flight: bool,
-    fg_probe_exhausted: bool,
     csrf_cooldown_until_ms: i64,
     network_change_epoch: i64,
     user_dismissed_until_ms: i64,
@@ -4527,7 +4056,6 @@ impl UnifiedNetEngineState {
     pub fn get_server_rate_limit_until_ms(&mut self, now_ms: i64) -> i64 {
         if self.server_rate_limit_until_ms > 0 && now_ms >= self.server_rate_limit_until_ms {
             self.server_rate_limit_until_ms = 0;
-            self.fg_probe_exhausted = false;
         }
         self.server_rate_limit_until_ms
     }
@@ -4546,15 +4074,6 @@ impl UnifiedNetEngineState {
             self.background_read_wait_until_ms = 0;
         }
         self.background_read_wait_until_ms
-    }
-
-    pub fn get_background_read_wait_remaining_ms(&mut self, now_ms: i64) -> i64 {
-        let until = self.get_background_read_wait_until_ms(now_ms);
-        if until > now_ms {
-            until - now_ms
-        } else {
-            0
-        }
     }
 
     pub fn note_cf_challenge(&mut self, now_ms: i64, duration_ms: i64) {
@@ -4615,26 +4134,6 @@ impl UnifiedNetEngineState {
         }
     }
 
-    pub fn try_acquire_fg_probe(&mut self, now_ms: i64, max_wait_ms: i64) -> bool {
-        let remaining = self.get_server_rate_limit_remaining_ms(now_ms);
-        if remaining <= 0 {
-            self.fg_probe_exhausted = false;
-            return true;
-        }
-        if self.fg_probe_exhausted || self.fg_probe_in_flight || remaining > max_wait_ms {
-            return false;
-        }
-        self.fg_probe_in_flight = true;
-        true
-    }
-
-    pub fn release_fg_probe(&mut self, probe_failed_with_429: bool) {
-        if probe_failed_with_429 {
-            self.fg_probe_exhausted = true;
-        }
-        self.fg_probe_in_flight = false;
-    }
-
     pub fn record_user_dismissed_verify(&mut self, net_sig: &str, now_ms: i64) {
         self.user_dismissed_net_sig = normalize_effective_network_signature_or_default(net_sig);
         self.user_dismissed_until_ms = now_ms + SILENT_USER_DISMISS_SNOOZE_MS;
@@ -4689,7 +4188,6 @@ impl UnifiedNetEngineState {
 }
 
 struct ScopeEngines {
-    is_harmony: bool,
     cf_auth: Mutex<UnifiedCfClearanceAuthority>,
     verify_coord: Mutex<VerifyCoordinatorState>,
     classifier: Mutex<Cf429AdaptiveClassifierState>,
@@ -4710,7 +4208,6 @@ impl ScopeEngines {
         let is_harmony = scope == "harmony";
         let now_ms = crate::bridge::now_epoch_ms() as i64;
         Self {
-            is_harmony,
             cf_auth: Mutex::new(UnifiedCfClearanceAuthority::default()),
             verify_coord: Mutex::new(VerifyCoordinatorState::default()),
             classifier: Mutex::new(Cf429AdaptiveClassifierState::default()),
@@ -4813,8 +4310,6 @@ struct Registry {
     bg_trackers: Mutex<BoundedLruHandleMap<BackgroundChallengeTrackerState>>,
     loop_detectors: Mutex<BoundedLruHandleMap<ChallengeLoopDetectorState>>,
     blackholes: Mutex<BoundedLruHandleMap<TimeoutBlackholeDetectorState>>,
-    settle_trackers: Mutex<BoundedLruHandleMap<ClearanceSettleTrackerState>>,
-    rejection_trackers: Mutex<BoundedLruHandleMap<ClearanceRejectionTrackerState>>,
     verify_coords: Mutex<BoundedLruHandleMap<VerifyCoordinatorState>>,
     fake_ip_histories: Mutex<BoundedLruHandleMap<FakeIpProbeHistoryState>>,
     net_histories: Mutex<BoundedLruHandleMap<NetworkHistoryState>>,
@@ -4836,8 +4331,6 @@ impl Registry {
             bg_trackers: Mutex::new(BoundedLruHandleMap::new()),
             loop_detectors: Mutex::new(BoundedLruHandleMap::new()),
             blackholes: Mutex::new(BoundedLruHandleMap::new()),
-            settle_trackers: Mutex::new(BoundedLruHandleMap::new()),
-            rejection_trackers: Mutex::new(BoundedLruHandleMap::new()),
             verify_coords: Mutex::new(BoundedLruHandleMap::new()),
             fake_ip_histories: Mutex::new(BoundedLruHandleMap::new()),
             net_histories: Mutex::new(BoundedLruHandleMap::new()),
@@ -5140,9 +4633,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
 
         // --- Routing, DNS, Proxy, History, Recycle, Cookies, Bridge Contract ---
-        "ug_normalize_dns_sig" => json!(normalize_dns_server_list_signature(
-            arg_str(args, "rawDnsCsv").unwrap_or("")
-        )),
         "ug_normalize_net_sig" => json!(normalize_effective_network_signature(
             arg_str(args, "rawSig").unwrap_or("")
         )),
@@ -5278,46 +4768,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             Value::Object(map)
         }
 
-        // --- Silent & Manual Force Refresh Pure Rules ---
-        "ug_silent_verify_decide" => silent_verify_decide(
-            arg_str(args, "trigger").unwrap_or("FOREGROUND"),
-            arg_str(args, "signal").unwrap_or("PENDING"),
-            arg_i64(args, "elapsedMs", 0),
-            arg_bool(args, "appForeground", true),
-            arg_bool(args, "userRequestedPanel", false),
-            arg_bool(args, "isForegroundWrite", false),
-            arg_bool(args, "isUserDismissSnoozed", false),
-            arg_bool(args, "isUserActivelyTyping", false),
-        ),
-        "ug_manual_force_refresh_eval" => json!(manual_force_refresh_evaluate_outcome(
-            arg_bool(args, "forceRefresh", false),
-            arg_str(args, "freshClearance"),
-            &arg_str_vec(args, "purgedStaleClearances"),
-            arg_bool(args, "originReached", false),
-            arg_bool(args, "hasChallengeOrWidget", false),
-            args.get("csrfProbeStatus").and_then(Value::as_i64).map(|v| v as i32),
-            arg_bool(args, "csrfProbeChallenged", false)
-        )),
-        "ug_evaluate_rotated_xhr_probe" => json!(evaluate_rotated_xhr_probe(
-            arg_i32(args, "status", 0),
-            arg_bool(args, "challenged", false),
-            arg_bool(args, "candidateRotated", false),
-            arg_i32(args, "candidatePostChallengeNavs", 0),
-            arg_i32(args, "transientRetryCount", 0),
-            arg_i32(args, "maxTransientRetries", 0)
-        )),
-        "ug_should_hold_post_challenge_mask" => {
-            json!(should_hold_post_challenge_confirm_mask(
-                arg_i32(args, "postChallengeNavCount", 0),
-                arg_i64(args, "elapsedSincePostChallengeNavMs", 0),
-                arg_bool(args, "hasUnfailedRotatedCandidate", false),
-                arg_bool(args, "isRotatedProbeInFlight", false),
-                arg_bool(args, "documentReady", true),
-                arg_i64(args, "elapsedSinceDocReadyMs", 0),
-                arg_i64(args, "settleGraceMs", 650),
-                arg_i64(args, "maxConfirmHoldMs", 4_500)
-            ))
-        }
+        // --- Manual Force Refresh Cookie Purge Helpers ---
         "ug_strip_rejected_stale_clearance" => json!(strip_rejected_stale_clearance(
             arg_str(args, "rawCookies").unwrap_or(""),
             &arg_str_vec(args, "purgedStaleClearances")
@@ -5333,12 +4784,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let auth = scope.cf_auth.lock().unwrap();
             let now = now_arg(args);
             json!({
-                "incumbent": auth.incumbent,
+                "incumbent": auth.incumbent(),
                 "challenged": auth.challenged_last(),
-                "challengedValues": auth.challenged_values,
-                "hardChallengedValues": auth.hard_challenged_values,
-                "updatedAtEpochMs": auth.updated_at_epoch_ms,
-                "totalRotations": auth.total_rotations,
+                "challengedValues": auth.challenged_values(),
+                "hardChallengedValues": auth.hard_challenged_values(),
+                "updatedAtEpochMs": auth.updated_at_epoch_ms(),
+                "totalRotations": auth.total_rotations(),
                 "hasHealthyIncumbent": auth.has_healthy_incumbent(),
                 "ageSecs": auth.age_secs(now),
                 "freshVerifyRotatedAgeSecs": auth.fresh_verify_rotated_age_secs(now)
@@ -5426,9 +4877,9 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             );
             json!({
                 "winner": winner,
-                "incumbent": auth.incumbent,
-                "totalRotations": auth.total_rotations,
-                "updatedAtEpochMs": auth.updated_at_epoch_ms
+                "incumbent": auth.incumbent(),
+                "totalRotations": auth.total_rotations(),
+                "updatedAtEpochMs": auth.updated_at_epoch_ms()
             })
         }
         "ug_cf_clear_incumbent" => {
@@ -6574,87 +6025,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             json!(true)
         }
 
-        // --- ClearanceSettleTracker & ClearanceRejectionTracker ---
-        "ug_settle_create" => {
-            let id = reg.alloc_id();
-            let t = ClearanceSettleTrackerState::new(
-                &arg_str_vec(args, "initialClearances"),
-                arg_i64(args, "startedAtMs", now_arg(args)),
-                arg_i64(args, "settleWindowMs", POST_CHALLENGE_SETTLE_WINDOW_MS),
-                arg_i64(args, "maxBudgetMs", POST_CHALLENGE_SETTLE_MAX_BUDGET_MS),
-            );
-            insert_bounded(&mut reg.settle_trackers.lock().unwrap(), id, t);
-            json!(id)
-        }
-        "ug_settle_evaluate" => {
-            let observed = arg_str_vec(args, "observedClearances");
-            let now = now_arg(args);
-            arg_handle(args)
-                .and_then(|h| {
-                    reg.settle_trackers.lock().unwrap().get_mut(&h).map(|t| {
-                        let (done, settled) = t.evaluate_all(&observed, now);
-                        json!({ "done": done, "settledClearance": settled })
-                    })
-                })
-                .unwrap_or_else(|| json!({ "done": true, "settledClearance": null }))
-        }
-        "ug_rejection_create" => {
-            let id = reg.alloc_id();
-            let t = ClearanceRejectionTrackerState::new(arg_i32(args, "rejectionsBeforeAction", 2));
-            insert_bounded(&mut reg.rejection_trackers.lock().unwrap(), id, t);
-            json!(id)
-        }
-        "ug_rejection_seed" => {
-            if let Some(h) = arg_handle(args) {
-                if let Some(t) = reg.rejection_trackers.lock().unwrap().get_mut(&h) {
-                    t.seed_initial_clearance(arg_str(args, "tag"));
-                }
-            }
-            json!(true)
-        }
-        "ug_rejection_on_challenged" => {
-            let tag = arg_str(args, "observedClearanceTag");
-            let in_cool = arg_bool(args, "inAutoResetCooldown", false);
-            arg_handle(args)
-                .and_then(|h| {
-                    reg.rejection_trackers.lock().unwrap().get_mut(&h).map(|t| {
-                        serde_json::to_value(t.on_challenged_main_frame(tag, in_cool)).unwrap()
-                    })
-                })
-                .unwrap_or_else(|| {
-                    json!({
-                        "action": "none",
-                        "rejectedFreshTicket": false,
-                        "freshRejectionsInPhase": 0,
-                        "resetAlreadyPerformed": in_cool,
-                        "observedClearanceTag": tag
-                    })
-                })
-        }
-        "ug_rejection_on_forum_reached" => {
-            if let Some(h) = arg_handle(args) {
-                if let Some(t) = reg.rejection_trackers.lock().unwrap().get_mut(&h) {
-                    t.on_forum_reached();
-                }
-            }
-            json!(true)
-        }
-        "ug_rejection_on_manual_reload" => {
-            if let Some(h) = arg_handle(args) {
-                if let Some(t) = reg.rejection_trackers.lock().unwrap().get_mut(&h) {
-                    t.on_manual_reload();
-                }
-            }
-            json!(true)
-        }
-        "ug_rejection_is_broken" => json!(arg_handle(args).is_some_and(|h| {
-            reg.rejection_trackers
-                .lock()
-                .unwrap()
-                .get(&h)
-                .is_some_and(ClearanceRejectionTrackerState::is_circuit_broken)
-        })),
-
         // --- FakeIpProbeHistory ---
         "ug_fakeip_create" => {
             let id = reg.alloc_id();
@@ -6880,7 +6250,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 }
             };
             let mut net = scope.net.lock().unwrap();
-            net.fg_probe_exhausted = false;
             if confirmed {
                 net.fg_challenge_429_cooldown_until_ms = 0;
                 net.cf_block_until_ms = 0;
@@ -6972,26 +6341,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 scope.classifier.lock().unwrap().mark_manual_retry(now);
             }
             let mut net = scope.net.lock().unwrap();
-            net.fg_probe_exhausted = false;
             net.media_cooldown_until_ms = 0;
-            json!(true)
-        }
-        "ug_net_try_acquire_fg_probe" => {
-            let now = now_arg(args);
-            let ok = reg
-                .scope(args)
-                .net
-                .lock()
-                .unwrap()
-                .try_acquire_fg_probe(now, arg_i64(args, "maxAutoWaitMs", 10_000));
-            json!(ok)
-        }
-        "ug_net_release_fg_probe" => {
-            reg.scope(args)
-                .net
-                .lock()
-                .unwrap()
-                .release_fg_probe(arg_bool(args, "probeFailedWith429", false));
             json!(true)
         }
         "ug_net_note_csrf_failed" => {
@@ -7186,52 +6536,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             scope.net.lock().unwrap().screentrack.timing_backoff.reset();
             json!(true)
         }
-        "ug_net_pace_outgoing_delay_ms" => {
-            let scope = reg.scope(args);
-            let is_bg = arg_bool(args, "isBackground", false);
-            let ech_active = arg_bool(args, "echDirectActive", false);
-            let is_exempt_interactive_bg = arg_bool(args, "isExemptInteractiveBg", false);
-            let include_bg_pacer = arg_bool(args, "includeBgPacer", true);
-            let now = now_arg(args);
-            let pacer_wait = scope.pacer.lock().unwrap().reserve_delay_ms(now);
-            let bucket_cost = 1.0;
-            let bucket_wait = scope
-                .api_bucket
-                .lock()
-                .unwrap()
-                .reserve_delay_ms(now, bucket_cost);
-            let raw_ech_wait = scope
-                .ech_pacer
-                .lock()
-                .unwrap()
-                .reserve_delay_ms(ech_active, now);
-            // Harmony 0058357 caps foreground interactive ECH micro-pacer waits at 120ms.
-            let ech_wait = if is_bg || !scope.is_harmony {
-                raw_ech_wait
-            } else {
-                raw_ech_wait.min(120)
-            };
-            let bg_wait = if is_bg && include_bg_pacer {
-                scope
-                    .bg_pacer
-                    .lock()
-                    .unwrap()
-                    .reserve_delay_ms(now, is_exempt_interactive_bg)
-            } else {
-                0
-            };
-            let short_429_wait = scope
-                .net
-                .lock()
-                .unwrap()
-                .get_fg_challenge_429_cross_op_remaining_ms(now)
-                .min(FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS);
-            json!(pacer_wait
-                .max(bucket_wait)
-                .max(ech_wait)
-                .max(bg_wait)
-                .max(short_429_wait))
-        }
         "ug_net_query_status" => {
             let scope = reg.scope(args);
             let now = now_arg(args);
@@ -7257,8 +6561,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let should_block_bg = srv_rem > 0
                 || bg_rem > 0
                 || cf429_backing
-                || net.verify_attention_needed
-                || net.fg_probe_in_flight;
+                || net.verify_attention_needed;
             let can_resume_img = !is_verifying
                 && !media_in_cool
                 && srv_rem <= 0
@@ -7278,8 +6581,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 "mediaInCooldown": media_in_cool,
                 "mediaRecoveryDelayMs": media_rem.max(srv_rem).max(bg_rem).max(cf_rem).max(cf429_rem),
                 "fgChallenge429CrossOpRemainingMs": fg_cross_rem,
-                "fgProbeInFlight": net.fg_probe_in_flight,
-                "fgProbeExhausted": net.fg_probe_exhausted,
                 "csrfInCooldown": now < net.csrf_cooldown_until_ms,
                 "verifyAttentionNeeded": net.verify_attention_needed,
                 "readingSyncVerifyNeeded": net.screentrack.reading_sync_verify_needed,
@@ -7336,7 +6637,6 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             net.network_change_epoch += 1;
             net.csrf_cooldown_until_ms = 0;
             net.media_cooldown_until_ms = 0;
-            net.fg_probe_exhausted = false;
             if reset_reading_sync {
                 net.reset_reading_sync_challenge_state(true);
             }
@@ -7531,15 +6831,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
 
         // --- Explicit Handle Cleanup ---
         "ug_fakeip_destroy"
-        | "ug_settle_destroy"
-        | "ug_rejection_destroy"
         | "ug_nethist_destroy"
         | "ug_forum_unread_destroy" => {
             let mut removed = false;
             if let Some(h) = arg_handle(args) {
                 if !removed && reg.fake_ip_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
-                if !removed && reg.settle_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
-                if !removed && reg.rejection_trackers.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.blackholes.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.net_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.forum_unreads.lock().unwrap().remove(&h).is_some() { removed = true; }
@@ -7777,33 +7073,6 @@ mod tests {
         assert_eq!(p.reserve_delay_ms(20_500, false), 1_500);
         assert_eq!(p.reserve_delay_ms(20_500, false), 3_000);
         assert_eq!(p.reserve_delay_ms(20_500, true), 0);
-
-        // Dispatch integration with scope engines + Harmony foreground ECH micro-pacer cap
-        let scope = "bg_pacer_test_scope";
-        let _ = dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": 50_000 }));
-        let _ = dispatch_sync_command(
-            "ug_bg_pacer_note_fg",
-            &json!({ "scope": scope, "nowMs": 50_000 }),
-        );
-        let delayed = dispatch_sync_command(
-            "ug_net_pace_outgoing_delay_ms",
-            &json!({ "scope": scope, "isBackground": true, "nowMs": 50_000 }),
-        )
-        .unwrap();
-        assert!(delayed.as_i64().unwrap() >= 2_000);
-        let exempt = dispatch_sync_command(
-            "ug_net_pace_outgoing_delay_ms",
-            &json!({ "scope": scope, "isBackground": true, "isExemptInteractiveBg": true, "nowMs": 50_000 }),
-        )
-        .unwrap();
-        assert_eq!(exempt.as_i64().unwrap(), 0);
-        let _ = dispatch_sync_command("ug_net_reset_on_network_change", &json!({ "scope": scope, "nowMs": 50_000 }));
-        let after_reset = dispatch_sync_command(
-            "ug_net_pace_outgoing_delay_ms",
-            &json!({ "scope": scope, "isBackground": true, "nowMs": 50_000 }),
-        )
-        .unwrap();
-        assert_eq!(after_reset.as_i64().unwrap(), 0);
     }
 
     #[test]
@@ -7826,13 +7095,13 @@ mod tests {
         assert_eq!(kept["persist"], false);
 
         // FORCE_DIRECT over proxy/FakeIP without VPN runs direct
-        let direct_proxy = decide_ech_gateway_route("force_direct", false, true, true, true, false);
+        let direct_proxy = decide_ech_gateway_route_full("force_direct", false, true, true, true, true, false);
         assert_eq!(direct_proxy["shouldRun"], true);
         assert_eq!(direct_proxy["bypassVpn"], false);
         assert_eq!(direct_proxy["yielded"], false);
 
         // FORCE_DIRECT with VPN + canBindPhys=true bypasses VPN
-        let vpn_bind = decide_ech_gateway_route("ech_force_direct", true, true, true, true, true);
+        let vpn_bind = decide_ech_gateway_route_full("ech_force_direct", true, true, true, true, true, true);
         assert_eq!(vpn_bind["shouldRun"], true);
         assert_eq!(vpn_bind["bypassVpn"], true);
         assert_eq!(vpn_bind["yielded"], false);
@@ -8102,5 +7371,30 @@ mod tests {
 
         let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
         assert_eq!(client_hints_from_ua(Some(safari), None), json!({}));
+    }
+
+    #[test]
+    fn unified_cf_authority_hard_challenge_survives_soft_429_burst_and_allows_unrelated_soft_rehab() {
+        let mut auth = UnifiedCfClearanceAuthority::default();
+        let t0 = 1_700_000_000_000i64;
+        auth.confirm_healthy("cf_hard_old", t0);
+        auth.note_challenged(Some("cf_hard_old"), &[], false);
+        assert!(auth.is_hard_challenged("cf_hard_old"));
+        assert!(auth.is_challenged("cf_hard_old"));
+
+        // Four subsequent soft-429 tickets MUST NOT evict `cf_hard_old` from hard_challenged_values
+        for idx in 1..=4 {
+            auth.note_challenged(Some(&format!("cf_soft_{idx}")), &[], true);
+        }
+        assert!(auth.is_hard_challenged("cf_hard_old"));
+        assert!(auth.is_challenged("cf_hard_old"));
+        assert!(!auth.rehabilitate_soft_429_if_confirmed(Some("cf_hard_old"), t0 + 60_000));
+
+        // Meanwhile an unrelated newer soft-429 ticket CAN rehabilitate on its own healthy 2xx
+        // without un-marking `cf_hard_old`
+        assert!(auth.rehabilitate_soft_429_if_confirmed(Some("cf_soft_4"), t0 + 90_000));
+        assert!(!auth.is_challenged("cf_soft_4"));
+        assert!(auth.is_hard_challenged("cf_hard_old"));
+        assert!(auth.is_challenged("cf_hard_old"));
     }
 }

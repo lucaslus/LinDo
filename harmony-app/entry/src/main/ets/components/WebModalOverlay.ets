@@ -7,28 +7,16 @@ import { inputMethod } from '@kit.IMEKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
-import {
-  ArkWebApiBridge,
-  ClearanceSettleTracker,
-  FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS,
-  POST_CHALLENGE_SETTLE_404_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_MAX_BUDGET_MS,
-  POST_CHALLENGE_SETTLE_POLL_MS,
-  POST_CHALLENGE_SETTLE_WINDOW_MS,
-  VERIFY_LOOP_GUIDE_URL
-} from '../core/network/ArkWebApiBridge';
+import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
-import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../core/network/LindoCoreSyncDispatcher';
-import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import {
   CHALLENGE_LOOP_MIN_ELAPSED_MS,
   CHALLENGE_LOOP_MIN_RESPONSES,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   describeChallengeWidgetSubresourceBlocked,
-  describeDirectFailedWithEchDisabled,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
   isVerificationChallengeLooping
@@ -37,14 +25,10 @@ import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../state/AppState';
 import { LinDoIcon } from '../ui/components/LinDoIcons';
-import { LinDoWaveDots } from '../ui/LinDoMascot';
-import { ChallengeLoopGuidanceNotice } from '../ui/VerificationInlineStatus';
 
 /**
- * 1:1 复刻 Android `AndroidWebLoginModal`：
- * - 登录模式（全屏）：注入 `visible-forum-page.js` + `visible-login-session.js` 自动检测登录完成；
- * - 验证模式（居中 460×460vp 圆角 16vp 卡片）：跟踪开窗前旧 `cf_clearance`，严防 1.2s 误关，升级 `/challenge` 与兜底恢复条；
- * - 浏览模式（全屏）：承载 Connect / Credit / CDK / LD Hub / Wiki 等官方生态页。
+ * 承载全屏内嵌登录页与官方生态浏览页（Connect / Credit / CDK / LD Hub / Wiki 等）。
+ * 站点安全验证统一由 Rust `BridgeEngine` + `HarmonyLindoWebViewHost` 单通道驱动，不再走此组件。
  */
 @Component
 export struct WebModalOverlay {
@@ -56,14 +40,9 @@ export struct WebModalOverlay {
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop windowWidthVp: number = 390;
-  @Prop loopHintVisible: boolean = false;
   @Prop enableAnimations: boolean = true;
   onClose: () => void = () => {};
   onLoginSucceeded: () => void = () => {};
-  onVerifyPassed: () => void = () => {};
-  onOriginReachedWithoutChallenge: () => void = () => {};
-  onResetEnv: () => void = () => {};
-  onOpenExternalGuide: (url: string) => void = () => {};
   onOpenInSystemBrowser: (url: string) => void = () => {};
   onToast: ((msg: string) => void) | null = null;
 
@@ -75,19 +54,11 @@ export struct WebModalOverlay {
   @State private currentTitle: string = '';
   @State private currentUrl: string = '';
   @State private statusHint: string = '';
-  @State private resettingEnv: boolean = false;
   @State private challengeCount: number = 0;
-  @State private slowLoadDetected: boolean = false;
   @State private loginSlowHintVisible: boolean = false;
   @State private loginRetryConfirmVisible: boolean = false;
   @State private loginCompactScale: boolean = false;
-  @State private presentVerifyCard: boolean = true;
-  @State private noChallengePrompted: boolean = false;
-  @State private verifyCookieReady: boolean = true;
-  @State private circuitBroken: boolean = false;
-  @State private circuitBreakerDetail: string = '';
   @State private renderExited: boolean = false;
-  @State private verifyNetworkErrorMsg: string = '';
   @State private challengeWidgetBlocked: boolean = false;
   @State private switchingToSystemNetwork: boolean = false;
   @State private jsPromptVisible: boolean = false;
@@ -101,45 +72,23 @@ export struct WebModalOverlay {
   private controllerAttached: boolean = false;
   private lastLoadedModalKey: string = '';
   private probeTimerId: number = -1;
-  private slowTimerId: number = -1;
   private loginSlowTimerId: number = -1;
-  private verifyPresentTimerId: number = -1;
   private forumInspectScript: string = '';
   private loginSessionScript: string = '';
   private loginFrameLayoutScript: string = '';
   private completed: boolean = false;
-  private verifySettling: boolean = false;
   private disposed: boolean = false;
-  private sawChallenge: boolean = false;
-  private reloadedAfterChallenge: boolean = false;
-  private escalatedToChallenge: boolean = false;
-  private fallbackToRootAttempted: boolean = false;
-  private pendingGatewayFailureUrl: string = '';
   private pageFinished: boolean = false;
-  private verificationWindowId: number = 0;
-  private preVerifyClearances: string[] = [];
   private consoleErrCount: number = 0;
   private httpErrLogCount: number = 0;
   private subresNetErrCount: number = 0;
   private openedAtMs: number = 0;
-  private cfTagAtOpen: string = 'none';
   private seenConsoleErrors: Set<string> = new Set<string>();
   private seenSubresourceHttpErrors: Set<string> = new Set<string>();
   private loginGateOwned: boolean = false;
-  private verifyGateOwned: boolean = false;
   private loginProbeOwner: string = '';
   private loginProbeSeq: number = 0;
   private navEpoch: number = 0;
-  private finishedEpoch: number = -1;
-  private failedEpoch: number = -1;
-  private challengedEpoch: number = -1;
-  private forumDomObservedEpoch: number = -1;
-  private forumDomObservedAtMs: number = 0;
-  private unchallengedApiProbedEpoch: number = -1;
-  private unchallengedApiProbeInFlight: boolean = false;
-  private closingSalvageInFlight: boolean = false;
-  private pendingErrorBeforeBegin: boolean = false;
-  private pendingChallengeBeforeBegin: boolean = false;
   private firstChallengeAtMs: number = 0;
   private challengeLoopTimerId: number = -1;
   @State private challengeLooping: boolean = false;
@@ -151,32 +100,18 @@ export struct WebModalOverlay {
     this.currentUrl = this.resolvedInitialUrl();
     this.lastLoadedModalKey = this.mode + '|' + this.currentUrl;
     this.completed = false;
-    this.verifySettling = false;
-    this.sawChallenge = false;
-    this.reloadedAfterChallenge = false;
-    this.preVerifyClearances = [];
     this.consoleErrCount = 0;
     this.httpErrLogCount = 0;
     this.subresNetErrCount = 0;
     this.openedAtMs = Date.now();
-    const rawCfTag: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
-    this.cfTagAtOpen = rawCfTag.length > 0 ? rawCfTag : 'none';
     this.seenConsoleErrors.clear();
     this.seenSubresourceHttpErrors.clear();
-    this.escalatedToChallenge = false;
-    this.fallbackToRootAttempted = false;
-    this.pendingGatewayFailureUrl = '';
     this.pageFinished = false;
     this.challengeCount = 0;
-    this.slowLoadDetected = false;
     this.loginSlowHintVisible = false;
     this.loginRetryConfirmVisible = false;
     this.loginCompactScale = false;
-    this.noChallengePrompted = false;
-    this.circuitBroken = false;
-    this.circuitBreakerDetail = '';
     this.renderExited = false;
-    this.verifyNetworkErrorMsg = '';
     this.challengeWidgetBlocked = false;
     this.switchingToSystemNetwork = false;
     this.jsPromptVisible = false;
@@ -188,16 +123,6 @@ export struct WebModalOverlay {
     this.downloadDelegateBound = false;
     this.pendingDownloadNames.clear();
     this.navEpoch = 0;
-    this.finishedEpoch = -1;
-    this.failedEpoch = -1;
-    this.challengedEpoch = -1;
-    this.forumDomObservedEpoch = -1;
-    this.forumDomObservedAtMs = 0;
-    this.unchallengedApiProbedEpoch = -1;
-    this.unchallengedApiProbeInFlight = false;
-    this.closingSalvageInFlight = false;
-    this.pendingErrorBeforeBegin = false;
-    this.pendingChallengeBeforeBegin = false;
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
     this.clearChallengeLoopTimer();
@@ -210,63 +135,23 @@ export struct WebModalOverlay {
     }
     this.loadRawScripts();
     this.syncBridgeGatesForMode(this.mode);
-    if (this.mode === 'verify') {
-      this.presentVerifyCard = false;
-      this.verifyCookieReady = false;
-      this.verificationWindowId = ArkWebApiBridge.shared().bumpVerificationWindow();
-      ArkWebApiBridge.shared().noteChallengedClearance();
+    if (this.mode === 'login') {
       DiagnosticLogger.info(
-        'NETWORK',
-        'SiteVerify',
-        'Visible verification card opened window=' + this.verificationWindowId.toString() +
-          ' proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
-          ' cf429Hits=' + NetworkPolicyEngine.getCf429ConsecutiveHits().toString() + '/' +
-          NetworkPolicyEngine.getCf429SessionHits().toString() +
-          ' cfBefore=' + this.cfTagAtOpen +
-          ' recentFg=' + ArkWebApiBridge.shared().recentForegroundVerifyRequests().join(',')
+        'AUTH',
+        'WebLogin',
+        'Visible login page opened (proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
+          ', target=' + DiagnosticLogger.normalizePathForTelemetry(this.currentUrl) + ')'
       );
-      this.startVerifyPresentTimer();
-      this.startSlowTimer();
-      this.prepareVerifyCookiesAndProbe();
-    } else {
-      this.presentVerifyCard = true;
-      this.verifyCookieReady = true;
-      if (this.mode === 'login') {
-        DiagnosticLogger.info(
-          'AUTH',
-          'WebLogin',
-          'Visible login page opened (proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
-            ', target=' + DiagnosticLogger.normalizePathForTelemetry(this.currentUrl) + ')'
-        );
-        this.loginProbeOwner = this.nextLoginProbeOwner();
-        this.startLoginSlowTimer();
-        this.startProbeLoop();
-      }
+      this.loginProbeOwner = this.nextLoginProbeOwner();
+      this.startLoginSlowTimer();
+      this.startProbeLoop();
     }
   }
 
   aboutToDisappear(): void {
     this.clearChallengeLoopTimer();
     const visibleMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
-    if (this.mode === 'verify') {
-      const rawAfter: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
-      const cfAfter: string = rawAfter.length > 0 ? rawAfter : 'none';
-      DiagnosticLogger.info(
-        'NETWORK',
-        'SiteVerify',
-        'Visible verification page closed (visibleMs=' + visibleMs.toString() +
-          ', forumReached=' + (this.completed ? 'true' : 'false') +
-          ', challengeObserved=' + (this.sawChallenge ? 'true' : 'false') +
-          ', reloadedAfterChallenge=' + (this.reloadedAfterChallenge ? 'true' : 'false') +
-          ', circuitBroken=' + (this.circuitBroken ? 'true' : 'false') +
-          ', challengeEscalated=' + (this.escalatedToChallenge ? 'true' : 'false') +
-          ', noChallengePrompted=' + (this.noChallengePrompted ? 'true' : 'false') +
-          ', subresNetErr=' + this.subresNetErrCount.toString() +
-          ', subresHttpErr=' + this.httpErrLogCount.toString() +
-          ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() +
-          ', cf=' + this.cfTagAtOpen + '->' + cfAfter + ')'
-      );
-    } else if (this.mode === 'login') {
+    if (this.mode === 'login') {
       DiagnosticLogger.info(
         'AUTH',
         'WebLogin',
@@ -284,9 +169,7 @@ export struct WebModalOverlay {
     BackNavigationBridge.unregister(this.backInterceptorId);
     this.backInterceptorId = -1;
     this.stopProbeLoop();
-    this.stopSlowTimer();
     this.stopLoginSlowTimer();
-    this.stopVerifyPresentTimer();
   }
 
   private nextLoginProbeOwner(): string {
@@ -297,22 +180,9 @@ export struct WebModalOverlay {
   private syncBridgeGatesForMode(mode: WebModalMode): void {
     const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
     if (mode === 'login') {
-      if (this.verifyGateOwned) {
-        bridge.setVerifying(false);
-        this.verifyGateOwned = false;
-      }
       if (!this.loginGateOwned) {
         bridge.beginLogin(this);
         this.loginGateOwned = true;
-      }
-    } else if (mode === 'verify') {
-      if (this.loginGateOwned) {
-        bridge.endLogin(this);
-        this.loginGateOwned = false;
-      }
-      if (!this.verifyGateOwned) {
-        bridge.setVerifying(true);
-        this.verifyGateOwned = true;
       }
     } else {
       this.releaseAllBridgeGates();
@@ -324,10 +194,6 @@ export struct WebModalOverlay {
     if (this.loginGateOwned) {
       bridge.endLogin(this);
       this.loginGateOwned = false;
-    }
-    if (this.verifyGateOwned) {
-      bridge.setVerifying(false);
-      this.verifyGateOwned = false;
     }
   }
 
@@ -346,30 +212,6 @@ export struct WebModalOverlay {
     if (this.loginSlowTimerId >= 0) {
       clearTimeout(this.loginSlowTimerId);
       this.loginSlowTimerId = -1;
-    }
-  }
-
-  private startVerifyPresentTimer(): void {
-    this.stopVerifyPresentTimer();
-    this.verifyPresentTimerId = setTimeout(() => {
-      this.verifyPresentTimerId = -1;
-      if (!this.disposed && this.mode === 'verify') {
-        this.presentVerifyCard = true;
-      }
-    }, 1200);
-  }
-
-  private stopVerifyPresentTimer(): void {
-    if (this.verifyPresentTimerId >= 0) {
-      clearTimeout(this.verifyPresentTimerId);
-      this.verifyPresentTimerId = -1;
-    }
-  }
-
-  private revealVerifyCardNow(): void {
-    this.stopVerifyPresentTimer();
-    if (!this.presentVerifyCard) {
-      this.presentVerifyCard = true;
     }
   }
 
@@ -396,10 +238,6 @@ export struct WebModalOverlay {
   private handleSystemBack(): boolean {
     if (this.jsPromptVisible) {
       this.cancelPendingJsPrompt();
-      return true;
-    }
-    if (this.mode === 'verify') {
-      this.requestVerifyDismiss();
       return true;
     }
     if (this.mode === 'browse' && this.controllerAttached && !this.renderExited) {
@@ -429,37 +267,11 @@ export struct WebModalOverlay {
     this.canGoBack = false;
     this.renderExited = false;
     this.completed = false;
-    this.verifySettling = false;
     this.loginSlowHintVisible = false;
     this.loginRetryConfirmVisible = false;
     this.loginCompactScale = false;
     this.cancelPendingJsPrompt();
     this.syncBridgeGatesForMode(this.mode);
-    if (this.mode === 'verify') {
-      this.presentVerifyCard = false;
-      this.verifyCookieReady = false;
-      this.sawChallenge = false;
-      this.escalatedToChallenge = false;
-      this.fallbackToRootAttempted = false;
-      this.challengeCount = 0;
-      this.slowLoadDetected = false;
-      this.noChallengePrompted = false;
-      this.circuitBroken = false;
-      this.circuitBreakerDetail = '';
-      this.reloadedAfterChallenge = false;
-      this.verifyNetworkErrorMsg = '';
-      this.pendingGatewayFailureUrl = '';
-      this.switchingToSystemNetwork = false;
-      this.stopLoginSlowTimer();
-      this.startVerifyPresentTimer();
-      this.startSlowTimer();
-      this.prepareVerifyCookiesAndProbe();
-      return;
-    }
-    this.stopSlowTimer();
-    this.stopVerifyPresentTimer();
-    this.presentVerifyCard = true;
-    this.verifyCookieReady = true;
     if (this.mode === 'login') {
       this.loginProbeOwner = this.nextLoginProbeOwner();
       this.startLoginSlowTimer();
@@ -474,22 +286,6 @@ export struct WebModalOverlay {
       } catch (_err) {
         // ignore
       }
-    }
-  }
-
-  private async prepareVerifyCookiesAndProbe(): Promise<void> {
-    try {
-      await ArkWebApiBridge.shared().sanitizeStaleClearanceCookiesBeforeVerify(1500, false);
-    } catch (_err) {
-      // continue even if sanitize fails
-    }
-    if (!this.disposed) {
-      if (!this.reloadedAfterChallenge) {
-        this.preVerifyClearances = ArkWebApiBridge.shared().readCurrentClearanceValues();
-      }
-      ArkWebApiBridge.shared().seedChallengeRejectionInitialTag();
-      this.verifyCookieReady = true;
-      this.startProbeLoop();
     }
   }
 
@@ -519,10 +315,6 @@ export struct WebModalOverlay {
     return EchGatewayBridge.hasVpnDetected() ||
       EchGatewayBridge.hasSystemHttpProxyDetected() ||
       EchGatewayBridge.isFakeIpDetected();
-  }
-
-  private canOfferSystemSwitch(): boolean {
-    return EchGatewayBridge.isEchDirectActive() && this.hasSystemTunnel();
   }
 
   private clearChallengeLoopTimer(): void {
@@ -579,8 +371,7 @@ export struct WebModalOverlay {
   }
 
   private activeWidgetBlockedHint(): string {
-    if ((this.mode !== 'verify' && this.mode !== 'login') || (!this.challengeWidgetBlocked && !this.challengeLooping) ||
-      this.verifyNetworkErrorMsg.length > 0 || this.circuitBroken || this.noChallengePrompted) {
+    if (this.mode !== 'login' || (!this.challengeWidgetBlocked && !this.challengeLooping)) {
       return '';
     }
     if (this.challengeLooping && !this.challengeWidgetBlocked) {
@@ -620,115 +411,6 @@ export struct WebModalOverlay {
     );
   }
 
-  private isLinuxDoMainHostUrl(rawUrl: string): boolean {
-    const clean: string = rawUrl.trim().toLowerCase();
-    return clean === 'https://linux.do' || clean.startsWith('https://linux.do/');
-  }
-
-  private requestVerifyDismiss(): void {
-    if (this.completed || this.disposed || this.closingSalvageInFlight) {
-      return;
-    }
-    if (this.noChallengePrompted) {
-      this.stopProbeLoop();
-      this.stopSlowTimer();
-      this.releaseAllBridgeGates();
-      this.onOriginReachedWithoutChallenge();
-      return;
-    }
-    const canTrySalvage: boolean =
-      this.mode === 'verify' &&
-      !this.circuitBroken &&
-      !this.noChallengePrompted &&
-      this.verifyNetworkErrorMsg.length === 0 &&
-      (this.sawChallenge || this.reloadedAfterChallenge) &&
-      this.navEpoch >= 2 &&
-      this.challengedEpoch !== this.navEpoch &&
-      this.isLinuxDoMainHostUrl(this.currentUrl) &&
-      this.hasFreshHealthyVerifyClearance();
-    if (!canTrySalvage) {
-      this.onClose();
-      return;
-    }
-    this.closingSalvageInFlight = true;
-    ArkWebApiBridge.shared().flushCookiesAsync().then(async () => {
-      if (this.disposed || this.completed) {
-        return;
-      }
-      if (this.hasFreshHealthyVerifyClearance()) {
-        this.completed = true;
-        this.stopProbeLoop();
-        this.stopSlowTimer();
-        this.syncPreloadedReactionsFromPage();
-        DiagnosticLogger.info(
-          'NETWORK',
-          'SiteVerify',
-          'Salvaged manual verification close after fresh cf_clearance rotation (epoch=' + this.navEpoch.toString() + ')'
-        );
-        await ArkWebApiBridge.shared().noteVerifyPassed(true);
-        ArkWebApiBridge.shared().clearChallengeRejectionTracker();
-        await ArkWebApiBridge.shared().persistAuthCookiesToStore();
-        this.releaseAllBridgeGates();
-        ArkWebApiBridge.shared().ensureOriginLoaded();
-        if (!this.disposed) {
-          this.onVerifyPassed();
-        }
-      } else {
-        this.onClose();
-      }
-    }).finally(() => {
-      this.closingSalvageInFlight = false;
-    });
-  }
-
-  private hasFreshHealthyVerifyClearance(): boolean {
-    if (!ArkWebApiBridge.shared().hasHealthyUnchallengedClearance()) {
-      return false;
-    }
-    const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-    for (let i = 0; i < liveVals.length; i++) {
-      const val: string = liveVals[i].trim();
-      if (
-        val.length > 0 &&
-        !this.preVerifyClearances.includes(val) &&
-        !ArkWebApiBridge.shared().isClearanceChallenged(val)
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private async switchVerifyToSystemNetwork(): Promise<void> {
-    if (this.switchingToSystemNetwork) {
-      return;
-    }
-    this.switchingToSystemNetwork = true;
-    this.statusHint = '正在切换至系统网络…';
-    try {
-      await EchGatewayBridge.setRoutingMode('system_default');
-    } catch (_err) {
-      // ignore
-    } finally {
-      this.switchingToSystemNetwork = false;
-    }
-    if (!this.disposed) {
-      this.sawChallenge = false;
-      this.reloadedAfterChallenge = false;
-      this.challengeWidgetBlocked = false;
-      this.notifyToast('已切换为跟随系统网络');
-      if (this.mode === 'verify') {
-        this.restartVerificationLoad();
-      } else {
-        try {
-          this.controller.loadUrl(this.resolvedInitialUrl());
-        } catch (_err) {
-          // ignore
-        }
-      }
-    }
-  }
-
   private async switchToForceDirectAndReload(): Promise<void> {
     if (this.switchingToSystemNetwork) {
       return;
@@ -744,22 +426,16 @@ export struct WebModalOverlay {
       this.switchingToSystemNetwork = false;
     }
     if (!this.disposed) {
-      this.sawChallenge = false;
-      this.reloadedAfterChallenge = false;
       this.challengeCount = 0;
       this.firstChallengeAtMs = 0;
       this.challengeLooping = false;
       this.clearChallengeLoopTimer();
       this.challengeWidgetBlocked = false;
       this.notifyToast('已切换内置直连');
-      if (this.mode === 'verify') {
-        this.restartVerificationLoad();
-      } else {
-        try {
-          this.controller.loadUrl(this.resolvedInitialUrl());
-        } catch (_err) {
-          // ignore
-        }
+      try {
+        this.controller.loadUrl(this.resolvedInitialUrl());
+      } catch (_err) {
+        // ignore
       }
     }
   }
@@ -778,62 +454,13 @@ export struct WebModalOverlay {
       this.switchingToSystemNetwork = false;
     }
     if (!this.disposed) {
-      this.sawChallenge = false;
-      this.reloadedAfterChallenge = false;
       this.challengeWidgetBlocked = false;
       this.notifyToast('已开启智能推荐直连');
-      if (this.mode === 'verify') {
-        this.restartVerificationLoad();
-      } else {
-        try {
-          this.controller.loadUrl(this.resolvedInitialUrl());
-        } catch (_err) {
-          // ignore
-        }
+      try {
+        this.controller.loadUrl(this.resolvedInitialUrl());
+      } catch (_err) {
+        // ignore
       }
-    }
-  }
-
-  private restartVerificationLoad(): void {
-    if (this.verifySettling) {
-      return;
-    }
-    const wasCircuitBroken: boolean = this.circuitBroken;
-    this.reloadedAfterChallenge = wasCircuitBroken ? false : (this.sawChallenge || this.reloadedAfterChallenge);
-    this.sawChallenge = false;
-    this.escalatedToChallenge = false;
-    this.challengeCount = 0;
-    this.firstChallengeAtMs = 0;
-    this.challengeLooping = false;
-    this.clearChallengeLoopTimer();
-    this.circuitBroken = false;
-    this.circuitBreakerDetail = '';
-    this.noChallengePrompted = false;
-    this.slowLoadDetected = false;
-    this.renderExited = false;
-    this.verifyNetworkErrorMsg = '';
-    this.challengeWidgetBlocked = false;
-    this.pendingGatewayFailureUrl = '';
-    this.pageFinished = false;
-    this.fallbackToRootAttempted = false;
-    this.statusHint = '';
-    this.navEpoch = 0;
-    this.finishedEpoch = -1;
-    this.failedEpoch = -1;
-    this.challengedEpoch = -1;
-    this.forumDomObservedEpoch = -1;
-    this.forumDomObservedAtMs = 0;
-    this.unchallengedApiProbedEpoch = -1;
-    this.unchallengedApiProbeInFlight = false;
-    this.pendingErrorBeforeBegin = false;
-    this.pendingChallengeBeforeBegin = false;
-    ArkWebApiBridge.shared().clearChallengeRejectionTracker();
-    this.startSlowTimer();
-    this.startProbeLoop();
-    try {
-      this.controller.loadUrl(this.resolvedInitialUrl());
-    } catch (_err) {
-      // ignore
     }
   }
 
@@ -974,47 +601,6 @@ export struct WebModalOverlay {
       host === 'accounts.google.com' ||
       host === 'google.com' ||
       host.endsWith('.google.com');
-  }
-
-  private shouldFallbackSubpathHttpErrorToForumRoot(url: string, statusCode: number, challenged: boolean): boolean {
-    if (this.fallbackToRootAttempted || challenged) {
-      return false;
-    }
-    const eligibleCode: boolean = statusCode === 403 ||
-      statusCode === 404 ||
-      statusCode === 410 ||
-      (statusCode >= 500 && statusCode <= 599);
-    if (!eligibleCode) {
-      return false;
-    }
-    const noHash: string = url.trim().split('#')[0] ?? '';
-    const noQuery: string = noHash.split('?')[0] ?? '';
-    const lower: string = noQuery.toLowerCase();
-    if (!lower.startsWith('https://linux.do/')) {
-      return false;
-    }
-    const rawPath: string = noQuery.slice('https://linux.do'.length).replace(/\/+$/, '');
-    if (rawPath.length === 0 || rawPath.toLowerCase() === '/challenge') {
-      return false;
-    }
-    return true;
-  }
-
-  private tripCircuitBreaker(hint: string, detail: string = ''): void {
-    if (this.circuitBroken) {
-      return;
-    }
-    this.circuitBroken = true;
-    this.circuitBreakerDetail = detail;
-    this.revealVerifyCardNow();
-    this.stopProbeLoop();
-    this.statusHint = hint;
-    DiagnosticLogger.warn('NETWORK', 'SiteVerify', 'Verification circuit breaker tripped: ' + hint);
-    try {
-      this.controller.stop();
-    } catch (_err) {
-      // ignore
-    }
   }
 
   private isMediaOnlyAcceptList(acceptTypes: Array<string>): boolean {
@@ -1230,10 +816,6 @@ export struct WebModalOverlay {
   private reloadAfterRenderExit(): void {
     this.renderExited = false;
     this.statusHint = '';
-    if (this.mode === 'verify') {
-      this.restartVerificationLoad();
-      return;
-    }
     try {
       this.controller.loadUrl(this.activeBrowseUrl());
     } catch (_err) {
@@ -1243,96 +825,11 @@ export struct WebModalOverlay {
 
   private resolvedInitialUrl(): string {
     const trimmed: string = this.url.trim();
-    if (this.mode === 'verify' && (trimmed.length === 0 || trimmed.startsWith('https://linux.do/challenge'))) {
-      return 'https://linux.do/';
-    }
     return trimmed.length > 0 ? trimmed : 'https://linux.do/';
-  }
-
-  private isCurrentNavigationClean2xx(): boolean {
-    return this.pageFinished &&
-      this.navEpoch > 0 &&
-      this.finishedEpoch === this.navEpoch &&
-      this.failedEpoch !== this.navEpoch &&
-      this.challengedEpoch !== this.navEpoch;
-  }
-
-  private isForumDomSettledForVerify(): boolean {
-    if (this.navEpoch <= 0 || this.failedEpoch === this.navEpoch || this.challengedEpoch === this.navEpoch) {
-      return false;
-    }
-    if (this.pageFinished && this.finishedEpoch === this.navEpoch) {
-      return true;
-    }
-    return this.forumDomObservedEpoch === this.navEpoch &&
-      this.forumDomObservedAtMs > 0 &&
-      (Date.now() - this.forumDomObservedAtMs) >= FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS;
-  }
-
-  private showNoChallengePrompt(hint: string = '当前页面没有可完成的安全验证。请返回原页面，手动重试刚才的操作。'): void {
-    this.noChallengePrompted = true;
-    this.stopProbeLoop();
-    this.stopSlowTimer();
-    this.revealVerifyCardNow();
-    this.statusHint = hint;
-    try {
-      this.controller.stop();
-    } catch (_err) {
-      // ignore
-    }
-  }
-
-  private async escalateToChallengeRoute(hintText: string): Promise<void> {
-    this.escalatedToChallenge = true;
-    this.pageFinished = false;
-    this.forumDomObservedEpoch = -1;
-    this.forumDomObservedAtMs = 0;
-    this.statusHint = hintText;
-    try {
-      await ArkWebApiBridge.shared().sanitizeStaleClearanceCookiesBeforeVerify(1200, true);
-    } catch (_err) {
-      // ignore cookie hygiene failure
-    }
-    if (this.disposed || this.completed || this.circuitBroken) {
-      return;
-    }
-    try {
-      this.controller.loadUrl('https://linux.do/challenge');
-    } catch (_err) {
-      // ignore
-    }
-  }
-
-  private startSlowTimer(): void {
-    this.stopSlowTimer();
-    this.slowTimerId = setTimeout(() => {
-      if (!this.completed && this.mode === 'verify') {
-        this.slowLoadDetected = true;
-        this.revealVerifyCardNow();
-      }
-    }, 12000);
-  }
-
-  private stopSlowTimer(): void {
-    if (this.slowTimerId >= 0) {
-      clearTimeout(this.slowTimerId);
-      this.slowTimerId = -1;
-    }
-  }
-
-  private showRecoveryFooter(): boolean {
-    return this.slowLoadDetected || this.challengeCount >= 2 || this.noChallengePrompted || this.circuitBroken;
   }
 
   private animEnabled(): boolean {
     return this.enableAnimations && this.storedAnimationsEnabled;
-  }
-
-  private gentleFadeTransition(): TransitionEffect {
-    if (!this.animEnabled()) {
-      return TransitionEffect.IDENTITY.animation({ duration: 0 });
-    }
-    return TransitionEffect.OPACITY.animation({ duration: 170, curve: Curve.EaseOut });
   }
 
   private compactSheetTransition(): TransitionEffect {
@@ -1345,18 +842,6 @@ export struct WebModalOverlay {
       TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 28 }))
         .animation({ duration: 150, curve: Curve.EaseIn })
     );
-  }
-
-  private verifyCardTransition(): TransitionEffect {
-    if (!this.animEnabled()) {
-      return TransitionEffect.IDENTITY.animation({ duration: 0 });
-    }
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.95, y: 0.95 }))
-        .animation({ duration: 195, curve: Curve.FastOutSlowIn }),
-      TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
-        .animation({ duration: 145, curve: Curve.EaseIn })
-    ).combine(TransitionEffect.IDENTITY);
   }
 
   private loadRawScripts(): void {
@@ -1375,13 +860,12 @@ export struct WebModalOverlay {
 
   private startProbeLoop(): void {
     this.stopProbeLoop();
-    const intervalMs: number = this.mode === 'login' ? 300 : 1000;
     this.probeTimerId = setInterval(() => {
       if (this.completed) {
         return;
       }
       this.runSessionProbe(false);
-    }, intervalMs);
+    }, 300);
   }
 
   private stopProbeLoop(): void {
@@ -1406,17 +890,6 @@ export struct WebModalOverlay {
           return;
         }
         this.handleLoginProbeResult(raw);
-      }).catch(() => {
-        // wait for next tick
-      });
-    } else if (this.mode === 'verify') {
-      const script: string = '(function(){try{var fn=' + this.forumInspectScript +
-        ';return JSON.stringify(fn(document,true,true,false));}catch(e){return "{}";}})()';
-      this.controller.runJavaScript(script).then((raw: string) => {
-        if (this.disposed || capturedEpoch !== this.navEpoch) {
-          return;
-        }
-        this.handleVerifyProbeResult(raw);
       }).catch(() => {
         // wait for next tick
       });
@@ -1520,316 +993,6 @@ export struct WebModalOverlay {
     }
   }
 
-  private async completeVerifySuccess(
-    reason: string,
-    challengeRoute404: boolean = false,
-    freshClearanceObserved: boolean = false
-  ): Promise<void> {
-    if (this.completed || this.verifySettling || this.circuitBroken || this.noChallengePrompted) {
-      return;
-    }
-    this.verifySettling = true;
-    this.stopProbeLoop();
-    this.stopSlowTimer();
-    const observed: boolean = this.sawChallenge;
-    const requireFresh: boolean = challengeRoute404 || this.reloadedAfterChallenge;
-    let settledClearance: string = '';
-    try {
-      if (observed || this.reloadedAfterChallenge || freshClearanceObserved || challengeRoute404) {
-        this.statusHint = '正在完成安全令牌落盘…';
-        const settleStartMs: number = Date.now();
-        const tracker: ClearanceSettleTracker = new ClearanceSettleTracker(
-          this.preVerifyClearances,
-          settleStartMs,
-          POST_CHALLENGE_SETTLE_WINDOW_MS,
-          requireFresh ? POST_CHALLENGE_SETTLE_404_BUDGET_MS : POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
-        );
-        try {
-          while (!this.disposed && !this.circuitBroken && !this.noChallengePrompted) {
-            await ArkWebApiBridge.shared().flushCookiesAsync();
-            const liveVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-            const candidates: string[] = [];
-            for (let i = 0; i < liveVals.length; i++) {
-              if (!requireFresh || !ArkWebApiBridge.shared().isClearanceChallenged(liveVals[i])) {
-                candidates.push(liveVals[i]);
-              }
-            }
-            if (tracker.evaluateAll(candidates, Date.now())) {
-              settledClearance = tracker.settledClearance;
-              break;
-            }
-            await new Promise<void>((resolve: () => void) => {
-              setTimeout(() => resolve(), POST_CHALLENGE_SETTLE_POLL_MS);
-            });
-          }
-        } finally {
-          tracker.close();
-        }
-        DiagnosticLogger.info(
-          'NETWORK',
-          'SiteVerify',
-          'Post-challenge clearance observation ended (stable=' + (settledClearance.length > 0 ? 'true' : 'false') +
-            ', settleMs=' + (Date.now() - settleStartMs).toString() + ')'
-        );
-        if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
-          return;
-        }
-      }
-      await ArkWebApiBridge.shared().flushCookiesAsync();
-      if (this.disposed || this.circuitBroken || this.noChallengePrompted) {
-        return;
-      }
-      if (requireFresh) {
-        const currentVals: string[] = ArkWebApiBridge.shared().readCurrentClearanceValues();
-        const provenFresh: boolean = settledClearance.length > 0 &&
-          currentVals.includes(settledClearance) &&
-          !ArkWebApiBridge.shared().isClearanceChallenged(settledClearance);
-        if (!provenFresh) {
-          this.showNoChallengePrompt();
-          return;
-        }
-      }
-      this.completed = true;
-      this.syncPreloadedReactionsFromPage();
-      DiagnosticLogger.info(
-        'NETWORK',
-        'SiteVerify',
-        'Verification passed window=' + this.verificationWindowId.toString() + ' reason=' + reason +
-          ' challengeObserved=' + (observed ? 'true' : 'false')
-      );
-      await ArkWebApiBridge.shared().noteVerifyPassed(observed || settledClearance.length > 0);
-      ArkWebApiBridge.shared().clearChallengeRejectionTracker();
-      await ArkWebApiBridge.shared().persistAuthCookiesToStore();
-      this.releaseAllBridgeGates();
-      ArkWebApiBridge.shared().ensureOriginLoaded();
-      if (!this.disposed) {
-        this.onVerifyPassed();
-      }
-    } finally {
-      if (!this.completed) {
-        this.verifySettling = false;
-      }
-    }
-  }
-
-  private async probeUnchallengedOriginApiHealth(expectedEpoch: number): Promise<void> {
-    if (
-      this.unchallengedApiProbeInFlight ||
-      this.disposed ||
-      this.completed ||
-      this.circuitBroken ||
-      this.noChallengePrompted ||
-      !this.controllerAttached
-    ) {
-      return;
-    }
-    this.unchallengedApiProbeInFlight = true;
-    this.unchallengedApiProbedEpoch = expectedEpoch;
-    const slotId: string = 'vp_' + Date.now().toString() + '_' + Math.floor(Math.random() * 10000).toString();
-    try {
-      const startScript: string =
-        '(function(){try{' +
-        'if(!window.location||window.location.origin!=="https://linux.do")return "bad_origin";' +
-        'window.__lindoVerifyProbes=window.__lindoVerifyProbes||{};' +
-        'var slot={done:false,status:0,challenged:false,csrf:""};' +
-        'window.__lindoVerifyProbes[' + JSON.stringify(slotId) + ']=slot;' +
-        'var ctrl=new AbortController();var timer=setTimeout(function(){try{ctrl.abort();}catch(_){}},3000);' +
-        'fetch("https://linux.do/session/csrf.json",{method:"GET",credentials:"include",cache:"no-store",' +
-        'headers:{"Accept":"application/json","X-Requested-With":"XMLHttpRequest"},signal:ctrl.signal})' +
-        '.then(function(r){var cf=(r.headers.get("cf-mitigated")||"").toLowerCase();' +
-        'var ct=(r.headers.get("content-type")||"").toLowerCase();' +
-        'return r.text().then(function(txt){var csrf="";' +
-        'if(txt&&txt.trim().indexOf("{")===0){try{csrf=String((JSON.parse(txt)||{}).csrf||"");}catch(_){}}' +
-        'var bodyChl=/cf-turnstile|challenges\\.cloudflare\\.com|_cf_chl_opt|Just a moment/i.test(txt||"");' +
-        'slot.status=r.status||0;' +
-        'slot.challenged=cf.indexOf("challenge")>=0||((r.status===403||r.status===429||r.status===503)&&(bodyChl||ct.indexOf("text/html")>=0));' +
-        'slot.csrf=(!slot.challenged&&r.status>=200&&r.status<300)?csrf:"";slot.done=true;});})' +
-        '.catch(function(){slot.done=true;}).finally(function(){clearTimeout(timer);});' +
-        'return "started";}catch(_){return "err";}})()';
-      const launchRaw: string = await this.controller.runJavaScript(startScript);
-      if (this.unwrapJsString(launchRaw) !== 'started') {
-        if (!this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
-          this.showNoChallengePrompt();
-        }
-        return;
-      }
-      const deadlineMs: number = Date.now() + 3300;
-      let probeStatus: number = 0;
-      let probeChallenged: boolean = false;
-      let probeCsrf: string = '';
-      while (Date.now() < deadlineMs && !this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
-        await new Promise<void>((resolve: () => void) => {
-          setTimeout(() => resolve(), 95);
-        });
-        const pollRaw: string = await this.controller.runJavaScript(
-          '(function(){try{var p=window.__lindoVerifyProbes&&window.__lindoVerifyProbes[' + JSON.stringify(slotId) + '];' +
-            'if(!p||!p.done)return "";delete window.__lindoVerifyProbes[' + JSON.stringify(slotId) + '];' +
-            'return JSON.stringify(p);}catch(_){return "err";}})()'
-        );
-        const unwrapped: string = this.unwrapJsString(pollRaw);
-        if (unwrapped.length === 0) {
-          continue;
-        }
-        if (unwrapped !== 'err' && unwrapped.startsWith('{')) {
-          try {
-            const rec: Record<string, Object> = JSON.parse(unwrapped) as Record<string, Object>;
-            probeStatus = typeof rec['status'] === 'number' ? (rec['status'] as number) : 0;
-            probeChallenged = rec['challenged'] === true;
-            probeCsrf = typeof rec['csrf'] === 'string' ? (rec['csrf'] as string).trim() : '';
-          } catch (_parseErr) {
-            // fall through
-          }
-        }
-        break;
-      }
-      if (this.disposed || this.completed || this.circuitBroken || this.noChallengePrompted || expectedEpoch !== this.navEpoch) {
-        return;
-      }
-      if (!probeChallenged && probeStatus >= 200 && probeStatus < 300 && probeCsrf.length > 0) {
-        ArkWebApiBridge.shared().updateCachedCsrf(probeCsrf);
-        DiagnosticLogger.info(
-          'NETWORK',
-          'SiteVerify',
-          'Origin HTML unchallenged and /session/csrf.json healthy (status=' + probeStatus.toString() + '); completing verification recovery'
-        );
-        await this.completeVerifySuccess('unchallenged_origin_healthy_csrf', false, false);
-      } else if (probeChallenged && !this.escalatedToChallenge) {
-        ArkWebApiBridge.shared().noteChallengedClearance();
-        DiagnosticLogger.info(
-          'NETWORK',
-          'SiteVerify',
-          'Origin HTML unchallenged but /session/csrf.json challenged (status=' + probeStatus.toString() + '); escalating once to /challenge'
-        );
-        await this.escalateToChallengeRoute('正在请求站点安全校验页…');
-      } else {
-        this.showNoChallengePrompt();
-      }
-    } catch (_err) {
-      if (!this.disposed && !this.completed && expectedEpoch === this.navEpoch) {
-        this.showNoChallengePrompt();
-      }
-    } finally {
-      this.unchallengedApiProbeInFlight = false;
-    }
-  }
-
-  private handleVerifyProbeResult(raw: string): void {
-    if (this.completed || this.verifySettling || this.circuitBroken || this.noChallengePrompted) {
-      return;
-    }
-    const text: string = this.unwrapJsString(raw);
-    if (text.includes('"challenge":true')) {
-      this.sawChallenge = true;
-      if (this.navEpoch > 0) {
-        this.challengedEpoch = this.navEpoch;
-      }
-      this.noChallengePrompted = false;
-      this.forumDomObservedEpoch = -1;
-      this.forumDomObservedAtMs = 0;
-      this.statusHint = '请按页面提示完成安全确认';
-      if (text.includes('"widgetVisible":true')) {
-        this.revealVerifyCardNow();
-      }
-      return;
-    }
-    if (text.includes('"forum":true')) {
-      if (this.challengeWidgetBlocked) {
-        this.challengeWidgetBlocked = false;
-      }
-      if (this.forumDomObservedEpoch !== this.navEpoch) {
-        this.forumDomObservedEpoch = this.navEpoch;
-        this.forumDomObservedAtMs = Date.now();
-      }
-      if (!this.isForumDomSettledForVerify()) {
-        if (
-          (this.sawChallenge || this.reloadedAfterChallenge) &&
-          this.navEpoch >= 2 &&
-          this.failedEpoch !== this.navEpoch &&
-          this.challengedEpoch !== this.navEpoch &&
-          this.isLinuxDoMainHostUrl(this.currentUrl) &&
-          this.hasFreshHealthyVerifyClearance()
-        ) {
-          this.completeVerifySuccess('fast_track_post_challenge', false, true);
-        }
-        return;
-      }
-      const freshRotated: boolean = this.hasFreshHealthyVerifyClearance();
-      if (this.sawChallenge || this.reloadedAfterChallenge || freshRotated) {
-        this.completeVerifySuccess(
-          (freshRotated && !this.sawChallenge) ? 'silent_clearance_rotated' : 'challenge_resolved',
-          false,
-          freshRotated
-        );
-      } else if (ArkWebApiBridge.shared().hasHealthyUnchallengedClearance()) {
-        if (this.unchallengedApiProbedEpoch !== this.navEpoch) {
-          this.probeUnchallengedOriginApiHealth(this.navEpoch);
-        }
-      } else if (!this.escalatedToChallenge) {
-        this.escalateToChallengeRoute('正在请求站点安全校验页…');
-      } else {
-        this.showNoChallengePrompt();
-      }
-    } else {
-      this.forumDomObservedEpoch = -1;
-      this.forumDomObservedAtMs = 0;
-      if (
-        (this.sawChallenge || this.reloadedAfterChallenge) &&
-        this.navEpoch >= 2 &&
-        this.failedEpoch !== this.navEpoch &&
-        this.challengedEpoch !== this.navEpoch &&
-        this.isLinuxDoMainHostUrl(this.currentUrl) &&
-        this.hasFreshHealthyVerifyClearance()
-      ) {
-        this.completeVerifySuccess('fast_track_post_challenge', false, true);
-      }
-    }
-  }
-
-  private async handleResetEnvironment(): Promise<void> {
-    if (this.resettingEnv) {
-      return;
-    }
-    this.resettingEnv = true;
-    this.statusHint = '正在重置浏览器安全环境…';
-    await ArkWebApiBridge.shared().resetBrowserEnvironmentPreserveLogin();
-    if (this.disposed) {
-      return;
-    }
-    this.onResetEnv();
-    this.resettingEnv = false;
-    this.preVerifyClearances = [];
-    this.sawChallenge = false;
-    this.reloadedAfterChallenge = false;
-    this.escalatedToChallenge = false;
-    this.fallbackToRootAttempted = false;
-    this.noChallengePrompted = false;
-    this.circuitBroken = false;
-    this.circuitBreakerDetail = '';
-    this.renderExited = false;
-    this.verifyNetworkErrorMsg = '';
-    this.pendingGatewayFailureUrl = '';
-    this.challengeCount = 0;
-    this.slowLoadDetected = false;
-    this.pageFinished = false;
-    this.navEpoch = 0;
-    this.finishedEpoch = -1;
-    this.failedEpoch = -1;
-    this.challengedEpoch = -1;
-    this.forumDomObservedEpoch = -1;
-    this.forumDomObservedAtMs = 0;
-    this.unchallengedApiProbedEpoch = -1;
-    this.unchallengedApiProbeInFlight = false;
-    this.pendingErrorBeforeBegin = false;
-    this.pendingChallengeBeforeBegin = false;
-    this.startSlowTimer();
-    this.startProbeLoop();
-    try {
-      this.controller.loadUrl(this.resolvedInitialUrl());
-    } catch (_err) {
-      // ignore
-    }
-  }
-
   @Builder
   private buildWebContent() {
     Web({ src: this.resolvedInitialUrl(), controller: this.controller })
@@ -1839,11 +1002,11 @@ export struct WebModalOverlay {
       .domStorageAccess(true)
       .databaseAccess(true)
       .mixedMode(MixedMode.Compatible)
-      .multiWindowAccess(this.mode !== 'verify')
+      .multiWindowAccess(true)
       .cacheMode(CacheMode.Default)
       .fileAccess(false)
-      .zoomAccess(this.mode !== 'verify')
-      .darkMode(this.palette.isDark && this.mode !== 'verify' ? WebDarkMode.On : WebDarkMode.Off)
+      .zoomAccess(true)
+      .darkMode(this.palette.isDark ? WebDarkMode.On : WebDarkMode.Off)
       .onControllerAttached(() => {
         this.controllerAttached = true;
         this.attachDownloadDelegateIfNeeded();
@@ -1901,7 +1064,7 @@ export struct WebModalOverlay {
         } catch (_err) {
           // ignore
         }
-        if (!event.isUserTrigger || this.mode === 'verify') {
+        if (!event.isUserTrigger) {
           return;
         }
         const targetUrl: string = event.targetUrl.trim();
@@ -1928,9 +1091,6 @@ export struct WebModalOverlay {
       .onRenderExited((event) => {
         this.renderExited = true;
         this.pageFinished = false;
-        if (this.mode === 'verify') {
-          this.revealVerifyCardNow();
-        }
         this.statusHint = '页面渲染进程已中断，请点击重新加载';
         DiagnosticLogger.warn(
           'NETWORK',
@@ -1943,12 +1103,8 @@ export struct WebModalOverlay {
         if (event !== undefined) {
           const msg: string = event.message.getMessage();
           const srcHost: string = EchGatewayBridge.extractHostFromUrl(event.message.getSourceId());
-          if ((this.mode === 'verify' || this.mode === 'login') && !this.completed &&
-            isChallengeFramePageLoopingConsoleMessage(msg)) {
+          if (this.mode === 'login' && !this.completed && isChallengeFramePageLoopingConsoleMessage(msg)) {
             this.challengeWidgetBlocked = true;
-            if (this.mode === 'verify') {
-              this.revealVerifyCardNow();
-            }
           }
           if (event.message.getMessageLevel() === MessageLevel.Error && this.consoleErrCount < 12) {
             if (DiagnosticLogger.isNoisyWebViewConsoleError(srcHost, msg)) {
@@ -1975,27 +1131,11 @@ export struct WebModalOverlay {
           this.currentUrl = beginUrl;
         }
         this.renderExited = false;
-        if (this.pendingGatewayFailureUrl.length > 0 && beginUrl === this.pendingGatewayFailureUrl) {
-          this.pendingGatewayFailureUrl = '';
-        } else {
-          this.verifyNetworkErrorMsg = '';
-          this.pendingGatewayFailureUrl = '';
-        }
         if (this.mode === 'login') {
           this.dismissLoginKeyboard();
         }
         this.navEpoch += 1;
         this.pageFinished = false;
-        this.forumDomObservedEpoch = -1;
-        this.forumDomObservedAtMs = 0;
-        if (this.pendingErrorBeforeBegin) {
-          this.failedEpoch = this.navEpoch;
-          if (this.pendingChallengeBeforeBegin) {
-            this.challengedEpoch = this.navEpoch;
-          }
-          this.pendingErrorBeforeBegin = false;
-          this.pendingChallengeBeforeBegin = false;
-        }
       })
       .onRefreshAccessedHistory((event) => {
         if (event !== undefined && event.url.length > 0) {
@@ -2053,112 +1193,21 @@ export struct WebModalOverlay {
           return;
         }
         let cfMitigated: string = '';
-        let contentType: string = '';
         const headers: Array<Header> = event.response.getResponseHeader();
         for (let i = 0; i < headers.length; i++) {
-          const hk: string = headers[i].headerKey.toLowerCase();
-          if (hk === 'cf-mitigated') {
+          if (headers[i].headerKey.toLowerCase() === 'cf-mitigated') {
             cfMitigated = headers[i].headerValue.toLowerCase();
-          } else if (hk === 'content-type') {
-            contentType = headers[i].headerValue.toLowerCase();
+            break;
           }
         }
         const isChallengeResp: boolean = (code === 403 || code === 429 || (code >= 500 && code <= 599)) &&
           cfMitigated.includes('challenge');
-        if (code >= 400) {
-          if (this.navEpoch === 0 || this.finishedEpoch === this.navEpoch) {
-            this.pendingErrorBeforeBegin = true;
-            if (isChallengeResp) {
-              this.pendingChallengeBeforeBegin = true;
-            }
-          } else {
-            this.failedEpoch = this.navEpoch;
-            if (isChallengeResp) {
-              this.challengedEpoch = this.navEpoch;
-            }
-          }
-        }
         DiagnosticLogger.info('NETWORK', 'WebModal', 'MainFrame HTTP ' + code.toString() + ' cf=' + cfMitigated + ' epoch=' + this.navEpoch.toString() + ' url=' + reqUrl);
-        if (this.mode === 'verify') {
-          HarmonyLindoWebViewHost.shared().noteMainFrameNavigation(reqUrl, code, isChallengeResp);
-        }
         if (isChallengeResp) {
           ArkWebApiBridge.shared().noteChallengedClearance();
-          this.sawChallenge = true;
-          this.noChallengePrompted = false;
           this.challengeCount += 1;
           this.noteChallengeResponseObserved();
-          if (this.mode === 'verify' && this.challengeCount >= 2) {
-            HarmonyLindoWebViewHost.shared().noteModalChallengeDetected(true);
-          }
-          if (this.challengeCount >= 2) {
-            this.revealVerifyCardNow();
-          }
           this.statusHint = '请按页面提示完成安全确认';
-          if (this.mode === 'verify' && !this.completed && !this.circuitBroken && !this.resettingEnv) {
-            const clearanceTag: string = ArkWebApiBridge.shared().getCurrentClearanceTag();
-            const action: 'none' | 'circuit_break' =
-              ArkWebApiBridge.shared().recordChallengeRejection(clearanceTag);
-            if (action === 'circuit_break') {
-              const echActive: boolean = EchGatewayBridge.isEchDirectActive();
-              const vpnOrProxy: boolean = EchGatewayBridge.hasVpnDetected() ||
-                EchGatewayBridge.hasSystemHttpProxyDetected() ||
-                EchGatewayBridge.isFakeIpDetected();
-              this.tripCircuitBreaker(
-                '安全确认连续被拒绝，已暂停自动重试',
-                ArkWebApiBridge.describeCircuitBreakerRecovery(echActive, vpnOrProxy)
-              );
-            }
-          }
-          return;
-        }
-        const isGetReq: boolean = event.request.getRequestMethod().toUpperCase() === 'GET';
-        const isGatewayPlainError: boolean = isGetReq && code >= 502 && code <= 504 &&
-          (contentType.includes('text/plain') || EchGatewayBridge.isEchDirectActive());
-        if (this.mode === 'verify' && !this.completed && !this.circuitBroken && !this.resettingEnv && isGatewayPlainError) {
-          this.pendingGatewayFailureUrl = reqUrl;
-          this.verifyNetworkErrorMsg = '网络连接失败，请检查网络或代理设置';
-          this.statusHint = '网络连接失败，请检查网络或代理设置';
-          this.slowLoadDetected = true;
-          this.revealVerifyCardNow();
-          DiagnosticLogger.warn('NETWORK', 'SiteVerify', 'MainFrame gateway HTTP ' + code.toString() + ' shown as native offline overlay');
-          return;
-        }
-        if (
-          this.mode === 'verify' &&
-          !this.completed &&
-          !this.circuitBroken &&
-          !this.resettingEnv &&
-          this.shouldFallbackSubpathHttpErrorToForumRoot(reqUrl, code, isChallengeResp)
-        ) {
-          this.fallbackToRootAttempted = true;
-          this.pageFinished = false;
-          this.statusHint = '当前子页不可用，正在返回首页继续验证…';
-          DiagnosticLogger.info(
-            'NETWORK',
-            'SiteVerify',
-            'Subpath non-challenge HTTP ' + code.toString() + ' fallback to forum root from ' +
-              DiagnosticLogger.normalizePathForTelemetry(reqUrl)
-          );
-          try {
-            this.controller.loadUrl('https://linux.do/');
-          } catch (_err) {
-            // ignore
-          }
-          return;
-        }
-        const challengePrefix: string = 'https://linux.do/challenge';
-        const challengeNextChar: string = reqUrl.length > challengePrefix.length
-          ? reqUrl.charAt(challengePrefix.length)
-          : '';
-        const isChallengeRoute: boolean = reqUrl.startsWith(challengePrefix) &&
-          (challengeNextChar === '' || challengeNextChar === '/' || challengeNextChar === '?' || challengeNextChar === '#');
-        if (this.mode === 'verify' && code === 404 && isChallengeRoute) {
-          if (this.sawChallenge || this.reloadedAfterChallenge) {
-            this.completeVerifySuccess('challenge_route_404', true);
-          } else {
-            this.showNoChallengePrompt();
-          }
         }
       })
       .onErrorReceive((event) => {
@@ -2166,7 +1215,7 @@ export struct WebModalOverlay {
           return;
         }
         if (!event.request.isMainFrame()) {
-          if ((this.mode === 'verify' || this.mode === 'login') && !this.completed) {
+          if (this.mode === 'login' && !this.completed) {
             const reqUrl: string = event.request.getRequestUrl();
             const reqHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl).toLowerCase();
             const queryIdx: number = reqUrl.indexOf('?');
@@ -2182,9 +1231,6 @@ export struct WebModalOverlay {
               reqHost.endsWith('linux.do');
             if (isCriticalChallengeWidgetSubresourceFailure(reqHost, desc, errCode, reqPath)) {
               this.challengeWidgetBlocked = true;
-              if (this.mode === 'verify') {
-                this.revealVerifyCardNow();
-              }
             }
             if (relevant) {
               this.subresNetErrCount += 1;
@@ -2192,8 +1238,8 @@ export struct WebModalOverlay {
                 const normPath: string = DiagnosticLogger.normalizePathForTelemetry(reqUrl);
                 const sinceOpenMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
                 DiagnosticLogger.warn(
-                  this.mode === 'verify' ? 'NETWORK' : 'AUTH',
-                  this.mode === 'verify' ? 'SiteVerify' : 'WebLogin',
+                  'AUTH',
+                  'WebLogin',
                   'Subresource network error (host=' + reqHost +
                     ', path=' + normPath +
                     ', code=' + errCode.toString() +
@@ -2206,21 +1252,10 @@ export struct WebModalOverlay {
           }
           return;
         }
-        this.failedEpoch = this.navEpoch > 0 ? this.navEpoch : this.failedEpoch;
-        this.slowLoadDetected = true;
-        if (this.mode === 'verify') {
-          this.pendingGatewayFailureUrl = event.request.getRequestUrl();
-          this.verifyNetworkErrorMsg = this.canOfferSmartEchSwitch()
-            ? describeDirectFailedWithEchDisabled()
-            : '网络连接失败，请检查网络或代理设置';
-          this.statusHint = '网络连接失败，请检查网络或代理设置';
-          this.revealVerifyCardNow();
-        }
         DiagnosticLogger.warn('NETWORK', 'WebModal', 'MainFrame net error: ' + event.error.getErrorInfo() + ' code=' + event.error.getErrorCode().toString() + ' url=' + event.request.getRequestUrl());
       })
       .onPageEnd(() => {
         this.pageFinished = true;
-        this.finishedEpoch = this.navEpoch;
         if (this.mode === 'login') {
           this.loginSlowHintVisible = false;
           this.stopLoginSlowTimer();
@@ -2233,15 +1268,6 @@ export struct WebModalOverlay {
               // ignore
             }
           }
-        }
-        if (this.mode === 'browse') {
-          try {
-            this.canGoBack = this.controller.accessBackward();
-          } catch (_err) {
-            this.canGoBack = false;
-          }
-        }
-        if (this.mode === 'login' && !this.circuitBroken) {
           if (this.loginFrameLayoutScript.length > 0) {
             try {
               this.controller.runJavaScript(this.loginFrameLayoutScript).catch((_err: BusinessError) => {});
@@ -2250,8 +1276,12 @@ export struct WebModalOverlay {
             }
           }
           this.runSessionProbe(true);
-        } else if (this.mode === 'verify' && !this.circuitBroken) {
-          this.runSessionProbe(false);
+        } else if (this.mode === 'browse') {
+          try {
+            this.canGoBack = this.controller.accessBackward();
+          } catch (_err) {
+            this.canGoBack = false;
+          }
         }
       })
       .onSslErrorEvent((event) => {
@@ -2261,29 +1291,14 @@ export struct WebModalOverlay {
           event.handler.handleConfirm();
         } else {
           DiagnosticLogger.warn(
-            this.mode === 'verify' ? 'NETWORK' : 'AUTH',
-            this.mode === 'verify' ? 'SiteVerify' : 'WebModal',
+            'AUTH',
+            'WebModal',
             'Rejected non-ECH SSL error (host=' + EchGatewayBridge.extractHostFromUrl(targetUrl) +
               ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ')'
           );
           event.handler.handleCancel();
         }
       })
-  }
-
-  private verifyCardCornerRadius(): number {
-    const inset: number = Math.max(0, Math.min(16, (this.windowWidthVp - 344) / 2));
-    if (inset >= 8) {
-      return 16;
-    }
-    if (inset > 0) {
-      return 12;
-    }
-    return 0;
-  }
-
-  private verifyCardSurfaceHex(): string {
-    return this.palette.elevatedCardSurface;
   }
 
   @Builder
@@ -2369,223 +1384,123 @@ export struct WebModalOverlay {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-    if (this.mode === 'verify') {
-      // 1:1 复刻 Android VerificationPageSurface 居中 460×460vp 圆角 16vp 模态验证卡片
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(this.presentVerifyCard ? (this.palette.isDark ? '#99000000' : '#6B000000') : Color.Transparent)
-          .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.None)
-          .onClick(() => {
-            if (this.presentVerifyCard) {
-              this.requestVerifyDismiss();
-            }
-          })
+      if (this.mode === 'browse' && this.compactSheet) {
+        // v1.1.59 紧凑半屏内嵌页（88% 高、顶部圆角 20vp、适配 LDC 红包 / CDK / 社区小应用）
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.palette.isDark ? '#8A000000' : '#59000000')
+            .onClick(() => {
+              this.onClose();
+            })
 
-        Column({ space: 0 }) {
-          // Header 48vp
-          Row({ space: 8 }) {
-            LinDoIcon({ name: 'ShieldCheck', sizeVp: 16, color: this.palette.brandGold })
-            Column({ space: 1 }) {
-              Row({ space: 5 }) {
-                Text('安全确认')
+          Column({ space: 0 }) {
+            Row() {
+              Column()
+                .width(36)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor(withHexAlpha(this.palette.inkTertiary, '55'))
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 2 })
+            .justifyContent(FlexAlign.Center)
+
+            Row({ space: 2 }) {
+              if (this.canGoBack) {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'ArrowLeft', sizeVp: 17.5, color: this.palette.inkPrimary })
+                }
+                .width(38)
+                .height(40)
+                .onClick(() => {
+                  try {
+                    this.controller.backward();
+                  } catch (_err) {
+                    // ignore
+                  }
+                })
+              }
+
+              Column({ space: 1 }) {
+                Text(this.currentTitle.length > 0 ? this.currentTitle : this.title)
                   .fontSize(14)
                   .fontWeight(600)
                   .fontColor(this.palette.inkPrimary)
                   .maxLines(1)
-                Text('· linux.do')
-                  .fontSize(12)
-                  .fontColor(this.palette.inkTertiary)
-                  .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (this.statusHint.length > 0) {
+                  Text(this.statusHint)
+                    .fontSize(10.5)
+                    .fontColor(this.palette.inkSecondary)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
               }
-              .alignItems(VerticalAlign.Center)
-              if (this.statusHint.length > 0) {
-                Text(this.statusHint)
-                  .fontSize(10.5)
-                  .fontColor(this.palette.inkSecondary)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: this.canGoBack ? 2 : 12, right: 4 })
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Refresh', sizeVp: 16.5, color: this.palette.inkSecondary })
               }
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+              .width(38)
+              .height(40)
+              .onClick(() => {
+                this.renderExited = false;
+                try {
+                  this.controller.refresh();
+                } catch (_err) {
+                  // ignore
+                }
+              })
 
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
-            }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .onClick(() => {
-              this.restartVerificationLoad();
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 17.5, color: this.palette.inkSecondary })
-            }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .onClick(() => {
-              this.requestVerifyDismiss();
-            })
-          }
-          .width('100%')
-          .height(48)
-          .padding({ left: 16, right: 6 })
-          .backgroundColor(this.verifyCardSurfaceHex())
-          .alignItems(VerticalAlign.Center)
-
-          // 常驻 2vp 进度槽，防止 WebView 加载时内容高度跳变（空闲时透明，避免粗横线）
-          Stack({ alignContent: Alignment.Top }) {
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-            if (this.progress > 0 && this.progress < 100) {
-              Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
-                .width('100%')
-                .height(2)
-                .color(this.palette.brandGold)
-                .backgroundColor(Color.Transparent)
-            }
-          }
-          .width('100%')
-          .height(2)
-
-          if (this.loopHintVisible) {
-            ChallengeLoopGuidanceNotice({
-              palette: this.palette,
-              compact: true,
-              onOpenGuideUrl: (guideUrl: string) => {
-                this.onOpenExternalGuide(guideUrl);
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'ExternalLink', sizeVp: 16.5, color: this.palette.inkSecondary })
               }
-            })
-          }
+              .width(38)
+              .height(40)
+              .onClick(() => {
+                this.onOpenInSystemBrowser(this.activeBrowseUrl());
+              })
 
-          if (this.activeWidgetBlockedHint().length > 0) {
-            Row({ space: 8 }) {
-              Text(this.activeWidgetBlockedHint())
-                .fontSize(11.5)
-                .fontColor(this.palette.inkSecondary)
-                .lineHeight(16)
-                .layoutWeight(1)
-              Text(this.canOfferForceDirectSwitch()
-                ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                : this.canOfferSmartEchSwitch()
-                  ? (this.switchingToSystemNetwork ? '切换中…' : '开启智能推荐')
-                  : '重新加载')
-                .fontSize(11.5)
-                .fontWeight(600)
-                .fontColor(this.palette.onAccent)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(12)
-                .backgroundColor(this.palette.brandGold)
-                .onClick(() => {
-                  if (this.canOfferForceDirectSwitch()) {
-                    this.switchToForceDirectAndReload();
-                  } else if (this.canOfferSmartEchSwitch()) {
-                    this.switchToSmartAutoAndReload();
-                  } else {
-                    this.restartVerificationLoad();
-                  }
-                })
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Close', sizeVp: 17.5, color: this.palette.inkSecondary })
+              }
+              .width(38)
+              .height(40)
+              .onClick(() => {
+                this.onClose();
+              })
             }
             .width('100%')
-            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
-            .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
-            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+            .height(44)
+            .padding({ left: 4, right: 6 })
             .alignItems(VerticalAlign.Center)
-          }
 
-          if (this.verifyCookieReady) {
+            Stack({ alignContent: Alignment.Top }) {
+              Divider().color(this.palette.hairline).strokeWidth(0.5)
+              if (this.progress > 0 && this.progress < 100) {
+                Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
+                  .width('100%')
+                  .height(2)
+                  .color(this.palette.brandGold)
+                  .backgroundColor(Color.Transparent)
+              }
+            }
+            .width('100%')
+            .height(2)
+
             Stack({ alignContent: Alignment.Center }) {
               this.buildWebContent()
-
-              if (this.circuitBroken) {
-                Column({ space: 10 }) {
-                  LinDoIcon({ name: 'AlertTriangle', sizeVp: 26, color: this.palette.brandGold })
-                  Text('安全验证连续被拒绝，已暂停自动重试')
-                    .fontSize(14)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkPrimary)
-                    .textAlign(TextAlign.Center)
-                  Text(
-                    this.circuitBreakerDetail.length > 0
-                      ? this.circuitBreakerDetail
-                      : '站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。'
-                  )
-                    .fontSize(12)
-                    .fontColor(this.palette.inkSecondary)
-                    .lineHeight(18)
-                    .textAlign(TextAlign.Center)
-                    .padding({ left: 18, right: 18 })
-                  Row({ space: 10 }) {
-                    Text('查看排查指南')
-                      .fontSize(12.5)
-                      .fontWeight(600)
-                      .fontColor(this.palette.accent)
-                      .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                      .borderRadius(14)
-                      .backgroundColor(withHexAlpha(this.palette.accent, '16'))
-                      .onClick(() => {
-                        this.onOpenExternalGuide(VERIFY_LOOP_GUIDE_URL);
-                      })
-                    if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
-                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.onAccent)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(12)
-                    .backgroundColor(this.palette.brandGold)
-                    .onClick(() => {
-                      this.switchToForceDirectAndReload();
-                    })
-                } else if (this.canOfferSystemSwitch()) {
-                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换为跟随系统网络并重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.onAccent)
-                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.brandGold)
-                        .onClick(() => {
-                          this.switchVerifyToSystemNetwork();
-                        })
-                    } else {
-                      Text('重新加载')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.onAccent)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.brandGold)
-                        .onClick(() => {
-                          this.restartVerificationLoad();
-                        })
-                    }
-                  }
-                  .padding({ top: 4 })
-                }
-                .width('100%')
-                .height('100%')
-                .padding(16)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .backgroundColor(this.verifyCardSurfaceHex())
-                .transition(this.gentleFadeTransition())
-              } else if (this.renderExited) {
+              if (this.renderExited) {
                 Column({ space: 10 }) {
                   LinDoIcon({ name: 'AlertTriangle', sizeVp: 26, color: this.palette.brandGold })
                   Text('页面渲染进程已中断')
                     .fontSize(14)
                     .fontWeight(600)
                     .fontColor(this.palette.inkPrimary)
-                    .textAlign(TextAlign.Center)
-                  Text('点击下方重新加载即可恢复当前验证页面。')
-                    .fontSize(12)
-                    .fontColor(this.palette.inkSecondary)
-                    .textAlign(TextAlign.Center)
                   Text('重新加载')
                     .fontSize(12.5)
                     .fontWeight(600)
@@ -2599,405 +1514,247 @@ export struct WebModalOverlay {
                 }
                 .width('100%')
                 .height('100%')
-                .padding(16)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(HorizontalAlign.Center)
-                .backgroundColor(this.verifyCardSurfaceHex())
-                .transition(this.gentleFadeTransition())
-              } else if (this.verifyNetworkErrorMsg.length > 0) {
-                Column({ space: 10 }) {
-                  LinDoIcon({ name: 'AlertTriangle', sizeVp: 26, color: this.palette.brandGold })
-                  Text(this.verifyNetworkErrorMsg)
-                    .fontSize(14)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkPrimary)
-                    .textAlign(TextAlign.Center)
-                    .lineHeight(20)
-                  if (!this.canOfferSmartEchSwitch()) {
-                    Text('如正在使用代理或 VPN，请确认节点可用后重试。')
-                      .fontSize(12)
-                      .fontColor(this.palette.inkSecondary)
-                      .lineHeight(18)
-                      .textAlign(TextAlign.Center)
-                      .padding({ left: 18, right: 18 })
-                  }
-                  Row({ space: 10 }) {
-                    if (this.canOfferForceDirectSwitch()) {
-                      Text('重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.inkSecondary)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.subtleSurface)
-                        .onClick(() => {
-                          this.restartVerificationLoad();
-                        })
-                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.onAccent)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.brandGold)
-                        .onClick(() => {
-                          this.switchToForceDirectAndReload();
-                        })
-                    } else if (this.canOfferSystemSwitch()) {
-                      Text('重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.inkSecondary)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.subtleSurface)
-                        .onClick(() => {
-                          this.restartVerificationLoad();
-                        })
-                      Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.accent)
-                        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(withHexAlpha(this.palette.accent, '16'))
-                        .onClick(() => {
-                          this.switchVerifyToSystemNetwork();
-                        })
-                    } else if (this.canOfferSmartEchSwitch()) {
-                      Text('重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.inkSecondary)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.subtleSurface)
-                        .onClick(() => {
-                          this.restartVerificationLoad();
-                        })
-                      Text(this.switchingToSystemNetwork ? '开启中…' : '开启智能推荐并重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.onAccent)
-                        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.brandGold)
-                        .onClick(() => {
-                          this.switchToSmartAutoAndReload();
-                        })
-                    } else {
-                      Text('重试')
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.onAccent)
-                        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
-                        .borderRadius(14)
-                        .backgroundColor(this.palette.brandGold)
-                        .onClick(() => {
-                          this.restartVerificationLoad();
-                        })
-                    }
-                  }
-                  .padding({ top: 4 })
-                }
-                .width('100%')
-                .height('100%')
-                .padding(16)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .backgroundColor(this.verifyCardSurfaceHex())
-                .transition(this.gentleFadeTransition())
+                .backgroundColor(this.palette.cardSurface)
               }
             }
             .width('100%')
             .layoutWeight(1)
-          } else {
-            Column({ space: 10 }) {
-              LoadingProgress().width(28).height(28).color(this.palette.brandGold)
-              Row({ space: 4 }) {
-                Text('正在准备安全验证环境')
-                  .fontSize(12.5)
-                  .fontColor(this.palette.inkSecondary)
-                LinDoWaveDots({
-                  colorHex: this.palette.inkSecondary,
-                  dotSizeVp: 3.5,
-                  enableAnimations: this.animEnabled()
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 520 })
+          .height('88%')
+          .padding({ bottom: this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp })
+          .backgroundColor(this.palette.cardSurface)
+          .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
+          .clip(true)
+          .border({
+            width: { top: 0.5, left: 0.5, right: 0.5 },
+            color: this.palette.isDark ? '#1AFFFFFF' : this.palette.hairline
+          })
+          .shadow({ radius: 22, color: '#40000000', offsetX: 0, offsetY: -6 })
+          .transition(this.compactSheetTransition())
+          .onClick(() => {
+            // absorb taps on sheet chrome
+          })
+        }
+        .width('100%')
+        .height('100%')
+      } else {
+        // 登录模式 & 官方生态浏览模式（全屏）
+        Column() {
+          Column() {
+            Row({ space: 2 }) {
+              if (this.mode === 'browse' && this.canGoBack) {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'ArrowLeft', sizeVp: 18, color: this.palette.inkPrimary })
+                }
+                .width(42)
+                .height(44)
+                .onClick(() => {
+                  try {
+                    this.controller.backward();
+                  } catch (_err) {
+                    // ignore
+                  }
                 })
               }
-              .alignItems(VerticalAlign.Center)
-            }
-            .width('100%')
-            .layoutWeight(1)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-          }
 
-          if (this.showRecoveryFooter()) {
-            Column({ space: 6 }) {
-              if (
-                EchGatewayBridge.hasVpnDetected() ||
-                EchGatewayBridge.hasSystemHttpProxyDetected() ||
-                EchGatewayBridge.isFakeIpDetected()
-              ) {
-                Text('验证无响应？请确认 linux.do 与 challenges.cloudflare.com 走同一节点')
-                  .fontSize(11)
-                  .fontColor(this.palette.inkTertiary)
-                  .width('100%')
-                  .lineHeight(15)
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Close', sizeVp: 18, color: this.palette.inkPrimary })
               }
-              Row({ space: 8 }) {
-                if (this.noChallengePrompted) {
-                  Text('返回原页面')
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.onAccent)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(12)
-                    .backgroundColor(this.palette.brandGold)
-                    .onClick(() => {
-                      this.stopProbeLoop();
-                      this.stopSlowTimer();
-                      this.releaseAllBridgeGates();
-                      this.onOriginReachedWithoutChallenge();
-                    })
-                } else {
-                  Text(this.canOfferSystemSwitch() ? '加载较慢？可切换系统网络或重试' : '加载较慢？可重试验证')
-                    .fontSize(12)
+              .width(44)
+              .height(44)
+              .onClick(() => {
+                this.onClose();
+              })
+
+              Column({ space: 1 }) {
+                Text(this.currentTitle.length > 0 ? this.currentTitle : this.title)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkPrimary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (this.statusHint.length > 0) {
+                  Text(this.statusHint)
+                    .fontSize(11)
                     .fontColor(this.palette.inkSecondary)
                     .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 4, right: 4 })
 
-                Blank()
-
-                if (this.canOfferForceDirectSwitch() && (this.challengeLooping || this.challengeWidgetBlocked || this.hasSystemTunnel())) {
-                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.onAccent)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(12)
-                    .backgroundColor(this.palette.brandGold)
-                    .onClick(() => {
-                      this.switchToForceDirectAndReload();
-                    })
-                } else if (this.canOfferSystemSwitch()) {
-                  Text(this.switchingToSystemNetwork ? '切换中…' : '切换系统网络')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.accent)
-                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                    .onClick(() => {
-                      this.switchVerifyToSystemNetwork();
-                    })
-                }
-
-                Text('重新加载')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.brandGold)
-                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                  .onClick(() => {
-                    this.restartVerificationLoad();
-                  })
-
-                Text(this.resettingEnv ? '重置中…' : '重置环境')
+              if (this.mode === 'login') {
+                Text(this.loginCompactScale ? '还原大小' : '适应屏幕')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.inkSecondary)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
                   .borderRadius(12)
                   .backgroundColor(this.palette.subtleSurface)
                   .onClick(() => {
-                    this.handleResetEnvironment();
+                    this.toggleLoginViewportScale();
                   })
               }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-            }
-            .width('100%')
-            .padding({ left: 14, right: 10, top: 8, bottom: 8 })
-            .backgroundColor(this.palette.isDark ? withHexAlpha(this.palette.tonalPill, '8C') : this.palette.subtleSurface)
-            .border({ width: { top: 0.5 }, color: this.palette.hairline })
-            .transition(this.gentleFadeTransition())
-          }
-        }
-        .width(Math.min(460, Math.max(260, this.windowWidthVp - 32)))
-        .height(this.loopHintVisible ? 520 : 460)
-        .constraintSize({ maxWidth: 460, maxHeight: '86%' })
-        .borderRadius(this.verifyCardCornerRadius())
-        .clip(true)
-        .backgroundColor(this.verifyCardSurfaceHex())
-        .border({ width: 0.5, color: this.palette.isDark ? '#14FFFFFF' : this.palette.hairline })
-        .shadow({ radius: this.palette.isDark ? 24 : 16, color: '#40000000', offsetX: 0, offsetY: 10 })
-        .opacity(this.presentVerifyCard ? 1.0 : 0.01)
-        .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.None)
-        .transition(this.verifyCardTransition())
-        .onClick(() => {
-          // absorb taps on card chrome so scrim does not dismiss
-        })
 
-        if (!this.presentVerifyCard) {
-          Row({ space: 10 }) {
-            LoadingProgress().width(16).height(16).color(this.palette.brandGold)
-            Text('正在连接站点…')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.inkPrimary)
-              .layoutWeight(1)
-            Text('展开')
-              .fontSize(12.5)
-              .fontWeight(600)
-              .fontColor(this.palette.brandGold)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .onClick(() => {
-                this.revealVerifyCardNow();
-              })
-            Text('关闭')
-              .fontSize(12.5)
-              .fontColor(this.palette.inkSecondary)
-              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-              .onClick(() => {
-                this.requestVerifyDismiss();
-              })
-          }
-          .width(Math.min(360, Math.max(240, this.windowWidthVp - 32)))
-          .padding({ left: 14, right: 10, top: 10, bottom: 10 })
-          .borderRadius(16)
-          .backgroundColor(this.verifyCardSurfaceHex())
-          .border({ width: 0.5, color: this.palette.hairline })
-          .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 6 })
-          .position({ x: '50%', y: '100%' })
-          .markAnchor({ x: '50%', y: 76 + this.bottomAvoidVp })
-          .alignItems(VerticalAlign.Center)
-        }
-      }
-      .width('100%')
-      .height('100%')
-      .hitTestBehavior(this.presentVerifyCard ? HitTestMode.Default : HitTestMode.Transparent)
-    } else if (this.mode === 'browse' && this.compactSheet) {
-      // v1.1.59 紧凑半屏内嵌页（88% 高、顶部圆角 20vp、适配 LDC 红包 / CDK / 社区小应用）
-      Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(this.palette.isDark ? '#8A000000' : '#59000000')
-          .onClick(() => {
-            this.onClose();
-          })
-
-        Column({ space: 0 }) {
-          Row() {
-            Column()
-              .width(36)
-              .height(4)
-              .borderRadius(2)
-              .backgroundColor(withHexAlpha(this.palette.inkTertiary, '55'))
-          }
-          .width('100%')
-          .padding({ top: 8, bottom: 2 })
-          .justifyContent(FlexAlign.Center)
-
-          Row({ space: 2 }) {
-            if (this.canGoBack) {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'ArrowLeft', sizeVp: 17.5, color: this.palette.inkPrimary })
+              if (this.mode === 'login' && this.keyboardHeightVp > 0) {
+                Text('收起键盘')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.brandGold)
+                  .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+                  .onClick(() => {
+                    this.dismissLoginKeyboard();
+                  })
               }
-              .width(38)
-              .height(40)
+
+              if (this.mode === 'browse') {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'ExternalLink', sizeVp: 17, color: this.palette.inkSecondary })
+                }
+                .width(42)
+                .height(44)
+                .onClick(() => {
+                  this.onOpenInSystemBrowser(this.activeBrowseUrl());
+                })
+              }
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
+              }
+              .width(44)
+              .height(44)
               .onClick(() => {
+                this.renderExited = false;
                 try {
-                  this.controller.backward();
+                  this.controller.refresh();
                 } catch (_err) {
                   // ignore
                 }
               })
             }
+            .width('100%')
+            .height(48)
+            .padding({ left: 4, right: 4 })
+            .alignItems(VerticalAlign.Center)
 
-            Column({ space: 1 }) {
-              Text(this.currentTitle.length > 0 ? this.currentTitle : this.title)
-                .fontSize(14)
-                .fontWeight(600)
-                .fontColor(this.palette.inkPrimary)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.statusHint.length > 0) {
-                Text(this.statusHint)
-                  .fontSize(10.5)
+            Stack({ alignContent: Alignment.Top }) {
+              Divider().color(this.palette.hairline).strokeWidth(0.5)
+              if (this.progress > 0 && this.progress < 100) {
+                Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
+                  .width('100%')
+                  .height(2)
+                  .color(this.palette.brandGold)
+                  .backgroundColor(Color.Transparent)
+              }
+            }
+            .width('100%')
+            .height(2)
+
+            if (this.activeWidgetBlockedHint().length > 0) {
+              Row({ space: 8 }) {
+                Text(this.activeWidgetBlockedHint())
+                  .fontSize(11.5)
                   .fontColor(this.palette.inkSecondary)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .lineHeight(16)
+                  .layoutWeight(1)
+                Text(this.canOfferForceDirectSwitch()
+                  ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
+                  : (this.canOfferSmartEchSwitch()
+                    ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
+                    : '重新加载'))
+                  .fontSize(11.5)
+                  .fontWeight(600)
+                  .fontColor(this.palette.onAccent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(12)
+                  .backgroundColor(this.palette.brandGold)
+                  .onClick(() => {
+                    if (this.canOfferForceDirectSwitch()) {
+                      this.switchToForceDirectAndReload();
+                    } else if (this.canOfferSmartEchSwitch()) {
+                      this.switchToSmartAutoAndReload();
+                    } else {
+                      try {
+                        this.challengeWidgetBlocked = false;
+                        this.challengeLooping = false;
+                        this.controller.refresh();
+                      } catch (_err) {
+                        // ignore
+                      }
+                    }
+                  })
               }
+              .width('100%')
+              .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+              .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
+              .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+              .alignItems(VerticalAlign.Center)
             }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-            .padding({ left: this.canGoBack ? 2 : 12, right: 4 })
 
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Refresh', sizeVp: 16.5, color: this.palette.inkSecondary })
-            }
-            .width(38)
-            .height(40)
-            .onClick(() => {
-              this.renderExited = false;
-              try {
-                this.controller.refresh();
-              } catch (_err) {
-                // ignore
+            if (this.mode === 'login' && (this.loginSlowHintVisible || this.loginRetryConfirmVisible)) {
+              Row({ space: 8 }) {
+                Text(
+                  this.loginRetryConfirmVisible
+                    ? '已完成登录但暂未同步？可手动重新确认。'
+                    : '正在加载登录页。也可以返回选择扫码登录。'
+                )
+                  .fontSize(12)
+                  .fontColor(this.palette.inkSecondary)
+                  .layoutWeight(1)
+                  .maxLines(2)
+                if (this.loginRetryConfirmVisible) {
+                  Text('重新确认登录')
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette.onAccent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(12)
+                    .backgroundColor(this.palette.brandGold)
+                    .onClick(() => {
+                      this.retryLoginConfirmNow();
+                    })
+                } else {
+                  Text('返回')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.brandGold)
+                    .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                    .onClick(() => {
+                      this.onClose();
+                    })
+                }
               }
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'ExternalLink', sizeVp: 16.5, color: this.palette.inkSecondary })
+              .width('100%')
+              .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+              .backgroundColor(this.palette.subtleSurface)
+              .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+              .alignItems(VerticalAlign.Center)
             }
-            .width(38)
-            .height(40)
-            .onClick(() => {
-              this.onOpenInSystemBrowser(this.activeBrowseUrl());
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 17.5, color: this.palette.inkSecondary })
-            }
-            .width(38)
-            .height(40)
-            .onClick(() => {
-              this.onClose();
-            })
           }
           .width('100%')
-          .height(44)
-          .padding({ left: 4, right: 6 })
-          .alignItems(VerticalAlign.Center)
-
-          Stack({ alignContent: Alignment.Top }) {
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-            if (this.progress > 0 && this.progress < 100) {
-              Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
-                .width('100%')
-                .height(2)
-                .color(this.palette.brandGold)
-                .backgroundColor(Color.Transparent)
-            }
-          }
-          .width('100%')
-          .height(2)
+          .padding({ top: this.topAvoidVp })
+          .backgroundColor(this.palette.cardSurface)
 
           Stack({ alignContent: Alignment.Center }) {
             this.buildWebContent()
             if (this.renderExited) {
               Column({ space: 10 }) {
-                LinDoIcon({ name: 'AlertTriangle', sizeVp: 26, color: this.palette.brandGold })
+                LinDoIcon({ name: 'AlertTriangle', sizeVp: 28, color: this.palette.brandGold })
                 Text('页面渲染进程已中断')
-                  .fontSize(14)
+                  .fontSize(14.5)
                   .fontWeight(600)
                   .fontColor(this.palette.inkPrimary)
                 Text('重新加载')
-                  .fontSize(12.5)
+                  .fontSize(13)
                   .fontWeight(600)
                   .fontColor(this.palette.onAccent)
-                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                  .borderRadius(14)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(16)
                   .backgroundColor(this.palette.brandGold)
                   .onClick(() => {
                     this.reloadAfterRenderExit();
@@ -3014,262 +1771,14 @@ export struct WebModalOverlay {
           .layoutWeight(1)
         }
         .width('100%')
-        .constraintSize({ maxWidth: 520 })
-        .height('88%')
+        .height('100%')
         .padding({ bottom: this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp })
         .backgroundColor(this.palette.cardSurface)
-        .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
-        .clip(true)
-        .border({
-          width: { top: 0.5, left: 0.5, right: 0.5 },
-          color: this.palette.isDark ? '#1AFFFFFF' : this.palette.hairline
-        })
-        .shadow({ radius: 22, color: '#40000000', offsetX: 0, offsetY: -6 })
-        .transition(this.compactSheetTransition())
-        .onClick(() => {
-          // absorb taps on sheet chrome
-        })
       }
-      .width('100%')
-      .height('100%')
-    } else {
-      // 登录模式 & 官方生态浏览模式（全屏）
-      Column() {
-        Column() {
-          Row({ space: 2 }) {
-            if (this.mode === 'browse' && this.canGoBack) {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'ArrowLeft', sizeVp: 18, color: this.palette.inkPrimary })
-              }
-              .width(42)
-              .height(44)
-              .onClick(() => {
-                try {
-                  this.controller.backward();
-                } catch (_err) {
-                  // ignore
-                }
-              })
-            }
 
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 18, color: this.palette.inkPrimary })
-            }
-            .width(44)
-            .height(44)
-            .onClick(() => {
-              this.onClose();
-            })
-
-            Column({ space: 1 }) {
-              Text(this.currentTitle.length > 0 ? this.currentTitle : this.title)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkPrimary)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.statusHint.length > 0) {
-                Text(this.statusHint)
-                  .fontSize(11)
-                  .fontColor(this.palette.inkSecondary)
-                  .maxLines(1)
-              }
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-            .padding({ left: 4, right: 4 })
-
-            if (this.mode === 'login') {
-              Text(this.loginCompactScale ? '还原大小' : '适应屏幕')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkSecondary)
-                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                .borderRadius(12)
-                .backgroundColor(this.palette.subtleSurface)
-                .onClick(() => {
-                  this.toggleLoginViewportScale();
-                })
-            }
-
-            if (this.mode === 'login' && this.keyboardHeightVp > 0) {
-              Text('收起键盘')
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.brandGold)
-                .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-                .onClick(() => {
-                  this.dismissLoginKeyboard();
-                })
-            }
-
-            if (this.mode === 'browse') {
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'ExternalLink', sizeVp: 17, color: this.palette.inkSecondary })
-              }
-              .width(42)
-              .height(44)
-              .onClick(() => {
-                this.onOpenInSystemBrowser(this.activeBrowseUrl());
-              })
-            }
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
-            }
-            .width(44)
-            .height(44)
-            .onClick(() => {
-              this.renderExited = false;
-              try {
-                this.controller.refresh();
-              } catch (_err) {
-                // ignore
-              }
-            })
-          }
-          .width('100%')
-          .height(48)
-          .padding({ left: 4, right: 4 })
-          .alignItems(VerticalAlign.Center)
-
-          Stack({ alignContent: Alignment.Top }) {
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-            if (this.progress > 0 && this.progress < 100) {
-              Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
-                .width('100%')
-                .height(2)
-                .color(this.palette.brandGold)
-                .backgroundColor(Color.Transparent)
-            }
-          }
-          .width('100%')
-          .height(2)
-
-          if (this.activeWidgetBlockedHint().length > 0) {
-            Row({ space: 8 }) {
-              Text(this.activeWidgetBlockedHint())
-                .fontSize(11.5)
-                .fontColor(this.palette.inkSecondary)
-                .lineHeight(16)
-                .layoutWeight(1)
-              Text(this.canOfferForceDirectSwitch()
-                ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                : (this.canOfferSmartEchSwitch()
-                  ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
-                  : '重新加载'))
-                .fontSize(11.5)
-                .fontWeight(600)
-                .fontColor(this.palette.onAccent)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(12)
-                .backgroundColor(this.palette.brandGold)
-                .onClick(() => {
-                  if (this.canOfferForceDirectSwitch()) {
-                    this.switchToForceDirectAndReload();
-                  } else if (this.canOfferSmartEchSwitch()) {
-                    this.switchToSmartAutoAndReload();
-                  } else {
-                    try {
-                      this.challengeWidgetBlocked = false;
-                      this.challengeLooping = false;
-                      this.controller.refresh();
-                    } catch (_err) {
-                      // ignore
-                    }
-                  }
-                })
-            }
-            .width('100%')
-            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-            .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
-            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
-            .alignItems(VerticalAlign.Center)
-          }
-
-          if (this.mode === 'login' && (this.loginSlowHintVisible || this.loginRetryConfirmVisible)) {
-            Row({ space: 8 }) {
-              Text(
-                this.loginRetryConfirmVisible
-                  ? '已完成登录但暂未同步？可手动重新确认。'
-                  : '正在加载登录页。也可以返回选择扫码登录。'
-              )
-                .fontSize(12)
-                .fontColor(this.palette.inkSecondary)
-                .layoutWeight(1)
-                .maxLines(2)
-              if (this.loginRetryConfirmVisible) {
-                Text('重新确认登录')
-                  .fontSize(12)
-                  .fontWeight(600)
-                  .fontColor(this.palette.onAccent)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(12)
-                  .backgroundColor(this.palette.brandGold)
-                  .onClick(() => {
-                    this.retryLoginConfirmNow();
-                  })
-              } else {
-                Text('返回')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.brandGold)
-                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                  .onClick(() => {
-                    this.onClose();
-                  })
-              }
-            }
-            .width('100%')
-            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-            .backgroundColor(this.palette.subtleSurface)
-            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
-            .alignItems(VerticalAlign.Center)
-          }
-        }
-        .width('100%')
-        .padding({ top: this.topAvoidVp })
-        .backgroundColor(this.palette.cardSurface)
-
-        Stack({ alignContent: Alignment.Center }) {
-          this.buildWebContent()
-          if (this.renderExited) {
-            Column({ space: 10 }) {
-              LinDoIcon({ name: 'AlertTriangle', sizeVp: 28, color: this.palette.brandGold })
-              Text('页面渲染进程已中断')
-                .fontSize(14.5)
-                .fontWeight(600)
-                .fontColor(this.palette.inkPrimary)
-              Text('重新加载')
-                .fontSize(13)
-                .fontWeight(600)
-                .fontColor(this.palette.onAccent)
-                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                .borderRadius(16)
-                .backgroundColor(this.palette.brandGold)
-                .onClick(() => {
-                  this.reloadAfterRenderExit();
-                })
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .backgroundColor(this.palette.cardSurface)
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
+      if (this.jsPromptVisible) {
+        this.renderJsPromptOverlay()
       }
-      .width('100%')
-      .height('100%')
-      .padding({ bottom: this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp })
-      .backgroundColor(this.palette.cardSurface)
-    }
-
-    if (this.jsPromptVisible) {
-      this.renderJsPromptOverlay()
-    }
     }
     .width('100%')
     .height('100%')

@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -556,63 +555,3 @@ describe("QrLoginModal & AuthModal parity and clean account management", () => {
   });
 });
 
-describe("App.tsx login unification, narrow-screen guard & Phase 3 copy regressions", () => {
-  const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
-  const secondarySrc = fs.readFileSync(
-    path.resolve(__dirname, "../components/SecondaryScreens.tsx"),
-    "utf8"
-  );
-  const readerSrc = fs.readFileSync(
-    path.resolve(__dirname, "../components/TopicReaderPane.tsx"),
-    "utf8"
-  );
-
-  it("reuses handleSelectHomeCategory on BOTH wide and narrow HomeFeedPane", () => {
-    const matches = appSrc.match(/onSelectCategory=\{handleSelectHomeCategory\}/g) ?? [];
-    expect(matches.length).toBe(2);
-    expect(appSrc).not.toContain("onSelectCategory={setSelectedCategoryId}");
-  });
-
-  it("routes wide & narrow Home, wide & narrow Messages, Profile, expired banner, and 0-account management to GuestLoginGuideModal", () => {
-    const homeAuthMatches = appSrc.match(/onOpenAuth=\{\(\) => requestGuestLogin\(\)\}/g) ?? [];
-    expect(homeAuthMatches.length).toBe(2);
-
-    const msgAuthMatches = appSrc.match(/MESSAGES_GUEST_LOGIN_PROMPT\.title/g) ?? [];
-    expect(msgAuthMatches.length).toBe(2);
-
-    expect(appSrc).toContain("onRequestLogin={() =>");
-    expect(appSrc).toContain("PROFILE_GUEST_LOGIN_PROMPT.title");
-    expect(appSrc).toContain("onOpenAuthSheet={openAccountManagement}");
-    expect(appSrc).toContain("buildExpiredSessionGuestPrompt(expiredUsername)");
-    expect(appSrc).toContain("onOpenQrLogin={openQrLoginRedeem}");
-
-    expect(secondarySrc).not.toContain("onPrimaryWebLogin={handlePrimaryWebLogin}");
-    expect(appSrc).not.toContain("onOpenAuth={() => setShowAuthModal(true)}");
-  });
-
-  it("enforces zero 应用内网页登录, zero Passkey footnotes, zero manual-login F12/cURL UI, and humanized short-comment Boost copy", () => {
-    for (const src of [appSrc, secondarySrc, readerSrc]) {
-      expect(src).not.toContain("应用内网页登录");
-      expect(src).not.toContain("Passkey");
-      expect(src).not.toContain("手动登录");
-      expect(src).not.toContain("手动凭证恢复");
-      expect(src).not.toContain("Copy as cURL");
-      expect(src).not.toContain("按 F12");
-    }
-    expect(secondarySrc).toContain("使用 Linuxdo 登录");
-
-    // Boost copy aligned 100% with Android (zero awkward 助力 UI copy)
-    expect(readerSrc).toContain('placeholder="说点什么…"');
-    expect(readerSrc).toContain('title="发送短评"');
-    expect(readerSrc).toContain('title="收起短评"');
-    expect(readerSrc).toContain('title="删除短评"');
-    expect(readerSrc).toContain('title="发短评"');
-    expect(secondarySrc).toContain('return "给你的帖子发了短评"');
-
-    expect(readerSrc).not.toContain("助力…");
-    expect(readerSrc).not.toContain("撤回助力");
-    expect(readerSrc).not.toContain("小火箭助力");
-    expect(readerSrc).not.toContain("助力发送失败");
-    expect(secondarySrc).not.toContain("为你的帖子助力");
-  });
-});

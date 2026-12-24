@@ -979,7 +979,10 @@ internal fun TopicReaderTargetAndHistoryEffects(
         (targetPostNumber == null || (targetPostNumber <= 1 && !targetPostFooter) || jumpedToTargetFloor)
     val pendingFloorSlot = remember(topicId) { IntArray(1) }
     LaunchedEffect(topicId, canPersistReadingFloor, readerListState, floorByPostId, posts.firstOrNull()?.postNumber) {
-        if (!canPersistReadingFloor) return@LaunchedEffect
+        if (!canPersistReadingFloor) {
+            pendingFloorSlot[0] = 0
+            return@LaunchedEffect
+        }
         val firstLoadedFloor = posts.firstOrNull()?.postNumber
         snapshotFlow {
             val layout = readerListState.layoutInfo

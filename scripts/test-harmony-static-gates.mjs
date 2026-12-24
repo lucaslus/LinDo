@@ -1,4 +1,4 @@
-#!/Applications/DevEco-Studio.app/Contents/tools/node/bin/node
+#!/usr/bin/env node
 'use strict';
 
 /**
@@ -29,9 +29,18 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const HARMONY_APP_DIR = path.join(ROOT_DIR, 'harmony-app');
 const REPORT_DIR = path.join(HARMONY_APP_DIR, 'build/device-free-report');
 
-const NODE_BIN = '/Applications/DevEco-Studio.app/Contents/tools/node/bin/node';
-const CODELINTER_CLI = '/Applications/DevEco-Studio.app/Contents/plugins/codelinter/run/index.js';
-const DEVECO_SDK_HOME = '/Applications/DevEco-Studio.app/Contents/sdk';
+const DEVECO_CONTENTS_DIR = process.env.DEVECO_HOME
+  ? (fs.existsSync(path.join(process.env.DEVECO_HOME, 'Contents'))
+    ? path.join(process.env.DEVECO_HOME, 'Contents')
+    : process.env.DEVECO_HOME)
+  : '/Applications/DevEco-Studio.app/Contents';
+const NODE_BIN = fs.existsSync(path.join(DEVECO_CONTENTS_DIR, 'tools/node/bin/node'))
+  ? path.join(DEVECO_CONTENTS_DIR, 'tools/node/bin/node')
+  : process.execPath;
+const HVIGORW_BIN = path.join(DEVECO_CONTENTS_DIR, 'tools/hvigor/bin/hvigorw');
+const CODELINTER_CLI = path.join(DEVECO_CONTENTS_DIR, 'plugins/codelinter/run/index.js');
+const DEVECO_SDK_HOME = process.env.DEVECO_SDK_HOME || path.join(DEVECO_CONTENTS_DIR, 'sdk');
+const SKIP_ARKTS_COMPILE = process.argv.includes('--skip-arkts-compile');
 
 const FAULT_INJECT = process.env.LINDO_FAULT_INJECT || '';
 
@@ -208,6 +217,9 @@ function verifySourceAndElfBinaries() {
   assert(Boolean(appJson?.app?.bundleName), 'AppScope/app.json5 missing app.bundleName');
   assert(Boolean(moduleJson?.module?.name), 'entry/src/main/module.json5 missing module.name');
 
+  const hvigorConfigPath = path.join(HARMONY_APP_DIR, 'hvigor/hvigor-config.json5');
+  assert(fs.existsSync(hvigorConfigPath), 'Missing harmony-app/hvigor/hvigor-config.json5');
+
   const requiredRawfiles = [
     'entry/src/main/resources/rawfile/login-frame-layout.js',
     'entry/src/main/resources/rawfile/visible-forum-page.js',
@@ -278,10 +290,94 @@ function verifySourceAndElfBinaries() {
     });
   }
 
+  const requiredMediaAssets = [
+    'background.png',
+    'foreground.png',
+    'layered_image.json',
+    'lindo_mark.png',
+    'lindo_mascot_greeting.png',
+    'lindo_mascot_reading.png',
+    'lindo_mascot_rest.png',
+    'lindo_mascot_retry.png',
+    'lindo_mascot_success.png',
+    'lindo_mascot_waiting.png',
+    'linuxdo_mark.svg',
+    'mascot_expr_happy.svg',
+    'mascot_expr_sleepy.svg',
+    'mascot_expr_surprised.svg',
+    'mascot_expr_wink.svg',
+    'startIcon.png',
+  ];
+  const mediaDir = path.join(HARMONY_APP_DIR, 'entry/src/main/resources/base/media');
+  for (const asset of requiredMediaAssets) {
+    const assetPath = path.join(mediaDir, asset);
+    if (!fs.existsSync(assetPath) || fs.statSync(assetPath).size <= 0) {
+      throw new Error(
+        `Missing generated Harmony media resource: entry/src/main/resources/base/media/${asset} (run python3 scripts/sync-harmony-assets.py)`
+      );
+    }
+  }
+
+  const requiredAppScopeMediaAssets = [
+    'app_layered_image.json',
+    'background.png',
+    'foreground.png',
+    'icon_fg_classic.png',
+    'icon_fg_official.png',
+    'launcher_classic_system.json',
+  ];
+  const appScopeMediaDir = path.join(HARMONY_APP_DIR, 'AppScope/resources/base/media');
+  for (const asset of requiredAppScopeMediaAssets) {
+    const assetPath = path.join(appScopeMediaDir, asset);
+    if (!fs.existsSync(assetPath) || fs.statSync(assetPath).size <= 0) {
+      throw new Error(
+        `Missing generated Harmony AppScope media resource: AppScope/resources/base/media/${asset} (run python3 scripts/sync-harmony-assets.py)`
+      );
+    }
+  }
+
   return {
     mode: 'apptest_source_and_elf',
     rawfilesVerified: requiredRawfiles.length,
+    mediaAssetsVerified: requiredMediaAssets.length + requiredAppScopeMediaAssets.length,
     elfBinaries: elfResults,
+  };
+}
+
+function runDevEcoArkTsCompile() {
+  if (SKIP_ARKTS_COMPILE || FAULT_INJECT === 'layer5_elf') {
+    return { executed: false, skipped: true };
+  }
+  if (!fs.existsSync(HVIGORW_BIN)) {
+    throw new Error(`DevEco hvigorw not found at ${HVIGORW_BIN}; real ArkTS compile gate requires DevEco Studio`);
+  }
+  const t0 = Date.now();
+  const proc = spawnSync(
+    HVIGORW_BIN,
+    ['--mode', 'module', '-p', 'module=entry@default', '-p', 'product=default', 'default@CompileArkTS', '--no-daemon'],
+    {
+      cwd: HARMONY_APP_DIR,
+      env: {
+        ...process.env,
+        DEVECO_SDK_HOME,
+        PATH: `${path.dirname(NODE_BIN)}:${path.dirname(HVIGORW_BIN)}:${process.env.PATH || ''}`,
+      },
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 180_000,
+    }
+  );
+  const combined = `${proc.stdout || ''}\n${proc.stderr || ''}`;
+  const durationMs = Date.now() - t0;
+  if (proc.status !== 0 || /COMPILE RESULT:FAIL/i.test(combined)) {
+    const tail = combined.trim().split('\n').slice(-40).join('\n');
+    throw new Error(`DevEco default@CompileArkTS failed (exit=${proc.status}, ${durationMs}ms):\n${tail}`);
+  }
+  const summaryMatch = combined.match(/COMPILE RESULT:[^\n]+/);
+  return {
+    executed: true,
+    durationMs,
+    summary: summaryMatch ? summaryMatch[0].trim() : 'BUILD SUCCESSFUL',
   };
 }
 
@@ -289,6 +385,7 @@ function main() {
   const t0 = Date.now();
   const elfCheck = verifySourceAndElfBinaries();
   const apiAudit = runApiAndPermissionAudit();
+  const arkTsCompile = runDevEcoArkTsCompile();
   const codeLinter = FAULT_INJECT === 'layer5_elf'
     ? { executed: false, skippedForFastFaultTest: true }
     : runCodeLinter();
@@ -297,6 +394,7 @@ function main() {
     layer: 'layer5_static_and_binary_gates',
     generatedAt: new Date().toISOString(),
     durationMs: Date.now() - t0,
+    arkTsCompile,
     codeLinter,
     apiAndPermissionAudit: apiAudit,
     hapAndElfGate: elfCheck,
@@ -310,6 +408,7 @@ function main() {
   console.log(
     `OK: Layer 5 Static & ELF Gates passed (mode=${elfCheck.mode}, ELF=${elfCheck.elfBinaries.length}, ` +
     `rawfiles=${elfCheck.rawfilesVerified}/3, API>=20 guards=${apiAudit.highApiChecks.length}, ` +
+    `ArkTS=${arkTsCompile.executed ? arkTsCompile.summary : 'skipped'}, ` +
     `CodeLinter prodErrors=${codeLinter.prodErrors ?? 'skipped'} warnings=${codeLinter.prodWarnings ?? 'skipped'}) (${summary.durationMs}ms)`
   );
 }

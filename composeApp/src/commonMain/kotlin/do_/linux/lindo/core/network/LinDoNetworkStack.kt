@@ -631,99 +631,7 @@ internal fun ingestSetCookieHeader(rawSetCookie: String, domain: String = "linux
  * - Navigation-epoch completion gate: track main-frame HTTP/challenge errors by epoch rather than brittle exact URL equality.
  */
 internal object AndroidVerificationEnginePolicy {
-    const val UNKNOWN_PAGE_WAIT_MS = 6_000L
-    fun shouldExpandVerification(elapsedMs: Long, challenged: Boolean, settling: Boolean): Boolean =
-        !settling && elapsedMs >= if (challenged) 1_200L else UNKNOWN_PAGE_WAIT_MS
-
     const val DEFAULT_FORUM_URL: String = "https://linux.do/"
-    const val CHALLENGE_FALLBACK_URL: String = "https://linux.do/challenge"
-    const val POST_CHALLENGE_SETTLE_WINDOW_MS: Long = 1_250L
-    const val POST_CHALLENGE_SETTLE_MAX_BUDGET_MS: Long = 2_500L
-    // Only an ambiguous /challenge 404 has to wait for independent proof.
-    const val POST_CHALLENGE_SETTLE_404_BUDGET_MS: Long = 8_000L
-    const val POST_CHALLENGE_SETTLE_POLL_MS: Long = 250L
-
-    /**
-     * Post-challenge `cf_clearance` settle tracker (modeled on CFluxDo `CfVerificationRound`):
-     * after a Cloudflare challenge transitions back to the forum/origin, Cloudflare may issue or
-     * rotate the final `cf_clearance` during the final navigation tick. Waiting until a non-empty
-     * clearance stays unchanged for [settleWindowMs] (capped at [maxBudgetMs]) avoids closing and
-     * destroying the verification WebView on a transient/unflushed ticket.
-     */
-    class ClearanceSettleTracker(
-        initialClearances: Set<String>,
-        private val startedAtMs: Long,
-        settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
-        private val maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
-    ) {
-        constructor(
-            initialClearance: String?,
-            startedAtMs: Long,
-            settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
-            maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
-        ) : this(
-            initialClearances = initialClearance?.trim()?.takeIf { it.isNotEmpty() }?.let(::setOf) ?: emptySet(),
-            startedAtMs = startedAtMs,
-            settleWindowMs = settleWindowMs,
-            maxBudgetMs = maxBudgetMs
-        )
-
-        private val handleId: Long = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
-            "ug_settle_create",
-            buildJsonObject {
-                put("initialClearances", buildJsonArray { initialClearances.forEach { add(JsonPrimitive(it)) } })
-                put("startedAtMs", startedAtMs)
-                put("settleWindowMs", settleWindowMs)
-                put("maxBudgetMs", maxBudgetMs)
-            }
-        )
-        var settledClearance: String? = null
-            private set
-
-        fun evaluate(observedClearance: String?, nowMs: Long): Boolean =
-            evaluateAll(listOfNotNull(observedClearance), nowMs)
-
-        fun evaluateAll(observedClearances: List<String>, nowMs: Long): Boolean {
-            if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-                settledClearance = null
-                return (nowMs - startedAtMs) >= maxBudgetMs
-            }
-            val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
-                "ug_settle_evaluate",
-                buildJsonObject {
-                    put("handle", handleId)
-                    put("observedClearances", buildJsonArray { observedClearances.forEach { add(JsonPrimitive(it)) } })
-                    put("nowMs", nowMs)
-                }
-            )
-            settledClearance = res["settledClearance"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
-            return res["done"]?.jsonPrimitive?.booleanOrNull ?: ((nowMs - startedAtMs) >= maxBudgetMs)
-        }
-
-        fun close() {
-            if (handleId > 0L) {
-                runCatching {
-                    do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
-                        "ug_settle_destroy",
-                        buildJsonObject { put("handle", handleId) }
-                    )
-                }
-            }
-        }
-    }
-
-    enum class ForumDocumentVerificationDecision {
-        COMPLETE,
-        WAIT_FOR_PAGE_FINISH,
-        ESCALATE_TO_CHALLENGE_ROUTE,
-        ORIGIN_REACHED_WITHOUT_CHALLENGE
-    }
-
-    enum class ChallengeRouteResponseDecision {
-        IGNORE,
-        COMPLETE,
-        ORIGIN_REACHED_WITHOUT_CHALLENGE
-    }
 
     data class ClearanceHygieneReport(
         val rawValueCount: Int,
@@ -735,7 +643,7 @@ internal object AndroidVerificationEnginePolicy {
         val expirySpecs: List<Pair<String, String>>
     )
 
-    fun resolveVerificationStartUrl(verifyPageUrl: String?): String {
+    private fun resolveVerificationStartUrl(verifyPageUrl: String?): String {
         val raw = verifyPageUrl?.trim().orEmpty().substringBefore('#')
         if (raw.isEmpty()) return DEFAULT_FORUM_URL
         val parsed = runCatching { java.net.URI(raw) }.getOrNull() ?: return DEFAULT_FORUM_URL
@@ -745,30 +653,6 @@ internal object AndroidVerificationEnginePolicy {
         val path = parsed.rawPath.orEmpty().trimEnd('/')
         if (path.equals("/challenge", ignoreCase = true)) return DEFAULT_FORUM_URL
         return raw
-    }
-
-    /**
-     * When visible verification targets the generic forum root (`https://linux.do/`) because an API
-     * write, upload, or CSRF fetch received a hard `403/503` Cloudflare challenge (NOT a soft 429 and
-     * NOT a VPN-switched read recheck), loading `https://linux.do/` first with the already-rejected
-     * `cf_clearance` wastes 3–5 seconds rendering the Discourse homepage before deterministically
-     * purging `cf_clearance` and redirecting to `https://linux.do/challenge`.
-     *
-     * Purging the hard-challenged `cf_clearance` upfront and starting directly at `/challenge`
-     * eliminates the double-page flash while keeping specific topic URLs (`/t/123`) and soft-429 /
-     * VPN-change read probes on their non-destructive origin path.
-     */
-    fun shouldStartDirectlyAtChallengeRoute(
-        forumUrl: String,
-        currentClearances: Set<String>,
-        isHardChallenged: (String) -> Boolean,
-        hasUnresolvedWriteChallenge: Boolean,
-        shouldRecheckReadAfterVpnChange: Boolean,
-        hasUnresolvedTimingsChallenge: Boolean = false
-    ): Boolean {
-        if (forumUrl != DEFAULT_FORUM_URL || shouldRecheckReadAfterVpnChange) return false
-        if (currentClearances.isNotEmpty() && currentClearances.all(isHardChallenged)) return true
-        return currentClearances.isEmpty() && (hasUnresolvedWriteChallenge || hasUnresolvedTimingsChallenge)
     }
 
     private val canonicalTopicVerifyPath = Regex("""^/t/topic/(\d+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
@@ -784,58 +668,6 @@ internal object AndroidVerificationEnginePolicy {
         val topicId = canonicalTopicVerifyPath.matchEntire(parsed.rawPath.orEmpty())?.groupValues?.get(1)
         return if (topicId != null) "https://linux.do/t/$topicId" else resolved
     }
-
-    fun isChallengeFallbackUrl(url: String?): Boolean {
-        val raw = url?.trim().orEmpty().substringBefore('#')
-        if (raw.isEmpty()) return false
-        val parsed = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        if (!parsed.host.equals("linux.do", ignoreCase = true)) return false
-        if (parsed.port != -1 && parsed.port != 443) return false
-        val path = parsed.rawPath.orEmpty().trimEnd('/')
-        return path.equals("/challenge", ignoreCase = true)
-    }
-
-    /**
-     * When visible verification targets a sub-path (e.g. a restricted or deleted topic `/t/3304843`) and
-     * Discourse origin returns a non-challenge HTTP 403/404/410 after Cloudflare lets the request through,
-     * redirect once to the forum root so verification still completes only on a genuine 200 OK Discourse document.
-     *
-     * Explicitly excludes `/challenge` so a non-challenge 404 on `/challenge` can never loop back to `/`.
-     */
-    fun shouldFallbackSubpathHttpErrorToForumRoot(
-        url: String?,
-        statusCode: Int,
-        challenged: Boolean,
-        alreadyFallbackAttempted: Boolean
-    ): Boolean {
-        if (alreadyFallbackAttempted || challenged || statusCode !in setOf(403, 404, 410)) return false
-        val raw = url?.trim().orEmpty().substringBefore('#')
-        if (raw.isEmpty()) return false
-        val parsed = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        if (!parsed.host.equals("linux.do", ignoreCase = true)) return false
-        if (parsed.port != -1 && parsed.port != 443) return false
-        val path = parsed.rawPath.orEmpty().trimEnd('/')
-        if (path.equals("/challenge", ignoreCase = true)) return false
-        return path.isNotEmpty()
-    }
-
-    /**
-     * Returns true iff Chromium currently holds at least one non-empty `cf_clearance` cookie
-     * that has NOT been marked challenged by [CfClearanceAuthority].
-     */
-    fun hasHealthyUnchallengedClearance(
-        rawCookieHeader: String?,
-        rawCookieInfos: List<String> = emptyList(),
-        isChallenged: (String) -> Boolean
-    ): Boolean = hasUsableClearance(clearanceValues(rawCookieHeader, rawCookieInfos), emptySet(), isChallenged)
-
-    fun hasUsableClearance(
-        values: Collection<String>,
-        excluding: Set<String>,
-        isChallenged: (String) -> Boolean
-    ): Boolean = values.any { it.isNotBlank() && it !in excluding && !isChallenged(it) }
 
     // The header and CookieInfo overlap. Count duplicate entries even if the values are equal,
     // and retain values visible only via CookieInfo (e.g. partitioned cookies).
@@ -855,146 +687,6 @@ internal object AndroidVerificationEnginePolicy {
 
     fun clearanceValues(rawCookieHeader: String?, rawCookieInfos: List<String>): Set<String> =
         ClearanceEntries(rawCookieHeader, rawCookieInfos).values
-
-    const val FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS: Long = 2_500L
-
-    /**
-     * Prevents a single slow/stalled third-party or CDN subresource from blocking verification
-     * completion for tens of seconds once Discourse `#data-preloaded` / `[data-discourse-setup]`
-     * is already committed in the non-challenged forum DOM.
-     */
-    fun isForumDomSettledForCompletion(
-        pageFinished: Boolean,
-        forumObservedDurationMs: Long
-    ): Boolean = pageFinished || forumObservedDurationMs >= FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS
-
-    /**
-     * Decides how the visible verification modal should proceed when a non-challenged Discourse forum
-     * document is observed (`isForumDocument && !isChallengeDocument`):
-     * - If a Cloudflare challenge was ALREADY observed (`challengeObserved == true`), or the user
-     *   reloaded after observing a challenge (`reloadedAfterChallenge == true`), or Cloudflare
-     *   silently minted a fresh unchallenged `cf_clearance` (`freshClearanceRotated == true`),
-     *   complete immediately via the settle check.
-     * - If NO challenge or fresh clearance rotation was observed yet:
-     *   - Wait for `onPageFinished` (or bounded Discourse DOM settle window) before deciding.
-     *   - Check the API first if a healthy clearance exists or a foreground GET was challenged
-     *     on a different VPN route. A clean HTML page by itself never proves API recovery.
-     *   - Otherwise, escalate strictly ONCE to `https://linux.do/challenge` to trigger site verification.
-     *   - If `/challenge` was already attempted, stop and show an honest prompt instead of looping or
-     *     falsely reporting "安全验证已刷新".
-     */
-    fun evaluateForumDocumentCompletion(
-        challengeObserved: Boolean,
-        pageFinished: Boolean,
-        hasHealthyClearance: Boolean,
-        challengeFallbackAttempted: Boolean,
-        reloadedAfterChallenge: Boolean = false,
-        freshClearanceRotated: Boolean = false,
-        recheckReadAfterVpnChange: Boolean = false,
-        requireFreshClearance: Boolean = false
-    ): ForumDocumentVerificationDecision = when {
-        requireFreshClearance && !freshClearanceRotated && !challengeObserved -> when {
-            !pageFinished -> ForumDocumentVerificationDecision.WAIT_FOR_PAGE_FINISH
-            !challengeFallbackAttempted -> ForumDocumentVerificationDecision.ESCALATE_TO_CHALLENGE_ROUTE
-            else -> ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
-        }
-        // This only starts the settle check. On reload the original baseline and a
-        // fresh stable clearance are both required, even before onPageFinished.
-        challengeObserved || reloadedAfterChallenge || freshClearanceRotated ->
-            ForumDocumentVerificationDecision.COMPLETE
-        !pageFinished -> ForumDocumentVerificationDecision.WAIT_FOR_PAGE_FINISH
-        hasHealthyClearance || recheckReadAfterVpnChange -> ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
-        !challengeFallbackAttempted -> ForumDocumentVerificationDecision.ESCALATE_TO_CHALLENGE_ROUTE
-        else -> ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
-    }
-
-    enum class UnchallengedOriginProbeDecision {
-        COMPLETE_AS_HEALTHY_API,
-        ESCALATE_TO_CHALLENGE_ROUTE,
-        ORIGIN_REACHED_WITHOUT_CHALLENGE
-    }
-
-    fun decideUnchallengedOriginProbeAction(
-        probeStatus: Int,
-        probeChallenged: Boolean,
-        probeHasCsrf: Boolean,
-        challengeFallbackAttempted: Boolean
-    ): UnchallengedOriginProbeDecision = when {
-        !probeChallenged && probeStatus in 200..299 && probeHasCsrf ->
-            UnchallengedOriginProbeDecision.COMPLETE_AS_HEALTHY_API
-        probeChallenged && !challengeFallbackAttempted ->
-            UnchallengedOriginProbeDecision.ESCALATE_TO_CHALLENGE_ROUTE
-        else ->
-            UnchallengedOriginProbeDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
-    }
-
-    /**
-     * Evaluates a non-challenged origin response on `https://linux.do/challenge` (typically HTTP 404
-     * from Discourse after Cloudflare lets the request through, or HTTP 2xx/3xx):
-     * An incumbent clearance alone is not evidence that the user passed a challenge in this round.
-     */
-    fun evaluateChallengeRouteOriginResponse(
-        url: String?,
-        statusCode: Int,
-        challenged: Boolean,
-        challengeObserved: Boolean,
-        hasHealthyClearance: Boolean
-    ): ChallengeRouteResponseDecision {
-        if (challenged || !isChallengeFallbackUrl(url)) return ChallengeRouteResponseDecision.IGNORE
-        if (statusCode != 404 && statusCode !in 200..399) return ChallengeRouteResponseDecision.IGNORE
-        return if (challengeObserved && (statusCode != 404 || hasHealthyClearance)) {
-            ChallengeRouteResponseDecision.COMPLETE
-        } else {
-            ChallengeRouteResponseDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE
-        }
-    }
-
-    /**
-     * Once a Cloudflare challenge was observed (or reloaded after challenge) and Turnstile has
-     * navigated to a committed `page >= 2` main frame on `https://linux.do` with no HTTP/network
-     * error and no challenge DOM, a freshly minted unchallenged `cf_clearance` (`!in preVerifyClearanceValues`)
-     * already in Chromium `CookieManager` allows immediate entry into the `1.25s` settle check —
-     * avoiding an unnecessary 8–10s `state=waiting` hang while Discourse downloads its full HTML DOM.
-     */
-    fun canFastTrackPostChallengeClearance(
-        host: String,
-        challengeObserved: Boolean,
-        reloadedAfterChallenge: Boolean,
-        epochEligible: Boolean,
-        freshClearanceRotated: Boolean
-    ): Boolean =
-        host.equals("linux.do", ignoreCase = true) &&
-            (challengeObserved || reloadedAfterChallenge) &&
-            epochEligible &&
-            freshClearanceRotated
-
-    /**
-     * When the user taps `×` or presses Back right after Turnstile disappears into `page >= 2`
-     * (`state=waiting` / settling) and Chromium `CookieManager` ALREADY holds a brand-new unchallenged
-     * `cf_clearance` (`!in preVerifyClearanceValues`), salvage the dismiss as a completed verification
-     * pass instead of discarding the fresh clearance as cancelled.
-     */
-    fun shouldSalvageManualDismissAsVerified(
-        verifying: Boolean,
-        circuitBroken: Boolean,
-        noChallengePrompted: Boolean,
-        hasPageError: Boolean,
-        sameAccountSession: Boolean,
-        challengeObserved: Boolean,
-        reloadedAfterChallenge: Boolean,
-        host: String,
-        epochEligible: Boolean,
-        freshClearanceRotated: Boolean
-    ): Boolean =
-        verifying &&
-            !circuitBroken &&
-            !noChallengePrompted &&
-            !hasPageError &&
-            sameAccountSession &&
-            (challengeObserved || reloadedAfterChallenge) &&
-            host.equals("linux.do", ignoreCase = true) &&
-            epochEligible &&
-            freshClearanceRotated
 
     fun shouldAllowModalNavigation(
         isForMainFrame: Boolean,
@@ -1074,176 +766,6 @@ internal object AndroidVerificationEnginePolicy {
         )
     }
 
-    /**
-     * Navigation-epoch completion gate for visible site verification.
-     * Tracks challenge/HTTP errors strictly per main-frame navigation epoch instead of fragile exact URL strings
-     * (so Cloudflare's `?__cf_chl_tk=` / `?__cf_chl_f_tk=` redirects and `history.replaceState` never stall completion),
-     * and handles BOTH Chromium WebView callback orderings:
-     * - `onReceivedHttpError` BEFORE `onPageStarted` (standard `AwProxyingURLLoaderFactory::OnReceiveResponse` path)
-     * - `onPageStarted` BEFORE `onReceivedHttpError` (alternate / redirect path)
-     */
-    class VerificationEpochGate {
-        private data class PendingHttpError(
-            val normalizedUrl: String,
-            val statusCode: Int,
-            val challenged: Boolean
-        )
-
-        private var currentEpoch: Long = 0L
-        private var currentUrl: String = ""
-        private var failedEpoch: Long = -1L
-        private var challengedEpoch: Long = -1L
-        private var committedEpoch: Long = -1L
-        private var finishedEpoch: Long = -1L
-        private var pendingError: PendingHttpError? = null
-        private var challenge404Epoch = -1L
-        private var claimed404Epoch = -1L
-
-        private fun applyError(error: PendingHttpError) {
-            if (error.statusCode >= 400) failedEpoch = currentEpoch
-            if (error.challenged) challengedEpoch = currentEpoch
-            challenge404Epoch = if (error.statusCode == 404 && !error.challenged &&
-                error.normalizedUrl == currentUrl && isChallengeFallbackUrl(currentUrl)
-            ) currentEpoch else -1L
-        }
-
-        @Synchronized
-        fun isChallengeRoute404(epoch: Long): Boolean =
-            epoch > 0 && epoch == currentEpoch && epoch == challenge404Epoch && epoch != challengedEpoch
-
-        /** A 404 may precede onPageStarted. Never finish the previous challenged epoch for it. */
-        @Synchronized
-        fun claimChallengeRoute404(): Long? {
-            if (!isChallengeRoute404(currentEpoch) || claimed404Epoch == currentEpoch) return null
-            claimed404Epoch = currentEpoch
-            pendingError = null
-            return currentEpoch
-        }
-
-        private fun normalizeNavigationUrl(rawUrl: String?): String {
-            val cleaned = rawUrl?.trim().orEmpty().substringBefore('#')
-            if (cleaned.isEmpty()) return ""
-            val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return cleaned
-            val scheme = uri.scheme?.lowercase().orEmpty()
-            val host = uri.host?.lowercase().orEmpty()
-            if (scheme.isEmpty() || host.isEmpty()) return cleaned
-            val portPart = if (uri.port > 0 && !((scheme == "https" && uri.port == 443) || (scheme == "http" && uri.port == 80))) {
-                ":${uri.port}"
-            } else ""
-            val pathPart = uri.rawPath.orEmpty().ifEmpty { "/" }
-            val queryPart = uri.rawQuery?.let { "?$it" }.orEmpty()
-            return "$scheme://$host$portPart$pathPart$queryPart"
-        }
-
-        @Synchronized
-        fun onPageStarted(url: String = ""): Long {
-            currentEpoch += 1L
-            val normalized = normalizeNavigationUrl(url)
-            currentUrl = normalized
-            val pending = pendingError
-            pendingError = null
-            if (pending != null &&
-                (normalized.isEmpty() || pending.normalizedUrl.isEmpty() || pending.normalizedUrl == normalized)
-            ) {
-                applyError(pending)
-            }
-            return currentEpoch
-        }
-
-        @Synchronized
-        fun currentEpoch(): Long = currentEpoch
-
-        @Synchronized
-        fun onMainFrameHttpError(url: String, statusCode: Int, challenged: Boolean) {
-            val normalized = normalizeNavigationUrl(url)
-            val error = PendingHttpError(normalized, statusCode, challenged)
-            val followsChallenge = challengedEpoch == currentEpoch && !challenged &&
-                statusCode == 404 && isChallengeFallbackUrl(normalized)
-            val active = currentEpoch > 0L && finishedEpoch != currentEpoch && !followsChallenge &&
-                (currentUrl.isEmpty() || normalized.isEmpty() || currentUrl == normalized)
-            if (active) applyError(error)
-            // A committed document can still be showing while the next navigation fails.
-            // An error consumed before commit must not leak into a same-URL reload.
-            pendingError = if (active && committedEpoch != currentEpoch) null else error
-        }
-
-        @Synchronized
-        fun onMainFrameNetworkError(epoch: Long) {
-            if (epoch <= 0L || epoch != currentEpoch) return
-            failedEpoch = epoch
-            challenge404Epoch = -1L
-            pendingError = null
-        }
-
-        @Synchronized
-        fun onMainFrameCommitted(epoch: Long) {
-            if (epoch <= 0L || epoch != currentEpoch) return
-            committedEpoch = epoch
-        }
-
-        @Synchronized
-        fun onMainFrameFinished(epoch: Long) {
-            if (epoch <= 0L || epoch != currentEpoch) return
-            committedEpoch = epoch
-            finishedEpoch = epoch
-            // A late finish of the challenge page must not discard the next navigation's 404.
-            val next = pendingError
-            if (next == null || next.statusCode != 404 || next.challenged ||
-                !isChallengeFallbackUrl(next.normalizedUrl)) pendingError = null
-        }
-
-        @Synchronized
-        fun isEpochChallenged(epoch: Long = currentEpoch): Boolean = epoch > 0L && challengedEpoch == epoch
-
-        @Synchronized
-        fun isEpochFailed(epoch: Long = currentEpoch): Boolean = epoch > 0L && failedEpoch == epoch
-
-        @Synchronized
-        fun isEpochFinished(epoch: Long = currentEpoch): Boolean = epoch > 0L && finishedEpoch == epoch
-
-        @Synchronized
-        fun shouldEvaluateCommittedForum(epoch: Long): Boolean =
-            epoch > 0L && epoch == currentEpoch && committedEpoch == epoch && !isEpochFailed(epoch) && !isEpochChallenged(epoch)
-
-        @Synchronized
-        fun onJsChallengeObserved(epoch: Long) {
-            if (epoch <= 0L || epoch != currentEpoch) return
-            challengedEpoch = epoch
-        }
-
-        @Synchronized
-        fun canCompleteVerification(
-            observedEpoch: Long,
-            isForumDocument: Boolean,
-            isChallengeDocument: Boolean
-        ): Boolean =
-            observedEpoch > 0L &&
-                observedEpoch == currentEpoch &&
-                committedEpoch == observedEpoch &&
-                !isEpochFailed(observedEpoch) &&
-                !isEpochChallenged(observedEpoch) &&
-                isForumDocument &&
-                !isChallengeDocument
-
-        @Synchronized
-        fun canFastTrackCommittedPostChallenge(
-            observedEpoch: Long,
-            isChallengeDocument: Boolean
-        ): Boolean =
-            observedEpoch >= 2L &&
-                observedEpoch == currentEpoch &&
-                committedEpoch == observedEpoch &&
-                !isEpochFailed(observedEpoch) &&
-                !isEpochChallenged(observedEpoch) &&
-                !isChallengeDocument
-
-        @Synchronized
-        fun canSalvagePostChallengeDismiss(): Boolean =
-            currentEpoch >= 2L &&
-                !isEpochChallenged(currentEpoch) &&
-                (!isEpochFailed(currentEpoch) || isChallengeRoute404(currentEpoch))
-    }
-
     const val AUTO_RESET_COOLDOWN_MS: Long = 10L * 60_000L
 
     @Volatile
@@ -1256,10 +778,6 @@ internal object AndroidVerificationEnginePolicy {
     fun isInAutoResetCooldown(nowMs: Long = System.currentTimeMillis()): Boolean {
         val last = lastAutoResetAtMs
         return last > 0L && nowMs >= last && (nowMs - last) < AUTO_RESET_COOLDOWN_MS
-    }
-
-    fun resetAutoResetCooldownForTest() {
-        lastAutoResetAtMs = 0L
     }
 
     data class CloudflareCookieEntrySummary(
@@ -1405,22 +923,6 @@ internal object AndroidVerificationEnginePolicy {
         )
     }
 
-    enum class ClearanceRejectionAction {
-        NONE,
-        CIRCUIT_BREAK
-    }
-
-    data class ClearanceRejectionOutcome(
-        val action: ClearanceRejectionAction,
-        val rejectedFreshTicket: Boolean,
-        val freshRejectionsInPhase: Int,
-        val resetAlreadyPerformed: Boolean,
-        val observedClearanceTag: String?
-    )
-
-    fun describeCircuitBreakerRecovery(echActive: Boolean = false, vpnActive: Boolean = false): String =
-        "验证未生效，请重试"
-
     fun isCriticalChallengeWidgetSubresourceFailure(
         host: String?,
         description: String? = null,
@@ -1441,44 +943,6 @@ internal object AndroidVerificationEnginePolicy {
             "ug_is_challenge_frame_looping_console",
             buildJsonObject { put("message", message.orEmpty()) }
         )
-
-    // The legacy callback has no edge metadata. New bridges explicitly identify
-    // the final HTTP response so a CSRF preflight or a local error cannot log us out.
-    fun isTargetLogout(
-        header: Boolean, challenge: Boolean, source: String?, dispatched: Boolean?
-    ) = header && !challenge && (source == null || (source == "target" && dispatched == true))
-
-    /**
-     * Decides whether an origin response received on Android `apiWebView` warrants a single-flight
-     * background `/session/current.json` check:
-     * - Never triggers when `_t` rotated to a brand-new non-empty token (`postTVal != dispatchedT`);
-     * - Triggers when Discourse sent `Discourse-Logged-Out: true`, INCLUDING when the same response's
-     *   `Set-Cookie: _t=; Max-Age=0` already cleared `_t` (`postTVal == null`);
-     * - Triggers when a non-challenge `2xx` response cleared a previously-dispatched `_t` while
-     *   other origin cookies remain readable (`latestCookiesNonBlank`). Only the session probe
-     *   may restore the missing token, unless Discourse has already rejected it.
-     */
-    fun shouldSchedulePassiveAuthCheckAfterResponse(
-        loggedOutHint: Boolean,
-        isAuthorized: Boolean,
-        dispatchedT: String?,
-        postTVal: String?,
-        statusCode: Int,
-        isChallengeMitigated: Boolean,
-        latestCookiesNonBlank: Boolean
-    ): Boolean {
-        val sentT = dispatchedT?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" } ?: return false
-        if (!isAuthorized || isChallengeMitigated) return false
-        val cleanPostT = postTVal?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" }
-        if (cleanPostT != null && cleanPostT != sentT) {
-            return false
-        }
-        if (loggedOutHint) {
-            return true
-        }
-        return cleanPostT == null &&
-            statusCode in 200..299 && latestCookiesNonBlank
-    }
 
     private val cookieExpiresFormatters: List<java.time.format.DateTimeFormatter> by lazy {
         listOf(
@@ -1561,123 +1025,6 @@ internal object AndroidVerificationEnginePolicy {
         vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
         canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
         else -> "验证反复跳转"
-    }
-
-    /**
-     * Tracks newly minted `cf_clearance` cookies that are immediately rejected by subsequent challenged
-     * main-frame responses inside the visible verification modal:
-     * - 2 newly minted ticket rejections -> circuit-break cleanly without wiping `__cf_bm`, `_cfuvid`,
-     *   Turnstile `WebStorage`, or sub-site sessions (preserving Cloudflare trust continuity).
-     * - Identical or absent tickets do NOT increment the counter; reaching the forum or manual reload resets state.
-     */
-    class ClearanceRejectionTracker(
-        rejectionsBeforeAction: Int = 2
-    ) {
-        @Volatile
-        private var closed: Boolean = false
-        private val handleId: Long = if (do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-            runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
-                    "ug_rejection_create",
-                    buildJsonObject { put("rejectionsBeforeAction", rejectionsBeforeAction) }
-                )
-            }.getOrDefault(0L)
-        } else {
-            0L
-        }
-
-        fun seedInitialClearance(tag: String?) {
-            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
-            runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
-                    "ug_rejection_seed",
-                    buildJsonObject {
-                        put("handle", handleId)
-                        put("tag", tag?.let(::JsonPrimitive) ?: JsonNull)
-                    }
-                )
-            }
-        }
-
-        fun onChallengedMainFrame(
-            observedClearanceTag: String?,
-            inAutoResetCooldown: Boolean = false
-        ): ClearanceRejectionOutcome {
-            val fallback = ClearanceRejectionOutcome(
-                action = ClearanceRejectionAction.NONE,
-                rejectedFreshTicket = false,
-                freshRejectionsInPhase = 0,
-                resetAlreadyPerformed = inAutoResetCooldown,
-                observedClearanceTag = observedClearanceTag
-            )
-            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-                return fallback
-            }
-            val res = runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
-                    "ug_rejection_on_challenged",
-                    buildJsonObject {
-                        put("handle", handleId)
-                        put("observedClearanceTag", observedClearanceTag?.let(::JsonPrimitive) ?: JsonNull)
-                        put("inAutoResetCooldown", inAutoResetCooldown)
-                    }
-                )
-            }.getOrNull() ?: return fallback
-            return ClearanceRejectionOutcome(
-                action = if (res["action"]?.jsonPrimitive?.contentOrNull == "circuit_break") {
-                    ClearanceRejectionAction.CIRCUIT_BREAK
-                } else {
-                    ClearanceRejectionAction.NONE
-                },
-                rejectedFreshTicket = res["rejectedFreshTicket"]?.jsonPrimitive?.booleanOrNull ?: false,
-                freshRejectionsInPhase = res["freshRejectionsInPhase"]?.jsonPrimitive?.intOrNull ?: 0,
-                resetAlreadyPerformed = res["resetAlreadyPerformed"]?.jsonPrimitive?.booleanOrNull ?: inAutoResetCooldown,
-                observedClearanceTag = res["observedClearanceTag"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
-            )
-        }
-
-        fun onForumReached() {
-            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
-            runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
-                    "ug_rejection_on_forum_reached",
-                    buildJsonObject { put("handle", handleId) }
-                )
-            }
-        }
-
-        fun onManualReload() {
-            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return
-            runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
-                    "ug_rejection_on_manual_reload",
-                    buildJsonObject { put("handle", handleId) }
-                )
-            }
-        }
-
-        fun isCircuitBroken(): Boolean {
-            if (closed || handleId <= 0L || !do_.linux.lindo.core.NativeLindoCoreBridge.loaded) return false
-            return runCatching {
-                do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
-                    "ug_rejection_is_broken",
-                    buildJsonObject { put("handle", handleId) }
-                )
-            }.getOrDefault(false)
-        }
-
-        fun close() {
-            if (closed) return
-            closed = true
-            if (handleId > 0L && do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    do_.linux.lindo.core.NativeLindoCoreBridge.callSync(
-                        "ug_rejection_destroy",
-                        buildJsonObject { put("handle", handleId) }
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -2011,23 +1358,6 @@ object UserApiKeyAuthManager {
         onUnreadCountChanged?.invoke(safeCount)
     }
 
-    internal fun onBrowserAuthCookieEvicted() {
-        if (!activeUserApiKey.isNullOrBlank()) return
-        if (currentUser == null && fullProfileCache == null && cachedUnreadNotificationCount == 0) return
-        SavedAccounts.markExpired(currentUser)
-        runAuthCredentialTransition {
-            currentUser = null
-            fullProfileCache = null
-            cachedUnreadNotificationCount = 0
-            LinuxDoRepository.clearUserSessionCaches()
-            LinuxDoRepository.updateCsrfToken(null)
-        }
-        onUnreadCountChanged?.invoke(0)
-        onPersistSession?.invoke(null, null)
-        onAuthStateChanged?.invoke()
-        bumpAuthStateTick()
-    }
-
     internal suspend fun <T> withServerAuthInvalidationSuppressed(block: suspend () -> T): T {
         val acquired = invalidatingServerAuth.compareAndSet(false, true)
         return try {
@@ -2233,14 +1563,10 @@ object UserApiKeyAuthManager {
         onPersistPendingKey?.invoke(null, null)
         LinuxDoRepository.restoreReadTopics(reads)
         onPersistReadTopics?.invoke(reads.orEmpty())
-        do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors)
-        do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist?.invoke(lastViewedFloors.orEmpty())
-        do_.linux.lindo.core.site.PinnedTopicsStore.restore(pinnedTopics)
-        runCatching { do_.linux.lindo.core.site.PinnedTopicsStore.onPersist?.invoke(pinnedTopics.orEmpty()) }
-        NotificationReadCoordinator.restore(notificationReads)
-        runCatching { NotificationReadCoordinator.onPersist?.invoke(notificationReads.orEmpty()) }
-        ChatReadCoordinator.restore(chatReads)
-        runCatching { ChatReadCoordinator.onPersist?.invoke(chatReads.orEmpty()) }
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors, persistNow = true)
+        do_.linux.lindo.core.site.PinnedTopicsStore.restore(pinnedTopics, persistNow = true)
+        NotificationReadCoordinator.restore(notificationReads, persistNow = true)
+        ChatReadCoordinator.restore(chatReads, persistNow = true)
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
         onPersistSession?.invoke(cleanProfile, activeUserApiKey)
@@ -4437,43 +3763,26 @@ object LinuxDoRepository {
             binaryFetchScope.async {
                 try {
                     val res = try {
-                        executeHttp(
-                            url = "https://linux.do/uploads/lookup-urls",
-                            method = "POST",
-                            formParams = mapOf("short_urls[0]" to shortKey),
-                            extraHeaders = mapOf("Discourse-Background" to "true"),
-                            preserveFailure = true
-                        )
+                        callDiscourse(
+                            "fetch_upload_short_urls",
+                            buildJsonObject {
+                                put("shortUrls", buildJsonArray { add(JsonPrimitive(shortKey)) })
+                                put("background", true)
+                            }
+                        ).getOrNull() as? JsonObject
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         null
                     }
-                    if (res == null || res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) {
-                        return@async null
-                    }
-                    val body = res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).trimStart()
-                    val arr: JsonArray? = runCatching {
-                        when {
-                            body.startsWith("[") -> json.parseToJsonElement(body) as? JsonArray
-                            body.startsWith("{") -> (json.parseToJsonElement(body) as? JsonObject)?.get("uploads") as? JsonArray
-                            else -> null
-                        }
-                    }.getOrNull()
+                    val resolvedObj = res?.get("resolved") as? JsonObject ?: return@async null
                     var resolvedForCaller: String? = null
-                    arr?.forEach { elem ->
-                        val obj = elem as? JsonObject ?: return@forEach
-                        val sUrl = obj["short_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        val rawTarget = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        if (sUrl.startsWith("upload://", ignoreCase = true) &&
-                            rawTarget.isNotEmpty() &&
-                            !rawTarget.contains("/uploads/short-url/", ignoreCase = true)
-                        ) {
-                            val fullUrl = do_.linux.lindo.core.site.LinuxDoSiteRules.resolveUrl(rawTarget)
-                            if (fullUrl.isNotEmpty() && UserApiKeyAuthManager.sessionGeneration == expectedGen) {
-                                putBounded(uploadShortUrlCache, sUrl, fullUrl, maxEntries = 400)
-                                if (sUrl == shortKey) resolvedForCaller = fullUrl
-                            }
+                    resolvedObj.forEach { (sUrl, targetEl) ->
+                        val rawTarget = targetEl.jsonPrimitive.contentOrNull?.trim().orEmpty()
+                        val fullUrl = do_.linux.lindo.core.site.LinuxDoSiteRules.resolveUrl(rawTarget)
+                        if (fullUrl.isNotEmpty() && UserApiKeyAuthManager.sessionGeneration == expectedGen) {
+                            putBounded(uploadShortUrlCache, sUrl, fullUrl, maxEntries = 400)
+                            if (sUrl == shortKey) resolvedForCaller = fullUrl
                         }
                     }
                     resolvedForCaller
@@ -5477,7 +4786,7 @@ object LinuxDoRepository {
         sessionCheck: String? = null,
         onPreSendFailure: ((String) -> Unit)? = null
     ): Pair<Int, String>? = AccountSessionGate.read {
-        if (!NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
+        if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
             return@read if (preserveFailure) {
                 0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
             } else {
@@ -5536,7 +4845,7 @@ object LinuxDoRepository {
         connectionProbe: Boolean = false,
         sessionCheck: String? = null
     ): Pair<Int, String>? = withContext(Dispatchers.IO) {
-        if (!NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
+        if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
             return@withContext if (preserveFailure) {
                 0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
             } else {
@@ -5997,8 +5306,8 @@ object LinuxDoRepository {
                         if (!writeIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) noteRateLimitHit()
                     }
                     if (writeIsCfChallenge && !isLocalPausedVerificationResponse(writeResult?.second)) {
-                        if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
-                            if (isForegroundRequest && writeResult.first != 429) {
+                        if (isForegroundRequest) {
+                            if (writeResult.first != 429) {
                                 NetworkPolicyEngine.noteForegroundWriteChallenge()
                             }
                             noteChallengeHit(
@@ -6122,7 +5431,7 @@ object LinuxDoRepository {
                             }
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
-                            if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
+                            if (isForegroundRequest) {
                                 noteChallengeHit(
                                     status = candidate.first,
                                     dispatchedCf = cfAtDispatch,
@@ -6862,131 +6171,6 @@ object LinuxDoRepository {
         false
     }
 
-    private fun parseFollowPostsIntoTopicSummaries(
-        postsArr: JsonArray,
-        filterCategoryId: Int? = null,
-        filterTag: String? = null
-    ): List<TopicSummary> {
-        val seenTopicIds = HashSet<Int>()
-        val summaries = mutableListOf<TopicSummary>()
-        val cleanTagFilter = filterTag?.trim()?.takeIf { it.isNotEmpty() }
-        postsArr.forEach { elem ->
-            val pObj = elem as? JsonObject ?: return@forEach
-            val topicObj = pObj["topic"] as? JsonObject
-            val tid = pObj["topic_id"]?.jsonPrimitive?.intOrNull
-                ?: topicObj?.get("id")?.jsonPrimitive?.intOrNull
-                ?: return@forEach
-            if (!seenTopicIds.add(tid)) return@forEach
-
-            val catId = pObj["category_id"]?.jsonPrimitive?.intOrNull
-                ?: topicObj?.get("category_id")?.jsonPrimitive?.intOrNull
-                ?: 4
-            if (filterCategoryId != null) {
-                val catParent = findCategoryById(catId)?.parentId
-                if (catId != filterCategoryId && catParent != filterCategoryId) return@forEach
-            }
-            val tags = parseTagsArray((topicObj?.get("tags") as? JsonArray) ?: (pObj["tags"] as? JsonArray))
-            if (cleanTagFilter != null && tags.none { it.equals(cleanTagFilter, ignoreCase = true) }) {
-                return@forEach
-            }
-
-            val (catName, catColor) = resolveCategoryMeta(catId)
-            val userObj = pObj["user"] as? JsonObject
-            val uid = userObj?.get("id")?.jsonPrimitive?.intOrNull
-                ?: pObj["user_id"]?.jsonPrimitive?.intOrNull
-                ?: 0
-            val uname = userObj?.get("username")?.jsonPrimitive?.contentOrNull
-                ?: pObj["username"]?.jsonPrimitive?.contentOrNull
-                ?: "linuxdo"
-            val avatarTpl = userObj?.get("avatar_template")?.jsonPrimitive?.contentOrNull
-                ?: pObj["avatar_template"]?.jsonPrimitive?.contentOrNull
-                ?: ""
-            cacheUserAvatar(uname, avatarTpl)
-            val poster = TopicUser(
-                id = uid,
-                username = uname,
-                name = userObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                avatarTemplate = avatarTpl,
-                animatedAvatar = userObj?.get("animated_avatar")?.jsonPrimitive?.contentOrNull,
-                primaryGroupName = userObj?.get("primary_group_name")?.jsonPrimitive?.contentOrNull,
-                flairName = userObj?.get("flair_name")?.jsonPrimitive?.contentOrNull,
-                flairUrl = userObj?.get("flair_url")?.jsonPrimitive?.contentOrNull,
-                flairBgColor = userObj?.get("flair_bg_color")?.jsonPrimitive?.contentOrNull,
-                flairColor = userObj?.get("flair_color")?.jsonPrimitive?.contentOrNull,
-                flairGroupId = userObj?.get("flair_group_id")?.jsonPrimitive?.intOrNull,
-                trustLevel = userObj?.get("trust_level")?.jsonPrimitive?.intOrNull ?: 1,
-                admin = userObj?.get("admin")?.jsonPrimitive?.booleanOrNull ?: false,
-                moderator = userObj?.get("moderator")?.jsonPrimitive?.booleanOrNull ?: false
-            )
-            cacheTopicUserVisuals(poster)
-
-            val postNumber = pObj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-            val rawPostId = pObj["id"]?.jsonPrimitive?.intOrNull ?: 0
-            if (rawPostId > 0) {
-                putBounded(postAuthorCache, rawPostId, poster)
-            }
-            if (postNumber <= 1 && tid > 0) {
-                putBounded(topicOpCache, tid, poster)
-            }
-            val rawPostsCount = topicObj?.get("posts_count")?.jsonPrimitive?.intOrNull?.coerceAtLeast(1)
-                ?: if (postNumber > 1) 2 else 1
-            val rawHighest = maxOf(
-                topicObj?.get("highest_post_number")?.jsonPrimitive?.intOrNull ?: rawPostsCount,
-                postNumber,
-                rawPostsCount
-            )
-            val rawTitle = topicObj?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: pObj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: topicObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull?.let { decodeDiscourseHtmlSnippet(it) }?.takeIf { it.isNotBlank() }
-                ?: LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
-            val fancyTitle = topicObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val slug = topicObj?.get("slug")?.jsonPrimitive?.contentOrNull
-                ?: pObj["slug"]?.jsonPrimitive?.contentOrNull
-                ?: ""
-            val rawExcerpt = pObj["excerpt"]?.jsonPrimitive?.contentOrNull
-                ?: pObj["cooked"]?.jsonPrimitive?.contentOrNull
-            val cleanedExcerpt = extractPlainExcerptFromHtml(rawExcerpt).takeIf { it.isNotBlank() }
-                ?.also { putBounded(topicExcerptCache, tid, it) }
-                ?: topicExcerptCache[tid]?.takeIf { it.isNotBlank() }
-            val createdIso = pObj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val confirmedFloor = serverConfirmedReadFloor[tid]
-            val localVisited = ScreenTrackEngine.isTopicVisitedLocally(tid) ||
-                ScreenTrackEngine.getLocalViewedMaxFloor(tid) >= 1
-            val rawUnseen = topicObj?.get("unseen")?.jsonPrimitive?.booleanOrNull ?: false
-            val effectiveUnseen = if ((confirmedFloor != null && confirmedFloor >= 1) || localVisited) false else rawUnseen
-
-            summaries.add(
-                TopicSummary(
-                    id = tid,
-                    title = rawTitle,
-                    fancyTitle = fancyTitle,
-                    slug = slug,
-                    postsCount = rawPostsCount,
-                    highestPostNumber = rawHighest,
-                    replyCount = topicObj?.get("reply_count")?.jsonPrimitive?.intOrNull ?: (rawPostsCount - 1).coerceAtLeast(0),
-                    views = topicObj?.get("views")?.jsonPrimitive?.intOrNull ?: 0,
-                    likeCount = topicObj?.get("like_count")?.jsonPrimitive?.intOrNull ?: 0,
-                    categoryId = catId,
-                    categoryName = catName,
-                    categoryColorHex = catColor,
-                    tags = tags,
-                    excerpt = cleanedExcerpt,
-                    pinned = (topicObj?.get("pinned")?.jsonPrimitive?.booleanOrNull == true) ||
-                        (topicObj?.get("pinned_globally")?.jsonPrimitive?.booleanOrNull == true),
-                    unseen = effectiveUnseen,
-                    unreadPosts = 0,
-                    hasAcceptedAnswer = topicObj?.get("has_accepted_answer")?.jsonPrimitive?.booleanOrNull ?: false,
-                    lastPostedAt = formatRelativeTime(createdIso).ifBlank { LinDoCommonCopy.ONE_MINUTE.text },
-                    createdAtIso = createdIso,
-                    lastPostedAtIso = createdIso,
-                    originalPoster = poster,
-                    participantAvatars = listOf(poster)
-                )
-            )
-        }
-        return summaries
-    }
-
     /**
      * 拉取线上话题列表：
      * - 支持 `latest.json`、`top.json`（含 `period=daily|weekly|monthly|yearly|all`）、`new.json`、`unread.json`、`read.json`
@@ -7076,31 +6260,30 @@ object LinuxDoRepository {
             }
         }
 
-        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-        val endpoint = "https://linux.do/search.json?q=$encoded&page=$safePage"
-        val response = try {
-            executeHttp(
-                url = endpoint,
-                method = "GET",
-                extraHeaders = mapOf("Discourse-Background" to "true"),
-                preserveFailure = true
-            )
+        val res = try {
+            callDiscourse(
+                "fetch_custom_range_top_topics",
+                buildJsonObject {
+                    put("afterDate", afterDate)
+                    put("beforeDate", beforeDate)
+                    put("orderBy", orderBy)
+                    put("page", safePage)
+                    put("background", true)
+                    categorySlug?.takeIf { it.isNotBlank() }?.let { put("categorySlug", it) }
+                    tag?.takeIf { it.isNotBlank() }?.let { put("tag", it) }
+                }
+            ).getOrNull() as? JsonObject
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         } ?: return@withContext TopicFeedPage(emptyList(), false)
 
-        val (status, body) = response
-        if (status !in 200..299 || looksLikeCloudflareChallenge(body)) {
-            return@withContext TopicFeedPage(emptyList(), false)
-        }
-
-        val parsedPage = runCatching {
-            val cleanBody = body.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)
-            val root = json.parseToJsonElement(cleanBody) as? JsonObject ?: return@runCatching null
-            parseCustomRangeSearchIntoTopicFeed(root)
-        }.getOrNull() ?: return@withContext TopicFeedPage(emptyList(), false)
+        val arr = res["topics"] as? JsonArray ?: return@withContext TopicFeedPage(emptyList(), false)
+        val parsedPage = TopicFeedPage(
+            topics = arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseTopicSummary) },
+            hasMore = res["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+        )
 
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache[cacheKey] = nowMs to parsedPage
@@ -7110,130 +6293,6 @@ object LinuxDoRepository {
             }
         }
         parsedPage
-    }
-
-    private fun parseCustomRangeSearchIntoTopicFeed(root: JsonObject): TopicFeedPage {
-        val topicsMap = LinkedHashMap<Int, JsonObject>()
-        (root["topics"] as? JsonArray)?.forEach { elem ->
-            val obj = elem as? JsonObject ?: return@forEach
-            val tid = obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@forEach
-            topicsMap[tid] = obj
-        }
-        val usersByName = LinkedHashMap<String, TopicUser>()
-        (root["users"] as? JsonArray)?.forEach { elem ->
-            val uObj = elem as? JsonObject ?: return@forEach
-            val uname = uObj["username"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (uname.isNotEmpty()) {
-                val user = TopicUser(
-                    id = uObj["id"]?.jsonPrimitive?.intOrNull ?: 0,
-                    username = uname,
-                    name = uObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                    avatarTemplate = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    animatedAvatar = uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull
-                )
-                cacheTopicUserVisuals(user)
-                usersByName[uname.lowercase()] = user
-            }
-        }
-
-        val firstPostsByTopicId = LinkedHashMap<Int, JsonObject>()
-        (root["posts"] as? JsonArray)?.forEach { elem ->
-            val pObj = elem as? JsonObject ?: return@forEach
-            val tid = pObj["topic_id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@forEach
-            if (tid !in firstPostsByTopicId || pObj["post_number"]?.jsonPrimitive?.intOrNull == 1) {
-                firstPostsByTopicId[tid] = pObj
-            }
-        }
-
-        val orderedTopicIds = LinkedHashSet<Int>()
-        firstPostsByTopicId.keys.forEach { orderedTopicIds.add(it) }
-        topicsMap.keys.forEach { orderedTopicIds.add(it) }
-
-        val summaries = orderedTopicIds.mapNotNull { tid ->
-            val tObj = topicsMap[tid]
-            val pObj = firstPostsByTopicId[tid]
-            val fallbackTitle = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
-            val rawTitle = tObj?.get("title")?.jsonPrimitive?.contentOrNull
-                ?: tObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull
-                ?: pObj?.get("topic_title_headline")?.jsonPrimitive?.contentOrNull
-                ?: fallbackTitle
-            val title = cleanSearchSnippet(rawTitle).ifBlank { fallbackTitle }
-            val catId = tObj?.get("category_id")?.jsonPrimitive?.intOrNull ?: 4
-            val (catName, catColor) = resolveCategoryMeta(catId)
-            val postsCount = (tObj?.get("posts_count")?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
-            val highestPostNum = maxOf(
-                postsCount,
-                tObj?.get("highest_post_number")?.jsonPrimitive?.intOrNull ?: postsCount
-            )
-            val replyCount = (tObj?.get("reply_count")?.jsonPrimitive?.intOrNull ?: (postsCount - 1)).coerceAtLeast(0)
-            val views = tObj?.get("views")?.jsonPrimitive?.intOrNull ?: 0
-            val likeCount = maxOf(
-                tObj?.get("like_count")?.jsonPrimitive?.intOrNull ?: 0,
-                pObj?.get("like_count")?.jsonPrimitive?.intOrNull ?: 0
-            )
-            val opUsername = pObj?.get("username")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: tObj?.get("last_poster_username")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: "linuxdo"
-            val opAvatarTpl = pObj?.get("avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: usersByName[opUsername.lowercase()]?.avatarTemplate.orEmpty()
-            val opDisplayName = pObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: usersByName[opUsername.lowercase()]?.name
-            val opUser = usersByName[opUsername.lowercase()]?.let { cached ->
-                if (cached.avatarTemplate.isNotBlank()) cached else cached.copy(avatarTemplate = opAvatarTpl)
-            } ?: TopicUser(
-                id = pObj?.get("user_id")?.jsonPrimitive?.intOrNull ?: 0,
-                username = opUsername,
-                name = opDisplayName,
-                avatarTemplate = opAvatarTpl
-            )
-            if (opAvatarTpl.isNotBlank()) {
-                cacheTopicUserVisuals(opUser)
-            }
-            val excerpt = cleanSearchSnippet(
-                pObj?.get("blurb")?.jsonPrimitive?.contentOrNull
-                    ?: tObj?.get("excerpt")?.jsonPrimitive?.contentOrNull
-            ).takeIf { it.isNotBlank() }
-            if (!excerpt.isNullOrBlank()) {
-                putBounded(topicExcerptCache, tid, excerpt)
-            }
-            val createdIso = tObj?.get("created_at")?.jsonPrimitive?.contentOrNull
-                ?: pObj?.get("created_at")?.jsonPrimitive?.contentOrNull
-                ?: ""
-            val lastPostedIso = tObj?.get("last_posted_at")?.jsonPrimitive?.contentOrNull
-                ?: tObj?.get("bumped_at")?.jsonPrimitive?.contentOrNull
-                ?: createdIso
-            TopicSummary(
-                id = tid,
-                title = title,
-                fancyTitle = tObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull.orEmpty(),
-                slug = tObj?.get("slug")?.jsonPrimitive?.contentOrNull.orEmpty(),
-                postsCount = postsCount,
-                highestPostNumber = highestPostNum,
-                replyCount = replyCount,
-                views = views,
-                likeCount = likeCount,
-                categoryId = catId,
-                categoryName = catName,
-                categoryColorHex = catColor,
-                tags = parseTagsArray(tObj?.get("tags") as? JsonArray),
-                excerpt = excerpt,
-                pinned = false,
-                closed = tObj?.get("closed")?.jsonPrimitive?.booleanOrNull == true,
-                archived = tObj?.get("archived")?.jsonPrimitive?.booleanOrNull == true,
-                unseen = tObj?.get("unseen")?.jsonPrimitive?.booleanOrNull == true,
-                unreadPosts = tObj?.get("unread_posts")?.jsonPrimitive?.intOrNull ?: 0,
-                hasAcceptedAnswer = tObj?.get("has_accepted_answer")?.jsonPrimitive?.booleanOrNull == true,
-                lastPostedAt = formatRelativeTime(lastPostedIso.ifBlank { null }),
-                createdAtIso = createdIso,
-                lastPostedAtIso = lastPostedIso,
-                originalPoster = opUser
-            )
-        }
-        val hasMore = (root["grouped_search_result"] as? JsonObject)
-            ?.get("more_full_page_results")
-            ?.jsonPrimitive
-            ?.booleanOrNull == true
-        return TopicFeedPage(topics = summaries, hasMore = hasMore)
     }
 
     suspend fun fetchTopicsPage(
@@ -7246,7 +6305,7 @@ object LinuxDoRepository {
         background: Boolean = false
     ): TopicFeedPage = withContext(Dispatchers.IO) {
         val sortMode = path.trimStart('/').substringBefore('?').removeSuffix(".json").lowercase()
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
+        val cleanPage = page.coerceAtLeast(0)
         if (sortMode == "follow") {
             if (!UserApiKeyAuthManager.isAuthorized()) {
                 throw ApiReadException(ApiFailureKind.Authentication)
@@ -7257,135 +6316,106 @@ object LinuxDoRepository {
                 it.isNotBlank() && it != "linuxdo_user"
             } ?: throw ApiReadException(ApiFailureKind.Authentication)
 
-            val cleanPage = page.coerceAtLeast(0)
             val cursorPrefix = "${uname.trim().lowercase()}:"
-            val cursorQuery = if (cleanPage == 0) {
+            val createdBefore = if (cleanPage == 0) {
                 if (!background) {
                     followFeedCursors.keys.removeIf { it.startsWith(cursorPrefix) }
                 }
-                ""
+                null
             } else {
                 val cursor = followFeedCursors["$cursorPrefix$cleanPage"] ?: return@withContext TopicFeedPage(emptyList(), false)
-                if (cursor.isEmpty()) "" else "&created_before=${encodeUrlSegment(cursor)}"
+                cursor.takeIf { it.isNotEmpty() }
             }
             if (!background) {
                 markForegroundPriority(2_200L)
             }
-            val primaryUrl = "https://linux.do/follow/posts/${encodeUrlSegment(uname)}.json?limit=30$cursorQuery"
-            val primaryRes = executeHttp(url = primaryUrl, extraHeaders = headers, preserveFailure = true)
-            val effectiveRes = if (primaryRes?.first == 404) {
-                val offsetParam = if (cleanPage > 0) "?offset=${cleanPage * 20}" else ""
-                val feedFallback = executeHttp(
-                    url = "https://linux.do/u/${encodeUrlSegment(uname)}/follow/feed.json$offsetParam",
-                    extraHeaders = headers,
-                    preserveFailure = true
-                )
-                if (feedFallback?.first == 404) {
-                    val pageQuery = if (cleanPage > 0) "?no_definitions=true&page=$cleanPage" else "?no_definitions=true"
-                    executeHttp(
-                        url = "https://linux.do/follow.json$pageQuery",
-                        extraHeaders = headers,
-                        preserveFailure = true
-                    ) ?: feedFallback
+            val res = callDiscourse(
+                "fetch_topic_feed",
+                buildJsonObject {
+                    put("sort", "follow")
+                    put("username", uname)
+                    put("page", cleanPage)
+                    put("background", background)
+                    createdBefore?.let { put("createdBefore", it) }
+                }
+            )
+            val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+                ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            val hasMore = root["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+            val nextCursor = root["nextCursor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            val nextKey = "$cursorPrefix${cleanPage + 1}"
+            if (!background) {
+                if (hasMore && nextCursor != null) {
+                    followFeedCursors[nextKey] = nextCursor
                 } else {
-                    feedFallback ?: primaryRes
+                    followFeedCursors.remove(nextKey)
                 }
-            } else {
-                primaryRes
             }
+            val arr = root["topics"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            val topics = arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseTopicSummary) }.filter { item ->
+                val catOk = categoryId == null || item.categoryId == categoryId ||
+                    findCategoryById(item.categoryId)?.parentId == categoryId
+                val tagOk = tag.isNullOrBlank() || item.tags.any { it.equals(tag.trim(), ignoreCase = true) }
+                catOk && tagOk
+            }
+            return@withContext TopicFeedPage(topics, hasMore)
+        }
 
-            val root = readApiObject(effectiveRes)
-            val postsArr = (root["posts"] as? JsonArray) ?: (root["feed"] as? JsonArray)
-            if (postsArr != null) {
-                val hasMore = (root["extras"] as? JsonObject)?.get("has_more")?.jsonPrimitive?.booleanOrNull == true
-                val lastCreatedAt = (postsArr.lastOrNull() as? JsonObject)
-                    ?.get("created_at")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val nextKey = "$cursorPrefix${cleanPage + 1}"
-                if (!background) {
-                    if (hasMore && lastCreatedAt != null) {
-                        followFeedCursors[nextKey] = lastCreatedAt
-                    } else {
-                        followFeedCursors.remove(nextKey)
+        var resolvedCategoryId = categoryId
+        var resolvedCategorySlug: String? = null
+        var resolvedParentSlug: String? = null
+        if (categoryId != null) {
+            var cat = findCategoryById(categoryId)
+            if (cat != null && !cat.isVerifiedFromServer && syncedCategoriesSessionGen != UserApiKeyAuthManager.sessionGeneration) {
+                val origParent = cat.parentId
+                val origSubLabel = cat.subLabel
+                runCatching { syncSiteCategories(background = false) }
+                cat = findCategoryById(categoryId)
+                    ?: origParent?.let { pid ->
+                        subCategoriesByParentId[pid]?.firstOrNull { it.subLabel == origSubLabel }
                     }
-                }
-                val topics = parseFollowPostsIntoTopicSummaries(
-                    postsArr = postsArr,
-                    filterCategoryId = categoryId,
-                    filterTag = tag
-                )
-                return@withContext TopicFeedPage(topics, hasMore && lastCreatedAt != null)
             }
-            if (root["topic_list"] is JsonObject) {
-                val parsed = parseTopicListRoot(root)
-                val hasMore = hasNextTopicListPage(root, parsed.size)
-                if (!background && hasMore) followFeedCursors["$cursorPrefix${cleanPage + 1}"] = ""
-                val topics = parsed.filter { item ->
-                    val catOk = categoryId == null || item.categoryId == categoryId ||
-                        findCategoryById(item.categoryId)?.parentId == categoryId
-                    val tagOk = tag.isNullOrBlank() || item.tags.any { it.equals(tag.trim(), ignoreCase = true) }
-                    catOk && tagOk
+            if (cat != null && !cat.isVerifiedFromServer && cat.readRestricted) {
+                val deniedReason = if (!UserApiKeyAuthManager.isAuthorized()) {
+                    LinDoNetworkCopy.GUEST_CATEGORY_LOGIN_REQUIRED.text
+                } else {
+                    LinDoNetworkCopy.CATEGORY_TRUST_LEVEL_DENIED.text
                 }
-                return@withContext TopicFeedPage(topics, hasMore)
+                throw ApiReadException(ApiFailureKind.PermissionDenied, customMessage = deniedReason)
             }
-            throw ApiReadException(ApiFailureKind.InvalidPayload)
-        }
-
-        val sortSuffix = if (sortMode in setOf("top", "new", "unread", "hot")) "/l/$sortMode.json" else ".json"
-
-        val encodedTag = tag?.trim()?.takeIf { it.isNotEmpty() }?.let { encodeUrlSegment(it) }
-        val basePath = when {
-            categoryId != null -> {
-                var cat = findCategoryById(categoryId)
-                if (cat != null && !cat.isVerifiedFromServer && syncedCategoriesSessionGen != UserApiKeyAuthManager.sessionGeneration) {
-                    val origParent = cat.parentId
-                    val origSubLabel = cat.subLabel
-                    runCatching { syncSiteCategories(background = false) }
-                    cat = findCategoryById(categoryId)
-                        ?: origParent?.let { pid ->
-                            subCategoriesByParentId[pid]?.firstOrNull { it.subLabel == origSubLabel }
-                        }
+            if (cat != null) {
+                resolvedCategoryId = cat.id
+                if (cat.hasServerParent && !cat.parentSlug.isNullOrBlank() && !cat.slug.contains("/")) {
+                    resolvedParentSlug = cat.parentSlug
+                    resolvedCategorySlug = cat.slug
+                } else if (cat.isVerifiedFromServer) {
+                    resolvedCategorySlug = cat.slug
                 }
-                if (cat != null && !cat.isVerifiedFromServer && cat.readRestricted) {
-                    val deniedReason = if (!UserApiKeyAuthManager.isAuthorized()) {
-                        LinDoNetworkCopy.GUEST_CATEGORY_LOGIN_REQUIRED.text
-                    } else {
-                        LinDoNetworkCopy.CATEGORY_TRUST_LEVEL_DENIED.text
-                    }
-                    throw ApiReadException(ApiFailureKind.PermissionDenied, customMessage = deniedReason)
-                }
-                val catPrefix = when {
-                    cat == null -> "c/$categoryId"
-                    cat.hasServerParent && !cat.parentSlug.isNullOrBlank() && !cat.slug.contains("/") ->
-                        "c/${cat.parentSlug}/${cat.slug}/${cat.id}"
-                    cat.isVerifiedFromServer -> "c/${cat.slug}/${cat.id}"
-                    else -> "c/${cat.id}"
-                }
-                if (encodedTag == null) "$catPrefix$sortSuffix" else "tags/$catPrefix/$encodedTag$sortSuffix"
             }
-            encodedTag != null -> "tag/$encodedTag$sortSuffix"
-            else -> path
-        }
-
-        val queryParams = mutableListOf("no_definitions=true")
-        if (sortMode == "top" && !topPeriod.isNullOrBlank()) {
-            queryParams.add("period=$topPeriod")
-        }
-        val cleanOrder = order?.trim()?.takeIf { it.isNotEmpty() }
-        if (sortMode == "latest" && cleanOrder != null) {
-            queryParams.add("order=${encodeUrlSegment(cleanOrder)}")
-        }
-        if (page > 0) {
-            queryParams.add("page=$page")
         }
         if (!background) {
             markForegroundPriority(2_200L)
         }
-        val sep = if (basePath.contains("?")) "&" else "?"
-        val url = "https://linux.do/${basePath.trimStart('/')}$sep${queryParams.joinToString("&")}"
-        val root = readApiObject(executeHttp(url = url, extraHeaders = headers, preserveFailure = true))
-        (root["topic_list"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)).requireArray("topics")
-        val topics = parseTopicListRoot(root)
-        TopicFeedPage(topics, hasNextTopicListPage(root, topics.size))
+        val res = callDiscourse(
+            "fetch_topic_feed",
+            buildJsonObject {
+                put("sort", sortMode.ifBlank { "latest" })
+                put("page", cleanPage)
+                put("background", background)
+                resolvedCategoryId?.let { put("categoryId", it) }
+                resolvedCategorySlug?.takeIf { it.isNotBlank() }?.let { put("categorySlug", it) }
+                resolvedParentSlug?.takeIf { it.isNotBlank() }?.let { put("parentCategorySlug", it) }
+                tag?.trim()?.takeIf { it.isNotEmpty() }?.let { put("tag", it) }
+                topPeriod?.takeIf { it.isNotBlank() }?.let { put("topPeriod", it) }
+                order?.trim()?.takeIf { it.isNotEmpty() }?.let { put("order", it) }
+            }
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["topics"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val topics = arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseTopicSummary) }
+        val hasMore = root["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+        TopicFeedPage(topics, hasMore)
     }
 
     private fun hasNextTopicListPage(root: JsonObject, count: Int): Boolean {
@@ -7427,30 +6457,25 @@ object LinuxDoRepository {
             )
         }
         val effectiveFilterSummary = filterSummary && filterUsername.isNullOrBlank()
-        val queryParts = mutableListOf<String>()
-        if (trackVisit && !background) queryParts.add("track_visit=true")
-        if (!filterUsername.isNullOrBlank()) queryParts.add("username_filters=${encodeUrlSegment(filterUsername)}")
-        if (effectiveFilterSummary) queryParts.add("filter=summary")
-        val querySuffix = if (queryParts.isNotEmpty()) "?${queryParts.joinToString("&")}" else ""
-        val pathSegment = if (targetPostNumber != null && targetPostNumber > 1) {
-            "$topicId/$targetPostNumber.json"
-        } else {
-            "$topicId.json"
-        }
-        val url = "https://linux.do/t/$pathSegment$querySuffix"
-        val extraHeaders = if (background) {
-            mapOf("Discourse-Background" to "true")
-        } else if (trackVisit) {
-            mapOf(
-                "Discourse-Track-View" to "1",
-                "Discourse-Track-View-Topic-Id" to topicId.toString()
-            )
-        } else {
-            emptyMap()
+        val reqParams = buildJsonObject {
+            put("topicId", topicId)
+            put("trackVisit", trackVisit)
+            put("background", background)
+            put("retryTransientWithoutTrack", !background && trackVisit)
+            if (targetPostNumber != null && targetPostNumber > 1) {
+                put("targetPostNumber", targetPostNumber)
+            }
+            if (!filterUsername.isNullOrBlank()) {
+                put("filterUsername", filterUsername.trim())
+            }
+            if (effectiveFilterSummary) {
+                put("summaryFilter", true)
+            }
         }
 
-        var res = executeHttp(url = url, method = "GET", extraHeaders = extraHeaders, preserveFailure = true)
-        if (!background && res != null && res.first == 404 && !looksLikeCloudflareChallenge(res.second) && UserApiKeyAuthManager.isAuthorized()) {
+        var result = callDiscourse("fetch_topic_detail", reqParams)
+        val firstFailure = result.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+        if (!background && firstFailure != null && firstFailure.status == 404 && !firstFailure.isChallenge && UserApiKeyAuthManager.isAuthorized()) {
             // Private messages & restricted categories return 404 when WebView transiently misses `_t`.
             // Only replay if `_t` was genuinely missing/restored (or in test environments without a platform cookie probe),
             // never firing duplicate back-to-back 404s on genuinely deleted topics when `_t` was already present.
@@ -7462,40 +6487,14 @@ object LinuxDoRepository {
                 true
             }
             if (shouldReplayAfterCookieHeal) {
-                val recovered = executeHttp(
-                    url = url,
-                    method = "GET",
-                    extraHeaders = extraHeaders,
-                    preserveFailure = true
-                )
-                if (recovered != null) {
-                    res = recovered
-                }
+                result = callDiscourse("fetch_topic_detail", reqParams)
             }
         }
-        if (!background && trackVisit && res != null && res.first in setOf(502, 503, 504) && !looksLikeCloudflareChallenge(res.second)) {
-            // Discourse track_visit=true 写计数锁偶发返回 502/503/504（不含 500 帖子级异常，避免 4 连发触发 Cloudflare 429 挑战），清理连接池后降级为纯只读路径重试一次
-            evictHttpConnectionPools()
-            val fallbackParts = mutableListOf<String>()
-            if (!filterUsername.isNullOrBlank()) fallbackParts.add("username_filters=${encodeUrlSegment(filterUsername)}")
-            if (effectiveFilterSummary) fallbackParts.add("filter=summary")
-            val fallbackQuery = if (fallbackParts.isNotEmpty()) "?${fallbackParts.joinToString("&")}" else ""
-            val fallbackRes = executeHttp(
-                url = "https://linux.do/t/$pathSegment$fallbackQuery",
-                method = "GET",
-                extraHeaders = emptyMap(),
-                preserveFailure = true
-            )
-            if (fallbackRes != null) {
-                res = fallbackRes
-            }
-        }
-        val statusCode = res?.first ?: 0
-        val text = res?.second?.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)
-        if (statusCode in 200..299 && text != null && text.trimStart().startsWith("{") && !looksLikeCloudflareChallenge(res?.second)) {
+
+        val root = result.getOrNull() as? JsonObject
+        if (root != null) {
             try {
-                val root = json.parseToJsonElement(text).jsonObject
-                val detail = parseLiveTopicDetail(root, summaryFallback)
+                val detail = mapDiscourseTopicDetail(root, summaryFallback)
                 if (detail.posts.isNotEmpty()) {
                     val serverLastRead = detail.lastReadPostNumber
                     if (serverLastRead != null && serverLastRead > 0) {
@@ -7507,16 +6506,19 @@ object LinuxDoRepository {
                 LinDoDiagnosticLogger.warn(
                     DiagnosticCategory.NETWORK,
                     "TopicDetailParse",
-                    "Failed parsing /t/$pathSegment (len=${text.length})",
+                    "Failed mapping /t/$topicId detail",
                     throwable = parseErr
                 )
             }
         }
 
-        val isCfChallenge = res != null && looksLikeCloudflareChallengeResponse(res.first, res.second)
+        val failure = result.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+        val statusCode = failure?.status ?: 0
+        val isCfChallenge = failure?.isChallenge == true
         val isChallenge429 = statusCode == 429 &&
             !hasActiveServerRateLimitWait() &&
-            (res === pausedChallengeRead || NetworkPolicyEngine.isNoRetryAfterChallenge429(status = statusCode, rawBody = res?.second))
+            isCfChallenge &&
+            (failure?.rateLimitedMs == null || failure.rateLimitedMs <= 0L)
         val isAuthorizedNow = UserApiKeyAuthManager.isAuthorized()
         val specificError = when {
             statusCode in listOf(404, 410) && !isCfChallenge -> LinDoNetworkCopy.TOPIC_UNAVAILABLE.text
@@ -7530,8 +6532,8 @@ object LinuxDoRepository {
             }
             statusCode == 403 -> when {
                 !isAuthorizedNow -> LinDoNetworkCopy.GUEST_TOPIC_LOGIN_REQUIRED.text
-                isDiscourseNotLoggedInResponse(statusCode, res?.second) -> LinDoNetworkCopy.AUTH_EXPIRED_SHORT.text
-                else -> extractActionErrorMessage(res, LinDoNetworkCopy.TOPIC_PERMISSION_DENIED.text)
+                failure?.isUnauthenticated == true -> LinDoNetworkCopy.AUTH_EXPIRED_SHORT.text
+                else -> failure?.messageZh?.takeIf { it.isNotBlank() } ?: LinDoNetworkCopy.TOPIC_PERMISSION_DENIED.text
             }
             statusCode == 429 -> LinDoNetworkCopy.RATE_LIMITED_SHORT.text
             statusCode in 500..599 -> LinDoNetworkCopy.SERVER_UNAVAILABLE_SHORT.text
@@ -7556,7 +6558,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 按 `post_stream.stream` 中的帖子 ID 列表分批拉取后续全部评论楼层 (`/t/{topicId}/posts.json?post_ids[]=...`)
+     * 按 `post_stream.stream` 中的帖子 ID 列表分批拉取后续全部评论楼层（经统一 Rust `fetch_posts_by_ids`）
      */
     suspend fun fetchMoreTopicPosts(
         topicId: Int,
@@ -7564,47 +6566,58 @@ object LinuxDoRepository {
         knownAuthorBadges: Map<Int, List<GrantedBadge>> = emptyMap(),
         lastReadPostNumber: Int? = getServerConfirmedReadFloor(topicId),
         background: Boolean = false
-    ): List<PostItemModel> {
-        if (postIds.isEmpty()) return emptyList()
+    ): List<PostItemModel> = withContext(Dispatchers.IO) {
+        if (postIds.isEmpty()) return@withContext emptyList()
         if (!background) markForegroundPriority(2_200L)
-        val query = postIds.take(20).joinToString("&") { "post_ids[]=$it" }
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-        return fetchTopicPostsPage(topicId, query, knownAuthorBadges, lastReadPostNumber, headers)
+        val result = callDiscourse(
+            "fetch_posts_by_ids",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("postIds", buildJsonArray { postIds.take(20).forEach { add(it) } })
+                put("background", background)
+                if (lastReadPostNumber != null) put("lastReadPostNumber", lastReadPostNumber)
+            }
+        )
+        if (result.isFailure) throw discourseFailureToApiReadException(result.exceptionOrNull(), isBackground = background)
+        val root = result.getOrNull() as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val postsArr = root["posts"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        postsArr.mapIndexedNotNull { idx, elem ->
+            mapDiscoursePostItem(
+                pObj = elem as? JsonObject ?: return@mapIndexedNotNull null,
+                fallbackIdx = idx,
+                topicId = topicId,
+                lastReadPostNumber = lastReadPostNumber,
+                fallbackAuthorBadges = knownAuthorBadges
+            )
+        }
     }
 
     suspend fun fetchNewTopicReplies(
-        topicId: Int, afterFloor: Int, knownAuthorBadges: Map<Int, List<GrantedBadge>>,
+        topicId: Int,
+        afterFloor: Int,
+        knownAuthorBadges: Map<Int, List<GrantedBadge>>,
         lastReadPostNumber: Int?
-    ): List<PostItemModel> = fetchTopicPostsPage(
-        topicId, "post_number=$afterFloor&asc=true", knownAuthorBadges, lastReadPostNumber,
-        extraHeaders = mapOf("Discourse-Background" to "true")
-    )
-
-    private suspend fun fetchTopicPostsPage(
-        topicId: Int, query: String, knownAuthorBadges: Map<Int, List<GrantedBadge>>,
-        lastReadPostNumber: Int?, extraHeaders: Map<String, String> = emptyMap()
     ): List<PostItemModel> = withContext(Dispatchers.IO) {
-        val url = "https://linux.do/t/$topicId/posts.json?$query"
-        try {
-            val root = readApiObject(executeHttp(url = url, method = "GET", extraHeaders = extraHeaders, preserveFailure = true))
-            val authorBadges = BadgeInjector.readTopicAuthorBadges(root) ?: knownAuthorBadges
-            val postStream = root["post_stream"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            val postsArr = postStream.requireArray("posts")
-            postsArr.mapIndexedNotNull { idx, elem ->
-                parseSinglePostObject(
-                    pObj = elem as? JsonObject ?: return@mapIndexedNotNull null,
-                    fallbackIdx = idx,
-                    topicId = topicId,
-                    lastReadPostNumber = lastReadPostNumber,
-                    authorBadges = authorBadges
-                )
+        val result = callDiscourse(
+            "fetch_new_topic_replies",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("afterPostNumber", afterFloor)
+                put("background", true)
+                if (lastReadPostNumber != null) put("lastReadPostNumber", lastReadPostNumber)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        )
+        if (result.isFailure) throw discourseFailureToApiReadException(result.exceptionOrNull(), isBackground = true)
+        val root = result.getOrNull() as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val postsArr = root["posts"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        postsArr.mapIndexedNotNull { idx, elem ->
+            mapDiscoursePostItem(
+                pObj = elem as? JsonObject ?: return@mapIndexedNotNull null,
+                fallbackIdx = idx,
+                topicId = topicId,
+                lastReadPostNumber = lastReadPostNumber,
+                fallbackAuthorBadges = knownAuthorBadges
+            )
         }
     }
 
@@ -7621,9 +6634,8 @@ object LinuxDoRepository {
     )
 
     /**
-     * 增量刷新话题尾部新评论：优先请求轻量 `/t/{id}/post_ids.json?post_number={last}&limit=100`，
-     * 失败时降级请求 `/t/{id}/{last}.json?track_visit=false` 取 `post_stream.stream`，
-     * 仅按差集拉取新增楼层并原地追加，不刷新整页也不丢失滚动位置。
+     * 增量刷新话题尾部新评论（经统一 Rust `fetch_topic_tail_new_posts` Sans-IO 状态机）：
+     * 优先请求轻量 `/t/{id}/post_ids.json`，失败自动回退 `/t/{id}/{last}.json?track_visit=false` 并按 20 条分批并发补拉。
      */
     suspend fun fetchTopicTailNewPosts(
         topicId: Int,
@@ -7633,38 +6645,28 @@ object LinuxDoRepository {
     ): Pair<List<Int>, List<PostItemModel>> = withContext(Dispatchers.IO) {
         markForegroundPriority(2_200L)
         val safeFloor = afterPostNumber.coerceAtLeast(1)
-        var candidateIds: List<Int> = emptyList()
-
-        try {
-            val idsUrl = "https://linux.do/t/$topicId/post_ids.json?post_number=$safeFloor&limit=100"
-            val idsRoot = readApiObject(executeHttp(url = idsUrl, method = "GET", preserveFailure = true))
-            candidateIds = (idsRoot["post_ids"] as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.intOrNull }
-                .orEmpty()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            // A challenge or rate limit is not evidence of an unsupported post_ids route.
-            if (error is ApiReadException && (error.kind == ApiFailureKind.Verification ||
-                    error.kind == ApiFailureKind.RateLimited || error.kind == ApiFailureKind.Authentication)) throw error
-            // 降级路径：某些代理/站端版本未开放 post_ids.json 时改读尾部 stream
-            val tailUrl = "https://linux.do/t/$topicId/$safeFloor.json?track_visit=false"
-            val tailRoot = readApiObject(executeHttp(url = tailUrl, method = "GET", preserveFailure = true))
-            val stream = (tailRoot["post_stream"] as? JsonObject)?.get("stream") as? JsonArray
-            candidateIds = stream?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
-        }
-
-        val newIds = do_.linux.lindo.core.model.TopicTailRefresh.extractNewTailIds(loadedPosts, candidateIds)
-        if (newIds.isEmpty()) return@withContext emptyList<Int>() to emptyList()
-
-        val fetched = mutableListOf<PostItemModel>()
-        for (chunk in newIds.take(40).chunked(20)) {
-            fetched += fetchMoreTopicPosts(
+        val result = callDiscourse(
+            "fetch_topic_tail_new_posts",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("afterPostNumber", safeFloor)
+                put("loadedPostIds", buildJsonArray { loadedPosts.forEach { add(it.id) } })
+                put("maxFetch", 40)
+            }
+        )
+        if (result.isFailure) throw discourseFailureToApiReadException(result.exceptionOrNull(), isBackground = false)
+        val root = result.getOrNull() as? JsonObject ?: return@withContext emptyList<Int>() to emptyList()
+        val newIds = (root["newIds"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+        val lastRead = getServerConfirmedReadFloor(topicId)
+        val fetched = (root["posts"] as? JsonArray)?.mapIndexedNotNull { idx, elem ->
+            mapDiscoursePostItem(
+                pObj = elem as? JsonObject ?: return@mapIndexedNotNull null,
+                fallbackIdx = idx,
                 topicId = topicId,
-                postIds = chunk,
-                knownAuthorBadges = knownAuthorBadges
+                lastReadPostNumber = lastRead,
+                fallbackAuthorBadges = knownAuthorBadges
             )
-        }
+        }.orEmpty()
         newIds to fetched
     }
 
@@ -8284,7 +7286,17 @@ object LinuxDoRepository {
                     topicCount = us["topic_count"]?.jsonPrimitive?.intOrNull ?: 0
                     postCount = us["post_count"]?.jsonPrimitive?.intOrNull ?: 0
                 }
-                val summaryBadges = parseUserBadgesFromRoot(root)
+                val defs = BadgeInjector.readBadgeDefinitions(root["badges"]).associateBy { it.id }
+                val summaryBadges = (root["user_badges"] as? JsonArray).orEmpty().mapNotNull { el ->
+                    val g = el as? JsonObject ?: return@mapNotNull null
+                    val bid = g["badge_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                    val b = defs[bid] ?: BadgeInjector.lookupBadgeById(bid) ?: return@mapNotNull null
+                    b.copy(
+                        count = g["count"]?.jsonPrimitive?.intOrNull ?: 1,
+                        grantedAtText = g["granted_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+                        isEarned = true
+                    )
+                }.distinctBy { it.id }
                 if (summaryBadges.isNotEmpty()) {
                     topBadges = (topBadges + summaryBadges).distinctBy { it.id }
                 }
@@ -8357,7 +7369,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 发表话题回复或针对指定楼层发表评论 (`POST /posts.json`)
+     * 发表话题回复或针对指定楼层发表评论（经统一 Rust `create_reply` 状态机）
      */
     internal suspend fun createPost(
         topicId: Int,
@@ -8365,52 +7377,44 @@ object LinuxDoRepository {
         replyToPostNumber: Int? = null,
         draftKey: String? = null
     ): PostSubmission<PostItemModel> = withContext(Dispatchers.IO) {
-        val params = buildMap {
-            put("topic_id", topicId.toString())
+        val params = buildJsonObject {
+            put("topicId", topicId)
             put("raw", raw)
             if (replyToPostNumber != null && replyToPostNumber > 0) {
-                put("reply_to_post_number", replyToPostNumber.toString())
+                put("replyToPostNumber", replyToPostNumber)
             }
+            draftKey?.takeIf { it.isNotBlank() }?.let { put("draftKey", it) }
         }
-        submitForumPost(params, draftKey) { parseSinglePostObject(it, 0, topicId) }
+        submitDiscoursePostOp("create_reply", params, isReply = true) { root ->
+            val postObj = root["post"] as? JsonObject ?: return@submitDiscoursePostOp null
+            mapDiscoursePostItem(postObj, 0, topicId)
+        }
     }
 
-    private suspend fun <T> submitForumPost(
-        params: Map<String, String>,
-        draftKey: String?,
+    private suspend fun <T> submitDiscoursePostOp(
+        op: String,
+        params: JsonObject,
+        isReply: Boolean,
         parse: (JsonObject) -> T?
     ): PostSubmission<T> {
-        val form = buildMap {
-            putAll(params)
-            put("nested_post", "true")
-            draftKey?.let { put("draft_key", it) }
-        }
-        val extraHeaders = params["topic_id"]?.toIntOrNull()?.takeIf { it > 0 }?.let { tid ->
-            mapOf("Referer" to "https://linux.do/t/$tid")
-        }.orEmpty()
         val submissionId = java.util.UUID.randomUUID().toString().take(8)
         val started = System.nanoTime()
         var attempts = 0
-        var preSendFailureTag: String? = null
-        suspend fun attemptSubmit(): Pair<Int, String>? {
-            preSendFailureTag = null
+        suspend fun attemptSubmit(): Result<JsonElement> {
             attempts++
-            LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "PostSubmit",
-                "Submitting (id=$submissionId, attempt=$attempts, reply=${params.containsKey("topic_id")})")
-            return executeHttp(
-                url = "https://linux.do/posts.json",
-                method = "POST",
-                formParams = form,
-                extraHeaders = extraHeaders,
-                preserveFailure = true,
-                onPreSendFailure = { preSendFailureTag = it }
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "PostSubmit",
+                "Submitting (id=$submissionId, attempt=$attempts, reply=$isReply)"
             )
+            return callDiscourse(op, params)
         }
         val submissionSession = UserApiKeyAuthManager.sessionGeneration
-        var response = attemptSubmit()
-        if (response == null &&
-            preSendFailureTag != null &&
-            preSendFailureTag !in setOf("app_paused", "reply_session_sync_timeout", "silent_blocked_during_verify") &&
+        var result = attemptSubmit()
+        val firstFailure = result.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+        val firstPreSendTag = firstFailure?.rawError?.trim().orEmpty()
+        if (firstFailure?.code == "pre_send_abort" &&
+            firstPreSendTag !in setOf("app_paused", "reply_session_sync_timeout", "silent_blocked_during_verify") &&
             !isRateLimitedNow() &&
             !shouldPauseForSiteVerification("https://linux.do/posts.json")
         ) {
@@ -8425,93 +7429,120 @@ object LinuxDoRepository {
             if (submissionSession == UserApiKeyAuthManager.sessionGeneration &&
                 !isRateLimitedNow() && !shouldPauseForSiteVerification("https://linux.do/posts.json")
             ) {
-                response = attemptSubmit()
+                result = attemptSubmit()
             }
         }
-        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "PostSubmit",
-            "Submission returned (id=$submissionId, status=${response?.first ?: 0}, preSendFailure=${preSendFailureTag ?: "none"}, elapsedMs=${(System.nanoTime() - started) / 1_000_000L})")
-        val finalResponse = response ?: if (preSendFailureTag == "reply_session_sync_timeout") {
-            throw ApiMutationException("本地登录会话仍在同步，回复尚未发送，草稿已保留")
-        } else if (preSendFailureTag == "silent_blocked_during_verify") {
-            throw ApiMutationException("正在进行站点验证，内容尚未发送，草稿已保留")
-        } else if (preSendFailureTag != null) {
-            throw ApiMutationException("网络超时，内容尚未发送（草稿已保留），请直接重试")
-        } else {
+        val finalFailure = result.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+        LinDoDiagnosticLogger.info(
+            DiagnosticCategory.NETWORK,
+            "PostSubmit",
+            "Submission returned (id=$submissionId, status=${finalFailure?.status ?: 200}, code=${finalFailure?.code ?: "ok"}, elapsedMs=${(System.nanoTime() - started) / 1_000_000L})"
+        )
+        if (result.isFailure) {
+            val f = finalFailure
+            if (f != null) {
+                if (f.code == "pre_send_abort") {
+                    val tag = f.rawError?.trim().orEmpty()
+                    throw when (tag) {
+                        "reply_session_sync_timeout" -> ApiMutationException("本地登录会话仍在同步，回复尚未发送，草稿已保留")
+                        "silent_blocked_during_verify" -> ApiMutationException("正在进行站点验证，内容尚未发送，草稿已保留")
+                        else -> ApiMutationException("网络超时，内容尚未发送（草稿已保留），请直接重试")
+                    }
+                }
+                if (f.code == "unconfirmed" || f.code == "stale_session") {
+                    throw PostSubmissionUnconfirmed()
+                }
+                if (f.isUnauthenticated || f.status == 401) {
+                    onAuthenticationInvalidated?.invoke()
+                    throw ApiReadException(ApiFailureKind.Authentication, f)
+                }
+                if (f.status == 429) {
+                    f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                    throw ApiReadException(ApiFailureKind.RateLimited, f)
+                }
+                if (f.isChallenge) {
+                    throw ApiReadException(ApiFailureKind.Verification, f)
+                }
+                if (f.status == 403) {
+                    throw ApiReadException(ApiFailureKind.PermissionDenied, f)
+                }
+                if (f.status == 422 || f.status == 400 || f.code == "mutation_blocked") {
+                    throw ApiMutationException(f.messageZh)
+                }
+                if (f.status == 0 || f.status == 408 || f.status in 500..599) {
+                    throw PostSubmissionUnconfirmed()
+                }
+                throw ApiMutationException(f.messageZh)
+            }
             throw PostSubmissionUnconfirmed()
         }
-        val result = try {
-            requireMutationObject(finalResponse)
-        } catch (error: ApiReadException) {
-            if (error.kind in setOf(
-                    ApiFailureKind.Verification,
-                    ApiFailureKind.Authentication,
-                    ApiFailureKind.PermissionDenied,
-                    ApiFailureKind.RateLimited
-                )
-            ) {
-                throw error
-            }
-            if (finalResponse.first in 200..299 || finalResponse.first in 500..599 || finalResponse.first == 408) {
-                throw PostSubmissionUnconfirmed()
-            }
-            throw error
+        val root = result.getOrNull() as? JsonObject ?: throw PostSubmissionUnconfirmed()
+        if (root["enqueued"]?.jsonPrimitive?.booleanOrNull == true) {
+            return PostSubmission.PendingReview
         }
-        if ((result["action"] as? JsonPrimitive)?.contentOrNull == "enqueued") return PostSubmission.PendingReview
-        val post = parse((result["post"] as? JsonObject) ?: result) ?: throw PostSubmissionUnconfirmed()
-        return PostSubmission.Published(post)
+        val parsed = parse(root) ?: throw PostSubmissionUnconfirmed()
+        return PostSubmission.Published(parsed)
     }
 
     /**
-     * 编辑自己发布的帖子/评论楼层 (`PUT /posts/{id}.json`)
+     * 编辑自己发布的帖子/评论楼层（经统一 Rust `update_post` 状态机）
      */
     suspend fun updatePost(
         postId: Int,
         newRaw: String,
         editReason: String = ""
     ): PostItemModel? = withContext(Dispatchers.IO) {
-        val params = buildMap {
-            put("post[raw]", newRaw)
-            if (editReason.isNotBlank()) {
-                put("post[edit_reason]", editReason.trim())
+        val result = callDiscourse(
+            "update_post",
+            buildJsonObject {
+                put("postId", postId)
+                put("raw", newRaw)
+                if (editReason.isNotBlank()) put("editReason", editReason.trim())
             }
-        }
-        var preSendFailureTag: String? = null
-        val res = executeHttp(
-            url = "https://linux.do/posts/$postId.json",
-            method = "PUT",
-            formParams = params,
-            preserveFailure = true,
-            onPreSendFailure = { preSendFailureTag = it }
-        ) ?: if (preSendFailureTag == "reply_session_sync_timeout") {
-            throw ApiMutationException("本地登录会话仍在同步，修改尚未发送，内容已保留")
-        } else if (preSendFailureTag == "silent_blocked_during_verify") {
-            throw ApiMutationException("正在进行站点验证，修改尚未发送，内容已保留")
-        } else if (preSendFailureTag != null) {
-            throw ApiMutationException("网络超时，修改尚未发送（内容已保留），请直接重试")
-        } else {
+        )
+        if (result.isFailure) {
+            val f = result.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null) {
+                if (f.code == "pre_send_abort") {
+                    val tag = f.rawError?.trim().orEmpty()
+                    throw when (tag) {
+                        "reply_session_sync_timeout" -> ApiMutationException("本地登录会话仍在同步，修改尚未发送，内容已保留")
+                        "silent_blocked_during_verify" -> ApiMutationException("正在进行站点验证，修改尚未发送，内容已保留")
+                        else -> ApiMutationException("网络超时，修改尚未发送（内容已保留），请直接重试")
+                    }
+                }
+                if (f.code == "unconfirmed" || f.code == "stale_session") {
+                    throw PostSubmissionUnconfirmed()
+                }
+                if (f.isUnauthenticated || f.status == 401) {
+                    onAuthenticationInvalidated?.invoke()
+                    throw ApiReadException(ApiFailureKind.Authentication, f)
+                }
+                if (f.status == 429) {
+                    f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                    throw ApiReadException(ApiFailureKind.RateLimited, f)
+                }
+                if (f.isChallenge) {
+                    throw ApiReadException(ApiFailureKind.Verification, f)
+                }
+                throw ApiMutationException(f.messageZh)
+            }
             throw PostSubmissionUnconfirmed()
         }
-        requireMutationObject(res)
-
-        if (res.first in 200..299 && res.second.trimStart().startsWith("{")) {
-            return@withContext try {
-                val root = json.parseToJsonElement(res.second).jsonObject
-                val pObj = (root["post"] as? JsonObject) ?: root
-                parseSinglePostObject(pObj, 0)
-            } catch (_: Throwable) {
-                null
-            }
-        }
-        null
+        val root = result.getOrNull() as? JsonObject ?: return@withContext null
+        val postObj = root["post"] as? JsonObject ?: return@withContext null
+        mapDiscoursePostItem(postObj, 0)
     }
 
     /**
-     * 拉取帖子原始 Markdown 源文（用于无损二次编辑，优先请求 `/posts/{id}.json`，兜底 `/raw/{topicId}/{postNumber}`）
+     * 拉取帖子原始 Markdown 源文（经统一 Rust `fetch_post_by_id` 状态机）
      */
     suspend fun fetchPostForEditing(postId: Int): PostItemModel = withContext(Dispatchers.IO) {
-        val root = readApiObject(executeHttp("https://linux.do/posts/$postId.json", preserveFailure = true))
-        val post = (root["post"] as? JsonObject) ?: root
-        val parsed = parseSinglePostObject(post, 0) ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val res = callDiscourse("fetch_post_by_id", buildJsonObject { put("postId", postId) })
+        if (res.isFailure) throw discourseFailureToApiReadException(res.exceptionOrNull(), isBackground = false)
+        val root = res.getOrNull() as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val post = root["post"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val parsed = mapDiscoursePostItem(post, 0) ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
         if (parsed.id <= 0 || parsed.raw == null) throw ApiMutationException(LinDoNetworkCopy.READ_RAW_POST_FAILED.text)
         parsed
     }
@@ -8520,7 +7551,13 @@ object LinuxDoRepository {
         spec: LindoDiscourseClient.DiscourseHttpSpec
     ): LindoDiscourseClient.DiscourseHttpReply {
         val extraHeaders = buildMap {
-            putAll(spec.headers)
+            spec.headers.forEach { (k, v) ->
+                if (k.equals("X-LinDo-Referer", ignoreCase = true)) {
+                    put("Referer", v)
+                } else {
+                    put(k, v)
+                }
+            }
             if (spec.isBackground && !keys.any { it.equals("Discourse-Background", ignoreCase = true) }) {
                 put("Discourse-Background", "true")
             }
@@ -8536,6 +7573,7 @@ object LinuxDoRepository {
             sharedClient
         }
         val diagSink = BridgeCallDiagSink()
+        var preSendFailureTag: String? = null
         val res = withContext(diagSink) {
             executeHttp(
                 url = spec.url,
@@ -8543,15 +7581,25 @@ object LinuxDoRepository {
                 formParams = formParams,
                 extraHeaders = extraHeaders,
                 preserveFailure = spec.preserveFailure,
-                clientOverride = clientOverride
+                clientOverride = clientOverride,
+                onPreSendFailure = { preSendFailureTag = it }
             )
-        } ?: return LindoDiscourseClient.DiscourseHttpReply(status = 0, body = "")
-        val isLocalCd = res === localCooldownResponse
+        } ?: return LindoDiscourseClient.DiscourseHttpReply(
+            status = 0,
+            body = preSendFailureTag.orEmpty(),
+            preSendAbort = preSendFailureTag != null
+        )
+        val isPausedChallengeRead = res === pausedChallengeRead
+        val isLocalCd = res === localCooldownResponse || isPausedChallengeRead
         val isRawTextEndpoint = spec.url.contains("/raw/", ignoreCase = true)
         val is2xxChallengeHtml = !isRawTextEndpoint && res.first in 200..299 &&
             !isSuccessfulApiResponse(res.first, res.second) &&
             looksLikeCloudflareChallenge(res.second)
-        val isChallenge = !isLocalCd && (looksLikeCloudflareChallengeResponse(res.first, res.second) || is2xxChallengeHtml)
+        val isChallenge = isPausedChallengeRead || (!isLocalCd && (looksLikeCloudflareChallengeResponse(res.first, res.second) || is2xxChallengeHtml))
+        val isChallenge429 = isPausedChallengeRead || (res.first == 429 && isChallenge)
+        if (!isChallenge && res.first in setOf(502, 503, 504) && spec.operationTag == "fetch_topic_detail") {
+            evictHttpConnectionPools()
+        }
         val cleanBody = res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)
         val isUnauth = !isChallenge && (res.first == 401 || (res.first == 403 && cleanBody.contains("not_logged_in")))
         val rateLimitedMs = if (res.first == 429 && !isLocalCd) {
@@ -8567,6 +7615,7 @@ object LinuxDoRepository {
             status = res.first,
             body = cleanBody,
             isChallenge = isChallenge,
+            isChallenge429 = isChallenge429,
             isUnauthenticated = isUnauth,
             localCooldown = isLocalCd,
             rateLimitedMs = rateLimitedMs
@@ -8577,11 +7626,15 @@ object LinuxDoRepository {
         op: String,
         params: JsonObject = JsonObject(emptyMap())
     ): Result<JsonElement> = AccountSessionGate.read {
-        val isReadOp = op.startsWith("fetch_") || op.startsWith("search_")
+        val isReadOp = LindoDiscourseClient.isReadOnlyOp(op, params)
         val isBackgroundOp = (params["background"] as? JsonPrimitive)?.booleanOrNull == true ||
-            op == "record_template_use"
-        // M6: Pause background Discourse calls while app is backgrounded instead of hitting timeout.
-        if (isBackgroundOp && !UserPresenceService.isForeground) {
+            op == "record_template_use" ||
+            op == "send_topic_timings" ||
+            (op == "save_cloud_draft" && (params["background"] as? JsonPrimitive)?.booleanOrNull != false) ||
+            (op == "fetch_cloud_draft_by_key" && (params["background"] as? JsonPrimitive)?.booleanOrNull != false)
+        // M6: Pause background Discourse calls while app is backgrounded instead of hitting timeout,
+        // while exempting `send_topic_timings` so onPause() final reading-time flush still ships.
+        if (isBackgroundOp && op != "send_topic_timings" && !UserPresenceService.isForeground) {
             return@read Result.failure(
                 LindoDiscourseClient.DiscourseCallFailure(
                     code = "app_paused",
@@ -8592,6 +7645,29 @@ object LinuxDoRepository {
                     isUnauthenticated = false
                 )
             )
+        }
+        if (isBackgroundOp && isBackgroundChallengeCooldownActive()) {
+            val pauseReason = backgroundDispatchPause(
+                method = if (isReadOp) "GET" else "POST",
+                url = "https://linux.do/discourse/$op"
+            )
+            if (pauseReason != null) {
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.NETWORK,
+                    "DiscourseCall",
+                    "op=$op sent=false reason=challenge pause=$pauseReason"
+                )
+                return@read Result.failure(
+                    LindoDiscourseClient.DiscourseCallFailure(
+                        code = "local_cooldown",
+                        messageZh = "站点正在限流检查，请稍后重试",
+                        status = 429,
+                        retryable = false,
+                        isChallenge = false,
+                        isUnauthenticated = false
+                    )
+                )
+            }
         }
         val expectedGen = UserApiKeyAuthManager.sessionGeneration
         try {
@@ -8662,14 +7738,21 @@ object LinuxDoRepository {
                 ApiFailureKind.RateLimited,
                 f,
                 customMessage = f.messageZh,
-                isChallenge429 = f.isChallenge
+                isChallenge429 = f.isChallenge || f.isChallenge429
             )
         }
         if (f.isChallenge) {
             return ApiReadException(ApiFailureKind.Verification, f, isChallenge429 = false)
         }
         return when {
-            f.status == 403 -> ApiReadException(ApiFailureKind.PermissionDenied, f, customMessage = f.messageZh)
+            f.status == 403 -> {
+                val forbiddenMsg = if (!UserApiKeyAuthManager.isAuthorized()) {
+                    "该内容需要登录后查看"
+                } else {
+                    f.messageZh
+                }
+                ApiReadException(ApiFailureKind.PermissionDenied, f, customMessage = forbiddenMsg)
+            }
             f.status in 500..599 -> ApiReadException(ApiFailureKind.Server, f, customMessage = f.messageZh)
             f.code == "invalid_payload" -> ApiReadException(ApiFailureKind.InvalidPayload, f)
             else -> ApiReadException(ApiFailureKind.Connection, f, customMessage = f.messageZh)
@@ -8696,18 +7779,6 @@ object LinuxDoRepository {
         topicId: Int? = null,
         postNumber: Int? = null
     ): String? = withContext(Dispatchers.IO) {
-        if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-            val res = executeHttp("https://linux.do/posts/$postId.json", method = "GET")
-            if (res != null && res.first in 200..299 && res.second.trimStart().startsWith("{")) {
-                val raw = runCatching {
-                    val root = json.parseToJsonElement(res.second).jsonObject
-                    val pObj = (root["post"] as? JsonObject) ?: root
-                    pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                }.getOrNull()
-                if (!raw.isNullOrBlank()) return@withContext raw
-            }
-            return@withContext null
-        }
         val obj = callDiscourse(
             "fetch_post_raw",
             buildJsonObject {
@@ -8906,7 +7977,17 @@ object LinuxDoRepository {
         }
         suspend fun loadRaw(): List<TopicSummary> {
             return try {
-                val topics = fetchTopics(path = "read.json", page = cleanPage)
+                val res = callDiscourse(
+                    "fetch_read_history_topics",
+                    buildJsonObject {
+                        put("page", cleanPage)
+                        put("background", false)
+                    }
+                )
+                val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+                    ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+                val arr = root["topics"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+                val topics = arr.mapNotNull { (it as? JsonObject)?.let { obj -> mapDiscourseTopicSummary(obj) } }
                 readHistoryWaitDeadline.value = 0L
                 if (cleanPage == 0) {
                     val now = System.currentTimeMillis()
@@ -8951,11 +8032,6 @@ object LinuxDoRepository {
     }
 
     /**
-     * 点赞 / 取消点赞指定楼层（优先调用 Discourse Reactions 插件接口，兼容标准 `post_actions`）
-     */
-    suspend fun togglePostLike(postId: Int): Boolean = togglePostReactionDetailed(postId, "heart").ok
-
-    /**
      * 收藏 / 取消收藏指定话题到个人书签（现代 Discourse API：`POST /bookmarks.json` & `DELETE /bookmarks/{id}.json`；
      * 取消收藏时若未知书签 ID，回退 `PUT /t/{topicId}/remove_bookmarks.json`）
      */
@@ -8966,68 +8042,43 @@ object LinuxDoRepository {
         existingBookmarkId: Int? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (topicId <= 0) return@withContext false
-        try {
-            if (bookmarked) {
-                val targetPostId = firstPostId?.takeIf { it > 0 }
-                val params = if (targetPostId != null) {
-                    mapOf(
-                        "bookmarkable_id" to targetPostId.toString(),
-                        "bookmarkable_type" to "Post",
-                        "auto_delete_preference" to "0"
-                    )
-                } else {
-                    mapOf(
-                        "bookmarkable_id" to topicId.toString(),
-                        "bookmarkable_type" to "Topic",
-                        "auto_delete_preference" to "0"
-                    )
+        if (bookmarked) {
+            val targetPostId = firstPostId?.takeIf { it > 0 }
+            val saveRes = callDiscourse(
+                "save_bookmark",
+                buildJsonObject {
+                    put("bookmarkableId", targetPostId ?: topicId)
+                    put("bookmarkableType", if (targetPostId != null) "Post" else "Topic")
+                    put("autoDeletePreference", 0)
                 }
-                val res = executeHttp(
-                    url = "https://linux.do/bookmarks.json",
-                    method = "POST",
-                    formParams = params,
-                    preserveFailure = true
-                )
-                requireMutationSuccess(res)
-                val createdId = runCatching {
-                    val body = res?.second?.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).orEmpty()
-                    if (body.isBlank()) null
-                    else json.parseToJsonElement(body).jsonObject["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                }.getOrNull()
-                if (createdId != null) {
-                    putBounded(topicBookmarkIdCache, topicId, createdId, maxEntries = 300)
-                }
-                recordBooleanMutationError(null)
-                true
+            )
+            saveRes.fold(
+                onSuccess = { data ->
+                    val createdId = (data as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                    if (createdId != null) {
+                        putBounded(topicBookmarkIdCache, topicId, createdId, maxEntries = 300)
+                    }
+                    recordBooleanMutationError(null)
+                    true
+                },
+                onFailure = { recordDiscourseBooleanFailure(it) }
+            )
+        } else {
+            val targetBookmarkId = existingBookmarkId?.takeIf { it > 0 }
+                ?: topicBookmarkIdCache[topicId]?.takeIf { it > 0 }
+            val unbookmarkRes = if (targetBookmarkId != null) {
+                callDiscourse("delete_bookmark", buildJsonObject { put("bookmarkId", targetBookmarkId) })
             } else {
-                val targetBookmarkId = existingBookmarkId?.takeIf { it > 0 }
-                    ?: topicBookmarkIdCache[topicId]?.takeIf { it > 0 }
-                if (targetBookmarkId != null) {
-                    val res = executeHttp(
-                        url = "https://linux.do/bookmarks/$targetBookmarkId.json",
-                        method = "DELETE",
-                        formParams = emptyMap(),
-                        preserveFailure = true
-                    )
-                    requireMutationSuccess(res)
-                } else {
-                    val res = executeHttp(
-                        url = "https://linux.do/t/$topicId/remove_bookmarks.json",
-                        method = "PUT",
-                        formParams = emptyMap(),
-                        preserveFailure = true
-                    )
-                    requireMutationSuccess(res)
-                }
-                topicBookmarkIdCache.remove(topicId)
-                recordBooleanMutationError(null)
-                true
+                callDiscourse("remove_topic_bookmarks", buildJsonObject { put("topicId", topicId) })
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            recordBooleanMutationError(err.message)
-            false
+            unbookmarkRes.fold(
+                onSuccess = {
+                    topicBookmarkIdCache.remove(topicId)
+                    recordBooleanMutationError(null)
+                    true
+                },
+                onFailure = { recordDiscourseBooleanFailure(it) }
+            )
         }
     }
 
@@ -9089,158 +8140,85 @@ object LinuxDoRepository {
     internal fun formatNotificationGroupSummary(nType: Int, groupName: String, count: Int): String =
         LindoDiscourseClient.formatNotificationGroupSummary(nType, groupName, count)
 
-    internal fun parseNotificationItemsFromRoot(root: JsonObject): List<UserNotificationItem>? {
-        val arr = root["notifications"] as? JsonArray ?: return null
+    private fun mapDiscourseNotificationItem(obj: JsonObject): UserNotificationItem? {
+        val id = obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return null
         val systemActor = LinDoCommonCopy.SYSTEM_ACTOR.text
-        // 第一遍扫描：将当前响应中已携带真实头像模板的用户写入缓存，以便同列表中的合并通知立即命中头像
-        arr.forEach { elem ->
-            val obj = elem as? JsonObject ?: return@forEach
-            val dataObj = obj["data"] as? JsonObject
-            val tpl = obj["acting_user_avatar_template"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("acting_user_avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("original_user_avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: return@forEach
-            val candidateNames = listOfNotNull(
-                dataObj?.get("original_username")?.jsonPrimitive?.contentOrNull,
-                dataObj?.get("username")?.jsonPrimitive?.contentOrNull,
-                dataObj?.get("display_username")?.jsonPrimitive?.contentOrNull,
-                obj["acting_user_name"]?.jsonPrimitive?.contentOrNull,
-                LinuxDoSiteRules.extractUsernameFromAvatarUrl(tpl)
-            )
-            candidateNames.firstOrNull { name ->
-                val trimmed = name.trim()
-                trimmed.isNotEmpty() && trimmed != systemActor && !consolidatedCountExtractRegex.matches(trimmed)
-            }?.let { validUser ->
-                cacheUserAvatar(validUser, tpl)
+        val nType = obj["notificationType"]?.jsonPrimitive?.intOrNull ?: 0
+        val kind = DiscourseNotificationKind.fromCode(nType)
+        val topicId = obj["topicId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 0
+        val postNumber = obj["postNumber"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: 1
+        val originalPostId = obj["originalPostId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 0
+        val cachedPostAuthor = when {
+            kind.needsPostAuthorLookup && originalPostId > 0 -> postAuthorCache[originalPostId]
+            else -> null
+        } ?: when {
+            (kind == DiscourseNotificationKind.WATCHING_FIRST_POST || kind == DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC) && topicId > 0 ->
+                topicOpCache[topicId]
+            kind == DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG && topicId > 0 && postNumber <= 1 ->
+                topicOpCache[topicId]
+            else -> null
+        }
+        val rustPrimary = obj["primaryActor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val primaryActor = rustPrimary
+            ?: cachedPostAuthor?.username?.takeIf { it.isNotBlank() && it != "linuxdo" }
+            ?: systemActor
+        val rustActor = obj["actorUsername"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val actor = rustActor ?: primaryActor
+        val primaryActorUsername = primaryActor.takeIf { it != systemActor }
+        val cachedVisual = primaryActorUsername?.let { getCachedUserVisualMeta(it) }
+        val rawTpl = obj["actorAvatarTemplate"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val actingAvatarTemplate = rawTpl
+            ?: cachedPostAuthor?.avatarTemplate?.takeIf { it.isNotBlank() }
+            ?: primaryActorUsername?.let { getCachedUserAvatar(it) }
+        if (!primaryActorUsername.isNullOrBlank() && !actingAvatarTemplate.isNullOrBlank()) {
+            cacheUserAvatar(primaryActorUsername, actingAvatarTemplate)
+        }
+        return UserNotificationItem(
+            id = id,
+            notificationType = nType,
+            isPrivateMessage = obj["isPrivateMessage"]?.jsonPrimitive?.booleanOrNull == true,
+            read = obj["read"]?.jsonPrimitive?.booleanOrNull ?: true,
+            createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+            topicId = topicId,
+            postNumber = postNumber,
+            originalPostId = originalPostId,
+            slug = obj["slug"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
+            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            actingUsername = actor,
+            actingAvatarTemplate = actingAvatarTemplate,
+            actingPrimaryGroupName = cachedPostAuthor?.primaryGroupName ?: cachedVisual?.primaryGroupName,
+            actingAnimatedAvatar = cachedPostAuthor?.animatedAvatar ?: cachedVisual?.animatedAvatar,
+            actingFlair = cachedPostAuthor?.flair?.takeIf { it.hasFlair } ?: cachedVisual?.flair ?: FlairInfo(),
+            excerpt = obj["excerpt"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
+            count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0,
+            reactionIcon = obj["reactionIcon"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
+            badgeId = obj["badgeId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 0,
+            badgeName = obj["badgeName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
+            chatChannelId = obj["chatChannelId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 0,
+            groupName = obj["groupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
+            customActionLabel = obj["customActionLabel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty()
+        )
+    }
+
+    private fun mapDiscourseNotificationsData(data: JsonObject): List<UserNotificationItem>? {
+        (data["avatarWarmups"] as? JsonArray)?.forEach { elem ->
+            val w = elem as? JsonObject ?: return@forEach
+            val u = w["username"]?.jsonPrimitive?.contentOrNull
+            val tpl = w["avatarTemplate"]?.jsonPrimitive?.contentOrNull
+            if (!u.isNullOrBlank() && !tpl.isNullOrBlank()) {
+                cacheUserAvatar(u, tpl)
             }
         }
-        return arr.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            val nType = obj["notification_type"]?.jsonPrimitive?.intOrNull ?: 0
-            val kind = DiscourseNotificationKind.fromCode(nType)
-            val read = obj["read"]?.jsonPrimitive?.booleanOrNull ?: true
-            val createdAt = formatRelativeTime(obj["created_at"]?.jsonPrimitive?.contentOrNull)
-            val topicId = obj["topic_id"]?.jsonPrimitive?.intOrNull ?: 0
-            val postNumber = obj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-            val slug = obj["slug"]?.jsonPrimitive?.contentOrNull ?: ""
-            val dataObj = obj["data"] as? JsonObject
-            val originalPostId = dataObj?.get("original_post_id")?.jsonPrimitive?.intOrNull ?: 0
-            val rawActingTpl = obj["acting_user_avatar_template"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("acting_user_avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("original_user_avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val rawDisplayUsername = dataObj?.get("display_username")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            val consolidatedMatch = rawDisplayUsername?.let { consolidatedCountExtractRegex.find(it) }
-            val parsedConsolidatedCount = consolidatedMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-            val consolidatedReplies = if (kind.supportsConsolidatedCount) dataObj?.get("consolidated_count")?.jsonPrimitive?.intOrNull else null
-            val count = consolidatedReplies
-                ?: dataObj?.get("count")?.jsonPrimitive?.intOrNull
-                ?: dataObj?.get("inbox_count")?.jsonPrimitive?.intOrNull
-                ?: parsedConsolidatedCount
-                ?: 0
-            val badgeId = dataObj?.get("badge_id")?.jsonPrimitive?.intOrNull ?: 0
-            val badgeName = dataObj?.get("badge_name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val chatChannelId = dataObj?.get("chat_channel_id")?.jsonPrimitive?.intOrNull ?: 0
-            val reactionIcon = (
-                dataObj?.get("reaction_icon")?.jsonPrimitive?.contentOrNull
-                    ?: dataObj?.get("reaction")?.jsonPrimitive?.contentOrNull
-                    ?: dataObj?.get("emoji")?.jsonPrimitive?.contentOrNull
-                )?.trim().orEmpty()
-            val nonConsolidatedDisplayUsername = rawDisplayUsername?.takeIf { consolidatedMatch == null }
-            val cachedPostAuthor = when {
-                kind.needsPostAuthorLookup && originalPostId > 0 -> postAuthorCache[originalPostId]
-                else -> null
-            } ?: when {
-                (kind == DiscourseNotificationKind.WATCHING_FIRST_POST || kind == DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC) && topicId > 0 ->
-                    topicOpCache[topicId]
-                kind == DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG && topicId > 0 && postNumber <= 1 ->
-                    topicOpCache[topicId]
-                else -> null
-            }
-            val primaryActor = nonConsolidatedDisplayUsername
-                ?: dataObj?.get("original_username")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !consolidatedCountExtractRegex.matches(it) }
-                ?: dataObj?.get("username")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && !consolidatedCountExtractRegex.matches(it) }
-                ?: dataObj?.get("mentioned_by_username")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                ?: LinuxDoSiteRules.extractUsernameFromAvatarUrl(rawActingTpl)?.takeIf { !consolidatedCountExtractRegex.matches(it) }
-                ?: cachedPostAuthor?.username?.takeIf { it.isNotBlank() && it != "linuxdo" }
-                ?: obj["acting_user_name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && !consolidatedCountExtractRegex.matches(it) }
-                ?: systemActor
-            val secondActor = dataObj?.get("username2")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf {
-                it.isNotEmpty() && !consolidatedCountExtractRegex.matches(it)
-            }
-            val actor = if (secondActor != null && secondActor != primaryActor && primaryActor != systemActor) {
-                "$primaryActor、$secondActor"
-            } else {
-                primaryActor
-            }
-            val cleanFancyTitle = obj["fancy_title"]?.jsonPrimitive?.contentOrNull
-                ?.takeIf { it.isNotBlank() }
-                ?.let { decodeDiscourseHtmlSnippet(it) }
-                ?.takeIf { it.isNotBlank() }
-            val rawTopicTitle = dataObj?.get("topic_title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: cleanFancyTitle
-                ?: dataObj?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("bookmark_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val chatChannelTitle = dataObj?.get("chat_channel_title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val groupName = dataObj?.get("group_name")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-            val customMessage = dataObj?.get("message")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-            val isCustomI18nKey = customMessage != null && dottedI18nKeyRegex.matches(customMessage)
-            val translatedCustomMessage = translateNotificationCustomMessage(customMessage).takeIf { it.isNotBlank() }
-            val groupSummary = groupName?.let { formatNotificationGroupSummary(nType, it, count) }?.takeIf { it.isNotBlank() }
-            val rawExcerpt = dataObj?.get("excerpt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: obj["excerpt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("chat_message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: dataObj?.get("original_post_excerpt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: translatedCustomMessage?.takeIf { !isCustomI18nKey }
-            val slugTitle = slug.takeIf { it.isNotBlank() && it != "topic" }?.replace('-', ' ')
-            val title = when {
-                rawTopicTitle != null -> rawTopicTitle
-                badgeName.isNotBlank() -> badgeName
-                chatChannelTitle != null -> chatChannelTitle
-                groupSummary != null -> groupSummary
-                translatedCustomMessage != null -> translatedCustomMessage
-                slugTitle != null -> slugTitle
-                topicId > 0 -> LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(topicId)
-                else -> ""
-            }
-            val primaryActorUsername = primaryActor.takeIf { it != systemActor }
-            val cachedVisual = primaryActorUsername?.let { getCachedUserVisualMeta(it) }
-            val actingAvatarTemplate = rawActingTpl
-                ?: cachedPostAuthor?.avatarTemplate?.takeIf { it.isNotBlank() }
-                ?: primaryActorUsername?.let { getCachedUserAvatar(it) }
-            if (!primaryActorUsername.isNullOrBlank() && !actingAvatarTemplate.isNullOrBlank()) {
-                cacheUserAvatar(primaryActorUsername, actingAvatarTemplate)
-            }
-            val excerpt = cleanSearchSnippet(rawExcerpt)
-            UserNotificationItem(
-                id = id,
-                notificationType = nType,
-                isPrivateMessage = nType == 6 || nType == 7 ||
-                    obj["topic_archetype"]?.jsonPrimitive?.contentOrNull == "private_message" ||
-                    dataObj?.get("topic_archetype")?.jsonPrimitive?.contentOrNull == "private_message" ||
-                    dataObj?.get("is_private_message")?.jsonPrimitive?.booleanOrNull == true,
-                read = read,
-                createdAtText = createdAt,
-                topicId = topicId,
-                postNumber = postNumber,
-                originalPostId = originalPostId,
-                slug = slug,
-                title = title,
-                actingUsername = actor,
-                actingAvatarTemplate = actingAvatarTemplate,
-                actingPrimaryGroupName = cachedPostAuthor?.primaryGroupName ?: cachedVisual?.primaryGroupName,
-                actingAnimatedAvatar = cachedPostAuthor?.animatedAvatar ?: cachedVisual?.animatedAvatar,
-                actingFlair = cachedPostAuthor?.flair?.takeIf { it.hasFlair } ?: cachedVisual?.flair ?: FlairInfo(),
-                excerpt = excerpt,
-                count = count,
-                reactionIcon = reactionIcon,
-                badgeId = badgeId,
-                badgeName = badgeName,
-                chatChannelId = chatChannelId,
-                groupName = groupName.orEmpty(),
-                customActionLabel = if (isCustomI18nKey) translatedCustomMessage.orEmpty() else ""
-            )
-        }
+        val arr = data["items"] as? JsonArray ?: return null
+        return arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseNotificationItem) }
+    }
+
+    internal fun parseNotificationItemsFromRoot(root: JsonObject): List<UserNotificationItem>? {
+        val data = LindoDiscourseClient.callPure(
+            "parse_notifications_payload",
+            buildJsonObject { put("root", root) }
+        ).getOrNull() as? JsonObject ?: return null
+        return mapDiscourseNotificationsData(data)
     }
 
     internal fun normalizeNotificationsLoadMoreUrl(raw: String?): String? =
@@ -9254,30 +8232,23 @@ object LinuxDoRepository {
         if (isAuthFailureCooldownActive()) return null
         val dispatched = forumUnread.version
         val read = AuthCheck(authCheckKey())
-        val pageZeroUrl = "https://linux.do/notifications.json?limit=60&silent=true"
-        val res = executeHttp(
-            url = pageZeroUrl,
-            method = "GET",
-            extraHeaders = extraHeaders,
-            preserveFailure = true
-        ) ?: return null
-        val bodyTrimmed = res.second.trimStart()
-        if (!looksLikeCloudflareChallenge(res.second) &&
-            (res.first == 401 || (res.first == 403 && bodyTrimmed.contains("\"not_logged_in\"")))
-        ) {
-            if (expectedGeneration == UserApiKeyAuthManager.sessionGeneration && read.key == authCheckKey()) {
-                scheduleAuthVerificationIfNeeded(passive = extraHeaders["Discourse-Background"] == "true")
+        val isBg = extraHeaders["Discourse-Background"] == "true"
+        val res = callDiscourse(
+            "fetch_notifications_page",
+            buildJsonObject { put("background", isBg) }
+        )
+        if (res.isFailure) {
+            val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && !f.isChallenge && (f.status == 401 || f.isUnauthenticated)) {
+                if (expectedGeneration == UserApiKeyAuthManager.sessionGeneration && read.key == authCheckKey()) {
+                    scheduleAuthVerificationIfNeeded(passive = isBg)
+                }
             }
             return null
         }
-        if (res.first !in 200..299 || !bodyTrimmed.startsWith("{") || looksLikeCloudflareChallenge(res.second)) {
-            return null
-        }
-        val root = runCatching { json.parseToJsonElement(bodyTrimmed).jsonObject }.getOrNull() ?: return null
-        val parsedItems = parseNotificationItemsFromRoot(root) ?: return null
-        val nextPageUrl = normalizeNotificationsLoadMoreUrl(
-            root["load_more_notifications"]?.jsonPrimitive?.contentOrNull
-        )?.takeUnless { it == pageZeroUrl }
+        val data = res.getOrNull() as? JsonObject ?: return null
+        val parsedItems = mapDiscourseNotificationsData(data) ?: return null
+        val nextPageUrl = data["nextPageUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
         return if (UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == expectedGeneration) {
             if (!notePrivateRead(read)) return null
             if (dispatched != forumUnread.version) return getCachedRecentNotifications(expectedUsername)
@@ -9301,23 +8272,19 @@ object LinuxDoRepository {
         before: Long?,
         background: Boolean = false
     ) = chatRequest(owner, channel) {
-        val url = "https://linux.do/chat/api/channels/$channel/messages?page_size=30&direction=past" +
-            (before?.let { "&target_message_id=$it" } ?: "")
-        val headers = if (background) {
-            mapOf("Referer" to "https://linux.do/chat/c/-/$channel", "Discourse-Background" to "true")
-        } else {
-            mapOf("Referer" to "https://linux.do/chat/c/-/$channel")
-        }
-        parseChatMessages(
-            readApiObject(
-                executeHttp(
-                    url,
-                    extraHeaders = headers,
-                    preserveFailure = true
-                )
-            ),
-            channel
+        val res = callDiscourse(
+            "fetch_chat_history",
+            buildJsonObject {
+                put("channelId", channel)
+                if (before != null && before > 0L) put("beforeMessageId", before)
+                put("pageSize", 30)
+                put("background", background)
+            }
         )
+        val obj = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val rawRoot = obj["rawRoot"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        parseChatMessages(rawRoot, channel)
     }
 
     internal fun diagnosticSender(): String? = UserApiKeyAuthManager.currentUser?.username?.takeIf {
@@ -9369,11 +8336,19 @@ object LinuxDoRepository {
             AccountSessionGate.read {
                 ensureSameSender()
                 val author = AuthorFeedbackSpec.AUTHOR_USERNAME
-                val response = executeHttp(
-                    "https://linux.do/chat/api/direct-message-channels", "POST",
-                    mapOf("target_usernames[]" to author), preserveFailure = true
+                val openRes = callDiscourse(
+                    "open_direct_chat_channel",
+                    buildJsonObject { put("targetUsername", author) }
                 )
-                val channel = requireMutationObject(response)["channel"] as? JsonObject
+                val openObj = openRes.getOrElse { err ->
+                    val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                    if (f?.code == "mutation_blocked") {
+                        throw ApiMutationException(f.messageZh)
+                    }
+                    throw discourseFailureToApiReadException(err)
+                } as? JsonObject
+                    ?: throw DiagnosticSendException("已导出，未发送")
+                val channel = openObj["channel"] as? JsonObject
                 val id = channel?.get("id")?.jsonPrimitive?.intOrNull
                 val chat = channel?.get("chatable") as? JsonObject
                 val users = chat?.get("users") as? JsonArray
@@ -9425,19 +8400,29 @@ object LinuxDoRepository {
     internal suspend fun sendChatMessage(owner: String, channel: Int, message: String, replyTo: Long? = null,
                                          uploadId: Long? = null) = chatRequest(owner, channel) {
         require(message.isNotBlank() || uploadId != null)
-        val result = requireMutationObject(executeHttp("https://linux.do/chat/$channel.json", "POST",
-            buildMap {
+        if (uploadId != null) require(uploadId > 0)
+        if (replyTo != null) require(replyTo > 0)
+        val res = callDiscourse(
+            "send_chat_message",
+            buildJsonObject {
+                put("channelId", channel)
                 put("message", message)
-                if (uploadId != null) {
-                    require(uploadId > 0)
-                    put("upload_ids[]", uploadId.toString())
-                }
-                if (replyTo != null) {
-                    require(replyTo > 0)
-                    put("in_reply_to_id", replyTo.toString())
-                }
-            }, extraHeaders = mapOf("Referer" to "https://linux.do/chat/c/-/$channel"), preserveFailure = true))
-        (result["message_id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+                if (replyTo != null) put("replyToId", replyTo)
+                if (uploadId != null) put("uploadId", uploadId)
+            }
+        )
+        val obj = res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && f.isUnauthenticated) onAuthenticationInvalidated?.invoke()
+            if (f != null && !f.isChallenge && !f.isUnauthenticated &&
+                (f.status == 429 || f.status == 422 || f.status == 400 || f.code == "business_error" || f.code == "mutation_blocked")
+            ) {
+                throw ApiMutationException(f.rawError?.takeIf { it.isNotBlank() } ?: f.messageZh)
+            }
+            throw discourseFailureToApiReadException(err)
+        } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = "未确认发送结果，请先刷新核对")
+        obj["messageId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
             ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = "未确认发送结果，请先刷新核对")
     }
 
@@ -9446,15 +8431,23 @@ object LinuxDoRepository {
         if (isBackgroundReadWaiting(System.currentTimeMillis()) || isBackgroundChallengeCooldownActive() ||
             shouldDeferBackgroundNotificationDrain() || hasActiveServerRateLimitWait() ||
             getTransientRateLimitRemainingMs() > 0) throw ApiReadException(ApiFailureKind.RateLimited)
-        val result = requireMutationObject(executeHttp("https://linux.do/chat/api/channels/$channel/read", "PUT",
-            mapOf("message_id" to id.toString()),
-            mapOf(
-                "Discourse-Background" to "true",
-                "Referer" to "https://linux.do/chat/c/-/$channel"
-            ),
-            preserveFailure = true))
-        if ((result["success"] as? JsonPrimitive)?.content !in setOf("OK", "true"))
-            throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val res = callDiscourse(
+            "mark_chat_read",
+            buildJsonObject {
+                put("channelId", channel)
+                put("messageId", id)
+                put("background", true)
+            }
+        )
+        res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && !f.isChallenge && !f.isUnauthenticated &&
+                (f.status == 429 || f.status == 422 || f.status == 400 || f.code == "business_error" || f.code == "mutation_blocked")
+            ) {
+                throw ApiMutationException(f.rawError?.takeIf { it.isNotBlank() } ?: f.messageZh)
+            }
+            throw discourseFailureToApiReadException(err, isBackground = true)
+        }
     }
 
     internal fun isDirectChatSnapshotLocallyDeferred(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -9474,11 +8467,12 @@ object LinuxDoRepository {
         if (!interactive && isDirectChatSnapshotLocallyDeferred()) return@withContext null
         val generation = UserApiKeyAuthManager.sessionGeneration
         val read = AuthCheck(authCheckKey())
-        val extraHeaders = if (interactive) emptyMap() else mapOf("Discourse-Background" to "true")
-        val res = executeHttp("https://linux.do/chat/api/me/channels",
-            extraHeaders = extraHeaders, preserveFailure = true) ?: return@withContext null
-        if (res.first !in 200..299 || !sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
-        val data = runCatching { json.parseToJsonElement(res.second) as? JsonObject }.getOrNull() ?: return@withContext null
+        val obj = callDiscourse(
+            "fetch_chat_channels",
+            buildJsonObject { put("background", !interactive) }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        if (!sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
+        val data = obj["rawRoot"] as? JsonObject ?: return@withContext null
         parseDirectChatSnapshot(data, userId)?.also { snap ->
             if (!notePrivateRead(read)) return@withContext null
             ChatReadCoordinator.reconcileChannelSnapshot(username, snap.channels)
@@ -9504,8 +8498,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 拉取当前登录用户的通知列表（首页 `/notifications.json?limit=60&silent=true`，
-     * 翻页遵循 Discourse 服务端返回的 `load_more_notifications` 游标链接，严禁传入已废弃的 `offset` 参数）
+     * 拉取当前登录用户的通知列表（经统一 Rust `fetch_notifications_page`）
      */
     suspend fun fetchUserNotificationsPage(nextPageUrl: String? = null): NotificationFeedPage = withContext(Dispatchers.IO) {
         markForegroundPriority(1_800L)
@@ -9514,37 +8507,31 @@ object LinuxDoRepository {
         val read = AuthCheck(authCheckKey())
         val isFirstPage = nextPageUrl.isNullOrBlank()
         val readAllAtDispatch = markAllNotificationsVersion
-        val targetUrl = if (isFirstPage) {
-            "https://linux.do/notifications.json?limit=60&silent=true"
-        } else {
+        val normalizedNext = if (isFirstPage) null else {
             normalizeNotificationsLoadMoreUrl(nextPageUrl)
                 ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
         }
-        val res = executeHttp(targetUrl, method = "GET", preserveFailure = true)
-            ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val parsedItems = parseNotificationItemsFromRoot(root)
-                ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            val resolvedNextUrl = normalizeNotificationsLoadMoreUrl(
-                root["load_more_notifications"]?.jsonPrimitive?.contentOrNull
-            )?.takeUnless { it == targetUrl }
-            if (UserApiKeyAuthManager.sessionGeneration != startGen) throw ApiReadException(ApiFailureKind.Authentication)
-            if (isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
-                if (!notePrivateRead(read)) throw ApiReadException(ApiFailureKind.Authentication)
-                storeRecentNotificationsCache(expectedUsername, parsedItems, resolvedNextUrl)
-            } else {
-                val page = NotificationFeedPage(resolveOverlayedNotifications(expectedUsername, parsedItems), resolvedNextUrl)
-                if (!isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
-                    appendNotificationPage(expectedUsername, targetUrl, page, readAllAtDispatch)
-                } else page
+        val res = callDiscourse(
+            "fetch_notifications_page",
+            buildJsonObject {
+                if (normalizedNext != null) put("nextPageUrl", normalizedNext)
+                put("background", false)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        )
+        val data = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val parsedItems = mapDiscourseNotificationsData(data)
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val resolvedNextUrl = data["nextPageUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        if (UserApiKeyAuthManager.sessionGeneration != startGen) throw ApiReadException(ApiFailureKind.Authentication)
+        if (isFirstPage && UserApiKeyAuthManager.isAuthorized()) {
+            if (!notePrivateRead(read)) throw ApiReadException(ApiFailureKind.Authentication)
+            storeRecentNotificationsCache(expectedUsername, parsedItems, resolvedNextUrl)
+        } else {
+            val page = NotificationFeedPage(resolveOverlayedNotifications(expectedUsername, parsedItems), resolvedNextUrl)
+            if (!isFirstPage && UserApiKeyAuthManager.isAuthorized() && normalizedNext != null) {
+                appendNotificationPage(expectedUsername, normalizedNext, page, readAllAtDispatch)
+            } else page
         }
     }
 
@@ -9552,49 +8539,37 @@ object LinuxDoRepository {
         fetchUserNotificationsPage(nextPageUrl).items
 
     /**
-     * 拉取用户个人的历史发帖/回复/点赞动态 (`/user_actions.json?offset={offset}&username={username}`)
+     * 拉取用户个人的历史发帖/回复/点赞动态（经统一 Rust `fetch_user_actions`）
      */
     suspend fun fetchUserActivities(username: String, filter: String? = null, offset: Int = 0): List<UserActivityItem> = withContext(Dispatchers.IO) {
         if (username.isBlank() || username == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
-        val filterParam = if (!filter.isNullOrBlank()) "&filter=${encodeUrlSegment(filter)}" else ""
-        val cleanOffset = offset.coerceAtLeast(0)
-        val url = "https://linux.do/user_actions.json?offset=$cleanOffset&username=${encodeUrlSegment(username)}$filterParam"
-        val res = executeHttp(url, method = "GET", preserveFailure = true) ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val arr = root["user_actions"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            arr.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val topicId = obj["topic_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val postId = obj["post_id"]?.jsonPrimitive?.intOrNull ?: (topicId * 10)
-                val postNumber = obj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-                val title = obj["title"]?.jsonPrimitive?.contentOrNull
-                    ?.let { decodeDiscourseHtmlSnippet(it) }
-                    ?.takeIf { it.isNotBlank() }
-                    ?: LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(topicId)
-                val excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull
-                    ?.let { decodeDiscourseHtmlSnippet(it) } ?: ""
-                val actionType = obj["action_type"]?.jsonPrimitive?.intOrNull ?: DiscourseUserActionKind.REPLY.code
-                val createdAt = formatRelativeTime(obj["created_at"]?.jsonPrimitive?.contentOrNull)
-                val catId = obj["category_id"]?.jsonPrimitive?.intOrNull ?: 4
-                val (catName, _) = resolveCategoryMeta(catId)
-                UserActivityItem(
-                    id = postId,
-                    topicId = topicId,
-                    postNumber = postNumber,
-                    title = title,
-                    excerpt = excerpt,
-                    createdAtText = createdAt,
-                    categoryName = catName,
-                    actionType = actionType
-                )
+        val res = callDiscourse(
+            "fetch_user_actions",
+            buildJsonObject {
+                put("username", username)
+                if (!filter.isNullOrBlank()) put("filter", filter)
+                put("offset", offset.coerceAtLeast(0))
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["items"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val catId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 4
+            val (catName, _) = resolveCategoryMeta(catId)
+            UserActivityItem(
+                id = obj["id"]?.jsonPrimitive?.intOrNull ?: (topicId * 10),
+                topicId = topicId,
+                postNumber = obj["postNumber"]?.jsonPrimitive?.intOrNull ?: 1,
+                title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(topicId),
+                excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+                categoryName = catName,
+                actionType = obj["actionType"]?.jsonPrimitive?.intOrNull ?: DiscourseUserActionKind.REPLY.code
+            )
         }
     }
 
@@ -9628,56 +8603,42 @@ object LinuxDoRepository {
     }
 
     /**
-     * 拉取用户个人的书签列表 (`/u/{username}/bookmarks.json?page={page}`)
+     * 拉取用户个人的书签列表（经统一 Rust `fetch_user_bookmarks`）
      */
     suspend fun fetchUserBookmarks(username: String, page: Int = 0): List<UserActivityItem> = withContext(Dispatchers.IO) {
         if (username.isBlank() || username == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
-        val pageParam = if (page > 0) "?page=$page" else ""
-        val res = executeHttp("https://linux.do/u/${encodeUrlSegment(username)}/bookmarks.json$pageParam", method = "GET", preserveFailure = true)
-            ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val listObj = root["user_bookmark_list"] as? JsonObject ?: root
-            val arr = listObj["bookmarks"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            arr.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val topicId = obj["topic_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val postNumber = obj["linked_post_number"]?.jsonPrimitive?.intOrNull
-                    ?: obj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-                val title = (obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: obj["fancy_title"]?.jsonPrimitive?.contentOrNull?.let { decodeDiscourseHtmlSnippet(it) }?.takeIf { it.isNotBlank() })
-                    ?: LinDoNetworkCopy.BOOKMARK_TOPIC_FALLBACK.format(topicId)
-                val excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull
-                    ?.let { decodeDiscourseHtmlSnippet(it) } ?: ""
-                val createdAt = formatRelativeTime(obj["created_at"]?.jsonPrimitive?.contentOrNull)
-                val catId = obj["category_id"]?.jsonPrimitive?.intOrNull ?: 4
-                val (catName, _) = resolveCategoryMeta(catId)
-                val bookmarkName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                val reminderAt = obj["reminder_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                val bookmarkableId = obj["bookmarkable_id"]?.jsonPrimitive?.intOrNull
-                val bookmarkableType = obj["bookmarkable_type"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                UserActivityItem(
-                    id = id,
-                    topicId = topicId,
-                    postNumber = postNumber,
-                    title = title,
-                    excerpt = excerpt,
-                    createdAtText = createdAt,
-                    categoryName = catName,
-                    actionType = DiscourseUserActionKind.BOOKMARK.code,
-                    bookmarkName = bookmarkName,
-                    bookmarkReminderAt = reminderAt,
-                    bookmarkableId = bookmarkableId,
-                    bookmarkableType = bookmarkableType
-                )
+        val res = callDiscourse(
+            "fetch_user_bookmarks",
+            buildJsonObject {
+                put("username", username)
+                put("page", page.coerceAtLeast(0))
+                put("omitPageZero", true)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["bookmarks"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val topicId = obj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
+            val catId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 4
+            val (catName, _) = resolveCategoryMeta(catId)
+            UserActivityItem(
+                id = id,
+                topicId = topicId,
+                postNumber = obj["postNumber"]?.jsonPrimitive?.intOrNull ?: 1,
+                title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: LinDoNetworkCopy.BOOKMARK_TOPIC_FALLBACK.format(topicId),
+                excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+                categoryName = catName,
+                actionType = DiscourseUserActionKind.BOOKMARK.code,
+                bookmarkName = obj["name"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                bookmarkReminderAt = obj["reminderAt"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                bookmarkableId = obj["bookmarkableId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                bookmarkableType = obj["bookmarkableType"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            )
         }
     }
 
@@ -9697,23 +8658,30 @@ object LinuxDoRepository {
         if (!force && syncedCategoriesSessionGen == currentGen && now - categoriesLastSyncedAtMs in 0 until ttlMs) {
             return@withContext categories
         }
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
         siteCategoriesSyncMutex.withLock {
             val recheckGen = UserApiKeyAuthManager.sessionGeneration
             val recheckNow = System.currentTimeMillis()
             if (!force && syncedCategoriesSessionGen == recheckGen && recheckNow - categoriesLastSyncedAtMs in 0 until ttlMs) {
                 return@withLock categories
             }
-            val res = executeHttp("https://linux.do/site.json", method = "GET", extraHeaders = headers)
-            if (res != null && res.first in 200..299 && res.second.trimStart().startsWith("{")) {
+            val data = runCatching {
+                callDiscourse(
+                    "fetch_site_categories",
+                    buildJsonObject {
+                        put("background", background)
+                        put("fallbackCategoriesJson", false)
+                    }
+                ).getOrNull() as? JsonObject
+            }.getOrNull()
+            val rawRoot = data?.get("rawRoot") as? JsonObject
+            if (rawRoot != null) {
                 try {
-                    val root = json.parseToJsonElement(res.second).jsonObject
-                    mergeCategoriesFromSiteRoot(root)
+                    mergeCategoriesFromSiteRoot(rawRoot)
                     val map = mutableMapOf<Int, String>()
-                    (root["categories"] as? JsonArray)?.forEach { cElem ->
+                    (data["categories"] as? JsonArray)?.forEach { cElem ->
                         val cObj = cElem as? JsonObject ?: return@forEach
                         val id = cObj["id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-                        val tpl = cObj["topic_template"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+                        val tpl = cObj["topicTemplate"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         if (tpl.isNotEmpty()) {
                             map[id] = tpl
                         }
@@ -9728,16 +8696,23 @@ object LinuxDoRepository {
     }
 
     internal suspend fun fetchForumTemplates() = withContext(Dispatchers.IO) {
-        val root = readApiObject(executeHttp("https://linux.do/discourse_templates", preserveFailure = true))
-        root.requireArray("templates").mapNotNull { item ->
+        val root = callDiscourse("fetch_forum_templates")
+            .getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["templates"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        arr.mapNotNull { item ->
             val row = item as? JsonObject ?: return@mapNotNull null
             val id = (row["id"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
             val title = (row["title"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
             val content = (row["content"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            do_.linux.lindo.core.compose.ForumTemplate(id, title, content,
+            do_.linux.lindo.core.compose.ForumTemplate(
+                id,
+                title,
+                content,
                 (row["tags"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
-                (row["usages"] as? JsonPrimitive)?.intOrNull ?: 0)
-        }.sortedWith(compareByDescending<do_.linux.lindo.core.compose.ForumTemplate> { it.usages }.thenBy { it.title })
+                (row["usages"] as? JsonPrimitive)?.intOrNull ?: 0
+            )
+        }
     }
 
     internal suspend fun recordForumTemplateUse(id: Int) = withContext(Dispatchers.IO) {
@@ -9759,52 +8734,39 @@ object LinuxDoRepository {
         query: String = "",
         selected: Map<String, Int?> = emptyMap()
     ): ComposerTagChoices = withContext(Dispatchers.IO) {
-        val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
-        val url = buildString {
-            append("https://linux.do/tags/filter/search.json?q=$q&filterForInput=true&categoryId=$categoryId")
-            if (query.isBlank()) append("&prioritizeRecentTags=true")
-            if (selected.values.all { it != null }) {
-                selected.values.forEach { append("&selected_tag_ids%5B%5D=$it") }
-            } else {
-                selected.keys.forEach { name ->
-                    append("&selected_tags%5B%5D=").append(java.net.URLEncoder.encode(name, "UTF-8"))
+        val allIdsResolved = selected.isNotEmpty() && selected.values.all { it != null && it > 0 }
+        val res = callDiscourse(
+            "fetch_category_allowed_tags",
+            buildJsonObject {
+                put("categoryId", categoryId)
+                put("query", query.trim())
+                put("selectedTags", buildJsonArray { selected.keys.forEach { add(it) } })
+                if (allIdsResolved) {
+                    put("selectedTagIds", buildJsonArray { selected.values.filterNotNull().forEach { add(it) } })
                 }
-            }
-        }
-        // 优先不传 limit=5 以拉取站点允许的完整可选标签列表，避免选中必选组标签后候选数量骤降；
-        // 若首次请求已命中 429 或 Cloudflare 站点验证挑战，绝不继续补发第二次请求加剧风控
-        val bgHeaders = mapOf("Discourse-Background" to "true")
-        val fullResponse = executeHttp(url, extraHeaders = bgHeaders, preserveFailure = true)
-        val root = readApiObject(
-            if (
-                fullResponse != null &&
-                (isSuccessfulApiResponse(fullResponse.first, fullResponse.second) ||
-                    fullResponse.first == 429 ||
-                    looksLikeCloudflareChallenge(fullResponse.second))
-            ) {
-                fullResponse
-            } else {
-                executeHttp("$url&limit=5", extraHeaders = bgHeaders, preserveFailure = true)
+                put("prioritizeRecentWhenBlank", true)
+                put("allowLimit5Fallback", true)
+                put("background", true)
             }
         )
-        val options = root.requireArray("results").mapNotNull { element ->
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = true) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val options = (root["options"] as? JsonArray).orEmpty().mapNotNull { element ->
             val tag = element as? JsonObject ?: return@mapNotNull null
-            val rawId = tag["id"] as? JsonPrimitive
-            val name = (tag["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: (tag["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: rawId?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = tag["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
             ComposerTagOption(
                 name = name,
-                id = rawId?.intOrNull,
-                count = (tag["count"] as? JsonPrimitive)?.intOrNull,
-                disabled = (tag["disabled"] as? JsonPrimitive)?.booleanOrNull == true,
-                reason = (tag["title"] as? JsonPrimitive)?.contentOrNull
+                id = tag["id"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                count = tag["count"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                disabled = tag["disabled"]?.jsonPrimitive?.booleanOrNull == true,
+                reason = tag["reason"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
             )
-        }.distinctBy { it.name }.take(100)
+        }
         ComposerTagChoices(
-            options,
-            forbiddenMessage = (root["forbidden_message"] as? JsonPrimitive)?.contentOrNull,
-            requiredGroup = ((root["required_tag_group"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
+            options = options,
+            forbiddenMessage = root["forbiddenMessage"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            requiredGroup = root["requiredGroup"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
         )
     }
 
@@ -9822,10 +8784,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 首页标签浏览/切换联想检索（严格防 429 / 静默容错）：
-     * - 请求 `GET /tags/filter/search.json?q=...`（不附带 `filterForInput=true` 以允许只读/公告标签，不附带 `limit` 避免触发 Discourse 上限错误）
-     * - 携带 `Discourse-Background: true` 且 `preserveFailure = true`，绝不触发前台 Cloudflare 验证弹窗或重试循环
-     * - 5 分钟 TTL + 40 条 LRU 内存缓存；429 / 挑战页 / 网络异常一律静默返回 `emptyList()`
+     * 首页标签浏览/切换联想检索（经统一 Rust `search_browse_tags`，严格防 429 / 静默容错）
      */
     internal suspend fun searchBrowseTags(
         query: String,
@@ -9841,45 +8800,27 @@ object LinuxDoRepository {
             }
         }
         return withContext(Dispatchers.IO) {
-            val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
-            val url = "https://linux.do/tags/filter/search.json?q=$encoded"
-            val response = try {
-                executeHttp(
-                    url = url,
-                    extraHeaders = mapOf("Discourse-Background" to "true"),
-                    preserveFailure = true
-                )
+            val root = try {
+                callDiscourse(
+                    "search_browse_tags",
+                    buildJsonObject {
+                        put("query", clean)
+                        put("maxResults", 100)
+                        put("background", true)
+                    }
+                ).getOrNull() as? JsonObject
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 null
             } ?: return@withContext emptyList()
-            val (status, body) = response
-            if (status !in 200..299 || looksLikeCloudflareChallenge(body)) {
-                return@withContext emptyList()
+            val parsed = (root["tags"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val count = (obj["count"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+                BrowseTagOption(name = name, count = count)
             }
-            val parsed = runCatching {
-                val root = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
-                val results = root["results"] as? JsonArray ?: return@runCatching emptyList()
-                val seen = HashSet<String>()
-                results.mapNotNull { element ->
-                    val obj = element as? JsonObject ?: return@mapNotNull null
-                    val rawId = obj["id"] as? JsonPrimitive
-                    val name = ((obj["name"] as? JsonPrimitive)?.contentOrNull
-                        ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
-                        ?: rawId?.takeIf { it.isString }?.contentOrNull)
-                        ?.trim()
-                        ?.trimStart('#')
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: return@mapNotNull null
-                    if (!seen.add(name.lowercase())) return@mapNotNull null
-                    val count = ((obj["count"] as? JsonPrimitive)?.intOrNull
-                        ?: (obj["pm_count"] as? JsonPrimitive)?.intOrNull
-                        ?: 0).coerceAtLeast(0)
-                    BrowseTagOption(name = name, count = count)
-                }
-            }.getOrNull() ?: return@withContext emptyList()
             synchronized(browseTagCacheLock) {
                 browseTagCache[cacheKey] = nowMs to parsed
             }
@@ -9888,7 +8829,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 发布全新社区话题 (`POST /posts.json`)，返回新话题的 `topic_id`
+     * 发布全新社区话题（经统一 Rust `create_topic` 状态机），返回新话题的 `topic_id`
      */
     internal suspend fun createTopic(
         title: String,
@@ -9897,15 +8838,16 @@ object LinuxDoRepository {
         tags: List<String> = emptyList(),
         draftKey: String? = null
     ): PostSubmission<Int> = withContext(Dispatchers.IO) {
-        val params = buildMap {
+        val params = buildJsonObject {
             put("title", title.trim())
             put("raw", raw)
-            put("category", categoryId.toString())
-            tags.filter { it.isNotBlank() }.forEachIndexed { idx, tag ->
-                put("tags[$idx]", tag.trim())
-            }
+            put("categoryId", categoryId)
+            put("tags", buildJsonArray { tags.filter { it.isNotBlank() }.forEach { add(it.trim()) } })
+            draftKey?.takeIf { it.isNotBlank() }?.let { put("draftKey", it) }
         }
-        submitForumPost(params, draftKey) { (it["topic_id"] as? JsonPrimitive)?.intOrNull?.takeIf { id -> id > 0 } }
+        submitDiscoursePostOp("create_topic", params, isReply = false) { root ->
+            root["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+        }
     }
 
     private fun cleanSearchSnippet(raw: String?): String {
@@ -9913,111 +8855,62 @@ object LinuxDoRepository {
         return decodeDiscourseHtmlSnippet(raw)
     }
 
-    private fun parseSearchResponseRoot(root: JsonObject): List<CommunitySearchResult> {
-        val topicsMap = LinkedHashMap<Int, JsonObject>()
-        (root["topics"] as? JsonArray)?.forEach { tElem ->
-            val tObj = tElem as? JsonObject ?: return@forEach
-            val tid = tObj["id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-            topicsMap[tid] = tObj
+    private fun mapDiscourseSearchHit(obj: JsonObject): CommunitySearchResult? {
+        val tid = obj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return null
+        val postNum = obj["postNumber"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: 1
+        val fallbackTopicTitle = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: fallbackTopicTitle
+        val catId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 4
+        val (catName, catColor) = resolveCategoryMeta(catId)
+        val rawBlurb = obj["blurb"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val blurb = if (rawBlurb.isNotBlank()) {
+            rawBlurb
+        } else if (obj["id"]?.jsonPrimitive?.contentOrNull?.startsWith("t_") == true) {
+            (obj["tags"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+                ?.joinToString(" ") { "#$it" }
+                .orEmpty()
+        } else {
+            ""
         }
-        val postsArr = root["posts"] as? JsonArray
-        val hasGrouped = root.containsKey("grouped_search_result") || root.containsKey("users") || root.containsKey("topics")
-        if (postsArr == null && !hasGrouped) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val pUsername = obj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "linuxdo"
+        val rawTpl = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (rawTpl.isNotBlank()) {
+            cacheUserAvatar(pUsername, rawTpl)
         }
-        val seenTopicPostKeys = HashSet<String>()
-        val results = mutableListOf<CommunitySearchResult>()
-
-        postsArr?.forEach { pElem ->
-            val pObj = pElem as? JsonObject ?: return@forEach
-            val tid = pObj["topic_id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-            val postNum = pObj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-            val tObj = topicsMap[tid]
-            val fallbackTopicTitle = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
-            val rawTitle = tObj?.get("title")?.jsonPrimitive?.contentOrNull
-                ?: tObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull
-                ?: pObj["topic_title_headline"]?.jsonPrimitive?.contentOrNull
-                ?: fallbackTopicTitle
-            val title = cleanSearchSnippet(rawTitle).ifBlank { fallbackTopicTitle }
-            val catId = tObj?.get("category_id")?.jsonPrimitive?.intOrNull ?: 4
-            val (catName, catColor) = resolveCategoryMeta(catId)
-            val blurb = cleanSearchSnippet(pObj["blurb"]?.jsonPrimitive?.contentOrNull)
-            val pUsername = pObj["username"]?.jsonPrimitive?.contentOrNull ?: "linuxdo"
-            val rawTpl = pObj["avatar_template"]?.jsonPrimitive?.contentOrNull ?: ""
-            if (rawTpl.isNotBlank()) {
-                cacheUserAvatar(pUsername, rawTpl)
-            }
-            val avatarUrl = if (rawTpl.isNotBlank()) {
-                LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120)
-            } else ""
-            seenTopicPostKeys.add("${tid}_$postNum")
-            seenTopicPostKeys.add("${tid}_1")
-            results.add(
-                CommunitySearchResult(
-                    topicId = tid,
-                    visited = (tObj?.get("last_read_post_number")?.jsonPrimitive?.intOrNull ?: 0) > 0,
-                    postNumber = postNum,
-                    title = title,
-                    blurb = blurb,
-                    username = pUsername,
-                    avatarTemplate = avatarUrl,
-                    createdAtText = formatRelativeTime(pObj["created_at"]?.jsonPrimitive?.contentOrNull),
-                    categoryName = catName,
-                    categoryColorHex = catColor,
-                    likeCount = pObj["like_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                    postsCount = tObj?.get("posts_count")?.jsonPrimitive?.intOrNull ?: 1
-                )
-            )
-        }
-
-        // 补充仅出现在 topics 数组中（例如标题命中或 /search/query.json 返回）的话题条目
-        topicsMap.forEach { (tid, tObj) ->
-            if ("${tid}_1" !in seenTopicPostKeys) {
-                val fallbackTopicTitle = LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
-                val rawTitle = tObj["title"]?.jsonPrimitive?.contentOrNull
-                    ?: tObj["fancy_title"]?.jsonPrimitive?.contentOrNull
-                    ?: fallbackTopicTitle
-                val title = cleanSearchSnippet(rawTitle).ifBlank { fallbackTopicTitle }
-                val catId = tObj["category_id"]?.jsonPrimitive?.intOrNull ?: 4
-                val (catName, catColor) = resolveCategoryMeta(catId)
-                val tagsText = (tObj["tags"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.joinToString(" ") { "#$it" }
-                    .orEmpty()
-                val excerpt = cleanSearchSnippet(tObj["excerpt"]?.jsonPrimitive?.contentOrNull).ifBlank { tagsText }
-                results.add(
-                    CommunitySearchResult(
-                        topicId = tid,
-                        visited = (tObj["last_read_post_number"]?.jsonPrimitive?.intOrNull ?: 0) > 0,
-                        postNumber = 1,
-                        title = title,
-                        blurb = excerpt,
-                        username = tObj["last_poster_username"]?.jsonPrimitive?.contentOrNull ?: "linuxdo",
-                        avatarTemplate = "",
-                        createdAtText = formatRelativeTime(
-                            tObj["created_at"]?.jsonPrimitive?.contentOrNull
-                                ?: tObj["last_posted_at"]?.jsonPrimitive?.contentOrNull
-                        ),
-                        categoryName = catName,
-                        categoryColorHex = catColor,
-                        likeCount = tObj["like_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                        postsCount = tObj["posts_count"]?.jsonPrimitive?.intOrNull ?: 1
-                    )
-                )
-            }
-        }
-
-        return results
+        val avatarUrl = if (rawTpl.isNotBlank()) LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120) else ""
+        return CommunitySearchResult(
+            topicId = tid,
+            visited = obj["visited"]?.jsonPrimitive?.booleanOrNull == true,
+            postNumber = postNum,
+            title = title,
+            blurb = blurb,
+            username = pUsername,
+            avatarTemplate = avatarUrl,
+            createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+            categoryName = catName,
+            categoryColorHex = catColor,
+            likeCount = obj["likeCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            postsCount = obj["postsCount"]?.jsonPrimitive?.intOrNull ?: 1
+        )
     }
 
-    private val searchCjkRegex = Regex("[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3040-\\u30ff\\uac00-\\ud7af]")
+    private fun mapDiscourseSearchUserHit(obj: JsonObject): CommunitySearchUserHit? {
+        val uname = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val tpl = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (tpl.isNotBlank()) {
+            cacheUserAvatar(uname, tpl)
+        }
+        return CommunitySearchUserHit(
+            username = uname,
+            name = obj["name"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            avatarTemplate = tpl,
+            trustLevel = obj["trustLevel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+        )
+    }
 
     /**
-     * 提取适合与 `/search.json` 并行补查 `/u/search/users.json` 的用户检索词：
-     * - 显式 `@用户名`（且不含其他过滤操作符）始终提取；
-     * - 纯净单个关键词（不含空格/`:`/`#`，中文 >=1 字或英文 >=2 字）提取；
-     * - 含高级过滤操作符或多词句子返回 `null`，避免触发额外请求。
+     * 提取适合与 `/search.json` 并行补查 `/u/search/users.json` 的用户检索词（经统一 Rust 规则）
      */
     internal fun extractInlineUserSearchTerm(rawQuery: String): String? =
         LindoDiscourseClient.extractInlineUserSearchTerm(rawQuery)
@@ -10064,7 +8957,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 按用户名/昵称直接检索社区用户目录 (`GET /u/search/users.json?term=...&include_groups=false&limit=...`)
+     * 按用户名/昵称直接检索社区用户目录（经统一 Rust `search_directory_users`）
      */
     suspend fun searchDirectoryUsers(
         term: String,
@@ -10073,42 +8966,23 @@ object LinuxDoRepository {
     ): List<CommunitySearchUserHit> = withContext(Dispatchers.IO) {
         val cleanTerm = term.trim().removePrefix("@").removePrefix("＠").trim()
         if (cleanTerm.isEmpty()) return@withContext emptyList()
-        val safeLimit = limit.coerceIn(1, 30)
-        val encoded = java.net.URLEncoder.encode(cleanTerm, "UTF-8")
-        val url = "https://linux.do/u/search/users.json?term=$encoded&include_groups=false&limit=$safeLimit"
-        val extraHeaders = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-        try {
-            val root = readApiObject(
-                executeHttp(url, method = "GET", extraHeaders = extraHeaders, preserveFailure = true)
-            )
-            val parsed = (root["users"] as? JsonArray)?.mapNotNull { elem ->
-                val u = elem as? JsonObject ?: return@mapNotNull null
-                val uname = u["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: return@mapNotNull null
-                val tpl = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (tpl.isNotBlank()) {
-                    cacheUserAvatar(uname, tpl)
-                }
-                CommunitySearchUserHit(
-                    username = uname,
-                    name = u["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                    avatarTemplate = tpl,
-                    trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull
-                )
-            }.orEmpty()
-            mergeSearchUserHits(parsed, emptyList(), cleanTerm, safeLimit)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (apiErr: ApiReadException) {
-            throw apiErr
-        } catch (err: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, err)
+        val res = callDiscourse(
+            "search_directory_users",
+            buildJsonObject {
+                put("term", cleanTerm)
+                put("limit", limit.coerceIn(1, 30))
+                put("background", background)
+            }
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        (root["users"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            (elem as? JsonObject)?.let(::mapDiscourseSearchUserHit)
         }
     }
 
     /**
-     * 全局社区搜索（统一走官方全量分页接口 `/search.json?q=...&page=...` 每页最多 50 条，
-     * 首页纯净词 / `@用户` 并行轻量补查 `/u/search/users.json` 且静默降级，绝不拖累主搜索结果）
+     * 全局社区搜索（经统一 Rust `search_community`，首页纯净词 / `@用户` 并行 `HttpBatch` 补查且静默降级）
      */
     suspend fun searchCommunityPage(
         query: String,
@@ -10118,76 +8992,35 @@ object LinuxDoRepository {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) return@withContext SearchPageResult(items = emptyList(), hasMore = false)
         val safePage = page.coerceAtLeast(1)
-        val fullQuery = if (!order.isNullOrBlank()) "$cleanQ order:$order" else cleanQ
-        val encoded = java.net.URLEncoder.encode(fullQuery, "UTF-8")
-        val endpoint = "https://linux.do/search.json?q=$encoded&page=$safePage"
-        val inlineUserTerm = if (safePage == 1) extractInlineUserSearchTerm(cleanQ) else null
-        try {
-            val (root, directoryUsers) = coroutineScope {
-                val searchDeferred = async {
-                    readApiObject(
-                        executeHttp(
-                            endpoint,
-                            method = "GET",
-                            extraHeaders = mapOf("Discourse-Background" to "true"),
-                            preserveFailure = true
-                        )
-                    )
-                }
-                val usersDeferred = async {
-                    if (inlineUserTerm != null) {
-                        try {
-                            searchDirectoryUsers(inlineUserTerm, limit = 6, background = true)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    } else {
-                        emptyList()
-                    }
-                }
-                searchDeferred.await() to usersDeferred.await()
+        val res = callDiscourse(
+            "search_community",
+            buildJsonObject {
+                put("query", cleanQ)
+                if (!order.isNullOrBlank()) put("order", order.trim())
+                put("page", safePage)
+                put("background", true)
+                put("includeInlineUsers", safePage == 1)
+                put("inlineUserLimit", 6)
             }
-            val items = parseSearchResponseRoot(root)
-            val searchUsers = (root["users"] as? JsonArray)?.mapNotNull { elem ->
-                val u = elem as? JsonObject ?: return@mapNotNull null
-                val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                CommunitySearchUserHit(
-                    username = uname,
-                    name = u["name"]?.jsonPrimitive?.contentOrNull,
-                    avatarTemplate = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull
-                )
-            }.orEmpty()
-            val users = if (directoryUsers.isNotEmpty()) {
-                mergeSearchUserHits(directoryUsers, searchUsers, inlineUserTerm, limit = 6)
-            } else {
-                searchUsers
-            }
-            val tags = (root["tags"] as? JsonArray)?.mapNotNull { elem ->
-                when (elem) {
-                    is JsonObject -> {
-                        val tName = elem["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        CommunitySearchTagHit(
-                            name = tName,
-                            topicCount = elem["topic_count"]?.jsonPrimitive?.intOrNull ?: 0
-                        )
-                    }
-                    is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }?.let { CommunitySearchTagHit(name = it) }
-                    else -> null
-                }
-            }.orEmpty()
-            val grouped = root["grouped_search_result"] as? JsonObject
-            val hasMore = grouped?.get("more_full_page_results")?.jsonPrimitive?.booleanOrNull == true
-            SearchPageResult(items = items, hasMore = hasMore, users = users, tags = tags)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (apiErr: ApiReadException) {
-            throw apiErr
-        } catch (err: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, err)
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = true) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val items = (root["posts"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            (elem as? JsonObject)?.let(::mapDiscourseSearchHit)
         }
+        val users = (root["users"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            (elem as? JsonObject)?.let(::mapDiscourseSearchUserHit)
+        }
+        val tags = (root["tags"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val tName = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            CommunitySearchTagHit(
+                name = tName,
+                topicCount = obj["topicCount"]?.jsonPrimitive?.intOrNull ?: 0
+            )
+        }
+        val hasMore = root["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+        SearchPageResult(items = items, hasMore = hasMore, users = users, tags = tags)
     }
 
     suspend fun searchCommunityPage(
@@ -10202,73 +9035,45 @@ object LinuxDoRepository {
     ): List<CommunitySearchResult> = searchCommunityPage(query = query, order = order, page = page).items
 
     /**
-     * 编辑器「插入链接 -> 引用帖子」专用轻量即时搜索：
-     * 1. 优先请求 Discourse 编辑器/顶栏联想专用轻量接口 `/search/query.json?term=...&include_blurbs=true`，
-     *    开销小、响应快且不易触发全量 `/search.json` 的严格频率限制与 WAF 挑战；
-     * 2. 若返回为空或旧端点不可用，再回退调用 `/search.json?q=...&page=1`；
-     * 3. 若发生站点验证 / 限流 / 断网异常则原样抛出 `ApiReadException`，绝不静默伪装成「未找到匹配的帖子」。
+     * 编辑器「插入链接 -> 引用帖子」专用轻量即时搜索（经统一 Rust `search_topics_for_link_picker`）
      */
     suspend fun searchTopicsForLinkPicker(query: String): List<CommunitySearchResult> = withContext(Dispatchers.IO) {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) return@withContext emptyList()
-        val encoded = java.net.URLEncoder.encode(cleanQ, "UTF-8")
-        val quickEndpoint = "https://linux.do/search/query.json?term=$encoded&include_blurbs=true"
-        var quickError: ApiReadException? = null
-        val quickItems = try {
-            val quickRes = executeHttp(
-                quickEndpoint,
-                method = "GET",
-                extraHeaders = mapOf("Discourse-Background" to "true"),
-                preserveFailure = true
-            )
-            if (quickRes != null && quickRes.first == 404 && !looksLikeCloudflareChallenge(quickRes.second)) {
-                emptyList()
-            } else {
-                parseSearchResponseRoot(readApiObject(quickRes))
+        val res = callDiscourse(
+            "search_topics_for_link_picker",
+            buildJsonObject {
+                put("query", cleanQ)
+                put("limit", 0)
+                put("background", true)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (apiErr: ApiReadException) {
-            if (apiErr.kind == ApiFailureKind.Verification ||
-                apiErr.kind == ApiFailureKind.Authentication ||
-                apiErr.kind == ApiFailureKind.RateLimited
-            ) {
-                throw apiErr
-            }
-            quickError = apiErr
-            emptyList()
-        } catch (err: Exception) {
-            quickError = ApiReadException(ApiFailureKind.InvalidPayload, err)
-            emptyList()
-        }
-        if (quickItems.isNotEmpty()) {
-            return@withContext quickItems.distinctBy { it.topicId }
-        }
-        try {
-            searchCommunity(cleanQ).distinctBy { it.topicId }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (fallbackErr: ApiReadException) {
-            throw quickError ?: fallbackErr
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = true) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        (root["posts"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            (elem as? JsonObject)?.let(::mapDiscourseSearchHit)
         }
     }
 
     /**
-     * 一键将全部未读通知标记为已读 (`PUT /notifications/mark-read.json`)
+     * 一键将全部未读通知标记为已读（经统一 Rust `mark_notifications_read`）
      */
     suspend fun markNotificationsRead(): Boolean = withContext(Dispatchers.IO) {
         val generation = UserApiKeyAuthManager.sessionGeneration
         val knownIds = synchronized(recentNotificationsLock) {
             recentNotificationsItems.map { it.id }
         }
-        val ok = executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/notifications/mark-read.json",
-                method = "PUT",
-                formParams = emptyMap(),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse(
+            "mark_notifications_read",
+            buildJsonObject { put("background", false) }
+        )
+        val ok = res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
         if (generation != UserApiKeyAuthManager.sessionGeneration) return@withContext false
         if (ok) {
             val activeOwner = UserApiKeyAuthManager.currentUser?.username?.trim()
@@ -10300,8 +9105,13 @@ object LinuxDoRepository {
         ok
     }
 
+    private fun isPermanentDiscourseReadFailure(err: Throwable?): Boolean {
+        val f = err as? LindoDiscourseClient.DiscourseCallFailure ?: return false
+        return !f.isChallenge && !f.isUnauthenticated && f.status in setOf(400, 404, 410, 422)
+    }
+
     /**
-     * 在通知被点击跳转的瞬间同步落账，并投递到独立协程作用域回写 `/notifications/mark-read.json`，
+     * 在通知被点击跳转的瞬间同步落账，并投递到独立协程作用域经统一 Rust `mark_notifications_read` 回写，
      * 即使来源面板或弹窗下一帧即被卸载/关闭，也绝不因 UI 作用域取消而丢失已读回写。
      */
     fun acknowledgeNotificationRead(notificationId: Int) {
@@ -10318,23 +9128,17 @@ object LinuxDoRepository {
             ) {
                 return@launchDetachedDraftOp
             }
-            val res = try {
-                executeHttp(
-                    url = "https://linux.do/notifications/mark-read.json",
-                    method = "PUT",
-                    formParams = mapOf("id" to notificationId.toString()),
-                    extraHeaders = mapOf("Discourse-Background" to "true"),
-                    preserveFailure = true
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: ApiMutationException) {
-                return@launchDetachedDraftOp
-            }
+            val res = callDiscourse(
+                "mark_notifications_read",
+                buildJsonObject {
+                    put("notificationId", notificationId)
+                    put("background", true)
+                }
+            )
             if (UserApiKeyAuthManager.sessionGeneration == startGen) {
-                if (checkBooleanMutationResponse(res)) {
+                if (res.isSuccess) {
                     NotificationReadCoordinator.onServerMarkReadConfirmed(notificationId)
-                } else if (isPermanentPerItemNotificationReadError(res)) {
+                } else if (isPermanentDiscourseReadFailure(res.exceptionOrNull())) {
                     NotificationReadCoordinator.discardPendingId(notificationId)
                 }
             }
@@ -10371,25 +9175,19 @@ object LinuxDoRepository {
                     if (shouldDeferBackgroundNotificationDrain()) {
                         break
                     }
-                    val res = try {
-                        executeHttp(
-                            url = "https://linux.do/notifications/mark-read.json",
-                            method = "PUT",
-                            formParams = mapOf("id" to id.toString()),
-                            extraHeaders = mapOf("Discourse-Background" to "true"),
-                            preserveFailure = true
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        break
-                    }
+                    val res = callDiscourse(
+                        "mark_notifications_read",
+                        buildJsonObject {
+                            put("notificationId", id)
+                            put("background", true)
+                        }
+                    )
                     if (UserApiKeyAuthManager.sessionGeneration != startGen) {
                         break
                     }
-                    if (checkBooleanMutationResponse(res)) {
+                    if (res.isSuccess) {
                         NotificationReadCoordinator.onServerMarkReadConfirmed(id)
-                    } else if (isPermanentPerItemNotificationReadError(res)) {
+                    } else if (isPermanentDiscourseReadFailure(res.exceptionOrNull())) {
                         NotificationReadCoordinator.discardPendingId(id)
                         continue
                     } else {
@@ -10439,28 +9237,20 @@ object LinuxDoRepository {
                     ) {
                         break
                     }
-                    val res = try {
-                        executeHttp(
-                            url = "https://linux.do/chat/api/channels/$channelId/read",
-                            method = "PUT",
-                            formParams = mapOf("message_id" to messageId.toString()),
-                            extraHeaders = mapOf(
-                                "Discourse-Background" to "true",
-                                "Referer" to "https://linux.do/chat/c/-/$channelId"
-                            ),
-                            preserveFailure = true
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        break
-                    }
+                    val res = callDiscourse(
+                        "mark_chat_read",
+                        buildJsonObject {
+                            put("channelId", channelId)
+                            put("messageId", messageId)
+                            put("background", true)
+                        }
+                    )
                     if (UserApiKeyAuthManager.sessionGeneration != startGen) {
                         break
                     }
-                    if (checkBooleanMutationResponse(res)) {
+                    if (res.isSuccess) {
                         ChatReadCoordinator.onServerMarkReadConfirmed(resolvedOwner, channelId, messageId)
-                    } else if (isPermanentPerItemNotificationReadError(res)) {
+                    } else if (isPermanentDiscourseReadFailure(res.exceptionOrNull())) {
                         ChatReadCoordinator.discardPendingChannel(resolvedOwner, channelId)
                         continue
                     } else {
@@ -10474,32 +9264,30 @@ object LinuxDoRepository {
     }
 
     /**
-     * 将单条未读通知标记为已读 (`PUT /notifications/mark-read.json` + `id`)
+     * 将单条未读通知标记为已读（经统一 Rust `mark_notifications_read`）
      */
     suspend fun markSingleNotificationRead(notificationId: Int): Boolean = withContext(Dispatchers.IO) {
         if (notificationId <= 0) return@withContext false
         recordLocalNotificationReadLocked(notificationId)
-        val res = try {
-            executeHttp(
-                url = "https://linux.do/notifications/mark-read.json",
-                method = "PUT",
-                formParams = mapOf("id" to notificationId.toString()),
-                extraHeaders = mapOf("Discourse-Background" to "true"),
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            recordBooleanMutationError(err.message)
-            return@withContext false
-        }
-        val ok = checkBooleanMutationResponse(res)
-        if (ok) {
+        val res = callDiscourse(
+            "mark_notifications_read",
+            buildJsonObject {
+                put("notificationId", notificationId)
+                put("background", true)
+            }
+        )
+        if (res.isSuccess) {
+            recordBooleanMutationError(null)
             NotificationReadCoordinator.onServerMarkReadConfirmed(notificationId)
-        } else if (isPermanentPerItemNotificationReadError(res)) {
-            NotificationReadCoordinator.discardPendingId(notificationId)
+            true
+        } else {
+            val err = res.exceptionOrNull()
+            if (isPermanentDiscourseReadFailure(err)) {
+                NotificationReadCoordinator.discardPendingId(notificationId)
+            }
+            recordDiscourseBooleanFailure(err ?: Exception("标记通知已读失败"))
+            false
         }
-        ok
     }
 
     /**
@@ -10618,43 +9406,6 @@ object LinuxDoRepository {
         }
     }
 
-    private fun parsePostReactionsAndMine(pObj: JsonObject): Pair<List<PostReactionItem>, String?> {
-        val parsedReactions = (pObj["reactions"] as? JsonArray)?.mapNotNull { rElem ->
-            val rObj = rElem as? JsonObject ?: return@mapNotNull null
-            val rId = rObj["id"]?.jsonPrimitive?.contentOrNull?.trim() ?: return@mapNotNull null
-            val cnt = rObj["count"]?.jsonPrimitive?.intOrNull ?: 0
-            if (cnt <= 0) return@mapNotNull null
-            PostReactionItem(
-                id = rId,
-                emoji = LinuxDoEmojiCatalog.shortcodeToUnicode(rId) ?: ":$rId:",
-                count = cnt
-            )
-        }.orEmpty()
-
-        val myReactionObj = pObj["current_user_reaction"] as? JsonObject
-        val myReactionId = myReactionObj?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: if (
-                (pObj["actions_summary"] as? JsonArray)?.any { aElem ->
-                    val aObj = aElem as? JsonObject
-                    aObj?.get("id")?.jsonPrimitive?.intOrNull == 2 && aObj["acted"]?.jsonPrimitive?.booleanOrNull == true
-                } == true
-            ) "heart" else null
-
-        val finalReactions = if (parsedReactions.isNotEmpty()) {
-            parsedReactions
-        } else {
-            val likeActCount = (pObj["actions_summary"] as? JsonArray)?.firstOrNull { aElem ->
-                (aElem as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull == 2
-            }?.let { (it as? JsonObject)?.get("count")?.jsonPrimitive?.intOrNull } ?: 0
-            if (likeActCount > 0) {
-                listOf(PostReactionItem(id = "heart", emoji = "❤️", count = likeActCount))
-            } else {
-                emptyList()
-            }
-        }
-        return finalReactions to myReactionId
-    }
-
     private fun cookedBoostToInlineText(cookedHtml: String): String {
         if (cookedHtml.isBlank()) return ""
         return try {
@@ -10681,80 +9432,32 @@ object LinuxDoRepository {
         }
     }
 
-    private fun parseSingleBoostObject(bObj: JsonObject): PostBoostItem? {
-        val bid = bObj["id"]?.jsonPrimitive?.longOrNull ?: return null
-        val cooked = bObj["cooked"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val rawFallback = bObj["raw"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val plain = cookedBoostToInlineText(cooked).ifBlank { rawFallback }
-        if (plain.isBlank() && cooked.isBlank()) return null
-        val uObj = bObj["user"] as? JsonObject
-        val uid = uObj?.get("id")?.jsonPrimitive?.intOrNull
-            ?: bObj["user_id"]?.jsonPrimitive?.intOrNull ?: 0
-        val uname = uObj?.get("username")?.jsonPrimitive?.contentOrNull
-            ?: bObj["username"]?.jsonPrimitive?.contentOrNull ?: "linuxdo"
-        val dName = uObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val rawAvatar = uObj?.get("avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: bObj["avatar_template"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: getCachedUserAvatar(uname)
-            ?: ""
-        if (rawAvatar.isNotBlank()) {
-            cacheUserAvatar(uname, rawAvatar)
-        }
-        val avatarUrl = if (rawAvatar.isNotBlank()) LinuxDoSiteRules.resolveUrl(rawAvatar) else ""
-        val account = UserApiKeyAuthManager.currentUser
-        val isMine = if (uid > 0 && account != null && account.userId > 0) uid == account.userId
-            else account?.username?.let { uname.equals(it, ignoreCase = true) } == true
-        val canDelete = bObj["can_delete"]?.jsonPrimitive?.booleanOrNull ?: isMine
-        val canFlag = bObj["can_flag"]?.jsonPrimitive?.booleanOrNull ?: false
-        return PostBoostItem(
-            id = bid,
-            cookedHtml = cooked.ifBlank { plain },
-            plainText = plain,
-            userId = uid,
-            username = uname,
-            displayName = dName,
-            avatarTemplate = avatarUrl,
-            canDelete = canDelete,
-            canFlag = canFlag
-        )
-    }
-
-    private fun parsePostBoostsArray(element: JsonElement?): List<PostBoostItem> {
-        val arr = element as? JsonArray ?: return emptyList()
-        return arr.mapNotNull { item ->
-            parseSingleBoostObject(item as? JsonObject ?: return@mapNotNull null)
-        }
-    }
-
     /**
-     * 多表情互动回应（严格对齐 Linux.do `discourse-reactions` 官方接口，解析服务端最新 `PostSerializer` 状态并持久化快照）
+     * 多表情互动回应（经统一 Rust `toggle_post_reaction` 状态机，含 404 核心点赞兜底并持久化快照）
      */
     suspend fun togglePostReactionDetailed(
         postId: Int,
         reactionId: String = "heart"
     ): ReactionToggleResult = withContext(Dispatchers.IO) {
         val cleanReaction = reactionId.trim().removeSurrounding(":").ifBlank { "heart" }
-        val encodedReaction = java.net.URLEncoder.encode(cleanReaction, "UTF-8")
-        val url = "https://linux.do/discourse-reactions/posts/$postId/custom-reactions/$encodedReaction/toggle.json"
-        val res = try {
-            executeHttp(url = url, method = "PUT", formParams = emptyMap(), preserveFailure = true)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            return@withContext ReactionToggleResult(ok = false, errorMessage = err.message)
-        }
-        if (res != null && isSuccessfulApiResponse(res.first, res.second)) {
-            val trimmed = res.second.trimStart()
-            if (trimmed.startsWith("{")) {
-                runCatching {
-                    val root = json.parseToJsonElement(trimmed).jsonObject
-                    val pObj = (root["post"] as? JsonObject) ?: root
-                    if (
-                        pObj.containsKey("reactions") ||
-                        pObj.containsKey("current_user_reaction") ||
-                        pObj.containsKey("actions_summary")
-                    ) {
-                        val (serverReactions, serverMyReaction) = parsePostReactionsAndMine(pObj)
+        val res = callDiscourse(
+            "toggle_post_reaction",
+            buildJsonObject {
+                put("postId", postId)
+                put("reactionId", cleanReaction)
+                put("allowCoreLikeFallback", true)
+            }
+        )
+        res.fold(
+            onSuccess = { data ->
+                val obj = data as? JsonObject
+                val hasReactionFields = obj?.get("hasReactionFields")?.jsonPrimitive?.booleanOrNull == true
+                val postObj = obj?.get("post") as? JsonObject
+                if (hasReactionFields && postObj != null) {
+                    val parsedPost = mapDiscoursePostItem(postObj, 0, useReactionSnapshot = false)
+                    if (parsedPost != null) {
+                        val serverReactions = parsedPost.reactions
+                        val serverMyReaction = parsedPost.myReactionId
                         putBounded(
                             postReactionSnapshots,
                             postId,
@@ -10764,78 +9467,29 @@ object LinuxDoRepository {
                             ),
                             maxEntries = 600
                         )
-                        return@withContext ReactionToggleResult(
+                        return@fold ReactionToggleResult(
                             ok = true,
                             myReactionId = serverMyReaction,
                             reactions = serverReactions
                         )
                     }
                 }
-            }
-            return@withContext ReactionToggleResult(ok = true)
-        }
-
-        // 仅当站点未挂载 discourse-reactions 路由 (404) 且点击的是红心时，回退至标准 post_actions 点赞接口
-        if (cleanReaction == "heart" && res?.first == 404) {
-            val fallbackRes = try {
-                executeHttp(
-                    url = "https://linux.do/post_actions.json",
-                    method = "POST",
-                    formParams = mapOf(
-                        "id" to postId.toString(),
-                        "post_action_type_id" to "2"
-                    ),
-                    preserveFailure = true
+                ReactionToggleResult(ok = true)
+            },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f?.isUnauthenticated == true) onAuthenticationInvalidated?.invoke()
+                if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                ReactionToggleResult(
+                    ok = false,
+                    errorMessage = f?.messageZh?.takeIf { it.isNotBlank() } ?: LinDoNetworkCopy.REACTION_NOT_APPLIED.text
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: ApiMutationException) {
-                return@withContext ReactionToggleResult(ok = false, errorMessage = err.message)
             }
-            if (fallbackRes != null && isSuccessfulApiResponse(fallbackRes.first, fallbackRes.second)) {
-                val trimmed = fallbackRes.second.trimStart()
-                if (trimmed.startsWith("{")) {
-                    runCatching {
-                        val root = json.parseToJsonElement(trimmed).jsonObject
-                        val pObj = (root["post"] as? JsonObject) ?: root
-                        if (pObj.containsKey("actions_summary") || pObj.containsKey("reactions")) {
-                            val (serverReactions, serverMyReaction) = parsePostReactionsAndMine(pObj)
-                            putBounded(
-                                postReactionSnapshots,
-                                postId,
-                                PostReactionSnapshot(
-                                    myReactionId = serverMyReaction,
-                                    reactions = serverReactions
-                                ),
-                                maxEntries = 600
-                            )
-                            return@withContext ReactionToggleResult(
-                                ok = true,
-                                myReactionId = serverMyReaction,
-                                reactions = serverReactions
-                            )
-                        }
-                    }
-                }
-                return@withContext ReactionToggleResult(ok = true)
-            }
-            return@withContext ReactionToggleResult(
-                ok = false,
-                errorMessage = extractActionErrorMessage(fallbackRes, LinDoNetworkCopy.LIKE_NOT_APPLIED.text)
-            )
-        }
-
-        ReactionToggleResult(
-            ok = false,
-            errorMessage = extractActionErrorMessage(res, LinDoNetworkCopy.REACTION_NOT_APPLIED.text)
         )
     }
 
-    suspend fun togglePostReaction(postId: Int, reactionId: String = "heart"): Boolean =
-        togglePostReactionDetailed(postId, reactionId).ok
-
     /**
-     * 发送小火箭 Boost (`POST /discourse-boosts/posts/{postId}/boosts.json`)
+     * 发送小火箭 Boost（经统一 Rust `create_post_boost` 状态机）
      * 支持表情（含站点自定义 `:shortcode:`）+ 16 个可见字符以内的短评（最多 5 个表情）
      */
     suspend fun createPostBoost(
@@ -10868,69 +9522,76 @@ object LinuxDoRepository {
         }
 
         val cleanReferer = refererUrl?.trim()?.takeIf { it.startsWith("https://linux.do/") } ?: "https://linux.do/"
-        val res = try {
-            executeHttp(
-                url = "https://linux.do/discourse-boosts/posts/$postId/boosts.json",
-                method = "POST",
-                formParams = mapOf("raw" to trimmed),
-                extraHeaders = mapOf("Referer" to cleanReferer),
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            return@withContext BoostMutationResult(
-                ok = false,
-                errorMessage = err.message ?: LinDoNetworkCopy.BOOST_SEND_FAILED.text
-            )
-        }
-        if (res != null && isSuccessfulApiResponse(res.first, res.second)) {
-            val body = res.second.trimStart()
-            var createdBoost: PostBoostItem? = null
-            if (body.startsWith("{")) {
-                runCatching {
-                    val root = json.parseToJsonElement(body).jsonObject
-                    val bObj = (root["boost"] as? JsonObject) ?: root
-                    createdBoost = parseSingleBoostObject(bObj)
-                }
+        val res = callDiscourse(
+            "create_post_boost",
+            buildJsonObject {
+                put("postId", postId)
+                put("raw", trimmed)
+                put("referer", cleanReferer)
             }
-            val currentUser = UserApiKeyAuthManager.currentUser
-            val resolvedBoost = createdBoost ?: PostBoostItem(
-                id = System.currentTimeMillis(),
-                cookedHtml = trimmed,
-                plainText = trimmed,
-                userId = currentUser?.userId ?: 0,
-                username = currentUser?.username ?: "me",
-                displayName = currentUser?.displayName,
-                avatarTemplate = currentUser?.avatarTemplate.orEmpty(),
-                canDelete = true,
-                canFlag = false
-            )
-            val existing = postBoostSnapshots[postId]?.boosts.orEmpty()
-            val updatedList = (existing.filterNot { it.id == resolvedBoost.id } + resolvedBoost)
-            putBounded(
-                postBoostSnapshots,
-                postId,
-                PostBoostSnapshot(boosts = updatedList, canBoost = false),
-                maxEntries = 600
-            )
-            return@withContext BoostMutationResult(ok = true, boost = resolvedBoost)
-        }
-        val rawError = extractActionErrorMessage(res, LinDoNetworkCopy.BOOST_SEND_FAILED.text)
-        val (disableCanBoost, friendlyError) = classifyBoostSubmitFailure(rawError)
-        if (disableCanBoost) {
-            val existing = postBoostSnapshots[postId]?.boosts.orEmpty()
-            putBounded(
-                postBoostSnapshots,
-                postId,
-                PostBoostSnapshot(boosts = existing, canBoost = false),
-                maxEntries = 600
-            )
-        }
-        BoostMutationResult(
-            ok = false,
-            errorMessage = friendlyError,
-            disableCanBoost = disableCanBoost
+        )
+        res.fold(
+            onSuccess = { data ->
+                val bObj = (data as? JsonObject)?.get("boost") as? JsonObject
+                val createdBoost = bObj?.let { b ->
+                    val bid = b["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: return@let null
+                    val bCooked = b["cooked"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val bRaw = b["raw"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val uObj = b["user"] as? JsonObject
+                    PostBoostItem(
+                        id = bid,
+                        cookedHtml = bCooked.ifBlank { trimmed },
+                        plainText = cookedBoostToInlineText(bCooked).ifBlank { bRaw.ifBlank { trimmed } },
+                        userId = uObj?.get("id")?.jsonPrimitive?.intOrNull ?: 0,
+                        username = uObj?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        displayName = uObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                        avatarTemplate = uObj?.get("avatarTemplate")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        canDelete = b["canDelete"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        canFlag = b["canFlag"]?.jsonPrimitive?.booleanOrNull ?: false
+                    )
+                }
+                val currentUser = UserApiKeyAuthManager.currentUser
+                val resolvedBoost = createdBoost ?: PostBoostItem(
+                    id = System.currentTimeMillis(),
+                    cookedHtml = trimmed,
+                    plainText = trimmed,
+                    userId = currentUser?.userId ?: 0,
+                    username = currentUser?.username ?: "me",
+                    displayName = currentUser?.displayName,
+                    avatarTemplate = currentUser?.avatarTemplate.orEmpty(),
+                    canDelete = true,
+                    canFlag = false
+                )
+                val existing = postBoostSnapshots[postId]?.boosts.orEmpty()
+                val updatedList = (existing.filterNot { it.id == resolvedBoost.id } + resolvedBoost)
+                putBounded(
+                    postBoostSnapshots,
+                    postId,
+                    PostBoostSnapshot(boosts = updatedList, canBoost = false),
+                    maxEntries = 600
+                )
+                BoostMutationResult(ok = true, boost = resolvedBoost)
+            },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f?.isUnauthenticated == true) onAuthenticationInvalidated?.invoke()
+                if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                val disableCanBoost = f?.code == "boost_limit"
+                if (disableCanBoost) {
+                    val existing = postBoostSnapshots[postId]?.boosts.orEmpty()
+                    putBounded(
+                        postBoostSnapshots,
+                        postId,
+                        PostBoostSnapshot(boosts = existing, canBoost = false),
+                        maxEntries = 600
+                    )
+                }
+                BoostMutationResult(
+                    ok = false,
+                    errorMessage = f?.messageZh?.takeIf { it.isNotBlank() } ?: LinDoNetworkCopy.BOOST_SEND_FAILED.text,
+                    disableCanBoost = disableCanBoost
+                )
+            }
         )
     }
 
@@ -10976,35 +9637,36 @@ object LinuxDoRepository {
     ): List<TopicSummary> = withContext(Dispatchers.IO) {
         if (username.isBlank() || username == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
         val generation = UserApiKeyAuthManager.sessionGeneration
-        val mailbox = when (box) {
-            PrivateMessagesViewMode.INBOX -> "private-messages"
-            PrivateMessagesViewMode.SENT -> "private-messages-sent"
-            PrivateMessagesViewMode.NEW -> "private-messages-new"
-            PrivateMessagesViewMode.UNREAD -> "private-messages-unread"
-            PrivateMessagesViewMode.ARCHIVE -> "private-messages-archive"
+        val boxKey = when (box) {
+            PrivateMessagesViewMode.INBOX -> "inbox"
+            PrivateMessagesViewMode.SENT -> "sent"
+            PrivateMessagesViewMode.NEW -> "new"
+            PrivateMessagesViewMode.UNREAD -> "unread"
+            PrivateMessagesViewMode.ARCHIVE -> "archive"
             PrivateMessagesViewMode.COMPOSER -> error("The composer is not a mailbox")
         }
-        val pageParam = if (page > 0) "?page=$page" else ""
-        val res = executeHttp("https://linux.do/topics/$mailbox/${encodeUrlSegment(username)}.json$pageParam", method = "GET", preserveFailure = true) ?: throw ApiReadException(ApiFailureKind.Connection)
-        try {
-            val root = readApiObject(res)
-            val list = root["topic_list"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-            list.requireArray("topics")
-            if (generation != UserApiKeyAuthManager.sessionGeneration) throw ApiReadException(ApiFailureKind.Authentication)
-            val rows = parseTopicListRoot(root, privateMessages = true)
-            if (box == PrivateMessagesViewMode.INBOX && username.equals(UserApiKeyAuthManager.currentUser?.username, true)) {
-                NotificationReadCoordinator.ensureOwner(username)
-                val complete = page == 0 && rows.size < 20 && list["more_topics_url"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-                forumUnread.inboxPage(rows, complete, UserApiKeyAuthManager.cachedUnreadNotificationCount)
+        val res = callDiscourse(
+            "fetch_private_messages",
+            buildJsonObject {
+                put("username", username)
+                put("box", boxKey)
+                put("page", page.coerceAtLeast(0))
+                put("omitPageZero", true)
             }
-            rows
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        if (generation != UserApiKeyAuthManager.sessionGeneration) throw ApiReadException(ApiFailureKind.Authentication)
+        val rows = (root["topics"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            (elem as? JsonObject)?.let(::mapDiscourseTopicSummary)
         }
+        if (box == PrivateMessagesViewMode.INBOX && username.equals(UserApiKeyAuthManager.currentUser?.username, true)) {
+            NotificationReadCoordinator.ensureOwner(username)
+            val moreUrl = root["moreTopicsUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            val complete = page == 0 && rows.size < 20 && moreUrl.isNullOrBlank()
+            forumUnread.inboxPage(rows, complete, UserApiKeyAuthManager.cachedUnreadNotificationCount)
+        }
+        rows
     }
 
     internal fun normalizePrivateMessageRecipients(rawRecipients: String): String =
@@ -11037,68 +9699,76 @@ object LinuxDoRepository {
             return@withContext PrivateMessageSendResult(errorMessage = LinDoNetworkCopy.PM_MISSING_RECIPIENT.text)
         }
         val trimmedTitle = title.trim()
-        val params = buildMap {
-            put("title", trimmedTitle)
-            put("raw", rawMarkdown)
-            put("archetype", "private_message")
-            put("target_recipients", normalizedRecipients)
-            if (!draftKey.isNullOrBlank()) {
-                put("draft_key", draftKey)
-            }
-        }
         try {
-            val res = executeHttp(
-                url = "https://linux.do/posts.json",
-                method = "POST",
-                formParams = params,
-                preserveFailure = true
+            val res = callDiscourse(
+                "send_private_message",
+                buildJsonObject {
+                    put("targetUsernames", normalizedRecipients)
+                    put("title", trimmedTitle)
+                    put("raw", rawMarkdown)
+                    if (!draftKey.isNullOrBlank()) {
+                        put("draftKey", draftKey)
+                    }
+                }
             )
-            if (res == null) {
-                val currentUsername = UserApiKeyAuthManager.currentUser?.username?.takeIf {
-                    it.isNotBlank() && it != "linuxdo_user"
-                }
-                if (currentUsername != null && trimmedTitle.isNotEmpty()) {
-                    val nowEpochSec = Instant.now().epochSecond
-                    val recentSent = runCatching {
-                        fetchPrivateMessages(username = currentUsername, sent = true, page = 0)
-                    }.getOrNull()
-                    val matched = recentSent?.firstOrNull { pm ->
-                        pm.id > 0 &&
-                            pm.title.trim() == trimmedTitle &&
-                            isIsoWithinRecentSeconds(
-                                iso = pm.createdAtIso.ifBlank { pm.lastPostedAtIso },
-                                nowEpochSec = nowEpochSec,
-                                maxAgeSeconds = 60L
-                            )
+            res.fold(
+                onSuccess = { el ->
+                    val obj = el as? JsonObject
+                    val isEnqueued = obj?.get("enqueued")?.jsonPrimitive?.booleanOrNull == true
+                    if (isEnqueued) {
+                        PrivateMessageSendResult(enqueued = true)
+                    } else {
+                        val tid = obj?.get("topicId")?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+                        if (tid != null && tid > 0) {
+                            PrivateMessageSendResult(topicId = tid)
+                        } else {
+                            PrivateMessageSendResult(errorMessage = LinDoNetworkCopy.PM_SENT_NO_TOPIC_ID.text)
+                        }
                     }
-                    if (matched != null) {
-                        return@withContext PrivateMessageSendResult(topicId = matched.id)
+                },
+                onFailure = { err ->
+                    val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                    if (f != null && f.isUnauthenticated) {
+                        onAuthenticationInvalidated?.invoke()
                     }
+                    // Preserve transport-drop reconciliation: if HTTP returned status=0, check recent sent PMs
+                    // within 60s before surfacing a connection failure.
+                    if (f != null && f.status == 0 && !f.isChallenge && !f.isUnauthenticated && f.code != "mutation_blocked") {
+                        val currentUsername = UserApiKeyAuthManager.currentUser?.username?.takeIf {
+                            it.isNotBlank() && it != "linuxdo_user"
+                        }
+                        if (currentUsername != null && trimmedTitle.isNotEmpty()) {
+                            val nowEpochSec = Instant.now().epochSecond
+                            val recentSent = runCatching {
+                                fetchPrivateMessages(username = currentUsername, sent = true, page = 0)
+                            }.getOrNull()
+                            val matched = recentSent?.firstOrNull { pm ->
+                                pm.id > 0 &&
+                                    pm.title.trim() == trimmedTitle &&
+                                    isIsoWithinRecentSeconds(
+                                        iso = pm.createdAtIso.ifBlank { pm.lastPostedAtIso },
+                                        nowEpochSec = nowEpochSec,
+                                        maxAgeSeconds = 60L
+                                    )
+                            }
+                            if (matched != null) {
+                                return@withContext PrivateMessageSendResult(topicId = matched.id)
+                            }
+                        }
+                        return@withContext PrivateMessageSendResult(
+                            errorMessage = ApiReadException(ApiFailureKind.Connection).message
+                                ?: LinDoNetworkCopy.CONNECTION_FAILED.text
+                        )
+                    }
+                    PrivateMessageSendResult(
+                        errorMessage = f?.messageZh?.takeIf { it.isNotBlank() }
+                            ?: err.message?.takeIf { it.isNotBlank() }
+                            ?: LinDoNetworkCopy.PM_SEND_FAILED_RETRY.text
+                    )
                 }
-                return@withContext PrivateMessageSendResult(
-                    errorMessage = ApiReadException(ApiFailureKind.Connection).message
-                        ?: LinDoNetworkCopy.CONNECTION_FAILED.text
-                )
-            }
-            val obj = requireMutationObject(res)
-            val isEnqueued = obj["action"]?.jsonPrimitive?.contentOrNull == "enqueued" ||
-                (obj["pending_post"] != null && obj["pending_post"] !is JsonNull)
-            if (isEnqueued) {
-                return@withContext PrivateMessageSendResult(enqueued = true)
-            }
-            val topicId = obj["topic_id"]?.jsonPrimitive?.intOrNull
-                ?: (obj["post"] as? JsonObject)?.get("topic_id")?.jsonPrimitive?.intOrNull
-            if (topicId != null && topicId > 0) {
-                PrivateMessageSendResult(topicId = topicId)
-            } else {
-                PrivateMessageSendResult(errorMessage = LinDoNetworkCopy.PM_SENT_NO_TOPIC_ID.text)
-            }
+            )
         } catch (ce: CancellationException) {
             throw ce
-        } catch (mutErr: ApiMutationException) {
-            PrivateMessageSendResult(errorMessage = mutErr.message ?: LinDoNetworkCopy.PM_SEND_CHECK_CONTENT.text)
-        } catch (readErr: ApiReadException) {
-            PrivateMessageSendResult(errorMessage = readErr.message)
         } catch (t: Throwable) {
             PrivateMessageSendResult(
                 errorMessage = t.message?.takeIf { it.isNotBlank() } ?: LinDoNetworkCopy.PM_SEND_FAILED_RETRY.text
@@ -11107,176 +9777,91 @@ object LinuxDoRepository {
     }
 
     /**
-     * 发送站内私信 (`POST /posts.json` with `archetype=private_message`)
-     */
-    suspend fun sendPrivateMessage(
-        targetUsernames: String,
-        title: String,
-        raw: String
-    ): Int? {
-        val result = sendPrivateMessageDetailed(targetUsernames = targetUsernames, title = title, rawMarkdown = raw)
-        if (result.errorMessage != null) {
-            throw ApiMutationException(result.errorMessage)
-        }
-        return if (result.enqueued) (result.topicId ?: 0) else result.topicId
-    }
-
-    /**
-     * 查看任意社区用户的公开名片与统计 (`/u/{username}.json` + `/u/{username}/summary.json`)
+     * 查看任意社区用户的公开名片与统计（经统一 Rust `fetch_public_user_profile` 并行 `HttpBatch`）
      */
     suspend fun fetchPublicUserCard(username: String): UserFullProfileSummary? = withContext(Dispatchers.IO) {
         val clean = username.trim()
         if (clean.isBlank()) return@withContext null
-        var userId = 0
-        var displayName = clean
-        var avatarUrl = ""
-        var animatedAvatar: String? = null
-        var trustLevel: Int? = null
-        var canChatUser = true
-        var title = ""
-        var bioExcerpt = ""
-        var primaryGroupName: String? = null
-        var admin = false
-        var moderator = false
-        var createdAtText = ""
-        var lastSeenText = ""
-        var location = ""
-        var websiteName = ""
-        var websiteUrl = ""
-        var statusText = ""
-        var statusEmoji: String? = null
-        var badgeCount = 0
-        var topBadges = emptyList<GrantedBadge>()
-        var flair = FlairInfo()
-
-        val encodedClean = encodeUrlSegment(clean)
-        val userRes = executeHttp("https://linux.do/u/$encodedClean.json", method = "GET", preserveFailure = true)
-            ?: throw ApiReadException(ApiFailureKind.Connection)
-        val root = readApiObject(userRes)
-        val uObj = root["user"] as? JsonObject
-        if (uObj != null) {
-            userId = uObj["id"]?.jsonPrimitive?.intOrNull ?: 0
-            displayName = uObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: clean
-            val rawTpl = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull ?: ""
-            if (rawTpl.isNotBlank()) {
-                avatarUrl = LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120)
+        val res = callDiscourse(
+            "fetch_public_user_profile",
+            buildJsonObject {
+                put("username", clean)
+                put("includeSummary", true)
+                put("fallbackCardOnError", false)
             }
-            animatedAvatar = uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            trustLevel = uObj["trust_level"]?.jsonPrimitive?.intOrNull
-            canChatUser = uObj["can_chat_user"]?.jsonPrimitive?.booleanOrNull ?: true
-            title = uObj["title"]?.jsonPrimitive?.contentOrNull ?: ""
-            bioExcerpt = uObj["bio_excerpt"]?.jsonPrimitive?.contentOrNull
-                ?.let { decodeDiscourseHtmlSnippet(it) } ?: ""
-            primaryGroupName = uObj["primary_group_name"]?.jsonPrimitive?.contentOrNull
-            admin = uObj["admin"]?.jsonPrimitive?.booleanOrNull ?: false
-            moderator = uObj["moderator"]?.jsonPrimitive?.booleanOrNull ?: false
-            badgeCount = uObj["badge_count"]?.jsonPrimitive?.intOrNull ?: 0
-            topBadges = BadgeInjector.readFeaturedBadges(root, uObj)
-            flair = parseFlair(uObj)
-            cacheUserVisualMeta(
-                username = clean,
-                avatarTemplate = rawTpl,
-                animatedAvatar = animatedAvatar,
-                primaryGroupName = primaryGroupName,
-                flair = flair
-            )
-            location = uObj["location"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            websiteUrl = uObj["website"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            websiteName = (uObj["website_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: websiteUrl.takeIf { it.isNotBlank() })?.trim().orEmpty()
-            val statusObj = uObj["status"] as? JsonObject
-            if (statusObj != null) {
-                val statusDesc = statusObj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                statusText = statusDesc
-                statusEmoji = statusObj["emoji"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            }
-            val createdIso = uObj["created_at"]?.jsonPrimitive?.contentOrNull
-            if (!createdIso.isNullOrBlank() && createdIso.length >= 10) {
-                createdAtText = createdIso.substring(0, 10)
-            }
-            val lastActiveIso = uObj["last_seen_at"]?.jsonPrimitive?.contentOrNull
-                ?: uObj["last_posted_at"]?.jsonPrimitive?.contentOrNull
-            if (!lastActiveIso.isNullOrBlank()) {
-                lastSeenText = formatRelativeTime(lastActiveIso)
-            }
-        }
-
-        var daysVisited = 0
-        var reportedDaysVisited: Int? = null
-        var communityScore: Long? = null
-        var timeReadSeconds = 0
-        var recentTimeReadSeconds = 0
-        var topicsEntered = 0
-        var postsReadCount = 0
-        var likesReceived = 0
-        var likesGiven = 0
-        var topicCount = 0
-        var postCount = 0
-        var solvedCount = 0
-
-
-        val summaryRes = executeHttp("https://linux.do/u/$encodedClean/summary.json", method = "GET")
-        if (summaryRes != null && summaryRes.second.trimStart().startsWith("{")) {
-            try {
-                val root = json.parseToJsonElement(summaryRes.second).jsonObject
-                val us = root["user_summary"] as? JsonObject
-                if (us != null) {
-                    reportedDaysVisited = (us["days_visited"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
-                    daysVisited = reportedDaysVisited ?: 0
-                    timeReadSeconds = us["time_read"]?.jsonPrimitive?.intOrNull ?: 0
-                    recentTimeReadSeconds = us["recent_time_read"]?.jsonPrimitive?.intOrNull ?: 0
-                    topicsEntered = us["topics_entered"]?.jsonPrimitive?.intOrNull ?: 0
-                    postsReadCount = us["posts_read_count"]?.jsonPrimitive?.intOrNull ?: 0
-                    likesReceived = us["likes_received"]?.jsonPrimitive?.intOrNull ?: 0
-                    likesGiven = us["likes_given"]?.jsonPrimitive?.intOrNull ?: 0
-                    topicCount = us["topic_count"]?.jsonPrimitive?.intOrNull ?: 0
-                    postCount = us["post_count"]?.jsonPrimitive?.intOrNull ?: 0
-                    solvedCount = us["solved_count"]?.jsonPrimitive?.intOrNull ?: 0
-                }
-                val summaryBadges = parseUserBadgesFromRoot(root)
-                if (summaryBadges.isNotEmpty()) {
-                    topBadges = (topBadges + summaryBadges).distinctBy { it.id }
-                }
-            } catch (_: Throwable) {
-            }
-        }
-
-        val cachedDistinctCount = getCachedUserBadges(clean)?.distinctBy { it.id }?.size ?: 0
-        UserFullProfileSummary(
-            id = userId,
+        )
+        val data = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val rawTpl = data["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val avatarUrl = if (rawTpl.isNotBlank()) LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120) else ""
+        val animatedAvatar = data["animatedAvatar"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val primaryGroupName = data["primaryGroupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        val flairObj = data["flair"] as? JsonObject
+        val flair = FlairInfo(
+            url = flairObj?.get("url")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            name = flairObj?.get("name")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            bgColorHex = flairObj?.get("bgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            fgColorHex = flairObj?.get("fgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            groupId = flairObj?.get("groupId")?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+        )
+        cacheUserVisualMeta(
             username = clean,
-            displayName = displayName,
+            avatarTemplate = rawTpl,
+            animatedAvatar = animatedAvatar,
+            primaryGroupName = primaryGroupName,
+            flair = flair
+        )
+        val statusObj = data["status"] as? JsonObject
+        val statusText = statusObj?.get("description")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val statusEmoji = statusObj?.get("emoji")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val featuredBadges = (data["featuredBadges"] as? JsonArray).orEmpty().mapNotNull { el ->
+            (el as? JsonObject)?.let { mapDiscourseBadgeItem(it) }
+        }
+        val allBadges = (data["badges"] as? JsonArray).orEmpty().mapNotNull { el ->
+            (el as? JsonObject)?.let { mapDiscourseBadgeItem(it) }
+        }
+        val topBadges = (featuredBadges + allBadges).distinctBy { it.id }
+        val cachedDistinctCount = getCachedUserBadges(clean)?.distinctBy { it.id }?.size ?: 0
+        val reportedDaysVisited = data["reportedDaysVisited"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+        UserFullProfileSummary(
+            id = data["id"]?.jsonPrimitive?.intOrNull ?: 0,
+            username = clean,
+            displayName = data["displayName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: clean,
             avatarTemplate = avatarUrl,
             animatedAvatar = animatedAvatar,
-            trustLevel = trustLevel,
-            title = title,
-            bioExcerpt = bioExcerpt,
+            trustLevel = data["trustLevel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            title = data["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            bioExcerpt = data["bioExcerptText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             primaryGroupName = primaryGroupName,
-            admin = admin,
-            moderator = moderator,
-            createdAtText = createdAtText,
-            daysVisited = daysVisited,
+            admin = data["admin"]?.jsonPrimitive?.booleanOrNull == true,
+            moderator = data["moderator"]?.jsonPrimitive?.booleanOrNull == true,
+            createdAtText = data["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+            daysVisited = data["daysVisited"]?.jsonPrimitive?.intOrNull ?: 0,
             reportedDaysVisited = reportedDaysVisited,
-            communityScore = communityScore,
-            timeReadSeconds = timeReadSeconds,
-            recentTimeReadSeconds = recentTimeReadSeconds,
-            topicsEntered = topicsEntered,
-            postsReadCount = postsReadCount,
-            likesReceived = likesReceived,
-            likesGiven = likesGiven,
-            topicCount = topicCount,
-            postCount = postCount,
-            badgeCount = maxOf(badgeCount, topBadges.distinctBy { it.id }.size, cachedDistinctCount),
-            lastSeenText = lastSeenText,
-            location = location,
-            websiteName = websiteName,
-            websiteUrl = websiteUrl,
+            communityScore = null,
+            timeReadSeconds = data["timeReadSeconds"]?.jsonPrimitive?.intOrNull ?: 0,
+            recentTimeReadSeconds = data["recentTimeReadSeconds"]?.jsonPrimitive?.intOrNull ?: 0,
+            topicsEntered = data["topicsEntered"]?.jsonPrimitive?.intOrNull ?: 0,
+            postsReadCount = data["postsReadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            likesReceived = data["likesReceived"]?.jsonPrimitive?.intOrNull ?: 0,
+            likesGiven = data["likesGiven"]?.jsonPrimitive?.intOrNull ?: 0,
+            topicCount = data["topicCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            postCount = data["postCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            badgeCount = maxOf(
+                data["rawBadgeCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                topBadges.size,
+                cachedDistinctCount
+            ),
+            lastSeenText = formatRelativeTime(data["lastSeenAt"]?.jsonPrimitive?.contentOrNull),
+            location = data["location"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            websiteName = data["websiteName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            websiteUrl = data["websiteUrl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             statusText = statusText,
-            solvedCount = solvedCount,
+            solvedCount = data["solvedCount"]?.jsonPrimitive?.intOrNull ?: 0,
             badges = topBadges,
             flair = flair,
             statusEmoji = statusEmoji,
-            canChatUser = canChatUser
+            canChatUser = data["canChatUser"]?.jsonPrimitive?.booleanOrNull ?: true
         )
     }
 
@@ -11289,107 +9874,24 @@ object LinuxDoRepository {
             return@withContext Result.failure(ApiReadException(ApiFailureKind.Authentication))
         }
         try {
-            val res = executeHttp(
-                url = "https://linux.do/u/${encodeUrlSegment(targetUsername)}.json",
-                method = "PUT",
-                formParams = mapOf("title" to title.trim()),
-                preserveFailure = true
+            val res = callDiscourse(
+                "update_user_profile",
+                buildJsonObject {
+                    put("username", targetUsername)
+                    put("title", title.trim())
+                }
             )
-            requireMutationSuccess(res)
+            res.getOrElse { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f != null && f.isUnauthenticated) onAuthenticationInvalidated?.invoke()
+                throw discourseFailureToApiReadException(err)
+            }
             fetchCurrentUserProfile()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
-        }
-    }
-
-    suspend fun updateUserTitle(
-        username: String,
-        title: String
-    ): Boolean = updateUserTitleResult(username = username, title = title).isSuccess
-
-    private fun parseUserBadgesFromRoot(root: JsonObject): List<GrantedBadge> {
-        val badges = BadgeInjector.readBadgeDefinitions(root["badges"]).associateBy { it.id }
-        val topicTitles = (root["topics"] as? JsonArray).orEmpty()
-            .mapNotNull { it as? JsonObject }
-            .associate { it["id"]?.jsonPrimitive?.intOrNull to it["title"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-        val userBadgesArr = root["user_badges"] as? JsonArray ?: return emptyList()
-        return userBadgesArr.mapNotNull { element ->
-            val grant = element as? JsonObject ?: return@mapNotNull null
-            val badgeId = grant["badge_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            val badge = badges[badgeId]
-                ?: BadgeInjector.lookupBadgeById(badgeId)
-                ?: BadgeInjector.parseGrantedBadge(grant, fallbackId = badgeId).takeIf { it.id > 0 }
-                ?: return@mapNotNull null
-            val topicId = grant["topic_id"]?.jsonPrimitive?.intOrNull ?: 0
-            badge.copy(
-                count = grant["count"]?.jsonPrimitive?.intOrNull ?: 1,
-                grantedAtText = grant["granted_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
-                isEarned = true,
-                topicId = topicId,
-                topicTitle = grant["topic_title"]?.jsonPrimitive?.contentOrNull ?: topicTitles[topicId].orEmpty(),
-                postNumber = grant["post_number"]?.jsonPrimitive?.intOrNull ?: 0
-            ) to (grant["grouping_position"]?.jsonPrimitive?.intOrNull ?: Int.MAX_VALUE)
-        }.distinctBy { it.first.id }
-            .sortedWith(compareBy({ it.second }, { it.first.badgeTypeId }, { it.first.id }))
-            .map { it.first }
-    }
-
-    internal suspend fun executeDirectReadFallback(
-        url: String,
-        extraHeaders: Map<String, String> = emptyMap()
-    ): Pair<Int, String>? = withContext(Dispatchers.IO) {
-        // 若当前平台已挂载同源 Chromium WebView 执行器（Android），严禁使用 OkHttp 发起直连回退，
-        // 避免 Java TLS 指纹暴露及响应 Set-Cookie (_forum_session) 覆盖 WebView 会话状态
-        if (UserApiKeyAuthManager.webViewHttpExecutor != null) {
-            return@withContext null
-        }
-        try {
-            val cfTlsBoundCookies = setOf("cf_clearance", "__cf_bm", "_cfuvid", "cf_chl_rc_i", "cf_chl_rc_ni")
-            val winningCookies = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")
-            val rawT = winningCookies["_t"]?.value.orEmpty()
-            val hasWebCookie = rawT.isNotBlank() && rawT != "demo_session_token"
-            val apiKey = UserApiKeyAuthManager.getApiKey()?.takeIf { it.isNotBlank() }
-            val cookieHeader = winningCookies
-                .entries
-                .filterNot { it.key == "_t" && it.value.value == "demo_session_token" }
-                .filterNot { it.key in cfTlsBoundCookies }
-                .joinToString("; ") { "${it.key}=${it.value.value}" }
-            val requestHeaders = LinkedHashMap<String, String>().apply {
-                put("Accept", "application/json")
-                put("X-Requested-With", "XMLHttpRequest")
-                if (!hasWebCookie && apiKey != null) {
-                    put("User-Api-Key", apiKey)
-                    put("User-Api-Client-Id", UserApiKeyAuthManager.getClientId())
-                }
-                extraHeaders.forEach { (k, v) -> put(k, v) }
-                UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }?.let {
-                    put("User-Agent", it)
-                }
-                if (cookieHeader.isNotEmpty()) put("Cookie", cookieHeader)
-            }
-            var response = executeApiRequest(sharedClient, url, "GET", null, requestHeaders)
-            response.headers.getAll("Set-Cookie")?.forEach { setCookie ->
-                ingestSetCookieHeader(setCookie, domain = "linux.do")
-            }
-            var status = response.status.value
-            var text = response.bodyAsText()
-            if (status == 403 && requestHeaders.containsKey("Discourse-Logged-In")) {
-                requestHeaders.remove("Discourse-Logged-In")
-                response = executeApiRequest(sharedClient, url, "GET", null, requestHeaders)
-                response.headers.getAll("Set-Cookie")?.forEach { setCookie ->
-                    ingestSetCookieHeader(setCookie, domain = "linux.do")
-                }
-                status = response.status.value
-                text = response.bodyAsText()
-            }
-            if (isSuccessfulApiResponse(status, text)) status to text else null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -11409,7 +9911,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 获取指定用户的完整已获徽章列表 (`GET /user-badges/{username}.json?grouped=true`)
+     * 获取指定用户的完整已获徽章列表（经统一 Rust `fetch_user_badges`，含 `/user_badges.json` 回退）
      */
     suspend fun fetchUserBadges(
         username: String,
@@ -11417,33 +9919,21 @@ object LinuxDoRepository {
     ): List<GrantedBadge> = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
         if (clean.isBlank()) return@withContext emptyList()
-        val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-        val primaryRes = executeHttp(
-            url = "https://linux.do/user-badges/$encoded.json?grouped=true",
-            method = "GET",
-            extraHeaders = headers,
-            preserveFailure = true
-        )
-        val effectiveRes = if (
-            primaryRes != null &&
-            (isSuccessfulApiResponse(primaryRes.first, primaryRes.second) ||
-                primaryRes.first == 429 ||
-                looksLikeCloudflareChallenge(primaryRes.second))
-        ) {
-            primaryRes
-        } else {
-            executeHttp(
-                url = "https://linux.do/user_badges.json?username=$encoded&grouped=true",
-                method = "GET",
-                extraHeaders = headers,
-                preserveFailure = true
-            ) ?: primaryRes
-        }
         try {
-            val root = readApiObject(effectiveRes)
-            root.requireArray("user_badges")
-            val parsed = parseUserBadgesFromRoot(root)
+            val res = callDiscourse(
+                "fetch_user_badges",
+                buildJsonObject {
+                    put("username", clean)
+                    put("background", background)
+                    put("allowUnderscoreFallback", true)
+                }
+            )
+            val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+                ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            BadgeInjector.readBadgeDefinitions(root["rawBadges"])
+            val parsed = (root["badges"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                (elem as? JsonObject)?.let { mapDiscourseBadgeItem(it) }
+            }
             if (parsed.isNotEmpty()) {
                 val lowerKey = clean.lowercase()
                 synchronized(badgeCacheLock) {
@@ -11484,20 +9974,16 @@ object LinuxDoRepository {
     }
 
     suspend fun fetchBadgeDefinition(badgeId: Int): GrantedBadge? = withContext(Dispatchers.IO) {
-        val response = executeHttp("https://linux.do/badges/$badgeId.json", method = "GET")
-        try {
-            val badge = readApiObject(response)["badge"] as? JsonObject ?: return@withContext null
-            BadgeInjector.parseGrantedBadge(badge).copy(
-                isEarned = badge["has_badge"]?.jsonPrimitive?.booleanOrNull == true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        if (badgeId <= 0) return@withContext null
+        val root = callDiscourse(
+            "fetch_badge_detail",
+            buildJsonObject { put("badgeId", badgeId) }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        val badgeObj = root["badge"] as? JsonObject ?: return@withContext null
+        mapDiscourseBadgeItem(badgeObj)
     }
 
-    /** Loads the visible catalog in LinuxDo's badge-group order. */
+    /** Loads the visible catalog in LinuxDo's badge-group order (via unified Rust `fetch_all_site_badges`). */
     suspend fun fetchAllSiteBadges(
         force: Boolean = false,
         background: Boolean = false
@@ -11506,33 +9992,22 @@ object LinuxDoRepository {
         if (!force && cachedSiteBadges.isNotEmpty() && System.currentTimeMillis() - badgesLastSyncedAtMs in 0 until ttlMs) {
             return@withContext cachedSiteBadges
         }
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
         siteBadgesSyncMutex.withLock {
             if (!force && cachedSiteBadges.isNotEmpty() && System.currentTimeMillis() - badgesLastSyncedAtMs in 0 until ttlMs) {
                 return@withLock cachedSiteBadges
             }
-            val root = readApiObject(
-                executeHttp(
-                    url = "https://linux.do/badges.json",
-                    method = "GET",
-                    extraHeaders = headers,
-                    preserveFailure = true
-                )
+            val res = callDiscourse(
+                "fetch_all_site_badges",
+                buildJsonObject {
+                    put("background", background)
+                    put("filterListableEnabled", true)
+                }
             )
-            val groups = (root["badge_groupings"] as? JsonArray).orEmpty()
-                .mapNotNull { it as? JsonObject }
-                .associateBy { it["id"]?.jsonPrimitive?.intOrNull }
-            val result = root.requireArray("badges").mapNotNull { element ->
-                val badge = element as? JsonObject ?: return@mapNotNull null
-                if (badge["listable"]?.jsonPrimitive?.booleanOrNull == false ||
-                    badge["enabled"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
-                val parsed = BadgeInjector.parseGrantedBadge(badge)
-                parsed.copy(
-                    isEarned = false,
-                    badgeGroupingName = groups[parsed.badgeGroupingId]?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                )
-            }.distinctBy { it.id }.sortedBy { badge ->
-                groups[badge.badgeGroupingId]?.get("position")?.jsonPrimitive?.intOrNull ?: Int.MAX_VALUE
+            val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
+                ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            BadgeInjector.readBadgeDefinitions(root["rawBadges"])
+            val result = (root["badges"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                (elem as? JsonObject)?.let { mapDiscourseBadgeItem(it)?.copy(isEarned = false) }
             }
             if (result.isNotEmpty()) {
                 cachedSiteBadges = result
@@ -11568,44 +10043,72 @@ object LinuxDoRepository {
     private fun localizeSmallActionCode(actionCode: String): String =
         SmallActionKind.localize(actionCode.trim().lowercase())
 
-    private fun parseSinglePostObject(
+    private fun mapDiscourseBadgeItem(obj: JsonObject, isFirstGrant: Boolean = false): GrantedBadge? {
+        val bid = obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return null
+        val known = BadgeInjector.lookupBadgeById(bid)
+        val rawName = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: known?.name
+            ?: LinDoCommonCopy.BADGE_NUMBER_FALLBACK.format(bid)
+        return GrantedBadge(
+            id = bid,
+            name = rawName,
+            description = obj["description"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: known?.description.orEmpty(),
+            longDescription = obj["longDescription"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: known?.longDescription.orEmpty(),
+            badgeTypeId = obj["badgeTypeId"]?.jsonPrimitive?.intOrNull ?: known?.badgeTypeId ?: 3,
+            icon = obj["icon"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: known?.icon,
+            imageUrl = obj["imageUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: known?.imageUrl,
+            slug = obj["slug"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: known?.slug.orEmpty(),
+            grantCount = obj["grantCount"]?.jsonPrimitive?.intOrNull ?: known?.grantCount ?: 0,
+            allowTitle = obj["allowTitle"]?.jsonPrimitive?.booleanOrNull ?: known?.allowTitle ?: false,
+            badgeGroupingId = obj["badgeGroupingId"]?.jsonPrimitive?.intOrNull ?: known?.badgeGroupingId ?: 0,
+            badgeGroupingName = obj["badgeGroupingName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: known?.badgeGroupingName.orEmpty(),
+            isEarned = obj["isEarned"]?.jsonPrimitive?.booleanOrNull ?: false,
+            isFirstTimeGrant = isFirstGrant,
+            count = obj["count"]?.jsonPrimitive?.intOrNull ?: 1,
+            grantedAtText = obj["grantedAt"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+            topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: 0,
+            topicTitle = obj["topicTitle"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            postNumber = obj["postNumber"]?.jsonPrimitive?.intOrNull ?: 0
+        )
+    }
+
+    private fun mapDiscoursePostItem(
         pObj: JsonObject,
         fallbackIdx: Int,
         topicId: Int = 0,
         lastReadPostNumber: Int? = null,
         forceRead: Boolean = false,
-        authorBadges: Map<Int, List<GrantedBadge>> = emptyMap()
+        fallbackAuthorBadges: Map<Int, List<GrantedBadge>> = emptyMap(),
+        useReactionSnapshot: Boolean = true
     ): PostItemModel? {
-        val pid = pObj["id"]?.jsonPrimitive?.intOrNull ?: return null
-        val postNumber = pObj["post_number"]?.jsonPrimitive?.intOrNull ?: (fallbackIdx + 1)
-        val resolvedTopicId = pObj["topic_id"]?.jsonPrimitive?.intOrNull ?: topicId
-        val userId = pObj["user_id"]?.jsonPrimitive?.intOrNull ?: 0
-        val username = pObj["username"]?.jsonPrimitive?.contentOrNull ?: "user_$userId"
+        val pid = pObj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return null
+        val postNumber = pObj["postNumber"]?.jsonPrimitive?.intOrNull ?: (fallbackIdx + 1)
+        val resolvedTopicId = pObj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: topicId
+        val userId = pObj["userId"]?.jsonPrimitive?.intOrNull ?: 0
+        val username = pObj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "user_$userId"
         val displayName = pObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val avatarTemplate = pObj["avatar_template"]?.jsonPrimitive?.contentOrNull ?: ""
+        val avatarTemplate = pObj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
         cacheUserAvatar(username, avatarTemplate)
-        val animatedAvatar = pObj["animated_avatar"]?.jsonPrimitive?.contentOrNull
-        val primaryGroupName = pObj["primary_group_name"]?.jsonPrimitive?.contentOrNull
-        val userTitle = pObj["user_title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val trustLevel = pObj["trust_level"]?.jsonPrimitive?.intOrNull
+        val animatedAvatar = pObj["animatedAvatar"]?.jsonPrimitive?.contentOrNull
+        val primaryGroupName = pObj["primaryGroupName"]?.jsonPrimitive?.contentOrNull
+        val userTitle = pObj["userTitle"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val trustLevel = pObj["trustLevel"]?.jsonPrimitive?.intOrNull
         val admin = pObj["admin"]?.jsonPrimitive?.booleanOrNull ?: false
         val moderator = pObj["moderator"]?.jsonPrimitive?.booleanOrNull ?: false
-        val groupModerator = pObj["group_moderator"]?.jsonPrimitive?.booleanOrNull
-            ?: pObj["category_group_moderator"]?.jsonPrimitive?.booleanOrNull
-            ?: false
-        val iosDeviceName = pObj["ios_device_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val userStatusObj = pObj["user_status"] as? JsonObject
+        val groupModerator = (pObj["groupModerator"]?.jsonPrimitive?.booleanOrNull == true) ||
+            (pObj["categoryGroupModerator"]?.jsonPrimitive?.booleanOrNull == true)
+        val iosDeviceName = pObj["iosDeviceName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val userStatusObj = pObj["userStatus"] as? JsonObject
         val userStatus = userStatusObj?.let { sObj ->
             val desc = sObj["description"]?.jsonPrimitive?.contentOrNull
             val emoji = sObj["emoji"]?.jsonPrimitive?.contentOrNull
-            if (!desc.isNullOrBlank() || !emoji.isNullOrBlank()) {
-                UserStatus(description = desc, emoji = emoji)
-            } else {
-                null
-            }
+            if (!desc.isNullOrBlank() || !emoji.isNullOrBlank()) UserStatus(description = desc, emoji = emoji) else null
         }
-        val postType = pObj["post_type"]?.jsonPrimitive?.intOrNull ?: 1
-        val actionCode = pObj["action_code"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val postType = pObj["postType"]?.jsonPrimitive?.intOrNull ?: 1
+        val actionCode = pObj["actionCode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val rawCooked = pObj["cooked"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val cookedHasVisibleContent = rawCooked.isNotEmpty() && runCatching {
             val doc = org.jsoup.Jsoup.parseBodyFragment(rawCooked)
@@ -11613,45 +10116,54 @@ object LinuxDoRepository {
         }.getOrDefault(true)
         val cooked = when {
             !cookedHasVisibleContent && (actionCode.isNotEmpty() || postType == 3) -> {
-                val label = if (actionCode.isNotEmpty()) {
-                    localizeSmallActionCode(actionCode)
-                } else {
-                    LinDoNetworkCopy.SMALL_ACTION_GENERIC.text
-                }
+                val label = pObj["actionCodeLabel"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: if (actionCode.isNotEmpty()) localizeSmallActionCode(actionCode) else LinDoNetworkCopy.SMALL_ACTION_GENERIC.text
                 "<p><em>${org.jsoup.nodes.Entities.escape(label)}</em></p>"
             }
             rawCooked.isNotEmpty() -> rawCooked
             else -> "<p></p>"
         }
-        val createdAtIso = pObj["created_at"]?.jsonPrimitive?.contentOrNull
-        val replyCount = pObj["reply_count"]?.jsonPrimitive?.intOrNull ?: 0
-        val replyToPostNumber = pObj["reply_to_post_number"]?.jsonPrimitive?.intOrNull ?: 0
-        val replyToUserObj = pObj["reply_to_user"] as? JsonObject
+        val createdAtIso = pObj["createdAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val replyCount = pObj["replyCount"]?.jsonPrimitive?.intOrNull ?: 0
+        val replyToPostNumber = pObj["replyToPostNumber"]?.jsonPrimitive?.intOrNull ?: 0
+        val replyToUserObj = pObj["replyToUser"] as? JsonObject
         val replyToUsername = replyToUserObj?.get("username")?.jsonPrimitive?.contentOrNull
         val replyToDisplayName = replyToUserObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val replyToAvatarTemplate = replyToUserObj?.get("avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val replyToAvatarTemplate = replyToUserObj?.get("avatarTemplate")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: replyToUsername?.let { getCachedUserAvatar(it) }
         if (!replyToUsername.isNullOrBlank() && !replyToAvatarTemplate.isNullOrBlank()) {
             cacheUserAvatar(replyToUsername, replyToAvatarTemplate)
         }
         val reads = pObj["reads"]?.jsonPrimitive?.intOrNull ?: 0
 
-        val (rawParsedReactions, rawMyReactionId) = parsePostReactionsAndMine(pObj)
-        val reactionSnap = postReactionSnapshots[pid]
+        val actionsLikeCount = pObj["actionsLikeCount"]?.jsonPrimitive?.intOrNull ?: 0
+        val rawServerReactions = (pObj["reactions"] as? JsonArray)?.mapNotNull { elem ->
+            val rObj = elem as? JsonObject ?: return@mapNotNull null
+            val rId = rObj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val cnt = rObj["count"]?.jsonPrimitive?.intOrNull ?: 0
+            if (cnt <= 0) return@mapNotNull null
+            PostReactionItem(
+                id = rId,
+                emoji = LinuxDoEmojiCatalog.shortcodeToUnicode(rId) ?: ":$rId:",
+                count = cnt
+            )
+        }.orEmpty()
+        val rawParsedReactions = if (rawServerReactions.isNotEmpty()) {
+            rawServerReactions
+        } else if (actionsLikeCount > 0) {
+            listOf(PostReactionItem(id = "heart", emoji = "❤️", count = actionsLikeCount))
+        } else {
+            emptyList()
+        }
+        val rawMyReactionId = pObj["currentUserReactionId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: if (pObj["likedByMe"]?.jsonPrimitive?.booleanOrNull == true) "heart" else null
+        val reactionSnap = if (useReactionSnapshot) postReactionSnapshots[pid] else null
         val parsedReactions = reactionSnap?.reactions ?: rawParsedReactions
         val myReactionId = if (reactionSnap != null) reactionSnap.myReactionId else rawMyReactionId
-
-        val reactionsCount = if (parsedReactions.isNotEmpty()) {
-            parsedReactions.sumOf { it.count }
-        } else {
-            (pObj["actions_summary"] as? JsonArray)?.firstOrNull { aElem ->
-                (aElem as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull == 2
-            }?.let { (it as? JsonObject)?.get("count")?.jsonPrimitive?.intOrNull } ?: 0
-        }
-
+        val reactionsCount = if (parsedReactions.isNotEmpty()) parsedReactions.sumOf { it.count } else actionsLikeCount
         val likedByMe = !myReactionId.isNullOrBlank()
 
-        val rawRead = pObj["read"]?.jsonPrimitive?.booleanOrNull
+        val rawRead = pObj["rawRead"]?.jsonPrimitive?.booleanOrNull
         val alreadyReadInSession = resolvedTopicId > 0 && ScreenTrackEngine.isPostRead(resolvedTopicId, postNumber)
         val account = UserApiKeyAuthManager.currentUser
         val yours = pObj["yours"]?.jsonPrimitive?.booleanOrNull == true
@@ -11659,11 +10171,27 @@ object LinuxDoRepository {
             if (userId > 0 && account != null && account.userId > 0) userId == account.userId
             else account?.username?.let { username.equals(it, ignoreCase = true) } == true
             )
-        val likeActionObj = (pObj["actions_summary"] as? JsonArray)
-            ?.firstOrNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull == 2 } as? JsonObject
-        val serverCanLike = likeActionObj?.get("can_act")?.jsonPrimitive?.booleanOrNull
+        val serverCanLike = pObj["serverCanLike"]?.jsonPrimitive?.booleanOrNull
         val canLike = if (yours || isOwnPost) false else (serverCanLike ?: true)
-        val rawBoosts = parsePostBoostsArray(pObj["boosts"])
+
+        val rawBoosts = (pObj["boosts"] as? JsonArray)?.mapNotNull { elem ->
+            val bObj = elem as? JsonObject ?: return@mapNotNull null
+            val bid = bObj["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val bCooked = bObj["cooked"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val bRaw = bObj["raw"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val uObj = bObj["user"] as? JsonObject
+            PostBoostItem(
+                id = bid,
+                cookedHtml = bCooked.ifBlank { bRaw },
+                plainText = cookedBoostToInlineText(bCooked).ifBlank { bRaw },
+                userId = uObj?.get("id")?.jsonPrimitive?.intOrNull ?: 0,
+                username = uObj?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                displayName = uObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                avatarTemplate = uObj?.get("avatarTemplate")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                canDelete = bObj["canDelete"]?.jsonPrimitive?.booleanOrNull == true,
+                canFlag = bObj["canFlag"]?.jsonPrimitive?.booleanOrNull == true
+            )
+        }.orEmpty()
         val boostSnap = postBoostSnapshots[pid]
         val finalBoosts = if (boostSnap == null) {
             rawBoosts
@@ -11674,13 +10202,12 @@ object LinuxDoRepository {
         }
         val rawHadMyBoost = rawBoosts.any { it.isBy(account?.userId, account?.username) }
         val alreadyBoostedByMe = finalBoosts.any { it.isBy(account?.userId, account?.username) }
-        val serverCanBoost = pObj["can_boost"]?.jsonPrimitive?.booleanOrNull
+        val serverCanBoost = pObj["serverCanBoost"]?.jsonPrimitive?.booleanOrNull
         val canBoost = when {
             isOwnPost || alreadyBoostedByMe -> false
             boostSnap != null && !boostSnap.canBoost -> false
             serverCanBoost != null -> {
-                if (!serverCanBoost && rawHadMyBoost && boostSnap?.canBoost == true) true
-                else serverCanBoost
+                if (!serverCanBoost && rawHadMyBoost && boostSnap?.canBoost == true) true else serverCanBoost
             }
             boostSnap != null -> boostSnap.canBoost
             else -> false
@@ -11694,21 +10221,10 @@ object LinuxDoRepository {
             else -> false
         }
 
-        val bookmarkedByMe = pObj["bookmarked"]?.jsonPrimitive?.booleanOrNull ?: false
-        val canEdit = pObj["can_edit"]?.jsonPrimitive?.booleanOrNull
-            ?: pObj["yours"]?.jsonPrimitive?.booleanOrNull
-            ?: false
-        val canDelete = pObj["can_delete"]?.jsonPrimitive?.booleanOrNull
-            ?: (postNumber > 1 && (pObj["yours"]?.jsonPrimitive?.booleanOrNull ?: false))
-        val rawMarkdown = pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-
-        val pollsArr = pObj["polls"] as? JsonArray
-        val pollsVotesObj = pObj["polls_votes"] as? JsonObject
-        pollsArr?.forEach { pollElem ->
+        (pObj["polls"] as? JsonArray)?.forEach { pollElem ->
             val pollObj = pollElem as? JsonObject ?: return@forEach
             val pollName = pollObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "poll"
-            val pollStatus = pollObj["status"]?.jsonPrimitive?.contentOrNull
-            val isClosed = pollStatus.equals("closed", ignoreCase = true)
+            val isClosed = pollObj["status"]?.jsonPrimitive?.contentOrNull.equals("closed", ignoreCase = true)
             val votersCount = pollObj["voters"]?.jsonPrimitive?.intOrNull
             val votesByOption = (pollObj["options"] as? JsonArray)?.mapNotNull { optElem ->
                 val optObj = optElem as? JsonObject ?: return@mapNotNull null
@@ -11716,7 +10232,7 @@ object LinuxDoRepository {
                 val optVotes = optObj["votes"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
                 optId to optVotes
             }?.toMap().orEmpty()
-            val votedIds = (pollsVotesObj?.get(pollName) as? JsonArray)
+            val votedIds = (pollObj["myVotes"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
                 ?.toSet()
                 .orEmpty()
@@ -11740,11 +10256,22 @@ object LinuxDoRepository {
             }
         }
 
-        val grantedBadges = parsePostGrantedBadges(pObj["badges_granted"])
+        val grantedBadges = (pObj["badgesGranted"] as? JsonArray)?.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapDiscourseBadgeItem(it, isFirstGrant = true) }
+        }.orEmpty().distinctBy { it.id }
+        val parsedAuthorBadges = (pObj["authorBadges"] as? JsonArray)?.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapDiscourseBadgeItem(it, isFirstGrant = false) }
+        }.orEmpty().distinctBy { it.id }
+        val authorBadges = parsedAuthorBadges.ifEmpty { fallbackAuthorBadges[userId].orEmpty() }
 
-        val cakedateRaw = pObj["user_cakedate"]?.jsonPrimitive?.contentOrNull
-        val birthdateRaw = pObj["user_birthdate"]?.jsonPrimitive?.contentOrNull
-        val parsedFlair = parseFlair(pObj)
+        val flairObj = pObj["flair"] as? JsonObject
+        val parsedFlair = FlairInfo(
+            url = flairObj?.get("url")?.jsonPrimitive?.contentOrNull,
+            name = flairObj?.get("name")?.jsonPrimitive?.contentOrNull,
+            bgColorHex = flairObj?.get("bgColorHex")?.jsonPrimitive?.contentOrNull,
+            fgColorHex = flairObj?.get("fgColorHex")?.jsonPrimitive?.contentOrNull,
+            groupId = flairObj?.get("groupId")?.jsonPrimitive?.intOrNull
+        )
         val postAuthorTopicUser = TopicUser(
             id = userId,
             username = username,
@@ -11762,14 +10289,10 @@ object LinuxDoRepository {
             moderator = moderator
         )
         cacheTopicUserVisuals(postAuthorTopicUser)
-        if (pid > 0) {
-            putBounded(postAuthorCache, pid, postAuthorTopicUser)
-        }
-        if (postNumber == 1 && resolvedTopicId > 0) {
-            putBounded(topicOpCache, resolvedTopicId, postAuthorTopicUser)
-        }
+        if (pid > 0) putBounded(postAuthorCache, pid, postAuthorTopicUser)
+        if (postNumber == 1 && resolvedTopicId > 0) putBounded(topicOpCache, resolvedTopicId, postAuthorTopicUser)
 
-        val parsedLinkCounts = (pObj["link_counts"] as? JsonArray)?.mapNotNull { elem ->
+        val parsedLinkCounts = (pObj["linkCounts"] as? JsonArray)?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val linkUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (linkUrl.isEmpty()) return@mapNotNull null
@@ -11793,19 +10316,19 @@ object LinuxDoRepository {
             animatedAvatar = animatedAvatar,
             primaryGroupName = primaryGroupName,
             userTitle = userTitle,
-            titleIsGroup = pObj["title_is_group"]?.jsonPrimitive?.booleanOrNull == true,
+            titleIsGroup = pObj["titleIsGroup"]?.jsonPrimitive?.booleanOrNull == true,
             trustLevel = trustLevel,
             admin = admin,
             moderator = moderator,
             groupModerator = groupModerator,
-            isTopicOwner = postNumber == 1 || pObj["topic_owner"]?.jsonPrimitive?.booleanOrNull == true,
-            isTodayCakeday = isTodayDateMonthDay(cakedateRaw, requirePreviousYear = true),
-            isTodayBirthday = isTodayDateMonthDay(birthdateRaw, requirePreviousYear = false),
+            isTopicOwner = postNumber == 1 || pObj["topicOwner"]?.jsonPrimitive?.booleanOrNull == true,
+            isTodayCakeday = isTodayDateMonthDay(pObj["userCakedate"]?.jsonPrimitive?.contentOrNull, requirePreviousYear = true),
+            isTodayBirthday = isTodayDateMonthDay(pObj["userBirthdate"]?.jsonPrimitive?.contentOrNull, requirePreviousYear = false),
             iosDeviceName = iosDeviceName,
             userStatus = userStatus,
             flair = parsedFlair,
             badgesGranted = grantedBadges,
-            authorBadges = authorBadges[userId].orEmpty(),
+            authorBadges = authorBadges,
             createdAtText = formatRelativeTime(createdAtIso),
             createdAtIso = createdAtIso,
             cookedHtml = cooked,
@@ -11822,245 +10345,100 @@ object LinuxDoRepository {
             reactions = parsedReactions,
             boosts = finalBoosts,
             canBoost = canBoost,
-            bookmarkedByMe = bookmarkedByMe,
+            bookmarkedByMe = pObj["bookmarked"]?.jsonPrimitive?.booleanOrNull ?: false,
             isSmallAction = postType == 3 || actionCode.isNotEmpty(),
             actionCode = actionCode.takeIf { it.isNotEmpty() },
-            canEdit = canEdit,
-            canDelete = canDelete,
+            canEdit = pObj["rawCanEdit"]?.jsonPrimitive?.booleanOrNull ?: yours,
+            canDelete = pObj["rawCanDelete"]?.jsonPrimitive?.booleanOrNull ?: (postNumber > 1 && yours),
             yours = yours,
             canLike = canLike,
-            raw = rawMarkdown,
+            raw = pObj["raw"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
             version = pObj["version"]?.jsonPrimitive?.intOrNull ?: 1,
-            updatedAtIso = pObj["updated_at"]?.jsonPrimitive?.contentOrNull,
-            editReason = pObj["edit_reason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            canViewEditHistory = pObj["can_view_edit_history"]?.jsonPrimitive?.booleanOrNull == true,
+            updatedAtIso = pObj["updatedAt"]?.jsonPrimitive?.contentOrNull,
+            editReason = pObj["editReason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            canViewEditHistory = pObj["canViewEditHistory"]?.jsonPrimitive?.booleanOrNull == true,
             linkCounts = parsedLinkCounts,
-            bookmarkId = pObj["bookmark_id"]?.jsonPrimitive?.intOrNull,
-            bookmarkName = pObj["bookmark_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            bookmarkReminderAt = pObj["bookmark_reminder_at"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-            acceptedAnswer = pObj["accepted_answer"]?.jsonPrimitive?.booleanOrNull == true,
-            canAcceptAnswer = pObj["can_accept_answer"]?.jsonPrimitive?.booleanOrNull == true ||
-                pObj["can_unaccept_answer"]?.jsonPrimitive?.booleanOrNull == true,
-            userSignature = pObj["user_signature"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            bookmarkId = pObj["bookmarkId"]?.jsonPrimitive?.intOrNull,
+            bookmarkName = pObj["bookmarkName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            bookmarkReminderAt = pObj["bookmarkReminderAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            acceptedAnswer = pObj["acceptedAnswer"]?.jsonPrimitive?.booleanOrNull == true,
+            canAcceptAnswer = pObj["canAcceptAnswer"]?.jsonPrimitive?.booleanOrNull == true ||
+                pObj["canUnacceptAnswer"]?.jsonPrimitive?.booleanOrNull == true,
+            userSignature = pObj["userSignature"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         )
     }
 
-    private fun parseLiveTopicDetail(root: JsonObject, summaryFallback: TopicSummary?): TopicDetailModel {
-        val id = root["id"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.id ?: 0
-        val title = root["title"]?.jsonPrimitive?.contentOrNull ?: summaryFallback?.title ?: ""
-        val categoryId = root["category_id"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.categoryId ?: 4
+    private fun mapDiscourseTopicDetail(root: JsonObject, summaryFallback: TopicSummary?): TopicDetailModel {
+        val id = root["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: summaryFallback?.id ?: 0
+        val title = root["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: summaryFallback?.title ?: ""
+        val categoryId = root["categoryId"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.categoryId ?: 4
         val (catName, catColor) = resolveCategoryMeta(categoryId)
-        val tags = parseTagsArray(root["tags"] as? JsonArray).ifEmpty { summaryFallback?.tags.orEmpty() }
+        val tags = (root["tags"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
+            .orEmpty()
+            .ifEmpty { summaryFallback?.tags.orEmpty() }
         val views = root["views"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.views ?: 0
-        val likeCount = root["like_count"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.likeCount ?: 0
-        val postsCount = root["posts_count"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.postsCount ?: 1
+        val likeCount = root["likeCount"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.likeCount ?: 0
+        val postsCount = root["postsCount"]?.jsonPrimitive?.intOrNull ?: summaryFallback?.postsCount ?: 1
         val bookmarked = root["bookmarked"]?.jsonPrimitive?.booleanOrNull ?: false
-        val lastReadPostNumber = root["last_read_post_number"]?.jsonPrimitive?.intOrNull
+        val lastReadPostNumber = root["lastReadPostNumber"]?.jsonPrimitive?.intOrNull
+        val streamIds = (root["stream"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
 
-        val authorBadges = BadgeInjector.readTopicAuthorBadges(root).orEmpty()
-
-        val postStream = root["post_stream"] as? JsonObject
-        val postsArr = postStream?.get("posts") as? JsonArray ?: JsonArray(emptyList())
-        val streamIds = (postStream?.get("stream") as? JsonArray)?.mapNotNull {
-            it.jsonPrimitive.intOrNull
-        }.orEmpty()
-
-        val posts = postsArr.mapIndexedNotNull { idx, elem ->
-            parseSinglePostObject(
+        val posts = (root["posts"] as? JsonArray)?.mapIndexedNotNull { idx, elem ->
+            mapDiscoursePostItem(
                 pObj = elem as? JsonObject ?: return@mapIndexedNotNull null,
                 fallbackIdx = idx,
                 topicId = id,
-                lastReadPostNumber = lastReadPostNumber,
-                authorBadges = authorBadges
-            )
-        }
-        if (id > 0) {
-            posts.forEach { p ->
-                putBounded(singlePostByFloorCache, "$id:${p.postNumber}", p, maxEntries = 500)
-            }
-            posts.firstOrNull()?.cookedHtml?.let { firstCooked ->
-                val ex = extractPlainExcerptFromHtml(firstCooked)
-                if (ex.isNotBlank()) {
-                    putBounded(topicExcerptCache, id, ex)
-                }
-            }
-        }
-
-        val detailsObj = root["details"] as? JsonObject
-        if (detailsObj != null && !detailsObj.containsKey("notification_level") && UserApiKeyAuthManager.isAuthorized()) {
-            // Discourse TopicViewDetailsSerializer 仅对登录态会话下发 notification_level；若收到匿名响应，异步触发会话复核以提示用户重新登录
-            scheduleAuthVerificationIfNeeded()
-        }
-        val notifLevel = detailsObj?.get("notification_level")?.jsonPrimitive?.intOrNull ?: 1
-        val canEditTopic = detailsObj?.get("can_edit")?.jsonPrimitive?.booleanOrNull == true
-        var smallActionClosed: Boolean? = null
-        var smallActionArchived: Boolean? = null
-        for (p in posts) {
-            if (!p.isSmallAction) continue
-            val code = p.actionCode?.lowercase()
-            when {
-                code in SmallActionKind.CLOSED.wireCodes || code in SmallActionKind.AUTOCLOSED.wireCodes ->
-                    smallActionClosed = true
-                code in SmallActionKind.OPENED.wireCodes || code in SmallActionKind.AUTOOPENED.wireCodes ->
-                    smallActionClosed = false
-                code in SmallActionKind.ARCHIVED.wireCodes ->
-                    smallActionArchived = true
-                code in SmallActionKind.UNARCHIVED.wireCodes ->
-                    smallActionArchived = false
-            }
-        }
-        val closed = root["closed"]?.jsonPrimitive?.booleanOrNull
-            ?: smallActionClosed
-            ?: summaryFallback?.closed
-            ?: false
-        val archived = root["archived"]?.jsonPrimitive?.booleanOrNull
-            ?: smallActionArchived
-            ?: summaryFallback?.archived
-            ?: false
-        val suggestedUsersById = mutableMapOf<Int, TopicUser>()
-        val suggestedUsersByName = mutableMapOf<String, TopicUser>()
-        fun parseAndIndexSuggestedUser(uObj: JsonObject?): TopicUser? {
-            if (uObj == null) return null
-            val uid = uObj["id"]?.jsonPrimitive?.intOrNull ?: 0
-            val uname = uObj["username"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (uid <= 0 && uname.isEmpty()) return null
-            val resolvedName = uname.ifEmpty { "user_$uid" }
-            val tu = TopicUser(
-                id = uid,
-                username = resolvedName,
-                name = uObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                avatarTemplate = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                animatedAvatar = uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull,
-                primaryGroupName = uObj["primary_group_name"]?.jsonPrimitive?.contentOrNull,
-                flairName = uObj["flair_name"]?.jsonPrimitive?.contentOrNull,
-                flairUrl = uObj["flair_url"]?.jsonPrimitive?.contentOrNull,
-                flairBgColor = uObj["flair_bg_color"]?.jsonPrimitive?.contentOrNull,
-                flairColor = uObj["flair_color"]?.jsonPrimitive?.contentOrNull,
-                flairGroupId = uObj["flair_group_id"]?.jsonPrimitive?.intOrNull,
-                trustLevel = uObj["trust_level"]?.jsonPrimitive?.intOrNull,
-                admin = uObj["admin"]?.jsonPrimitive?.booleanOrNull ?: false,
-                moderator = uObj["moderator"]?.jsonPrimitive?.booleanOrNull ?: false
-            )
-            cacheTopicUserVisuals(tu)
-            if (uid > 0) {
-                val prev = suggestedUsersById[uid]
-                if (prev == null || (prev.avatarTemplate.isBlank() && tu.avatarTemplate.isNotBlank())) {
-                    suggestedUsersById[uid] = tu
-                }
-            }
-            val lower = resolvedName.lowercase()
-            val prevByName = suggestedUsersByName[lower]
-            if (prevByName == null || (prevByName.avatarTemplate.isBlank() && tu.avatarTemplate.isNotBlank())) {
-                suggestedUsersByName[lower] = tu
-            }
-            return tu
-        }
-        listOf(
-            root["users"] as? JsonArray,
-            root["suggested_users"] as? JsonArray,
-            detailsObj?.get("participants") as? JsonArray
-        ).forEach { arr ->
-            arr?.forEach { uElem -> parseAndIndexSuggestedUser(uElem as? JsonObject) }
-        }
-        parseAndIndexSuggestedUser(detailsObj?.get("created_by") as? JsonObject)
-        parseAndIndexSuggestedUser(detailsObj?.get("last_poster") as? JsonObject)
-
-        val suggestedRaw = (root["suggested_topics"] as? JsonArray)?.takeIf { it.isNotEmpty() }
-            ?: (root["related_topics"] as? JsonArray)
-        val suggestedTopics = suggestedRaw?.mapNotNull { elem ->
-            val st = elem as? JsonObject ?: return@mapNotNull null
-            val stId = st["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 && it != id } ?: return@mapNotNull null
-            val stTitle = st["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val stCatId = st["category_id"]?.jsonPrimitive?.intOrNull ?: 4
-            val (stCatName, stCatColor) = resolveCategoryMeta(stCatId)
-            val stPostsCount = st["posts_count"]?.jsonPrimitive?.intOrNull ?: 1
-            val posterEntries = (st["posters"] as? JsonArray)?.mapNotNull { pElem ->
-                val pObj = pElem as? JsonObject ?: return@mapNotNull null
-                val desc = listOfNotNull(
-                    pObj["description"]?.jsonPrimitive?.contentOrNull,
-                    pObj["extras"]?.jsonPrimitive?.contentOrNull
-                ).joinToString(" ")
-                val resolvedUser = parseAndIndexSuggestedUser(pObj["user"] as? JsonObject)
-                    ?: pObj["user_id"]?.jsonPrimitive?.intOrNull?.let { suggestedUsersById[it] }
-                    ?: return@mapNotNull null
-                desc to resolvedUser
-            }.orEmpty()
-            val lastPosterUname = st["last_poster_username"]?.jsonPrimitive?.contentOrNull
-            val opUser = posterEntries.firstOrNull { (desc, _) ->
-                desc.contains("Original Poster", ignoreCase = true) ||
-                    desc.contains("原始") ||
-                    desc.contains("Creator", ignoreCase = true)
-            }?.second
-                ?: posterEntries.firstOrNull()?.second
-                ?: parseAndIndexSuggestedUser(st["user"] as? JsonObject)
-                ?: topicOpCache[stId]
-                ?: lastPosterUname?.let { suggestedUsersByName[it.lowercase()] }
-                ?: TopicUser(
-                    id = 0,
-                    username = lastPosterUname ?: "linuxdo",
-                    avatarTemplate = st["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                )
-            if (opUser.username != "linuxdo" && opUser.avatarTemplate.isNotBlank()) {
-                putBounded(topicOpCache, stId, opUser)
-            }
-            TopicSummary(
-                id = stId,
-                title = stTitle,
-                slug = st["slug"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                postsCount = stPostsCount,
-                highestPostNumber = st["highest_post_number"]?.jsonPrimitive?.intOrNull ?: stPostsCount,
-                replyCount = (st["reply_count"]?.jsonPrimitive?.intOrNull ?: (stPostsCount - 1)).coerceAtLeast(0),
-                views = st["views"]?.jsonPrimitive?.intOrNull ?: 0,
-                likeCount = st["like_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                categoryId = stCatId,
-                categoryName = stCatName,
-                categoryColorHex = stCatColor,
-                tags = parseTagsArray(st["tags"] as? JsonArray),
-                lastPostedAt = formatRelativeTime(
-                    st["last_posted_at"]?.jsonPrimitive?.contentOrNull
-                        ?: st["bumped_at"]?.jsonPrimitive?.contentOrNull
-                        ?: st["created_at"]?.jsonPrimitive?.contentOrNull
-                ),
-                originalPoster = opUser
-            )
-        }.orEmpty().take(6)
-
-        val allowedUsers = (detailsObj?.get("allowed_users") as? JsonArray)?.mapNotNull { elem ->
-            val u = elem as? JsonObject ?: return@mapNotNull null
-            val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            TopicUser(
-                id = u["id"]?.jsonPrimitive?.intOrNull ?: 0,
-                username = uname,
-                name = u["name"]?.jsonPrimitive?.contentOrNull,
-                avatarTemplate = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                animatedAvatar = u["animated_avatar"]?.jsonPrimitive?.contentOrNull,
-                primaryGroupName = u["primary_group_name"]?.jsonPrimitive?.contentOrNull
+                lastReadPostNumber = lastReadPostNumber
             )
         }.orEmpty()
+        if (id > 0) {
+            posts.forEach { p -> putBounded(singlePostByFloorCache, "$id:${p.postNumber}", p, maxEntries = 500) }
+            posts.firstOrNull()?.cookedHtml?.let { firstCooked ->
+                val ex = extractPlainExcerptFromHtml(firstCooked)
+                if (ex.isNotBlank()) putBounded(topicExcerptCache, id, ex)
+            }
+        }
 
-        val createdByObj = detailsObj?.get("created_by") as? JsonObject
+        val hasDetails = root["hasDetails"]?.jsonPrimitive?.booleanOrNull == true
+        val hasNotifLevel = root["hasNotificationLevel"]?.jsonPrimitive?.booleanOrNull == true
+        if (hasDetails && !hasNotifLevel && UserApiKeyAuthManager.isAuthorized()) {
+            scheduleAuthVerificationIfNeeded()
+        }
+        val notifLevel = root["notificationLevel"]?.jsonPrimitive?.intOrNull ?: 1
+        val canEditTopic = root["canEdit"]?.jsonPrimitive?.booleanOrNull == true
+        val closed = root["rawClosed"]?.jsonPrimitive?.booleanOrNull ?: summaryFallback?.closed ?: false
+        val archived = root["rawArchived"]?.jsonPrimitive?.booleanOrNull ?: summaryFallback?.archived ?: false
+
+        val suggestedTopics = (root["suggestedTopics"] as? JsonArray)
+            ?.mapNotNull { elem ->
+                val st = (elem as? JsonObject)?.let(::mapDiscourseTopicSummary) ?: return@mapNotNull null
+                if (st.id > 0 && st.id != id) st else null
+            }.orEmpty().take(6)
+
+        val allowedUsers = (root["allowedUsers"] as? JsonArray)?.mapNotNull { elem ->
+            val u = (elem as? JsonObject)?.let(::mapDiscourseTopicUser) ?: return@mapNotNull null
+            u.takeIf { it.username.isNotBlank() }
+        }.orEmpty()
+
+        val createdByObj = root["createdBy"] as? JsonObject
         val opFloorPost = posts.firstOrNull { it.postNumber == 1 }
         val resolvedOpUsername = createdByObj?.get("username")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: opFloorPost?.username?.takeIf { it.isNotBlank() }
         val resolvedOpDisplayName = createdByObj?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: opFloorPost?.displayName?.takeIf { it.isNotBlank() }
             ?: resolvedOpUsername
-        val resolvedOpAvatarTemplate = createdByObj?.get("avatar_template")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val resolvedOpAvatarTemplate = createdByObj?.get("avatarTemplate")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: opFloorPost?.avatarTemplate?.takeIf { it.isNotBlank() }
-        val resolvedOpAnimatedAvatar = createdByObj?.get("animated_avatar")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val resolvedOpAnimatedAvatar = createdByObj?.get("animatedAvatar")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: opFloorPost?.animatedAvatar?.takeIf { it.isNotBlank() }
 
-        val acceptedAnswerObj = root["accepted_answer"] as? JsonObject
-        val acceptedAnswerPostNumber = acceptedAnswerObj?.get("post_number")?.jsonPrimitive?.intOrNull
+        val acceptedAnswerPostNumber = root["acceptedAnswerPostNumber"]?.jsonPrimitive?.intOrNull
             ?: posts.firstOrNull { it.acceptedAnswer }?.postNumber
-        val hasAcceptedAnswer = root["has_accepted_answer"]?.jsonPrimitive?.booleanOrNull == true ||
+        val hasAcceptedAnswer = root["hasAcceptedAnswer"]?.jsonPrimitive?.booleanOrNull == true ||
             acceptedAnswerPostNumber != null
 
-        val rootBookmarkId = (root["bookmarks"] as? JsonArray)?.firstNotNullOfOrNull { elem ->
-            val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
-            obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-        }
-        val resolvedBookmarkId = rootBookmarkId
+        val resolvedBookmarkId = root["topicBookmarkId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
             ?: opFloorPost?.bookmarkId?.takeIf { it > 0 }
             ?: posts.firstOrNull { it.bookmarkId != null && it.bookmarkId > 0 }?.bookmarkId
         if (id > 0) {
@@ -12071,15 +10449,11 @@ object LinuxDoRepository {
             }
         }
 
-        val apiReplyCost = root["reply_cost"]?.jsonPrimitive?.intOrNull
-        val resolvedReplyCost = do_.linux.lindo.core.model.resolveTopicReplyCost(
-            apiReplyCost = apiReplyCost,
-            tags = tags,
-            opPostCookedHtml = opFloorPost?.cookedHtml
-        )
-        val participantUsernames = (detailsObj?.get("participants") as? JsonArray)?.mapNotNull { elem ->
+        val resolvedReplyCost = root["replyCost"]?.jsonPrimitive?.intOrNull ?: 0
+        val participantsArr = root["participants"] as? JsonArray
+        val participantUsernames = participantsArr?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val postCount = obj["post_count"]?.jsonPrimitive?.intOrNull ?: 0
+            val postCount = obj["postCount"]?.jsonPrimitive?.intOrNull ?: 0
             if (postCount > 0) obj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } else null
         }.orEmpty()
         val resolvedViewerParticipated = do_.linux.lindo.core.model.resolveViewerParticipated(
@@ -12088,14 +10462,53 @@ object LinuxDoRepository {
             loadedPosts = posts
         )
 
-        val parsedTopicMap = parseTopicMapFromTopicJson(root, posts)
+        val mapCreatedAt = root["createdAt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            .ifEmpty { opFloorPost?.createdAtIso.orEmpty() }
+        val mapLastPostedAt = root["lastPostedAt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            .ifEmpty { posts.lastOrNull()?.createdAtIso.orEmpty() }
+        val mapParticipants = participantsArr?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val uname = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val rawTpl = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (rawTpl.isNotBlank()) cacheUserAvatar(uname, rawTpl)
+            do_.linux.lindo.core.model.TopicMapParticipant(
+                userId = obj["userId"]?.jsonPrimitive?.intOrNull ?: obj["id"]?.jsonPrimitive?.intOrNull ?: 0,
+                username = uname,
+                displayName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: uname,
+                avatarUrl = LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 144),
+                postCount = (obj["postCount"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+            )
+        }.orEmpty()
+        val mapLinks = (root["links"] as? JsonArray)?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val rawUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            do_.linux.lindo.core.model.TopicMapLink(
+                url = rawUrl,
+                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                domain = obj["domain"]?.jsonPrimitive?.contentOrNull.orEmpty().removePrefix("www."),
+                clicks = (obj["clicks"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+                isInternal = obj["internal"]?.jsonPrimitive?.booleanOrNull == true,
+                isAttachment = obj["attachment"]?.jsonPrimitive?.booleanOrNull == true
+            )
+        }.orEmpty()
+        val mapParticipantCount = maxOf(root["participantCount"]?.jsonPrimitive?.intOrNull ?: 0, mapParticipants.size)
+        val parsedTopicMap = if (hasDetails || mapCreatedAt.isNotEmpty() || mapLastPostedAt.isNotEmpty() || mapParticipantCount > 0) {
+            do_.linux.lindo.core.model.TopicMapInfo(
+                createdAt = mapCreatedAt,
+                lastPostedAt = mapLastPostedAt,
+                participantCount = mapParticipantCount,
+                participants = mapParticipants,
+                links = mapLinks
+            )
+        } else {
+            null
+        }
 
         return TopicDetailModel(
             id = id,
             title = title,
             originalPosterUsername = resolvedOpUsername,
-            lastPosterUsername = root["last_poster_username"]?.jsonPrimitive?.contentOrNull
-                ?: ((root["details"] as? JsonObject)?.get("last_poster") as? JsonObject)?.get("username")?.jsonPrimitive?.contentOrNull,
+            lastPosterUsername = root["lastPosterUsername"]?.jsonPrimitive?.contentOrNull,
             originalPosterDisplayName = resolvedOpDisplayName,
             originalPosterAvatarTemplate = resolvedOpAvatarTemplate,
             originalPosterAnimatedAvatar = resolvedOpAnimatedAvatar,
@@ -12106,7 +10519,7 @@ object LinuxDoRepository {
             views = views,
             likeCount = likeCount,
             postsCount = postsCount,
-            highestPostNumber = root["highest_post_number"]?.jsonPrimitive?.intOrNull,
+            highestPostNumber = root["highestPostNumber"]?.jsonPrimitive?.intOrNull,
             lastReadPostNumber = lastReadPostNumber,
             notificationLevel = notifLevel,
             closed = closed,
@@ -12116,222 +10529,18 @@ object LinuxDoRepository {
             streamIds = streamIds,
             bookmarked = bookmarked,
             bookmarkId = resolvedBookmarkId,
-            hasSummary = root["has_summary"]?.jsonPrimitive?.booleanOrNull == true,
+            hasSummary = root["hasSummary"]?.jsonPrimitive?.booleanOrNull == true,
             archetype = root["archetype"]?.jsonPrimitive?.contentOrNull ?: "regular",
             suggestedTopics = suggestedTopics,
             allowedUsers = allowedUsers,
-            canInviteTo = detailsObj?.get("can_invite_to")?.jsonPrimitive?.booleanOrNull == true,
-            canRemoveAllowedUsers = detailsObj?.get("can_remove_allowed_users")?.jsonPrimitive?.booleanOrNull == true,
+            canInviteTo = root["canInviteTo"]?.jsonPrimitive?.booleanOrNull == true,
+            canRemoveAllowedUsers = root["canRemoveAllowedUsers"]?.jsonPrimitive?.booleanOrNull == true,
             acceptedAnswerPostNumber = acceptedAnswerPostNumber,
             hasAcceptedAnswer = hasAcceptedAnswer,
             replyCost = resolvedReplyCost,
             viewerParticipated = resolvedViewerParticipated,
             topicMap = parsedTopicMap
         )
-    }
-
-    internal fun parseTopicMapFromTopicJson(
-        root: JsonObject,
-        fallbackPosts: List<PostItemModel> = emptyList()
-    ): do_.linux.lindo.core.model.TopicMapInfo? {
-        val detailsObj = root["details"] as? JsonObject
-        val createdAt = root["created_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            .ifEmpty { fallbackPosts.firstOrNull { it.postNumber == 1 }?.createdAtIso.orEmpty() }
-        val lastPostedAt = root["last_posted_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            .ifEmpty { fallbackPosts.lastOrNull()?.createdAtIso.orEmpty() }
-        val participants = (detailsObj?.get("participants") as? JsonArray)?.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val uname = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@mapNotNull null
-            val uid = obj["id"]?.jsonPrimitive?.intOrNull ?: 0
-            val dName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: uname
-            val rawTpl = obj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val avatarUrl = LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 144)
-            val postCount = (obj["post_count"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
-            do_.linux.lindo.core.model.TopicMapParticipant(
-                userId = uid,
-                username = uname,
-                displayName = dName,
-                avatarUrl = avatarUrl,
-                postCount = postCount
-            )
-        }.orEmpty()
-        val links = (detailsObj?.get("links") as? JsonArray)?.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            if (obj["reflection"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-            val rawUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@mapNotNull null
-            val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val cleanTitle = decodeDiscourseHtmlSnippet(rawTitle)
-            val isInternal = obj["internal"]?.jsonPrimitive?.booleanOrNull == true ||
-                rawUrl.startsWith("/") ||
-                rawUrl.startsWith("https://linux.do", ignoreCase = true)
-            val domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: obj["root_domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: runCatching {
-                    java.net.URI(LinuxDoSiteRules.resolveUrl(rawUrl)).host?.removePrefix("www.").orEmpty()
-                }.getOrDefault("")
-            do_.linux.lindo.core.model.TopicMapLink(
-                url = rawUrl,
-                title = cleanTitle,
-                domain = domain,
-                clicks = (obj["clicks"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
-                isInternal = isInternal,
-                isAttachment = obj["attachment"]?.jsonPrimitive?.booleanOrNull == true
-            )
-        }?.sortedByDescending { it.clicks }.orEmpty()
-
-        val participantCount = maxOf(
-            root["participant_count"]?.jsonPrimitive?.intOrNull ?: 0,
-            participants.size
-        )
-        if (detailsObj == null && createdAt.isEmpty() && lastPostedAt.isEmpty() && participantCount == 0) {
-            return null
-        }
-        return do_.linux.lindo.core.model.TopicMapInfo(
-            createdAt = createdAt,
-            lastPostedAt = lastPostedAt,
-            participantCount = participantCount,
-            participants = participants,
-            links = links
-        )
-    }
-
-    private fun parsePostGrantedBadges(element: JsonElement?): List<GrantedBadge> =
-        (element as? JsonArray).orEmpty().mapNotNull { item ->
-            when (item) {
-                is JsonObject -> BadgeInjector.parseGrantedBadge(item, isFirstGrant = true)
-                is JsonPrimitive -> item.intOrNull?.let(BadgeInjector::lookupBadgeById)?.copy(isFirstTimeGrant = true)
-                else -> null
-            }
-        }.filter { it.id > 0 }.distinctBy { it.id }
-
-    private fun parseTopicListRoot(root: JsonObject, privateMessages: Boolean = false): List<TopicSummary> {
-        val usersMap = mutableMapOf<Int, TopicUser>()
-        (root["users"] as? JsonArray)?.forEach { elem ->
-            val uObj = elem as? JsonObject ?: return@forEach
-            val id = uObj["id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-            val uname = uObj["username"]?.jsonPrimitive?.contentOrNull ?: "user_$id"
-            val avatarTpl = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull ?: ""
-            val topicUser = TopicUser(
-                id = id,
-                username = uname,
-                name = uObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                avatarTemplate = avatarTpl,
-                animatedAvatar = uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull,
-                primaryGroupName = uObj["primary_group_name"]?.jsonPrimitive?.contentOrNull,
-                flairName = uObj["flair_name"]?.jsonPrimitive?.contentOrNull,
-                flairUrl = uObj["flair_url"]?.jsonPrimitive?.contentOrNull,
-                flairBgColor = uObj["flair_bg_color"]?.jsonPrimitive?.contentOrNull,
-                flairColor = uObj["flair_color"]?.jsonPrimitive?.contentOrNull,
-                flairGroupId = uObj["flair_group_id"]?.jsonPrimitive?.intOrNull,
-                trustLevel = uObj["trust_level"]?.jsonPrimitive?.intOrNull,
-                admin = uObj["admin"]?.jsonPrimitive?.booleanOrNull ?: false,
-                moderator = uObj["moderator"]?.jsonPrimitive?.booleanOrNull ?: false
-            )
-            cacheTopicUserVisuals(topicUser)
-            usersMap[id] = topicUser
-        }
-
-        val topicsArray = (root["topic_list"] as? JsonObject)?.get("topics") as? JsonArray ?: return emptyList()
-        return topicsArray.mapNotNull { elem ->
-            val tObj = elem as? JsonObject ?: return@mapNotNull null
-            val id = tObj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            val title = tObj["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val posterEntries = (tObj["posters"] as? JsonArray)?.mapNotNull { pElem ->
-                val pObj = pElem as? JsonObject ?: return@mapNotNull null
-                val uid = pObj["user_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val user = usersMap[uid] ?: return@mapNotNull null
-                val desc = pObj["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                desc to user
-            }.orEmpty()
-            val posters = posterEntries.map { it.second }
-            val op = posterEntries.firstOrNull { (desc, _) ->
-                desc.contains("Original Poster", ignoreCase = true) ||
-                    desc.contains("原始") ||
-                    desc.contains("Creator", ignoreCase = true)
-            }?.second ?: posters.firstOrNull() ?: TopicUser(
-                id = 0,
-                username = tObj["last_poster_username"]?.jsonPrimitive?.contentOrNull ?: "linuxdo"
-            )
-            if (id > 0 && op.username != "linuxdo") {
-                putBounded(topicOpCache, id, op)
-            }
-            val categoryId = tObj["category_id"]?.jsonPrimitive?.intOrNull ?: 4
-            val (catName, catColor) = resolveCategoryMeta(categoryId)
-            val tags = parseTagsArray(tObj["tags"] as? JsonArray)
-            val createdIso = tObj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val lastPostedIso = tObj["bumped_at"]?.jsonPrimitive?.contentOrNull
-                ?: tObj["last_posted_at"]?.jsonPrimitive?.contentOrNull
-                ?: createdIso.takeIf { it.isNotEmpty() }
-
-            val rawPostsCount = tObj["posts_count"]?.jsonPrimitive?.intOrNull ?: 1
-            val rawHighest = maxOf(
-                tObj["highest_post_number"]?.jsonPrimitive?.intOrNull ?: rawPostsCount,
-                rawPostsCount
-            )
-            val rawUnseen = tObj["unseen"]?.jsonPrimitive?.booleanOrNull ?: false
-            val rawUnreadPosts = (tObj["unread_posts"]?.jsonPrimitive?.intOrNull
-                ?: tObj["unread"]?.jsonPrimitive?.intOrNull
-                ?: tObj["new_posts"]?.jsonPrimitive?.intOrNull
-                ?: 0).coerceAtLeast(0)
-            val serverLastRead = tObj["last_read_post_number"]?.jsonPrimitive?.intOrNull
-
-            if (!rawUnseen && serverLastRead != null && serverLastRead > 0) {
-                val localConfirmed = serverConfirmedReadFloor[id] ?: 0
-                if (serverLastRead >= localConfirmed) {
-                    recordServerConfirmedReadFloor(id, serverLastRead, notify = false, persist = false)
-                }
-            }
-
-            val confirmedFloor = serverConfirmedReadFloor[id] ?: 0
-            val localFloor = ScreenTrackEngine.getLocalViewedMaxFloor(id)
-            val effectiveFloor = maxOf(confirmedFloor, localFloor, serverLastRead ?: 0)
-            val hasVisited = effectiveFloor >= 1 || ScreenTrackEngine.isTopicVisitedLocally(id)
-            val effectiveUnseen = rawUnseen && !hasVisited
-            val effectiveUnreadPosts = if (rawUnreadPosts > 0 && effectiveFloor > (serverLastRead ?: 0)) {
-                minOf(rawUnreadPosts, (rawHighest - effectiveFloor).coerceAtLeast(0))
-            } else {
-                rawUnreadPosts
-            }
-
-            val rawExcerpt = tObj["excerpt"]?.jsonPrimitive?.contentOrNull
-            val cleanedExcerpt = extractPlainExcerptFromHtml(rawExcerpt).takeIf { it.isNotBlank() }
-                ?.also { putBounded(topicExcerptCache, id, it) }
-
-            TopicSummary(
-                id = id,
-                title = title,
-                postsCount = rawPostsCount,
-                highestPostNumber = rawHighest,
-                replyCount = tObj["reply_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                views = tObj["views"]?.jsonPrimitive?.intOrNull ?: 0,
-                likeCount = tObj["like_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                categoryId = categoryId,
-                categoryName = catName,
-                categoryColorHex = catColor,
-                tags = tags,
-                lastPostedAt = formatRelativeTime(lastPostedIso),
-                createdAtIso = createdIso,
-                lastPostedAtIso = lastPostedIso.orEmpty(),
-                excerpt = cleanedExcerpt,
-                pinned = (tObj["pinned"]?.jsonPrimitive?.booleanOrNull == true) ||
-                    (tObj["pinned_globally"]?.jsonPrimitive?.booleanOrNull == true),
-                closed = tObj["closed"]?.jsonPrimitive?.booleanOrNull ?: false,
-                archived = tObj["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
-                unseen = effectiveUnseen,
-                unreadPosts = effectiveUnreadPosts,
-                hasAcceptedAnswer = tObj["has_accepted_answer"]?.jsonPrimitive?.booleanOrNull ?: false,
-                originalPoster = op,
-                // PM recipients can be present in participants even before they have posted.
-                participantAvatars = if (privateMessages) {
-                    (tObj["participants"] as? JsonArray)?.mapNotNull { ref ->
-                        val userId = ((ref as? JsonObject)?.get("user_id") as? JsonPrimitive)?.intOrNull
-                        userId?.let(usersMap::get)
-                    }?.takeIf { it.isNotEmpty() } ?: posters
-                } else posters
-            )
-        }
     }
 
     data class UserVisualMeta(
@@ -12449,48 +10658,38 @@ object LinuxDoRepository {
                     kotlinx.coroutines.delay(cooldownRemain)
                 }
                 if (shouldPauseBackgroundSideTraffic()) return@withPermit null
-                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
-                val bgHeaders = mapOf("Discourse-Background" to "true")
-                val cardRes = executeHttp(
-                    url = "https://linux.do/u/$encoded/card.json",
-                    method = "GET",
-                    extraHeaders = bgHeaders,
-                    preserveFailure = true
-                )
-                if (cardRes != null && (cardRes.first == 429 || looksLikeCloudflareChallenge(cardRes.second))) {
-                    return@withPermit null
-                }
-                val res = if (cardRes != null && isSuccessfulApiResponse(cardRes.first, cardRes.second)) {
-                    cardRes
-                } else {
-                    executeHttp(
-                        url = "https://linux.do/u/$encoded.json",
-                        method = "GET",
-                        extraHeaders = bgHeaders,
-                        preserveFailure = true
-                    )?.takeIf { isSuccessfulApiResponse(it.first, it.second) }
-                }
-                val body = res?.second
-                if (res != null && res.first in 200..299 && body != null && body.trimStart().startsWith("{")) {
-                    val parsed = runCatching {
-                        val root = json.parseToJsonElement(body).jsonObject
-                        val uObj = (root["user"] as? JsonObject) ?: root
-                        val tpl = uObj["avatar_template"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val anim = uObj["animated_avatar"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val group = uObj["primary_group_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val fl = parseFlair(uObj)
-                        val returnedUsername = uObj["username"]?.jsonPrimitive?.contentOrNull
-                        if (tpl == null && root["errors"] == null &&
-                            (returnedUsername == null || returnedUsername.equals(clean, true)) &&
-                            callerGen == UserApiKeyAuthManager.sessionGeneration
-                        ) synchronized(noAvatarUntil) { noAvatarUntil[key] = System.nanoTime() + SHORT_SNAPSHOT_NS }
-                        if (!tpl.isNullOrBlank() || anim != null || group != null || fl.hasFlair) {
-                            cacheUserVisualMeta(clean, tpl, anim, group, fl)
-                        }
-                        tpl
-                    }.getOrNull()
-                    if (!parsed.isNullOrBlank()) {
-                        return@withPermit parsed
+                val cardData = callDiscourse(
+                    "fetch_user_card",
+                    buildJsonObject {
+                        put("username", clean)
+                        put("fallbackToProfileOnError", true)
+                        put("background", true)
+                    }
+                ).getOrNull() as? JsonObject
+                if (cardData != null) {
+                    val tpl = cardData["avatarTemplate"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val anim = cardData["animatedAvatar"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val group = cardData["primaryGroupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val flObj = cardData["flair"] as? JsonObject
+                    val fl = FlairInfo(
+                        url = flObj?.get("url")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                        name = flObj?.get("name")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                        bgColorHex = flObj?.get("bgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                        fgColorHex = flObj?.get("fgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                        groupId = flObj?.get("groupId")?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+                    )
+                    val rawRoot = cardData["rawRoot"] as? JsonObject
+                    val uObj = (rawRoot?.get("user") as? JsonObject) ?: rawRoot
+                    val returnedUsername = uObj?.get("username")?.jsonPrimitive?.contentOrNull
+                    if (tpl == null && rawRoot?.get("errors") == null &&
+                        (returnedUsername == null || returnedUsername.equals(clean, true)) &&
+                        callerGen == UserApiKeyAuthManager.sessionGeneration
+                    ) synchronized(noAvatarUntil) { noAvatarUntil[key] = System.nanoTime() + SHORT_SNAPSHOT_NS }
+                    if (!tpl.isNullOrBlank() || anim != null || group != null || fl.hasFlair) {
+                        cacheUserVisualMeta(clean, tpl, anim, group, fl)
+                    }
+                    if (!tpl.isNullOrBlank()) {
+                        return@withPermit tpl
                     }
                 }
                 null
@@ -12547,26 +10746,18 @@ object LinuxDoRepository {
                         kotlinx.coroutines.delay(cooldownRemain)
                     }
                     if (shouldPauseBackgroundSideTraffic()) return@withPermit null
-                    val bgHeaders = mapOf("Discourse-Background" to "true")
-
                     if (item.originalPostId > 0) {
-                        val pRes = executeHttp(
-                            "https://linux.do/posts/${item.originalPostId}.json",
-                            method = "GET",
-                            extraHeaders = bgHeaders,
-                            preserveFailure = true
-                        )
-                        if (pRes != null && (pRes.first == 429 || looksLikeCloudflareChallenge(pRes.second))) {
-                            return@withPermit null
-                        }
-                        val pBody = pRes?.second
-                        if (pRes != null && isSuccessfulApiResponse(pRes.first, pBody ?: "") && pBody != null && pBody.trimStart().startsWith("{")) {
-                            val resolved = runCatching {
-                                val root = json.parseToJsonElement(pBody).jsonObject
-                                val pObj = (root["post"] as? JsonObject) ?: root
-                                parseSinglePostObject(pObj = pObj, fallbackIdx = 0, topicId = item.topicId)
-                                postAuthorCache[item.originalPostId]
-                            }.getOrNull()
+                        val pData = callDiscourse(
+                            "fetch_post_by_id",
+                            buildJsonObject {
+                                put("postId", item.originalPostId)
+                                put("background", true)
+                            }
+                        ).getOrNull() as? JsonObject
+                        val pObj = pData?.get("post") as? JsonObject
+                        if (pObj != null) {
+                            mapDiscoursePostItem(pObj = pObj, fallbackIdx = 0, topicId = item.topicId)
+                            val resolved = postAuthorCache[item.originalPostId]
                             if (resolved != null && resolved.username.isNotBlank() && !resolved.username.startsWith("user_")) {
                                 if (isFirstPostKind && item.topicId > 0) {
                                     putBounded(topicOpCache, item.topicId, resolved)
@@ -12578,39 +10769,18 @@ object LinuxDoRepository {
 
                     if (item.topicId > 0) {
                         val targetFloor = if (isFirstPostKind) 1 else item.postNumber.coerceAtLeast(1)
-                        val tRes = executeHttp(
-                            "https://linux.do/t/${item.topicId}/$targetFloor.json",
-                            method = "GET",
-                            extraHeaders = bgHeaders
-                        )
-                        val tBody = tRes?.second
-                        if (tRes != null && tRes.first in 200..299 && tBody != null && tBody.trimStart().startsWith("{")) {
-                            val resolved = runCatching {
-                                val root = json.parseToJsonElement(tBody).jsonObject
-                                val createdBy = (root["details"] as? JsonObject)?.get("created_by") as? JsonObject
-                                val postsArr = (root["post_stream"] as? JsonObject)?.get("posts") as? JsonArray
-                                val targetPostObj = postsArr?.mapNotNull { it as? JsonObject }?.firstOrNull {
-                                    it["post_number"]?.jsonPrimitive?.intOrNull == targetFloor
-                                } ?: (postsArr?.firstOrNull() as? JsonObject)
-                                if (targetPostObj != null) {
-                                    val parsed = parseSinglePostObject(pObj = targetPostObj, fallbackIdx = 0, topicId = item.topicId)
-                                    parsed?.let { postAuthorCache[it.id] }
-                                } else if (createdBy != null && targetFloor == 1) {
-                                    val uname = createdBy["username"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                                    val tpl = createdBy["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                    if (uname.isNotEmpty()) {
-                                        TopicUser(
-                                            id = createdBy["id"]?.jsonPrimitive?.intOrNull ?: 0,
-                                            username = uname,
-                                            name = createdBy["name"]?.jsonPrimitive?.contentOrNull,
-                                            avatarTemplate = tpl
-                                        ).also {
-                                            cacheTopicUserVisuals(it)
-                                            putBounded(topicOpCache, item.topicId, it)
-                                        }
-                                    } else null
-                                } else null
-                            }.getOrNull()
+                        val tData = callDiscourse(
+                            "fetch_post_by_number",
+                            buildJsonObject {
+                                put("topicId", item.topicId)
+                                put("postNumber", targetFloor)
+                                put("background", true)
+                            }
+                        ).getOrNull() as? JsonObject
+                        val pObj = tData?.get("post") as? JsonObject
+                        if (pObj != null) {
+                            val parsed = mapDiscoursePostItem(pObj = pObj, fallbackIdx = 0, topicId = item.topicId)
+                            val resolved = parsed?.let { postAuthorCache[it.id] }
                             if (resolved != null) return@withPermit resolved
                         }
                     }
@@ -12768,17 +10938,6 @@ object LinuxDoRepository {
         }
     }
 
-    private fun parseTagsArray(arr: JsonArray?): List<String> {
-        if (arr == null) return emptyList()
-        return arr.mapNotNull { elem ->
-            when (elem) {
-                is JsonPrimitive -> elem.contentOrNull
-                is JsonObject -> elem["name"]?.jsonPrimitive?.contentOrNull
-                else -> null
-            }?.takeIf { it.isNotBlank() }
-        }
-    }
-
     private fun formatRelativeTime(isoString: String?): String {
         val raw = isoString?.trim().orEmpty()
         if (raw.isEmpty()) return ""
@@ -12845,7 +11004,7 @@ object LinuxDoRepository {
         if (!isLoggedIn) {
             return@withContext null
         }
-        if (shouldPauseBackgroundSideTraffic()) {
+        if (shouldPauseBackgroundSideTraffic() || isBackgroundChallengeCooldownActive()) {
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
         }
         if (hasAccountMismatch() || isAuthFailureCooldownActive() ||
@@ -12855,20 +11014,23 @@ object LinuxDoRepository {
             return@withContext null
         }
 
-        val headers = UserPresenceService.buildPresenceHeaders(isBackgroundTimingRequest = true, isLoggedIn = true) +
-            ("Referer" to "https://linux.do/t/${batch.topicId}")
-        val params = buildMap {
-            put("topic_id", batch.topicId.toString())
-            put("topic_time", batch.topicTimeMs.toString())
-            batch.timingsMs.forEach { (number, milliseconds) -> put("timings[$number]", milliseconds.toString()) }
+        val timingsObj = buildJsonObject {
+            batch.timingsMs.forEach { (number, milliseconds) ->
+                if (number > 0 && milliseconds > 0) {
+                    put(number.toString(), milliseconds)
+                }
+            }
         }
         val res = try {
-            executeHttp(
-                url = "https://linux.do/topics/timings",
-                method = "POST",
-                formParams = params,
-                extraHeaders = headers,
-                preserveFailure = true
+            callDiscourse(
+                "send_topic_timings",
+                buildJsonObject {
+                    put("topicId", batch.topicId)
+                    put("topicTimeMs", batch.topicTimeMs)
+                    put("timings", timingsObj)
+                    put("isPresent", UserPresenceService.isForeground)
+                    put("background", true)
+                }
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -12882,25 +11044,38 @@ object LinuxDoRepository {
         ) {
             return@withContext null
         }
-        if (res === localCooldownResponse) return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
-        if (res != null && res.first == 0 && (
-                res.second.contains("silent_blocked_during_verify") ||
-                    res.second.contains("app_paused")
-                )
-        ) {
+        val outcomeObj = res.getOrNull() as? JsonObject ?: run {
+            val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+                ?: return@withContext null
+            if (f.code == "local_cooldown" || f.code == "app_paused") {
+                return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
+            }
+            if (f.isChallenge) {
+                if (f.status != 429) {
+                    val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                    NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+                }
+                return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
+            }
+            if (f.status == 429) return@withContext 429
+            return@withContext null
+        }
+        if (outcomeObj["locallyDeferred"]?.jsonPrimitive?.booleanOrNull == true) {
             return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         }
-        if (res != null && looksLikeCloudflareChallengeResponse(res.first, res.second)) {
+        val statusCode = outcomeObj["status"]?.jsonPrimitive?.intOrNull
+        if (outcomeObj["isChallenge"]?.jsonPrimitive?.booleanOrNull == true) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
             // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
-            if (res.first != 429) {
+            if (statusCode != 429) {
                 val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
                 NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
             }
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
         }
-        val statusCode = res?.first
-        if (statusCode != null && statusCode in 200..299) {
+        if (statusCode != null && statusCode in 200..299 &&
+            outcomeObj["ok"]?.jsonPrimitive?.booleanOrNull == true
+        ) {
             if (UserApiKeyAuthManager.sessionGeneration != entrySessionGen ||
                 batch.queueEpoch != ScreenTrackEngine.currentQueueEpoch()
             ) {
@@ -13110,97 +11285,132 @@ object LinuxDoRepository {
         )
     }
 
-    private fun extractRecipientsFromDraftElement(element: JsonElement?): String {
-        return when (element) {
-            is JsonPrimitive -> normalizePrivateMessageRecipients(element.contentOrNull.orEmpty())
-            is JsonArray -> {
-                val names = element.mapNotNull { item ->
-                    when (item) {
-                        is JsonPrimitive -> item.contentOrNull
-                        is JsonObject -> item["id"]?.jsonPrimitive?.contentOrNull
-                            ?: item["username"]?.jsonPrimitive?.contentOrNull
-                        else -> null
-                    }
-                }.joinToString(",")
-                normalizePrivateMessageRecipients(names)
-            }
-            else -> ""
+    private fun mapDiscourseTopicUser(uObj: JsonObject): TopicUser {
+        val id = uObj["id"]?.jsonPrimitive?.intOrNull
+            ?: uObj["userId"]?.jsonPrimitive?.intOrNull
+            ?: 0
+        val uname = uObj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: if (id > 0) "user_$id" else "linuxdo"
+        val flairObj = uObj["flair"] as? JsonObject
+        val user = TopicUser(
+            id = id,
+            username = uname,
+            name = uObj["name"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            avatarTemplate = uObj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            animatedAvatar = uObj["animatedAvatar"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            primaryGroupName = uObj["primaryGroupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            flairName = uObj["flairName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+                ?: flairObj?.get("name")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            flairUrl = uObj["flairUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+                ?: flairObj?.get("url")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            flairBgColor = uObj["flairBgColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+                ?: flairObj?.get("bgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            flairColor = uObj["flairColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+                ?: flairObj?.get("fgColorHex")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            flairGroupId = uObj["flairGroupId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+                ?: flairObj?.get("groupId")?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            trustLevel = uObj["trustLevel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            admin = uObj["admin"]?.jsonPrimitive?.booleanOrNull ?: false,
+            moderator = uObj["moderator"]?.jsonPrimitive?.booleanOrNull ?: false
+        )
+        if (uname != "linuxdo") {
+            cacheTopicUserVisuals(user)
         }
+        return user
     }
 
-    private fun parseCloudDraftObject(
-        draftKey: String,
-        sequence: Int,
-        dObj: JsonObject?,
-        outerTitle: String = "",
-        outerCategoryId: Int? = null,
-        outerTopicId: Int? = null,
-        createdAtIso: String? = null
-    ): CloudDraftItem {
-        var title = outerTitle
-        var rawReply = ""
-        var draftCategoryId: Int? = outerCategoryId
-        var draftTags: List<String> = emptyList()
-        var replyToPostNumber: Int? = null
-        var action = CloudDraftKind.resolve(action = "", draftKey = draftKey).wireAction
-        var targetTopicId: Int? = null
-        var targetPostId: Int? = draftKey.removePrefix("edit_post_").takeIf { draftKey.startsWith("edit_post_") }?.toIntOrNull()
-        var recipients = ""
-        if (dObj != null) {
-            if (title.isBlank()) {
-                title = dObj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            }
-            rawReply = dObj["reply"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (draftCategoryId == null) {
-                draftCategoryId = dObj["categoryId"]?.jsonPrimitive?.intOrNull
-                    ?: dObj["category_id"]?.jsonPrimitive?.intOrNull
-            }
-            draftTags = parseTagsArray(dObj["tags"] as? JsonArray)
-            val rawAction = dObj["action"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            val resolvedFromRaw = CloudDraftKind.resolve(action = rawAction.orEmpty(), draftKey = draftKey)
-            action = when {
-                resolvedFromRaw == CloudDraftKind.PRIVATE_MESSAGE -> CloudDraftKind.PRIVATE_MESSAGE.wireAction
-                draftKey.startsWith("edit_post_") -> CloudDraftKind.EDIT_POST.wireAction
-                rawAction != null -> rawAction
-                else -> action
-            }
-            targetTopicId = dObj["topicId"]?.jsonPrimitive?.intOrNull
-            if (action.startsWith("edit")) {
-                targetPostId = targetPostId ?: dObj["postId"]?.jsonPrimitive?.intOrNull
-            }
-            replyToPostNumber = dObj["replyToPostNumber"]?.jsonPrimitive?.intOrNull
-                ?: if (action == CloudDraftKind.TOPIC_REPLY.wireAction) dObj["postId"]?.jsonPrimitive?.intOrNull else null
-            recipients = extractRecipientsFromDraftElement(dObj["recipients"])
-                .ifBlank { extractRecipientsFromDraftElement(dObj["target_recipients"]) }
+    private fun mapDiscourseTopicSummary(tObj: JsonObject): TopicSummary? {
+        val id = tObj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return null
+        val title = tObj["title"]?.jsonPrimitive?.contentOrNull ?: return null
+        val op = (tObj["originalPoster"] as? JsonObject)?.let(::mapDiscourseTopicUser)
+            ?: TopicUser(id = 0, username = "linuxdo")
+        if (op.username != "linuxdo") {
+            putBounded(topicOpCache, id, op)
         }
-        val topicId = outerTopicId
-            ?: targetTopicId
-            ?: draftKey.removePrefix("topic_").takeIf { draftKey.startsWith("topic_") }?.toIntOrNull()
-            ?: 0
-        val createdAt = formatRelativeTime(createdAtIso)
-        val finalKind = CloudDraftKind.resolve(action = action, draftKey = draftKey)
-        val fallbackTitle = when {
-            finalKind == CloudDraftKind.PRIVATE_MESSAGE ->
-                if (recipients.isNotBlank()) LinDoNetworkCopy.DRAFT_PM_RECIPIENT.format(recipients)
-                else LinDoNetworkCopy.DRAFT_UNTITLED_PM.text
-            topicId > 0 -> LinDoNetworkCopy.DRAFT_REPLY_TOPIC_ID.format(topicId)
-            else -> LinDoNetworkCopy.DRAFT_UNTITLED_NEW_TOPIC.text
+        val participants = (tObj["participantAvatars"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseTopicUser) }
+            .orEmpty()
+        val categoryId = tObj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 4
+        val (catName, catColor) = resolveCategoryMeta(categoryId)
+        val tags = (tObj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val createdIso = tObj["createdAtIso"]?.jsonPrimitive?.contentOrNull
+            ?: tObj["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val lastPostedIso = tObj["lastPostedAtIso"]?.jsonPrimitive?.contentOrNull
+            ?: tObj["lastPostedAt"]?.jsonPrimitive?.contentOrNull
+            ?: createdIso
+        val rawPostsCount = (tObj["postsCount"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val rawHighest = maxOf(
+            tObj["highestPostNumber"]?.jsonPrimitive?.intOrNull ?: rawPostsCount,
+            rawPostsCount
+        )
+        val rawUnseen = tObj["unseen"]?.jsonPrimitive?.booleanOrNull ?: false
+        val rawUnreadPosts = (tObj["unreadPosts"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val serverLastRead = tObj["lastReadPostNumber"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+        if (!rawUnseen && serverLastRead != null && serverLastRead > 0) {
+            val localConfirmed = serverConfirmedReadFloor[id] ?: 0
+            if (serverLastRead >= localConfirmed) {
+                recordServerConfirmedReadFloor(id, serverLastRead, notify = false, persist = false)
+            }
         }
+        val confirmedFloor = serverConfirmedReadFloor[id] ?: 0
+        val localFloor = ScreenTrackEngine.getLocalViewedMaxFloor(id)
+        val effectiveFloor = maxOf(confirmedFloor, localFloor, serverLastRead ?: 0)
+        val hasVisited = effectiveFloor >= 1 || ScreenTrackEngine.isTopicVisitedLocally(id)
+        val effectiveUnseen = rawUnseen && !hasVisited
+        val effectiveUnreadPosts = if (rawUnreadPosts > 0 && effectiveFloor > (serverLastRead ?: 0)) {
+            minOf(rawUnreadPosts, (rawHighest - effectiveFloor).coerceAtLeast(0))
+        } else {
+            rawUnreadPosts
+        }
+        val cleanedExcerpt = tObj["excerpt"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?.also { putBounded(topicExcerptCache, id, it) }
+        return TopicSummary(
+            id = id,
+            title = title,
+            fancyTitle = tObj["fancyTitle"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            slug = tObj["slug"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            postsCount = rawPostsCount,
+            highestPostNumber = rawHighest,
+            replyCount = tObj["replyCount"]?.jsonPrimitive?.intOrNull ?: (rawPostsCount - 1).coerceAtLeast(0),
+            views = tObj["views"]?.jsonPrimitive?.intOrNull ?: 0,
+            likeCount = tObj["likeCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            categoryId = categoryId,
+            categoryName = catName,
+            categoryColorHex = catColor,
+            tags = tags,
+            lastPostedAt = formatRelativeTime(lastPostedIso),
+            createdAtIso = createdIso,
+            lastPostedAtIso = lastPostedIso,
+            excerpt = cleanedExcerpt,
+            pinned = tObj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
+            closed = tObj["closed"]?.jsonPrimitive?.booleanOrNull ?: false,
+            archived = tObj["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
+            unseen = effectiveUnseen,
+            unreadPosts = effectiveUnreadPosts,
+            hasAcceptedAnswer = tObj["hasAcceptedAnswer"]?.jsonPrimitive?.booleanOrNull ?: false,
+            originalPoster = op,
+            participantAvatars = if (participants.isNotEmpty()) participants else listOf(op)
+        )
+    }
+
+    private fun mapDiscourseCloudDraft(obj: JsonObject): CloudDraftItem? {
+        val draftKey = obj["draftKey"]?.jsonPrimitive?.contentOrNull ?: return null
         return CloudDraftItem(
             draftKey = draftKey,
-            sequence = sequence,
-            title = title.ifBlank { fallbackTitle },
-            excerpt = rawReply.replace(Regex("<[^>]+>"), "").trim(),
-            topicId = topicId,
-            createdAtText = createdAt,
-            raw = rawReply,
-            categoryId = draftCategoryId,
-            tags = draftTags,
-            replyToPostNumber = replyToPostNumber,
-            action = action,
-            postId = targetPostId,
-            sequenceKnown = true,
-            recipients = recipients
+            sequence = obj["sequence"]?.jsonPrimitive?.intOrNull ?: 0,
+            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: 0,
+            createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+            raw = obj["raw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            categoryId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+            replyToPostNumber = obj["replyToPostNumber"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            action = obj["action"]?.jsonPrimitive?.contentOrNull ?: CloudDraftKind.TOPIC_REPLY.wireAction,
+            postId = obj["postId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            sequenceKnown = obj["sequenceKnown"]?.jsonPrimitive?.booleanOrNull ?: true,
+            recipients = obj["recipients"]?.jsonPrimitive?.contentOrNull.orEmpty()
         )
     }
 
@@ -13212,26 +11422,7 @@ object LinuxDoRepository {
         val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
             ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
         val arr = root["drafts"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        arr.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val draftKey = obj["draftKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            CloudDraftItem(
-                draftKey = draftKey,
-                sequence = obj["sequence"]?.jsonPrimitive?.intOrNull ?: 0,
-                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: 0,
-                createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
-                raw = obj["raw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                categoryId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
-                tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
-                replyToPostNumber = obj["replyToPostNumber"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
-                action = obj["action"]?.jsonPrimitive?.contentOrNull ?: CloudDraftKind.TOPIC_REPLY.wireAction,
-                postId = obj["postId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
-                sequenceKnown = obj["sequenceKnown"]?.jsonPrimitive?.booleanOrNull ?: true,
-                recipients = obj["recipients"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            )
-        }
+        arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseCloudDraft) }
     }
 
     /**
@@ -13305,34 +11496,43 @@ object LinuxDoRepository {
     }
 
     /**
-     * 帖内原生投票 / 修改投票 (`PUT /polls/vote.json`)
+     * 帖内原生投票 / 修改投票（经统一 Rust `vote_in_poll` 状态机）
      */
     suspend fun voteInPoll(postId: Int, pollName: String, options: List<String>): Boolean = withContext(Dispatchers.IO) {
-        val params = buildMap {
-            put("post_id", postId.toString())
-            put("poll_name", pollName)
-            options.forEachIndexed { idx, opt ->
-                put("options[$idx]", opt)
+        val res = callDiscourse(
+            "vote_in_poll",
+            buildJsonObject {
+                put("postId", postId)
+                put("pollName", pollName)
+                put("options", buildJsonArray { options.forEach { add(it) } })
             }
-        }
-        val res = try {
-            executeHttp(
-                url = "https://linux.do/polls/vote.json",
-                method = "PUT",
-                formParams = params, preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            recordBooleanMutationError(err.message)
+        )
+        if (res.isFailure) {
+            val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null) {
+                if (f.isUnauthenticated || f.status == 401) {
+                    onAuthenticationInvalidated?.invoke()
+                    throw ApiReadException(ApiFailureKind.Authentication, f)
+                }
+                if (f.status == 429) {
+                    f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                    throw ApiReadException(ApiFailureKind.RateLimited, f)
+                }
+                if (f.isChallenge) throw ApiReadException(ApiFailureKind.Verification, f)
+                recordBooleanMutationError(f.messageZh)
+            }
             return@withContext false
         }
-        val root = requireMutationObject(res)
+        val root = res.getOrNull() as? JsonObject ?: return@withContext false
         val pollObj = root["poll"] as? JsonObject
-        val voteArr = root["vote"] as? JsonArray
-        val ok = pollObj != null && voteArr != null
+        val hasVote = root["hasVoteField"]?.jsonPrimitive?.booleanOrNull == true
+        val ok = pollObj != null && hasVote
         if (ok) {
-            val confirmedIds = voteArr!!.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }.toSet().ifEmpty { options.toSet() }
+            val confirmedIds = (root["vote"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
+                ?.toSet()
+                .orEmpty()
+                .ifEmpty { options.toSet() }
             val votesByOption = (pollObj!!["options"] as? JsonArray)?.mapNotNull { item ->
                 val obj = item as? JsonObject ?: return@mapNotNull null
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -13352,6 +11552,7 @@ object LinuxDoRepository {
                     closed = isClosed
                 )
             )
+            recordBooleanMutationError(null)
         }
         ok
     }
@@ -13362,28 +11563,33 @@ object LinuxDoRepository {
     }
 
     /**
-     * 撤回帖内投票 (`DELETE /polls/vote.json`)
+     * 撤回帖内投票（经统一 Rust `remove_poll_vote` 状态机）
      */
     suspend fun removePollVote(postId: Int, pollName: String): PollVoteSnapshot? = withContext(Dispatchers.IO) {
-        val params = mapOf(
-            "post_id" to postId.toString(),
-            "poll_name" to pollName
+        val res = callDiscourse(
+            "remove_poll_vote",
+            buildJsonObject {
+                put("postId", postId)
+                put("pollName", pollName)
+            }
         )
-        val res = try {
-            executeHttp(
-                url = "https://linux.do/polls/vote.json?post_id=${encodeUrlSegment(postId.toString())}&poll_name=${encodeUrlSegment(pollName)}",
-                method = "DELETE",
-                formParams = params,
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            recordBooleanMutationError(err.message)
+        if (res.isFailure) {
+            val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null) {
+                if (f.isUnauthenticated || f.status == 401) {
+                    onAuthenticationInvalidated?.invoke()
+                    throw ApiReadException(ApiFailureKind.Authentication, f)
+                }
+                if (f.status == 429) {
+                    f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
+                    throw ApiReadException(ApiFailureKind.RateLimited, f)
+                }
+                if (f.isChallenge) throw ApiReadException(ApiFailureKind.Verification, f)
+                recordBooleanMutationError(f.messageZh)
+            }
             return@withContext null
         }
-        val root = requireMutationObject(res)
-        val pollObj = (root["poll"] as? JsonObject) ?: root.takeIf { it.containsKey("options") }
+        val pollObj = (res.getOrNull() as? JsonObject)?.get("poll") as? JsonObject
         val votesByOption = (pollObj?.get("options") as? JsonArray)?.mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
             val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -13400,6 +11606,7 @@ object LinuxDoRepository {
             closed = isClosed
         )
         putBounded(pollVoteSnapshots, "$postId:$pollName", snapshot)
+        recordBooleanMutationError(null)
         snapshot
     }
 
@@ -13454,67 +11661,53 @@ object LinuxDoRepository {
     }
 
     /**
-     * 编辑器 `@用户 / @群组` 实时搜索自动补全 (`GET /u/search/users.json?term=...&include_groups=true`)
-     * 对齐 Discourse `COMPOSE-028/029`
+     * 编辑器 `@用户 / @群组` 实时搜索自动补全（经统一 Rust `search_mention_users`）
      */
     suspend fun searchMentionCandidates(term: String): List<MentionCandidate> = withContext(Dispatchers.IO) {
         val cleanTerm = term.trim().removePrefix("@").removePrefix("＠")
-        val encoded = java.net.URLEncoder.encode(cleanTerm, "UTF-8")
-        val url = "https://linux.do/u/search/users.json?term=$encoded&include_groups=true&include_mentionable_groups=true&limit=8"
-        try {
-            val root = readApiObject(
-                executeHttp(
-                    url,
-                    method = "GET",
-                    extraHeaders = mapOf("Discourse-Background" to "true"),
-                    preserveFailure = true
+        val res = callDiscourse(
+            "search_mention_users",
+            buildJsonObject {
+                put("term", cleanTerm)
+                put("limit", 8)
+                put("background", true)
+            }
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = true) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val results = mutableListOf<MentionCandidate>()
+        (root["users"] as? JsonArray).orEmpty().forEach { elem ->
+            val obj = elem as? JsonObject ?: return@forEach
+            val username = obj["username"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val name = obj["name"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rawTpl = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (rawTpl.isNotBlank()) {
+                cacheUserAvatar(username, rawTpl)
+            }
+            val avatarUrl = if (rawTpl.isNotBlank()) LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120) else ""
+            results.add(
+                MentionCandidate(
+                    handle = username,
+                    displayName = name.ifBlank { username },
+                    avatarUrl = avatarUrl,
+                    isGroup = false
                 )
             )
-            root.requireArray("users")
-            val results = mutableListOf<MentionCandidate>()
-            val usersArr = root["users"] as? JsonArray
-            usersArr?.forEach { elem ->
-                val obj = elem as? JsonObject ?: return@forEach
-                val username = obj["username"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val rawTpl = obj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (rawTpl.isNotBlank()) {
-                    cacheUserAvatar(username, rawTpl)
-                }
-                val avatarUrl = if (rawTpl.isNotBlank()) {
-                    LinuxDoSiteRules.resolveStaticAvatarUrl(rawTpl, 120)
-                } else ""
-                results.add(
-                    MentionCandidate(
-                        handle = username,
-                        displayName = name.ifBlank { username },
-                        avatarUrl = avatarUrl,
-                        isGroup = false
-                    )
-                )
-            }
-            val groupsArr = root["groups"] as? JsonArray
-            groupsArr?.forEach { elem ->
-                val obj = elem as? JsonObject ?: return@forEach
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                val fullName = obj["full_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                results.add(
-                    MentionCandidate(
-                        handle = name,
-                        displayName = fullName.ifBlank { LinDoNetworkCopy.GROUP_MENTION_DISPLAY.format(name) },
-                        avatarUrl = "",
-                        isGroup = true
-                    )
-                )
-            }
-            results
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
         }
+        (root["groups"] as? JsonArray).orEmpty().forEach { elem ->
+            val obj = elem as? JsonObject ?: return@forEach
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val fullName = obj["fullName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty()
+            results.add(
+                MentionCandidate(
+                    handle = name,
+                    displayName = fullName.ifBlank { LinDoNetworkCopy.GROUP_MENTION_DISPLAY.format(name) },
+                    avatarUrl = "",
+                    isGroup = true
+                )
+            )
+        }
+        results
     }
 
     /**
@@ -13528,41 +11721,18 @@ object LinuxDoRepository {
      * 按 `draft_key` 查询单条云端草稿与权威 `draft_sequence` (`GET /drafts/{draftKey}.json`)
      */
     suspend fun fetchCloudDraftByKey(draftKey: String): RemoteDraftLookup = withContext(Dispatchers.IO) {
-        val encodedKey = encodeUrlSegment(draftKey)
-        val root = readApiObject(
-            executeHttp(
-                url = "https://linux.do/drafts/$encodedKey.json",
-                extraHeaders = mapOf("Discourse-Background" to "true"),
-                preserveFailure = true
-            )
+        val res = callDiscourse(
+            "fetch_cloud_draft_by_key",
+            buildJsonObject {
+                put("draftKey", draftKey)
+                put("background", true)
+            }
         )
-        val sequence = root["draft_sequence"]?.jsonPrimitive?.intOrNull
-            ?: root["sequence"]?.jsonPrimitive?.intOrNull
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = true) } as? JsonObject
             ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        val draftElem = root["draft"]
-        val parsedDraft: CloudDraftItem? = when (draftElem) {
-            null, is JsonNull -> null
-            is JsonObject -> {
-                val item = parseCloudDraftObject(draftKey = draftKey, sequence = sequence, dObj = draftElem)
-                item.takeIf { it.raw.isNotBlank() || it.recipients.isNotBlank() || draftElem["title"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true }
-            }
-            is JsonPrimitive -> {
-                val rawStr = draftElem.contentOrNull?.trim().orEmpty()
-                if (rawStr.isEmpty()) {
-                    null
-                } else if (rawStr.startsWith("{")) {
-                    val dObj = runCatching { json.parseToJsonElement(rawStr).jsonObject }.getOrNull()
-                    dObj?.let { obj ->
-                        val item = parseCloudDraftObject(draftKey = draftKey, sequence = sequence, dObj = obj)
-                        val explicitTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        item.takeIf { it.raw.isNotBlank() || explicitTitle.isNotBlank() || it.recipients.isNotBlank() }
-                    }
-                } else {
-                    null
-                }
-            }
-            else -> null
-        }
+        val sequence = root["sequence"]?.jsonPrimitive?.intOrNull
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val parsedDraft = (root["draft"] as? JsonObject)?.let(::mapDiscourseCloudDraft)
         RemoteDraftLookup(sequence = sequence, draft = parsedDraft)
     }
 
@@ -13582,38 +11752,31 @@ object LinuxDoRepository {
         postId: Int? = null,
         recipients: String = ""
     ): Int? = withContext(Dispatchers.IO) {
-        val normalizedRecipients = normalizePrivateMessageRecipients(recipients)
-        val data = buildJsonObject {
-            put("reply", replyRaw)
-            put("action", action)
-            if (title.isNotBlank()) put("title", title)
-            categoryId?.let { put("categoryId", it) }
-            put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
-            topicId?.let { put("topicId", it) }
-            postId?.let { put("postId", it) }
-            replyToPostNumber?.let { put("replyToPostNumber", it) }
-            if (normalizedRecipients.isNotBlank()) {
-                put("recipients", normalizedRecipients)
+        val res = callDiscourse(
+            "save_cloud_draft",
+            buildJsonObject {
+                put("draftKey", draftKey)
+                put("sequence", sequence)
+                put("replyRaw", replyRaw)
+                put("action", action)
+                put("background", true)
+                if (title.isNotBlank()) put("title", title)
+                categoryId?.let { put("categoryId", it) }
+                put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+                topicId?.let { put("topicId", it) }
+                postId?.let { put("postId", it) }
+                replyToPostNumber?.let { put("replyToPostNumber", it) }
+                if (recipients.isNotBlank()) put("recipients", recipients)
             }
-        }
-        val extraHeaders = buildMap {
-            put("Discourse-Background", "true")
-            if (topicId != null && topicId > 0) {
-                put("Referer", "https://linux.do/t/$topicId")
+        )
+        val root = res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && (f.isChallenge || f.isUnauthenticated || f.code == "invalid_payload" || f.status == 0)) {
+                throw discourseFailureToApiReadException(f, isBackground = true)
             }
-        }
-        val root = requireMutationObject(executeHttp(
-            url = "https://linux.do/drafts.json",
-            method = "POST",
-            formParams = mapOf(
-                "draft_key" to draftKey,
-                "sequence" to sequence.toString(),
-                "data" to data.toString()
-            ),
-            extraHeaders = extraHeaders,
-            preserveFailure = true
-        ))
-        root["draft_sequence"]?.jsonPrimitive?.intOrNull ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            throw ApiMutationException(f?.messageZh?.ifBlank { "保存云端草稿失败" } ?: (err.message ?: "保存云端草稿失败"))
+        } as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        root["draftSequence"]?.jsonPrimitive?.intOrNull ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
     }
 
     /**
@@ -13769,42 +11932,32 @@ object LinuxDoRepository {
         if (!force && LinuxDoEmojiCatalog.hasSyncedServerEmojis() && System.currentTimeMillis() - emojisLastSyncedAtMs in 0 until ttlMs) {
             return@withContext true
         }
-        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
         siteEmojisSyncMutex.withLock {
             if (!force && LinuxDoEmojiCatalog.hasSyncedServerEmojis() && System.currentTimeMillis() - emojisLastSyncedAtMs in 0 until ttlMs) {
                 return@withLock true
             }
-            val res = executeHttp(
-                url = "https://linux.do/emojis.json",
-                method = "GET",
-                extraHeaders = headers
-            ) ?: return@withLock false
-            if (res.first !in 200..299) return@withLock false
-            try {
-                val parsedGroups = linkedMapOf<String, MutableList<Pair<String, String>>>()
-                fun readGroup(group: String, items: JsonArray) {
-                    for (item in items) {
-                        val obj = item as? JsonObject ?: continue
-                        val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                        val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                        if (name.isBlank() || url.isBlank()) continue
-                        val label = (obj["group"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { group }
-                        parsedGroups.getOrPut(label) { mutableListOf() }.add(name to url)
-                    }
+            val data = runCatching {
+                callDiscourse(
+                    "fetch_site_emojis",
+                    buildJsonObject { put("background", background) }
+                ).getOrNull() as? JsonObject
+            }.getOrNull() ?: return@withLock false
+            val entries = data["entries"] as? JsonArray ?: return@withLock false
+            val parsedGroups = linkedMapOf<String, MutableList<Pair<String, String>>>()
+            for (item in entries) {
+                val obj = item as? JsonObject ?: continue
+                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val group = (obj["group"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "default" }
+                if (name.isNotBlank() && url.isNotBlank()) {
+                    parsedGroups.getOrPut(group) { mutableListOf() }.add(name to url)
                 }
-                when (val data = json.parseToJsonElement(res.second)) {
-                    is JsonArray -> readGroup("default", data)
-                    is JsonObject -> data.forEach { (label, items) -> if (items is JsonArray) readGroup(label, items) }
-                    else -> return@withLock false
-                }
-                if (parsedGroups.isNotEmpty()) {
-                    LinuxDoEmojiCatalog.registerDynamicServerEmojis(parsedGroups)
-                    emojisLastSyncedAtMs = System.currentTimeMillis()
-                    true
-                } else {
-                    false
-                }
-            } catch (_: Throwable) {
+            }
+            if (parsedGroups.isNotEmpty()) {
+                LinuxDoEmojiCatalog.registerDynamicServerEmojis(parsedGroups)
+                emojisLastSyncedAtMs = System.currentTimeMillis()
+                true
+            } else {
                 false
             }
         }
@@ -13838,7 +11991,7 @@ object LinuxDoRepository {
     }
 
     /**
-     * 保存个人资料与偏好设置 (`PUT /u/{username}.json`)，透传服务端校验失败原因
+     * 保存个人资料与偏好设置（经统一 Rust `update_user_profile`）
      */
     suspend fun updateUserProfileInfoResult(
         username: String,
@@ -13855,38 +12008,44 @@ object LinuxDoRepository {
         if (targetUsername.isBlank() || targetUsername == "linuxdo_user") {
             return@withContext Result.failure(ApiReadException(ApiFailureKind.Authentication))
         }
-        val params = LinkedHashMap<String, String>().apply {
+        val validatedOpts = LinkedHashMap<String, Int>().apply {
             for ((key, value) in options) {
                 val labels = communityOptionLabels[key] ?: error("不支持的偏好")
                 require(value in 0 until labels.lastIndex)
-                put(key, value.toString())
-            }
-            if (displayName != null) put("name", displayName.trim())
-            if (bioRaw != null) put("bio_raw", bioRaw)
-            if (title != null) put("title", title.trim())
-            if (location != null) put("location", location.trim())
-            if (website != null) put("website", website.trim())
-            if (hidePresence != null) {
-                put("hide_profile_and_presence", hidePresence.toString())
-            }
-            if (allowPrivateMessages != null) {
-                put("allow_private_messages", allowPrivateMessages.toString())
+                put(key, value)
             }
         }
-        if (params.isEmpty()) return@withContext Result.success(Unit)
+        if (validatedOpts.isEmpty() && displayName == null && bioRaw == null && title == null &&
+            location == null && website == null && hidePresence == null && allowPrivateMessages == null
+        ) {
+            return@withContext Result.success(Unit)
+        }
         try {
             val res = AccountSessionGate.read {
                 if (UserApiKeyAuthManager.currentUser?.username != targetUsername)
                     throw ApiReadException(ApiFailureKind.Authentication)
-                executeHttp(
-                    url = "https://linux.do/u/${encodeUrlSegment(targetUsername)}.json",
-                    method = "PUT",
-                    formParams = params,
-                    preserveFailure = true
+                callDiscourse(
+                    "update_user_profile",
+                    buildJsonObject {
+                        put("username", targetUsername)
+                        if (validatedOpts.isNotEmpty()) {
+                            put("options", buildJsonObject { validatedOpts.forEach { (k, v) -> put(k, v) } })
+                        }
+                        if (displayName != null) put("displayName", displayName)
+                        if (bioRaw != null) put("bioRaw", bioRaw)
+                        if (title != null) put("title", title)
+                        if (location != null) put("location", location)
+                        if (website != null) put("website", website)
+                        if (hidePresence != null) put("hidePresence", hidePresence)
+                        if (allowPrivateMessages != null) put("allowPrivateMessages", allowPrivateMessages)
+                    }
                 )
             }
-            requireMutationSuccess(res)
-            // The profile editor owns the single refresh. Privacy and option toggles update their snapshot.
+            res.getOrElse { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f != null && f.isUnauthenticated) onAuthenticationInvalidated?.invoke()
+                throw discourseFailureToApiReadException(err)
+            }
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -13932,38 +12091,34 @@ object LinuxDoRepository {
     }
 
     internal suspend fun fetchProfileBadgeTitles(username: String): List<String> = withContext(Dispatchers.IO) {
-        // Skip optional metadata before it can wake or enter the WebView during verification.
         if (shouldPauseBackgroundSideTraffic() || isRateLimitedNow()) return@withContext emptyList()
-        val userBadgesRes = try {
+        val data = try {
             AccountSessionGate.read {
                 if (!UserApiKeyAuthManager.currentUser?.username.equals(username, ignoreCase = true)) return@read null
-                executeHttp(
-                    "https://linux.do/user-badges/${encodeUrlSegment(username)}.json?grouped=true",
-                    extraHeaders = mapOf("Discourse-Background" to "true")
-                )
+                callDiscourse(
+                    "fetch_user_badges",
+                    buildJsonObject {
+                        put("username", username)
+                        put("background", true)
+                        put("allowUnderscoreFallback", false)
+                    }
+                ).getOrNull() as? JsonObject
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
+        } ?: return@withContext emptyList()
+        val directDefs = BadgeInjector.readBadgeDefinitions(data["rawBadges"])
+            .filter { it.allowTitle }
+            .map { it.name.trim() }
+        val grantedDefs = (data["badges"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            if (obj["allowTitle"]?.jsonPrimitive?.booleanOrNull == true) {
+                obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            } else null
         }
-        if (userBadgesRes != null &&
-            userBadgesRes.first in 200..299 &&
-            userBadgesRes.second.trimStart().startsWith("{")
-        ) {
-            runCatching {
-                val bRoot = json.parseToJsonElement(userBadgesRes.second).jsonObject
-                val directDefs = BadgeInjector.readBadgeDefinitions(bRoot["badges"])
-                    .filter { it.allowTitle }
-                    .map { it.name.trim() }
-                val grantedDefs = parseUserBadgesFromRoot(bRoot)
-                    .filter { it.allowTitle }
-                    .map { it.name.trim() }
-                (directDefs + grantedDefs).filter { it.isNotEmpty() }
-            }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
+        (directDefs + grantedDefs).filter { it.isNotEmpty() }.distinct()
     }
 
     suspend fun fetchUserAccountPreferences(
@@ -13972,58 +12127,47 @@ object LinuxDoRepository {
     ): UserAccountPreferencesSnapshot? = withContext(Dispatchers.IO) {
         val targetUsername = username.ifBlank { UserApiKeyAuthManager.currentUser?.username.orEmpty() }
         if (targetUsername.isBlank() || targetUsername == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
-        val nonNullRes = AccountSessionGate.read {
+        val allowBadgesEndpoint = includeBadgeTitles && !shouldPauseBackgroundSideTraffic() && !isRateLimitedNow()
+        val res = AccountSessionGate.read {
             if (!UserApiKeyAuthManager.currentUser?.username.equals(targetUsername, ignoreCase = true))
                 throw ApiReadException(ApiFailureKind.Authentication)
-            executeHttp("https://linux.do/u/${encodeUrlSegment(targetUsername)}.json", preserveFailure = true)
-        } ?: throw ApiReadException(ApiFailureKind.Connection)
-        val root = readApiObject(nonNullRes)
-        val u = root["user"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        if (!(u["username"] as? JsonPrimitive)?.contentOrNull.equals(targetUsername, ignoreCase = true))
-            throw ApiReadException(ApiFailureKind.InvalidPayload)
-        val uOpt = u["user_option"] as? JsonObject
-        val badgeTitlesFromUser = parseUserBadgesFromRoot(root)
-            .filter { it.allowTitle }
-            .map { it.name.trim() }
-            .filter { it.isNotEmpty() }
-        val badgeTitlesFromEndpoint = if (includeBadgeTitles) fetchProfileBadgeTitles(targetUsername) else emptyList()
-        val groupTitles = (u["groups"] as? JsonArray).orEmpty().mapNotNull { gElem ->
-            val gObj = gElem as? JsonObject ?: return@mapNotNull null
-            gObj["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            callDiscourse(
+                "fetch_user_preferences",
+                buildJsonObject {
+                    put("username", targetUsername)
+                    put("includeBadgeTitlesEndpoint", allowBadgesEndpoint)
+                }
+            )
         }
-        val currentTitle = u["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val mergedTitles = buildList {
-            addAll(badgeTitlesFromEndpoint)
-            addAll(badgeTitlesFromUser)
-            addAll(groupTitles)
-            if (currentTitle.isNotEmpty()) add(currentTitle)
-        }.distinct()
-        val userAuthTokens = (u["user_auth_tokens"] as? JsonArray)?.size
-        val associatedAccounts = (u["associated_accounts"] as? JsonArray).orEmpty().mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val desc = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (name.isNotBlank()) "$name${if (desc.isNotBlank()) " ($desc)" else ""}" else null
+        val data = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val optsObj = data["options"] as? JsonObject
+        val options = buildMap<String, Int> {
+            optsObj?.forEach { (k, v) ->
+                val n = (v as? JsonPrimitive)?.intOrNull ?: return@forEach
+                put(k, n)
+            }
         }
         UserAccountPreferencesSnapshot(
-            username = u["username"]?.jsonPrimitive?.contentOrNull ?: targetUsername,
-            displayName = u["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            email = u["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            // 严禁将已截断去格式的 bio_excerpt 回退当作可编辑 Markdown bio_raw，防止覆盖丢失原始排版
-            bioRaw = u["bio_raw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            canEditBio = (u["bio_raw"] as? JsonPrimitive)?.isString == true,
-            title = currentTitle,
-            location = u["location"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            website = u["website"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull ?: 1,
-            createdAtText = u["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
-            twoFactorEnabled = u["second_factor_enabled"]?.jsonPrimitive?.booleanOrNull,
-            hideProfileAndPresence = uOpt?.get("hide_profile_and_presence")?.jsonPrimitive?.booleanOrNull == true,
-            allowPrivateMessages = uOpt?.get("allow_private_messages")?.jsonPrimitive?.booleanOrNull != false,
-            activeDeviceCount = userAuthTokens,
-            associatedAccounts = associatedAccounts,
-            options = communityOptions(uOpt),
-            availableTitles = mergedTitles
+            username = data["username"]?.jsonPrimitive?.contentOrNull ?: targetUsername,
+            displayName = data["displayName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            email = data["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            bioRaw = data["bioRaw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            canEditBio = data["canEditBio"]?.jsonPrimitive?.booleanOrNull == true,
+            title = data["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            location = data["location"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            website = data["website"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            trustLevel = data["trustLevel"]?.jsonPrimitive?.intOrNull ?: 1,
+            createdAtText = data["createdAtText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            twoFactorEnabled = data["twoFactorEnabled"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.booleanOrNull,
+            hideProfileAndPresence = data["hideProfileAndPresence"]?.jsonPrimitive?.booleanOrNull == true,
+            allowPrivateMessages = data["allowPrivateMessages"]?.jsonPrimitive?.booleanOrNull != false,
+            activeDeviceCount = data["activeDeviceCount"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+            associatedAccounts = (data["associatedAccounts"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) },
+            options = options,
+            availableTitles = (data["availableTitles"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
         )
     }
 
@@ -14036,289 +12180,171 @@ object LinuxDoRepository {
     ): List<FollowUserEntry> = withContext(Dispatchers.IO) {
         val targetUsername = username.ifBlank { UserApiKeyAuthManager.currentUser?.username.orEmpty() }
         if (targetUsername.isBlank() || targetUsername == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
-        val kind = if (followers) "followers" else "following"
         val myUsername = UserApiKeyAuthManager.currentUser?.username?.takeIf {
             it.isNotBlank() && it != "linuxdo_user"
         }
-        val needMutualCheck = UserApiKeyAuthManager.isAuthorized() &&
-            myUsername != null &&
-            (followers || !targetUsername.equals(myUsername, ignoreCase = true))
-        val (res, myFollowingSet) = coroutineScope {
-            val dMain = async {
-                executeHttp("https://linux.do/u/${encodeUrlSegment(targetUsername)}/follow/$kind.json", method = "GET", preserveFailure = true)
-            }
-            val dMine = async {
-                if (!needMutualCheck) {
-                    emptySet()
+        val res = callDiscourse(
+            "fetch_user_follow_list",
+            buildJsonObject {
+                put("username", targetUsername)
+                put("followers", followers)
+                if (UserApiKeyAuthManager.isAuthorized() && myUsername != null) {
+                    put("myUsername", myUsername)
+                    put("includeMutual", true)
                 } else {
-                    runCatching {
-                        val mineRes = executeHttp(
-                            "https://linux.do/u/${encodeUrlSegment(myUsername)}/follow/following.json",
-                            method = "GET"
-                        )
-                        val mineTrimmed = mineRes?.second?.trimStart().orEmpty()
-                        if (mineRes != null && mineRes.first in 200..299 &&
-                            (mineTrimmed.startsWith("{") || mineTrimmed.startsWith("["))
-                        ) {
-                            val mineElem = json.parseToJsonElement(mineTrimmed)
-                            val mineArr: JsonArray = when (mineElem) {
-                                is JsonArray -> mineElem
-                                is JsonObject -> (mineElem["users"] as? JsonArray)
-                                    ?: (mineElem["following"] as? JsonArray)
-                                    ?: (mineElem["follow"] as? JsonArray)
-                                    ?: JsonArray(emptyList())
-                                else -> JsonArray(emptyList())
-                            }
-                            mineArr.mapNotNull { item ->
-                                (item as? JsonObject)?.get("username")?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
-                                    ?.takeIf { it.isNotEmpty() }
-                            }.toSet()
-                        } else {
-                            emptySet()
-                        }
-                    }.getOrDefault(emptySet())
+                    put("includeMutual", false)
                 }
             }
-            dMain.await() to dMine.await()
-        }
-        val nonNullRes = res ?: throw ApiReadException(ApiFailureKind.Connection)
-        if (nonNullRes.first !in 200..299) {
-            readApiObject(nonNullRes)
-        }
-        val trimmed = nonNullRes.second.trimStart()
-        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) throw ApiReadException(ApiFailureKind.InvalidPayload)
-        try {
-            val elem = json.parseToJsonElement(trimmed)
-            val arr: JsonArray = when (elem) {
-                is JsonArray -> elem
-                is JsonObject -> (elem["users"] as? JsonArray)
-                    ?: (elem[kind] as? JsonArray)
-                    ?: (elem["follow"] as? JsonArray)
-                    ?: JsonArray(emptyList())
-                else -> JsonArray(emptyList())
-            }
-            val viewingOwnFollowing = !followers && (myUsername == null || targetUsername.equals(myUsername, ignoreCase = true))
-            arr.mapNotNull { item ->
-                val obj = item as? JsonObject ?: return@mapNotNull null
-                val uname = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val uid = obj["id"]?.jsonPrimitive?.intOrNull ?: 0
-                val dname = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { uname } ?: uname
-                val tpl = obj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val avatarUrl = if (tpl.isNotBlank()) {
-                    LinuxDoSiteRules.resolveStaticAvatarUrl(tpl, 120)
-                } else ""
-                val animRaw = obj["animated_avatar"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val animatedAvatar = animRaw?.let { LinuxDoSiteRules.resolveAnimatedAvatarUrl(it) }
-                cacheUserVisualMeta(
-                    username = uname,
-                    avatarTemplate = tpl,
-                    animatedAvatar = animatedAvatar,
-                    primaryGroupName = obj["primary_group_name"]?.jsonPrimitive?.contentOrNull,
-                    flair = parseFlair(obj)
-                )
-                val isFollowing = viewingOwnFollowing ||
-                    (uname.lowercase() in myFollowingSet) ||
-                    (obj["is_following"]?.jsonPrimitive?.booleanOrNull == true)
-                FollowUserEntry(
-                    id = uid,
-                    username = uname,
-                    displayName = dname,
-                    avatarUrl = avatarUrl,
-                    animatedAvatar = animatedAvatar,
-                    title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    trustLevel = obj["trust_level"]?.jsonPrimitive?.intOrNull,
-                    isFollowing = isFollowing
-                )
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiReadException) {
-            throw error
-        } catch (error: Exception) {
-            throw ApiReadException(ApiFailureKind.InvalidPayload, error)
-        }
-    }
-
-    private fun parseFollowFeedActivityItems(postsArr: JsonArray): List<UserActivityItem> {
-        return postsArr.mapNotNull { elem ->
+        )
+        val root = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        val arr = root["users"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        arr.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val topicObj = obj["topic"] as? JsonObject
-            val tid = obj["topic_id"]?.jsonPrimitive?.intOrNull
-                ?: topicObj?.get("id")?.jsonPrimitive?.intOrNull
+            val uname = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
-            val pnum = obj["post_number"]?.jsonPrimitive?.intOrNull ?: 1
-            val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull
-                ?: topicObj?.get("title")?.jsonPrimitive?.contentOrNull
-                ?: topicObj?.get("fancy_title")?.jsonPrimitive?.contentOrNull
-            val title = rawTitle?.let { decodeDiscourseHtmlSnippet(it) }?.takeIf { it.isNotBlank() }
-                ?: LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
-            val excerptRaw = obj["excerpt"]?.jsonPrimitive?.contentOrNull
-                ?: obj["cooked"]?.jsonPrimitive?.contentOrNull
-                ?: ""
-            val excerpt = decodeDiscourseHtmlSnippet(excerptRaw)
-            val actorObj = obj["user"] as? JsonObject
-            val actorName = obj["username"]?.jsonPrimitive?.contentOrNull
-                ?: actorObj?.get("username")?.jsonPrimitive?.contentOrNull
-                ?: ""
-            val catId = obj["category_id"]?.jsonPrimitive?.intOrNull
-                ?: topicObj?.get("category_id")?.jsonPrimitive?.intOrNull
-                ?: 4
-            val (catName, _) = resolveCategoryMeta(catId)
-            val rawCreated = obj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val createdAt = formatRelativeTime(rawCreated).ifBlank { rawCreated.take(10) }
-            UserActivityItem(
-                id = obj["id"]?.jsonPrimitive?.intOrNull ?: tid,
-                topicId = tid,
-                postNumber = pnum,
-                title = if (actorName.isNotBlank()) "[$actorName] $title" else title,
-                excerpt = excerpt,
-                actionType = if (pnum <= 1) DiscourseUserActionKind.NEW_TOPIC.code else DiscourseUserActionKind.REPLY.code,
-                createdAtText = createdAt,
-                categoryName = catName
+            val tpl = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val avatarUrl = if (tpl.isNotBlank()) LinuxDoSiteRules.resolveStaticAvatarUrl(tpl, 120) else ""
+            val animRaw = obj["animatedAvatar"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+            val animatedAvatar = animRaw?.let { LinuxDoSiteRules.resolveAnimatedAvatarUrl(it) }
+            cacheUserVisualMeta(
+                username = uname,
+                avatarTemplate = tpl,
+                animatedAvatar = animatedAvatar,
+                primaryGroupName = obj["primaryGroupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                flair = FlairInfo(
+                    name = obj["flairName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    url = obj["flairUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    bgColorHex = obj["flairBgColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    fgColorHex = obj["flairColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    groupId = obj["flairGroupId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+                )
+            )
+            FollowUserEntry(
+                id = obj["id"]?.jsonPrimitive?.intOrNull ?: 0,
+                username = uname,
+                displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull?.ifBlank { uname } ?: uname,
+                avatarUrl = avatarUrl,
+                animatedAvatar = animatedAvatar,
+                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                trustLevel = obj["trustLevel"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull,
+                isFollowing = obj["isFollowing"]?.jsonPrimitive?.booleanOrNull == true
             )
         }
     }
 
     /**
-     * 获取关注用户的最新动态（优先请求 `discourse-follow` 真实接口 `GET /follow/posts/{username}.json?limit=30`，兼容 `/u/{username}/follow/feed.json`）
+     * 获取关注用户的最新动态（经统一 Rust `fetch_user_follow_feed`）
      */
     suspend fun fetchUserFollowFeed(username: String, page: Int = 0): List<UserActivityItem> = withContext(Dispatchers.IO) {
         val targetUsername = username.ifBlank { UserApiKeyAuthManager.currentUser?.username.orEmpty() }
         if (targetUsername.isBlank() || targetUsername == "linuxdo_user") throw ApiReadException(ApiFailureKind.Authentication)
         val cleanPage = page.coerceAtLeast(0)
         val cursorPrefix = "${targetUsername.trim().lowercase()}:"
-        val cursorQuery = if (cleanPage == 0) {
+        val cursor = if (cleanPage == 0) {
             userFollowFeedActivityCursors.keys.removeIf { it.startsWith(cursorPrefix) }
-            ""
+            null
         } else {
-            val cursor = userFollowFeedActivityCursors["$cursorPrefix$cleanPage"]
-            if (cursor == "__EXHAUSTED__") return@withContext emptyList()
-            if (!cursor.isNullOrBlank()) "&created_before=${encodeUrlSegment(cursor)}" else null
+            val saved = userFollowFeedActivityCursors["$cursorPrefix$cleanPage"]
+            if (saved == "__EXHAUSTED__") return@withContext emptyList()
+            saved?.takeIf { it.isNotBlank() }
         }
-
-        if (cleanPage == 0 || cursorQuery != null) {
-            val postsUrl = "https://linux.do/follow/posts/${encodeUrlSegment(targetUsername)}.json?limit=30${cursorQuery.orEmpty()}"
-            val postsRes = executeHttp(postsUrl, method = "GET", preserveFailure = true)
-            if (postsRes != null && postsRes.first in 200..299 && postsRes.second.trimStart().startsWith("{")) {
-                val parsed = runCatching {
-                    val root = json.parseToJsonElement(postsRes.second).jsonObject
-                    val postsArr = (root["posts"] as? JsonArray) ?: (root["feed"] as? JsonArray)
-                    if (postsArr != null) {
-                        val hasMore = (root["extras"] as? JsonObject)?.get("has_more")?.jsonPrimitive?.booleanOrNull == true
-                        val lastCreatedAt = (postsArr.lastOrNull() as? JsonObject)
-                            ?.get("created_at")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val nextKey = "$cursorPrefix${cleanPage + 1}"
-                        if (hasMore && lastCreatedAt != null) {
-                            userFollowFeedActivityCursors[nextKey] = lastCreatedAt
-                        } else {
-                            userFollowFeedActivityCursors[nextKey] = "__EXHAUSTED__"
-                        }
-                        parseFollowFeedActivityItems(postsArr)
-                    } else null
-                }.getOrNull()
-                if (parsed != null) return@withContext parsed
-            } else if (postsRes != null && postsRes.first != 404) {
-                // Propagate real auth / permission / rate-limit errors if legacy endpoint isn't mocked
-                if (postsRes.first in listOf(401, 403, 429) || postsRes.first in 500..599) {
-                    readApiObject(postsRes)
-                }
+        val res = callDiscourse(
+            "fetch_user_follow_feed",
+            buildJsonObject {
+                put("username", targetUsername)
+                put("page", cleanPage)
+                put("limit", 30)
+                if (cursor != null) put("createdBefore", cursor)
+                if (cleanPage > 0 && cursor == null) put("skipPrimaryPostsEndpoint", true)
             }
-        }
-
-        val offsetParam = if (cleanPage > 0) "?offset=${cleanPage * 20}" else ""
-        val res = executeHttp("https://linux.do/u/${encodeUrlSegment(targetUsername)}/follow/feed.json$offsetParam", method = "GET")
-        if (res != null && res.first in 200..299 && res.second.trimStart().startsWith("{")) {
-            try {
-                val root = json.parseToJsonElement(res.second).jsonObject
-                val postsArr = (root["posts"] as? JsonArray)
-                    ?: (root["user_actions"] as? JsonArray)
-                    ?: (root["feed"] as? JsonArray)
-                if (postsArr != null) {
-                    return@withContext parseFollowFeedActivityItems(postsArr)
-                }
-            } catch (_: Throwable) {
+        )
+        val root = res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && (f.isChallenge || f.status in setOf(401, 403, 429) || f.status in 500..599)) {
+                throw discourseFailureToApiReadException(err)
             }
+            return@withContext emptyList()
+        } as? JsonObject ?: return@withContext emptyList()
+        val hasMore = root["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+        val nextCursor = root["nextCursor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        val nextKey = "$cursorPrefix${cleanPage + 1}"
+        if (hasMore && !nextCursor.isNullOrBlank()) {
+            userFollowFeedActivityCursors[nextKey] = nextCursor
+        } else if (cleanPage == 0 || cursor != null) {
+            userFollowFeedActivityCursors[nextKey] = "__EXHAUSTED__"
         }
-        emptyList()
+        (root["items"] as? JsonArray).orEmpty().mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val tid = obj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
+            val pnum = obj["postNumber"]?.jsonPrimitive?.intOrNull ?: 1
+            val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(tid)
+            val actorName = obj["username"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val catId = obj["categoryId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 4
+            val (catName, _) = resolveCategoryMeta(catId)
+            val rawCreated = obj["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            UserActivityItem(
+                id = obj["id"]?.jsonPrimitive?.intOrNull ?: tid,
+                topicId = tid,
+                postNumber = pnum,
+                title = if (actorName.isNotBlank()) "[$actorName] $rawTitle" else rawTitle,
+                excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                actionType = if (pnum <= 1) DiscourseUserActionKind.NEW_TOPIC.code else DiscourseUserActionKind.REPLY.code,
+                createdAtText = formatRelativeTime(rawCreated).ifBlank { rawCreated.take(10) },
+                categoryName = catName
+            )
+        }
     }
 
     /**
-     * 获取关于社区及管理团队信息 (`GET /about.json`)
+     * 获取关于社区及管理团队信息（经统一 Rust `fetch_community_about`）
      */
     suspend fun fetchCommunityAboutInfo(): CommunityAboutData? = withContext(Dispatchers.IO) {
-        val res = executeHttp("https://linux.do/about.json", method = "GET", preserveFailure = true)
-            ?: throw ApiReadException(ApiFailureKind.Connection)
-        val root = readApiObject(res)
-        val about = root["about"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        val stats = about["stats"] as? JsonObject
-        val usersById = LinkedHashMap<Int, FollowUserEntry>()
-        fun parseUserObj(u: JsonObject): FollowUserEntry? {
-            val uid = u["id"]?.jsonPrimitive?.intOrNull ?: return null
-            val uname = u["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val dname = u["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { uname } ?: uname
-            val tpl = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val avatarUrl = if (tpl.isNotBlank()) {
-                LinuxDoSiteRules.resolveStaticAvatarUrl(tpl, 120)
-            } else ""
+        val res = callDiscourse("fetch_community_about")
+        val data = res.getOrElse { throw discourseFailureToApiReadException(it) } as? JsonObject
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+        fun mapStaff(arr: JsonArray?): List<FollowUserEntry> = arr.orEmpty().mapNotNull { elem ->
+            val u = elem as? JsonObject ?: return@mapNotNull null
+            val uid = u["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val uname = u["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val tpl = u["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val animRaw = u["animatedAvatar"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             cacheUserVisualMeta(
                 username = uname,
                 avatarTemplate = tpl,
-                animatedAvatar = u["animated_avatar"]?.jsonPrimitive?.contentOrNull,
-                primaryGroupName = u["primary_group_name"]?.jsonPrimitive?.contentOrNull,
-                flair = parseFlair(u)
+                animatedAvatar = animRaw,
+                primaryGroupName = u["primaryGroupName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                flair = FlairInfo(
+                    name = u["flairName"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    url = u["flairUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    bgColorHex = u["flairBgColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    fgColorHex = u["flairColor"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    groupId = u["flairGroupId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull
+                )
             )
-            val animRaw = u["animated_avatar"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            return FollowUserEntry(
+            FollowUserEntry(
                 id = uid,
                 username = uname,
-                displayName = dname,
-                avatarUrl = avatarUrl,
+                displayName = u["displayName"]?.jsonPrimitive?.contentOrNull?.ifBlank { uname } ?: uname,
+                avatarUrl = if (tpl.isNotBlank()) LinuxDoSiteRules.resolveStaticAvatarUrl(tpl, 120) else "",
                 animatedAvatar = animRaw?.let { if (it.startsWith("http")) it else "https://linux.do$it" },
                 title = u["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull ?: 4
+                trustLevel = u["trustLevel"]?.jsonPrimitive?.intOrNull ?: 4
             )
         }
-        (root["users"] as? JsonArray)?.forEach { elem ->
-            (elem as? JsonObject)?.let(::parseUserObj)?.let { usersById[it.id] = it }
-        }
-        val admins = buildList {
-            (about["admins"] as? JsonArray)?.forEach { elem ->
-                (elem as? JsonObject)?.let(::parseUserObj)?.let { add(it) }
-            }
-            if (isEmpty()) {
-                (about["admin_ids"] as? JsonArray)?.forEach { idElem ->
-                    idElem.jsonPrimitive.intOrNull?.let { usersById[it] }?.let { add(it) }
-                }
-            }
-        }.distinctBy { it.username }
-        val moderators = buildList {
-            (about["moderators"] as? JsonArray)?.forEach { elem ->
-                (elem as? JsonObject)?.let(::parseUserObj)?.let { add(it) }
-            }
-            if (isEmpty()) {
-                (about["moderator_ids"] as? JsonArray)?.forEach { idElem ->
-                    idElem.jsonPrimitive.intOrNull?.let { usersById[it] }?.let { add(it) }
-                }
-            }
-        }.distinctBy { it.username }
         CommunityAboutData(
-            title = about["title"]?.jsonPrimitive?.contentOrNull ?: LinDoCommonCopy.LINUX_DO.text,
-            description = decodeDiscourseHtmlSnippet(
-                about["description"]?.jsonPrimitive?.contentOrNull
-                    ?: LinDoCommonCopy.SLOGAN_FULL.text
-            ),
-            topicCount = stats?.get("topics_count")?.jsonPrimitive?.intOrNull
-                ?: stats?.get("topic_count")?.jsonPrimitive?.intOrNull ?: 0,
-            postCount = stats?.get("posts_count")?.jsonPrimitive?.intOrNull
-                ?: stats?.get("post_count")?.jsonPrimitive?.intOrNull ?: 0,
-            userCount = stats?.get("users_count")?.jsonPrimitive?.intOrNull
-                ?: stats?.get("user_count")?.jsonPrimitive?.intOrNull ?: 0,
-            activeUsers7Days = stats?.get("active_users_7_days")?.jsonPrimitive?.intOrNull ?: 0,
-            activeUsers30Days = stats?.get("active_users_30_days")?.jsonPrimitive?.intOrNull ?: 0,
-            likeCount = stats?.get("likes_count")?.jsonPrimitive?.intOrNull
-                ?: stats?.get("like_count")?.jsonPrimitive?.intOrNull ?: 0,
-            admins = admins,
-            moderators = moderators
+            title = data["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: LinDoCommonCopy.LINUX_DO.text,
+            description = data["description"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: LinDoCommonCopy.SLOGAN_FULL.text,
+            topicCount = data["topicCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            postCount = data["postCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            userCount = data["userCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            activeUsers7Days = data["activeUsers7Days"]?.jsonPrimitive?.intOrNull ?: 0,
+            activeUsers30Days = data["activeUsers30Days"]?.jsonPrimitive?.intOrNull ?: 0,
+            likeCount = data["likeCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            admins = mapStaff(data["admins"] as? JsonArray),
+            moderators = mapStaff(data["moderators"] as? JsonArray)
         )
     }
 
@@ -14328,24 +12354,23 @@ object LinuxDoRepository {
     suspend fun fetchPostByNumber(topicId: Int, postNumber: Int, background: Boolean = false): PostItemModel? = withContext(Dispatchers.IO) {
         if (topicId <= 0 || postNumber <= 0) return@withContext null
         singlePostByFloorCache["$topicId:$postNumber"]?.let { return@withContext it }
-        val res = executeHttp(
-            url = "https://linux.do/posts/by_number/$topicId/$postNumber.json",
-            method = "GET",
-            extraHeaders = if (background) mapOf("Discourse-Background" to "true") else emptyMap(),
-            preserveFailure = true
-        ) ?: return@withContext null
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext null
-        runCatching {
-            val obj = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            parseSinglePostObject(obj, fallbackIdx = 0, topicId = topicId)
-        }.getOrNull()?.also { parsed ->
+        val root = callDiscourse(
+            "fetch_post_by_number",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("postNumber", postNumber)
+                put("background", background)
+            }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        val postObj = root["post"] as? JsonObject ?: return@withContext null
+        mapDiscoursePostItem(postObj, fallbackIdx = 0, topicId = topicId)?.also { parsed ->
             putBounded(singlePostByFloorCache, "$topicId:${parsed.postNumber}", parsed, maxEntries = 500)
         }
     }
 
     /**
-     * `LD-023` 平铺线性流向上原地展开父楼补查（优先读每话题单楼缓存，未命中时强制携带 `Discourse-Background: true`，
-     * 429/挑战静默返回 `null`，若 `by_number` 404 且 `streamIds` 可定位则回退 `posts.json?post_ids[]=`）。
+     * `LD-023` 平铺线性流向上原地展开父楼补查（优先读每话题单楼缓存，未命中时经统一 Rust `fetch_post_by_number`
+     * 含 `fallbackPostId` 回退，429/挑战静默返回 `null`）。
      */
     suspend fun fetchSinglePostByNumber(
         topicId: Int,
@@ -14353,61 +12378,21 @@ object LinuxDoRepository {
         streamIds: List<Int> = emptyList()
     ): PostItemModel? = withContext(Dispatchers.IO) {
         if (topicId <= 0 || postNumber <= 0) return@withContext null
-        val cacheKey = "$topicId:$postNumber"
-        singlePostByFloorCache[cacheKey]?.let { return@withContext it }
-
-        val bgHeaders = mapOf("Discourse-Background" to "true")
-        val byNumRes = try {
-            executeHttp(
-                url = "https://linux.do/posts/by_number/$topicId/$postNumber.json",
-                method = "GET",
-                extraHeaders = bgHeaders,
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-        if (byNumRes != null && byNumRes.first in 200..299 && !looksLikeCloudflareChallenge(byNumRes.second)) {
-            val parsed = runCatching {
-                val obj = json.parseToJsonElement(byNumRes.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-                parseSinglePostObject(obj, fallbackIdx = 0, topicId = topicId)
-            }.getOrNull()
-            if (parsed != null) {
-                putBounded(singlePostByFloorCache, "$topicId:${parsed.postNumber}", parsed, maxEntries = 500)
-                return@withContext parsed
+        singlePostByFloorCache["$topicId:$postNumber"]?.let { return@withContext it }
+        val streamCandidateId = streamIds.getOrNull(postNumber - 1)?.takeIf { it > 0 }
+        val root = callDiscourse(
+            "fetch_post_by_number",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("postNumber", postNumber)
+                put("background", true)
+                if (streamCandidateId != null) put("fallbackPostId", streamCandidateId)
             }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        val postObj = root["post"] as? JsonObject ?: return@withContext null
+        mapDiscoursePostItem(postObj, fallbackIdx = 0, topicId = topicId)?.also { parsed ->
+            putBounded(singlePostByFloorCache, "$topicId:${parsed.postNumber}", parsed, maxEntries = 500)
         }
-        if (byNumRes != null && (byNumRes.first == 429 || looksLikeCloudflareChallenge(byNumRes.second))) {
-            return@withContext null
-        }
-
-        val streamCandidateId = streamIds.getOrNull(postNumber - 1)?.takeIf { it > 0 } ?: return@withContext null
-        val byIdRes = try {
-            executeHttp(
-                url = "https://linux.do/t/$topicId/posts.json?post_ids[]=$streamCandidateId",
-                method = "GET",
-                extraHeaders = bgHeaders,
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } ?: return@withContext null
-        if (byIdRes.first !in 200..299 || looksLikeCloudflareChallenge(byIdRes.second)) return@withContext null
-        runCatching {
-            val root = json.parseToJsonElement(byIdRes.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            val arr = (root["post_stream"] as? JsonObject)?.get("posts") as? JsonArray ?: return@runCatching null
-            val parsedList = arr.mapIndexedNotNull { idx, elem ->
-                parseSinglePostObject(elem as? JsonObject ?: return@mapIndexedNotNull null, idx, topicId)
-            }
-            parsedList.forEach { p ->
-                putBounded(singlePostByFloorCache, "$topicId:${p.postNumber}", p, maxEntries = 500)
-            }
-            parsedList.firstOrNull { it.postNumber == postNumber } ?: parsedList.firstOrNull()
-        }.getOrNull()
     }
 
     // 严格串行化 /posts/{postId}/replies.json 补拉（同时最多 1 条在途），
@@ -14415,9 +12400,7 @@ object LinuxDoRepository {
     private val postRepliesFetchSemaphore = Semaphore(permits = 1)
 
     /**
-     * 拉取指定楼层的远端完整子回复树 (`GET /posts/{postId}/replies.json`)
-     * - 经 [postRepliesFetchSemaphore] 串行排队（max 1 in-flight），切换话题或离屏时取消等待协程即刻撤销；
-     * - 自动展开场景传入 `background = true` 走低优先级通道，不与前台首屏/切帖争抢并发槽位。
+     * 拉取指定楼层的远端完整子回复树（经统一 Rust `fetch_post_replies`）
      */
     suspend fun fetchPostReplies(
         postId: Int,
@@ -14426,20 +12409,20 @@ object LinuxDoRepository {
     ): List<PostItemModel> = withContext(Dispatchers.IO) {
         if (postId <= 0) return@withContext emptyList()
         postRepliesFetchSemaphore.withPermit {
-            val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-            val res = executeHttp(
-                url = "https://linux.do/posts/$postId/replies.json",
-                method = "GET",
-                extraHeaders = headers,
-                preserveFailure = true
+            val result = callDiscourse(
+                "fetch_post_replies",
+                buildJsonObject {
+                    put("postId", postId)
+                    put("background", background)
+                }
             )
-            val body = checkedApiBody(res)
-            val arr = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull()
-                ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            if (result.isFailure) throw discourseFailureToApiReadException(result.exceptionOrNull(), isBackground = background)
+            val root = result.getOrNull() as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
+            val arr = root["replies"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
             arr.mapIndexedNotNull { idx, elem ->
                 val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
-                val resolvedTopicId = obj["topic_id"]?.jsonPrimitive?.intOrNull ?: topicId
-                parseSinglePostObject(obj, fallbackIdx = idx, topicId = resolvedTopicId)
+                val resolvedTopicId = obj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: topicId
+                mapDiscoursePostItem(obj, fallbackIdx = idx, topicId = resolvedTopicId)
             }
         }
     }
@@ -14449,99 +12432,79 @@ object LinuxDoRepository {
      */
     suspend fun fetchPostLocationById(postId: Int): Pair<Int, Int>? = withContext(Dispatchers.IO) {
         if (postId <= 0) return@withContext null
-        val res = executeHttp(
-            url = "https://linux.do/posts/$postId.json",
-            method = "GET",
-            preserveFailure = true
-        ) ?: return@withContext null
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext null
-        runCatching {
-            val obj = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            val tid = obj["topic_id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@runCatching null
-            val pnum = obj["post_number"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: 1
-            tid to pnum
-        }.getOrNull()
+        val obj = callDiscourse(
+            "fetch_post_location_by_id",
+            buildJsonObject { put("postId", postId) }
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        val tid = obj["topicId"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: return@withContext null
+        val pnum = obj["postNumber"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: 1
+        tid to pnum
     }
 
     /**
-     * 获取楼层编辑历史 (`GET /posts/{postId}/revisions/{rev|latest}.json`)
+     * 获取楼层编辑历史（经统一 Rust `fetch_post_revisions`）
      */
     suspend fun fetchPostRevisions(postId: Int, revision: Int? = null): PostRevisionDetail? = withContext(Dispatchers.IO) {
         if (postId <= 0) return@withContext null
-        val seg = if (revision != null && revision > 0) revision.toString() else "latest"
-        val res = executeHttp(
-            url = "https://linux.do/posts/$postId/revisions/$seg.json",
-            method = "GET",
-            preserveFailure = true
-        ) ?: return@withContext null
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext null
-        runCatching {
-            val obj = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            val bodyChanges = (obj["body_changes"] as? JsonObject)?.let { bc ->
-                bc["inline"]?.jsonPrimitive?.contentOrNull
-                    ?: bc["side_by_side_markdown"]?.jsonPrimitive?.contentOrNull
-                    ?: bc["side_by_side"]?.jsonPrimitive?.contentOrNull
+        val obj = callDiscourse(
+            "fetch_post_revisions",
+            buildJsonObject {
+                put("postId", postId)
+                if (revision != null && revision > 0) put("revision", revision)
             }
-            val titleChanges = (obj["title_changes"] as? JsonObject)?.let { tc ->
-                tc["inline"]?.jsonPrimitive?.contentOrNull
-                    ?: tc["side_by_side"]?.jsonPrimitive?.contentOrNull
-            }
-            val curRev = obj["current_revision"]?.jsonPrimitive?.intOrNull ?: (revision ?: 2)
-            PostRevisionDetail(
-                postId = postId,
-                currentRevision = curRev,
-                previousRevision = obj["previous_revision"]?.jsonPrimitive?.intOrNull,
-                nextRevision = obj["next_revision"]?.jsonPrimitive?.intOrNull,
-                versionCount = obj["version_count"]?.jsonPrimitive?.intOrNull ?: curRev,
-                username = obj["username"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                displayName = obj["display_name"]?.jsonPrimitive?.contentOrNull,
-                avatarTemplate = obj["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                createdAtText = formatRelativeTime(obj["created_at"]?.jsonPrimitive?.contentOrNull),
-                editReason = obj["edit_reason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
-                bodyChangesHtml = bodyChanges,
-                titleChangesHtml = titleChanges
-            )
-        }.getOrNull()
+        ).getOrNull() as? JsonObject ?: return@withContext null
+        val curRev = obj["currentRevision"]?.jsonPrimitive?.intOrNull ?: (revision ?: 2)
+        PostRevisionDetail(
+            postId = postId,
+            currentRevision = curRev,
+            previousRevision = obj["previousRevision"]?.jsonPrimitive?.intOrNull,
+            nextRevision = obj["nextRevision"]?.jsonPrimitive?.intOrNull,
+            versionCount = obj["versionCount"]?.jsonPrimitive?.intOrNull ?: curRev,
+            username = obj["username"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            avatarTemplate = obj["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
+            editReason = obj["editReason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            bodyChangesHtml = obj["bodyChangesHtml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            titleChangesHtml = obj["titleChangesHtml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        )
     }
 
     /**
-     * 查询某楼层的表情表态成员明细 (`GET /discourse-reactions/posts/{postId}/reactions-users.json`)
+     * 查询某楼层的表情表态成员明细（经统一 Rust `fetch_reaction_users`）
      */
     suspend fun fetchReactionUsers(postId: Int, reactionId: String? = null): List<ReactionUserGroup> = withContext(Dispatchers.IO) {
         if (postId <= 0) return@withContext emptyList()
-        val qs = reactionId?.trim()?.takeIf { it.isNotEmpty() }?.let { "?reaction_value=${encodeUrlSegment(it)}" }.orEmpty()
-        val res = executeHttp(
-            url = "https://linux.do/discourse-reactions/posts/$postId/reactions-users.json$qs",
-            method = "GET",
-            preserveFailure = true
-        ) ?: return@withContext emptyList()
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext emptyList()
-        runCatching {
-            val root = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            val arr = root["reaction_users"] as? JsonArray ?: return@runCatching emptyList()
-            arr.mapNotNull { elem ->
-                val g = elem as? JsonObject ?: return@mapNotNull null
-                val gid = g["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val users = (g["users"] as? JsonArray)?.mapNotNull { uElem ->
-                    val u = uElem as? JsonObject ?: return@mapNotNull null
-                    val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    ReactionUserEntry(
-                        username = uname,
-                        displayName = u["name"]?.jsonPrimitive?.contentOrNull,
-                        avatarTemplate = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    )
-                }.orEmpty()
-                ReactionUserGroup(
-                    id = gid,
-                    count = g["count"]?.jsonPrimitive?.intOrNull ?: users.size,
-                    users = users
-                )
+        val root = callDiscourse(
+            "fetch_reaction_users",
+            buildJsonObject {
+                put("postId", postId)
+                reactionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("reactionId", it) }
             }
-        }.getOrDefault(emptyList())
+        ).getOrNull() as? JsonObject ?: return@withContext emptyList()
+        val arr = root["groups"] as? JsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { elem ->
+            val g = elem as? JsonObject ?: return@mapNotNull null
+            val gid = g["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val users = (g["users"] as? JsonArray)?.mapNotNull { uElem ->
+                val u = uElem as? JsonObject ?: return@mapNotNull null
+                val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ReactionUserEntry(
+                    username = uname,
+                    displayName = u["name"]?.jsonPrimitive?.contentOrNull,
+                    avatarTemplate = u["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                )
+            }.orEmpty()
+            ReactionUserGroup(
+                id = gid,
+                count = g["count"]?.jsonPrimitive?.intOrNull ?: users.size,
+                users = users
+            )
+        }
     }
 
     /**
-     * 查询公开投票选项的投票成员列表 (`GET /polls/voters.json`)
+     * 查询公开投票选项的投票成员列表（经统一 Rust `fetch_poll_voters`）
      */
     suspend fun fetchPollVoters(
         postId: Int,
@@ -14550,27 +12513,29 @@ object LinuxDoRepository {
         page: Int = 1
     ): List<PollVoterEntry> = withContext(Dispatchers.IO) {
         if (postId <= 0 || pollName.isBlank() || optionId.isBlank()) return@withContext emptyList()
-        val url = "https://linux.do/polls/voters.json?post_id=$postId&poll_name=${encodeUrlSegment(pollName)}&option_id=${encodeUrlSegment(optionId)}&page=${page.coerceAtLeast(1)}"
-        val res = executeHttp(url = url, method = "GET", preserveFailure = true) ?: return@withContext emptyList()
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext emptyList()
-        runCatching {
-            val root = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            val votersMap = root["voters"] as? JsonObject ?: return@runCatching emptyList()
-            val arr = votersMap[optionId] as? JsonArray ?: votersMap.values.firstOrNull() as? JsonArray ?: return@runCatching emptyList()
-            arr.mapNotNull { elem ->
-                val u = elem as? JsonObject ?: return@mapNotNull null
-                val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                PollVoterEntry(
-                    username = uname,
-                    displayName = u["name"]?.jsonPrimitive?.contentOrNull,
-                    avatarTemplate = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                )
+        val root = callDiscourse(
+            "fetch_poll_voters",
+            buildJsonObject {
+                put("postId", postId)
+                put("pollName", pollName.trim())
+                put("optionId", optionId.trim())
+                put("page", page.coerceAtLeast(1))
             }
-        }.getOrDefault(emptyList())
+        ).getOrNull() as? JsonObject ?: return@withContext emptyList()
+        val arr = root["voters"] as? JsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { elem ->
+            val u = elem as? JsonObject ?: return@mapNotNull null
+            val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PollVoterEntry(
+                username = uname,
+                displayName = u["name"]?.jsonPrimitive?.contentOrNull,
+                avatarTemplate = u["avatarTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            )
+        }
     }
 
     /**
-     * 创建或复用 1:1 聊天频道 (`POST /chat/api/direct-message-channels`)
+     * 创建或复用 1:1 聊天频道（经统一 Rust `open_direct_chat_channel`）
      */
     internal suspend fun openOrCreateDirectChatChannel(targetUsername: String): ChatChannel = withContext(Dispatchers.IO) {
         val clean = targetUsername.trim().removePrefix("@").removePrefix("＠").trim()
@@ -14579,15 +12544,20 @@ object LinuxDoRepository {
         if (selfUser != null && selfUser.username.equals(clean, ignoreCase = true)) {
             throw ApiMutationException("不能向自己发起一对一聊天")
         }
-        val response = executeHttp(
-            url = "https://linux.do/chat/api/direct-message-channels",
-            method = "POST",
-            formParams = mapOf("target_usernames[]" to clean),
-            preserveFailure = true
+        val res = callDiscourse(
+            "open_direct_chat_channel",
+            buildJsonObject {
+                put("targetUsername", clean)
+                selfUser?.username?.takeIf { it.isNotBlank() }?.let { put("selfUsername", it) }
+            }
         )
-        val root = requireMutationObject(response)
+        val root = res.getOrElse { err ->
+            val f = err as? LindoDiscourseClient.DiscourseCallFailure
+            if (f != null && f.isUnauthenticated) onAuthenticationInvalidated?.invoke()
+            throw ApiMutationException(f?.messageZh?.ifBlank { "无法向该用户发起聊天" } ?: (err.message ?: "无法向该用户发起聊天"))
+        } as? JsonObject ?: throw ApiMutationException("无法创建或打开聊天会话")
         val channelObj = root["channel"] as? JsonObject ?: throw ApiMutationException("无法创建或打开聊天会话")
-        val id = channelObj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+        val id = root["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
             ?: throw ApiMutationException("无法获取聊天频道编号")
         val currentUserId = selfUser?.userId ?: 0
         val syntheticRoot = buildJsonObject {
@@ -14628,37 +12598,35 @@ object LinuxDoRepository {
         if (postId <= 0) return@withContext null
         val isUpdate = existingBookmarkId != null && existingBookmarkId > 0
         val resolvedType = if (bookmarkableType.equals("Topic", ignoreCase = true)) "Topic" else "Post"
-        val params = buildMap {
-            put("bookmarkable_id", postId.toString())
-            put("bookmarkable_type", resolvedType)
-            val cleanName = name?.trim().orEmpty()
-            if (cleanName.isNotEmpty() || isUpdate) put("name", cleanName)
-            val cleanReminder = reminderAtIso?.trim().orEmpty()
-            if (cleanReminder.isNotEmpty() || isUpdate) put("reminder_at", cleanReminder)
-            put("auto_delete_preference", "0")
-        }
-        val res = try {
-            executeHttp(
-                url = if (isUpdate) "https://linux.do/bookmarks/$existingBookmarkId.json" else "https://linux.do/bookmarks.json",
-                method = if (isUpdate) "PUT" else "POST",
-                formParams = params,
-                preserveFailure = true
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiMutationException) {
-            recordBooleanMutationError(err.message)
-            return@withContext null
-        } ?: return@withContext null
-        if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext null
-        val savedId = runCatching {
-            val obj = json.parseToJsonElement(res.second.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX)).jsonObject
-            obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: existingBookmarkId
-        }.getOrNull()
-        if (savedId != null && savedId > 0 && topicIdForCache != null && topicIdForCache > 0) {
-            topicBookmarkIdCache[topicIdForCache] = savedId
-        }
-        savedId
+        val res = callDiscourse(
+            "save_bookmark",
+            buildJsonObject {
+                put("bookmarkableId", postId)
+                put("bookmarkableType", resolvedType)
+                if (isUpdate && existingBookmarkId != null) put("existingBookmarkId", existingBookmarkId)
+                put("name", name?.trim().orEmpty())
+                reminderAtIso?.trim()?.let { put("reminderAt", it) }
+                put("autoDeletePreference", 0)
+                put("includeEmptyName", isUpdate)
+            }
+        )
+        res.fold(
+            onSuccess = { el ->
+                val obj = el as? JsonObject
+                val savedId = obj?.get("id")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: existingBookmarkId
+                if (savedId != null && savedId > 0 && topicIdForCache != null && topicIdForCache > 0) {
+                    topicBookmarkIdCache[topicIdForCache] = savedId
+                }
+                savedId
+            },
+            onFailure = { err ->
+                val f = err as? LindoDiscourseClient.DiscourseCallFailure
+                if (f != null && !f.isChallenge) {
+                    recordBooleanMutationError(f.messageZh)
+                }
+                null
+            }
+        )
     }
 
     suspend fun deleteBookmarkById(bookmarkId: Int): Boolean = withContext(Dispatchers.IO) {
@@ -14667,35 +12635,47 @@ object LinuxDoRepository {
     }
 
     /**
-     * 邀请成员加入当前私信会话 (`POST /t/{topicId}/invite.json`)
+     * 邀请成员加入当前私信会话（经统一 Rust `invite_pm_user` 状态机）
      */
     suspend fun inviteUserToPm(topicId: Int, username: String): Boolean = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
         if (topicId <= 0 || clean.isEmpty()) return@withContext false
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/t/$topicId/invite.json",
-                method = "POST",
-                formParams = mapOf("user" to clean),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse(
+            "invite_pm_user",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("username", clean)
+            }
+        )
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     /**
-     * 从私信会话移除参与者 (`PUT /t/{topicId}/remove-allowed-user.json`)
+     * 从私信会话移除参与者（经统一 Rust `remove_pm_user` 状态机）
      */
     suspend fun removeUserFromPm(topicId: Int, username: String): Boolean = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
         if (topicId <= 0 || clean.isEmpty()) return@withContext false
-        executeBooleanMutation {
-            executeHttp(
-                url = "https://linux.do/t/$topicId/remove-allowed-user.json",
-                method = "PUT",
-                formParams = mapOf("username" to clean),
-                preserveFailure = true
-            )
-        }
+        val res = callDiscourse(
+            "remove_pm_user",
+            buildJsonObject {
+                put("topicId", topicId)
+                put("username", clean)
+            }
+        )
+        res.fold(
+            onSuccess = {
+                recordBooleanMutationError(null)
+                true
+            },
+            onFailure = { recordDiscourseBooleanFailure(it) }
+        )
     }
 
     internal fun completeQrLogin(otp: String) {

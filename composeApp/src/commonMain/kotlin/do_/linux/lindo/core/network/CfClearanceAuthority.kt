@@ -54,27 +54,27 @@ object CfClearanceAuthority {
     fun snapshot(nowMs: Long = System.currentTimeMillis()): Snapshot {
         val s = snap(nowMs)
         return Snapshot(
-            incumbent = s["incumbent"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
-            challenged = s["challenged"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
-            updatedAtEpochMs = s["updatedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-            totalRotations = s["totalRotations"]?.jsonPrimitive?.intOrNull ?: 0,
-            hasHealthyIncumbent = s["hasHealthyIncumbent"]?.jsonPrimitive?.booleanOrNull ?: false,
-            ageSecs = s["ageSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull,
-            freshVerifyRotatedAgeSecs = s["freshVerifyRotatedAgeSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
+            incumbent = (s["incumbent"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull,
+            challenged = (s["challenged"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull,
+            updatedAtEpochMs = (s["updatedAtEpochMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            totalRotations = (s["totalRotations"] as? JsonPrimitive)?.intOrNull ?: 0,
+            hasHealthyIncumbent = (s["hasHealthyIncumbent"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            ageSecs = (s["ageSecs"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.longOrNull,
+            freshVerifyRotatedAgeSecs = (s["freshVerifyRotatedAgeSecs"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.longOrNull
         )
     }
 
     val incumbent: String?
-        get() = snap()["incumbent"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        get() = (snap()["incumbent"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
 
     val challenged: String?
-        get() = snap()["challenged"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        get() = (snap()["challenged"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
 
     val updatedAtEpochMs: Long
-        get() = snap()["updatedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L
+        get() = (snap()["updatedAtEpochMs"] as? JsonPrimitive)?.longOrNull ?: 0L
 
     val totalRotations: Int
-        get() = snap()["totalRotations"]?.jsonPrimitive?.intOrNull ?: 0
+        get() = (snap()["totalRotations"] as? JsonPrimitive)?.intOrNull ?: 0
 
     fun isChallenged(value: String?): Boolean {
         val clean = value?.trim().orEmpty()
@@ -105,10 +105,10 @@ object CfClearanceAuthority {
     }
 
     fun hasHealthyIncumbent(): Boolean =
-        snap()["hasHealthyIncumbent"]?.jsonPrimitive?.booleanOrNull ?: false
+        (snap()["hasHealthyIncumbent"] as? JsonPrimitive)?.booleanOrNull ?: false
 
     fun ageSecs(nowMs: Long = System.currentTimeMillis()): Long? =
-        snap(nowMs)["ageSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
+        (snap(nowMs)["ageSecs"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.longOrNull
 
     fun confirmHealthy(value: String?, nowMs: Long = System.currentTimeMillis()) {
         val clean = value?.trim().orEmpty()
@@ -167,7 +167,7 @@ object CfClearanceAuthority {
     }
 
     fun freshVerifyRotatedAgeSecs(nowMs: Long = System.currentTimeMillis()): Long? =
-        snap(nowMs)["freshVerifyRotatedAgeSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
+        (snap(nowMs)["freshVerifyRotatedAgeSecs"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.longOrNull
 
     fun noteChallenged(carriedValue: String? = null, soft429: Boolean = false) {
         if (!NativeLindoCoreBridge.loaded) return
@@ -279,9 +279,12 @@ object CfClearanceAuthority {
             )
         }.getOrNull()
         if (res == null || !res.containsKey("winner")) {
-            return observedValues.lastOrNull { it.isNotBlank() }?.trim()
+            return observedValues.lastOrNull {
+                val t = it.trim()
+                t.isNotEmpty() && !isChallenged(t)
+            }?.trim()
         }
-        return res["winner"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        return (res["winner"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
     }
 
     fun selectWinner(

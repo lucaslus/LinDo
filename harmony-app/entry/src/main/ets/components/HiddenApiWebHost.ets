@@ -386,7 +386,9 @@ export struct HiddenApiWebHost {
           .onRenderExited(() => {
             DiagnosticLogger.warn('NETWORK', 'ApiBridge', 'Hidden ArkWeb render process exited; aborting pending & reloading origin');
             this.pageEpoch += 1;
-            HarmonyLindoWebViewHost.shared().noteRenderExited();
+            const willAutoRecover: boolean =
+              this.bridge.isAppInForeground() || HarmonyLindoWebViewHost.shared().isCoreExclusiveActive();
+            HarmonyLindoWebViewHost.shared().noteRenderExited(willAutoRecover);
             this.bridge.onRendererExit(this.controller);
           })
 

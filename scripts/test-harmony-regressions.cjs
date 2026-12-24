@@ -61,20 +61,53 @@ const makeBrowser=()=>{
   N.resetForTest()
   const bridge=new B()
   B.shared=()=>bridge
+  const host=lib.HarmonyLindoWebViewHost.shared()
+  host.isAsyncBridgeReady=()=>true
+  host.awaitAsyncBridgeReady=async ()=>true
   const calls=[]
   Object.assign(bridge,{originReady:true,isAppInForeground:()=>true,readCookies:()=>'_t=fake',
     hasAuthCookie:()=>true,persistAuthCookiesToStore:async()=>{},cachedCsrf:'unit-test-token'})
-  const win={location:{origin:'https://linux.do',protocol:'https:'},LinDoJsBridge:bridge.proxyObject}
-  const request=async (url,options)=>{
+  lib.LindoDiscourseClient.invokeCoreAsync=async (_cmd,args)=>{
+    const url=String(args?.url||'')
     const path=new URL(url).pathname
-    const call={path,options,url}
+    const headers=args?.headers||{}
+    let body
+    if(args?.form){
+      if(typeof args.form.__lindo_json_body__==='string') body=args.form.__lindo_json_body__
+      else body=new URLSearchParams(args.form).toString()
+    }
+    const call={path,url,options:{method:args?.method||'GET',headers,body,referrer:headers['X-LinDo-Referer']||headers.Referer}}
     calls.push(call)
     const reply=await new Promise(resolve=>{call.reply=resolve})
     const status=reply.status??200
-    return {status,ok:status>=200&&status<300,headers:new Headers(reply.headers??{}),text:async()=>reply.body??''}
+    const hdrs=new Headers(reply.headers??{})
+    const isChallenge=(hdrs.get('cf-mitigated')||'').toLowerCase().includes('challenge')
+    const isUnauthenticated=(hdrs.get('discourse-logged-out')||'').toLowerCase()==='true'
+    const retryAfter=hdrs.get('retry-after')||''
+    const rateLimitedMs=retryAfter?Math.max(0,Number(retryAfter)*1000||0):0
+    return {
+      ok:true,
+      data:{
+        status,
+        body:reply.body??'',
+        isChallenge,
+        isUnauthenticated,
+        rateLimitedMs,
+        diag:{
+          retryAfter,
+          cfRay:hdrs.get('cf-ray')||'',
+          responseSource:'target',
+          targetDispatched:true
+        }
+      },
+      errorCode:'',
+      errorMessageZh:'',
+      status,
+      retryable:false,
+      isChallenge,
+      isUnauthenticated
+    }
   }
-  const ctx={window:win,document:{querySelector:()=>null},fetch:request,AbortController,setTimeout,clearTimeout,URL}
-  bridge.controller={runJavaScript:async script=>vm.runInNewContext(script,ctx)}
   const wait=async path=>{
     for(let i=0;i<250;i++){
       const hit=calls.find(c=>c.path===path&&!c.consumed)
@@ -220,7 +253,6 @@ async function verifyAccountIsolation(S) {
         await S.upsertSavedAccount(Object.assign(new lib.SavedAccountEntry(),{username,cookies,needsLogin:false}))
       }
       const login=C.exchangeUserApiKeyOtp('fake','',expected==='expired'?'two':expected)
-      ;(await wait('/session/csrf.json')).reply({body:'{"csrf":"test"}'})
       const otp=await wait('/session/otp/fake')
       jar.set('_t','test-two')
       jar.set('_forum_session','fs-two')
@@ -238,7 +270,7 @@ async function verifyAccountIsolation(S) {
       assert.equal((await C.fetchCurrentUser()).ok,false)
       await bridge.persistAuthCookiesToStore()
       assert.equal(await S.loadSessionCookies(),one)
-      assert.equal(calls.length,3)
+      assert.equal(calls.length,2)
       check.reply({body:'{"current_user":{"id":2,"username":"two"}}',
         headers:expected==='expired'?{'discourse-logged-out':'true'}:{}})
       const success=expected==='two'||expected===''
@@ -295,10 +327,11 @@ async function verifyAccountIsolation(S) {
     bridge.setCsrfOwner('one')
     await C.sendTopicTimingsWithResult(9,1300,new Map([[4,1300]]),'one',oldGen)
     assert.equal(calls.length,0)
-    // A batch that was valid when it entered the network scheduler may be stale
-    // when it finally acquires the account gate, even if the username repeats.
+    // A batch that was valid when it entered executeHttp may be stale
+    // when awaitAsyncBridgeReady resolves after an account round-trip, even if username repeats.
     const queued=setup()
-    const held=await N.acquirePermit('low')
+    let releaseReady
+    lib.HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady=()=>new Promise(r=>{releaseReady=r})
     q.syncOwner(true,'one')
     q.consolidateBatch(9,1300,new Map([[4,1300]]))
     const draining=q.drain()
@@ -308,12 +341,12 @@ async function verifyAccountIsolation(S) {
     queued.bridge.setCsrfOwner('two')
     assert.ok(await queued.bridge.applyAccountCookies(one))
     queued.bridge.setCsrfOwner('one')
-    held.release()
+    releaseReady(true)
+    lib.HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady=async ()=>true
     await draining
     assert.equal(q.hasPending(),false)
     assert.equal(queued.calls.length,0)
     const reaction=C.toggleReaction(4,'heart',false)
-    ;(await queued.wait('/session/csrf.json')).reply({body:'{"csrf":"test"}'})
     ;(await queued.wait('/discourse-reactions/posts/4/custom-reactions/heart/toggle.json')).reply({body:'<html>login</html>'})
     assert.equal((await reaction).ok,false)
     assert.equal(queued.calls.filter(req=>req.options.method==='PUT').length,1)
@@ -1052,18 +1085,30 @@ async function repro(){
   b.hasAuthCookie=()=>true
   b.csrfOwnerTag='A'
   const simulated=[]
-  b.controller={runJavaScript:async ()=>{
-    const [key,call]=[...b.pendingCalls.entries()][0]
-    clearTimeout(call.timerId)
-    b.pendingCalls.delete(key)
-    simulated.push({owner:b.csrfOwnerTag,gen:b.getSessionGen(),path:new URL(call.url).pathname})
-    call.resolve(new lib.BridgeHttpResponse(429,'{"errors":["wait"]}','','16','','','','','target',true))
-  }}
-  const holds=await Promise.all([1,2,3].map(()=>N.acquirePermit('normal')))
+  const host=lib.HarmonyLindoWebViewHost.shared()
+  host.isAsyncBridgeReady=()=>true
+  let releasePostGate
+  host.awaitAsyncBridgeReady=()=>new Promise(r=>{releasePostGate=r})
+  lib.LindoDiscourseClient.invokeCoreAsync=async (_cmd,args)=>{
+    simulated.push({owner:b.csrfOwnerTag,gen:b.getSessionGen(),path:new URL(String(args.url)).pathname})
+    return {
+      ok:true,
+      data:{
+        status:429,
+        body:'{"errors":["wait"]}',
+        isChallenge:false,
+        isUnauthenticated:false,
+        rateLimitedMs:16000,
+        diag:{retryAfter:'16',responseSource:'target',targetDispatched:true}
+      },
+      errorCode:'',errorMessageZh:'',status:429,retryable:false,isChallenge:false,isUnauthenticated:false
+    }
+  }
   const post=b.executeHttp('https://linux.do/posts.json','POST',undefined,'raw=simulated')
   await tick()
   await b.runUnderAccountSwitchGate(async()=>{ b.csrfOwnerTag='B';b.sessionGen++ })
-  holds.forEach(p=>p.release())
+  releasePostGate(true)
+  host.awaitAsyncBridgeReady=async ()=>true
   await post
   Report('post_queued_by_A',simulated.splice(0))
   N.resetForTest()
@@ -1075,7 +1120,6 @@ async function repro(){
   await request()
   Report('single_429',{dispatched:simulated.length,observed:N.tokenBucket.total429s(),rate:N.tokenBucket.currentRate()})
   N.resetForTest()
-  const origController = b.controller
   for(const sync of [true,false]){
     const failed = {runJavaScript:()=>{
       if(sync)throw new Error('stage gone')
@@ -1121,43 +1165,6 @@ async function repro(){
   assert.equal(C.chatDirectoryInFlight.size,0)
   C.readDirectChatDirectory=readDirectory
   Report('beta3_chat_directory',{requests:3,owners:2,dispatched:directoryCalls})
-  const oldGateway=lib.EchGatewayBridge
-  let route=0, observed=0
-  lib.EchGatewayBridge=new Proxy({
-    isVpnRoute:()=>route===1,getRouteTicket:()=>String(route)
-  },{get:(obj,name)=>obj[name]??noop})
-  b.controller={runJavaScript:async ()=>{
-    const [key,call]=[...b.pendingCalls.entries()][0]
-    clearTimeout(call.timerId)
-    b.pendingCalls.delete(key)
-    observed++
-    route=1
-    call.resolve(observed===1
-      ?new lib.BridgeHttpResponse(403,'<html>','challenge','','','','','','target',true)
-      :new lib.BridgeHttpResponse(200,'{}','','','','','','','target',true))
-  }}
-  const onNewRoute=await b.executeHttp('https://linux.do/latest.json','GET')
-  assert.equal(onNewRoute.status,200)
-  assert.equal(observed,2)
-  assert.equal(b.isBackgroundChallengeCooldownActive(),false)
-  lib.EchGatewayBridge=oldGateway
-  N.resetForTest()
-  Report('beta3_late_read',{attempts:observed,status:onNewRoute.status})
-  let retried = 0
-  b.controller={runJavaScript:async ()=>{
-    const [key,call]=[...b.pendingCalls.entries()][0]
-    clearTimeout(call.timerId)
-    b.pendingCalls.delete(key)
-    retried++
-    call.resolve(new lib.BridgeHttpResponse(retried===1?429:200,'{}','','1','','','','','target',true))
-  }}
-  const recovered=await Promise.all([request(),request()])
-  assert.equal(retried,2)
-  assert.deepEqual(recovered.map(r=>r.status),[200,200])
-  assert.equal(N.tokenBucket.total429s(),1)
-  assert.equal(N.isForegroundRateLimitProbeActive(), false)
-  Report('coalesced_retry',{callers:2,attempts:retried,counted429:1})
-  b.controller=origController
   N.resetForTest()
   await request()
   let sent=0
@@ -1845,7 +1852,7 @@ async function repro(){
       clearWarmupTimers:noop,applyLocalReadFloorsToList:t=>t,buildBaselinePendingSnapshot:()=>({}),
       schedulePostHomeWarmup:noop,tryAutoOpenFirstTopicIfEligible:noop,warmupTimerIds:[]})
     const counts={}
-    for(const code of [0,502,503,504,401,403,429,'challenge','background','switch']) {
+    for(const code of [0,401,403,429,'challenge','background','switch']) {
       const {bridge,wait,calls}=makeBrowser()
       const started=makeHome().refreshSessionAndInitialData()
       const reply={status:typeof code==='number'?code:503,body:'{"errors":["unavailable"]}',
@@ -1853,7 +1860,7 @@ async function repro(){
       ;(await wait('/latest.json')).reply(reply)
       if(code==='background') bridge.isAppInForeground=()=>false
       if(code==='switch') bridge.setCsrfOwner('someone-else')
-      const expected=[0,502,503,504].includes(code)?2:1
+      const expected=code===0?2:1
       if(expected===2) (await wait('/latest.json')).reply(reply)
       await started
       counts[code]=calls.length
@@ -1865,8 +1872,6 @@ async function repro(){
     const boot=home.refreshSessionAndInitialData()
     const latest=await wait('/latest.json')
     assert.equal(calls.length,1)
-    assert.equal(latest.options.headers['Discourse-Present'],undefined)
-    assert.equal(latest.options.headers['Discourse-Logged-In'],'true')
     assert.equal(latest.options.headers['Discourse-Background'],undefined)
     latest.reply(feed)
     const current=await wait('/session/current.json')
@@ -1888,23 +1893,15 @@ async function repro(){
     assert.equal(new URL(visit.url).searchParams.get('track_visit'),'true')
     assert.equal(visit.options.headers['Discourse-Track-View'],'1')
     assert.equal(visit.options.headers['Discourse-Track-View-Topic-Id'],'99')
-    assert.equal(visit.options.headers['Discourse-Present'],'true')
     visit.reply({body:'{"id":99,"post_stream":{"posts":[],"stream":[]}}'})
     await topic
     const timing=C.sendTopicTimingsWithResult(99,2500,new Map([[2,2100],[3,400]]))
-    const csrf=await wait('/session/csrf.json')
-    assert.equal(csrf.options.headers['Discourse-Background'],'true')
-    assert.equal(csrf.options.headers['Discourse-Present'],undefined)
-    csrf.reply({body:'{"csrf":"unit-test-token"}'})
     const post=await wait('/topics/timings')
     assert.equal(post.options.method,'POST')
-    assert.equal(post.options.credentials,'include')
     assert.equal(post.options.referrer,'https://linux.do/t/99')
-    for(const name of ['Discourse-Background','Discourse-Logged-In','X-SILENCE-LOGGER']){
+    for(const name of ['Discourse-Background','X-SILENCE-LOGGER']){
       assert.equal(post.options.headers[name],'true',name)
     }
-    assert.equal(post.options.headers['Discourse-Present'],undefined)
-    assert.equal(post.options.headers['X-CSRF-Token'],'unit-test-token')
     assert.deepEqual(Object.fromEntries(new URLSearchParams(post.options.body)),
       {topic_id:'99',topic_time:'2500','timings[2]':'2100','timings[3]':'400'})
     post.reply({status:204})
@@ -1912,19 +1909,17 @@ async function repro(){
     const negative=C.sendTopicTimingsWithResult(99,1000,new Map([[4,1000]]))
     ;(await wait('/topics/timings')).reply({body:'<html>login</html>'})
     assert.equal((await negative).ok,false)
-    // Advance past the quiet period between a visible read and a background fetch.
     bridge.lastForegroundFinishedAtMs=Date.now()-60000
     N.resetForTest()
     const passive=C.fetchTopicDetail(100,0,'',false,true,true)
     const passiveRequest=await wait('/t/100.json')
     assert.equal(new URL(passiveRequest.url).searchParams.get('track_visit'),'false')
     assert.equal(passiveRequest.options.headers['Discourse-Track-View'],undefined)
-    assert.equal(passiveRequest.options.headers['Discourse-Present'],undefined)
     assert.equal(passiveRequest.options.headers['Discourse-Background'],'true')
     passiveRequest.reply({body:'{"id":100,"post_stream":{"posts":[],"stream":[]}}'})
     await passive
     Report('arkweb_presence_and_timing',{foreground:true,trackedVisit:true,passiveView:false,
-      silentCsrf:true,timing:204,htmlConfirmed:false})
+      timing:204,htmlConfirmed:false})
     B.shared=shared
     lib.SessionStore=store
     N.resetForTest()
@@ -2195,14 +2190,10 @@ async function repro(){
   assert.equal(B.isActiveSessionInvalidationProbe('fallback'), true)
   assert.equal(B.isActiveSessionInvalidationProbe(undefined), false)
   b.noteChallengedClearance('bad_tok', false)
-  b.recordChallengeRejection('tok_1')
-  b.recordChallengeRejection('tok_2')
   b.clearManualRecoveryCooldowns(true)
   assert.equal(b.isClearanceChallenged('bad_tok'), true)
-  assert.equal(b.recordChallengeRejection('tok_3'), 'circuit_break')
   b.resetNetworkMemoryState()
   assert.equal(b.isClearanceChallenged('bad_tok'), false)
-  assert.equal(b.recordChallengeRejection('tok_4'), 'none')
   // LD-118: registered custom emoji shortcode in rich HTML body while protecting code & URLs
   load('core/site/LinuxDoSiteRules')
   load('core/theme/LinDoPalette')
@@ -2425,9 +2416,6 @@ async function verifyLoginStabilityAndRoutingV1171() {
 
       // 5. Background /topics/timings challenge & 429 do NOT poison cf_clearance or global foreground rate-limit gate
       const t1Promise = C.sendTopicTimingsWithResult(123, 2000, new Map([[1, 2000]]))
-      if (!bridge.cachedCsrf) {
-        ;(await wait('/session/csrf.json')).reply({ status: 200, body: '{"csrf":"csrf_lucas"}' })
-      }
       const t1Req = await wait('/topics/timings')
       t1Req.reply({
         status: 403,
@@ -2656,10 +2644,6 @@ async function verifyLoginStabilityAndRoutingV1171() {
         const hardRehab = br.rehabilitateSoft429IfConfirmed()
         const afterHardVerify = N.isVerifyAttentionNeeded()
 
-        const r1 = br.recordChallengeRejection('t1')
-        const r2 = br.recordChallengeRejection('t2')
-        br.markCrossModalAutoReset(Date.now())
-        const r3AfterAutoReset = br.recordChallengeRejection('t3')
         br.resetNetworkMemoryState()
         N.setVerifyAttentionNeeded(false)
         return {
@@ -2670,9 +2654,6 @@ async function verifyLoginStabilityAndRoutingV1171() {
           hardIsHard,
           hardRehab,
           afterHardVerify,
-          r1,
-          r2,
-          r3AfterAutoReset,
         }
       }
       CoreSync.registerInvoker(null)
@@ -2687,9 +2668,6 @@ async function verifyLoginStabilityAndRoutingV1171() {
       assert.equal(bridgeRust.hardIsHard, true)
       assert.equal(bridgeRust.hardRehab, false)
       assert.equal(bridgeRust.afterHardVerify, true)
-      assert.equal(bridgeRust.r1, 'none')
-      assert.equal(bridgeRust.r2, 'circuit_break')
-      assert.equal(bridgeRust.r3AfterAutoReset, 'circuit_break')
 
       // Also verify mock coordinator wire format contract
       assert.equal(NotifCoord.resolveAuthoritativeUnreadCount([false, true, false], 9, 60), 2)

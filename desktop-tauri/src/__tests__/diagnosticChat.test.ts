@@ -34,7 +34,10 @@ beforeEach(() => {
   invoke.mockReset().mockImplementation(async (cmd, payload) => {
     if (cmd === "get_diag_runtime_snapshot") return {sessionGeneration: 19};
     if (cmd === "export_diagnostic_log") return "some.log";
-    if (cmd === "site_request") return ok(payload.url.endsWith("/direct-message-channels") ? {channel:chat} : {message_id:20});
+    if (cmd === "discourse_call") {
+      if (payload.op === "open_direct_chat_channel") return { id: chat.id, channel: chat };
+      if (payload.op === "send_chat_message") return { messageId: 20 };
+    }
     if (cmd === "site_upload") return ok({id:17, url:"https://linux.do/uploads/default/x.txt", original_filename:"log.txt"});
     throw new Error("Unexpected command");
   });
@@ -67,6 +70,7 @@ it("preselects sharing, honours opt-out and hides sharing for guests and placeho
     expect(checkbox()).toBeNull();
     await click("取消");
   }
+  expect(args("discourse_call")).toHaveLength(0);
   expect(args("site_request")).toHaveLength(0);
 });
 it.each(["alice", "Jedilus"])("shares the redacted file only after confirmation from %s and opens the verified chat", async (user) => {
@@ -80,28 +84,33 @@ it.each(["alice", "Jedilus"])("shares the redacted file only after confirmation 
   expect(report).not.toContain("do-not-share");
   expect(args("site_upload")).toHaveLength(1);
   expect(Buffer.from(args("site_upload")[0].dataBase64, "base64").toString()).toBe(report);
-  expect(args("site_request").map(p => p.url)).toEqual([
-    "https://linux.do/chat/api/direct-message-channels", "https://linux.do/chat/42.json"
+  expect(args("discourse_call").map(p => p.op)).toEqual([
+    "open_direct_chat_channel", "send_chat_message"
   ]);
-  expect(args("site_request")[0].form).toEqual({"target_usernames[]":"jedilus"});
-  expect(args("site_request")[1].form["upload_ids[]"]).toBe("17");
-  for (const p of [...args("site_request"), ...args("site_upload")]) {
+  expect(args("discourse_call")[0].params.targetUsername).toBe("jedilus");
+  expect(args("discourse_call")[1].params).toMatchObject({ channelId: 42, uploadId: 17 });
+  for (const p of args("discourse_call")) {
+    expect(p.params.expectedSession).toEqual({username:user, generation:19});
+  }
+  for (const p of args("site_upload")) {
     expect(p.expectedSession).toEqual({username:user, generation:19});
   }
   expect(opened).toHaveBeenCalledExactlyOnceWith(42);
 });
 it.each([
-  [ok({channel:{...chat, chatable:{group:false, users:[]}}}), "已导出，未发送"],
-  [ok({channel:{...chat, chatable_type:"Category"}}), "已导出，未发送"],
-  [ok({channel:{...chat, chatable:{group:true, users:[{username:"jedilus"}]}}}), "已导出，未发送"],
-  [ok({channel:{...chat, chatable:{group:false, users:[{username:"other"}]}}}), "已导出，未发送"],
-  [{status:429, isChallenge:true, body:"Just a moment..."}, "已导出，需完成站点验证后再发送"]
-])("does not upload to unverified chats or retry challenges and reports accurate status %#", async (response, expectedNotice) => {
+  [{ id: 42, channel: { ...chat, chatable: { group: false, users: [] } } }, false, "已导出，未发送"],
+  [{ id: 42, channel: { ...chat, chatable_type: "Category" } }, false, "已导出，未发送"],
+  [{ id: 42, channel: { ...chat, chatable: { group: true, users: [{ username: "jedilus" }] } } }, false, "已导出，未发送"],
+  [{ id: 42, channel: { ...chat, chatable: { group: false, users: [{ username: "other" }] } } }, false, "已导出，未发送"],
+  [JSON.stringify({ code: "rate_limited", messageZh: "请求过于频繁，请稍后重试", status: 429, retryable: true, isChallenge: true, isChallenge429: true, isUnauthenticated: false }), true, "已导出，需完成站点验证后再发送"]
+])("does not upload to unverified chats or retry challenges and reports accurate status %#", async (response, shouldReject, expectedNotice) => {
   render();
   await click("导出日志");
-  invoke.mockResolvedValueOnce({sessionGeneration:19}).mockResolvedValueOnce("file.log").mockResolvedValueOnce(response);
+  invoke.mockResolvedValueOnce({sessionGeneration:19}).mockResolvedValueOnce("file.log");
+  if (shouldReject) invoke.mockRejectedValueOnce(response);
+  else invoke.mockResolvedValueOnce(response);
   await click("导出并发送");
-  expect(args("site_request")).toHaveLength(1);
+  expect(args("discourse_call")).toHaveLength(1);
   expect(args("site_upload")).toHaveLength(0);
   expect(opened).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain(expectedNotice);
@@ -119,16 +128,31 @@ it("distinguishes account switch, missing snapshot and unconfirmed message deliv
 
   await click("导出日志");
   invoke.mockResolvedValueOnce({sessionGeneration:19}).mockResolvedValueOnce("file.log")
-    .mockRejectedValueOnce("账号已切换，发送已取消");
+    .mockRejectedValueOnce(JSON.stringify({
+      code: "transport_error",
+      messageZh: "账号已切换，发送已取消",
+      status: 0,
+      retryable: false,
+      isChallenge: false,
+      isUnauthenticated: false,
+      rawError: "账号已切换，发送已取消",
+    }));
   await click("导出并发送");
   expect(document.body.textContent).toContain("已导出，账号已切换");
   expect(document.body.textContent).not.toContain("请查看聊天");
 
   await click("导出日志");
   invoke.mockResolvedValueOnce({sessionGeneration:19}).mockResolvedValueOnce("file.log")
-    .mockResolvedValueOnce(ok({channel:chat}))
+    .mockResolvedValueOnce({ id: chat.id, channel: chat })
     .mockResolvedValueOnce(ok({id:17, url:"https://linux.do/uploads/default/x.txt"}))
-    .mockResolvedValueOnce({status:502, body:"Bad Gateway"});
+    .mockRejectedValueOnce(JSON.stringify({
+      code: "transient",
+      messageZh: "发送聊天消息失败",
+      status: 502,
+      retryable: false,
+      isChallenge: false,
+      isUnauthenticated: false,
+    }));
   await click("导出并发送");
   expect(document.body.textContent).toContain("已导出，发送未确认，请查看聊天");
 });
@@ -138,6 +162,7 @@ it("never starts chat after a failed save", async () => {
   await click("导出日志");
   invoke.mockResolvedValueOnce({sessionGeneration:19}).mockRejectedValueOnce(new Error("disk full"));
   await click("导出并发送");
+  expect(args("discourse_call")).toHaveLength(0);
   expect(args("site_request")).toHaveLength(0);
   expect(args("site_upload")).toHaveLength(0);
   expect(opened).not.toHaveBeenCalled();
@@ -146,13 +171,21 @@ it("never retries a challenged write, even on a double click", async () => {
   render();
   await click("导出日志");
   invoke.mockResolvedValueOnce({sessionGeneration:19}).mockResolvedValueOnce("file.log")
-    .mockResolvedValueOnce(ok({channel:chat})).mockResolvedValueOnce(ok({id:17, url:"https://linux.do/uploads/default/x.txt"}))
-    .mockResolvedValueOnce({status:429, isChallenge:true, body:"Just a moment..."});
+    .mockResolvedValueOnce({ id: chat.id, channel: chat }).mockResolvedValueOnce(ok({id:17, url:"https://linux.do/uploads/default/x.txt"}))
+    .mockRejectedValueOnce(JSON.stringify({
+      code: "rate_limited",
+      messageZh: "请求过于频繁，请稍后重试",
+      status: 429,
+      retryable: true,
+      isChallenge: true,
+      isChallenge429: true,
+      isUnauthenticated: false,
+    }));
   const send = [...document.querySelectorAll("button")].find(el => el.textContent === "导出并发送")!;
   await act(async () => {send.click(); send.click();});
   expect(args("export_diagnostic_log")).toHaveLength(1);
   expect(args("site_upload")).toHaveLength(1);
-  expect(args("site_request").filter(call => call.url.endsWith("/42.json"))).toHaveLength(1);
+  expect(args("discourse_call").filter(call => call.op === "send_chat_message")).toHaveLength(1);
   expect(opened).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("已导出，需完成站点验证后再发送");
   expect(document.body.textContent).not.toContain("请查看聊天");

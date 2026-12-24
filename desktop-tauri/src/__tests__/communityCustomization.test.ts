@@ -31,24 +31,40 @@ it("applies customization immediately, drops background tabs on disable, and rel
   });
   let saved: UserPreferences | undefined;
   let topicReads = 0;
-  const topics = [{id: 711, title: "话题甲"}, {id: 712, title: "话题乙"}];
+  const topics = [
+    { id: 711, title: "话题甲", slug: "topic-711", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 712, title: "话题乙", slug: "topic-712", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+  ];
   mockWindows("main");
   mockIPC((command, args: any) => {
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true, state: {
       currentUser: { username: "reader", userId: 7 }, preferences: saved,
     } };
     if (command === "save_preferences") { saved = args.preferences; return; }
-    if (command === "site_request") {
-      const path = new URL(args.url).pathname;
-      const topic = topics.find(t => path.startsWith("/t/" + t.id));
-      if (topic) topicReads++;
-      const body = path === "/latest.json" ? {topic_list: {topics}} : topic ? {
-        ...topic, posts_count: 1, post_stream: {stream: [topic.id], posts: [
-          {id: topic.id, post_number: 1, username: "reader", cooked: "<p>正文</p>"},
-        ]},
-      } : {};
-      return {status: 200, body: JSON.stringify(body)};
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") return { topics, hasMore: false };
+      if (op === "fetch_topic_detail") {
+        const topic = topics.find(t => t.id === Number(args?.params?.topicId));
+        if (topic) {
+          topicReads++;
+          return {
+            id: topic.id,
+            title: topic.title,
+            postsCount: 1,
+            highestPostNumber: 1,
+            stream: [topic.id],
+            posts: [{ id: topic.id, topicId: topic.id, postNumber: 1, username: "reader", cooked: "<p>正文</p>" }],
+          };
+        }
+        return {};
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
     }
+    if (command === "site_request") return { status: 200, body: "{}" };
     return {};
   }, { shouldMockEvents: true });
   const el = document.body.appendChild(document.createElement("div"));
@@ -204,9 +220,9 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("innerWidth", 1200);
   const topics = [
-    { id: 901, title: "置顶公告", pinned: true },
-    { id: 902, title: "第一篇普通话题" },
-    { id: 903, title: "另一篇话题" },
+    { id: 901, title: "置顶公告", slug: "topic-901", pinned: true, postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 902, title: "第一篇普通话题", slug: "topic-902", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 903, title: "另一篇话题", slug: "topic-903", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
   ];
   let preferences: UserPreferences | undefined;
   const detailRequests: number[] = [];
@@ -216,17 +232,34 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true,
       state: { currentUser: { username: "reader", userId: 7 }, preferences } };
     if (command === "save_preferences") { preferences = args.preferences; return; }
-    if (command !== "site_request") return {};
-    const path = new URL(args.url).pathname;
-    if (path === "/latest.json") feedReads++;
-    const topic = topics.find(t => path === `/t/${t.id}.json`);
-    if (topic) detailRequests.push(topic.id);
-    const body = path === "/latest.json" ? { topic_list: { topics } } : topic ? {
-      ...topic, posts_count: 1, post_stream: { stream: [topic.id], posts: [
-        { id: topic.id, post_number: 1, username: "reader", cooked: "<p>正文</p>" },
-      ] },
-    } : {};
-    return {status: 200, body: JSON.stringify(body)};
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") {
+        if (args?.params?.sort === "latest") feedReads++;
+        return { topics, hasMore: false };
+      }
+      if (op === "fetch_topic_detail") {
+        const topic = topics.find(t => t.id === Number(args?.params?.topicId));
+        if (topic) {
+          detailRequests.push(topic.id);
+          return {
+            id: topic.id,
+            title: topic.title,
+            postsCount: 1,
+            highestPostNumber: 1,
+            stream: [topic.id],
+            posts: [{ id: topic.id, topicId: topic.id, postNumber: 1, username: "reader", cooked: "<p>正文</p>" }],
+          };
+        }
+        return {};
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
+    }
+    if (command === "site_request") return { status: 200, body: "{}" };
+    return {};
   }, { shouldMockEvents: true });
   const el = document.body.appendChild(document.createElement("div"));
   let root = createRoot(el);
@@ -329,13 +362,30 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
       saved = args.preferences;
       return;
     }
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") {
+        return {
+          topics: [{
+            id: 801,
+            title: "热门示例话题",
+            slug: "hot-801",
+            postsCount: 10,
+            highestPostNumber: 10,
+            views: 500,
+            originalPoster: { userId: 7, username: "reader", avatarTemplate: "" },
+          }],
+          hasMore: false,
+        };
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      if (op === "fetch_user_actions") return { items: [], rawActions: [] };
+      return {};
+    }
     if (command === "site_request") {
-      return {
-        status: 200,
-        body: JSON.stringify({
-          topic_list: { topics: [{ id: 801, title: "热门示例话题", posts_count: 10, views: 500 }] },
-        }),
-      };
+      return { status: 200, body: "{}" };
     }
     return {};
   }, { shouldMockEvents: true });
@@ -445,11 +495,11 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
       disconnect() {}
     }
   );
-  const requestedUrls: string[] = [];
+  const feedCalls: Array<{ sort?: string; order?: string | null }> = [];
   const sampleTopics = [
-    { id: 901, title: "置顶公告", posts_count: 1, pinned: true },
-    { id: 902, title: "零回复新帖", posts_count: 1, pinned: false },
-    { id: 903, title: "已有回复帖", posts_count: 3, pinned: false },
+    { id: 901, title: "置顶公告", slug: "topic-901", postsCount: 1, replyCount: 0, highestPostNumber: 1, pinned: true, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 902, title: "零回复新帖", slug: "topic-902", postsCount: 1, replyCount: 0, highestPostNumber: 1, pinned: false, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 903, title: "已有回复帖", slug: "topic-903", postsCount: 3, replyCount: 2, highestPostNumber: 3, pinned: false, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
   ];
   mockWindows("main");
   mockIPC(
@@ -464,9 +514,19 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
           },
         };
       }
+      if (command === "discourse_call") {
+        const op = String(args?.op || "");
+        if (op === "fetch_topic_feed") {
+          feedCalls.push({ sort: args?.params?.sort, order: args?.params?.order ?? null });
+          return { topics: sampleTopics, hasMore: false };
+        }
+        if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        return {};
+      }
       if (command === "site_request") {
-        requestedUrls.push(String(args.url));
-        return { status: 200, body: JSON.stringify({ topic_list: { topics: sampleTopics }, users: [] }) };
+        return { status: 200, body: "{}" };
       }
       return {};
     },
@@ -475,13 +535,13 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
 
   // Direct API check for order=created
   await fetchTopicFeed({ sort: "latest", order: "created", bypassShortCache: true });
-  expect(requestedUrls.some((u) => u.includes("/latest.json") && u.includes("order=created"))).toBe(true);
+  expect(feedCalls.some((c) => c.sort === "latest" && c.order === "created")).toBe(true);
   clearTopicDetailCache();
 
   const el = document.body.appendChild(document.createElement("div"));
   const root = createRoot(el);
   try {
-    requestedUrls.length = 0;
+    feedCalls.length = 0;
     await act(async () => root.render(React.createElement(App)));
     // Secondary sort pills stay collapsed off the feed row until the active tab is clicked
     expect(document.body.querySelector('[data-testid="latest-subfilter-created"]')).toBeNull();
@@ -495,18 +555,18 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
     const createdBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-created"]')!;
     expect(createdBtn).toBeTruthy();
     await act(async () => createdBtn.click());
-    const afterCreatedUrls = requestedUrls.filter((u) => u.includes("order=created")).length;
-    expect(afterCreatedUrls).toBeGreaterThanOrEqual(1);
+    const afterCreatedCalls = feedCalls.filter((c) => c.sort === "latest" && c.order === "created").length;
+    expect(afterCreatedCalls).toBeGreaterThanOrEqual(1);
     expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
     expect(latestTab.textContent).toContain("·发帖");
-    const countBeforeUnanswered = requestedUrls.length;
+    const countBeforeUnanswered = feedCalls.length;
 
     await act(async () => latestTab.click());
     const unansweredBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-unanswered"]')!;
     expect(unansweredBtn).toBeTruthy();
     await act(async () => unansweredBtn.click());
     // Switching created -> unanswered reuses loaded order=created topics with 0 extra network requests
-    expect(requestedUrls.length).toBe(countBeforeUnanswered);
+    expect(feedCalls.length).toBe(countBeforeUnanswered);
     expect(el.textContent).toContain("零回复新帖");
     expect(el.querySelector('[data-topic-id="901"]')).toBeNull();
     expect(el.querySelector('[data-topic-id="903"]')).toBeNull();

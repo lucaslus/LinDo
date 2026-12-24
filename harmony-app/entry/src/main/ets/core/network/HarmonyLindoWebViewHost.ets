@@ -61,6 +61,9 @@ export class HarmonyLindoWebViewHost {
   private controller: webview.WebviewController | null = null;
   private coreStarted: boolean = false;
   private registered: boolean = false;
+  private startFailed: boolean = false;
+  private unregisteredExplicitly: boolean = false;
+  private controllerDetached: boolean = false;
   private cancelled: boolean = false;
   private loading: boolean = false;
   private currentUrl: string = '';
@@ -95,6 +98,8 @@ export class HarmonyLindoWebViewHost {
   private getSessionGenCheck: (() => number) | null = null;
   private getCsrfOwnerTagCheck: (() => string) | null = null;
   private onVerifiedClearancePersisted: ((cfValue: string, updatedAtMs: number) => void) | null = null;
+  private onPersistVerifiedSessionCookies:
+    ((rawCookies: string, expectedGen: number, expectedOwner: string, refreshSavedUsername: string) => Promise<boolean>) | null = null;
   private onOpenBrowser: ((url: string) => void) | null = null;
   private pushHandlers: HarmonyCorePushHandlers | null = null;
 
@@ -138,6 +143,45 @@ export class HarmonyLindoWebViewHost {
     return this.registered && this.controller !== null;
   }
 
+  async awaitAsyncBridgeReady(maxWaitMs: number = 1500): Promise<boolean> {
+    if (this.isAsyncBridgeReady()) {
+      return true;
+    }
+    // Fail in 0ms if native core failed to initialize, host was explicitly unregistered,
+    // or ArkWeb controller was detached during teardown.
+    if (this.startFailed || this.unregisteredExplicitly || this.controllerDetached) {
+      return false;
+    }
+    const startEpoch: number = this.lifecycleEpoch;
+    return await new Promise<boolean>((resolve) => {
+      let settled: boolean = false;
+      const done = (ok: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        const idx: number = this.controllerWaiters.indexOf(onWake);
+        if (idx >= 0) {
+          this.controllerWaiters.splice(idx, 1);
+        }
+        resolve(ok);
+      };
+      const onWake = (): void => {
+        if (this.isAsyncBridgeReady()) {
+          done(true);
+        } else if (this.startFailed || this.unregisteredExplicitly || this.controllerDetached ||
+          startEpoch !== this.lifecycleEpoch) {
+          done(false);
+        }
+      };
+      const timer: number = setTimeout(() => {
+        done(this.isAsyncBridgeReady());
+      }, maxWaitMs);
+      this.controllerWaiters.push(onWake);
+    });
+  }
+
   isBridgeModalVisible(): boolean {
     return this.modalVisible;
   }
@@ -150,11 +194,11 @@ export class HarmonyLindoWebViewHost {
     return this.exclusiveFlowCount > 0 || this.coreExclusiveNavActive || this.modalVisible;
   }
 
-  hasActiveNavigationOrEval(): boolean {
+  hasActiveNavigationOrEval(ignoreLoading: boolean = false): boolean {
     const activeChallenge: boolean = this.mainFrameChallenge &&
       (this.modalVisible ||
         (this.mainFrameChallengeSinceMs > 0 && (Date.now() - this.mainFrameChallengeSinceMs) < 16_000));
-    return this.isCoreExclusiveActive() || this.loading || activeChallenge || this.pendingEvalTimers.size > 0;
+    return this.isCoreExclusiveActive() || (!ignoreLoading && this.loading) || activeChallenge || this.pendingEvalTimers.size > 0;
   }
 
   resetBrowserChallengeState(): void {
@@ -205,13 +249,16 @@ export class HarmonyLindoWebViewHost {
     isSigningInCheck: (() => boolean) | null,
     getSessionGenCheck: (() => number) | null = null,
     getCsrfOwnerTagCheck: (() => string) | null = null,
-    onVerifiedClearancePersisted: ((cfValue: string, updatedAtMs: number) => void) | null = null
+    onVerifiedClearancePersisted: ((cfValue: string, updatedAtMs: number) => void) | null = null,
+    onPersistVerifiedSessionCookies:
+      ((rawCookies: string, expectedGen: number, expectedOwner: string, refreshSavedUsername: string) => Promise<boolean>) | null = null
   ): void {
     this.originCommittedListener = originCommittedListener;
     this.isSigningInCheck = isSigningInCheck;
     this.getSessionGenCheck = getSessionGenCheck;
     this.getCsrfOwnerTagCheck = getCsrfOwnerTagCheck;
     this.onVerifiedClearancePersisted = onVerifiedClearancePersisted;
+    this.onPersistVerifiedSessionCookies = onPersistVerifiedSessionCookies;
   }
 
   static isLiveReloadableLinuxDoUrl(rawUrl: string): boolean {
@@ -220,7 +267,7 @@ export class HarmonyLindoWebViewHost {
       return false;
     }
     const cleanBase: string = trimmed.split('#')[0].split('?')[0].replace(/\/+$/, '').toLowerCase();
-    return !cleanBase.endsWith('/__lindo_bridge__');
+    return !cleanBase.endsWith('/__lindo_bridge__') && !cleanBase.includes('/session/otp/');
   }
 
   getReloadTargetUrl(loginFallback: boolean = this.modalLoginMode): string {
@@ -231,14 +278,29 @@ export class HarmonyLindoWebViewHost {
   }
 
   recoverModalAfterRendererExit(): boolean {
-    if (!this.modalVisible || this.controller === null) {
+    const hasSilentSiteWindow: boolean =
+      this.isCoreExclusiveActive() || HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(this.currentUrl);
+    if ((!this.modalVisible && !hasSilentSiteWindow) || this.controller === null) {
       return false;
     }
-    const target: string = this.getReloadTargetUrl(this.modalLoginMode);
+    // In silent (non-modal) windows, use ONLY `currentUrl` (never fall back to a stale
+    // `modalUrl` from an earlier closed modal); `isLiveReloadableLinuxDoUrl` excludes `/session/otp/`.
+    const target: string = this.modalVisible
+      ? (HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(this.modalUrl)
+        ? this.modalUrl
+        : (HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(this.currentUrl)
+          ? this.currentUrl
+          : this.getReloadTargetUrl(this.modalLoginMode)))
+      : (HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(this.currentUrl)
+        ? this.currentUrl
+        : (this.modalLoginMode ? 'https://linux.do/login' : 'https://linux.do/challenge'));
     this.loading = true;
     this.lastError = '';
     this.maskVisible = false;
     this.currentUrl = target;
+    if (this.modalVisible) {
+      this.modalUrl = target;
+    }
     this.setStorageStr(APP_STORAGE_BRIDGE_MODAL_URL, target);
     this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
@@ -247,6 +309,9 @@ export class HarmonyLindoWebViewHost {
       return true;
     } catch (_err) {
       this.loading = false;
+      this.lastError = 'render_exited';
+      this.coreExclusiveNavActive = false;
+      this.notifyExclusiveStateChanged();
       this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
       return false;
     }
@@ -410,6 +475,7 @@ export class HarmonyLindoWebViewHost {
 
   attachController(controller: webview.WebviewController, userAgent: string = ''): void {
     this.controller = controller;
+    this.controllerDetached = false;
     if (userAgent.trim().length > 0) {
       this.bridgeUa = userAgent.trim();
     }
@@ -420,8 +486,10 @@ export class HarmonyLindoWebViewHost {
   detachController(controller: webview.WebviewController): void {
     if (this.controller === controller) {
       this.controller = null;
+      this.controllerDetached = true;
       this.loading = false;
       this.originCommitted = false;
+      this.wakeControllerWaiters();
       this.failAllPendingEvals('ArkWeb controller detached');
       this.updateAsyncCoreReady();
     }
@@ -554,17 +622,25 @@ export class HarmonyLindoWebViewHost {
     }
   }
 
-  noteRenderExited(): void {
+  noteRenderExited(willAutoRecover: boolean = true): void {
     this.processTerminated = true;
-    this.loading = false;
     this.originCommitted = false;
     this.mainFrameChallenge = false;
     this.mainFrameChallengeSinceMs = 0;
+    this.failAllPendingEvals('ArkWeb render process exited');
+    if (willAutoRecover) {
+      // Keep `loading = true` and suppress `lastError` while `ArkWebApiBridge.onRendererExit`
+      // auto-reloads ArkWeb (both visible modal AND silent pre-modal verify/login windows).
+      this.loading = true;
+      this.lastError = '';
+      this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
+      return;
+    }
+    this.loading = false;
     this.lastError = 'render_exited';
     this.coreExclusiveNavActive = false;
     this.notifyExclusiveStateChanged();
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
-    this.failAllPendingEvals('ArkWeb render process exited');
   }
 
   noteModalChallengeDetected(interactive: boolean): void {
@@ -740,24 +816,22 @@ export class HarmonyLindoWebViewHost {
         const cfVal: string = HarmonyLindoWebViewHost.extractCookieValue(rawCookies, 'cf_clearance');
         if (cfVal.length > 0 && this.onVerifiedClearancePersisted !== null) {
           this.onVerifiedClearancePersisted(cfVal, cfUpdatedAtMs);
-          webview.WebCookieManager.saveCookieAsync().catch(() => {
+          this.saveCookieAsyncBounded().catch(() => {
             // ignore transient SQLite cookie flush error
           });
         }
       }
 
-      if (rawCookies.length > 0 && isLoggedIn && hasAuthToken && genMatches && ownerMatches) {
-        SessionStore.saveSessionCookies(rawCookies).catch(() => {
+      if (rawCookies.length > 0 && isLoggedIn && hasAuthToken && genMatches && ownerMatches &&
+        this.onPersistVerifiedSessionCookies !== null) {
+        // Route through ArkWebApiBridge's serialized `persistCookieChain` with execution-time
+        // gen/owner re-validation so late push events never bypass the chain and overwrite HUKS.
+        this.onPersistVerifiedSessionCookies(rawCookies, eventGen, activeOwner, username).catch(() => {
           // ignore transient HUKS failure
         });
-        webview.WebCookieManager.saveCookieAsync().catch(() => {
+        this.saveCookieAsyncBounded().catch(() => {
           // ignore transient SQLite cookie flush error
         });
-        if (username.length > 0 && username !== 'linuxdo_user') {
-          SessionStore.refreshSavedAccountCookiesIfPresent(username, rawCookies).catch(() => {
-            // ignore
-          });
-        }
       }
       return;
     }
@@ -868,11 +942,16 @@ export class HarmonyLindoWebViewHost {
 
   startAndRegister(appDataDir: string, appVersion: string): boolean {
     this.initAppStorageKeys();
+    this.unregisteredExplicitly = false;
     if (!LindoCoreBridge.ensureRegistered()) {
+      this.startFailed = true;
+      this.wakeControllerWaiters();
       return false;
     }
     // M3: Idempotent guard — avoid tearing down & re-binding N-API TSFNs when already active.
     if (this.coreStarted && this.registered) {
+      this.startFailed = false;
+      this.wakeControllerWaiters();
       this.updateAsyncCoreReady();
       return true;
     }
@@ -897,6 +976,8 @@ export class HarmonyLindoWebViewHost {
         }
       );
       if (startRc < 0) {
+        this.startFailed = true;
+        this.wakeControllerWaiters();
         DiagnosticLogger.warn('NETWORK', 'HarmonyWebViewHost', 'startCore returned ' + startRc.toString());
         return false;
       }
@@ -908,6 +989,8 @@ export class HarmonyLindoWebViewHost {
       }
     );
     this.registered = regRc >= 0;
+    this.startFailed = !this.registered;
+    this.wakeControllerWaiters();
     this.updateAsyncCoreReady();
     if (this.registered) {
       this.syncInitialPersistedSession();
@@ -916,6 +999,7 @@ export class HarmonyLindoWebViewHost {
   }
 
   unregister(): void {
+    this.unregisteredExplicitly = true;
     this.lifecycleEpoch += 1;
     this.wakeControllerWaiters();
     this.failAllPendingEvals('HarmonyLindoWebViewHost unregistered');
@@ -973,6 +1057,26 @@ export class HarmonyLindoWebViewHost {
         // already handled inside run()
       });
     }
+  }
+
+  private async saveCookieAsyncBounded(timeoutMs: number = 2000): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      let settled: boolean = false;
+      const done = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer: number = setTimeout(done, timeoutMs);
+      try {
+        webview.WebCookieManager.saveCookieAsync().then(done, done);
+      } catch (_err) {
+        done();
+      }
+    });
   }
 
   private async dispatchCommandAsync(
@@ -1040,6 +1144,7 @@ export class HarmonyLindoWebViewHost {
       // (matching Android) so Rust's `window.__lindoLeavingNonce` is cleared by a fresh ~1ms synthetic load
       // instead of hanging `boot_probe_script` for 14 seconds.
       this.cancelled = false;
+      this.processTerminated = false;
       this.origin404 = false;
       this.interactiveRequired = false;
       this.mainFrameStatus = 0;
@@ -1083,7 +1188,7 @@ export class HarmonyLindoWebViewHost {
 
     if (method === 'evaluate') {
       const script: string = readStr(params, 'script', 'null');
-      if (!await this.awaitControllerReady(1500) || this.controller === null) {
+      if (!this.registered || !await this.awaitControllerReady(1500) || this.controller === null || !this.registered) {
         LindoCoreBridge.completeCoreWebViewCommand(reqId, false, '{"error":"ArkWeb controller unavailable"}');
         return;
       }
@@ -1303,8 +1408,8 @@ export class HarmonyLindoWebViewHost {
     }
 
     if (method === 'setCookies') {
-      if (!this.registered) {
-        LindoCoreBridge.completeCoreWebViewCommand(reqId, false, '{"error":"HarmonyLindoWebViewHost unregistered"}');
+      if (startEpoch !== this.lifecycleEpoch || !this.registered) {
+        LindoCoreBridge.completeCoreWebViewCommand(reqId, false, '{"error":"Command superseded by hide/unregister"}');
         return;
       }
       const incoming: Object[] = params !== null ? asArray(params['cookies']) : [];
@@ -1319,7 +1424,7 @@ export class HarmonyLindoWebViewHost {
         const spec: string = name + '=' + value + '; Path=/' + maxAge + '; Secure; HttpOnly; SameSite=Lax';
         HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
       }
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }
@@ -1342,7 +1447,7 @@ export class HarmonyLindoWebViewHost {
           HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
         }
       }
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }
@@ -1381,7 +1486,7 @@ export class HarmonyLindoWebViewHost {
           );
         }
       }
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }
@@ -1402,7 +1507,7 @@ export class HarmonyLindoWebViewHost {
         HarmonyLindoWebViewHost.safeConfigCookieSync(subs[i], '_t=; Max-Age=0; Path=/; Secure; HttpOnly', false, true);
         HarmonyLindoWebViewHost.safeConfigCookieSync(subs[i], '_forum_session=; Max-Age=0; Path=/; Secure; HttpOnly', false, true);
       }
-      await webview.WebCookieManager.saveCookieAsync();
+      await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }

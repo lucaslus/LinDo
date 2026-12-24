@@ -41,19 +41,40 @@ function makeNotif(id: number, overrides: Partial<NotificationItem> = {}): Notif
   };
 }
 
-function makeRawNotif(id: number, read = false, topicId = 100, postNumber = 2) {
+function makeDtoNotif(
+  id: number,
+  read = false,
+  topicId = 100,
+  postNumber = 2,
+  extra: Record<string, unknown> = {}
+) {
+  const notificationType = Number(extra.notificationType ?? 2);
   return {
     id,
-    notification_type: 2,
+    notificationType,
+    isPrivateMessage: notificationType === 6 || notificationType === 7,
     read,
-    created_at: "2026-11-21T10:00:00Z",
-    topic_id: topicId,
-    post_number: postNumber,
-    data: {
-      topic_title: `Topic ${id}`,
-      original_username: "tester",
-    },
+    createdAt: "2026-11-21T10:00:00Z",
+    topicId,
+    postNumber,
+    title: `Topic ${id}`,
+    primaryActor: "tester",
+    actorUsername: "tester",
+    count: 0,
+    isConsolidatedReplies: false,
+    ...extra,
   };
+}
+
+function makeDiscourseError(detail: {
+  code: string;
+  messageZh: string;
+  status: number;
+  retryable: boolean;
+  isChallenge: boolean;
+  isUnauthenticated: boolean;
+}): string {
+  return JSON.stringify(detail);
 }
 
 describe("Notification read-state & 60-page sync refactor", () => {
@@ -80,35 +101,31 @@ describe("Notification read-state & 60-page sync refactor", () => {
   it("optimistically marks single read in shortNotifCache, survives 403, and drains once recovered", async () => {
     let allowPut = false;
     let putCalls = 0;
-    const serverNotifs = [makeRawNotif(11, false), makeRawNotif(12, false)];
+    const serverNotifs = [makeDtoNotif(11, false), makeDtoNotif(12, false)];
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "set_unread_badge") return null;
-      if (cmd === "site_request" && args.url.includes("/notifications.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         return {
-          status: 200,
-          isChallenge: false,
-          isUnauthenticated: false,
-          body: JSON.stringify({ notifications: serverNotifs }),
+          items: serverNotifs.map((n) => ({ ...n })),
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      if (cmd === "site_request" && args.url.includes("/notifications/mark-read.json")) {
+      if (cmd === "discourse_call" && args?.op === "mark_notifications_read") {
         putCalls += 1;
         if (!allowPut) {
-          return {
+          throw makeDiscourseError({
+            code: "challenge",
+            messageZh: "需要完成站点安全验证",
             status: 403,
+            retryable: true,
             isChallenge: true,
             isUnauthenticated: false,
-            body: "<html>cf</html>",
-          };
+          });
         }
         serverNotifs[0] = { ...serverNotifs[0], read: true };
-        return {
-          status: 200,
-          isChallenge: false,
-          isUnauthenticated: false,
-          body: '{"success":"OK"}',
-        };
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
       }
       return {};
     });
@@ -143,40 +160,30 @@ describe("Notification read-state & 60-page sync refactor", () => {
 
   it("maps confirmed topic read floor to matching cached notifications and preserves across reload", async () => {
     const serverNotifs: any[] = [
-      makeRawNotif(21, false, 500, 6),
-      makeRawNotif(22, false, 500, 12),
-      {
-        ...makeRawNotif(23, false, 500, 2),
-        notification_type: 5,
-      },
-      {
-        ...makeRawNotif(24, false, 500, 3),
-        notification_type: 2,
-        data: {
-          topic_title: "Topic 24",
-          display_username: "3 条回复",
-          consolidated_count: 3,
-        },
-      },
+      makeDtoNotif(21, false, 500, 6),
+      makeDtoNotif(22, false, 500, 12),
+      makeDtoNotif(23, false, 500, 2, { notificationType: 5 }),
+      makeDtoNotif(24, false, 500, 3, {
+        notificationType: 2,
+        title: "Topic 24",
+        primaryActor: null,
+        actorUsername: "",
+        count: 3,
+        isConsolidatedReplies: true,
+      }),
     ];
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "set_unread_badge") return null;
-      if (cmd === "site_request" && args.url.includes("/notifications.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         return {
-          status: 200,
-          isChallenge: false,
-          isUnauthenticated: false,
-          body: JSON.stringify({ notifications: serverNotifs }),
+          items: serverNotifs.map((n) => ({ ...n })),
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      if (cmd === "site_request" && args.url.includes("/notifications/mark-read.json")) {
-        return {
-          status: 200,
-          isChallenge: false,
-          isUnauthenticated: false,
-          body: '{"success":"OK"}',
-        };
+      if (cmd === "discourse_call" && args?.op === "mark_notifications_read") {
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
       }
       return {};
     });
@@ -194,11 +201,18 @@ describe("Notification read-state & 60-page sync refactor", () => {
   });
 
   it("clears locally tracked read notifications and topic floors on resetNotificationReadState", async () => {
-    invokeMock.mockResolvedValue({
-      status: 200,
-      isChallenge: false,
-      isUnauthenticated: false,
-      body: JSON.stringify({ notifications: [makeRawNotif(31, false, 700, 3)] }),
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        return {
+          items: [makeDtoNotif(31, false, 700, 3)],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
+      }
+      if (cmd === "discourse_call" && args?.op === "mark_notifications_read") {
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
+      }
+      return null;
     });
 
     await fetchNotifications(null, true);
@@ -212,23 +226,41 @@ describe("Notification read-state & 60-page sync refactor", () => {
   });
 
   it("counts older unread rows once and preserves their receipts across a head refresh", async () => {
-    let fresh = [makeRawNotif(4, true), makeRawNotif(3)];
-    const cursor = "/notifications.json?before_id=3";
+    let fresh = [makeDtoNotif(4, true), makeDtoNotif(3)];
+    const cursor = "https://linux.do/notifications.json?before_id=3";
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd !== "site_request") return null;
-      const body = args.method === "PUT" ? { success: "OK" }
-        : args.url.includes("before_id") ? { notifications: [
-            makeRawNotif(3), makeRawNotif(2), makeRawNotif(1), { ...makeRawNotif(6), notification_type: 6 },
-          ] }
-        : { notifications: fresh, load_more_notifications: cursor };
-      return { status: 200, body: JSON.stringify(body) };
+      if (cmd !== "discourse_call") return null;
+      if (args?.op === "mark_notifications_read") {
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
+      }
+      if (args?.op === "fetch_notifications_page") {
+        const nextUrl = String(args?.params?.nextPageUrl ?? "");
+        if (nextUrl.includes("before_id")) {
+          return {
+            items: [
+              makeDtoNotif(3),
+              makeDtoNotif(2),
+              makeDtoNotif(1),
+              makeDtoNotif(6, false, 100, 2, { notificationType: 6, isPrivateMessage: true }),
+            ],
+            nextPageUrl: null,
+            avatarWarmups: [],
+          };
+        }
+        return {
+          items: fresh.map((n) => ({ ...n })),
+          nextPageUrl: cursor,
+          avatarWarmups: [],
+        };
+      }
+      return null;
     });
     const head = await fetchNotificationsPage(null, true);
     const older = await fetchNotificationsPage(head.nextPageUrl, true);
     expect(getForumBadges()).toEqual({ notifications: 3, privateMessages: 1 });
     await markSingleNotificationRead(2, older.items.find(item => item.id === 2));
     expect(getForumBadges().notifications).toBe(2);
-    fresh = [makeRawNotif(5), ...fresh];
+    fresh = [makeDtoNotif(5), ...fresh];
     await fetchNotificationsPage(null, true);
     expect(getForumBadges().notifications).toBe(3);
     expect(getShortCachedUnreadCount()).toBe(3);
@@ -241,14 +273,20 @@ describe("Notification read-state & 60-page sync refactor", () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd !== "site_request") return null;
-      if (args.method === "PUT") return { status: 200, body: '{"success":"OK"}' };
-      const older = args.url.includes("before_id");
-      if (older) await blocked;
-      return { status: 200, body: JSON.stringify({
-        notifications: [makeRawNotif(older ? 1 : 2)],
-        load_more_notifications: older ? null : "/notifications.json?before_id=2",
-      }) };
+      if (cmd !== "discourse_call") return null;
+      if (args?.op === "mark_notifications_read") {
+        return { ok: true, notificationId: args?.params?.notificationId ?? null };
+      }
+      if (args?.op === "fetch_notifications_page") {
+        const older = Boolean(args?.params?.nextPageUrl && String(args.params.nextPageUrl).includes("before_id"));
+        if (older) await blocked;
+        return {
+          items: [makeDtoNotif(older ? 1 : 2)],
+          nextPageUrl: older ? null : "https://linux.do/notifications.json?before_id=2",
+          avatarWarmups: [],
+        };
+      }
+      return null;
     });
     const head = await fetchNotificationsPage(null, true);
     const pending = fetchNotificationsPage(head.nextPageUrl, true);
@@ -259,56 +297,52 @@ describe("Notification read-state & 60-page sync refactor", () => {
   });
 
   it("paginates notifications via Discourse cursor load_more_notifications without sending offset=", async () => {
-    const requestedUrls: string[] = [];
+    const requestedNextUrls: Array<string | null> = [];
+    const cursorUrl =
+      "https://linux.do/notifications.json?before_created_at=2026-12-06T12%3A34%3A56.123456Z&before_id=101&limit=60&username=lucas";
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "set_unread_badge") return null;
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        requestedUrls.push(url);
-        if (url === "https://linux.do/notifications.json?limit=60&silent=true") {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        const nextUrl = args?.params?.nextPageUrl ?? null;
+        requestedNextUrls.push(nextUrl);
+        if (nextUrl === null) {
           return {
-            status: 200,
-            isChallenge: false,
-            isUnauthenticated: false,
-            body: JSON.stringify({
-              notifications: [makeRawNotif(101, false)],
-              load_more_notifications:
-                "/notifications?before_created_at=2026-12-06T12%3A34%3A56.123456Z&before_id=101&limit=60&username=lucas",
-            }),
+            items: [makeDtoNotif(101, false)],
+            nextPageUrl: cursorUrl,
+            avatarWarmups: [],
           };
         }
-        if (
-          url ===
-          "https://linux.do/notifications.json?before_created_at=2026-12-06T12%3A34%3A56.123456Z&before_id=101&limit=60&username=lucas"
-        ) {
+        if (nextUrl === cursorUrl) {
           return {
-            status: 200,
-            isChallenge: false,
-            isUnauthenticated: false,
-            body: JSON.stringify({
-              notifications: [makeRawNotif(100, true)],
-            }),
+            items: [makeDtoNotif(100, true)],
+            nextPageUrl: null,
+            avatarWarmups: [],
           };
         }
       }
-      return { status: 400, isChallenge: false, isUnauthenticated: false, body: "{}" };
+      throw makeDiscourseError({
+        code: "http_400",
+        messageZh: "Bad Request",
+        status: 400,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+      });
     });
 
     const page0 = await fetchNotificationsPage(null, true);
     expect(page0.items.map((x) => x.id)).toEqual([101]);
-    expect(page0.nextPageUrl).toBe(
-      "https://linux.do/notifications.json?before_created_at=2026-12-06T12%3A34%3A56.123456Z&before_id=101&limit=60&username=lucas"
-    );
+    expect(page0.nextPageUrl).toBe(cursorUrl);
 
     // Cached page 0 hit preserves nextPageUrl without issuing a duplicate request
     const cachedPage0 = await fetchNotificationsPage(null, false);
     expect(cachedPage0.nextPageUrl).toBe(page0.nextPageUrl);
-    expect(requestedUrls).toHaveLength(1);
+    expect(requestedNextUrls).toHaveLength(1);
 
     const page1 = await fetchNotificationsPage(page0.nextPageUrl, true);
     expect(page1.items.map((x) => x.id)).toEqual([100]);
     expect(page1.nextPageUrl).toBeNull();
-    expect(requestedUrls.every((u) => !u.includes("offset="))).toBe(true);
+    expect(requestedNextUrls.every((u) => !String(u || "").includes("offset="))).toBe(true);
 
     // URL normalization safety checks
     expect(normalizeNotificationsLoadMoreUrl("https://evil.com/notifications?before_id=1")).toBeNull();
@@ -329,16 +363,30 @@ describe("Notification read-state & 60-page sync refactor", () => {
     let transientBlocked = true;
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "set_unread_badge") return null;
-      if (cmd === "site_request" && args.url.includes("/notifications/mark-read.json")) {
-        const id = String(args?.form?.id || "");
+      if (cmd === "discourse_call" && args?.op === "mark_notifications_read") {
+        const id = String(args?.params?.notificationId || "");
         putIds.push(id);
         if (transientBlocked) {
-          return { status: 403, isChallenge: true, isUnauthenticated: false, body: "<html>cf</html>" };
+          throw makeDiscourseError({
+            code: "challenge",
+            messageZh: "需要完成站点安全验证",
+            status: 403,
+            retryable: true,
+            isChallenge: true,
+            isUnauthenticated: false,
+          });
         }
         if (id === "51") {
-          return { status: 404, isChallenge: false, isUnauthenticated: false, body: '{"errors":["not found"]}' };
+          throw makeDiscourseError({
+            code: "http_404",
+            messageZh: "not found",
+            status: 404,
+            retryable: false,
+            isChallenge: false,
+            isUnauthenticated: false,
+          });
         }
-        return { status: 200, isChallenge: false, isUnauthenticated: false, body: '{"success":"OK"}' };
+        return { ok: true, notificationId: Number(id) };
       }
       return {};
     });

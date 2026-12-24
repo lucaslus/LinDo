@@ -164,16 +164,26 @@ describe("FloatingRefreshButton geometry, dragging, and 佬友定制 integration
         savedPrefsLog.push(args?.preferences);
         return {};
       }
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        if (op === "fetch_topic_feed") {
+          if (args?.params?.sort === "latest") latestFetches += 1;
+          else if (args?.params?.sort === "top") topFetches += 1;
+          return { topics: [], hasMore: false };
+        }
+        if (op === "fetch_site_categories") {
+          return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        }
+        if (op === "fetch_notifications_page") {
+          return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        }
+        if (op === "fetch_chat_channels") {
+          return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        }
+        return {};
+      }
       if (cmd !== "site_request") return {};
       const url = new URL(args.url);
-      if (url.pathname === "/latest.json") {
-        latestFetches += 1;
-        return { status: 200, body: JSON.stringify({ users: [], topic_list: { topics: [] } }) };
-      }
-      if (url.pathname === "/top.json") {
-        topFetches += 1;
-        return { status: 200, body: JSON.stringify({ users: [], topic_list: { topics: [] } }) };
-      }
       if (url.pathname === "/session/current.json") {
         return {
           status: 200,

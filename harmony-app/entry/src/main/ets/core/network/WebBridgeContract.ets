@@ -1,4 +1,4 @@
-import { readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { readNum } from '../model/LinuxDoModels';
 import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
 
 /**
@@ -77,7 +77,6 @@ export class BridgeHttpRequestConfig {
 }
 
 export class BridgeHttpResponse {
-  supersededRead: boolean = false;
   status: number;
   body: string;
   cfMitigated: string;
@@ -179,141 +178,6 @@ export class BridgeHttpResponse {
     }
     return false;
   }
-}
-
-export const POST_CHALLENGE_SETTLE_WINDOW_MS: number = 1250;
-export const POST_CHALLENGE_SETTLE_MAX_BUDGET_MS: number = 2500;
-export const POST_CHALLENGE_SETTLE_404_BUDGET_MS: number = 8000;
-export const POST_CHALLENGE_SETTLE_POLL_MS: number = 250;
-export const FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS: number = 2500;
-
-/**
- * 验证通过后的 `cf_clearance` 稳定收敛跟踪器（对齐 Android `ClearanceSettleTracker`）：
- * 等待一个全新（不在验证前初始集合中）的 `cf_clearance` 稳定持续 1250ms（总预算上限 2500ms；/challenge 404 为 8000ms），
- * 避免在 Cloudflare 最终跳转轮转 Cookie 尚未落盘时过早关闭验证弹窗。预算超时仅停止轮询，不代表已观测到新票据稳定。
- */
-export class ClearanceSettleTracker {
-  private initialCleanSet: Set<string> = new Set<string>();
-  private readonly initialClearancesArg: string[];
-  private startedAtMs: number;
-  private settleWindowMs: number;
-  private maxBudgetMs: number;
-  private lastObserved: string = '';
-  private stableSinceMs: number;
-  private rustHandle: number = -1;
-  settledClearance: string = '';
-
-  constructor(
-    initialClearances: string[],
-    startedAtMs: number,
-    settleWindowMs: number = POST_CHALLENGE_SETTLE_WINDOW_MS,
-    maxBudgetMs: number = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
-  ) {
-    this.initialClearancesArg = [];
-    for (let i = 0; i < initialClearances.length; i++) {
-      const cleaned: string = initialClearances[i].trim();
-      if (cleaned.length > 0) {
-        this.initialCleanSet.add(cleaned);
-        this.initialClearancesArg.push(cleaned);
-      }
-    }
-    this.startedAtMs = startedAtMs;
-    this.settleWindowMs = settleWindowMs;
-    this.maxBudgetMs = maxBudgetMs;
-    this.stableSinceMs = startedAtMs;
-    this.ensureRustHandle();
-  }
-
-  private ensureRustHandle(): number {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return -1;
-    }
-    if (this.rustHandle <= 0) {
-      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
-        'ug_settle_create',
-        HarmonyRustSync.scopedPrefix() +
-          ',"initialClearances":' + HarmonyRustSync.encodeStrArr(this.initialClearancesArg) +
-          ',"startedAtMs":' + HarmonyRustSync.encodeInt(this.startedAtMs) +
-          ',"settleWindowMs":' + HarmonyRustSync.encodeInt(this.settleWindowMs) +
-          ',"maxBudgetMs":' + HarmonyRustSync.encodeInt(this.maxBudgetMs) + '}',
-        0
-      ));
-    }
-    return this.rustHandle;
-  }
-
-  close(): void {
-    if (this.rustHandle > 0 && LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.rustHandle;
-      this.rustHandle = -1;
-      HarmonyRustSync.callBool(
-        'ug_settle_destroy',
-        HarmonyRustSync.scopedPrefix() + ',"handle":' + handle.toString() + '}'
-      );
-    } else {
-      this.rustHandle = -1;
-    }
-  }
-
-  evaluateAll(observedClearances: string[], nowMs: number): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const handle: number = this.ensureRustHandle();
-      if (handle > 0) {
-        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-          'ug_settle_evaluate',
-          HarmonyRustSync.scopedPrefix() +
-            ',"handle":' + handle.toString() +
-            ',"observedClearances":' + HarmonyRustSync.encodeStrArr(observedClearances) +
-            ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
-        );
-        if (res !== null) {
-          this.settledClearance = HarmonyRustSync.readOptStr(res, 'settledClearance') ?? '';
-          const done: boolean = readBool(res, 'done', false);
-          if (done) {
-            this.close();
-          }
-          return done;
-        }
-        this.rustHandle = -1;
-      }
-    }
-    this.settledClearance = '';
-    const expired: boolean = (nowMs - this.startedAtMs) >= this.maxBudgetMs;
-    const cleaned: string[] = [];
-    for (let i = 0; i < observedClearances.length; i++) {
-      const t: string = observedClearances[i].trim();
-      if (t.length > 0) {
-        cleaned.push(t);
-      }
-    }
-    let fresh: string = '';
-    for (let i = cleaned.length - 1; i >= 0; i--) {
-      if (!this.initialCleanSet.has(cleaned[i])) {
-        fresh = cleaned[i];
-        break;
-      }
-    }
-    if (fresh.length === 0 || fresh !== this.lastObserved) {
-      this.lastObserved = fresh;
-      this.stableSinceMs = nowMs;
-    } else if ((nowMs - this.stableSinceMs) >= this.settleWindowMs) {
-      this.settledClearance = fresh;
-    }
-    return expired || this.settledClearance.length > 0;
-  }
-}
-
-export function describeCircuitBreakerRecovery(echActive: boolean, vpnOrProxyActive: boolean): string {
-  if (echActive && vpnOrProxyActive) {
-    return '站点连续拒收验证结果，当前内置直连通道可能与系统代理/VPN 出口不一致。建议切换为跟随系统网络后重试，或稍后再试。';
-  }
-  if (echActive) {
-    return '站点连续拒收验证结果，请点击重新加载重试，或切换网络环境后再试。';
-  }
-  if (vpnOrProxyActive) {
-    return '站点连续拒收验证结果。检测到当前开启了 VPN 或代理，请确认代理规则中 linux.do 与 challenges.cloudflare.com 走同一固定节点（避免直连分流或自动负载均衡），调整后点击重新加载。';
-  }
-  return '站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。';
 }
 
 export function isCriticalChallengeWidgetSubresourceFailure(

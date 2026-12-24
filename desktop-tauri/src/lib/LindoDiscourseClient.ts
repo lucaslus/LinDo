@@ -44,6 +44,7 @@ export class DiscourseClientError extends Error {
 
 export interface DiscourseCallObserver {
   shouldForceRetry?: (background: boolean) => boolean;
+  getWriteExpectedSession?: () => { username: string; generation: number } | undefined;
   onOutcome?: (info: {
     op: string;
     durationMs: number;
@@ -77,8 +78,43 @@ export class LindoDiscourseClient {
     LindoDiscourseClient.inflightReads.clear();
   }
 
-  private static isCoalesceableReadOp(op: string): boolean {
-    return op.startsWith("fetch_") || op.startsWith("search_");
+  static clearInflightReadsForOp(op: string): void {
+    const prefix = `${op}:`;
+    for (const key of LindoDiscourseClient.inflightReads.keys()) {
+      if (key.startsWith(prefix)) {
+        LindoDiscourseClient.inflightReads.delete(key);
+      }
+    }
+  }
+
+  private static isCoalesceableReadOp(op: string, params?: Record<string, unknown>): boolean {
+    if (!op.startsWith("fetch_") && !op.startsWith("search_")) {
+      return false;
+    }
+    if (op === "fetch_upload_short_urls") {
+      return false;
+    }
+    if (op === "fetch_topic_ai_summary" && params?.allowGenerate !== false) {
+      return false;
+    }
+    return true;
+  }
+
+  private static stableStringify(value: unknown): string {
+    if (value === null || typeof value !== "object") {
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => LindoDiscourseClient.stableStringify(item)).join(",")}]`;
+    }
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    const entries: string[] = [];
+    for (const k of keys) {
+      if (rec[k] === undefined) continue;
+      entries.push(`${JSON.stringify(k)}:${LindoDiscourseClient.stableStringify(rec[k])}`);
+    }
+    return `{${entries.join(",")}}`;
   }
 
   /**
@@ -88,21 +124,27 @@ export class LindoDiscourseClient {
    */
   static async call<T = unknown>(op: string, params: Record<string, unknown> = {}): Promise<T> {
     const background = Boolean(params.background);
-    const isReadOp = LindoDiscourseClient.isCoalesceableReadOp(op);
+    const isReadOp = LindoDiscourseClient.isCoalesceableReadOp(op, params);
     const forceRetry = Boolean(
       params.forceRetry ??
         (!background && isReadOp ? LindoDiscourseClient.observer?.shouldForceRetry?.(background) : false)
     );
+    const writeSessionPin =
+      !isReadOp && !params.expectedSession
+        ? LindoDiscourseClient.observer?.getWriteExpectedSession?.()
+        : undefined;
     const payload: Record<string, unknown> = {
       scope: LindoDiscourseClient.SCOPE,
       ...params,
+      ...(writeSessionPin ? { expectedSession: writeSessionPin } : {}),
       ...(forceRetry ? { forceRetry: true } : {}),
     };
 
-    const coalesceKey =
-      !forceRetry && LindoDiscourseClient.isCoalesceableReadOp(op)
-        ? `${op}:${JSON.stringify(payload)}`
-        : null;
+    // Manual retries skip stale caches & auto reads (payload contains `forceRetry: true`),
+    // while simultaneous taps still coalesce onto one live request.
+    const coalesceKey = isReadOp
+      ? `${op}:${LindoDiscourseClient.stableStringify(payload)}`
+      : null;
     if (coalesceKey) {
       const existing = LindoDiscourseClient.inflightReads.get(coalesceKey);
       if (existing) {
@@ -305,8 +347,225 @@ export class LindoDiscourseClient {
     return LindoDiscourseClient.call("fetch_read_history_topics", { page, background });
   }
 
+  static fetchTopicFeed(params: {
+    sort: string;
+    page?: number;
+    categoryId?: number | null;
+    categorySlug?: string | null;
+    parentCategorySlug?: string | null;
+    tag?: string | null;
+    topPeriod?: string | null;
+    order?: string | null;
+    username?: string | null;
+    createdBefore?: string | null;
+    background?: boolean;
+    allowFollowFallbacks?: boolean;
+  }): Promise<{
+    topics: Array<Record<string, unknown>>;
+    hasMore: boolean;
+    nextCursor?: string | null;
+    sourceFormat?: string;
+  }> {
+    return LindoDiscourseClient.call("fetch_topic_feed", params);
+  }
+
+  static fetchCustomRangeTopTopics(params: {
+    afterDate?: string;
+    beforeDate?: string;
+    orderBy?: string;
+    categorySlug?: string | null;
+    tag?: string | null;
+    page?: number;
+    allowPartialDates?: boolean;
+  }): Promise<{ topics: Array<Record<string, unknown>>; hasMore: boolean; query?: string }> {
+    return LindoDiscourseClient.call("fetch_custom_range_top_topics", {
+      ...params,
+      background: true,
+    });
+  }
+
+  static fetchSiteCategories(params: {
+    background?: boolean;
+    fallbackCategoriesJson?: boolean;
+    owner?: string;
+  }): Promise<{
+    source: string;
+    canCreateTag: boolean | null;
+    categories: Array<Record<string, unknown>>;
+    rawRoot: Record<string, unknown>;
+  }> {
+    return LindoDiscourseClient.call("fetch_site_categories", params);
+  }
+
+  static fetchForumTemplates(owner?: string): Promise<{
+    templates: Array<{ id: number; title: string; content: string; tags: string[]; usages: number }>;
+  }> {
+    return LindoDiscourseClient.call("fetch_forum_templates", owner ? { owner } : {});
+  }
+
+  static fetchSiteEmojis(background = true): Promise<{
+    entries: Array<{ group: string; name: string; url: string }>;
+  }> {
+    return LindoDiscourseClient.call("fetch_site_emojis", { background });
+  }
+
+  static fetchUploadShortUrls(shortUrls: string[]): Promise<{ resolved: Record<string, string> }> {
+    return LindoDiscourseClient.call("fetch_upload_short_urls", {
+      shortUrls,
+      background: true,
+    });
+  }
+
   static fetchPostLocationById(postId: number): Promise<{ topicId: number; postNumber: number } | null> {
     return LindoDiscourseClient.call("fetch_post_location_by_id", { postId });
+  }
+
+  static fetchTopicDetail(params: {
+    topicId: number;
+    targetPostNumber?: number | null;
+    onlyOpUsername?: string | null;
+    summaryFilter?: boolean;
+    trackVisit?: boolean;
+    background?: boolean;
+    retryTransientWithoutTrack?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return LindoDiscourseClient.call("fetch_topic_detail", params);
+  }
+
+  static fetchPostsByIds(params: {
+    topicId: number;
+    postIds: number[];
+    lastReadPostNumber?: number | null;
+    background?: boolean;
+  }): Promise<{ posts: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("fetch_posts_by_ids", params);
+  }
+
+  static fetchNewTopicReplies(params: {
+    topicId: number;
+    afterPostNumber: number;
+    lastReadPostNumber?: number | null;
+    background?: boolean;
+  }): Promise<{ posts: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("fetch_new_topic_replies", params);
+  }
+
+  static fetchTopicTailNewPosts(params: {
+    topicId: number;
+    afterPostNumber: number;
+    loadedPostIds: number[];
+    maxFetch?: number;
+    lastReadPostNumber?: number | null;
+  }): Promise<{
+    posts: Array<Record<string, unknown>>;
+    incomingStreamIds: number[];
+    newIds: number[];
+  }> {
+    return LindoDiscourseClient.call("fetch_topic_tail_new_posts", params);
+  }
+
+  static fetchPostByNumber(params: {
+    topicId: number;
+    postNumber: number;
+    background?: boolean;
+    fallbackPostId?: number | null;
+  }): Promise<{ post: Record<string, unknown> | null }> {
+    return LindoDiscourseClient.call("fetch_post_by_number", params);
+  }
+
+  static fetchPostReplies(params: {
+    postId: number;
+    background?: boolean;
+  }): Promise<{ replies: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("fetch_post_replies", params);
+  }
+
+  static fetchNestedTopicTree(
+    topicId: number,
+    page = 0,
+    background = false
+  ): Promise<{ rawRoot: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("fetch_nested_topic_tree", { topicId, page, background });
+  }
+
+  static fetchNestedTopicChildren(
+    topicId: number,
+    postNumber: number,
+    page = 0,
+    background = false
+  ): Promise<{ rawRoot: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("fetch_nested_topic_children", {
+      topicId,
+      postNumber,
+      page,
+      background,
+    });
+  }
+
+  static fetchPostRevisions(
+    postId: number,
+    revision?: number
+  ): Promise<Record<string, unknown>> {
+    return LindoDiscourseClient.call("fetch_post_revisions", {
+      postId,
+      ...(revision ? { revision } : {}),
+    });
+  }
+
+  static fetchReactionUsers(
+    postId: number,
+    reactionId?: string
+  ): Promise<{ groups: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("fetch_reaction_users", {
+      postId,
+      ...(reactionId ? { reactionId } : {}),
+    });
+  }
+
+  static fetchPollVoters(
+    postId: number,
+    pollName: string,
+    optionId: string,
+    page = 1
+  ): Promise<{ voters: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("fetch_poll_voters", {
+      postId,
+      pollName,
+      optionId,
+      page,
+    });
+  }
+
+  static fetchTopicAiSummary(
+    topicId: number,
+    allowGenerate = true,
+    background = false
+  ): Promise<{ summary: string | null; pending?: boolean }> {
+    return LindoDiscourseClient.call("fetch_topic_ai_summary", {
+      topicId,
+      allowGenerate,
+      background,
+    });
+  }
+
+  static sendTopicTimings(params: {
+    topicId: number;
+    topicTimeMs: number;
+    timings: Record<string, number>;
+    isPresent?: boolean;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    isChallenge: boolean;
+    isRateLimited: boolean;
+    isUnauthenticated: boolean;
+    localCooldown: boolean;
+    retryAfterMs?: number | null;
+  }> {
+    return LindoDiscourseClient.call("send_topic_timings", {
+      ...params,
+      background: true,
+    });
   }
 
   static fetchPostRaw(postId: number, topicId?: number, postNumber?: number): Promise<{ raw: string | null }> {
@@ -329,6 +588,111 @@ export class LindoDiscourseClient {
 
   static deletePost(postId: number): Promise<{ ok: boolean }> {
     return LindoDiscourseClient.call("delete_post", { postId });
+  }
+
+  static createTopic(params: {
+    title: string;
+    raw: string;
+    categoryId: number;
+    tags: string[];
+    archetype?: string;
+    isWarning?: boolean;
+    draftKey?: string;
+    typingDurationMs?: number;
+    composerOpenDurationMs?: number;
+    referer?: string;
+  }): Promise<{ enqueued: boolean; topicId: number }> {
+    return LindoDiscourseClient.call("create_topic", params);
+  }
+
+  static createReply(params: {
+    topicId: number;
+    raw: string;
+    replyToPostNumber?: number;
+    archetype?: string;
+    isWarning?: boolean;
+    draftKey?: string;
+    typingDurationMs?: number;
+    composerOpenDurationMs?: number;
+    referer?: string;
+  }): Promise<{ enqueued: boolean; post: Record<string, unknown> | null }> {
+    return LindoDiscourseClient.call("create_reply", params);
+  }
+
+  static updatePost(params: {
+    postId: number;
+    topicId?: number;
+    raw: string;
+    editReason?: string;
+    referer?: string;
+  }): Promise<{ post: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("update_post", params);
+  }
+
+  static togglePostReaction(params: {
+    postId: number;
+    reactionId?: string;
+    currentlyReacted?: boolean;
+    allowCoreLikeFallback?: boolean;
+    reconcileOnAmbiguous2xx?: boolean;
+  }): Promise<{
+    ok: boolean;
+    reacted: boolean | null;
+    reactionId: string;
+    hasReactionFields: boolean;
+    post: Record<string, unknown> | null;
+  }> {
+    return LindoDiscourseClient.call("toggle_post_reaction", params);
+  }
+
+  static toggleCorePostLike(
+    postId: number,
+    currentlyLiked: boolean
+  ): Promise<{ ok: boolean; reacted: boolean | null; post: Record<string, unknown> | null }> {
+    return LindoDiscourseClient.call("toggle_core_post_like", { postId, currentlyLiked });
+  }
+
+  static createPostBoost(params: {
+    postId: number;
+    raw: string;
+    referer?: string;
+  }): Promise<{ ok: boolean; boost: Record<string, unknown> | null }> {
+    return LindoDiscourseClient.call("create_post_boost", params);
+  }
+
+  static voteInPoll(
+    postId: number,
+    pollName: string,
+    options: string[]
+  ): Promise<{ ok: boolean; poll: Record<string, unknown> | null; vote: string[] }> {
+    return LindoDiscourseClient.call("vote_in_poll", { postId, pollName, options });
+  }
+
+  static removePollVote(
+    postId: number,
+    pollName: string
+  ): Promise<{ ok: boolean; poll: Record<string, unknown> | null }> {
+    return LindoDiscourseClient.call("remove_poll_vote", { postId, pollName });
+  }
+
+  static saveBookmark(params: {
+    bookmarkableId: number;
+    bookmarkableType?: "Post" | "Topic";
+    existingBookmarkId?: number | null;
+    name?: string;
+    reminderAt?: string | null;
+    autoDeletePreference?: number;
+    includeEmptyName?: boolean;
+  }): Promise<{ id: number; name: string | null; reminderAt: string | null }> {
+    return LindoDiscourseClient.call("save_bookmark", params);
+  }
+
+  static invitePmUser(topicId: number, username: string): Promise<{ ok: boolean }> {
+    return LindoDiscourseClient.call("invite_pm_user", { topicId, username });
+  }
+
+  static removePmUser(topicId: number, username: string): Promise<{ ok: boolean }> {
+    return LindoDiscourseClient.call("remove_pm_user", { topicId, username });
   }
 
   static deletePostBoost(boostId: number): Promise<{ ok: boolean }> {
@@ -446,5 +810,270 @@ export class LindoDiscourseClient {
 
   static requestUserArchive(): Promise<{ ok: boolean }> {
     return LindoDiscourseClient.call("request_user_archive");
+  }
+
+  static searchCommunity(params: {
+    query: string;
+    page?: number;
+    omitPageOne?: boolean;
+    order?: string | null;
+    filters?: {
+      categorySlug?: string | null;
+      tag?: string | null;
+      author?: string | null;
+      inTitle?: boolean;
+      solved?: boolean;
+      afterDate?: string | null;
+      afterDays?: number | null;
+    } | null;
+    background?: boolean;
+    includeInlineUsers?: boolean;
+    inlineUserLimit?: number;
+  }): Promise<{
+    posts: Array<Record<string, unknown>>;
+    topics: Array<Record<string, unknown>>;
+    users: Array<Record<string, unknown>>;
+    tags: Array<Record<string, unknown>>;
+    hasMore: boolean;
+  }> {
+    return LindoDiscourseClient.call("search_community", params);
+  }
+
+  static searchDirectoryUsers(
+    term: string,
+    limit = 15,
+    background = true
+  ): Promise<{ users: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("search_directory_users", {
+      term,
+      limit,
+      background,
+    });
+  }
+
+  static searchMentionUsers(params: {
+    term: string;
+    topicId?: number | null;
+    categoryId?: number | null;
+    limit?: number;
+    background?: boolean;
+  }): Promise<{
+    users: Array<Record<string, unknown>>;
+    groups: Array<Record<string, unknown>>;
+  }> {
+    return LindoDiscourseClient.call("search_mention_users", params);
+  }
+
+  static searchTopicsForLinkPicker(
+    query: string,
+    limit = 12,
+    background = true
+  ): Promise<{ posts: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("search_topics_for_link_picker", {
+      query,
+      limit,
+      background,
+    });
+  }
+
+  static fetchCategoryAllowedTags(params: {
+    categoryId: number;
+    query: string;
+    selectedTags?: string[];
+    selectedTagIds?: number[];
+    prioritizeRecentWhenBlank?: boolean;
+    allowLimit5Fallback?: boolean;
+    background?: boolean;
+  }): Promise<{
+    options: Array<Record<string, unknown>>;
+    requiredGroup: string | null;
+    forbiddenMessage: string | null;
+    forbidden: boolean;
+    maxTagsPerTopic: number;
+  }> {
+    return LindoDiscourseClient.call("fetch_category_allowed_tags", params);
+  }
+
+  static searchBrowseTags(params: {
+    query: string;
+    maxResults?: number;
+    background?: boolean;
+  }): Promise<{ tags: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("search_browse_tags", params);
+  }
+
+  static fetchNotificationsPage(params: {
+    nextPageUrl?: string | null;
+    background?: boolean;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{
+    items: Array<Record<string, unknown>>;
+    nextPageUrl: string | null;
+    avatarWarmups: Array<{ username: string; avatarTemplate: string }>;
+  }> {
+    return LindoDiscourseClient.call("fetch_notifications_page", params);
+  }
+
+  static markNotificationsRead(params: {
+    notificationId?: number | null;
+    background?: boolean;
+  } = {}): Promise<{ ok: boolean; notificationId: number | null }> {
+    return LindoDiscourseClient.call("mark_notifications_read", params);
+  }
+
+  static fetchPrivateMessages(params: {
+    username: string;
+    box?: "inbox" | "sent" | "new" | "unread" | "archive";
+    page?: number;
+    omitPageZero?: boolean;
+    background?: boolean;
+  }): Promise<{
+    topics: Array<Record<string, unknown>>;
+    hasMore: boolean;
+    moreTopicsUrl: string | null;
+    perPage: number;
+    page: number;
+  }> {
+    return LindoDiscourseClient.call("fetch_private_messages", params);
+  }
+
+  static fetchChatChannels(params: {
+    background?: boolean;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{ rawRoot: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("fetch_chat_channels", params);
+  }
+
+  static fetchChatHistory(params: {
+    channelId: number;
+    beforeMessageId?: number | null;
+    pageSize?: number;
+    background?: boolean;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{ rawRoot: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("fetch_chat_history", params);
+  }
+
+  static sendChatMessage(params: {
+    channelId: number;
+    message: string;
+    replyToId?: number | null;
+    uploadId?: number | null;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{ messageId: number }> {
+    return LindoDiscourseClient.call("send_chat_message", params);
+  }
+
+  static markChatRead(params: {
+    channelId: number;
+    messageId: number;
+    background?: boolean;
+  }): Promise<{ ok: boolean }> {
+    return LindoDiscourseClient.call("mark_chat_read", params);
+  }
+
+  static openDirectChatChannel(params: {
+    targetUsername: string;
+    selfUsername?: string;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{ id: number; channel: Record<string, unknown> }> {
+    return LindoDiscourseClient.call("open_direct_chat_channel", params);
+  }
+
+  static fetchPublicUserProfile(params: {
+    username: string;
+    fallbackCardOnError?: boolean;
+    includeSummary?: boolean;
+    viewerUsername?: string;
+    includeFollowingCheck?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return LindoDiscourseClient.call("fetch_public_user_profile", params);
+  }
+
+  static fetchUserCard(params: {
+    username: string;
+    fallbackToProfileOn404?: boolean;
+    background?: boolean;
+  }): Promise<{
+    avatarTemplate: string;
+    rawRoot: Record<string, unknown>;
+  }> {
+    return LindoDiscourseClient.call("fetch_user_card", params);
+  }
+
+  static fetchUserActions(params: {
+    username: string;
+    filter?: string | null;
+    offset?: number;
+    background?: boolean;
+  }): Promise<{
+    items: Array<Record<string, unknown>>;
+    rawActions: Array<Record<string, unknown>>;
+  }> {
+    return LindoDiscourseClient.call("fetch_user_actions", params);
+  }
+
+  static fetchUserBookmarks(params: {
+    username: string;
+    page?: number;
+    omitPageZero?: boolean;
+  }): Promise<{
+    bookmarks: Array<Record<string, unknown>>;
+    rawBookmarks: Array<Record<string, unknown>>;
+    hasMore: boolean;
+  }> {
+    return LindoDiscourseClient.call("fetch_user_bookmarks", params);
+  }
+
+  static fetchUserBadges(params: {
+    username: string;
+    background?: boolean;
+    allowUnderscoreFallback?: boolean;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<{
+    badges: Array<Record<string, unknown>>;
+    rawBadges: Array<Record<string, unknown>>;
+    rawUserBadges: Array<Record<string, unknown>>;
+  }> {
+    return LindoDiscourseClient.call("fetch_user_badges", params);
+  }
+
+  static fetchAllSiteBadges(params: {
+    background?: boolean;
+    filterListableEnabled?: boolean;
+  } = {}): Promise<{
+    badges: Array<Record<string, unknown>>;
+    rawBadges: Array<Record<string, unknown>>;
+  }> {
+    return LindoDiscourseClient.call("fetch_all_site_badges", params);
+  }
+
+  static fetchBadgeDetail(badgeId: number): Promise<{
+    badge: Record<string, unknown> | null;
+    rawBadge: Record<string, unknown>;
+  }> {
+    return LindoDiscourseClient.call("fetch_badge_detail", { badgeId });
+  }
+
+  static fetchUserPreferences(params: {
+    username: string;
+    includeBadgeTitlesEndpoint?: boolean;
+    expectedSession?: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    return LindoDiscourseClient.call("fetch_user_preferences", params);
+  }
+
+  static updateUserProfile(params: {
+    username: string;
+    displayName?: string;
+    bioRaw?: string;
+    title?: string;
+    location?: string;
+    website?: string;
+    hidePresence?: boolean;
+    allowPrivateMessages?: boolean;
+    options?: Record<string, number>;
+  }): Promise<{ ok: boolean }> {
+    return LindoDiscourseClient.call("update_user_profile", params);
   }
 }

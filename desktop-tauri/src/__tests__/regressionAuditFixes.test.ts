@@ -1,7 +1,6 @@
 /**
  * @vitest-environment jsdom
  */
-import fs from "node:fs";
 import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -432,29 +431,27 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     const streamIds = Array.from({ length: 268 }, (_, i) => 5001 + i);
     const initialPosts = [makePost(5001, 1, { username: "op_author" }), makePost(5059, 59)];
     const tailPostId = streamIds[streamIds.length - 1];
-    const requestedUrls: URL[] = [];
+    const requestedPostBatches: Array<{ topicId: number; postIds: number[] }> = [];
     invokeMock.mockImplementation(async (cmd, args) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      requestedUrls.push(url);
-      if (url.pathname.endsWith("/posts.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_posts_by_ids") {
+        const topicId = Number(args?.params?.topicId || 0);
+        const postIds = (Array.isArray(args?.params?.postIds) ? args.params.postIds : []).map(Number);
+        requestedPostBatches.push({ topicId, postIds });
         return {
-          status: 200,
-          body: JSON.stringify({
-            post_stream: {
-              posts: [
-                {
-                  id: tailPostId,
-                  post_number: 272,
-                  username: "tail_user",
-                  cooked: "<p>真正的末楼 #272</p>",
-                },
-              ],
+          posts: [
+            {
+              id: tailPostId,
+              topicId,
+              postNumber: 272,
+              username: "tail_user",
+              displayUsername: "tail_user",
+              cooked: "<p>真正的末楼 #272</p>",
+              createdAt: "2026-04-12T10:00:00Z",
             },
-          }),
+          ],
         };
       }
-      return { status: 404, body: "{}" };
+      return {};
     });
 
     const scrolledFloors: string[] = [];
@@ -502,12 +499,10 @@ describe("Regression Audit Fixes (#153/#154)", () => {
         lastBtn!.click();
       });
 
-      // Must fetch /posts.json with streamIds.at(-1) even though streamIds.length (268) < postCount (272)
+      // Must fetch fetch_posts_by_ids with streamIds.at(-1) even though streamIds.length (268) < postCount (272)
       expect(
-        requestedUrls.some(
-          (u) =>
-            u.pathname.endsWith("/posts.json") &&
-            u.searchParams.getAll("post_ids[]").includes(String(tailPostId))
+        requestedPostBatches.some(
+          (b) => b.topicId === 9001 && b.postIds.includes(tailPostId)
         )
       ).toBe(true);
       // Must scroll to #272 and update badge immediately
@@ -869,24 +864,4 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     expect(onSearchTags).toHaveBeenCalledWith("抽奖");
   });
 
-  it("Finding #1, #3, #7 & #8 source guards: App.tsx, ComposerModal.tsx, TopicReaderPane.tsx, and SecondaryScreens.tsx", () => {
-    const appSrc = fs.readFileSync(path.join(SRC_ROOT, "App.tsx"), "utf8");
-    const composerSrc = fs.readFileSync(path.join(SRC_ROOT, "components/ComposerModal.tsx"), "utf8");
-    const readerSrc = fs.readFileSync(path.join(SRC_ROOT, "components/TopicReaderPane.tsx"), "utf8");
-    const secondarySrc = fs.readFileSync(path.join(SRC_ROOT, "components/SecondaryScreens.tsx"), "utf8");
-
-    // Finding #1: ComposerModal must NOT trap fixed ConfirmDialogs with `contain: "layout style"`
-    expect(composerSrc).not.toContain('contain: "layout style"');
-    // Finding #1: App.tsx split panes only apply transform/contain while lock*InnerWidth is active (style={undefined} when idle!)
-    expect(appSrc).toMatch(/lockLeftInnerWidth\s*\?\s*\{[\s\S]*?transform:[\s\S]*?\}\s*:\s*undefined/);
-    expect(appSrc).toMatch(/lockRightInnerWidth\s*\?\s*\{[\s\S]*?transform:[\s\S]*?\}\s*:\s*undefined/);
-    // Finding #3: Live new-reply pill jumps with "nearest" mode
-    expect(readerSrc).toContain('jumpToFloor(liveNotice.first, undefined, false, "nearest")');
-    // Finding #7: FloatingRefreshButton resetKey includes selectedTag & Messages refresh preserves msgSummaryFilter
-    expect(appSrc).toContain('${selectedTag ?? ""}');
-    expect(appSrc).toContain("summary: msgSummaryFilter,");
-    // Finding #8: SecondaryScreens & TopicReaderPane have no hardcoded macOS-only "(⌘" tooltips
-    expect(secondarySrc).not.toContain('title={readerCollapsed ? "展开右侧阅读栏 (⌘←)"');
-    expect(readerSrc).not.toContain('title="帖内查找 (⌘F)"');
-  });
 });

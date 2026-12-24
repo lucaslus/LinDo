@@ -155,7 +155,7 @@ pub extern "C" fn lindo_core_register_webview_executor(
         }
         0
     }))
-    .unwrap_or(-1)
+    .unwrap_or(-99)
 }
 
 /// Completes a pending WebView command previously dispatched via [`LindoCoreWebViewCommandCallback`].

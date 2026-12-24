@@ -24,7 +24,6 @@ import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.PriorityGate
 import do_.linux.lindo.core.network.RequestPriority
-import do_.linux.lindo.core.network.SilentVerifyPolicy
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
@@ -412,19 +411,6 @@ class EchRoutingAndVerifyFixTest {
             EchRoutingPolicy.statusSubtitle()
         )
         assertTrue(EchRoutingPolicy.toDiagnosticLine().contains("fakeIp=true"))
-    }
-
-    @Test
-    fun unauthenticatedWelcomeScreenNeverAllowsProactiveColdStartPrewarm() {
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "cold_start"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "resume"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "route_changed"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "background_challenge"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = ""))
-
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "cold_start"))
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "resume"))
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "route_changed"))
     }
 
     @Test
@@ -952,36 +938,6 @@ class EchRoutingAndVerifyFixTest {
                 ),
                 EchRoutingMode.FORCE_DIRECT
             )
-        )
-        assertTrue(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = policy.DEFAULT_FORUM_URL,
-                currentClearances = setOf("hard_403_cf"),
-                isHardChallenged = { it == "hard_403_cf" },
-                hasUnresolvedWriteChallenge = true,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Hard-challenged cf_clearance targeting generic forum root must skip 4s homepage detour and go straight to /challenge"
-        )
-        assertFalse(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = policy.DEFAULT_FORUM_URL,
-                currentClearances = setOf("soft_429_cf"),
-                isHardChallenged = { false },
-                hasUnresolvedWriteChallenge = false,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Soft-429 clearance must still probe origin non-destructively first"
-        )
-        assertFalse(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = "https://linux.do/t/12345",
-                currentClearances = setOf("hard_403_cf"),
-                isHardChallenged = { true },
-                hasUnresolvedWriteChallenge = false,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Explicit topic verification URLs must keep their direct topic destination"
         )
 
         assertTrue(

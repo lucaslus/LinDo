@@ -16,17 +16,31 @@ function chat(response: (id: number, before: number) => any, readStatus = 200) {
   mockWindows("main");
   const requests: string[] = [];
   mockIPC((command, args: any) => {
-    if (command !== "site_request") return {};
-    const url = new URL(args.url);
-    const id = Number(url.pathname.split("/")[4]);
-    const before = Number(url.searchParams.get("target_message_id"));
-    requests.push([args.method, id, before].join("-"));
-    if (args.method === "PUT") {
-      expect(args.headers["Discourse-Background"]).toBe("true");
-      if (readStatus !== 200) return { status: readStatus, isChallenge: true, body: '{"errors":["busy"]}' };
-      return {status:200, body:'{"success":"OK"}'};
+    if (command !== "discourse_call") return {};
+    const op = String(args?.op || "");
+    const id = Number(args?.params?.channelId || 0);
+    if (op === "mark_chat_read") {
+      requests.push(["PUT", id, 0].join("-"));
+      expect(args?.params?.background).toBe(true);
+      if (readStatus !== 200) {
+        return Promise.reject(JSON.stringify({
+          code: readStatus === 429 ? "rate_limited" : "challenge",
+          messageZh: "请求过于频繁，请稍后重试",
+          status: readStatus,
+          retryable: true,
+          isChallenge: true,
+          isChallenge429: readStatus === 429,
+          isUnauthenticated: false,
+        }));
+      }
+      return { ok: true };
     }
-    return response(id, before);
+    if (op === "fetch_chat_history") {
+      const before = Number(args?.params?.beforeMessageId || 0);
+      requests.push(["GET", id, before].join("-"));
+      return response(id, before);
+    }
+    return {};
   });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   const render = () => act(async () => root.render(createElement(TestChatWorkspace, {
@@ -86,7 +100,7 @@ it("only acknowledges visible messages, without clearing other rooms", async () 
 });
 
 const result = (...ids: number[]) => ({
-  status: 200, body: JSON.stringify({messages: ids.map(id => ({id, message: "message-" + id}))}),
+  rawRoot: { messages: ids.map(id => ({ id, message: "message-" + id })) },
 });
 
 it("never replays a challenged receipt on focus, re-render or switching back", async () => {
@@ -131,7 +145,15 @@ it("never displays a late history response in a different room or triggers anoth
 
 it("preserves older messages, the scroll anchor and previous content on a failed refresh", async () => {
   let failed = false;
-  const view = chat((_, before) => failed ? {status: 429, body: '{"errors":["busy"]}'} :
+  const view = chat((_, before) => failed ? Promise.reject(JSON.stringify({
+    code: "rate_limited",
+    messageZh: "操作过于频繁，请稍后再试",
+    status: 429,
+    retryable: true,
+    isChallenge: false,
+    isUnauthenticated: false,
+    rawError: "busy",
+  })) :
     before ? result(5, 6, 7) : result(...Array.from({length: 30}, (_, i) => 7 + i)));
   try {
     await view.render();
@@ -156,17 +178,29 @@ it("shows verify action on chat send 403 challenge without replaying write on re
   const calls: string[] = [];
   const onVerify = vi.fn();
   mockIPC((command, args: any) => {
-    if (command !== "site_request") return {};
-    calls.push(args.method);
-    if (args.method === "GET") {
-      expect(args.headers?.Referer).toBe("https://linux.do/chat/c/-/7");
+    if (command !== "discourse_call") return {};
+    if (args?.op === "fetch_chat_history") {
+      calls.push("GET");
+      expect(args.params?.channelId).toBe(7);
       return result(1);
     }
-    if (args.method === "POST") {
-      expect(args.headers?.Referer).toBe("https://linux.do/chat/c/-/7");
-      return { status: 403, isChallenge: true, body: "<html>Just a moment...</html>" };
+    if (args?.op === "send_chat_message") {
+      calls.push("POST");
+      expect(args.params?.channelId).toBe(7);
+      return Promise.reject(JSON.stringify({
+        code: "challenge",
+        messageZh: "需要完成站点验证",
+        status: 403,
+        retryable: true,
+        isChallenge: true,
+        isUnauthenticated: false,
+      }));
     }
-    return { status: 200, body: '{"success":"OK"}' };
+    if (args?.op === "mark_chat_read") {
+      calls.push("PUT");
+      return { ok: true };
+    }
+    return {};
   });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   try {
@@ -215,9 +249,9 @@ it("blocks sending after a challenged chat upload, sends uploadType=chat-compose
         }),
       };
     }
-    if (command === "site_request") {
-      if (args.method === "GET") return result(1);
-      if (args.method === "POST") return { status: 200, body: '{"success":"OK","message_id":3}' };
+    if (command === "discourse_call") {
+      if (args?.op === "fetch_chat_history") return result(1);
+      if (args?.op === "send_chat_message") return { messageId: 3 };
     }
     return {};
   });
@@ -323,14 +357,30 @@ it("auto-reloads failed chat list and room history on lastVerifiedAtMs without a
   let sendCalls = 0;
   const retryList = vi.fn();
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") {
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") {
       historyCalls += 1;
-      if (historyCalls === 1) return { status: 403, isChallenge: true, body: "<html>Just a moment</html>" };
+      if (historyCalls === 1) {
+        return Promise.reject(JSON.stringify({
+          code: "challenge",
+          messageZh: "需要完成站点验证",
+          status: 403,
+          retryable: true,
+          isChallenge: true,
+          isUnauthenticated: false,
+        }));
+      }
       return result(1);
     }
-    if (cmd === "site_request" && args.method === "POST") {
+    if (cmd === "discourse_call" && args?.op === "send_chat_message") {
       sendCalls += 1;
-      return { status: 403, isChallenge: true, body: "<html>Just a moment</html>" };
+      return Promise.reject(JSON.stringify({
+        code: "challenge",
+        messageZh: "需要完成站点验证",
+        status: 403,
+        retryable: true,
+        isChallenge: true,
+        isUnauthenticated: false,
+      }));
     }
     return {};
   });
@@ -388,10 +438,9 @@ it("routes chat file attachment downloads through Save dialog without auto-open 
     opened: false,
   };
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") {
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") {
       return {
-        status: 200,
-        body: JSON.stringify({
+        rawRoot: {
           messages: [{
             id: 41,
             message: "请查收日志",
@@ -403,7 +452,7 @@ it("routes chat file attachment downloads through Save dialog without auto-open 
               short_path: "/uploads/short-url/log901.txt",
             }],
           }],
-        }),
+        },
       };
     }
     if (cmd === "download_and_open_site_attachment") {
@@ -493,13 +542,14 @@ it("surfaces refresh prompt and pauses auto-read when an out-of-window arrival c
   let listener: ((row: any, seq: number, previous?: number) => void) | undefined;
   let refreshed = false;
   mockIPC((cmd, args: any) => {
-    if (cmd !== "site_request") return {};
-    requests.push(args.method);
-    if (args.method === "GET") {
+    if (cmd !== "discourse_call") return {};
+    if (args?.op === "fetch_chat_history") {
+      requests.push("GET");
       return refreshed ? result(2, 5, 6) : result(5, 6);
     }
-    if (args.method === "PUT") {
-      return { status: 200, body: '{"success":"OK"}' };
+    if (args?.op === "mark_chat_read") {
+      requests.push("PUT");
+      return { ok: true };
     }
     return {};
   });
@@ -551,9 +601,9 @@ it("uploads pasted clipboard images directly (browser + macOS native fallback) a
   let nativeClipboardCalls = 0;
   let nextUploadId = 201;
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") return result(1);
-    if (cmd === "site_request" && args.method === "POST") {
-      return { status: 200, body: '{"success":"OK","message_id":9}' };
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") return result(1);
+    if (cmd === "discourse_call" && args?.op === "send_chat_message") {
+      return { messageId: 9 };
     }
     if (cmd === "site_upload") {
       uploaded.push({ filename: args.filename, mime: args.mime, uploadType: args.uploadType });
@@ -665,7 +715,7 @@ it("locks room switch while uploading and discards a late upload response if acc
   mockWindows("main");
   let resolveUpload!: (val: any) => void;
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") return result(1);
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") return result(1);
     if (cmd === "site_upload") {
       return new Promise(resolve => { resolveUpload = resolve; });
     }
@@ -720,10 +770,13 @@ it("never unlocks plain-text send after verification when chat upload failed unt
   let uploadCalls = 0;
   const sentPosts: Array<{ message?: string; uploadId?: string }> = [];
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") return result(1);
-    if (cmd === "site_request" && args.method === "POST") {
-      sentPosts.push({ message: args.form?.message, uploadId: args.form?.["upload_ids[]"] });
-      return { status: 200, body: '{"success":"OK","message_id":12}' };
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") return result(1);
+    if (cmd === "discourse_call" && args?.op === "send_chat_message") {
+      sentPosts.push({
+        message: args.params?.message,
+        uploadId: args.params?.uploadId != null ? String(args.params.uploadId) : undefined,
+      });
+      return { messageId: 12 };
     }
     if (cmd === "site_upload") {
       uploadCalls += 1;
@@ -820,11 +873,14 @@ it("auto-fetches new messages when channel lastId advances at bottom, and shows 
   const bgFlags: boolean[] = [];
   let serverIds = [10, 11];
   mockIPC((cmd, args: any) => {
-    if (cmd === "site_request" && args.method === "GET") {
-      bgFlags.push(args.headers?.["Discourse-Background"] === "true");
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_history") {
+      bgFlags.push(args?.params?.background === true);
       return result(...serverIds);
     }
-    return { status: 200, body: '{"success":"OK"}' };
+    if (cmd === "discourse_call" && args?.op === "mark_chat_read") {
+      return { ok: true };
+    }
+    return {};
   });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   const render = (lastId: number) => act(async () => root.render(createElement(TestChatWorkspace, {
@@ -871,21 +927,25 @@ it("recovers from transient 429 rate-limit cooldown on markChatRead and clears s
   let putAttempts = 0;
   let serverIds = [70];
   mockIPC((cmd, args: any) => {
-    if (cmd !== "site_request") return {};
-    if (args.method === "GET") return result(...serverIds);
-    if (args.method === "PUT") {
+    if (cmd !== "discourse_call") return {};
+    if (args?.op === "fetch_chat_history") return result(...serverIds);
+    if (args?.op === "mark_chat_read") {
       putAttempts += 1;
       if (putAttempts === 1) {
         // Non-challenge Discourse/local 429 rate-limit (matches real user log 06:40:23Z)
-        return {
+        return Promise.reject(JSON.stringify({
+          code: "rate_limited",
+          messageZh: "请求过于频繁，请稍后重试",
           status: 429,
+          retryable: true,
           isChallenge: false,
+          isChallenge429: false,
+          isUnauthenticated: false,
+          localCooldown: true,
           rateLimitedMs: 1200,
-          diag: { localCooldown: true, isChallenge429: false },
-          body: JSON.stringify({ error_type: "rate_limit", extras: { wait_seconds: 1 } }),
-        };
+        }));
       }
-      return { status: 200, body: '{"success":"OK"}' };
+      return { ok: true };
     }
     return {};
   });
@@ -952,18 +1012,21 @@ it("clears visible unread badge immediately when markChatRead hits Cloudflare 40
   let challenged = true;
   const putMessages: string[] = [];
   mockIPC((cmd, args: any) => {
-    if (cmd !== "site_request") return {};
-    if (args.method === "GET") return result(88);
-    if (args.method === "PUT") {
+    if (cmd !== "discourse_call") return {};
+    if (args?.op === "fetch_chat_history") return result(88);
+    if (args?.op === "mark_chat_read") {
       if (challenged) {
-        return {
+        return Promise.reject(JSON.stringify({
+          code: "challenge",
+          messageZh: "需要完成站点验证",
           status: 403,
+          retryable: true,
           isChallenge: true,
-          body: "<html>Just a moment...</html>",
-        };
+          isUnauthenticated: false,
+        }));
       }
-      putMessages.push(String(args.form?.message_id ?? ""));
-      return { status: 200, body: '{"success":"OK"}' };
+      putMessages.push(String(args?.params?.messageId ?? ""));
+      return { ok: true };
     }
     return {};
   });

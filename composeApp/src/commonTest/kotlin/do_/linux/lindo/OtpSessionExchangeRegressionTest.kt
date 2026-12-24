@@ -134,9 +134,20 @@ class OtpSessionExchangeRegressionTest {
             UserApiKeyAuthManager.logout()
             CookieSentinel.clearAll()
             SavedAccounts.refreshBrowserCookies = { cookieSyncs++ }
-            var acceptedAgain = false
-            assertFalse(LinuxDoRepository.redeemOtpSilently("one_use_302_b", onSessionAccepted = { acceptedAgain = true }))
-            assertTrue(acceptedAgain, "A server-accepted OTP is consumed and must never be replayed")
+            var acceptedOpaqueWithoutToken = false
+            assertFalse(LinuxDoRepository.redeemOtpSilently("one_use_302_b", onSessionAccepted = { acceptedOpaqueWithoutToken = true }))
+            assertFalse(
+                acceptedOpaqueWithoutToken,
+                "An opaque 302 redirect that produces no _t cookie (e.g. CF/login redirect) must not falsely mark OTP consumed"
+            )
+
+            // Non-opaque 302 redirect (with body) from Discourse IS locked against OTP replay immediately.
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/session/otp/")) { exchanges++; 302 to "<html>Redirecting</html>" } else 200 to "{}"
+            }
+            var acceptedNonOpaque = false
+            assertFalse(LinuxDoRepository.redeemOtpSilently("one_use_302_c", onSessionAccepted = { acceptedNonOpaque = true }))
+            assertTrue(acceptedNonOpaque, "A non-opaque server-accepted 302 OTP is consumed and must never be replayed")
         } finally {
             SavedAccounts.refreshBrowserCookies = prevRefresh
         }

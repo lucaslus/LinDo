@@ -160,6 +160,7 @@ export interface BootstrapState {
 
 export interface BootstrapPayload {
   recentBrowserLoginMs?: number;
+  sessionGeneration?: number;
   isAuthorized: boolean;
   state: BootstrapState;
   platform: "macos" | "windows" | "linux";

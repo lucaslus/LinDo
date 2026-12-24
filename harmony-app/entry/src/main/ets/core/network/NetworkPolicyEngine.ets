@@ -4,8 +4,6 @@ import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatc
 import { sha256Hex } from './NetworkHistory';
 import { BridgeHttpResponse } from './WebBridgeContract';
 
-export type RequestPriority = 'low' | 'normal' | 'high';
-
 export type Cf429DecisionKind = 'short_cooldown' | 'escalate_verify';
 
 export class Cf429Classification {
@@ -36,174 +34,6 @@ export class ForegroundChallenge429Result {
     this.cooldownMs = cooldownMs;
     this.consecutiveHits = consecutiveHits;
     this.sessionHits = sessionHits;
-  }
-}
-
-/**
- * 精确滑动时间窗速率限制器（对齐 Android `SlidingWindowPacer(6, 3000ms)`）：
- * 3s 滑窗内前 6 个请求零延迟直通，第 7 个起平滑错峰，杜绝突发请求触发 CF 429 速率盾。
- */
-export class SlidingWindowPacer {
-  private readonly maxPerWindow: number;
-  private readonly windowMs: number;
-  private readonly useScopeSingleton: boolean;
-  private rustHandle: number = -1;
-  private departuresMs: number[] = [];
-  private nextQueuedSlotMs: number = 0;
-
-  constructor(maxPerWindow: number = 6, windowMs: number = 3000, useScopeSingleton: boolean = false) {
-    this.maxPerWindow = maxPerWindow;
-    this.windowMs = windowMs;
-    this.useScopeSingleton = useScopeSingleton;
-    if (!useScopeSingleton) {
-      this.ensureHandle();
-    }
-  }
-
-  private ensureHandle(): number {
-    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
-      return -1;
-    }
-    if (this.rustHandle <= 0) {
-      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
-        'ug_pacer_create',
-        HarmonyRustSync.scopedPrefix() +
-          ',"maxPerWindow":' + HarmonyRustSync.encodeInt(this.maxPerWindow) +
-          ',"windowMs":' + HarmonyRustSync.encodeInt(this.windowMs) + '}',
-        0
-      ));
-    }
-    return this.rustHandle;
-  }
-
-  private targetArgs(nowMs?: number): string {
-    let base: string = HarmonyRustSync.scopedPrefix();
-    if (!this.useScopeSingleton) {
-      const h: number = this.ensureHandle();
-      if (h > 0) {
-        base += ',"handle":' + h.toString();
-      }
-    }
-    if (nowMs !== undefined) {
-      base += ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs);
-    }
-    return base + '}';
-  }
-
-  reserveDelayMs(nowMs: number = Date.now()): number {
-    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
-      return Math.max(0, Math.floor(HarmonyRustSync.callNum('ug_pacer_reserve_delay_ms', this.targetArgs(nowMs), 0)));
-    }
-    const cutoff: number = nowMs - this.windowMs;
-    while (this.departuresMs.length > 0 && this.departuresMs[0] <= cutoff) {
-      this.departuresMs.shift();
-    }
-    const available: number = this.departuresMs.length >= this.maxPerWindow
-      ? ((this.departuresMs.shift() ?? nowMs) + this.windowMs)
-      : nowMs;
-    const queuedSlot: number = this.nextQueuedSlotMs > 0 ? this.nextQueuedSlotMs : nowMs;
-    const departureAt: number = Math.max(nowMs, available, queuedSlot);
-    this.nextQueuedSlotMs = departureAt > nowMs ? (departureAt + 100) : 0;
-    this.departuresMs.push(departureAt);
-    return Math.max(0, departureAt - nowMs);
-  }
-
-  reset(): void {
-    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
-      HarmonyRustSync.callBool('ug_pacer_reset', this.targetArgs());
-    }
-    this.departuresMs = [];
-    this.nextQueuedSlotMs = 0;
-  }
-}
-
-/**
- * 无代理 `Native ECH` 直连专属平滑微节流器（1:1 对齐 Android `EchDirectMicroPacer`）：
- * - 任意 6s 窗口内前 3 个请求 0ms 零延迟直通，保持首屏与正常看帖秒开体感；
- * - 连续快刷时从第 4 个请求起自动垫入至少 280ms 微间隔（封顶 1400ms），削平大陆直连打向单一 `-HKG` Anycast 边缘节点的瞬时毛刺；
- * - 代理 / VPN / `system_default`（`echActive === false`）下完全旁路（0ms）。
- */
-export class EchDirectMicroPacer {
-  private readonly freeBurst: number;
-  private readonly windowMs: number;
-  private readonly stepSpacingMs: number;
-  private readonly maxWaitMs: number;
-  private readonly useScopeSingleton: boolean;
-  private rustHandle: number = -1;
-  private scheduledDeparturesMs: number[] = [];
-
-  constructor(
-    freeBurst: number = 3,
-    windowMs: number = 6000,
-    stepSpacingMs: number = 280,
-    maxWaitMs: number = 1400,
-    useScopeSingleton: boolean = false
-  ) {
-    this.freeBurst = freeBurst;
-    this.windowMs = windowMs;
-    this.stepSpacingMs = stepSpacingMs;
-    this.maxWaitMs = maxWaitMs;
-    this.useScopeSingleton = useScopeSingleton;
-    if (!useScopeSingleton) {
-      this.ensureHandle();
-    }
-  }
-
-  private ensureHandle(): number {
-    if (this.useScopeSingleton || !LindoCoreSyncDispatcher.hasInvoker()) {
-      return -1;
-    }
-    if (this.rustHandle <= 0) {
-      this.rustHandle = Math.floor(HarmonyRustSync.callNum(
-        'ug_ech_pacer_create',
-        HarmonyRustSync.scopedPrefix() +
-          ',"freeBurst":' + HarmonyRustSync.encodeInt(this.freeBurst) +
-          ',"windowMs":' + HarmonyRustSync.encodeInt(this.windowMs) +
-          ',"stepSpacingMs":' + HarmonyRustSync.encodeInt(this.stepSpacingMs) +
-          ',"maxWaitMs":' + HarmonyRustSync.encodeInt(this.maxWaitMs) + '}',
-        0
-      ));
-    }
-    return this.rustHandle;
-  }
-
-  reserveDelayMs(echActive: boolean, nowMs: number = Date.now()): number {
-    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
-      let args: string = HarmonyRustSync.scopedPrefix();
-      if (!this.useScopeSingleton) {
-        args += ',"handle":' + this.rustHandle.toString();
-      }
-      args += ',"echActive":' + (echActive ? 'true' : 'false') + ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}';
-      return Math.max(0, Math.floor(HarmonyRustSync.callNum('ug_ech_pacer_reserve_delay_ms', args, 0)));
-    }
-    if (!echActive) {
-      return 0;
-    }
-    const cutoff: number = nowMs - this.windowMs;
-    while (this.scheduledDeparturesMs.length > 0 && this.scheduledDeparturesMs[0] <= cutoff) {
-      this.scheduledDeparturesMs.shift();
-    }
-    if (this.scheduledDeparturesMs.length < this.freeBurst) {
-      this.scheduledDeparturesMs.push(nowMs);
-      return 0;
-    }
-    const lastDep: number = this.scheduledDeparturesMs.length > 0
-      ? this.scheduledDeparturesMs[this.scheduledDeparturesMs.length - 1]
-      : nowMs;
-    const departureAt: number = Math.min(nowMs + this.maxWaitMs, Math.max(nowMs, lastDep + this.stepSpacingMs));
-    this.scheduledDeparturesMs.push(departureAt);
-    return Math.max(0, departureAt - nowMs);
-  }
-
-  reset(): void {
-    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.rustHandle > 0)) {
-      let args: string = HarmonyRustSync.scopedPrefix();
-      if (!this.useScopeSingleton) {
-        args += ',"handle":' + this.rustHandle.toString();
-      }
-      HarmonyRustSync.callBool('ug_ech_pacer_reset', args + '}');
-    }
-    this.scheduledDeparturesMs = [];
   }
 }
 
@@ -729,16 +559,6 @@ export class AdaptiveTokenBucket {
     return Math.max(2.0, Math.min(this.maxBurst, scaled));
   }
 
-  currentMaxBurst(): number {
-    if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
-      const st: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bucket_status', this.bucketArgs() + '}');
-      if (st !== null) {
-        return readNum(st, 'maxBurst', this.maxBurst);
-      }
-    }
-    return this.effectiveBurst();
-  }
-
   reserveDelayMs(nowMs: number = Date.now(), cost: number = 1.0): number {
     if (LindoCoreSyncDispatcher.hasInvoker() && (this.useScopeSingleton || this.ensureHandle() > 0)) {
       return Math.max(0, Math.floor(HarmonyRustSync.callNum(
@@ -786,137 +606,6 @@ export class AdaptiveTokenBucket {
     this.tokens = this.maxBurst;
     this.lastRefillMs = nowMs;
     this.total429Count = 0;
-  }
-}
-
-class GateWaiter {
-  seq: number;
-  priority: RequestPriority;
-  enqueuedAtMs: number;
-  resolve: (permit: PriorityPermit) => void;
-
-  constructor(
-    seq: number,
-    priority: RequestPriority,
-    enqueuedAtMs: number,
-    resolve: (permit: PriorityPermit) => void
-  ) {
-    this.seq = seq;
-    this.priority = priority;
-    this.enqueuedAtMs = enqueuedAtMs;
-    this.resolve = resolve;
-  }
-}
-
-export class PriorityPermit {
-  private readonly owner: PriorityGate;
-  private readonly isLow: boolean;
-  private released: boolean = false;
-
-  constructor(owner: PriorityGate, isLow: boolean) {
-    this.owner = owner;
-    this.isLow = isLow;
-  }
-
-  release(): void {
-    if (this.released) {
-      return;
-    }
-    this.released = true;
-    this.owner.releasePermit(this.isLow);
-  }
-}
-
-/**
- * 3 级优先级并发门控（含 4s Aging 防饥饿 + 后台并发上限，对齐 Android `PriorityGate(3, 1, 4000ms)`）。
- */
-export class PriorityGate {
-  private readonly maxInflight: number;
-  private readonly maxLowInflight: number;
-  private readonly agingBoostAfterMs: number;
-  private seqGen: number = 0;
-  private inflight: number = 0;
-  private lowInflight: number = 0;
-  private waiters: GateWaiter[] = [];
-
-  constructor(maxInflight: number = 3, maxLowInflight: number = 1, agingBoostAfterMs: number = 4000) {
-    this.maxInflight = maxInflight;
-    this.maxLowInflight = maxLowInflight;
-    this.agingBoostAfterMs = agingBoostAfterMs;
-  }
-
-  private static priorityWeight(priority: RequestPriority): number {
-    if (priority === 'high') {
-      return 2;
-    }
-    if (priority === 'normal') {
-      return 1;
-    }
-    return 0;
-  }
-
-  acquire(priority: RequestPriority, nowMs: number = Date.now()): Promise<PriorityPermit> {
-    const isLow: boolean = priority === 'low';
-    const canEnter: boolean =
-      this.inflight < this.maxInflight &&
-      (!isLow || this.lowInflight < this.maxLowInflight) &&
-      (this.waiters.length === 0 || this.pickNextEligibleIndex(nowMs) < 0);
-    if (canEnter) {
-      this.inflight += 1;
-      if (isLow) {
-        this.lowInflight += 1;
-      }
-      return Promise.resolve(new PriorityPermit(this, isLow));
-    }
-    return new Promise<PriorityPermit>((resolve: (permit: PriorityPermit) => void) => {
-      const waiter: GateWaiter = new GateWaiter(++this.seqGen, priority, nowMs, resolve);
-      this.waiters.push(waiter);
-    });
-  }
-
-  releasePermit(wasLow: boolean): void {
-    this.inflight = Math.max(0, this.inflight - 1);
-    if (wasLow) {
-      this.lowInflight = Math.max(0, this.lowInflight - 1);
-    }
-    const nowMs: number = Date.now();
-    while (this.inflight < this.maxInflight && this.waiters.length > 0) {
-      const idx: number = this.pickNextEligibleIndex(nowMs);
-      if (idx < 0) {
-        break;
-      }
-      const next: GateWaiter = this.waiters.splice(idx, 1)[0];
-      const isLow: boolean = next.priority === 'low';
-      this.inflight += 1;
-      if (isLow) {
-        this.lowInflight += 1;
-      }
-      next.resolve(new PriorityPermit(this, isLow));
-    }
-  }
-
-  private pickNextEligibleIndex(nowMs: number): number {
-    let bestIdx: number = -1;
-    let bestScore: number = -1;
-    let bestSeq: number = Number.MAX_SAFE_INTEGER;
-    for (let i = 0; i < this.waiters.length; i++) {
-      const w: GateWaiter = this.waiters[i];
-      if (w.priority === 'low' && this.lowInflight >= this.maxLowInflight) {
-        continue;
-      }
-      const aged: number = (nowMs - w.enqueuedAtMs) >= this.agingBoostAfterMs ? 1 : 0;
-      const score: number = Math.min(2, PriorityGate.priorityWeight(w.priority) + aged);
-      if (score > bestScore || (score === bestScore && w.seq < bestSeq)) {
-        bestScore = score;
-        bestSeq = w.seq;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  }
-
-  getInflightCount(): number {
-    return this.inflight;
   }
 }
 
@@ -1154,34 +843,6 @@ export class Cf429AdaptiveClassifier {
 }
 
 /**
- * 幂等请求重试预算（对齐 Android `AttemptBudget`）：
- * 仅允许 GET/HEAD/OPTIONS 对瞬时传输故障 (0/502/503/504) 退避重放，严禁自动重放写请求。
- */
-export class AttemptBudget {
-  readonly isIdempotent: boolean;
-  private readonly maxTransientRetries: number;
-  private transientUsed: number = 0;
-
-  constructor(method: string, maxTransientRetries: number = 1) {
-    const upper: string = method.trim().toUpperCase();
-    this.isIdempotent = upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
-    this.maxTransientRetries = Math.max(0, maxTransientRetries);
-  }
-
-  canRetryTransient(): boolean {
-    return this.isIdempotent && this.transientUsed < this.maxTransientRetries;
-  }
-
-  consumeTransient(): boolean {
-    if (!this.canRetryTransient()) {
-      return false;
-    }
-    this.transientUsed += 1;
-    return true;
-  }
-}
-
-/**
  * 强类型并发读请求合并器（零 `as Promise` 强制类型转换，完全符合 ArkTS 严格类型规范）。
  */
 export class ReadCoalescer<T> {
@@ -1269,13 +930,8 @@ export class NetworkPolicyEngine {
   private static readonly EN_WAIT_RE: RegExp =
     /(?:wait|try again in|retry in|again in)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)/i;
 
-  private static readonly pacer: SlidingWindowPacer = new SlidingWindowPacer(6, 3000, true);
-  private static readonly echDirectMicroPacer: EchDirectMicroPacer = new EchDirectMicroPacer(3, 6000, 280, 1400, true);
   private static readonly tokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 2.0, 6.0, true, 'api');
   private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0, true, 'media');
-  private static bgPacerNextSlotMs: number = 0;
-  private static bgPacerLastFgAtMs: number = 0;
-  private static readonly priorityGate: PriorityGate = new PriorityGate(3, 1, 4000);
   private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier(true);
   static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector(true);
   private static readonly readingTimingBackoff: ReadingTimingBackoff = new ReadingTimingBackoff();
@@ -1296,9 +952,6 @@ export class NetworkPolicyEngine {
   private static fgChallenge429CooldownUntilMs: number = 0;
   private static cfBlockUntilMs: number = 0;
   private static verifyAttentionNeeded: boolean = false;
-  private static fgProbeInFlight: boolean = false;
-  private static fgProbeExhausted: boolean = false;
-  private static fgProbeWaiters: Array<() => void> = [];
 
   private static readRecoveryListeners: Array<() => void> = [];
   private static canaryAttempt: number = 0;
@@ -1338,67 +991,6 @@ export class NetworkPolicyEngine {
     return NetworkPolicyEngine.rateLimitEpoch;
   }
 
-  static acquirePermit(priority: RequestPriority): Promise<PriorityPermit> {
-    return NetworkPolicyEngine.priorityGate.acquire(priority);
-  }
-
-  static async paceOutgoingRequest(
-    isBackground: boolean,
-    echDirectActive: boolean = false,
-    isRead: boolean = true,
-    exemptBgPacer: boolean = false
-  ): Promise<void> {
-    const now: number = Date.now();
-    const useBgPacer: boolean = isBackground && isRead && !exemptBgPacer;
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      if (!isBackground && isRead) {
-        HarmonyRustSync.callBool(
-          'ug_bg_pacer_note_fg',
-          HarmonyRustSync.scopedPrefix() + ',"handle":0,"nowMs":' + HarmonyRustSync.encodeInt(now) + '}'
-        );
-      }
-      const delayMs: number = Math.max(0, Math.floor(HarmonyRustSync.callNum(
-        'ug_net_pace_outgoing_delay_ms',
-        HarmonyRustSync.scopedPrefix() +
-          ',"isBackground":' + (isBackground ? 'true' : 'false') +
-          ',"echDirectActive":' + (echDirectActive ? 'true' : 'false') +
-          ',"includeBgPacer":' + (useBgPacer ? 'true' : 'false') +
-          ',"nowMs":' + HarmonyRustSync.encodeInt(now) + '}',
-        0
-      )));
-      if (delayMs > 0) {
-        await NetworkPolicyEngine.sleepMs(delayMs);
-      }
-      return;
-    }
-    let bgPacerWait: number = 0;
-    if (!isBackground && isRead) {
-      NetworkPolicyEngine.bgPacerLastFgAtMs = now;
-    } else if (useBgPacer) {
-      const holdUntil: number = NetworkPolicyEngine.bgPacerLastFgAtMs > 0
-        ? NetworkPolicyEngine.bgPacerLastFgAtMs + 2_000
-        : 0;
-      const earliest: number = Math.max(now, NetworkPolicyEngine.bgPacerNextSlotMs, holdUntil);
-      const boundedSlot: number = Math.min(earliest, now + 4_500);
-      bgPacerWait = Math.max(0, boundedSlot - now);
-      NetworkPolicyEngine.bgPacerNextSlotMs = boundedSlot + 1_500;
-    }
-    const pacerWait: number = NetworkPolicyEngine.pacer.reserveDelayMs(now);
-    const bucketCost: number = 1.0;
-    const bucketWait: number = NetworkPolicyEngine.tokenBucket.reserveDelayMs(now, bucketCost);
-    // 前台交互读（如点击打开帖子）不垫入后台预热累积的 ECH 微节流等待，仅记录发包槽位以保护后续后台突发
-    const echMicroWait: number = isBackground
-      ? NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now)
-      : Math.min(120, NetworkPolicyEngine.echDirectMicroPacer.reserveDelayMs(echDirectActive, now));
-    const short429Wait: number = NetworkPolicyEngine.fgChallenge429CooldownUntilMs > now
-      ? Math.min(NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS, NetworkPolicyEngine.fgChallenge429CooldownUntilMs - now)
-      : 0;
-    const delayMs: number = Math.max(bgPacerWait, pacerWait, bucketWait, echMicroWait, short429Wait);
-    if (delayMs > 0) {
-      await NetworkPolicyEngine.sleepMs(delayMs);
-    }
-  }
-
   static deferReadingTimings(sessionGen: number, nowMs: number = Date.now()): number {
     if (LindoCoreSyncDispatcher.hasInvoker()) {
       return Math.max(0, Math.floor(HarmonyRustSync.callNum(
@@ -1423,19 +1015,6 @@ export class NetworkPolicyEngine {
       )));
     }
     return NetworkPolicyEngine.readingTimingBackoff.remainingMs(sessionGen, nowMs);
-  }
-
-  static hasUnresolvedTimingsChallenge(): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_net_reading_sync_status',
-        HarmonyRustSync.scopedPrefix() + '}'
-      );
-      if (res !== null) {
-        return readBool(res, 'hasUnresolved', false);
-      }
-    }
-    return NetworkPolicyEngine.hasUnresolvedTimingsChallengeFlag;
   }
 
   static noteTimingsHardChallenge(cfKey: string = '', nowMs: number = Date.now(), netSig: string = ''): boolean {
@@ -1540,32 +1119,6 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.readingSyncSnoozedNetSig = effectiveSig;
   }
 
-  static onVerificationFinishedWithoutPass(nowMs: number = Date.now(), netSig: string = ''): void {
-    const effectiveSig: string = netSig.length > 0 ? netSig : ('net_' + NetworkPolicyEngine.getNetworkChangeEpoch().toString());
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_net_on_verify_finished_without_pass',
-        HarmonyRustSync.scopedPrefix() +
-          ',"netSig":' + HarmonyRustSync.encodeStr(effectiveSig) +
-          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
-      );
-      if (res !== null) {
-        NetworkPolicyEngine.readingSyncVerifyNeeded = readBool(res, 'readingSyncVerifyNeeded', false);
-      }
-    }
-    if (NetworkPolicyEngine.readingSyncVerifyArmedInFlight || NetworkPolicyEngine.hasUnresolvedTimingsChallengeFlag) {
-      NetworkPolicyEngine.readingSyncVerifyArmedInFlight = false;
-      NetworkPolicyEngine.timingsHardChallengeStreak = 0;
-      NetworkPolicyEngine.dismissedReadingSyncCfKey = '__none__';
-      NetworkPolicyEngine.readingSyncSnoozedUntilMs = Math.max(
-        NetworkPolicyEngine.readingSyncSnoozedUntilMs,
-        nowMs + 15 * 60 * 1000
-      );
-      NetworkPolicyEngine.readingSyncSnoozedNetSig = effectiveSig;
-      NetworkPolicyEngine.readingSyncVerifyNeeded = false;
-    }
-  }
-
   static resetReadingSyncChallengeState(): void {
     if (LindoCoreSyncDispatcher.hasInvoker()) {
       HarmonyRustSync.callBool(
@@ -1594,10 +1147,6 @@ export class NetworkPolicyEngine {
 
   static onMediaSuccess2xx(): void {
     NetworkPolicyEngine.mediaTokenBucket.onSuccess2xx();
-  }
-
-  static currentMediaRate(): number {
-    return NetworkPolicyEngine.mediaTokenBucket.currentRate();
   }
 
   static mediaRecoveryDelayMs(nowMs: number = Date.now()): number {
@@ -1761,7 +1310,6 @@ export class NetworkPolicyEngine {
     }
     if (NetworkPolicyEngine.serverRateLimitUntilMs > 0 && nowMs >= NetworkPolicyEngine.serverRateLimitUntilMs) {
       NetworkPolicyEngine.serverRateLimitUntilMs = 0;
-      NetworkPolicyEngine.fgProbeExhausted = false;
     }
     return NetworkPolicyEngine.serverRateLimitUntilMs;
   }
@@ -1783,8 +1331,7 @@ export class NetworkPolicyEngine {
     return NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs) > 0 ||
       NetworkPolicyEngine.getBackgroundReadWaitRemainingMs(nowMs) > 0 ||
       NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs) ||
-      NetworkPolicyEngine.verifyAttentionNeeded ||
-      NetworkPolicyEngine.fgProbeInFlight;
+      NetworkPolicyEngine.verifyAttentionNeeded;
   }
 
   static hasPendingChallenge429Read(): boolean {
@@ -1823,14 +1370,6 @@ export class NetworkPolicyEngine {
 
   static isPausedChallengeRead(readKey: string, nowMs: number = Date.now()): boolean {
     return readKey.length > 0 && NetworkPolicyEngine.cf429Classifier.isPausedRead(readKey, nowMs);
-  }
-
-  static consumeManualChallengeRetry(readKey: string, nowMs: number = Date.now()): boolean {
-    return readKey.length > 0 && NetworkPolicyEngine.cf429Classifier.consumeRetry(readKey, nowMs);
-  }
-
-  static isChallenge429BackingOff(nowMs: number = Date.now()): boolean {
-    return NetworkPolicyEngine.cf429Classifier.isBackingOff(nowMs);
   }
 
   static clearChallenge429BackoffOnVerifyPass(): void {
@@ -1876,110 +1415,6 @@ export class NetworkPolicyEngine {
       return false;
     }
     return true;
-  }
-
-  static tryAcquireForegroundRateLimitProbe(nowMs: number = Date.now()): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return HarmonyRustSync.callBool(
-        'ug_net_try_acquire_fg_probe',
-        HarmonyRustSync.scopedPrefix() +
-          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
-          ',"maxAutoWaitMs":' + HarmonyRustSync.encodeInt(NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS) + '}'
-      );
-    }
-    const remaining: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(nowMs);
-    if (remaining <= 0) {
-      NetworkPolicyEngine.fgProbeExhausted = false;
-      return true;
-    }
-    if (NetworkPolicyEngine.fgProbeExhausted || NetworkPolicyEngine.fgProbeInFlight) {
-      return false;
-    }
-    if (remaining > NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS) {
-      return false;
-    }
-    NetworkPolicyEngine.fgProbeInFlight = true;
-    return true;
-  }
-
-  static releaseForegroundRateLimitProbe(probeFailedWith429: boolean = false): void {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      HarmonyRustSync.callBool(
-        'ug_net_release_fg_probe',
-        HarmonyRustSync.scopedPrefix() + ',"probeFailedWith429":' + (probeFailedWith429 ? 'true' : 'false') + '}'
-      );
-    }
-    if (probeFailedWith429) {
-      NetworkPolicyEngine.fgProbeExhausted = true;
-    }
-    NetworkPolicyEngine.fgProbeInFlight = false;
-    const waiters: Array<() => void> = NetworkPolicyEngine.fgProbeWaiters.slice();
-    NetworkPolicyEngine.fgProbeWaiters = [];
-    for (let i = 0; i < waiters.length; i++) {
-      waiters[i]();
-    }
-  }
-
-  /**
-   * 前台读请求在活跃 429 冷却期内的单飞等待/探针门控（对齐 `ReadRateLimitRecovery.kt`）：
-   * - 若无冷却期直接返回 `true`；
-   * - 若已有前台探针运行，等待其结束再检查剩余冷却；
-   * - 若剩余冷却 ≤ 10s 且尚未耗尽重试，独占探针并等待至冷却结束返回 `true`（调用方结束后必须调用 `releaseForegroundRateLimitProbe`）；
-   * - 若剩余冷却 > 10s 或前一次探针仍返回 429，直接返回 `false` 避免 UI 无限转圈。
-   */
-  static async acquireForegroundRateLimitWindow(): Promise<boolean> {
-    while (NetworkPolicyEngine.isForegroundRateLimitProbeActive()) {
-      await new Promise<void>((resolve: () => void) => {
-        NetworkPolicyEngine.fgProbeWaiters.push(resolve);
-      });
-    }
-    const now: number = Date.now();
-    if (!NetworkPolicyEngine.tryAcquireForegroundRateLimitProbe(now)) {
-      return false;
-    }
-    if (NetworkPolicyEngine.getServerRateLimitRemainingMs(now) <= 0) {
-      return true;
-    }
-    const startedMs: number = now;
-    while (true) {
-      const curNow: number = Date.now();
-      const rem: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(curNow);
-      if (rem <= 0) {
-        return true;
-      }
-      if (rem > (NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS - (curNow - startedMs))) {
-        NetworkPolicyEngine.releaseForegroundRateLimitProbe(false);
-        return false;
-      }
-      await NetworkPolicyEngine.sleepMs(Math.min(rem, 1000));
-    }
-  }
-
-  static isForegroundRateLimitProbeActive(): boolean {
-    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
-    if (st !== null) {
-      return readBool(st, 'fgProbeInFlight', false);
-    }
-    return NetworkPolicyEngine.fgProbeInFlight;
-  }
-
-  /**
-   * 供已持有前台探针（例如 `DiscourseClient.executeReadHttp` 已调用 `tryAcquireForegroundRateLimitProbe`）的调用链
-   * 等待剩余冷却期结束再发包，避免重入 `acquireForegroundRateLimitWindow()` 造成自锁。
-   */
-  static async waitHeldForegroundRateLimitWindow(): Promise<boolean> {
-    const startedMs: number = Date.now();
-    while (true) {
-      const curNow: number = Date.now();
-      const rem: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(curNow);
-      if (rem <= 0) {
-        return true;
-      }
-      if (rem > (NetworkPolicyEngine.MAX_AUTO_RATE_LIMIT_WAIT_MS - (curNow - startedMs))) {
-        return false;
-      }
-      await NetworkPolicyEngine.sleepMs(Math.min(rem, 1000));
-    }
   }
 
   /**
@@ -2028,19 +1463,6 @@ export class NetworkPolicyEngine {
     if (nextUntil > NetworkPolicyEngine.fgChallenge429CooldownUntilMs) {
       NetworkPolicyEngine.fgChallenge429CooldownUntilMs = nextUntil;
     }
-  }
-
-  static getForegroundChallenge429CrossOpRemainingMs(nowMs: number = Date.now()): number {
-    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus(nowMs);
-    if (st !== null) {
-      return Math.max(0, Math.floor(readNum(st, 'fgChallenge429CrossOpRemainingMs', 0)));
-    }
-    if (NetworkPolicyEngine.fgChallenge429CooldownUntilMs > 0 && nowMs >= NetworkPolicyEngine.fgChallenge429CooldownUntilMs) {
-      NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
-    }
-    return NetworkPolicyEngine.fgChallenge429CooldownUntilMs > nowMs
-      ? (NetworkPolicyEngine.fgChallenge429CooldownUntilMs - nowMs)
-      : 0;
   }
 
   static handleForegroundChallenge429(
@@ -2161,7 +1583,6 @@ export class NetworkPolicyEngine {
       if (explicitRetry) {
         NetworkPolicyEngine.cf429Classifier.markManualRetry(nowMs);
       }
-      NetworkPolicyEngine.fgProbeExhausted = false;
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.resetReadRecoveryCanary();
     }
@@ -2186,16 +1607,10 @@ export class NetworkPolicyEngine {
     NetworkPolicyEngine.fgChallenge429CooldownUntilMs = 0;
     NetworkPolicyEngine.cfBlockUntilMs = 0;
     NetworkPolicyEngine.verifyAttentionNeeded = false;
-    NetworkPolicyEngine.fgProbeInFlight = false;
-    NetworkPolicyEngine.fgProbeExhausted = false;
     NetworkPolicyEngine.cf429Classifier.reset();
     NetworkPolicyEngine.challengeLoopDetector.reset();
-    NetworkPolicyEngine.pacer.reset();
-    NetworkPolicyEngine.echDirectMicroPacer.reset();
     NetworkPolicyEngine.tokenBucket.reset();
     NetworkPolicyEngine.mediaTokenBucket.reset();
-    NetworkPolicyEngine.bgPacerLastFgAtMs = 0;
-    NetworkPolicyEngine.bgPacerNextSlotMs = 0;
     NetworkPolicyEngine.resetReadRecoveryCanary();
   }
 
@@ -2211,14 +1626,9 @@ export class NetworkPolicyEngine {
       epochLog = Math.floor(readNum(res, 'networkChangeEpoch', 1));
     } else {
       NetworkPolicyEngine.networkChangeEpoch += 1;
-      NetworkPolicyEngine.pacer.reset();
-      NetworkPolicyEngine.echDirectMicroPacer.reset();
       NetworkPolicyEngine.tokenBucket.reset();
-      NetworkPolicyEngine.bgPacerLastFgAtMs = 0;
-      NetworkPolicyEngine.bgPacerNextSlotMs = 0;
       NetworkPolicyEngine.clearMediaCooldown();
       NetworkPolicyEngine.challengeLoopDetector.reset();
-      NetworkPolicyEngine.fgProbeExhausted = false;
       epochLog = NetworkPolicyEngine.networkChangeEpoch;
     }
     NetworkPolicyEngine.resetReadRecoveryCanary();
@@ -2484,17 +1894,6 @@ export class NetworkPolicyEngine {
       return true;
     }
     return false;
-  }
-
-  static buildDiagnosticSummary(): string {
-    const now: number = Date.now();
-    const rlRem: number = NetworkPolicyEngine.getServerRateLimitRemainingMs(now);
-    const cfRem: number = Math.max(0, NetworkPolicyEngine.getCfBlockUntilMs(now) - now);
-    return 'rate=' + NetworkPolicyEngine.tokenBucket.currentRate().toFixed(2) + '/s' +
-      ' 429s=' + NetworkPolicyEngine.tokenBucket.total429s().toString() +
-      ' inflight=' + NetworkPolicyEngine.priorityGate.getInflightCount().toString() +
-      ' rlRemMs=' + rlRem.toString() +
-      ' cfRemMs=' + cfRem.toString();
   }
 
   private static sleepMs(ms: number): Promise<void> {

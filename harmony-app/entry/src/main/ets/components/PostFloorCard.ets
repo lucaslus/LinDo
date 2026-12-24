@@ -15,6 +15,7 @@ import {
   stripHtmlToPlainText
 } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
+import { LindoDiscourseClient } from '../core/network/LindoDiscourseClient';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
 import { buildDiscourseQuote, buildDiscourseQuoteFromSelection, postPreviewText } from '../core/render/PostPreviewText';
@@ -794,50 +795,7 @@ export struct PostFloorCard {
 
   private smallActionLabel(): string {
     const code: string = this.post.actionCode;
-    let base: string = '话题状态更新';
-    if (code === 'closed.enabled') {
-      base = '关闭了此话题';
-    } else if (code === 'closed.disabled') {
-      base = '重新打开了此话题';
-    } else if (code === 'autoclosed.enabled') {
-      base = '话题已自动关闭';
-    } else if (code === 'autoclosed.disabled') {
-      base = '重新打开了此话题';
-    } else if (code === 'archived.enabled') {
-      base = '归档了此话题';
-    } else if (code === 'archived.disabled') {
-      base = '取消了话题归档';
-    } else if (code === 'pinned.enabled' || code === 'pinned_globally.enabled') {
-      base = '置顶了此话题';
-    } else if (code === 'pinned.disabled' || code === 'pinned_globally.disabled') {
-      base = '取消了话题置顶';
-    } else if (code === 'visible.disabled') {
-      base = '隐藏了此话题';
-    } else if (code === 'visible.enabled') {
-      base = '取消隐藏了此话题';
-    } else if (code === 'split_topic') {
-      base = '拆分了部分回复到新话题';
-    } else if (code === 'invited_user') {
-      base = '邀请了成员加入对话';
-    } else if (code === 'invited_group') {
-      base = '邀请了群组加入对话';
-    } else if (code === 'removed_user') {
-      base = '移除了对话成员';
-    } else if (code === 'user_left') {
-      base = '退出了此对话';
-    } else if (code === 'public_topic') {
-      base = '将话题设为公开';
-    } else if (code === 'private_topic') {
-      base = '将话题设为私密';
-    } else if (code === 'category_changed') {
-      base = '修改了话题分类';
-    } else if (code === 'tags_changed') {
-      base = '更新了话题标签';
-    } else if (code === 'title_changed') {
-      base = '修改了话题标题';
-    } else if (code.length > 0) {
-      base = code;
-    }
+    const base: string = code.length > 0 ? LindoDiscourseClient.localizeSmallActionCode(code) : '话题状态更新';
     const extra: string = postPreviewText(this.post.cookedHtml, 90);
     return extra.length > 0 ? base + ' · ' + extra : base;
   }

@@ -220,14 +220,17 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
   });
 
   it("classifies HTML challenge-429 without Retry-After as verifiable escape while keeping Discourse JSON 429 pure rate-limit", async () => {
-    invokeMock.mockResolvedValueOnce({
-      status: 429,
-      isChallenge: true,
-      isUnauthenticated: false,
-      rateLimitedMs: null,
-      body: "<!--lindo-cf-challenge--><html><title>Just a moment...</title></html>",
-      diag: { isChallenge429: true },
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: true,
+        isChallenge429: true,
+        isUnauthenticated: false,
+      })
+    );
 
     await expect(fetchTopicDetail(3303051, { forceRefresh: true })).rejects.toMatchObject({
       status: 429,
@@ -238,13 +241,19 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
       message: "站点安全检查返回 HTTP 429，可直接重试",
     });
 
-    invokeMock.mockResolvedValueOnce({
-      status: 429,
-      isChallenge: false,
-      isUnauthenticated: false,
-      rateLimitedMs: 29_000,
-      body: '{"errors":["您执行此操作的次数过多。请等待 29 秒后再试。"],"error_type":"rate_limit","extras":{"wait_seconds":29}}',
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "您执行此操作的次数过多。请等待 29 秒后再试。",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isChallenge429: false,
+        isUnauthenticated: false,
+        rateLimitedMs: 29_000,
+        rawError: "您执行此操作的次数过多。请等待 29 秒后再试。",
+      })
+    );
 
     const jsonErr = await fetchTopicDetail(3303299, { forceRefresh: true }).catch((e) => e);
     expect(jsonErr).toBeInstanceOf(SiteError);
@@ -280,37 +289,60 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
   });
 
   it("keeps the original verification action on an early retry without treating local time as Retry-After", async () => {
-    invokeMock.mockResolvedValueOnce({
-      status: 429, isChallenge: true, isUnauthenticated: false, rateLimitedMs: null,
-      body: "站点暂缓请求，请在 24 秒后重试",
-      diag: { localCooldown: true, isChallenge429: true },
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "站点暂缓请求，请在 24 秒后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: true,
+        isChallenge429: true,
+        isUnauthenticated: false,
+        localCooldown: true,
+      })
+    );
     const err = await fetchTopicDetail(3303051, { forceRefresh: true }).catch((e) => e);
     expect(err).toMatchObject({
       message: "站点安全检查返回 HTTP 429，可直接重试",
       isChallenge429: true, isVerification: false, retryAfterMs: 0,
     });
     expect(shouldOfferManualVerifyEscape(err)).toBe(true);
-    invokeMock.mockResolvedValueOnce({
-      status: 429, isChallenge: false, isUnauthenticated: false, rateLimitedMs: 24000,
-      body: '{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}',
-      diag: { localCooldown: true, isChallenge429: false },
-    });
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求较频繁，请稍后再试",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isChallenge429: false,
+        isUnauthenticated: false,
+        localCooldown: true,
+        rateLimitedMs: 24000,
+        rawError: "请求较频繁，请稍后再试",
+      })
+    );
     const limited = await fetchTopicDetail(3303051, { forceRefresh: true }).catch((e) => e);
     expect(shouldOfferManualVerifyEscape(limited)).toBe(false);
   });
 
   it("coalesces rapid explicit retries of a challenged read without scheduling a timer", async () => {
-    invokeMock.mockResolvedValue({
-      status: 429, isChallenge: true, isUnauthenticated: false, rateLimitedMs: null,
-      body: "<html>Just a moment...</html>", diag: { isChallenge429: true },
-    });
+    invokeMock.mockRejectedValue(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: true,
+        isChallenge429: true,
+        isUnauthenticated: false,
+      })
+    );
     const attempts = Array.from({ length: 4 }, () => {
       markManualRetryIntent();
       return fetchTopicDetail(3303051, { forceRefresh: true }).catch(e => e);
     });
     const replies = await Promise.all(attempts);
-    expect(invokeMock.mock.calls.filter(([command]) => command === "site_request")).toHaveLength(1);
+    expect(invokeMock.mock.calls.filter(([command]) => command === "discourse_call")).toHaveLength(1);
     for (const reply of replies) {
       expect(reply).toMatchObject({ retryAfterMs: 0, isChallenge429: true });
       expect(reply.message).not.toContain("稍后");
@@ -457,21 +489,48 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     }
     let authorized = false;
     const topicId = exists ? 908126 : 908127;
-    const calls: string[] = [];
-    const topic = { id: topicId, title:"登录后回到本楼", posts_count:5 };
+    const calls: Array<{ op: string; params: Record<string, any> }> = [];
+    const topic = {
+      id: topicId,
+      title: "登录后回到本楼",
+      slug: `topic-${topicId}`,
+      postsCount: 5,
+      highestPostNumber: 5,
+      originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+    };
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "bootstrap_state") return {platform:"windows",isAuthorized:authorized,state:{currentUser:authorized ? CURRENT_USER : null}};
       if (cmd === "site_verify") { authorized = true; return true; }
-      if (cmd !== "site_request") return {};
-      calls.push(args.method+" "+args.url);
-      const path = new URL(args.url).pathname;
-      const posts = [1,5].map(floor => ({
-        id: (authorized && !exists && floor===5 ? 300 : 100) + floor, post_number:floor, username:"author",
-        cooked:"<p>测试回复</p>",created_at:"2026-12-04T00:00:00Z",
-      }));
-      const data = path === "/latest.json" ? {topic_list:{topics:[topic]}} :
-        path.startsWith("/t/"+topicId) ? {...topic,post_stream:{stream:posts.map(p=>p.id),posts}} : {};
-      return {status:200,body:JSON.stringify(data)};
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        const params = (args?.params ?? {}) as Record<string, any>;
+        calls.push({ op, params });
+        if (op === "fetch_topic_feed") return { topics: [topic], hasMore: false };
+        if (op === "fetch_topic_detail" && params.topicId === topicId) {
+          const posts = [1, 5].map(floor => ({
+            id: (authorized && !exists && floor === 5 ? 300 : 100) + floor,
+            topicId,
+            postNumber: floor,
+            username: "author",
+            cooked: "<p>测试回复</p>",
+            createdAt: "2026-12-04T00:00:00Z",
+          }));
+          return {
+            id: topicId,
+            title: topic.title,
+            postsCount: 5,
+            highestPostNumber: 5,
+            stream: posts.map(p => p.id),
+            posts,
+          };
+        }
+        if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        return {};
+      }
+      if (cmd === "site_request") return { status: 200, body: "{}" };
+      return {};
     });
     const node = mount(React.createElement(App));
     await flushMicrotasks(6);
@@ -485,7 +544,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     expect(node.textContent).toContain("登录后回复 5 楼");
     await act(async () => button("继续以游客浏览").click());
     expect(reply()).toBeTruthy();
-    expect(calls.some(c=>c.includes("track_visit=true"))).toBe(false);
+    expect(calls.some(c => c.op === "fetch_topic_detail" && c.params?.trackVisit === true)).toBe(false);
     await act(async () => reply().click());
     await act(async () => button("使用 Linuxdo 登录").click());
     await flushMicrotasks(8);
@@ -495,24 +554,56 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     await act(async () => listeners.get("lindo://state-updated")?.({payload:null}));
     await flushMicrotasks(5);
     expect(node.querySelector("textarea")).toBe(editor);
-    expect(calls.some(c=>/^POST .*\/posts/.test(c))).toBe(false);
+    expect(calls.some(c => c.op === "create_reply" || c.op === "create_topic")).toBe(false);
   });
 
   it("keeps the open reply, its local slot and pending attachments when retargeting another floor", async () => {
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     const topicId = 17845;
     const posts = [1, 5].map(floor => ({
-      id: 100 + floor, post_number: floor, username: "author", cooked: "<p>test</p>",
-      created_at: "2026-12-04T00:00:00Z",
+      id: 100 + floor,
+      topicId,
+      postNumber: floor,
+      username: "author",
+      cooked: "<p>test</p>",
+      createdAt: "2026-12-04T00:00:00Z",
     }));
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "bootstrap_state") return { platform:"windows", isAuthorized:true, state:{currentUser:CURRENT_USER} };
       if (cmd === "site_upload") return { status:403, isChallenge:true, body:"" };
-      if (cmd !== "site_request") return {};
-      const path = new URL(args.url).pathname;
-      const data = path === "/latest.json" ? { topic_list:{ topics:[{id:topicId,title:"draft test",posts_count:5}] } }
-        : path === `/t/${topicId}.json` ? { id:topicId,title:"draft test",posts_count:5,post_stream:{stream:posts.map(p=>p.id), posts} } : {};
-      return { status:200, body:JSON.stringify(data) };
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        if (op === "fetch_topic_feed") {
+          return {
+            topics: [{
+              id: topicId,
+              title: "draft test",
+              slug: `topic-${topicId}`,
+              postsCount: 5,
+              highestPostNumber: 5,
+              originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
+            }],
+            hasMore: false,
+          };
+        }
+        if (op === "fetch_topic_detail" && args?.params?.topicId === topicId) {
+          return {
+            id: topicId,
+            title: "draft test",
+            postsCount: 5,
+            highestPostNumber: 5,
+            stream: posts.map(p => p.id),
+            posts,
+          };
+        }
+        if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        if (op === "fetch_cloud_draft_by_key") return { sequence: 0, draft: null };
+        return {};
+      }
+      if (cmd === "site_request") return { status: 200, body: "{}" };
+      return {};
     });
     const node = mount(React.createElement(App));
     await flushMicrotasks(6);
@@ -552,62 +643,62 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         };
       }
       if (cmd === "site_verify") return true;
-      if (cmd === "site_request") {
-        const pathname = new URL(args.url).pathname;
-        if (pathname === "/latest.json") {
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        if (op === "fetch_topic_feed") {
           return {
-            status: 200,
-            isChallenge: false,
-            body: JSON.stringify({
-              topic_list: {
-                topics: [
-                  {
-                    id: 3303051,
-                    title: "429 挑战可恢复话题",
-                    posts_count: 1,
-                    posters: [{ user_id: 1, description: "Original Poster" }],
-                  },
-                ],
+            topics: [
+              {
+                id: 3303051,
+                title: "429 挑战可恢复话题",
+                slug: "topic-3303051",
+                postsCount: 1,
+                highestPostNumber: 1,
+                originalPoster: { userId: 1, username: "author", name: "Author", avatarTemplate: "/a.png" },
               },
-              users: [{ id: 1, username: "author", name: "Author", avatar_template: "/a.png" }],
-            }),
+            ],
+            hasMore: false,
           };
         }
-        if (pathname === "/t/3303051.json") {
+        if (op === "fetch_topic_detail" && args?.params?.topicId === 3303051) {
           topicReads += 1;
           if (topicReads === 1) {
-            return {
+            throw JSON.stringify({
+              code: "rate_limited",
+              messageZh: "请求过于频繁，请稍后重试",
               status: 429,
+              retryable: true,
               isChallenge: true,
-              rateLimitedMs: null,
-              body: "<!--lindo-cf-challenge--><html><title>Just a moment...</title></html>",
-              diag: { isChallenge429: true },
-            };
+              isChallenge429: true,
+              isUnauthenticated: false,
+            });
           }
           return {
-            status: 200,
-            isChallenge: false,
-            body: JSON.stringify({
-              id: 3303051,
-              title: "429 挑战可恢复话题",
-              posts_count: 1,
-              post_stream: {
-                stream: [999],
-                posts: [
-                  {
-                    id: 999,
-                    post_number: 1,
-                    username: "author",
-                    name: "Author",
-                    avatar_template: "/a.png",
-                    cooked: "<p>验证通过后自动加载的正文</p>",
-                    created_at: "2026-12-04T15:00:00.000Z",
-                  },
-                ],
+            id: 3303051,
+            title: "429 挑战可恢复话题",
+            postsCount: 1,
+            highestPostNumber: 1,
+            stream: [999],
+            posts: [
+              {
+                id: 999,
+                topicId: 3303051,
+                postNumber: 1,
+                username: "author",
+                name: "Author",
+                avatarTemplate: "/a.png",
+                cooked: "<p>验证通过后自动加载的正文</p>",
+                createdAt: "2026-12-04T15:00:00.000Z",
               },
-            }),
+            ],
           };
         }
+        if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        return {};
+      }
+      if (cmd === "site_request") {
         return { status: 200, isChallenge: false, body: "{}" };
       }
       return {};
@@ -672,28 +763,24 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
 
     let inFlight = 0;
     let maxConcurrent = 0;
-    const dispatchedUrls: string[] = [];
-    const dispatchedHeaders: Array<Record<string, string> | undefined> = [];
+    const dispatchedPostIds: number[] = [];
+    const dispatchedBackgrounds: Array<boolean | undefined> = [];
     const resolvers: Array<() => void> = [];
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/replies.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_post_replies") {
         inFlight += 1;
         maxConcurrent = Math.max(maxConcurrent, inFlight);
-        dispatchedUrls.push(args.url);
-        dispatchedHeaders.push(args.headers);
+        dispatchedPostIds.push(Number(args.params?.postId));
+        dispatchedBackgrounds.push(args.params?.background);
         return await new Promise((resolve) => {
           resolvers.push(() => {
             inFlight -= 1;
-            resolve({
-              status: 200,
-              isChallenge: false,
-              body: JSON.stringify([]),
-            });
+            resolve({ replies: [] });
           });
         });
       }
-      return { status: 200, isChallenge: false, body: "{}" };
+      return {};
     });
 
     const postsTopic100 = [
@@ -753,8 +840,8 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     await flushMicrotasks();
 
     // Only 1 request may be in-flight at a time, and it uses the low-priority background lane.
-    expect(dispatchedUrls).toEqual(["https://linux.do/posts/25672540/replies.json"]);
-    expect(dispatchedHeaders[0]?.["Discourse-Background"]).toBe("true");
+    expect(dispatchedPostIds).toEqual([25672540]);
+    expect(dispatchedBackgrounds[0]).toBe(true);
     expect(inFlight).toBe(1);
     expect(maxConcurrent).toBe(1);
 
@@ -764,10 +851,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     });
     await flushMicrotasks();
 
-    expect(dispatchedUrls).toEqual([
-      "https://linux.do/posts/25672540/replies.json",
-      "https://linux.do/posts/25672552/replies.json",
-    ]);
+    expect(dispatchedPostIds).toEqual([25672540, 25672552]);
     expect(inFlight).toBe(1);
     expect(maxConcurrent).toBe(1);
 
@@ -778,19 +862,22 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     });
     await flushMicrotasks();
 
-    expect(dispatchedUrls).toHaveLength(2);
+    expect(dispatchedPostIds).toHaveLength(2);
     expect(inFlight).toBe(0);
     expect(maxConcurrent).toBe(1);
   });
 
   it("defaults fetchPostReplies to low-priority Discourse-Background lane", async () => {
-    invokeMock.mockResolvedValueOnce({ status: 200, isChallenge: false, body: "[]" });
+    invokeMock.mockResolvedValueOnce({ replies: [] });
     await fetchPostReplies(12345, 99);
     expect(invokeMock).toHaveBeenCalledWith(
-      "site_request",
+      "discourse_call",
       expect.objectContaining({
-        url: "https://linux.do/posts/12345/replies.json",
-        headers: expect.objectContaining({ "Discourse-Background": "true" }),
+        op: "fetch_post_replies",
+        params: expect.objectContaining({
+          postId: 12345,
+          background: true,
+        }),
       })
     );
   });
@@ -799,39 +886,38 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     let notifReads = 0;
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/notifications.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         notifReads += 1;
         if (notifReads === 1) {
-          return {
+          throw JSON.stringify({
+            code: "rate_limited",
+            messageZh: "请求过于频繁，请稍后重试",
             status: 429,
+            retryable: true,
             isChallenge: true,
-            rateLimitedMs: null,
-            body: "<!--lindo-cf-challenge--><html><title>Just a moment...</title></html>",
-            diag: { isChallenge429: true },
-          };
+            isChallenge429: true,
+            isUnauthenticated: false,
+          });
         }
         return {
-          status: 200,
-          isChallenge: false,
-          body: JSON.stringify({
-            notifications: [
-              {
-                id: 501,
-                notification_type: 2,
-                read: false,
-                created_at: "2026-12-04T15:47:00.000Z",
-                topic_id: 3303051,
-                post_number: 1,
-                data: {
-                  topic_title: "过盾后自动恢复的通知",
-                  display_username: "alice",
-                },
-              },
-            ],
-          }),
+          items: [
+            {
+              id: 501,
+              notificationType: 2,
+              isPrivateMessage: false,
+              read: false,
+              createdAt: "2026-12-04T15:47:00.000Z",
+              topicId: 3303051,
+              postNumber: 1,
+              title: "过盾后自动恢复的通知",
+              actorUsername: "alice",
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      return { status: 200, isChallenge: false, body: "{}" };
+      return {};
     });
 
     const onTriggerVerify = vi.fn();
@@ -907,22 +993,22 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
 
     let inFlight = 0;
     let maxConcurrent = 0;
-    const dispatchedUrls: string[] = [];
+    const dispatchedPostIds: number[] = [];
     const resolvers: Array<() => void> = [];
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args?.url).includes("/replies.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_post_replies") {
         inFlight += 1;
         maxConcurrent = Math.max(maxConcurrent, inFlight);
-        dispatchedUrls.push(args.url);
+        dispatchedPostIds.push(Number(args.params?.postId));
         return await new Promise((resolve) => {
           resolvers.push(() => {
             inFlight -= 1;
-            resolve({ status: 200, isChallenge: false, body: JSON.stringify([]) });
+            resolve({ replies: [] });
           });
         });
       }
-      return { status: 200, isChallenge: false, body: "{}" };
+      return {};
     });
 
     const detail = makeDetail(555, [
@@ -969,7 +1055,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     });
     await flushMicrotasks();
 
-    expect(dispatchedUrls).toEqual(["https://linux.do/posts/7001/replies.json"]);
+    expect(dispatchedPostIds).toEqual([7001]);
     expect(inFlight).toBe(1);
     expect(maxConcurrent).toBe(1);
 
@@ -978,10 +1064,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     });
     await flushMicrotasks();
 
-    expect(dispatchedUrls).toEqual([
-      "https://linux.do/posts/7001/replies.json",
-      "https://linux.do/posts/7002/replies.json",
-    ]);
+    expect(dispatchedPostIds).toEqual([7001, 7002]);
     expect(maxConcurrent).toBe(1);
 
     await act(async () => {
@@ -1039,7 +1122,7 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
   }
 
   it("marks only an explicit pagination retry as manual after a challenge without Retry-After", async () => {
-    invokeMock.mockResolvedValue({ status: 200, body: '{"topic_list":{"topics":[]}}' });
+    invokeMock.mockResolvedValue({ topics: [], hasMore: false });
     const loadPage = () => fetchTopicFeed({ sort: "latest", page: 2 });
     const feed = mountLimitedFeed([makeSummary(123)], 0, vi.fn(), {
       errorMessage: null,
@@ -1051,10 +1134,10 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     const retry = [...feed.querySelectorAll("button")].find(b => b.textContent?.trim() === "重试")!;
     await act(async () => { retry.click(); });
     await loadPage();
-    const reads = invokeMock.mock.calls.filter(([command]) => command === "site_request");
+    const reads = invokeMock.mock.calls.filter(([command, args]) => command === "discourse_call" && args?.op === "fetch_topic_feed");
     expect(reads).toHaveLength(2);
-    expect(reads[0][1].headers?.["X-LinDo-Force-Retry"]).toBe("1");
-    expect(reads[1][1].headers?.["X-LinDo-Force-Retry"]).toBeUndefined();
+    expect(reads[0][1].params?.forceRetry).toBe(true);
+    expect(reads[1][1].params?.forceRetry).toBeUndefined();
   });
 
   it("lets a server wait expire on an empty feed without sending another request until a click", () => {

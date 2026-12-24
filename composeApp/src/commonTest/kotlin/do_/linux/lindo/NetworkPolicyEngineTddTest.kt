@@ -2,7 +2,6 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.compose.toCloudItem
 import do_.linux.lindo.core.network.AdaptiveTokenBucket
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
 import do_.linux.lindo.core.network.ReadingTimingBackoff
 import do_.linux.lindo.core.network.bridgeConnectionFailurePhase
 import do_.linux.lindo.core.network.AttemptBudget
@@ -17,14 +16,9 @@ import do_.linux.lindo.core.network.TimeoutBlackholeDetector
 import do_.linux.lindo.core.network.VerifyCoordinator
 import do_.linux.lindo.core.network.VerifyJoin
 import do_.linux.lindo.core.network.VerifyPresentation
-import do_.linux.lindo.core.network.SilentProbeSignal
-import do_.linux.lindo.core.network.SilentVerifyPolicy
-import do_.linux.lindo.core.network.SilentVerifyStep
-import do_.linux.lindo.core.network.SilentVerifyTrigger
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.ManualForceRefreshPolicy
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -35,6 +29,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NetworkPolicyEngineTddTest {
@@ -77,8 +72,10 @@ class NetworkPolicyEngineTddTest {
         CfClearanceAuthority.noteChallenged("cf_good")
         assertTrue(CfClearanceAuthority.isChallenged("cf_good"))
         assertEquals("cf_new", CfClearanceAuthority.selectWinner(listOf("cf_good", "cf_new"), verified = true, nowMs = t0 + 1_000L))
-        // After verified rotation clears lastChallenged, cf_good must NOT be permanently blacklisted!
-        assertFalse(CfClearanceAuthority.isChallenged("cf_good"))
+        // Anti-whitewash invariant: verified rotation keeps cf_good blocked against stale resurrection while cf_new is healthy.
+        assertFalse(CfClearanceAuthority.isChallenged("cf_new"))
+        assertTrue(CfClearanceAuthority.isChallenged("cf_good"))
+        assertNull(CfClearanceAuthority.selectWinner(listOf("cf_good"), verified = false, nowMs = t0 + 2_000L))
 
         // Sticky incumbent within 11h stays locked even if another value appears first/last
         assertEquals("cf_new", CfClearanceAuthority.selectWinner(listOf("cf_other", "cf_new"), verified = false, nowMs = t0 + 3_600_000L))
@@ -291,16 +288,6 @@ class NetworkPolicyEngineTddTest {
     }
 
     @Test
-    fun verificationAllowsHealthyPageToSettleButExposesChallengesPromptly() {
-        with(AndroidVerificationEnginePolicy) {
-            assertFalse(shouldExpandVerification(5_500, challenged = false, settling = false))
-            assertTrue(shouldExpandVerification(1_200, challenged = true, settling = false))
-            assertTrue(shouldExpandVerification(6_000, challenged = false, settling = false))
-            assertFalse(shouldExpandVerification(6_000, challenged = true, settling = true))
-        }
-    }
-
-    @Test
     fun t7_timeoutBlackholeDetector_ignoresBodySlowReads_coalescesSameWave_andEnforcesCooldown() {
         val detector = TimeoutBlackholeDetector(
             waveWindowMs = 4_000L,
@@ -388,56 +375,12 @@ class NetworkPolicyEngineTddTest {
         assertEquals(328f, crampedH)
     }
 
-    /**
-     * 回归：build 77 真机「删重装 + 网页授权 → 刷几下就弹验证」。
-     * 根因 1：静默过盾看到 Turnstile 组件（所有托管挑战都有）550ms 就判“需人工”中止 → 静默几乎从不成功。
-     */
     @Test
-    fun t9_silentVerify_proactiveEscalation_typingGuard_and_180sUserDismissSnooze() {
-        val fg = SilentVerifyTrigger.FOREGROUND
-        val pre = SilentVerifyTrigger.PREWARM
-        // 托管挑战页（尚未确认需人工）预算内一律静默继续等待（0 胶囊、0 弹窗）
-        for (t in listOf(200L, 550L, 750L, 2_000L, 5_000L, SilentVerifyPolicy.FOREGROUND_BUDGET_MS - 1)) {
-            assertEquals(SilentVerifyStep.Continue, SilentVerifyPolicy.decide(fg, SilentProbeSignal.PENDING, t, appForeground = true))
-        }
-        assertEquals(SilentVerifyStep.Pass, SilentVerifyPolicy.decide(fg, SilentProbeSignal.PASSED, 300L, appForeground = true))
-        // 所有非交互 Cloudflare Managed Challenge 均渲染 #challenge-stage / .cf-turnstile DOM，
-        // 挂载时长本身绝不能误判为人工交互（仅收到 Turnstile interactiveBegin/interactiveTimeout 才立即判人工）
-        assertFalse(SilentVerifyPolicy.isInteractiveConfirmed(interactiveBegin = false, widgetMountedDurationMs = 3_499L))
-        assertFalse(SilentVerifyPolicy.isInteractiveConfirmed(interactiveBegin = false, widgetMountedDurationMs = 6_000L))
-        assertTrue(SilentVerifyPolicy.isInteractiveConfirmed(interactiveBegin = true, widgetMountedDurationMs = 0L))
-        assertEquals(8_000L, SilentVerifyPolicy.FOREGROUND_BUDGET_MS)
-
-        // 前台阻塞请求可展开面板，后台预检仅提示。
-        assertEquals(SilentVerifyStep.Escalate("interactive_required"), SilentVerifyPolicy.decide(fg, SilentProbeSignal.INTERACTIVE_REQUIRED, 400L, appForeground = true))
-        assertEquals(SilentVerifyStep.Abandon("background_requires_user"), SilentVerifyPolicy.decide(pre, SilentProbeSignal.INTERACTIVE_REQUIRED, 400L, appForeground = true))
-
-        // 正在打字保护（< 2.5s）：暂缓收键盘弹大窗，返回 HoldForTyping；点击右下角提示框或主动发送写操作立即弹出
-        assertEquals(
-            SilentVerifyStep.Abandon("background_requires_user"),
-            SilentVerifyPolicy.decide(pre, SilentProbeSignal.INTERACTIVE_REQUIRED, 600L, appForeground = true, isUserActivelyTyping = true)
-        )
-        assertEquals(
-            SilentVerifyStep.Escalate("user_expanded_pill"),
-            SilentVerifyPolicy.decide(pre, SilentProbeSignal.INTERACTIVE_REQUIRED, 600L, appForeground = true, userRequestedPanel = true, isUserActivelyTyping = true)
-        )
-        assertEquals(
-            SilentVerifyStep.Escalate("interactive_required"),
-            SilentVerifyPolicy.decide(fg, SilentProbeSignal.INTERACTIVE_REQUIRED, 600L, appForeground = true, isForegroundWrite = true, isUserActivelyTyping = true)
-        )
-
+    fun t9_userDismissSnoozeAndTypingGuard() {
         // 用户主动点 × 关闭后的 180s 免打扰期（绑定 networkSignature）：抑制自动弹窗并保留右下角「需安全确认」，切换网络或手动点「去验证」可重新打开
         NetworkPolicyEngine.recordUserDismissedVerify(networkSignature = "wifi,vpn|tun0|198.18.0.2", nowMs = 10_000L)
         assertTrue(NetworkPolicyEngine.verifyAttentionNeeded)
         assertTrue(NetworkPolicyEngine.isProactiveVerifySnoozed("cell,vpn|tun0|198.18.0.2", nowMs = 100_000L))
-        assertEquals(
-            SilentVerifyStep.Abandon("snoozed_by_user_dismiss"),
-            SilentVerifyPolicy.decide(pre, SilentProbeSignal.INTERACTIVE_REQUIRED, 500L, appForeground = true, isUserDismissSnoozed = true)
-        )
-        assertEquals(
-            SilentVerifyStep.Abandon("snoozed_by_user_dismiss"),
-            SilentVerifyPolicy.decide(fg, SilentProbeSignal.INTERACTIVE_REQUIRED, 500L, appForeground = true, isForegroundWrite = true, isUserDismissSnoozed = true)
-        )
         // 切网（关 VPN）立即自动解除免打扰期
         assertFalse(NetworkPolicyEngine.isProactiveVerifySnoozed("wifi|wlan0|223.5.5.5", nowMs = 100_000L))
         // 满 180s 自动解除免打扰期
@@ -451,16 +394,6 @@ class NetworkPolicyEngineTddTest {
         NetworkPolicyEngine.noteUserTyping(nowMs = 50_000L)
         assertTrue(NetworkPolicyEngine.isUserActivelyTyping(nowMs = 52_499L))
         assertFalse(NetworkPolicyEngine.isUserActivelyTyping(nowMs = 52_500L))
-
-        // 前台预算耗尽与后台切走保护
-        assertEquals(SilentVerifyStep.Escalate("foreground_budget_exhausted"), SilentVerifyPolicy.decide(fg, SilentProbeSignal.PENDING, SilentVerifyPolicy.FOREGROUND_BUDGET_MS, appForeground = true))
-        assertEquals(SilentVerifyStep.Continue, SilentVerifyPolicy.decide(pre, SilentProbeSignal.PENDING, 15_000L, appForeground = true))
-        assertEquals(SilentVerifyStep.Abandon("prewarm_timeout"), SilentVerifyPolicy.decide(pre, SilentProbeSignal.PENDING, SilentVerifyPolicy.PREWARM_BUDGET_MS, appForeground = true))
-        assertEquals(SilentVerifyStep.Abandon("app_backgrounded"), SilentVerifyPolicy.decide(fg, SilentProbeSignal.PENDING, 1_000L, appForeground = false))
-        assertEquals(SilentVerifyStep.Fail("webview_gone"), SilentVerifyPolicy.decide(fg, SilentProbeSignal.GONE, 1_000L, appForeground = true))
-        assertFalse(SilentVerifyPolicy.shouldShowPill(fg, 1_999L))
-        assertTrue(SilentVerifyPolicy.shouldShowPill(fg, 2_000L))
-        assertFalse(SilentVerifyPolicy.shouldShowPill(pre, 10_000L))
     }
 
     /** 根因 2：预热因切去浏览器授权而中止，却记了 45s 静默退避 → 回来后的第一次真实挑战无法静默续期。 */
@@ -499,8 +432,6 @@ class NetworkPolicyEngineTddTest {
             UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, _ ->
                 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<!DOCTYPE html><title>Just a moment...</title>"
             }
-            assertTrue(SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(isBackgroundRequest = false))
-            assertFalse(SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(isBackgroundRequest = true))
 
             runCatching { LinuxDoRepository.fetchTopics(path = "latest.json", background = true) }
             assertFalse(LinuxDoRepository.isChallengeCooldownActive(), "background challenge must not pause foreground traffic")
@@ -839,85 +770,7 @@ class NetworkPolicyEngineTddTest {
         val prevPlatformHandles = UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit
         val prevBrowserOnly = UserApiKeyAuthManager.requireBrowserTransportOnly
         try {
-            // 1. Post-Turnstile confirmation mask hold (`shouldHoldPostChallengeConfirmMask`) prevents <50ms / 240ms / 800ms / 1200ms double-shield exposure
-            assertFalse(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 0,
-                    elapsedSincePostChallengeNavMs = 20L,
-                    hasUnfailedRotatedCandidate = true,
-                    isRotatedProbeInFlight = true
-                ),
-                "Initial challenge load (navs == 0) must never hold post-submit confirmation mask"
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 35L,
-                    hasUnfailedRotatedCandidate = false,
-                    isRotatedProbeInFlight = false
-                ),
-                "<650ms settle grace after Turnstile submit must hold mask against <50ms console DOM & 240ms poll"
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 1_300L,
-                    hasUnfailedRotatedCandidate = true,
-                    isRotatedProbeInFlight = false
-                ),
-                "800ms / 1200ms timers must keep mask while unfailed rotated cf_clearance awaits /session/csrf.json XHR"
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 2_100L,
-                    hasUnfailedRotatedCandidate = false,
-                    isRotatedProbeInFlight = true
-                ),
-                "In-flight /session/csrf.json XHR confirmation must hold mask until result arrives"
-            )
-            assertFalse(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 800L,
-                    hasUnfailedRotatedCandidate = false,
-                    isRotatedProbeInFlight = false
-                ),
-                "When no rotated cf_clearance was minted and settle grace elapsed, mask must lift so user can retry"
-            )
-            assertFalse(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 4_600L,
-                    hasUnfailedRotatedCandidate = true,
-                    isRotatedProbeInFlight = true
-                ),
-                "4.5s hard cap guarantees mask never stalls permanently if XHR hangs"
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 1_100L,
-                    hasUnfailedRotatedCandidate = false,
-                    isRotatedProbeInFlight = false,
-                    documentReady = false,
-                    elapsedSinceDocReadyMs = 0L
-                ),
-                "Slow VPN post-submit redirect still awaiting onPageCommitVisible must keep holding mask"
-            )
-            assertTrue(
-                ManualForceRefreshPolicy.shouldHoldPostChallengeConfirmMask(
-                    postChallengeNavCount = 1,
-                    elapsedSincePostChallengeNavMs = 1_140L,
-                    hasUnfailedRotatedCandidate = false,
-                    isRotatedProbeInFlight = false,
-                    documentReady = true,
-                    elapsedSinceDocReadyMs = 40L
-                ),
-                "Immediate <50ms console DOM event after slow VPN commit must still get 650ms post-commit settle grace"
-            )
-
-            // 1b. Freshly rotated verification ticket protection for reactive "去验证" (<= 30s) without whitewashing challenged tickets
+            // 1. Freshly rotated verification ticket protection for reactive "去验证" (<= 30s) without whitewashing challenged tickets
             CfClearanceAuthority.selectWinner(listOf("cf_cold_seed"), verified = true, nowMs = 10_000L)
             assertFalse(
                 CfClearanceAuthority.isFreshlyRotatedWithin("cf_cold_seed", maxAgeMs = 30_000L, nowMs = 12_000L),
@@ -1101,78 +954,10 @@ class NetworkPolicyEngineTddTest {
     }
 
     @Test
-    fun t16_v1124_rotatedProbe429Adoption_snoozeUiClear_connectCacheFirst_and_cf429Backoff() = runBlocking {
+    fun t16_v1124_snoozeUiClear_connectCacheFirst_and_cf429Backoff() = runBlocking {
         val classifier = Cf429AdaptiveClassifier()
         assertEquals(30_000L, classifier.challengeBackoff(10_000L))
         assertEquals(27_400L, classifier.challengeBackoff(12_600L))
-
-        // 2. ManualForceRefreshPolicy.evaluateRotatedXhrProbe never blacklists 429 or 5xx (even with cf-mitigated: challenge)
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.TRANSIENT_ABORT_RETRYABLE,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 429,
-                challenged = true,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 1,
-                transientRetryCount = 0,
-                maxTransientRetries = 1
-            )
-        )
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.ADOPT_ROTATED_UNDER_RATE_LIMIT,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 429,
-                challenged = true,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 1,
-                transientRetryCount = 1,
-                maxTransientRetries = 1
-            )
-        )
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_DO_NOT_REPOLL,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 429,
-                challenged = true,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 0,
-                transientRetryCount = 1,
-                maxTransientRetries = 1
-            )
-        )
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.TRANSIENT_ABORT_RETRYABLE,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 502,
-                challenged = false,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 1,
-                transientRetryCount = 0,
-                maxTransientRetries = 1
-            )
-        )
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_DO_NOT_REPOLL,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 502,
-                challenged = false,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 1,
-                transientRetryCount = 1,
-                maxTransientRetries = 1
-            )
-        )
-        assertEquals(
-            do_.linux.lindo.core.network.RotatedXhrProbeOutcome.REJECT_MARK_CHALLENGED,
-            ManualForceRefreshPolicy.evaluateRotatedXhrProbe(
-                status = 403,
-                challenged = true,
-                candidateRotated = true,
-                candidatePostChallengeNavs = 1,
-                transientRetryCount = 0,
-                maxTransientRetries = 1
-            )
-        )
 
         val prevExec = UserApiKeyAuthManager.webViewHttpExecutor
         val prevConnectFetcher = UserApiKeyAuthManager.webViewConnectHtmlFetcher

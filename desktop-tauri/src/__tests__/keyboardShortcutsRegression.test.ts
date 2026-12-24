@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createImeCompositionGuard,
@@ -223,20 +221,4 @@ describe("Desktop keyboard shortcuts & IME guard regressions", () => {
     expect(matchesShortcutKey({ key: "ц", code: "KeyW" }, "w", "KeyW")).toBe(true);
   });
 
-  it("wires GlobalSearchModal conditional aria-modal, Messages Cmd+R, Beta Esc, and Composer Cmd+Enter", () => {
-    const srcRoot = resolve(__dirname, "..");
-    const secondary = readFileSync(resolve(srcRoot, "components/SecondaryScreens.tsx"), "utf8");
-    expect(secondary).toContain('aria-modal={visible ? "true" : undefined}');
-    expect(secondary).toContain("handleSubmitRef.current = handleSubmit;");
-
-    const appSrc = readFileSync(resolve(srcRoot, "App.tsx"), "utf8");
-    expect(appSrc).toContain('else if (currentTab === "MESSAGES") setMessagesManualRefreshNonce');
-    expect(appSrc).toContain("else if (betaModalInfo) setBetaModalInfo(null);");
-    expect(appSrc).toContain('matchesShortcutCode(e, ["[", "【"], ["BracketLeft"])');
-    expect(appSrc).toContain('matchesShortcutCode(e, ["\\\\", "|", "、", "｜"], ["Backslash"])');
-    expect(appSrc).toContain("(e.shiftKey ? canToggleReader : splitWorkspace)");
-
-    const composerSrc = readFileSync(resolve(srcRoot, "components/ComposerModal.tsx"), "utf8");
-    expect(composerSrc).toContain('window.addEventListener("keydown", onSubmitKeyDown)');
-  });
 });

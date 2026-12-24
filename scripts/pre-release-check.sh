@@ -276,6 +276,10 @@ compose = all_stacks or any(
     f.startswith(("composeApp/", "crates/lindo-core/", "native-ech/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
     for f in substantive
 )
+harmony = all_stacks or any(
+    f.startswith(("harmony-app/", "crates/lindo-core/", "native-ech/"))
+    for f in substantive
+)
 
 def kt_path_to_fqn(prefix: str, rel: str) -> str:
     sub = rel[len(prefix):]
@@ -415,6 +419,7 @@ print(f"DESKTOP_TS_CHANGED={'true' if desktop_ts else 'false'}")
 print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
 print(f"NATIVE_ECH_CHANGED={'true' if native_ech else 'false'}")
 print(f"COMPOSE_CHANGED={'true' if compose else 'false'}")
+print(f"HARMONY_CHANGED={'true' if harmony else 'false'}")
 print(f"CHANGED_UNIT_TESTS={shlex.quote(' '.join(sorted(changed_unit)))}")
 print(f"CHANGED_DESKTOP_UI_TESTS={shlex.quote(' '.join(sorted(changed_ui)))}")
 PYDIFF
@@ -773,6 +778,24 @@ else
   CHANGED_UNIT_TESTS=""
   run_gate "Android JVM manifest smoke (:composeApp:testDebugUnitTest)" check_android_unit
   skip_gate "Compose Desktop UI regressions (:composeApp:desktopTest)" "no non-version Compose changes since $DETECTED_BASE_REF"
+fi
+
+check_harmony_gates() {
+  cd "$ROOT_DIR" || return 1
+  if [[ ! -d "$ROOT_DIR/harmony-app" ]]; then
+    echo "harmony-app/ not present; skipping Harmony gates."
+    return 0
+  fi
+  ./scripts/build_host_core_napi.sh || return 1
+  node scripts/test-harmony-regressions.cjs || return 1
+  node scripts/test-harmony-parity-probes.cjs || return 1
+  node scripts/test-harmony-static-gates.mjs || return 1
+}
+
+if [[ "$HARMONY_CHANGED" == "true" ]]; then
+  run_gate "HarmonyOS N-API + regressions + parity + DevEco ArkTS/CodeLinter" check_harmony_gates
+else
+  skip_gate "HarmonyOS N-API + regressions + parity + DevEco ArkTS/CodeLinter" "no non-version Harmony changes since $DETECTED_BASE_REF"
 fi
 
 if [[ "$WITH_DESKTOP_SCREENSHOTS" == "true" ]]; then

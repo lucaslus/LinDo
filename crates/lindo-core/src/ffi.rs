@@ -82,10 +82,18 @@ struct FfiCallbacks {
     in_flight_by_gen: HashMap<u64, usize>,
 }
 
+enum ActiveCallSlot {
+    Starting,
+    CancelledBeforeStart,
+    Running(tokio::task::AbortHandle),
+}
+
+static ACTIVE_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
+
 struct NativeFfiHost {
     callbacks: Mutex<FfiCallbacks>,
     callbacks_cvar: Condvar,
-    active_calls: SafeMutex<HashMap<u64, tokio::task::AbortHandle>>,
+    active_calls: SafeMutex<HashMap<u64, (u64, ActiveCallSlot)>>,
     app_version: Option<String>,
     foreground_visible: AtomicBool,
     engine: Arc<BridgeEngine>,
@@ -753,10 +761,6 @@ async fn dispatch_ffi_command_with_state_path(
             let res = engine.clear_local_caches();
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
-        "dismiss_challenge_loop_hint" => {
-            engine.dismiss_challenge_loop_hint(host);
-            Ok(Value::Null)
-        }
         "dismiss_reading_sync_verify_hint" => {
             engine.dismiss_reading_sync_verify_hint(Some(host), None);
             Ok(Value::Null)
@@ -1023,19 +1027,49 @@ pub extern "C" fn lindo_core_invoke(
             },
         };
 
+        let call_seq = ACTIVE_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        // Reserve `call_id` BEFORE spawning so duplicate active `call_id`s are rejected (-5)
+        // instead of overwriting another in-flight task's AbortHandle or cross-removing it on exit.
+        {
+            let mut active = ffi_host.active_calls.lock().unwrap();
+            if active.contains_key(&call_id) {
+                return -5;
+            }
+            active.insert(call_id, (call_seq, ActiveCallSlot::Starting));
+        }
+
         let rt = ensure_tokio_runtime_handle();
         let engine = Arc::clone(&ffi_host.engine);
         let inner_handle = rt.spawn(async move {
             dispatch_ffi_command_json(&host_handle, &engine, &cmd, args).await
         });
         let abort_handle = inner_handle.abort_handle();
-        // Register abort_handle synchronously BEFORE returning 0 (and before spawning the waiter
-        // that removes it) so an immediate `lindo_core_cancel(call_id)` can never race insertion.
-        ffi_host.active_calls.lock().unwrap().insert(call_id, abort_handle);
+        {
+            let mut active = ffi_host.active_calls.lock().unwrap();
+            if let Some((stored_seq, slot)) = active.get_mut(&call_id) {
+                if *stored_seq == call_seq {
+                    match slot {
+                        ActiveCallSlot::CancelledBeforeStart => {
+                            abort_handle.abort();
+                            active.remove(&call_id);
+                        }
+                        ActiveCallSlot::Starting => {
+                            *slot = ActiveCallSlot::Running(abort_handle);
+                        }
+                        ActiveCallSlot::Running(_) => {}
+                    }
+                }
+            }
+        }
         let ffi_host_wait = Arc::clone(&ffi_host);
         rt.spawn(async move {
             let outcome = inner_handle.await;
-            ffi_host_wait.active_calls.lock().unwrap().remove(&call_id);
+            {
+                let mut active = ffi_host_wait.active_calls.lock().unwrap();
+                if active.get(&call_id).is_some_and(|(seq, _)| *seq == call_seq) {
+                    active.remove(&call_id);
+                }
+            }
             match outcome {
                 Ok(Ok(text)) => {
                     ffi_host_wait.invoke_callback_owned(call_id, None, text);
@@ -1073,12 +1107,21 @@ pub extern "C" fn lindo_core_cancel(call_id: u64) -> i32 {
         let Some(ffi_host) = NATIVE_FFI_HOST.get() else {
             return -1;
         };
-        let handle_opt = ffi_host.active_calls.lock().unwrap().remove(&call_id);
-        if let Some(handle) = handle_opt {
-            handle.abort();
-            1
-        } else {
-            0
+        let mut active = ffi_host.active_calls.lock().unwrap();
+        match active.remove(&call_id) {
+            Some((_, ActiveCallSlot::Running(handle))) => {
+                handle.abort();
+                1
+            }
+            Some((seq, ActiveCallSlot::Starting)) => {
+                active.insert(call_id, (seq, ActiveCallSlot::CancelledBeforeStart));
+                1
+            }
+            Some((seq, ActiveCallSlot::CancelledBeforeStart)) => {
+                active.insert(call_id, (seq, ActiveCallSlot::CancelledBeforeStart));
+                0
+            }
+            None => 0,
         }
     }))
     .unwrap_or(-99)
@@ -2733,6 +2776,32 @@ mod tests {
         );
         IN_FFI_HOST_CALLBACK.with(|d| d.set(d.get().saturating_sub(1)));
         assert_eq!(rc, -4);
+    }
+
+    #[test]
+    fn active_call_slot_rejects_duplicate_call_id_and_guards_seq_removal() {
+        let mut active: HashMap<u64, (u64, ActiveCallSlot)> = HashMap::new();
+        let seq1 = ACTIVE_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        active.insert(77, (seq1, ActiveCallSlot::Starting));
+        assert!(active.contains_key(&77), "duplicate call_id must be detected before spawn");
+
+        // Cancelling before start transitions slot to CancelledBeforeStart so late registration aborts immediately
+        if let Some((seq, ActiveCallSlot::Starting)) = active.remove(&77) {
+            active.insert(77, (seq, ActiveCallSlot::CancelledBeforeStart));
+        }
+        assert!(matches!(
+            active.get(&77),
+            Some((s, ActiveCallSlot::CancelledBeforeStart)) if *s == seq1
+        ));
+        active.remove(&77);
+
+        // Newer seq on same call_id cannot be removed by an older task's cleanup
+        let seq2 = ACTIVE_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        active.insert(77, (seq2, ActiveCallSlot::Starting));
+        if active.get(&77).is_some_and(|(s, _)| *s == seq1) {
+            active.remove(&77);
+        }
+        assert!(active.contains_key(&77), "stale seq cleanup must never remove newer call_id slot");
     }
 }
 

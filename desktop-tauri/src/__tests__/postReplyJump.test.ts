@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
 import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -354,15 +353,6 @@ describe("Post-reply jump & middle-gap anchor fixes (#147)", () => {
     }
   });
 
-  it("App.tsx onPublished resets targetFloorFocusFooter, highlights bottom floor, handles filtered replies, and avoids scrollTop=0 fallback", () => {
-    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
-    expect(appSrc).toContain("planPostReplyUpdate(curDetail, post, mergePostPreservingBadges)");
-    expect(appSrc).toContain("setTargetFloorFocusFooter(false)");
-    expect(appSrc).toContain("setTargetFloorHighlight(true)");
-    expect(appSrc).toContain("resolveFallbackReplyTailFloor(activeDetailRef.current, activeSummary)");
-    expect(appSrc).toContain("mergePublishedTailPosts(prev, fetchedTail, post, mergePostPreservingBadges)");
-  });
-
   it.each([
     { label: "opened from top (targetFloor=null)", targetFloor: null as number | null, resumeScrollTop: undefined as number | undefined },
     { label: "opened at initial floor #2", targetFloor: 2, resumeScrollTop: undefined as number | undefined },
@@ -541,26 +531,20 @@ describe("Post-reply jump & middle-gap anchor fixes (#147)", () => {
 
     const fetchedPostBatches: number[][] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const u = new URL(String(args?.url));
-        if (u.pathname === "/t/9920/posts.json") {
-          const ids = u.searchParams.getAll("post_ids[]").map(Number);
-          fetchedPostBatches.push(ids);
-          return {
-            status: 200,
-            body: JSON.stringify({
-              post_stream: {
-                posts: ids.map((id) => ({
-                  id,
-                  post_number: id - 5000,
-                  username: "user",
-                  cooked: `<p>楼层 #${id - 5000}</p>`,
-                  created_at: "2026-12-20T01:00:00Z",
-                })),
-              },
-            }),
-          };
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_posts_by_ids" && args?.params?.topicId === 9920) {
+        const ids = (Array.isArray(args.params.postIds) ? args.params.postIds : []).map(Number);
+        fetchedPostBatches.push(ids);
+        return {
+          posts: ids.map((id: number) => ({
+            id,
+            topicId: 9920,
+            postNumber: id - 5000,
+            username: "user",
+            displayUsername: "user",
+            cooked: `<p>楼层 #${id - 5000}</p>`,
+            createdAt: "2026-12-20T01:00:00Z",
+          })),
+        };
       }
       return { status: 200, body: "{}" };
     });

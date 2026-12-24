@@ -1,6 +1,5 @@
 package do_.linux.lindo
 
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.ClientHints
 import do_.linux.lindo.core.network.CookieSentinel
@@ -62,12 +61,12 @@ class CloudflareAlignmentRegressionTest {
             "fresh_cf_v2",
             CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
         )
-        assertNull(CfClearanceAuthority.challenged)
         assertEquals("fresh_cf_v2", CfClearanceAuthority.incumbent)
+        assertFalse(CfClearanceAuthority.isChallenged("fresh_cf_v2"))
 
-        // v2 Pure Incumbent Stickiness: verified rotation clears `challenged`
-        // and NEVER permanently blacklists prior values, while active `noteChallenged("fresh_cf_v2")` still opens rotation!
-        assertFalse(CfClearanceAuthority.isChallenged("live_cf_v1"))
+        // Anti-whitewash invariant: verified rotation promotes fresh_cf_v2 while keeping
+        // previously poisoned live_cf_v1 blocked against resurrection; challenging fresh_cf_v2 opens rotation.
+        assertTrue(CfClearanceAuthority.isChallenged("live_cf_v1"))
         CfClearanceAuthority.noteChallenged("fresh_cf_v2")
         assertTrue(CfClearanceAuthority.isChallenged("fresh_cf_v2"))
         assertNull(CfClearanceAuthority.selectWinner(listOf("fresh_cf_v2")))
@@ -172,45 +171,6 @@ class CloudflareAlignmentRegressionTest {
         val overriddenHints = ClientHints.fromUserAgent(cleaned, productBrandOverride = "Android WebView")
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Chromium\";v=\"158\""))
-    }
-
-    @Test
-    fun postChallengeClearanceSettleTrackerWaitsForFreshStableTicketWithinBudget() {
-        val tracker = AndroidVerificationEnginePolicy.ClearanceSettleTracker(
-            initialClearance = "stale_cf_0",
-            startedAtMs = 1_000L,
-            settleWindowMs = 1_250L,
-            maxBudgetMs = 2_500L
-        )
-        // Still seeing stale pre-verify clearance does NOT settle yet
-        assertFalse(tracker.evaluate("stale_cf_0", nowMs = 1_250L))
-        assertFalse(tracker.evaluate("stale_cf_0", nowMs = 1_500L))
-        // Fresh clearance arrives at t=1750, rotates again at t=2000 -> resets settle timer
-        assertFalse(tracker.evaluate("fresh_cf_1", nowMs = 1_750L))
-        assertFalse(tracker.evaluate("fresh_cf_2", nowMs = 2_000L))
-        assertFalse(tracker.evaluate("fresh_cf_2", nowMs = 3_000L))
-        // Once fresh_cf_2 stays unchanged for >= 1250ms, settle succeeds
-        assertTrue(tracker.evaluate("fresh_cf_2", nowMs = 3_250L))
-
-        // Hard budget caps wait even when clearance keeps changing or never changes
-        val cappedTracker = AndroidVerificationEnginePolicy.ClearanceSettleTracker(
-            initialClearance = "stale_cf_0",
-            startedAtMs = 10_000L,
-            settleWindowMs = 1_250L,
-            maxBudgetMs = 2_500L
-        )
-        assertFalse(cappedTracker.evaluate("stale_cf_0", nowMs = 12_250L))
-        assertTrue(cappedTracker.evaluate("stale_cf_0", nowMs = 12_500L))
-
-        // Undeletable stale CHIPS cookie lingering AFTER fresh cookie in getCookie() still settles on fresh value
-        val chipsTracker = AndroidVerificationEnginePolicy.ClearanceSettleTracker(
-            initialClearances = setOf("stale_chips_cf"),
-            startedAtMs = 20_000L,
-            settleWindowMs = 1_250L,
-            maxBudgetMs = 2_500L
-        )
-        assertFalse(chipsTracker.evaluateAll(listOf("fresh_cf_9", "stale_chips_cf"), nowMs = 20_000L))
-        assertTrue(chipsTracker.evaluateAll(listOf("fresh_cf_9", "stale_chips_cf"), nowMs = 21_250L))
     }
 
     @Test

@@ -309,7 +309,7 @@ fn bdd_clearance_authority_preserves_age_past_11h_and_bounds_four_challenged_tic
         unified_auth.select_winner(&["cf_incumbent".to_string()], false, t12h as i64),
         Some("cf_incumbent".to_string())
     );
-    assert_eq!(unified_auth.updated_at_epoch_ms, t0 as i64);
+    assert_eq!(unified_auth.updated_at_epoch_ms(), t0 as i64);
 
     // Given: desktop CfClearanceAuthority marks 4 distinct challenged tickets sequentially
     // Then: none of the earlier 3 resurrect when a subsequent ticket is also challenged,
@@ -430,24 +430,6 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
         VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
     );
 
-    // Unknown or LRU-evicted handle in `ug_settle_evaluate` MUST return `done: true` (never infinite loop)
-    let evicted_settle = dispatch_sync_command(
-        "ug_settle_evaluate",
-        &json!({ "handle": 999_999, "observedClearances": [], "nowMs": 1_000 }),
-    )
-    .unwrap();
-    assert_eq!(evicted_settle["done"], true);
-    assert!(evicted_settle["settledClearance"].is_null());
-
-    // Unknown or closed handle in `ug_rejection_on_challenged` MUST return a valid JSON object (never Null crash)
-    let evicted_rej = dispatch_sync_command(
-        "ug_rejection_on_challenged",
-        &json!({ "handle": 999_999, "observedClearanceTag": "cf#abc", "inAutoResetCooldown": false }),
-    )
-    .unwrap();
-    assert_eq!(evicted_rej["action"], "none");
-    assert_eq!(evicted_rej["rejectedFreshTicket"], false);
-
     // Round 6: DOM bypass `step_settled_non_forum_dom` MUST also reject 403/429/503 even if
     // `saw_challenge && dom_origin404` or 3 settled ticks occur without `is_challenge` detected.
     let mut sm_dom = VerifySessionStateMachine::new("https://linux.do/challenge", false, false, Some("cf_old".into()));
@@ -536,14 +518,14 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
     unified_cf.note_verify_rotated("cf_reused", t_verify as i64, Some(t_orig as i64));
     assert!(!unified_cf.is_challenged("cf_reused"));
     assert!(!unified_cf.is_hard_challenged("cf_reused"));
-    assert_eq!(unified_cf.incumbent.as_deref(), Some("cf_reused"));
-    assert_eq!(unified_cf.updated_at_epoch_ms, t_orig as i64);
+    assert_eq!(unified_cf.incumbent(), Some("cf_reused"));
+    assert_eq!(unified_cf.updated_at_epoch_ms(), t_orig as i64);
     assert!(unified_cf.is_freshly_rotated_within("cf_reused", 30_000, (t_verify + 5_000) as i64));
     // Round 12 (M1): subsequent `select_winner(verified = true)` on the unchanged incumbent
     // MUST preserve `t_orig` instead of stomping it to `t_verify + 5_000`.
     let won = unified_cf.select_winner(&["cf_reused".to_string()], true, (t_verify + 5_000) as i64);
     assert_eq!(won.as_deref(), Some("cf_reused"));
-    assert_eq!(unified_cf.updated_at_epoch_ms, t_orig as i64);
+    assert_eq!(unified_cf.updated_at_epoch_ms(), t_orig as i64);
 
     // Round 13 (M1): `select_winner(verified = true)` on a NON-incumbent ticket MUST keep
     // unrelated poisoned tickets blacklisted AND restore known historical issue timestamps.
@@ -551,7 +533,7 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
     non_inc_cf.confirm_healthy("evicted_good", t_orig as i64);
     non_inc_cf.note_challenged(Some("poison_other"), &[], false);
     non_inc_cf.note_challenged(Some("evicted_good"), &[], true);
-    assert!(non_inc_cf.incumbent.is_none());
+    assert!(non_inc_cf.incumbent().is_none());
     assert!(non_inc_cf.is_challenged("poison_other"));
     assert!(non_inc_cf.is_challenged("evicted_good"));
     // (a) Non-incumbent fresh rotation via `select_winner(verified = true)` must NOT wipe `poison_other`.
@@ -562,21 +544,25 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
     );
     assert_eq!(rotated.as_deref(), Some("cf_new_rotated"));
     assert!(non_inc_cf.is_challenged("poison_other"));
-    assert_eq!(non_inc_cf.updated_at_epoch_ms, t_verify as i64);
+    assert_eq!(non_inc_cf.updated_at_epoch_ms(), t_verify as i64);
     // (b) `note_verify_rotated` with no explicit `issue_updated_at_ms` on previously-evicted
     // `evicted_good` unblacklists ONLY `evicted_good`, keeps `poison_other` blacklisted, and restores `t_orig`.
     non_inc_cf.note_verify_rotated("evicted_good", (t_verify + 1_000) as i64, None);
     assert!(non_inc_cf.is_challenged("poison_other"));
     assert!(!non_inc_cf.is_challenged("evicted_good"));
-    assert_eq!(non_inc_cf.updated_at_epoch_ms, t_orig as i64);
-    // (c) Soft-429 rehabilitate + subsequent non-incumbent `select_winner(verified = true)` restores `t_orig`.
+    assert_eq!(non_inc_cf.updated_at_epoch_ms(), t_orig as i64);
+    // (c) Soft-429 rehabilitate requires an explicit confirmed ticket (empty value refuses to wipe queue)
+    // and restores `t_orig` across subsequent `select_winner(verified = true)`.
     let mut soft_cf = lindo_core::unified_net_guard::UnifiedCfClearanceAuthority::default();
     soft_cf.confirm_healthy("evicted_soft", t_orig as i64);
     soft_cf.note_challenged(Some("evicted_soft"), &[], true);
-    assert!(soft_cf.incumbent.is_none());
-    assert!(soft_cf.rehabilitate_soft_429_if_confirmed(None, t_verify as i64));
-    assert!(soft_cf.incumbent.is_none());
+    assert!(soft_cf.incumbent().is_none());
+    assert!(!soft_cf.rehabilitate_soft_429_if_confirmed(None, t_verify as i64));
+    assert!(soft_cf.is_challenged("evicted_soft"));
+    assert!(soft_cf.rehabilitate_soft_429_if_confirmed(Some("evicted_soft"), t_verify as i64));
+    assert_eq!(soft_cf.incumbent(), Some("evicted_soft"));
+    assert_eq!(soft_cf.updated_at_epoch_ms(), t_orig as i64);
     let restored = soft_cf.select_winner(&["evicted_soft".to_string()], true, t_verify as i64);
     assert_eq!(restored.as_deref(), Some("evicted_soft"));
-    assert_eq!(soft_cf.updated_at_epoch_ms, t_orig as i64);
+    assert_eq!(soft_cf.updated_at_epoch_ms(), t_orig as i64);
 }
