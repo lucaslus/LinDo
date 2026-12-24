@@ -234,6 +234,18 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeVerifyLea
     host: JString<'local>,
 ) -> jboolean {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if leaf_der.is_null() || host.is_null() {
+            return 0;
+        }
+        let Ok(raw_len) = env.get_array_length(&leaf_der) else {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            return 0;
+        };
+        if raw_len <= 0 || raw_len as usize > 65_536 {
+            return 0;
+        }
         let Ok(der_bytes) = env.convert_byte_array(&leaf_der) else {
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
@@ -243,7 +255,7 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeVerifyLea
         let Ok(host_str) = jni_read_string(&mut env, &host) else {
             return 0;
         };
-        if verify_leaf_der(&der_bytes, &host_str) {
+        if verify_leaf_der_checked(&der_bytes, &host_str) {
             JNI_TRUE
         } else {
             0

@@ -12,226 +12,24 @@
 // Log tag:        [desktop.screens.profile]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/pinnedButtonAndFeedbackModal.test.ts
 
-import { isPrivateNotice } from "../../lib/messageUnread";
-import { copyTextSafely } from "../../lib/clipboard";
-import { pastedFeature, type GuestTarget } from "../../lib/guestAndLinks";
-import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../../lib/api";
-import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "../../components/FeatureControls";
-import { VpnBypassAssistantPanel } from "../../components/VpnBypassAssistantPanel";
-import { AppIconPickerPanel, AppIconTile } from "../../components/AppIconControls";
-import { BrandMarkIcon, MascotIllustration } from "../../components/MascotIllustration";
+import React,{ useEffect, useRef, useState } from "react";
 import {
-  DEFAULT_DESKTOP_APP_ICON,
-  parseDesktopAppIcon,
-  resolveDisplayedDesktopArtwork,
-} from "../../lib/appIcons";
-import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../../lib/uiVisualMode";
-import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../../lib/scrollActivity";
-import {
-  DiscoverSectionOrderSettings,
-  NavigationOrderSettings,
-} from "../../components/NavigationOrderSettings";
-import { KeyboardIcon, ShortcutGuide } from "../../components/ShortcutGuide";
-import { BookmarkReminderModal } from "../../components/ReaderEnhancements";
-import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../../lib/bookmarkTags";
-import { discoverSectionOrder } from "../../lib/customization";
-import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../../lib/types";
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { isImeComposingEvent, matchesShortcutCode } from "../../lib/imeGuard";
-import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../../lib/recentSearches";
-import { SearchResultLruCache, useImeSearchInput } from "../../lib/imeSearch";
-import {
-  LinDoCategoryBadge,
-  LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
+LinDoIcons
 } from "../../components/LinDoIcons";
+import { LINDO_AUTHOR_USERNAME, sendPrivateMessage, uploadMediaToSite } from "../../lib/api";
 import {
-  classifyExternalUrl,
-  extractPastedLinuxDoTopicLink,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  sanitizeForumExcerpt,
-  rememberTrustedExternalHost,
-  type ExternalUrlAssessment,
-  type PastedLinuxDoLinkTarget,
-} from "../../lib/cooked";
-import {
-  fetchSearchDirectLinkPreview,
-  formatSearchDirectLinkFallbackTitle,
-  getCachedSearchDirectLinkPreview,
-  searchDirectLinkPreviewKey,
-} from "../../lib/searchDirectLinkPreview";
-import { renderDiscourseMarkdownPreview } from "../../lib/markdownPreview";
-import {
-  fetchForumMediaBlobUrl,
-  needsSameOriginMediaBridge,
-  observeCookedForumImages,
-  TRANSPARENT_1PX_GIF,
-  useForumImageSrc,
-  discardFailedBlob,
-  reloadDirectImageCache,
-} from "../../lib/forumMedia";
-import { observeCookedRichContent } from "../../lib/richDecorators";
-import {
-  buildDiagReport,
-  clearDiagEntries,
-  DESKTOP_APP_VERSION,
-  getEffectiveDesktopAppVersion,
-  type DiagCategory,
-  diagLog,
-  fetchDiagRuntimeSnapshot,
-  getDiagEntries,
-  normalizeApiPathForDiag,
-  subscribeDiagEntries,
-} from "../../lib/diagnostics";
-import type {
-  CategoryMeta,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  DesktopUpdateInfo,
-  DiagRuntimeSnapshot,
-  EchDesktopSnapshot,
-  EchRoutingModePref,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  NotificationItem,
-  PendingPostItem,
-  PublicUserProfile,
-  SavedAccountEntry,
-  TopicSummary,
-  UpdateProgressPayload,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../../lib/types";
-import {
-  type CommunitySearchHit,
-  archivePrivateMessage,
-  clearLocalCachesInRust,
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchBadgeDetailById,
-  fetchCloudDrafts,
-  fetchNotificationsPage,
-  fetchPendingPosts,
-  fetchPostLocationById,
-  fetchPrivateMessages,
-  isPrivateThreadUnread,
-  hasLocalNotificationRead,
-  subscribeInboxRefresh,
-  type PrivateMailbox,
-  type PrivateMessageSummary,
-  fetchPublicUserProfile,
-  getEchStatus,
-  recheckEchStatus,
-  clearNetworkMemory,
-  testForumConnection,
-  markManualRetryIntent,
-  useServerWait,
-  serverRetryDeadline,
-  fetchReadHistoryTopics,
-  fetchRecentTopicsForLinkPicker,
-  fetchSiteBadges,
-  fetchSiteCustomEmojis,
-  fetchTopicFeed,
-  fetchUserActions,
-  fetchUserActivityItems,
-  fetchUserBadges,
-  fetchUserBookmarks,
-  fetchUserBookmarksPage,
-  fetchUserFollowList,
-  findCategoryMeta,
-  generateQrLoginInRust,
-  getLocalTopicHistory,
-  getShortCachedUnreadCount,
-  handleTitlebarMouseDown,
-  importManualCredentialInRust,
-  invalidateNotificationShortCache,
-  mapSiteBadgeList,
-  markAllNotificationsRead,
-  markSingleNotificationRead,
-  type QrLoginGrantDto,
-  readClipboardMediaInRust,
-  readDroppedFilesInRust,
-  refreshCurrentUserSession,
-  requestUserArchive,
-  searchCommunity,
-  searchDirectoryUsers,
-  searchTopicsForLinkPicker,
-  sendPrivateMessage,
-  SiteError,
-  toggleFollowUser,
-  updateUserProfileInfo,
-  uploadMediaToSite,
-} from "../../lib/api";
-import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../../lib/verificationStatus";
-import {
-  buildUploadPlaceholder,
-  extractSyncClipboardFiles,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  isImageMimeOrName,
-  type PreparedUploadFile,
+buildUploadPlaceholder,
+fileToPreparedUpload,
+formatUploadedMarkdown,
+handleComposerTextareaPaste,
+type PreparedUploadFile
 } from "../../lib/composerMedia";
 import {
-  decodeQrFromBase64Image,
-  decodeQrFromBlob,
-  encodeQrSvg,
-  isQrLoginUri,
-  parseQrLoginPayload,
-} from "../../lib/qrLogin";
-import {
-  FONT_SCALE_PRESETS,
-  nearestFontPreset,
-} from "../../lib/typographyScale";
-import {
-  buildSeenHistorySearchQuery,
-  filterAndMergeHistoryItems,
-  type SearchableHistoryItem,
-} from "../../lib/historySearch";
-import {
-  badgeTierMeta,
-  BRAND_THEMES,
-  COLOR_SCHEME_PRESETS,
-  formatCompactCount,
-  formatRelativeTime,
-  isHolographicTitle,
-  isSquareAvatar,
-  normalizeColorSchemePreset,
-  parseLetterAvatarMeta,
-  resolveAvatarGlowClass,
-  resolveAvatarUrl,
-  resolveBadgeArtwork,
-  resolveCategoryVisual,
-  resolveEmojiShortcodeUrl,
-  resolveFlairVisual,
-  resolveOriginalLinuxDoAvatarUrl,
-} from "../../lib/palette";
+buildDiagReport,
+fetchDiagRuntimeSnapshot
+} from "../../lib/diagnostics";
+import { isImeComposingEvent } from "../../lib/imeGuard";
 
-import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, OfficialBadgeIcon, resolveNotificationCornerIcon, SafeForumExcerptHtml, SmoothRefreshIcon, StatusEmojiIcon, trustLevelLabel } from "../sharedUi";
-import { PanelRightToggleIcon } from "../MessagesScreen";
-import { ConfirmDialog } from "../AuthModals";
-import { BetaUpdateConfirmModal, ExternalLinkSafetyModal } from "../UpdateNotice";
-import { SettingRow, SettingsFontSlider, SettingsSegmentedChoices, SettingsThemeSwatches, ToggleSettingRow } from "../SettingsScreen";
-import { historyCloudSearchCache, formatProfileReadTime, userActionTypeLabel } from "../SearchScreen";
-import { classifyVerifyRecoveryError, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "../DiscoverScreen";
-import { NetworkRoutingSetting, VisualStyleChoices } from "../SettingsScreen";
-import { VerificationFaqPanel } from "../VerificationFaqPanel";
 
 export type FeedbackCategoryKey = "bug" | "ux" | "feature" | "other";
 

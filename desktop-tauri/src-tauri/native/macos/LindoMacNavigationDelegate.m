@@ -688,7 +688,7 @@
     if (nav != self.activeMainNavigation) return;
     self.documentPending = NO;
     if (_progress) [_progress stopAnimation:nil];
-    if (gWebKitEchProxyPort > 0) {
+    if (atomic_load(&gWebKitEchProxyPort) > 0) {
         // Clear any HSTS/Alt-Svc entry that an inherited pre-switch keep-alive socket may have written.
         lindoPurgeWebKitHstsAndAltSvc(webView.configuration.websiteDataStore, nil);
     }
@@ -773,7 +773,7 @@
     }
 }
 - (BOOL)tryRecoverFromHstsSslError:(NSError *)error forNavigation:(WKNavigation *)nav webView:(WKWebView *)webView {
-    if (nav != self.activeMainNavigation || gWebKitEchProxyPort == 0 || self.retriedHstsSslOnce) {
+    if (nav != self.activeMainNavigation || atomic_load(&gWebKitEchProxyPort) == 0 || self.retriedHstsSslOnce) {
         return NO;
     }
     if (![error.domain isEqualToString:NSURLErrorDomain] || error.code != NSURLErrorSecureConnectionFailed) {
@@ -791,7 +791,7 @@
         LindoBridgeHost *strongSelf = weakSelf;
         WKWebView *strongWeb = weakWeb;
         if (!strongSelf) return;
-        if (!strongWeb || gWebKitEchProxyPort == 0) {
+        if (!strongWeb || atomic_load(&gWebKitEchProxyPort) == 0) {
             strongSelf.documentPending = NO;
             return;
         }

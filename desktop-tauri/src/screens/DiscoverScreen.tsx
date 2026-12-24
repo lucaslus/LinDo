@@ -5,247 +5,31 @@
 // Log tag:        [desktop.screens.discover]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/uxWaveUiPolish.test.ts
 
-import { isPrivateNotice } from "../lib/messageUnread";
-import { copyTextSafely } from "../lib/clipboard";
-import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
-import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
-import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "../components/FeatureControls";
-import { VpnBypassAssistantPanel } from "../components/VpnBypassAssistantPanel";
-import { AppIconPickerPanel, AppIconTile } from "../components/AppIconControls";
-import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
+import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  DEFAULT_DESKTOP_APP_ICON,
-  parseDesktopAppIcon,
-  resolveDisplayedDesktopArtwork,
-} from "../lib/appIcons";
-import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
-import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
-import {
-  DiscoverSectionOrderSettings,
-  NavigationOrderSettings,
-} from "../components/NavigationOrderSettings";
-import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
-import { BookmarkReminderModal } from "../components/ReaderEnhancements";
-import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
-import { discoverSectionOrder } from "../lib/customization";
-import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
-import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
-import { SearchResultLruCache, useImeSearchInput } from "../lib/imeSearch";
-import {
-  LinDoCategoryBadge,
-  LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
+LinDoIcons,
+resolveOfficialCategoryVisual,
+resolveOfficialTagVisual
 } from "../components/LinDoIcons";
 import {
-  classifyExternalUrl,
-  extractPastedLinuxDoTopicLink,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  sanitizeForumExcerpt,
-  rememberTrustedExternalHost,
-  type ExternalUrlAssessment,
-  type PastedLinuxDoLinkTarget,
-} from "../lib/cooked";
-import {
-  fetchSearchDirectLinkPreview,
-  formatSearchDirectLinkFallbackTitle,
-  getCachedSearchDirectLinkPreview,
-  searchDirectLinkPreviewKey,
-} from "../lib/searchDirectLinkPreview";
-import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import {
-  fetchForumMediaBlobUrl,
-  needsSameOriginMediaBridge,
-  observeCookedForumImages,
-  TRANSPARENT_1PX_GIF,
-  useForumImageSrc,
-  discardFailedBlob,
-  reloadDirectImageCache,
-} from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
-import {
-  buildDiagReport,
-  clearDiagEntries,
-  DESKTOP_APP_VERSION,
-  getEffectiveDesktopAppVersion,
-  type DiagCategory,
-  diagLog,
-  fetchDiagRuntimeSnapshot,
-  getDiagEntries,
-  normalizeApiPathForDiag,
-  subscribeDiagEntries,
-} from "../lib/diagnostics";
-import type {
-  CategoryMeta,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  DesktopUpdateInfo,
-  DiagRuntimeSnapshot,
-  EchDesktopSnapshot,
-  EchRoutingModePref,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  NotificationItem,
-  PendingPostItem,
-  PublicUserProfile,
-  SavedAccountEntry,
-  TopicSummary,
-  UpdateProgressPayload,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../lib/types";
-import {
-  type CommunitySearchHit,
-  archivePrivateMessage,
-  clearLocalCachesInRust,
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchBadgeDetailById,
-  fetchCloudDrafts,
-  fetchNotificationsPage,
-  fetchPendingPosts,
-  fetchPostLocationById,
-  fetchPrivateMessages,
-  isPrivateThreadUnread,
-  hasLocalNotificationRead,
-  subscribeInboxRefresh,
-  type PrivateMailbox,
-  type PrivateMessageSummary,
-  fetchPublicUserProfile,
-  getEchStatus,
-  recheckEchStatus,
-  clearNetworkMemory,
-  testForumConnection,
-  markManualRetryIntent,
-  useServerWait,
-  serverRetryDeadline,
-  fetchReadHistoryTopics,
-  fetchRecentTopicsForLinkPicker,
-  fetchSiteBadges,
-  fetchSiteCustomEmojis,
-  fetchTopicFeed,
-  fetchUserActions,
-  fetchUserActivityItems,
-  fetchUserBadges,
-  fetchUserBookmarks,
-  fetchUserBookmarksPage,
-  fetchUserFollowList,
-  findCategoryMeta,
-  generateQrLoginInRust,
-  getLocalTopicHistory,
-  getShortCachedUnreadCount,
-  handleTitlebarMouseDown,
-  importManualCredentialInRust,
-  invalidateNotificationShortCache,
-  mapSiteBadgeList,
-  markAllNotificationsRead,
-  markSingleNotificationRead,
-  type QrLoginGrantDto,
-  readClipboardMediaInRust,
-  readDroppedFilesInRust,
-  refreshCurrentUserSession,
-  requestUserArchive,
-  searchCommunity,
-  searchDirectoryUsers,
-  searchTopicsForLinkPicker,
-  sendPrivateMessage,
-  SiteError,
-  toggleFollowUser,
-  updateUserProfileInfo,
-  uploadMediaToSite,
+fetchTopicFeed,
+handleTitlebarMouseDown
 } from "../lib/api";
-import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
+import { discoverSectionOrder } from "../lib/customization";
 import {
-  buildUploadPlaceholder,
-  extractSyncClipboardFiles,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  isImageMimeOrName,
-  type PreparedUploadFile,
-} from "../lib/composerMedia";
-import {
-  decodeQrFromBase64Image,
-  decodeQrFromBlob,
-  encodeQrSvg,
-  isQrLoginUri,
-  parseQrLoginPayload,
-} from "../lib/qrLogin";
-import {
-  FONT_SCALE_PRESETS,
-  nearestFontPreset,
-} from "../lib/typographyScale";
-import {
-  buildSeenHistorySearchQuery,
-  filterAndMergeHistoryItems,
-  type SearchableHistoryItem,
-} from "../lib/historySearch";
-import {
-  badgeTierMeta,
-  BRAND_THEMES,
-  COLOR_SCHEME_PRESETS,
-  formatCompactCount,
-  formatRelativeTime,
-  isHolographicTitle,
-  isSquareAvatar,
-  normalizeColorSchemePreset,
-  parseLetterAvatarMeta,
-  resolveAvatarGlowClass,
-  resolveAvatarUrl,
-  resolveBadgeArtwork,
-  resolveCategoryVisual,
-  resolveEmojiShortcodeUrl,
-  resolveFlairVisual,
-  resolveOriginalLinuxDoAvatarUrl,
+formatCompactCount,
+resolveCategoryVisual
 } from "../lib/palette";
+import type { CategoryMeta, DiscoverSectionId, TopicSummary } from "../lib/types";
 
-import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, OfficialBadgeIcon, resolveNotificationCornerIcon, SafeForumExcerptHtml, SmoothRefreshIcon, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
-import { PanelRightToggleIcon } from "./MessagesScreen";
-
-export type SubLoadErrorState = {
-  message: string;
-  needsVerify: boolean;
-};
-
-export function classifyVerifyRecoveryError(err: unknown, fallbackMessage: string): SubLoadErrorState {
-  const message =
-    err instanceof Error && err.message.trim()
-      ? err.message.trim()
-      : typeof (err as any)?.message === "string" && String((err as any).message).trim()
-        ? String((err as any).message).trim()
-        : fallbackMessage;
-  const isSiteErr = err instanceof SiteError;
-  const needsVerify =
-    Boolean(forumRecoveryAction(message)) ||
-    (isSiteErr && (err.isVerification || err.isChallenge429 || err.retryReadAfterVerification)) ||
-    shouldOfferManualVerifyEscape({
-      message,
-      isChallenge429: isSiteErr ? err.isChallenge429 : undefined,
-    });
-  return { message, needsVerify };
-}
-
-export function resolveVerifyRecoveryLabel(err: SubLoadErrorState | null): string | null {
-  if (!err) return null;
-  return forumRecoveryAction(err.message) ?? (err.needsVerify ? "去验证" : null);
-}
+import {
+classifyVerifyRecoveryError,
+PanelRightToggleIcon,
+resolveVerifyRecoveryLabel,
+type SubLoadErrorState,
+} from "./screenSharedPrimitives";
+import { SmoothRefreshIcon } from "./sharedUi";
+export { classifyVerifyRecoveryError, resolveVerifyRecoveryLabel, type SubLoadErrorState };
 
 /* ==================== 1. 发现页 (CommunityDiscoverScreen 1:1 对齐) ==================== */
 type HotPeriod = "daily" | "weekly";

@@ -179,13 +179,14 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
         if (@available(iOS 17.0, *)) {
             WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
             if (!store) return;
-            if (port > 0 && gWebKitEchProxyPort == port && store.proxyConfigurations.count == 1) {
+            uint16_t currentPort = atomic_load(&gWebKitEchProxyPort);
+            if (port > 0 && currentPort == port && store.proxyConfigurations.count == 1) {
                 return;
             }
-            if (port == 0 && gWebKitEchProxyPort == 0 && store.proxyConfigurations.count == 0) {
+            if (port == 0 && currentPort == 0 && store.proxyConfigurations.count == 0) {
                 return;
             }
-            gWebKitEchProxyPort = 0;
+            atomic_store(&gWebKitEchProxyPort, 0);
             if (port > 0) {
                 char portBuf[16];
                 snprintf(portBuf, sizeof(portBuf), "%u", (unsigned int)port);
@@ -199,7 +200,7 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     nw_proxy_config_add_excluded_domain(cfg, "localhost");
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];
-                    gWebKitEchProxyPort = port;
+                    atomic_store(&gWebKitEchProxyPort, port);
                     uint64_t seq = ++gWebKitProxyBarrierGen;
                     gWebKitProxyBarrierPending = YES;
                     CFAbsoluteTime barrierStart = CFAbsoluteTimeGetCurrent();

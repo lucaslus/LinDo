@@ -1,7 +1,7 @@
 // @contract
-// Owned state:    none (pure viewport/split-pane geometry calculators & state DTOs)
+// Owned state:    BackNavigationBridge.stack, ReaderDwellReadTracker.readByTopic/tick (writes APP_STORAGE_READER_DWELL_TICK)
 // Inputs/Events:  shouldUseWideSplitLayout, computeSplitPaneBoundsVp, WebModalRequest, BackNavigationBridge, ReaderDwellReadTracker
-// Forbidden:      ArkUI component rendering or direct AppStorage mutation
+// Forbidden:      ArkUI component rendering or business network/session state
 // Log tag:        [harmony.layout_metrics]
 // Targeted test:  bash scripts/run_harmony_tests.sh --local
 

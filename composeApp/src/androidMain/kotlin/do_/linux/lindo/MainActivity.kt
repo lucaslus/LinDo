@@ -635,7 +635,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    internal val networkMonitorLock = Any()
+    internal var networkMonitorRegistered: Boolean = false
     internal var connectivityCallback: ConnectivityManager.NetworkCallback? = null
+    internal var trailingNetworkRestoreToken: Long = 0L
+    internal var physicalUplinkDebounceToken: Long = 0L
+    internal var networkChangeDebounceToken: Long = 0L
     @Volatile
     internal var activeValidatedNetworkHandle: Long = 0L
     @Volatile
@@ -1596,6 +1601,7 @@ class MainActivity : ComponentActivity() {
         previousAuthStateListener = prevAuthChangedForTimings
         val boundAuthListener: () -> Unit = {
             prevAuthChangedForTimings?.invoke()
+            clearRustBridgePendingChallenge429()
             restorePendingTimingsForActiveAccount()
             do_.linux.lindo.core.network.LindoDiscourseClient.clearCache(all = false)
             androidLindoWebViewHost.syncHostSessionAuth()
@@ -1973,6 +1979,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         UserApiKeyAuthManager.onLogoutPlatformClear = {
+            clearRustBridgePendingChallenge429()
             releaseParkedLoginWebView("logout")
             sessionRestoreIncomplete = false
             GuestStartup.select(if (UserApiKeyAuthManager.expiredSessionUsername != null) GuestChoice.EXPIRED else GuestChoice.WELCOME)
@@ -4143,6 +4150,7 @@ class MainActivity : ComponentActivity() {
 
 
     override fun onDestroy() {
+        clearRustBridgePendingChallenge429()
         androidLindoWebViewHost.unregister()
         if (UserApiKeyAuthManager.onAuthStateChanged === activityAuthStateListener) {
             UserApiKeyAuthManager.onAuthStateChanged = previousAuthStateListener

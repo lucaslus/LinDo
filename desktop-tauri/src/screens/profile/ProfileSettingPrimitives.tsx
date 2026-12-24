@@ -5,7 +5,7 @@
 // Log tag:        [desktop.profile.primitives]
 // Targeted test:  scripts/fast-verify.sh --desktop-ts-only
 
-import React from "react";
+import React,{ useId } from "react";
 import { LinDoIcons } from "../../components/LinDoIcons";
 
 export const GroupHeader: React.FC<{ title: string }> = ({ title }) => (
@@ -30,6 +30,7 @@ export function hexLuminance(hexColor: string): number {
 
 /** 1:1 对齐移动端 SettingsAppearanceVisual：浅色太阳、深色弯月、跟随系统左白右黑双拼圆环 */
 export const AppearancePreviewVisual: React.FC<{ mode: "light" | "dark" | "system" }> = ({ mode }) => {
+  const clipId = useId();
   if (mode === "light") return <LinDoIcons.Sun size={15.5} />;
   if (mode === "dark") return <LinDoIcons.Moon size={15.5} />;
   return (
@@ -41,11 +42,11 @@ export const AppearancePreviewVisual: React.FC<{ mode: "light" | "dark" | "syste
       aria-hidden="true"
     >
       <defs>
-        <clipPath id="lindo-appearance-split-clip">
+        <clipPath id={clipId}>
           <circle cx="8" cy="8" r="6.7" />
         </clipPath>
       </defs>
-      <g clipPath="url(#lindo-appearance-split-clip)">
+      <g clipPath={`url(#${clipId})`}>
         <rect x="0" y="0" width="8" height="16" fill="#F5F5F5" />
         <rect x="8" y="0" width="8" height="16" fill="#17191E" />
       </g>

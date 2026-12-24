@@ -1,5 +1,5 @@
 // @contract
-// Owned state:    per-mount feed/tab/reader navigation signal counters (replaces scattered *Nonce useState)
+// Owned state:    per-mount feed/tab/reader imperative signal counters (centralizes 14 *Seq counters into one hook)
 // Inputs/Events:  explicit semantic action dispatchers (requestNotifRefresh, requestTargetJump, etc.)
 // Forbidden:      module-level mutable singletons (keeps Vitest renders isolated)
 // Log tag:        [desktop.feed_signals]

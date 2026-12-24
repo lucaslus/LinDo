@@ -5,90 +5,25 @@
 // Log tag:        [desktop.session]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
-import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
-import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
-} from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
 import { clearCachedConnectReport, clearTopicDetailCache, shortFeedCache, topicDetailMemoryCache } from "../cache/topicDetailCache";
+import {
+diagLog,
+formatLast10sApiTraffic,
+normalizeApiPathForDiag,
+recordApiTraffic,
+recordDiagBreadcrumb
+} from "../diagnostics";
+import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
 import { invalidateNotificationShortCache, resetNotificationReadState } from "../notifications/api";
-import { cardReads } from "../topics/api";
 import { desktopScreenTrack } from "../timings/api";
+import { cardReads } from "../topics/api";
+import type {
+SiteHttpResponse,
+UserProfile
+} from "../types";
+import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
 
 export class SiteError extends Error {
   get retryReadAfterVerification(): boolean {

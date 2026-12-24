@@ -5,229 +5,83 @@
 // Log tag:        [desktop.screens.profile]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/pinnedButtonAndFeedbackModal.test.ts
 
-import { isPrivateNotice } from "../lib/messageUnread";
-import { copyTextSafely } from "../lib/clipboard";
-import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
-import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
-import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "../components/FeatureControls";
-import { VpnBypassAssistantPanel } from "../components/VpnBypassAssistantPanel";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import React,{ useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { AppIconPickerPanel, AppIconTile } from "../components/AppIconControls";
+import { CopyFeature, DiagnosticExportModal, GuestPreference } from "../components/FeatureControls";
+import {
+LinDoCategoryBadge,
+LinDoIcons
+} from "../components/LinDoIcons";
 import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
 import {
-  DEFAULT_DESKTOP_APP_ICON,
-  parseDesktopAppIcon,
-  resolveDisplayedDesktopArtwork,
-} from "../lib/appIcons";
-import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
-import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
-import {
-  DiscoverSectionOrderSettings,
-  NavigationOrderSettings,
+DiscoverSectionOrderSettings,
+NavigationOrderSettings,
 } from "../components/NavigationOrderSettings";
-import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
 import { BookmarkReminderModal } from "../components/ReaderEnhancements";
+import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
+import {
+clearLocalCachesInRust,
+clearLocalTopicHistory,
+clearReadHistoryInRust,
+deleteBookmarkById,
+deleteCloudDraft,
+deleteLocalDraftInRust,fetchCloudDrafts,fetchPendingPosts,fetchReadHistoryTopics,fetchSiteBadges,fetchUserActions,fetchUserBadges,fetchUserBookmarksPage,
+fetchUserFollowList,
+findCategoryMeta,getLocalTopicHistory,handleTitlebarMouseDown,LINDO_AUTHOR_USERNAME,refreshCurrentUserSession,
+requestUserArchive,
+searchCommunity,toggleFollowUser,
+updateUserProfileInfo
+} from "../lib/api";
+import {
+DEFAULT_DESKTOP_APP_ICON,
+parseDesktopAppIcon,
+resolveDisplayedDesktopArtwork,
+} from "../lib/appIcons";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
-import { discoverSectionOrder } from "../lib/customization";
-import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
-import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
-import { SearchResultLruCache, useImeSearchInput } from "../lib/imeSearch";
 import {
-  LinDoCategoryBadge,
-  LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
-} from "../components/LinDoIcons";
-import {
-  classifyExternalUrl,
-  extractPastedLinuxDoTopicLink,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  sanitizeForumExcerpt,
-  rememberTrustedExternalHost,
-  type ExternalUrlAssessment,
-  type PastedLinuxDoLinkTarget,
-} from "../lib/cooked";
-import {
-  fetchSearchDirectLinkPreview,
-  formatSearchDirectLinkFallbackTitle,
-  getCachedSearchDirectLinkPreview,
-  searchDirectLinkPreviewKey,
-} from "../lib/searchDirectLinkPreview";
-import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import {
-  fetchForumMediaBlobUrl,
-  needsSameOriginMediaBridge,
-  observeCookedForumImages,
-  TRANSPARENT_1PX_GIF,
-  useForumImageSrc,
-  discardFailedBlob,
-  reloadDirectImageCache,
-} from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
-import {
-  buildDiagReport,
-  clearDiagEntries,
-  DESKTOP_APP_VERSION,
-  getEffectiveDesktopAppVersion,
-  type DiagCategory,
-  diagLog,
-  fetchDiagRuntimeSnapshot,
-  getDiagEntries,
-  normalizeApiPathForDiag,
-  subscribeDiagEntries,
+DESKTOP_APP_VERSION
 } from "../lib/diagnostics";
+import {
+buildSeenHistorySearchQuery,
+filterAndMergeHistoryItems,
+type SearchableHistoryItem,
+} from "../lib/historySearch";
+import { isImeComposingEvent } from "../lib/imeGuard";
+import { useImeSearchInput } from "../lib/imeSearch";
+import {
+BRAND_THEMES,
+COLOR_SCHEME_PRESETS,
+formatCompactCount,
+formatRelativeTime,
+isHolographicTitle,
+normalizeColorSchemePreset,
+resolveCategoryVisual
+} from "../lib/palette";
 import type {
-  CategoryMeta,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  DesktopUpdateInfo,
-  DiagRuntimeSnapshot,
-  EchDesktopSnapshot,
-  EchRoutingModePref,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  NotificationItem,
-  PendingPostItem,
-  PublicUserProfile,
-  SavedAccountEntry,
-  TopicSummary,
-  UpdateProgressPayload,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
+CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,FollowUserEntry,
+GrantedBadge,
+LocalDraftRecord,
+LocalHistoryItem,PendingPostItem,ProfileWorkbenchSection,SavedAccountEntry,
+TopicSummary,
+UpdateProgressPayload,UserPreferences,
+UserProfile
 } from "../lib/types";
 import {
-  type CommunitySearchHit,
-  archivePrivateMessage,
-  clearLocalCachesInRust,
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchBadgeDetailById,
-  fetchCloudDrafts,
-  fetchNotificationsPage,
-  fetchPendingPosts,
-  fetchPostLocationById,
-  fetchPrivateMessages,
-  isPrivateThreadUnread,
-  hasLocalNotificationRead,
-  subscribeInboxRefresh,
-  type PrivateMailbox,
-  type PrivateMessageSummary,
-  fetchPublicUserProfile,
-  getEchStatus,
-  recheckEchStatus,
-  clearNetworkMemory,
-  testForumConnection,
-  markManualRetryIntent,
-  useServerWait,
-  serverRetryDeadline,
-  fetchReadHistoryTopics,
-  fetchRecentTopicsForLinkPicker,
-  fetchSiteBadges,
-  fetchSiteCustomEmojis,
-  fetchTopicFeed,
-  fetchUserActions,
-  fetchUserActivityItems,
-  fetchUserBadges,
-  fetchUserBookmarks,
-  fetchUserBookmarksPage,
-  fetchUserFollowList,
-  findCategoryMeta,
-  generateQrLoginInRust,
-  getLocalTopicHistory,
-  getShortCachedUnreadCount,
-  handleTitlebarMouseDown,
-  importManualCredentialInRust,
-  invalidateNotificationShortCache,
-  mapSiteBadgeList,
-  markAllNotificationsRead,
-  markSingleNotificationRead,
-  type QrLoginGrantDto,
-  readClipboardMediaInRust,
-  readDroppedFilesInRust,
-  refreshCurrentUserSession,
-  requestUserArchive,
-  searchCommunity,
-  searchDirectoryUsers,
-  searchTopicsForLinkPicker,
-  sendPrivateMessage,
-  SiteError,
-  toggleFollowUser,
-  updateUserProfileInfo,
-  uploadMediaToSite,
-} from "../lib/api";
-import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
-import {
-  buildUploadPlaceholder,
-  extractSyncClipboardFiles,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  isImageMimeOrName,
-  type PreparedUploadFile,
-} from "../lib/composerMedia";
-import {
-  decodeQrFromBase64Image,
-  decodeQrFromBlob,
-  encodeQrSvg,
-  isQrLoginUri,
-  parseQrLoginPayload,
-} from "../lib/qrLogin";
-import {
-  FONT_SCALE_PRESETS,
-  nearestFontPreset,
+nearestFontPreset
 } from "../lib/typographyScale";
-import {
-  buildSeenHistorySearchQuery,
-  filterAndMergeHistoryItems,
-  type SearchableHistoryItem,
-} from "../lib/historySearch";
-import {
-  badgeTierMeta,
-  BRAND_THEMES,
-  COLOR_SCHEME_PRESETS,
-  formatCompactCount,
-  formatRelativeTime,
-  isHolographicTitle,
-  isSquareAvatar,
-  normalizeColorSchemePreset,
-  parseLetterAvatarMeta,
-  resolveAvatarGlowClass,
-  resolveAvatarUrl,
-  resolveBadgeArtwork,
-  resolveCategoryVisual,
-  resolveEmojiShortcodeUrl,
-  resolveFlairVisual,
-  resolveOriginalLinuxDoAvatarUrl,
-} from "../lib/palette";
+import { normalizeThemeStyle, resolveUiVisualMode } from "../lib/uiVisualMode";
 
-import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, OfficialBadgeIcon, resolveNotificationCornerIcon, SafeForumExcerptHtml, SmoothRefreshIcon, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
-import { PanelRightToggleIcon } from "./MessagesScreen";
 import { ConfirmDialog } from "./AuthModals";
-import { BetaUpdateConfirmModal, ExternalLinkSafetyModal } from "./UpdateNotice";
-import { SettingRow, SettingsFontSlider, SettingsSegmentedChoices, SettingsThemeSwatches, ToggleSettingRow } from "./SettingsScreen";
-import { historyCloudSearchCache, formatProfileReadTime, userActionTypeLabel } from "./SearchScreen";
 import { classifyVerifyRecoveryError, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "./DiscoverScreen";
-import { NetworkRoutingSetting, VisualStyleChoices } from "./SettingsScreen";
-import { VerificationFaqPanel } from "./VerificationFaqPanel";
+import { PanelRightToggleIcon } from "./MessagesScreen";
+import { historyCloudSearchCache } from "./SearchScreen";
+import { NetworkRoutingSetting, SettingRow, SettingsFontSlider, SettingsSegmentedChoices, SettingsThemeSwatches, ToggleSettingRow, VisualStyleChoices } from "./SettingsScreen";
+import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, SmoothRefreshIcon, trustLevelLabel } from "./sharedUi";
+import { BetaUpdateConfirmModal } from "./UpdateNotice";
 
-import { AuthorFeedbackModal, buildAuthorFeedbackPayload, desktopPlatformName, type FeedbackCategoryKey } from "./profile/AuthorFeedbackModal";
-import { AppearancePreviewVisual, ExpandableSetting, GroupHeader, hexLuminance } from "./profile/ProfileSettingPrimitives";
+import { desktopPlatformName } from "./profile/AuthorFeedbackModal";
+import { AppearancePreviewVisual, ExpandableSetting, GroupHeader } from "./profile/ProfileSettingPrimitives";
 export { AuthorFeedbackModal, buildAuthorFeedbackPayload, type FeedbackCategoryKey } from "./profile/AuthorFeedbackModal";
 export { AppearancePreviewVisual, ExpandableSetting, GroupHeader, hexLuminance } from "./profile/ProfileSettingPrimitives";
 

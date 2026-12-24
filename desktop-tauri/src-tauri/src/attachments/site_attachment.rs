@@ -260,6 +260,17 @@ pub(crate) fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<()
                     return Err("已拦截指向内网 IPv6 兼容地址的附件重定向".to_string());
                 }
             }
+            // Block IPv6-to-IPv4 transition/translation prefixes (NAT64 64:ff9b::/96 & 64:ff9b:1::/48,
+            // 6to4 2002::/16, Teredo 2001:0000::/32) as well as discard/documentation ranges to prevent
+            // SSRF bypasses to internal IPv4 endpoints.
+            let is_nat64_well_known =
+                segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
+            let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            let is_6to4 = segs[0] == 0x2002;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+            let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+            let is_doc_v6 = segs[0] == 0x2001 && segs[1] == 0x0db8;
             let seg0 = segs[0];
             let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
             let is_unicast_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -268,6 +279,13 @@ pub(crate) fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<()
                 || ip.is_multicast()
                 || is_unique_local
                 || is_unicast_link_local
+                || is_nat64_well_known
+                || is_nat64_local
+                || is_6to4
+                || is_teredo
+                || is_discard
+                || is_benchmarking
+                || is_doc_v6
             {
                 return Err("已拦截指向内网 IPv6 的附件重定向".to_string());
             }

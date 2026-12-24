@@ -7,165 +7,29 @@
 
 package do_.linux.lindo
 
-import do_.linux.lindo.ui.PlatformSessionRecovery
-import coil3.disk.directory
-import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.AccountSessionGate
 
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.Intent
-import android.content.SharedPreferences
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.Uri
-import android.os.Bundle
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceError
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import android.provider.OpenableColumns
-import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
-import androidx.activity.SystemBarStyle
-import androidx.activity.compose.setContent
-import androidx.activity.compose.BackHandler
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabColorSchemeParams
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.VerifyPresentation
-import do_.linux.lindo.core.network.WebPagePurpose
-import do_.linux.lindo.core.network.isCompactBrowseWebUrl
-import do_.linux.lindo.core.network.webPagePurpose
-import do_.linux.lindo.core.network.webPageToolbarLabel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.PlatformMediaPicker
-import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.accountCookieSnapshot
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
-import do_.linux.lindo.ui.PlatformQrScanner
-import do_.linux.lindo.core.site.LinuxDoSiteRules
-import do_.linux.lindo.ui.AppAppearance
-import do_.linux.lindo.ui.BrandThemeOption
-import do_.linux.lindo.ui.LinDoIconBackground
-import do_.linux.lindo.ui.BackNavigationBridge
-import do_.linux.lindo.ui.LinDoReadRegressionPreview
-import do_.linux.lindo.ui.LinDoApp
-import do_.linux.lindo.ui.GuestStartup
-import do_.linux.lindo.ui.GuestChoice
-import do_.linux.lindo.ui.RecentSearches
-import do_.linux.lindo.ui.AppLibrary
-import do_.linux.lindo.ui.CommunityCustomization
-import do_.linux.lindo.ui.CustomizationPreferences
-import do_.linux.lindo.ui.DiscoverSection
-import do_.linux.lindo.ui.LinDoBrandWordmark
-import do_.linux.lindo.ui.LinDoMascotLoginTransitionView
-import do_.linux.lindo.ui.LinDoLoadingIndicator
-import do_.linux.lindo.ui.LinDoMascotGallery
-import do_.linux.lindo.ui.LinDoMascotState
-import do_.linux.lindo.ui.LinDoStatePanel
-import do_.linux.lindo.ui.LocalLinDoDarkTheme
-import do_.linux.lindo.ui.LocalPalette
-import do_.linux.lindo.ui.LinDoWelcomeScreen
-import do_.linux.lindo.ui.VerificationModalScaffold
-import do_.linux.lindo.ui.WebModalInlineBanner
-import do_.linux.lindo.ui.buildLinDoPalette
-import do_.linux.lindo.ui.verificationModalSurfaceColor
-import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
-import do_.linux.lindo.core.copy.DebugPreviewScene
-import do_.linux.lindo.core.copy.LinDoAuthCopy
-import do_.linux.lindo.core.copy.LinDoCommonCopy
-import do_.linux.lindo.core.copy.LinDoMessagesCopy
-import do_.linux.lindo.core.copy.LinDoNetworkCopy
-import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import do_.linux.lindo.core.update.AppUpdateManager
-import do_.linux.lindo.ui.PlatformWebLoginHost
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import org.json.JSONArray
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.cancel
 
 
 internal val installBinaryBridgeHelperJs = """
@@ -501,6 +365,7 @@ internal fun MainActivity.isChallengeResponse(candidate: Pair<Int, String>?): Bo
 }
 
 private data class PendingRustChallenge429(
+    val clearEpoch: Long,
     val sessionGen: Long,
     val verifyWindow: Long,
     val softTicket: String?
@@ -508,6 +373,13 @@ private data class PendingRustChallenge429(
 
 private val rustBridgePendingChallenge429 =
     java.util.concurrent.atomic.AtomicReference<PendingRustChallenge429?>(null)
+private val rustBridgePendingChallenge429ClearEpoch =
+    java.util.concurrent.atomic.AtomicLong(0L)
+
+internal fun clearRustBridgePendingChallenge429() {
+    rustBridgePendingChallenge429ClearEpoch.incrementAndGet()
+    rustBridgePendingChallenge429.set(null)
+}
 
 internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     url: String,
@@ -529,6 +401,7 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     }
     val requestAccount = UserApiKeyAuthManager.sessionGeneration
     val verifyWindowAtDispatch = lastCompletedVerificationWindow
+    val clearEpochAtDispatch = rustBridgePendingChallenge429ClearEpoch.get()
     val dispatchedCfAtDispatch = CfClearanceAuthority.incumbent
     val routeTicket = do_.linux.lindo.ech.EchGatewayManager.routeTicket()
     val callerDiagSink = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.BridgeCallDiagSink]
@@ -656,8 +529,16 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     if (isJsonOk && !isBackground && !isSilentTiming) {
         val pending = rustBridgePendingChallenge429.get()
         if (pending != null) {
-            if (pending.sessionGen != requestAccount || pending.verifyWindow != verifyWindowAtDispatch) {
-                rustBridgePendingChallenge429.compareAndSet(pending, null)
+            if (pending.clearEpoch != clearEpochAtDispatch ||
+                pending.sessionGen != requestAccount ||
+                pending.verifyWindow != verifyWindowAtDispatch
+            ) {
+                if (pending.clearEpoch < rustBridgePendingChallenge429ClearEpoch.get() ||
+                    pending.sessionGen < UserApiKeyAuthManager.sessionGeneration ||
+                    pending.verifyWindow < lastCompletedVerificationWindow
+                ) {
+                    rustBridgePendingChallenge429.compareAndSet(pending, null)
+                }
             } else if (!isRead || NetworkPolicyEngine.cf429Classifier.confirm(readKey, manualRetry = manualRetry)) {
                 rustBridgePendingChallenge429.compareAndSet(pending, null)
                 if (!isRead) {
@@ -693,14 +574,55 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
         )
         if (action is ForegroundChallenge429Action.Backoff) {
             val sessionHits = NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset()
-            val prevSoftTicket = rustBridgePendingChallenge429.get()
-                ?.takeIf { it.sessionGen == requestAccount && it.verifyWindow == verifyWindowAtDispatch }
-                ?.softTicket
-            val effectiveTicket = dispatchedCfAtDispatch ?: prevSoftTicket
-            rustBridgePendingChallenge429.set(
-                PendingRustChallenge429(requestAccount, verifyWindowAtDispatch, effectiveTicket)
-            )
-            if (sessionHits >= 2 && !effectiveTicket.isNullOrBlank()) {
+            var effectiveTicket: String? = null
+            while (true) {
+                if (rustBridgePendingChallenge429ClearEpoch.get() != clearEpochAtDispatch ||
+                    UserApiKeyAuthManager.sessionGeneration != requestAccount ||
+                    lastCompletedVerificationWindow != verifyWindowAtDispatch
+                ) {
+                    break
+                }
+                val prev = rustBridgePendingChallenge429.get()
+                if (prev != null &&
+                    (prev.clearEpoch > clearEpochAtDispatch ||
+                        prev.sessionGen > requestAccount ||
+                        (prev.sessionGen == requestAccount && prev.verifyWindow > verifyWindowAtDispatch))
+                ) {
+                    break
+                }
+                val prevSoftTicket = prev
+                    ?.takeIf {
+                        it.clearEpoch == clearEpochAtDispatch &&
+                            it.sessionGen == requestAccount &&
+                            it.verifyWindow == verifyWindowAtDispatch
+                    }
+                    ?.softTicket
+                val nextTicket = dispatchedCfAtDispatch ?: prevSoftTicket
+                val next = PendingRustChallenge429(
+                    clearEpoch = clearEpochAtDispatch,
+                    sessionGen = requestAccount,
+                    verifyWindow = verifyWindowAtDispatch,
+                    softTicket = nextTicket
+                )
+                if (rustBridgePendingChallenge429.compareAndSet(prev, next)) {
+                    // Re-check tombstone epoch after CAS: if clearRustBridgePendingChallenge429()
+                    // raced right after our pre-check, immediately retract the stale entry.
+                    if (rustBridgePendingChallenge429ClearEpoch.get() != clearEpochAtDispatch) {
+                        rustBridgePendingChallenge429.compareAndSet(next, null)
+                        effectiveTicket = null
+                    } else {
+                        effectiveTicket = nextTicket
+                    }
+                    break
+                }
+            }
+            if (sessionHits >= 2 &&
+                !effectiveTicket.isNullOrBlank() &&
+                rustBridgePendingChallenge429ClearEpoch.get() == clearEpochAtDispatch &&
+                UserApiKeyAuthManager.sessionGeneration == requestAccount &&
+                lastCompletedVerificationWindow == verifyWindowAtDispatch &&
+                !NetworkRecoveryPolicy.androidVerifying
+            ) {
                 CfClearanceAuthority.noteChallenged(effectiveTicket, soft429 = true)
             }
         }

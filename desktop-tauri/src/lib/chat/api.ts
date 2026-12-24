@@ -5,93 +5,17 @@
 // Log tag:        [desktop.chat]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/chatWorkspace.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
-import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
-import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
-} from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
-import { buildOwnerExpectedSession, desktopSessionUsername, getJsonOrThrow, mutateJsonOrThrow, rethrowDiscourseAsSiteError, safeJson, siteRequest, SiteError } from "../session/desktopSessionContext";
-import { findCategoryMeta } from "../cache/topicDetailCache";
-import { type ExpectedSession } from "../session/desktopSessionContext";
 import { uploadMediaToSite } from "../bootstrap";
-import { confirmedTopicReadFloors } from "../notifications/api";
-import { forum, publishForumBadges } from "../topics/api";
 import { clearTopicDetailCache } from "../cache/topicDetailCache";
+import { chatFile, messageRows } from "../communityTools";
+import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
+import { confirmedTopicReadFloors } from "../notifications/api";
+import { SiteError, buildOwnerExpectedSession, rethrowDiscourseAsSiteError, type ExpectedSession } from "../session/desktopSessionContext";
+import { forum, publishForumBadges } from "../topics/api";
+import type {
+TopicPoster,
+TopicSummary
+} from "../types";
 
 export async function fetchChatHistory(
   owner: string,

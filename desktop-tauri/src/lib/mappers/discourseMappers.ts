@@ -5,90 +5,25 @@
 // Log tag:        [desktop.mappers]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/wave2Parity.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
-import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
-import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
-} from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
-import { findCategoryMeta, knownBadgesCache, MAX_KNOWN_BADGES_CACHE, setBoundedMapEntry, userAvatarMemoryCache, MAX_USER_AVATAR_MEMORY_CACHE, type ConnectBaselineSummary } from "../cache/topicDetailCache";
-import { CANONICAL_NAME_BY_ID, getCachedCategories } from "../cache/topicDetailCache";
-import { safeJson } from "../session/desktopSessionContext";
+import { CANONICAL_NAME_BY_ID, findCategoryMeta, getCachedCategories, knownBadgesCache, MAX_KNOWN_BADGES_CACHE, MAX_USER_AVATAR_MEMORY_CACHE, setBoundedMapEntry, userAvatarMemoryCache, type ConnectBaselineSummary } from "../cache/topicDetailCache";
+import { parseInternalTopicLink } from "../cooked";
 import { isPostOwnedByCurrentUser } from "../posts/api";
+import { safeJson } from "../session/desktopSessionContext";
+import type {
+ConnectMetricItem,
+ConnectTrustLevelReport,
+FlairInfo,
+GrantedBadge,
+PostBoostItem,
+PostItemModel,
+PostLinkCountItem,
+PostPollModel,
+PostReactionItem,
+TopicDetailModel,
+TopicSummary,
+UserActivityItem,
+UserProfile
+} from "../types";
 
 export function parseFlairFromObj(obj: any): FlairInfo | null {
   if (!obj || typeof obj !== "object") return null;

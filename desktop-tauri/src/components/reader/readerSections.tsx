@@ -5,139 +5,44 @@
 // Log tag:        [desktop.reader.sections]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/liveTopicReplies.test.ts
 
-import type { GuestTarget } from "../../lib/guestAndLinks";
-import { copyTextSafely } from "../../lib/clipboard";
-import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../../lib/topicExporter";
-import { MascotIllustration } from "../MascotIllustration";
-import { useUiVisualMode } from "../../lib/uiVisualMode";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import readingMascot from "../assets/lindo_mascot_reading.png?url";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { usePaneHeader } from "../../lib/usePaneHeader";
-import { isImeComposingEvent, matchesShortcutKey } from "../../lib/imeGuard";
-import { resolveEffectiveViewedFloor } from "../../lib/topicReadState";
+import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  LinDoCategoryBadge,
-  LinDoIcons,
-  LinDoTopicTagChip,
-} from "../LinDoIcons";
-import type {
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  GrantedBadge,
-  PostItemModel,
-  PostPollModel,
-  ReaderFontFamily,
-  ReaderPaperMode,
-  ReaderWidthMode,
-  TopicDetailModel,
-  TopicSummary,
-  UserProfile,
-} from "../../lib/types";
-import {
-  acceptPostSolution,
-  archivePrivateMessage,
-  canShowPostBoostAction,
-  classifyBoostSubmitFailure,
-  isPostOwnedByCurrentUser,
-  isPostReactionBlocked,
-  deletePostBoost,
-  deletePostFloor,
-  desktopScreenTrack,
-  fetchPollVoters,
-  fetchPostByNumber,
-  fetchPostLocationById,
-  fetchPostReplies,
-  fetchPostsByIds,
-  fetchSiteCustomEmojis,
-  fetchSiteEnabledReactions,
-  fetchTopicAiSummary,
-  fetchTopicDetail,
-  fetchTopicTailNewPosts,
-  flagPost,
-  getEnabledReactionsSync,
-  handleTitlebarMouseDown,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  markManualRetryIntent,
-  removePollVote,
-  removeTopicBookmarks,
-  sendPostBoost,
-  setTopicNotificationLevel,
-  SiteError,
-  togglePostBookmark,
-  togglePostReaction,
-  useServerWait,
-  voteInPoll,
+classifyBoostSubmitFailure,
+sendPostBoost,
+SiteError
 } from "../../lib/api";
-import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../../lib/verificationStatus";
 import {
-  classifyExternalUrl,
-  type ExternalUrlAssessment,
-  extractPostReplyPreview,
-  isCompactForumPanelUrl,
-  isDirectImageAssetHref,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  prepareCookedHtmlCached,
-  rememberTrustedExternalHost,
+prepareCookedHtml
 } from "../../lib/cooked";
 import { detachQuoteImages, observeCookedForumImages, useForumImageSrc } from "../../lib/forumMedia";
-import { observeCookedRichContent } from "../../lib/richDecorators";
+import type { GuestTarget } from "../../lib/guestAndLinks";
+import { isImeComposingEvent } from "../../lib/imeGuard";
 import {
-  computeFilterScrollTarget,
-  describeRepliesFilterBar,
-} from "../../lib/topicTransition";
-import { mergeIncrementalTailPosts } from "../../lib/topicTailRefresh";
-import { shouldHideInlinedChildFloor } from "../../lib/enhancedReading";
-import {
-  BookmarkReminderModal,
-  extractPostHeadings,
-  InTopicFindBar,
-  PmParticipantsBar,
-  PostRevisionsModal,
-  ReactionUsersModal,
-  type TopicHeadingItem,
-  TopicTocPopover,
-} from "../ReaderEnhancements";
-import {
-  computeBoostStats,
-  formatCompactCount,
-  formatPostTime,
-  isHolographicTitle,
-  resolveAvatarUrl,
-  resolveCategoryVisual,
+computeBoostStats,
+formatPostTime
 } from "../../lib/palette";
+import { observeCookedRichContent } from "../../lib/richDecorators";
+import type {
+ComposerLaunchRequest,
+CustomEmojiItem,
+GrantedBadge,
+PostItemModel,
+ReaderFontFamily,
+ReaderPaperMode,
+ReaderWidthMode,
+TopicDetailModel,
+TopicSummary,
+UserProfile
+} from "../../lib/types";
 import {
-  AvatarWithFlair,
-  ConfirmDialog,
-  ExternalLinkSafetyModal,
-  OfficialBadgeIcon,
-  SmoothRefreshIcon,
-  StatusEmojiIcon,
-} from "../SecondaryScreens";
+LinDoIcons
+} from "../LinDoIcons";
+import { MascotIllustration } from "../MascotIllustration";
 
-import { SiteEmojiPicker } from "../SiteEmojiPicker";
 import {
-  ImmersiveReaderTypographyPopover,
-  InlineParentFloorCard,
-  TopicExportModal,
-  TopicMapCard,
-  VerticalFloorScrubber,
-  clampReaderFontStep,
-  normalizeReaderFontFamily,
-  normalizeReaderPaperMode,
-  normalizeReaderWidthMode,
-  resolveImmersivePaperVariables,
-  resolveImmersiveTrackMaxWidth,
-} from "../ReaderModeFeatures";
-import { useLiveTopicReplies } from "../../lib/useLiveTopicReplies";
-import {
-  type InlineReplyJumpTarget,
-  resolveContiguousJumpWindowPosts,
-  shouldAnchorMiddleGapFromBelow,
+type InlineReplyJumpTarget
 } from "../../lib/postReplyJump";
+import { SiteEmojiPicker } from "../SiteEmojiPicker";
 
 
 export interface TopicReaderPaneProps {

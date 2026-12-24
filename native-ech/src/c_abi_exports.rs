@@ -204,7 +204,7 @@ pub unsafe extern "C" fn lindo_ech_verify_leaf_der(
         let Ok(expected_host) = std::ffi::CStr::from_ptr(host).to_str() else {
             return 0;
         };
-        if proxy::should_mitm_host(expected_host) && verify_leaf_der(der, expected_host) {
+        if verify_leaf_der_checked(der, expected_host) {
             1
         } else {
             0

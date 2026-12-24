@@ -162,6 +162,19 @@ mod tests {
         let mut restored = TopicLastViewedFloorStoreState::default();
         restored.restore(Some(&exp));
         assert_eq!(restored.get(101), Some(42));
+        // v1.1.76 LinkedHashMap(accessOrder=true) parity: revisiting the same floor promotes the
+        // entry to MRU in memory without setting `dirty = true` or triggering a redundant persist.
+        let mut lru = TopicLastViewedFloorStoreState::default();
+        assert!(lru.record(1, 5, true));
+        for id in 2..=FLOOR_STORE_MAX_ENTRIES as i32 {
+            assert!(lru.record(id, 1, true));
+        }
+        assert!(lru.flush_pending_persist().is_some());
+        assert!(!lru.record(1, 5, true));
+        assert!(lru.flush_pending_persist().is_none());
+        assert!(lru.record(FLOOR_STORE_MAX_ENTRIES as i32 + 1, 1, true));
+        assert_eq!(lru.get(1), Some(5));
+        assert_eq!(lru.get(2), None);
         assert_eq!(
             resolve_topic_open_floor(None, false, false, None, true, Some(42), Some(88), 100),
             (Some(42), true)

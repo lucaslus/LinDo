@@ -251,6 +251,13 @@ pub fn set_browser_major_version(major: u32) {
     tls_upstream::set_chromium_major_version(major);
 }
 
+pub(crate) fn verify_leaf_der_checked(leaf_der: &[u8], expected_host: &str) -> bool {
+    if leaf_der.is_empty() || leaf_der.len() > 65_536 || expected_host.is_empty() {
+        return false;
+    }
+    proxy::should_mitm_host(expected_host) && verify_leaf_der(leaf_der, expected_host)
+}
+
 pub fn verify_leaf_der(leaf_der: &[u8], expected_host: &str) -> bool {
     let ca_opt = gateway_lock().lock().as_ref().and_then(|g| {
         if g.server.route_mode().uses_local_tls_mitm() {
@@ -3556,6 +3563,29 @@ mod tests {
         );
 
         server.stop();
+    }
+
+    #[test]
+    fn verify_leaf_der_checked_enforces_bounds_and_mitm_host_for_jni_and_c_abi() {
+        let oversized = vec![0x30u8; 65_537];
+        assert!(!verify_leaf_der_checked(&[], "linux.do"));
+        assert!(!verify_leaf_der_checked(&oversized, "linux.do"));
+        assert!(!verify_leaf_der_checked(&[0x30, 0x82, 0x01, 0x00], ""));
+        assert!(!verify_leaf_der_checked(&[0x30, 0x82, 0x01, 0x00], "example.com"));
+
+        // Positive + negative MITM host gate check with real gateway-minted leaf DER.
+        let (cert_pem, key_pem) = ca::generate_root_ca_pem().unwrap();
+        let auth = CaAuthority::from_pem(&cert_pem, &key_pem).unwrap();
+        let linux_leaf_der = auth.leaf_for_host("linux.do").unwrap().cert.to_der().unwrap();
+        let other_leaf_der = auth.leaf_for_host("example.com").unwrap().cert.to_der().unwrap();
+        assert!(linux_leaf_der.len() <= 65_536);
+        assert!(proxy::should_mitm_host("linux.do"));
+        assert!(proxy::should_mitm_host("cdn.ldstatic.com"));
+        assert!(!proxy::should_mitm_host("example.com"));
+        assert!(auth.verify_leaf_der(&linux_leaf_der, "linux.do"));
+        assert!(auth.verify_leaf_der(&other_leaf_der, "example.com"));
+        // Even with a CA-valid cert for example.com, verify_leaf_der_checked must reject non-MITM hosts.
+        assert!(!verify_leaf_der_checked(&other_leaf_der, "example.com"));
     }
 
     #[test]

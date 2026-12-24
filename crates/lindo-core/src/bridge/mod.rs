@@ -1,8 +1,8 @@
-// DO NOT ADD LOGIC: pure re-export / struct-definition facade for bridge/* submodules.
+// Bridge root module: core runtime structs, constructor, and submodule re-exports for bridge/*.
 // @contract
 // Owned state:    BridgeEngine, BridgeRuntime (single canonical core runtime)
 // Inputs/Events:  BridgeEngine::new, bind_core_host, re-exported submodule items
-// Forbidden:      adding business logic directly in mod.rs
+// Forbidden:      adding new domain policy directly in mod.rs (place new logic in bridge/<domain>.rs)
 // Log tag:        [bridge.core]
 // Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib bridge::tests
 

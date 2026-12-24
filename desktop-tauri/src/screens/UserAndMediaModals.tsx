@@ -5,221 +5,52 @@
 // Log tag:        [desktop.screens.user_media_modals]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/userProfileBioMedia.test.ts
 
-import { isPrivateNotice } from "../lib/messageUnread";
-import { copyTextSafely } from "../lib/clipboard";
-import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
-import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
-import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "../components/FeatureControls";
-import { VpnBypassAssistantPanel } from "../components/VpnBypassAssistantPanel";
-import { AppIconPickerPanel, AppIconTile } from "../components/AppIconControls";
-import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
-import {
-  DEFAULT_DESKTOP_APP_ICON,
-  parseDesktopAppIcon,
-  resolveDisplayedDesktopArtwork,
-} from "../lib/appIcons";
-import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
-import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
-import {
-  DiscoverSectionOrderSettings,
-  NavigationOrderSettings,
-} from "../components/NavigationOrderSettings";
-import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
-import { BookmarkReminderModal } from "../components/ReaderEnhancements";
-import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
-import { discoverSectionOrder } from "../lib/customization";
-import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
-import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
-import { SearchResultLruCache, useImeSearchInput } from "../lib/imeSearch";
+import React,{ useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  LinDoCategoryBadge,
-  LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
+LinDoCategoryBadge,
+LinDoIcons
 } from "../components/LinDoIcons";
+import { MascotIllustration } from "../components/MascotIllustration";
 import {
-  classifyExternalUrl,
-  extractPastedLinuxDoTopicLink,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  sanitizeForumExcerpt,
-  rememberTrustedExternalHost,
-  type ExternalUrlAssessment,
-  type PastedLinuxDoLinkTarget,
+fetchPublicUserProfile,fetchUserActivityItems,
+fetchUserBadges,fetchUserFollowList,mapSiteBadgeList,saveBinaryFileInRust,toggleFollowUser
+} from "../lib/api";
+import { copyTextSafely } from "../lib/clipboard";
+import {
+classifyExternalUrl,
+parseInternalForumLink,
+rememberTrustedExternalHost,
+type ExternalUrlAssessment
 } from "../lib/cooked";
 import {
-  fetchSearchDirectLinkPreview,
-  formatSearchDirectLinkFallbackTitle,
-  getCachedSearchDirectLinkPreview,
-  searchDirectLinkPreviewKey,
-} from "../lib/searchDirectLinkPreview";
-import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import {
-  fetchForumMediaBlobUrl,
-  needsSameOriginMediaBridge,
-  observeCookedForumImages,
-  TRANSPARENT_1PX_GIF,
-  useForumImageSrc,
-  discardFailedBlob,
-  reloadDirectImageCache,
+discardFailedBlob,
+reloadDirectImageCache,
+useForumImageSrc
 } from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
+import { type GuestTarget } from "../lib/guestAndLinks";
+import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
 import {
-  buildDiagReport,
-  clearDiagEntries,
-  DESKTOP_APP_VERSION,
-  getEffectiveDesktopAppVersion,
-  type DiagCategory,
-  diagLog,
-  fetchDiagRuntimeSnapshot,
-  getDiagEntries,
-  normalizeApiPathForDiag,
-  subscribeDiagEntries,
-} from "../lib/diagnostics";
-import type {
-  CategoryMeta,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  DesktopUpdateInfo,
-  DiagRuntimeSnapshot,
-  EchDesktopSnapshot,
-  EchRoutingModePref,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  NotificationItem,
-  PendingPostItem,
-  PublicUserProfile,
-  SavedAccountEntry,
-  TopicSummary,
-  UpdateProgressPayload,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../lib/types";
-import {
-  type CommunitySearchHit,
-  archivePrivateMessage,
-  clearLocalCachesInRust,
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchBadgeDetailById,
-  fetchCloudDrafts,
-  fetchNotificationsPage,
-  fetchPendingPosts,
-  fetchPostLocationById,
-  fetchPrivateMessages,
-  isPrivateThreadUnread,
-  hasLocalNotificationRead,
-  subscribeInboxRefresh,
-  type PrivateMailbox,
-  type PrivateMessageSummary,
-  fetchPublicUserProfile,
-  getEchStatus,
-  recheckEchStatus,
-  clearNetworkMemory,
-  testForumConnection,
-  markManualRetryIntent,
-  useServerWait,
-  serverRetryDeadline,
-  fetchReadHistoryTopics,
-  fetchRecentTopicsForLinkPicker,
-  fetchSiteBadges,
-  fetchSiteCustomEmojis,
-  fetchTopicFeed,
-  fetchUserActions,
-  fetchUserActivityItems,
-  fetchUserBadges,
-  fetchUserBookmarks,
-  fetchUserBookmarksPage,
-  fetchUserFollowList,
-  findCategoryMeta,
-  generateQrLoginInRust,
-  getLocalTopicHistory,
-  getShortCachedUnreadCount,
-  handleTitlebarMouseDown,
-  importManualCredentialInRust,
-  invalidateNotificationShortCache,
-  mapSiteBadgeList,
-  markAllNotificationsRead,
-  markSingleNotificationRead,
-  type QrLoginGrantDto,
-  readClipboardMediaInRust,
-  readDroppedFilesInRust,
-  refreshCurrentUserSession,
-  requestUserArchive,
-  searchCommunity,
-  searchDirectoryUsers,
-  searchTopicsForLinkPicker,
-  sendPrivateMessage,
-  SiteError,
-  toggleFollowUser,
-  updateUserProfileInfo,
-  uploadMediaToSite,
-} from "../lib/api";
-import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
-import {
-  buildUploadPlaceholder,
-  extractSyncClipboardFiles,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  isImageMimeOrName,
-  type PreparedUploadFile,
-} from "../lib/composerMedia";
-import {
-  decodeQrFromBase64Image,
-  decodeQrFromBlob,
-  encodeQrSvg,
-  isQrLoginUri,
-  parseQrLoginPayload,
-} from "../lib/qrLogin";
-import {
-  FONT_SCALE_PRESETS,
-  nearestFontPreset,
-} from "../lib/typographyScale";
-import {
-  buildSeenHistorySearchQuery,
-  filterAndMergeHistoryItems,
-  type SearchableHistoryItem,
-} from "../lib/historySearch";
-import {
-  badgeTierMeta,
-  BRAND_THEMES,
-  COLOR_SCHEME_PRESETS,
-  formatCompactCount,
-  formatRelativeTime,
-  isHolographicTitle,
-  isSquareAvatar,
-  normalizeColorSchemePreset,
-  parseLetterAvatarMeta,
-  resolveAvatarGlowClass,
-  resolveAvatarUrl,
-  resolveBadgeArtwork,
-  resolveCategoryVisual,
-  resolveEmojiShortcodeUrl,
-  resolveFlairVisual,
-  resolveOriginalLinuxDoAvatarUrl,
+badgeTierMeta,
+formatCompactCount,
+formatRelativeTime,
+isHolographicTitle,
+resolveCategoryVisual
 } from "../lib/palette";
+import type {
+GrantedBadge,
+PublicUserProfile,
+UserActivityItem
+} from "../lib/types";
 
-import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, OfficialBadgeIcon, resolveNotificationCornerIcon, SafeForumExcerptHtml, SmoothRefreshIcon, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
-import { ExternalLinkSafetyModal } from "./UpdateNotice";
+import {
+  classifyVerifyRecoveryError,
+  resolveVerifyRecoveryLabel,
+  type SubLoadErrorState,
+} from "./screenSharedPrimitives";
 import { formatProfileReadTime, userActionTypeLabel } from "./SearchScreen";
-import { classifyVerifyRecoveryError, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "./DiscoverScreen";
+import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
+import { ExternalLinkSafetyModal } from "./UpdateNotice";
 
 export const PublicUserCardModal: React.FC<{
   username: string;
@@ -1738,39 +1569,5 @@ export const ImageLightboxModal: React.FC<{
 };
 
 /* ==================== 10. 客户端平滑检查与一键下载升级弹窗 ==================== */
-export function sanitizeDesktopUpdateNotes(rawNotes: string[]): string[] {
-  const out: string[] = [];
-  for (const raw of rawNotes) {
-    const trimmed = raw.trim();
-    const lower = trimmed.toLowerCase();
-    if (
-      !trimmed ||
-      trimmed.startsWith("#") ||
-      trimmed.startsWith("```") ||
-      trimmed.startsWith("---") ||
-      lower.includes("full changelog") ||
-      lower.includes("what's changed") ||
-      lower.includes("new contributors") ||
-      lower.includes("made their first contribution")
-    ) {
-      continue;
-    }
-    const cleaned = trimmed
-      .replace(/^[-*•]\s+/, "")
-      .replace(/^\d+\.\s+/, "")
-      .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, "$1")
-      .replace(/\s+by\s+@\S+\s+in\s+https?:\/\/\S+/gi, "")
-      .replace(/https?:\/\/\S+/gi, "")
-      .replace(/\*\*|__|`/g, "")
-      .trim()
-      .replace(/[:：\-·]+$/, "")
-      .trim();
-    if (!cleaned || /^chore\(release\)/i.test(cleaned)) continue;
-    if (!out.includes(cleaned)) {
-      out.push(cleaned);
-      if (out.length >= 6) break;
-    }
-  }
-  return out;
-}
+export { sanitizeDesktopUpdateNotes } from "./screenSharedPrimitives";
 

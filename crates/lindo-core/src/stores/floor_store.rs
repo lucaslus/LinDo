@@ -32,9 +32,11 @@ impl TopicLastViewedFloorStoreState {
         if let Some(pos) = self.entries.iter().position(|&(tid, _)| tid == topic_id) {
             if self.entries[pos].1 == floor {
                 if touch_on_same && pos + 1 != self.entries.len() {
+                    // Match v1.1.76 LinkedHashMap(accessOrder = true): reading/revisiting the same
+                    // floor promotes the entry to MRU in memory WITHOUT setting `dirty = true`
+                    // (avoiding redundant disk writes while keeping revisited topics from eviction).
                     let item = self.entries.remove(pos);
                     self.entries.push(item);
-                    self.dirty = true;
                 }
                 return false;
             }

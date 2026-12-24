@@ -5,10 +5,10 @@
 // Log tag:        [macos.proxy_network]
 // Targeted test:  node scripts/test-desktop-qr-login.mjs
 
-static uint16_t gWebKitEchProxyPort;
+static _Atomic uint16_t gWebKitEchProxyPort = 0;
 
 static NSURLCredential *lindoLocalGatewayCredential(NSURLAuthenticationChallenge *challenge) {
-    if (gWebKitEchProxyPort == 0 || challenge.previousFailureCount != 0 ||
+    if (atomic_load(&gWebKitEchProxyPort) == 0 || challenge.previousFailureCount != 0 ||
         challenge.protectionSpace.isProxy || challenge.protectionSpace.port != 443) {
         return nil;
     }
@@ -382,13 +382,14 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
             // identical config resets WebKit's proxy state (and re-arms the barrier + HSTS purge),
             // which can break a bootstrap / Turnstile navigation already in flight. Skip it.
             // A barrier armed by the earlier apply still finishes via its own timer / purge callback.
-            if (port > 0 && gWebKitEchProxyPort == port && store.proxyConfigurations.count == 1) {
+            uint16_t currentPort = atomic_load(&gWebKitEchProxyPort);
+            if (port > 0 && currentPort == port && store.proxyConfigurations.count == 1) {
                 return;
             }
-            if (port == 0 && gWebKitEchProxyPort == 0 && store.proxyConfigurations.count == 0) {
+            if (port == 0 && currentPort == 0 && store.proxyConfigurations.count == 0) {
                 return;
             }
-            gWebKitEchProxyPort = 0;
+            atomic_store(&gWebKitEchProxyPort, 0);
             if (port > 0) {
                 char portBuf[16];
                 snprintf(portBuf, sizeof(portBuf), "%u", (unsigned int)port);
@@ -402,7 +403,7 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     nw_proxy_config_add_excluded_domain(cfg, "localhost");
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];
-                    gWebKitEchProxyPort = port;
+                    atomic_store(&gWebKitEchProxyPort, port);
                     uint64_t seq = ++gWebKitProxyBarrierGen;
                     gWebKitProxyBarrierPending = YES;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),

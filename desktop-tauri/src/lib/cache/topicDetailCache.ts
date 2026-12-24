@@ -5,90 +5,22 @@
 // Log tag:        [desktop.cache]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/memoryOptimization.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
-import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
 import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
+registerDiagMemoryCollector
 } from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
-import { buildOwnerExpectedSession, getJsonOrThrow, pausedRead, rethrowDiscourseAsSiteError, SiteError, desktopSessionUsername } from "../session/desktopSessionContext";
+import { LindoDiscourseClient } from "../LindoDiscourseClient";
 import { stripHtmlTags, TOPIC_DETAIL_CACHE_MAX, TOPIC_DETAIL_CACHE_TTL_MS } from "../mappers/discourseMappers";
-import { cardReads } from "../topics/api";
 import { invalidateNotificationShortCache } from "../notifications/api";
+import { clearTopicPositions } from "../topicResume";
+import { cardReads } from "../topics/api";
+import type {
+CategoryMeta,
+ConnectTrustLevelReport,
+GrantedBadge,
+LocalHistoryItem,
+TopicDetailModel,
+TopicSummary
+} from "../types";
 
 const CANONICAL_TOP_CATEGORIES: CategoryMeta[] = [
   { id: 4, name: "开发调优", displayName: "开发调优", slug: "develop", colorHex: "32C3C3", description: "软件开发与开源实践", readRestricted: false, icon: "code", canCreateTopic: true },

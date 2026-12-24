@@ -39,12 +39,48 @@ pub extern "C" fn lindo_core_invoke(
         // Reserve `call_id` BEFORE spawning so duplicate active `call_id`s are rejected (-5)
         // instead of overwriting another in-flight task's AbortHandle or cross-removing it on exit.
         {
-            let mut active = ffi_host.active_calls.lock().unwrap();
+            let Ok(mut active) = ffi_host.active_calls.lock();
             if active.contains_key(&call_id) {
                 return -5;
             }
             active.insert(call_id, (call_seq, ActiveCallSlot::Starting));
         }
+
+        // Guard against any runtime panic between reserving `call_id` and spawning the waiter task
+        // so `active_calls` never leaks a permanently occupied `call_id` slot.
+        struct ActiveCallReservation {
+            ffi_host: Arc<NativeFfiHost>,
+            call_id: u64,
+            call_seq: u64,
+            abort_handle: Option<tokio::task::AbortHandle>,
+            armed: bool,
+        }
+        impl Drop for ActiveCallReservation {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                if let Some(handle) = self.abort_handle.take() {
+                    handle.abort();
+                }
+                // `SafeMutex::lock()` returns `Result<_, Infallible>` (poison-immune), so this
+                // irrefutable pattern is guaranteed at compile time never to panic during unwind.
+                let Ok(mut active) = self.ffi_host.active_calls.lock();
+                if active
+                    .get(&self.call_id)
+                    .is_some_and(|(seq, _)| *seq == self.call_seq)
+                {
+                    active.remove(&self.call_id);
+                }
+            }
+        }
+        let mut reservation = ActiveCallReservation {
+            ffi_host: Arc::clone(&ffi_host),
+            call_id,
+            call_seq,
+            abort_handle: None,
+            armed: true,
+        };
 
         let rt = ensure_tokio_runtime_handle();
         let engine = Arc::clone(&ffi_host.engine);
@@ -52,8 +88,9 @@ pub extern "C" fn lindo_core_invoke(
             dispatch_ffi_command_json(&host_handle, &engine, &cmd, args).await
         });
         let abort_handle = inner_handle.abort_handle();
+        reservation.abort_handle = Some(abort_handle.clone());
         {
-            let mut active = ffi_host.active_calls.lock().unwrap();
+            let Ok(mut active) = ffi_host.active_calls.lock();
             if let Some((stored_seq, slot)) = active.get_mut(&call_id) {
                 if *stored_seq == call_seq {
                     match slot {
@@ -73,7 +110,7 @@ pub extern "C" fn lindo_core_invoke(
         rt.spawn(async move {
             let outcome = inner_handle.await;
             {
-                let mut active = ffi_host_wait.active_calls.lock().unwrap();
+                let Ok(mut active) = ffi_host_wait.active_calls.lock();
                 if active.get(&call_id).is_some_and(|(seq, _)| *seq == call_seq) {
                     active.remove(&call_id);
                 }
@@ -101,6 +138,7 @@ pub extern "C" fn lindo_core_invoke(
                 }
             }
         });
+        reservation.armed = false;
         0
     }))
     .unwrap_or(-99)
@@ -115,7 +153,7 @@ pub extern "C" fn lindo_core_cancel(call_id: u64) -> i32 {
         let Some(ffi_host) = NATIVE_FFI_HOST.get() else {
             return -1;
         };
-        let mut active = ffi_host.active_calls.lock().unwrap();
+        let Ok(mut active) = ffi_host.active_calls.lock();
         match active.remove(&call_id) {
             Some((_, ActiveCallSlot::Running(handle))) => {
                 handle.abort();

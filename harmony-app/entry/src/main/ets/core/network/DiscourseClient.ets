@@ -1,4 +1,4 @@
-// DO NOT ADD LOGIC: thin Discourse client facade delegating caches/services to ./discourse/*.
+// Harmony Discourse client coordinator: delegates caches/services to ./discourse/* (remaining ops planned for Phase-2).
 import { MarkdownUploadController } from '../compose/ComposerUploadGuard';
 import { LindoCoreSyncDispatcher } from './LindoCoreBridge';
 import {

@@ -5,7 +5,7 @@
 // Log tag:        [desktop.verify_pill]
 // Targeted test:  node scripts/test-desktop-qr-login.mjs
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { LinDoIcons } from "../LinDoIcons";
@@ -45,7 +45,7 @@ export interface ReadingSyncVerifyPillProps {
   onSetGlobalNotice: (msg: string | null) => void;
 }
 
-export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = ({
+export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React.memo(({
   inMainApp,
   isWideLayout,
   isAuthorized,
@@ -73,6 +73,14 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = ({
   onSetPreferences,
   onSetGlobalNotice,
 }) => {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   return (
     <>
       {/* 4 档渐进式安全校验轻胶囊 / 窄屏或欢迎页安全确认入口（宽屏主界面已整合至 SideRail 盾牌指示器，避免双重提示） */}
@@ -255,6 +263,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = ({
                   onSetRescueSwitching(true);
                   void switchToForceDirectAndRetrySiteWindow()
                     .then((snap) => {
+                      if (!mountedRef.current) return;
                       onSetPreferences((prev) => ({ ...prev, echRoutingMode: "ech_force_direct" }));
                       if (!snap?.vpnYielded) {
                         onSetSiteWindowRescue(null);
@@ -266,9 +275,14 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = ({
                       }
                     })
                     .catch((err) => {
+                      if (!mountedRef.current) return;
                       onSetGlobalNotice(extractTauriErrorMessage(err, "切换内置直连失败，请重试"));
                     })
-                    .finally(() => onSetRescueSwitching(false));
+                    .finally(() => {
+                      // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
+                      // so App.tsx can never stay stuck in switching state.
+                      onSetRescueSwitching(false);
+                    });
                 }}
                 className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-semibold cursor-pointer disabled:opacity-60"
                 style={{
@@ -307,4 +321,5 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = ({
       )}
     </>
   );
-};
+});
+ReadingSyncVerifyPill.displayName = "ReadingSyncVerifyPill";

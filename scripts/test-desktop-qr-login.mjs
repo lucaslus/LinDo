@@ -476,15 +476,27 @@ test("Pending feed banner state machine matches Mobile PendingFeedStateMachine.k
 test("Desktop background-only ECH, macOS challenge tunnel, and CF dismiss/typing UX contracts", () => {
   const repoRoot = path.resolve(__dirname, "..");
   const screensDir = path.join(repoRoot, "desktop-tauri/src/screens");
+  const collectRecursiveTsFiles = (dir) => {
+    if (!fs.existsSync(dir)) return [];
+    const results = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        results.push(...collectRecursiveTsFiles(fullPath));
+      } else if (entry.name.endsWith(".tsx") || entry.name.endsWith(".ts")) {
+        results.push(fullPath);
+      }
+    }
+    return results.sort();
+  };
+  const screenFiles = collectRecursiveTsFiles(screensDir);
+  assert.ok(
+    screenFiles.length > 0 && screenFiles.some((p) => p.includes(`${path.sep}profile${path.sep}`)),
+    "desktop-tauri/src/screens recursive scan must include screens/ and screens/profile/ files"
+  );
   const secondarySrc = [
     fs.readFileSync(path.join(repoRoot, "desktop-tauri/src/components/SecondaryScreens.tsx"), "utf8"),
-    ...(fs.existsSync(screensDir)
-      ? fs
-          .readdirSync(screensDir)
-          .filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"))
-          .sort()
-          .map((f) => fs.readFileSync(path.join(screensDir, f), "utf8"))
-      : []),
+    ...screenFiles.map((p) => fs.readFileSync(p, "utf8")),
   ].join("\n");
   assert.equal(secondarySrc.includes('title="网络加速 (ECH)"'), false);
   assert.equal(secondarySrc.includes('{ key: "ech_priority" as const, label: "直连优先" }'), false);

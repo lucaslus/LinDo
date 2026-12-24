@@ -1,4 +1,4 @@
-// DO NOT ADD LOGIC: LinDoApp root assembly; screens/components split to ui/{theme,navigation,state,home,reader,discover,messages,profile,auth,composer,search,dialogs,overlays}/*.kt.
+// LinDoApp root coordinator: shared app state, navigation, and feed/reader wiring; screens split to ui/{theme,navigation,state,home,reader,discover,messages,profile,auth,composer,search,dialogs,overlays}/*.kt.
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.links.NativeFeature
@@ -1481,7 +1481,6 @@ internal fun LinDoApp(
             return
         }
         if (!bypassComposerGuard && feed.activeTopicSummary != null && feed.activeTopicSummary?.id != topic.id) {
-            dismissCoveringSheets()
             readerComposerExitInterceptor.guardNavigation {
                 openTopic(
                     topic = topic,
@@ -1622,12 +1621,15 @@ internal fun LinDoApp(
         feed.mobileShowingDetail = true
         val prevOpenMs = lastTopicOpenDispatchedAtMs
         lastTopicOpenDispatchedAtMs = nowOpenMs
+        val openSessionGen = UserApiKeyAuthManager.sessionGeneration
         feed.detailLoadJob = scope.launch {
+            val thisJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
             feed.isLoadingDetail = true
             try {
                 if (!isManualRetry && !hadDetailError && prevOpenMs > 0L && nowOpenMs - prevOpenMs < 320L) {
                     delay(95L)
                 }
+                if (UserApiKeyAuthManager.sessionGeneration != openSessionGen) return@launch
                 if (isManualRetry || hadDetailError) {
                     LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRetry && !automaticRecovery)
                 }
@@ -1642,10 +1644,12 @@ internal fun LinDoApp(
                     trackVisit = shouldTrackVisit,
                     targetPostNumber = destinationFloor
                 )
+                if (UserApiKeyAuthManager.sessionGeneration != openSessionGen) return@launch
                 val fellBackFromMissingFloor = result.unavailable && destinationFloor != null && destinationFloor > 1
                 val loaded = if (fellBackFromMissingFloor) {
-                    LinuxDoRepository.fetchTopicDetail(topic.id, topic, trackVisit = false)
+                    LinuxDoRepository.fetchTopicDetail(topicId = topic.id, summaryFallback = topic, trackVisit = false)
                 } else result
+                if (UserApiKeyAuthManager.sessionGeneration != openSessionGen) return@launch
                 if (fellBackFromMissingFloor && !loaded.unavailable) {
                     feed.activeTargetPostNumber = null
                     feed.activeResumedFromHistory = false
@@ -1694,7 +1698,7 @@ internal fun LinDoApp(
                 }
                 if (feed.activeTopicSummary?.id == topic.id && !(keepReader && loaded.loadError != null)) feed.activeTopicDetail = loaded
             } finally {
-                if (kotlinx.coroutines.currentCoroutineContext().isActive && feed.activeTopicSummary?.id == topic.id) {
+                if (feed.detailLoadJob === thisJob || feed.detailLoadJob?.isActive != true) {
                     feed.isLoadingDetail = false
                 }
             }
@@ -2184,7 +2188,8 @@ internal fun LinDoApp(
                     overlays.authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
                     overlays.showAuthSheet = true
                 } else if (needsLoginVerification && hasEmbeddedWebLogin && !verifyAttemptedAndFailed && verifyHandler == null && !LinuxDoRepository.isRateLimitedNow()) {
-                    openWebPage("https://linux.do/session/otp/$otp")
+                    val segment = java.net.URLEncoder.encode(otp, "UTF-8").replace("+", "%20")
+                    openWebPage("https://linux.do/session/otp/$segment")
                     overlays.windowOtp = otp
                 } else {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }

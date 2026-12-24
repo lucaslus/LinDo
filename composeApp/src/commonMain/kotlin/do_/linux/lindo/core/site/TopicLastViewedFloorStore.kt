@@ -48,8 +48,9 @@ object TopicLastViewedFloorStore {
                     buildJsonObject {
                         put("topicId", topicId)
                         put("floor", floor)
-                        // Match v1.1.76 exact LRU semantics: identical floor returns false without dirtying.
-                        put("touchOnSame", false)
+                        // Match v1.1.76 LinkedHashMap(accessOrder = true): promote to MRU on same
+                        // floor without dirtying disk state.
+                        put("touchOnSame", true)
                     }
                 )
             }.getOrDefault(false)

@@ -13,98 +13,37 @@
  * - 楼层可见性统计 + 真实停留时长上报，更新阅读进度
  * - 点赞/表情回应/Boost/投票/回复/上传附件/收藏等互动操作
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React,{ useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  DEFAULT_ENABLED_REACTIONS,
-  SiteError,
-  canShowPostBoostAction,
-  classifyBoostSubmitFailure,
-  deletePostBoost,
-  deletePostFloor,
-  extractTauriErrorMessage,
-  fetchAllNestedTopicChildren,
-  fetchNestedTopicTree,
-  fetchPostByNumber,
-  fetchPostLocationById,
-  fetchPostsByIds,
-  fetchSiteCustomEmojis,
-  fetchSiteEnabledReactions,
-  fetchTopicDetail,
-  isPostOwnedByCurrentUser,
-  isPostReactionBlocked,
-  publishReply,
-  removePollVote,
-  removeTopicBookmarks,
-  sendPostBoost,
-  sendTopicTimingsBatch,
-  toggleCorePostLike,
-  togglePostBookmark,
-  togglePostReaction,
-  uploadMediaToSite,
-  voteInPoll,
+extractTauriErrorMessage,
+fetchPostByNumber,
+fetchPostLocationById,
+removePollVote,
+voteInPoll
 } from "../../lib/api";
 import {
-  buildUploadPlaceholder,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  hasUnfinishedUploadPlaceholder,
-  type PreparedUploadFile,
-} from "../../lib/composerMedia";
-import {
-  isDirectImageAssetHref,
-  parseInternalForumLink,
-  prepareCookedHtml,
-  prepareCookedHtmlCached,
+isDirectImageAssetHref,
+parseInternalForumLink,
+prepareCookedHtml,
+prepareCookedHtmlCached,
 } from "../../lib/cooked";
 import {
-  attachEnhancedChildren,
-  buildEnhancedTreeFromFlatPosts,
-  canVoteInEnhancedPoll,
-  computeEnhancedStreamGaps,
-  createEnhancedReadTracker,
-  enhancedLikeActed,
-  enhancedLikeDisplayCount,
-  enhancedPollBounds,
-  findEnhancedNode,
-  formatEnhancedTime,
-  indexEnhancedTree,
-  insertEnhancedReply,
-  isEnhancedPollClosed,
-  isEnhancedPollRenderable,
-  isEnhancedPostDeleted,
-  mergeCoveredStreamRanges,
-  mergeEnhancedPost,
-  mergeEnhancedPostsIntoTree,
-  parseEnhancedNestedChildren,
-  parseEnhancedTopicPayload,
-  resolveEnhancedTargetFloor,
-  updateEnhancedNodeInTree,
-  updateEnhancedPostInTree,
-  type EnhancedReadTracker,
-  type EnhancedReplyNode,
-  type EnhancedStreamRange,
-  type EnhancedTopicMeta,
+canVoteInEnhancedPoll,
+enhancedPollBounds,
+isEnhancedPollClosed,
+type EnhancedReplyNode,
+type EnhancedTopicMeta
 } from "../../lib/enhancedReading";
-import { shouldAnchorMiddleGapFromBelow } from "../../lib/postReplyJump";
 import { observeCookedForumImages } from "../../lib/forumMedia";
 import type { GuestTarget } from "../../lib/guestAndLinks";
-import { computeBoostStats } from "../../lib/palette";
 import { observeCookedRichContent } from "../../lib/richDecorators";
 import type {
-  CategoryMeta,
-  CustomEmojiItem,
-  PostBoostItem,
-  PostItemModel,
-  PostPollModel,
-  TopicDetailModel,
-  UserProfile,
+CategoryMeta,
+PostItemModel,
+PostPollModel,
+TopicDetailModel,
+UserProfile
 } from "../../lib/types";
-import { LinDoIcons } from "../LinDoIcons";
-import { ReaderFloorNavigation, ReaderFloorScrubberRail } from "../ReaderEnhancements";
-import { AvatarWithFlair } from "../SecondaryScreens";
-import { SiteEmojiPicker } from "../SiteEmojiPicker";
 
 
 /** 内置表情回应 ID 到中文无障碍标签的映射。 */

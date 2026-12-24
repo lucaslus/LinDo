@@ -5,95 +5,40 @@
 // Log tag:        [desktop.bootstrap]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/updatePrompt.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "./messageUnread";
-import { clearTopicPositions } from "./topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "./communityTools";
-import { siteEmojiGroup } from "./siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
 import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "./types";
+import { CANONICAL_NAME_BY_ID, clearCachedConnectReport, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, knownBadgesCache, userAvatarMemoryCache } from "./cache/topicDetailCache";
 import { clearCookedMemoryCaches, parseInternalTopicLink } from "./cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "./palette";
 import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
+diagLog,
+formatLast10sApiTraffic,
+normalizeApiPathForDiag,
+recordApiTraffic
 } from "./diagnostics";
-import { FORUM_CONNECTION_PENDING } from "./verificationStatus";
-import { parseForumTemplates } from "./composerTemplates";
 import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
+clearForumMediaBlobCache,
+getCachedUploadShortUrl,
+registerShortUrlResolver,
+rememberUploadShortUrl,
 } from "./forumMedia";
-import { registerCustomSiteEmojis } from "./markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "./screenTrack";
-import { buildOwnerExpectedSession, extractTauriErrorMessage, getJsonOrThrow, mutateJsonOrThrow, rethrowDiscourseAsSiteError, safeJson, siteRequest, SiteError, desktopSessionUsername } from "./session/desktopSessionContext";
-import { clearTopicDetailCache, clearLocalTopicHistory, clearCachedConnectReport } from "./cache/topicDetailCache";
-import { resetNotificationReadState } from "./notifications/api";
-import { clearBrowseTagSearchCache } from "./search/api";
-import { buildChallengeSiteError, extractDiscourseError, formatHttpDiagDetail, isLocalResponse, responseEndpoint, siteRateLimitError, updateDesktopSessionContext, type ExpectedSession } from "./session/desktopSessionContext";
-import { CANONICAL_NAME_BY_ID, findCategoryMeta, followFeedCursors, getCachedTopicDetail, knownBadgesCache, userAvatarMemoryCache } from "./cache/topicDetailCache";
+import { LindoDiscourseClient } from "./LindoDiscourseClient";
+import { resolveForumAssetUrl } from "./palette";
+import { categoryAllowedTagCache, clearRecentLinkTopicsCache, directoryUserSearchCache, linkPickerSearchCache, mentionUserSearchCache } from "./search/api";
+import { IMAGE_ATTACHMENT_EXTENSIONS, SiteError, WEB_PAGE_EXTENSIONS, buildChallengeSiteError, extractDiscourseError, extractTauriErrorMessage, formatHttpDiagDetail, isLocalResponse, responseEndpoint, rethrowDiscourseAsSiteError, safeJson, siteRateLimitError, updateDesktopSessionContext, type ExpectedSession } from "./session/desktopSessionContext";
 import { clearCachedSiteCustomEmojis } from "./topics/api";
-import { categoryAllowedTagCache, directoryUserSearchCache, linkPickerSearchCache, mentionUserSearchCache, clearRecentLinkTopicsCache } from "./search/api";
-import { IMAGE_ATTACHMENT_EXTENSIONS, WEB_PAGE_EXTENSIONS } from "./session/desktopSessionContext";
+import type {
+BootstrapPayload,
+ClearLocalCachesResult,
+DesktopUpdateInfo,
+EchDesktopSnapshot,
+LocalDraftRecord,
+PinnedTopicRecord,
+SiteHttpResponse,
+UserPreferences,
+VpnBypassScanReport
+} from "./types";
+import { FORUM_CONNECTION_PENDING } from "./verificationStatus";
 
 export async function bootstrapApp(): Promise<BootstrapPayload> {
   const payload = await invoke<BootstrapPayload>("bootstrap_state");

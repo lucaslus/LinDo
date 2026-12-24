@@ -1948,3 +1948,24 @@
         cleanup_stale_files_in_dir(&base.join("missing"), std::time::Duration::from_secs(0));
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn attachment_redirect_blocks_ipv6_transition_and_nat64_ssrf_ranges() {
+        for blocked in [
+            "https://[64:ff9b::127.0.0.1]/secret.bin",
+            "https://[64:ff9b:1::10.0.0.1]/secret.bin",
+            "https://[2002:7f00:0001::1]/secret.bin",
+            "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/secret.bin",
+            "https://[2001:2::1]/secret.bin",
+            "https://[2001:db8::1]/secret.bin",
+            "https://[100::1]/secret.bin",
+        ] {
+            let parsed = url::Url::parse(blocked).unwrap();
+            assert!(
+                validate_attachment_redirect_url(&parsed).is_err(),
+                "expected blocked IPv6 transition/special redirect: {blocked}"
+            );
+        }
+        let public_v6 = url::Url::parse("https://[2606:4700:4700::1111]/asset.zip").unwrap();
+        assert!(validate_attachment_redirect_url(&public_v6).is_ok());
+    }

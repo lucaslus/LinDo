@@ -766,4 +766,23 @@ describe("ComposerModal performance guards", () => {
     expect(el.querySelector('[data-floor="2"]')).toBe(floor2Node);
   });
 
+  it("matches inline emoji shortcode queries of length 2..20 and rejects out-of-range lengths", () => {
+    expect(detectInlineComposerTrigger("hello :s", 8)).toBeNull();
+    expect(detectInlineComposerTrigger("hello :sm", 9)).toEqual({
+      kind: "EMOJI",
+      query: "sm",
+      startIdx: 6,
+      endIdx: 9,
+    });
+    expect(detectInlineComposerTrigger("hello :+1_ok", 12)).toEqual({
+      kind: "EMOJI",
+      query: "+1_ok",
+      startIdx: 6,
+      endIdx: 12,
+    });
+    const len20 = "a".repeat(20);
+    expect(detectInlineComposerTrigger(`:${len20}`, 21)?.kind).toBe("EMOJI");
+    expect(detectInlineComposerTrigger(`:${len20}b`, 22)).toBeNull();
+  });
+
 });

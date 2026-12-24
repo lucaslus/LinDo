@@ -39,7 +39,7 @@ pub(crate) fn dispatch_deeplink_spawn(
     app: &AppHandle,
     raw: String,
     strict_single_instance: bool,
-    emit_err_on_non_linux: bool,
+    _emit_err_on_non_linux: bool,
 ) {
     let lower = raw.to_ascii_lowercase();
     if !is_supported_deeplink_arg(&lower, strict_single_instance) {
@@ -48,12 +48,9 @@ pub(crate) fn dispatch_deeplink_spawn(
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(eng) = app_clone.try_state::<Arc<BridgeEngine>>() {
-            if emit_err_on_non_linux || cfg!(target_os = "linux") {
-                handle_incoming_deeplink_async(&app_clone, &eng, &raw, &lower, true).await;
-            } else {
-                let host = tauri_host(&app_clone);
-                let _ = eng.handle_auth_redirect(&host, &raw).await;
-            }
+            // Surface deep-link errors uniformly across Linux, Windows, and macOS so auth UI
+            // never stalls in completing state and users/diagnostics see the failure reason.
+            handle_incoming_deeplink_async(&app_clone, &eng, &raw, &lower, true).await;
         }
     });
 }

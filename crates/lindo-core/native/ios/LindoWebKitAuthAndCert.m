@@ -5,10 +5,10 @@
 // Log tag:        [ios.webkit_auth]
 // Targeted test:  cargo check --manifest-path crates/lindo-core/Cargo.toml --locked --target aarch64-apple-ios-sim
 
-static uint16_t gWebKitEchProxyPort = 0;
+static _Atomic uint16_t gWebKitEchProxyPort = 0;
 
 static NSURLCredential *lindoLocalGatewayCredential(NSURLAuthenticationChallenge *challenge) {
-    if (gWebKitEchProxyPort == 0 || challenge.previousFailureCount != 0 ||
+    if (atomic_load(&gWebKitEchProxyPort) == 0 || challenge.previousFailureCount != 0 ||
         challenge.protectionSpace.isProxy || challenge.protectionSpace.port != 443) {
         return nil;
     }

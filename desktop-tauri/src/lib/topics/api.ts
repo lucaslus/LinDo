@@ -5,99 +5,39 @@
 // Log tag:        [desktop.topics]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/feedResume.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
-import { invoke } from "@tauri-apps/api/core";
-import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import type React from "react";
-import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
-} from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
-import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
-} from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
-import { buildOwnerExpectedSession, desktopSessionUsername, getJsonOrThrow, mutateJsonOrThrow, pausedRead, rethrowDiscourseAsSiteError, safeJson, siteRequest, SiteError } from "../session/desktopSessionContext";
-import { findCategoryMeta, followFeedCursors, getCachedCategories, getCachedTopicDetail, lastTopicTrackVisitAtMs, MAX_FOLLOW_FEED_CURSORS, MAX_SHORT_FEED_CACHE, putCachedTopicDetail, setBoundedMapEntry, setLastTopicTrackVisitAtMs, shortFeedCache, topicDetailMemoryCache } from "../cache/topicDetailCache";
-import { DEFAULT_ENABLED_REACTIONS, mapDiscourseBadge, mapDiscoursePostModel, mapRawUserActionItem, mapSiteBadgeList, mapTopicListEntry, parseEnabledReactionsFromPreloadedHtml, parseFlairFromObj, parseGrantedBadgeObj, parsePostModel, parseSuggestedTopicsFromTopicDetail } from "../mappers/discourseMappers";
-import { clearCachedConnectReport, getLocalTopicHistory, knownBadgesCache, MAX_KNOWN_BADGES_CACHE, MAX_USER_AVATAR_MEMORY_CACHE, SHORT_LIST_CACHE_TTL_MS, userAvatarMemoryCache } from "../cache/topicDetailCache";
-import { readBadgeDefinitionsAny } from "../mappers/discourseMappers";
-import { ensureNotificationOwner, fetchNotificationsPage, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "../notifications/api";
-import { forceNextRetryUntilMs, inflightGetRequests, recoveryEpoch, serverRetryDeadline } from "../session/desktopSessionContext";
-import { desktopScreenTrack } from "../timings/api";
 import { setUnreadBadgeInRust } from "../bootstrap";
-import { updateCurrentUserInRust } from "../session/desktopSessionContext";
+import { CANONICAL_NAME_BY_ID, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, lastTopicTrackVisitAtMs, MAX_FOLLOW_FEED_CURSORS, MAX_SHORT_FEED_CACHE, MAX_USER_AVATAR_MEMORY_CACHE, putCachedTopicDetail, setBoundedMapEntry, setLastTopicTrackVisitAtMs, SHORT_LIST_CACHE_TTL_MS, shortFeedCache, userAvatarMemoryCache } from "../cache/topicDetailCache";
 import { fetchPrivateMessages } from "../chat/api";
-import { CANONICAL_NAME_BY_ID, clearTopicDetailCache } from "../cache/topicDetailCache";
-import { pendingMarkReadNotifIds } from "../notifications/api";
+import { optionValues, type Options } from "../communityTools";
+import {
+recordDiagBreadcrumb
+} from "../diagnostics";
+import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
+import { DEFAULT_ENABLED_REACTIONS, mapDiscourseBadge, mapDiscoursePostModel, mapRawUserActionItem, parseEnabledReactionsFromPreloadedHtml, parseGrantedBadgeObj, readBadgeDefinitionsAny } from "../mappers/discourseMappers";
+import { registerCustomSiteEmojis } from "../markdownPreview";
+import { forumTotal, ForumUnread, splitSessionUnread } from "../messageUnread";
+import { ensureNotificationOwner, fetchNotificationsPage, invalidateNotificationShortCache, pendingMarkReadNotifIds, recordConfirmedTopicFloorForNotifications } from "../notifications/api";
+import { resolveAvatarUrl } from "../palette";
+import { buildOwnerExpectedSession, forceNextRetryUntilMs, rethrowDiscourseAsSiteError, safeJson, serverRetryDeadline, SiteError, siteRequest, updateCurrentUserInRust } from "../session/desktopSessionContext";
+import { siteEmojiGroup } from "../siteEmojiPacks";
+import type {
+CustomEmojiItem,
+CustomTopOrder,
+FollowUserEntry,
+GrantedBadge,
+PendingPostItem,
+PostItemModel,
+PublicUserProfile,
+TopicDetailModel,
+TopicMapInfo,
+TopicMapLink,
+TopicMapParticipant,
+TopicPoster,
+TopicSummary,
+UserAccountPreferencesSnapshot,
+UserActivityItem,
+UserProfile
+} from "../types";
 
 export function parseSessionUnreadCount(cu: any): number {
   return forumTotal(splitSessionUnread(cu));

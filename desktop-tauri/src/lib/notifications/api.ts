@@ -5,92 +5,14 @@
 // Log tag:        [desktop.notifications]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/notificationUnreadSync.test.ts
 
-import { ForumUnread, forumTotal, isPrivateNotice, splitSessionUnread } from "../messageUnread";
-import { clearTopicPositions } from "../topicResume";
-import { chatFile, messageRows, optionValues, type Options } from "../communityTools";
-import { siteEmojiGroup } from "../siteEmojiPacks";
-import { invoke } from "@tauri-apps/api/core";
+import { MAX_USER_AVATAR_MEMORY_CACHE, SHORT_LIST_CACHE_TTL_MS, setBoundedMapEntry, userAvatarMemoryCache } from "../cache/topicDetailCache";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import type React from "react";
+import { forumTotal, isPrivateNotice } from "../messageUnread";
+import { bumpRecoveryEpoch, forceNextRetryUntilMs, inflightGetRequests, rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
+import { cardReads, forum, publishForumBadges, resetForumUnread } from "../topics/api";
 import type {
-  BootstrapPayload,
-  CategoryMeta,
-  ClearLocalCachesResult,
-  CloudDraftItem,
-  CommunitySearchFilters,
-  CommunitySearchTagHit,
-  CommunitySearchUserHit,
-  ConnectMetricItem,
-  ConnectTrustLevelReport,
-  CustomEmojiItem,
-  CustomTopOrder,
-  DesktopUpdateInfo,
-  EchDesktopSnapshot,
-  VpnBypassScanReport,
-  FlairInfo,
-  FollowUserEntry,
-  GrantedBadge,
-  LocalDraftRecord,
-  LocalHistoryItem,
-  MentionUserCandidate,
-  NotificationItem,
-  PendingPostItem,
-  PinnedTopicRecord,
-  PollVoterItem,
-  PostBoostItem,
-  PostItemModel,
-  PostLinkCountItem,
-  PostPollModel,
-  PostReactionItem,
-  PostRevisionDetail,
-  PublicUserProfile,
-  ReactionUserGroup,
-  SiteHttpResponse,
-  TagChoiceOption,
-  TagChoiceResult,
-  TopicDetailModel,
-  TopicMapInfo,
-  TopicMapLink,
-  TopicMapParticipant,
-  TopicPoster,
-  TopicSummary,
-  UserAccountPreferencesSnapshot,
-  UserActivityItem,
-  UserPreferences,
-  UserProfile,
+NotificationItem
 } from "../types";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "../cooked";
-import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "../palette";
-import {
-  diagLog,
-  formatLast10sApiTraffic,
-  normalizeApiPathForDiag,
-  recordApiTraffic,
-  recordDiagBreadcrumb,
-  registerDiagMemoryCollector,
-} from "../diagnostics";
-import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
-import { parseForumTemplates } from "../composerTemplates";
-import {
-  clearForumMediaBlobCache,
-  getCachedUploadShortUrl,
-  registerShortUrlResolver,
-  rememberUploadShortUrl,
-} from "../forumMedia";
-import { registerCustomSiteEmojis } from "../markdownPreview";
-import {
-  ScreenTrackController,
-  type TimingBatchPayload,
-  type TimingSendOutcome,
-} from "../screenTrack";
-import { buildOwnerExpectedSession, getJsonOrThrow, mutateJsonOrThrow, rethrowDiscourseAsSiteError, safeJson, siteRequest, SiteError, desktopSessionUsername } from "../session/desktopSessionContext";
-import { findCategoryMeta } from "../cache/topicDetailCache";
-import { bumpRecoveryEpoch, forceNextRetryUntilMs, inflightGetRequests } from "../session/desktopSessionContext";
-import { MAX_USER_AVATAR_MEMORY_CACHE, setBoundedMapEntry, SHORT_LIST_CACHE_TTL_MS, userAvatarMemoryCache } from "../cache/topicDetailCache";
-import { cardReads, forum, publishForumBadges } from "../topics/api";
-import { resetForumUnread } from "../topics/api";
 
 let shortNotifCache: (NotificationPageResult & { ts: number; headSize: number }) | null = null;
 let notifCacheEpoch = 0;

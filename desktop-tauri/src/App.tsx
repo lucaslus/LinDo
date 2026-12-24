@@ -280,6 +280,18 @@ export const App: React.FC = () => {
     markDraftDeleted,
     requestHomeFeedScrollToTop,
   } = useFeedUiSignals();
+  // Keep referential stability across re-renders so ProfileScreen's deleted-draft effect
+  // only runs when a real new delete event arrives (never on unrelated App re-renders).
+  const externalDeletedDraftNonce = useMemo(
+    () =>
+      uiSignals.profileDeletedDraftEvent
+        ? {
+            nonce: uiSignals.profileDeletedDraftEvent.seq,
+            key: uiSignals.profileDeletedDraftEvent.key,
+          }
+        : null,
+    [uiSignals.profileDeletedDraftEvent]
+  );
   const isAuthorizedRef = useRef(isAuthorized);
   isAuthorizedRef.current = isAuthorized;
   const [feature, setFeature] = useState<Destination>();
@@ -5068,7 +5080,7 @@ export const App: React.FC = () => {
                       }}
                       onTriggerVerify={handleReactiveVerify}
                       onToggleReaderCollapse={toggleReaderCollapse}
-                      externalDeletedDraftNonce={(uiSignals.profileDeletedDraftEvent ? { nonce: uiSignals.profileDeletedDraftEvent.seq, key: uiSignals.profileDeletedDraftEvent.key } : null)}
+                      externalDeletedDraftNonce={externalDeletedDraftNonce}
                     />
                   ) : (
                     <HomeFeedPane
@@ -5515,7 +5527,7 @@ export const App: React.FC = () => {
                   void syncFromRustState();
                 }}
                 onTriggerVerify={handleReactiveVerify}
-                externalDeletedDraftNonce={(uiSignals.profileDeletedDraftEvent ? { nonce: uiSignals.profileDeletedDraftEvent.seq, key: uiSignals.profileDeletedDraftEvent.key } : null)}
+                externalDeletedDraftNonce={externalDeletedDraftNonce}
               />
             ) : (
               <HomeFeedPane

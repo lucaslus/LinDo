@@ -5,78 +5,24 @@
 // Log tag:        [desktop.composer.sections]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/composerExperienceFix.test.ts
 
-import { pastedFeature } from "../../lib/guestAndLinks";
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { MentionSuggestions } from "../MentionSuggestions";
-import { ForumComposerTools } from "../ForumComposerTools";
-import { expandForumTemplate } from "../../lib/composerTemplates";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "../../lib/imeGuard";
-import { useImeSearchInput } from "../../lib/imeSearch";
-import { setModalMotionPaused } from "../../lib/scrollActivity";
-import {
-  LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
-} from "../LinDoIcons";
+import React,{ useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { observeCookedForumImages } from "../../lib/forumMedia";
+import { observeCookedRichContent } from "../../lib/richDecorators";
 import type {
-  CategoryMeta,
-  CloudDraftItem,
-  ComposerLaunchRequest,
-  CustomEmojiItem,
-  LocalDraftRecord,
-  MentionUserCandidate,
-  PostItemModel,
-  TagChoiceOption,
-  TagChoiceResult,
-  UserProfile,
+CategoryMeta,
+CloudDraftItem,
+ComposerLaunchRequest,
+LocalDraftRecord,
+MentionUserCandidate,
+PostItemModel,
+UserProfile
 } from "../../lib/types";
 import {
-  type CommunitySearchHit,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchCategoryAllowedTags,
-  fetchPostRawMarkdown,
-  recordForumTemplateUse,
-  fetchRecentTopicsForLinkPicker,
-  fetchSingleCloudDraft,
-  fetchSiteCustomEmojis,
-  fetchTopicDetail,
-  getCachedTopicDetail,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  lookupUploadShortUrls,
-  publishReply,
-  publishTopic,
-  saveCloudDraft,
-  saveLocalDraftInRust,
-  searchTopicsForLinkPicker,
-  searchUsersForMention,
-  SiteError,
-  updateExistingPost,
-  updateTopicMetadata,
-  uploadMediaToSite,
-  cancelSiteUploadInRust,
-} from "../../lib/api";
-import { forumRecoveryAction } from "../../lib/verificationStatus";
-import {
-  buildUploadPlaceholder,
-  extractSyncClipboardFiles,
-  fileToPreparedUpload,
-  formatUploadedMarkdown,
-  handleComposerTextareaPaste,
-  hasUnfinishedUploadPlaceholder,
-  isImageMimeOrName,
-  prepareDroppedPaths,
-  stripUploadPlaceholders,
-  type PreparedUploadFile,
-} from "../../lib/composerMedia";
-import { optimizePanguSpacing, prepareCookedHtml } from "../../lib/cooked";
-import { renderDiscourseMarkdownPreview } from "../../lib/markdownPreview";
-import { getCachedUploadShortUrl, observeCookedForumImages, useForumImageSrc } from "../../lib/forumMedia";
-import { observeCookedRichContent } from "../../lib/richDecorators";
-import { formatCompactCount, resolveCategoryVisual, resolveForumAssetUrl } from "../../lib/palette";
-import { AvatarWithFlair, ConfirmDialog, isValidSearchQuery } from "../SecondaryScreens";
+LinDoIcons,
+resolveOfficialCategoryVisual,
+resolveOfficialTagVisual,
+} from "../LinDoIcons";
+import { AvatarWithFlair } from "../SecondaryScreens";
 
 
 export interface ComposerModalProps {
