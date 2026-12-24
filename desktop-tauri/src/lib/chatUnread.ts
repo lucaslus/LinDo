@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchChatChannels, markChatRead, markManualRetryIntent, SiteError } from "./api";
+import { fetchChatChannels, markChatRead } from "./chat/api";
+import { markManualRetryIntent, SiteError } from "./session/desktopSessionContext";
 import { diagLog } from "./diagnostics";
 import { discourseMessageBus } from "./messageBus";
 
@@ -17,6 +18,34 @@ interface ChatSnapshot {
 }
 
 export function parseDirectChatSnapshot(data: any, userId: number): ChatSnapshot | null {
+  const isTyped =
+    data &&
+    typeof data === "object" &&
+    ("directMessageChannels" in data || "channelTracking" in data);
+  if (isTyped) {
+    if (data.hasDirectMessageChannels === false || data.hasChannelTracking === false) return null;
+    const channels = data?.directMessageChannels;
+    const tracking = data?.channelTracking;
+    if (!Array.isArray(channels) || !tracking || typeof tracking !== "object" || Array.isArray(tracking)) return null;
+    const cursor = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : -1;
+    const ids = data.messageBusLastIds;
+    const cursors = new Map<string, number>([
+      ["/chat/new-channel", cursor(ids?.newChannel)],
+      [`/chat/user-tracking-state/${userId}`, cursor(ids?.userTrackingState)],
+      [`/chat/bulk-user-tracking-state/${userId}`, cursor(ids?.bulkUserTrackingState)],
+      [`/chat/user-channel-mute/${userId}`, cursor(ids?.userChannelMute)],
+    ]);
+    let unread = false;
+    for (const channel of channels) {
+      if (!Number.isSafeInteger(channel?.id) || channel.id <= 0) return null;
+      if (channel.muted) continue;
+      const state = tracking[channel.id] ?? tracking[String(channel.id)];
+      if (!Number.isSafeInteger(state?.unreadCount) || state.unreadCount < 0) return null;
+      unread ||= state.unreadCount > 0 || (state.watchedThreadsUnreadCount ?? 0) > 0;
+      cursors.set(`/chat/${channel.id}/new-messages`, cursor(channel.cursor));
+    }
+    return { unread, cursors, channels: channelRows(data, userId) };
+  }
   const channels = data?.direct_message_channels;
   const tracking = data?.tracking?.channel_tracking;
   if (!Array.isArray(channels) || !tracking || typeof tracking !== "object" || Array.isArray(tracking)) return null;

@@ -30,7 +30,8 @@ import {
   ComposerModal,
 } from "../components/ComposerModal";
 import { InTopicFindBar } from "../components/ReaderEnhancements";
-import { MessagesView, ProfileSettingsView } from "../components/SecondaryScreens";
+import { MessagesView } from "../screens/MessagesScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
 import { SiteEmojiPicker } from "../components/SiteEmojiPicker";
 import { clearDiagEntries, diagLog } from "../lib/diagnostics";
 

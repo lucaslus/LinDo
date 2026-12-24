@@ -1,12 +1,14 @@
 // @contract
-// Owned state:    UI-scoped Compose remember/state (MainTab, FeedSortFilter, BackNavigationBridge, SplitPaneShortcutBridge, DesktopTrayCommand, loading primitives)
+// Owned state:    UI-scoped Compose remember/state (MainTab, FeedSortFilter, BackNavigationBridge, SplitPaneShortcutBridge, loading primitives)
 // Inputs/Events:  same package do_.linux.lindo.ui
 // Forbidden:      adding business/network policy logic inside UI composables; keep <60KB bytecode per @Composable
 // Log tag:        [ui.navigation]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.navigation
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -70,7 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.formatPendingNewCount
-import do_.linux.lindo.core.network.LinuxDoCategoryMeta
+import do_.linux.lindo.core.discourse.LinuxDoCategoryMeta
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalLinDoListScrolling
@@ -684,13 +686,6 @@ object SplitPaneShortcutBridge {
     fun dispatch(foldLeft: Boolean): Boolean = onDirectionShortcut?.invoke(foldLeft) ?: false
 }
 
-internal enum class DesktopTrayCommand {
-    OPEN_MESSAGES,
-    OPEN_PUBLISH
-}
-
-internal val LocalMacTitleBarInset = androidx.compose.runtime.compositionLocalOf { 0.dp }
-
 @Composable
 internal fun LinDoFullScreenPage(
     onBack: () -> Unit,
@@ -699,7 +694,6 @@ internal fun LinDoFullScreenPage(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     val latestOnBack by androidx.compose.runtime.rememberUpdatedState(onBack)
-    val macTopInset = LocalMacTitleBarInset.current
     DisposableEffect(Unit) {
         val remove = BackNavigationBridge.pushInterceptor { latestOnBack() }
         onDispose { remove() }
@@ -711,7 +705,6 @@ internal fun LinDoFullScreenPage(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = macTopInset)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .then(if (imePadding) Modifier.windowInsetsPadding(WindowInsets.ime) else Modifier)
                 .windowInsetsPadding(WindowInsets.navigationBars),

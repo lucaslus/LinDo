@@ -113,7 +113,7 @@ import {
   WIDE_LANDSCAPE_MIN_WIDTH_VP,
   WebModalMode,
   COLLAPSED_FEED_MAX_WIDTH_VP
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { AccountSettingsContent } from '../ui/AccountSettingsContent';
 import {
   cacheOpenTopicView,
@@ -539,6 +539,12 @@ struct Index {
     TopicLastViewedFloorStore.onPersist = (encoded: string) => {
       SessionStore.saveLastViewedFloors(encoded);
     };
+    ChatRuntimeStore.onPersist = (encoded: string) => {
+      SessionStore.saveChatReadLedger(encoded);
+    };
+    DiscourseClient.setNotificationReadLedgerPersister((encoded: string) => {
+      SessionStore.saveNotificationReadLedger(encoded);
+    });
     PinnedTopicsStore.onPersist = (encoded: string) => {
       SessionStore.savePinnedTopicsRaw(encoded, this.currentUser !== null ? this.currentUser.username : '');
     };
@@ -989,6 +995,8 @@ struct Index {
     this.pendingHomeSessionSeq = -1;
     TopicLastViewedFloorStore.flushPendingPersist();
     TopicLastViewedFloorStore.onPersist = null;
+    ChatRuntimeStore.onPersist = null;
+    DiscourseClient.setNotificationReadLedgerPersister(null);
     PinnedTopicsStore.onPersist = null;
     PinnedTopicsStore.onChanged = null;
     if (this.postVerifyUnreadTimerId >= 0) {
@@ -1624,6 +1632,14 @@ struct Index {
       return;
     }
     TopicLastViewedFloorStore.restore(SessionStore.loadLastViewedFloors());
+    const savedChatLedger: string = SessionStore.loadChatReadLedger();
+    if (savedChatLedger.length > 0 && !ChatRuntimeStore.restoreReadLedger(savedChatLedger)) {
+      DiagnosticLogger.warn('STORAGE', 'Startup', 'Failed to restore chat read ledger');
+    }
+    const savedNotifLedger: string = SessionStore.loadNotificationReadLedger();
+    if (savedNotifLedger.length > 0 && !DiscourseClient.restoreNotificationReadLedger(savedNotifLedger)) {
+      DiagnosticLogger.warn('STORAGE', 'Startup', 'Failed to restore notification read ledger');
+    }
     const trustedHosts: string[] = SessionStore.loadTrustedExternalHosts();
     for (let i = 0; i < trustedHosts.length; i++) {
       LinuxDoSiteRules.rememberTrustedExternalHost(trustedHosts[i]);
@@ -6039,6 +6055,37 @@ struct Index {
     )
   }
 
+  private handleBottomNavTabSelect(tab: MainTabKey): void {
+    if (tab === 'profile') {
+      this.profileFeatureTarget = 'root';
+      this.profileFeatureSeq += 1;
+    }
+    if (tab !== this.activeTab) {
+      this.userCardPausedForTopic = false;
+      this.inspectUsername = '';
+      this.mobileShowingDetail = false;
+      this.searchPausedForTopic = false;
+      this.pinnedSheetPausedForTopic = false;
+      this.lastHomeRetapMs = 0;
+    }
+    this.activeTab = tab;
+    if (tab === 'messages' && this.currentUser !== null) {
+      const nowMs: number = Date.now();
+      this.resumeMessages(nowMs);
+      if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, nowMs)) {
+        this.refreshDirectChatUnread();
+      }
+    }
+    if (tab === 'discover') {
+      if (this.categories.length === 0) {
+        this.loadCategories();
+      }
+      if (!this.hotInitialized && !this.hotLoading) {
+        this.loadHotTopics();
+      }
+    }
+  }
+
   @Builder
   private buildRootFloatingNavigation() {
     FloatingBottomNav({
@@ -6054,34 +6101,7 @@ struct Index {
       bottomAvoidVp: this.bottomAvoidVp,
       enableAnimations: this.enableAnimations,
       onSelectTab: (tab: MainTabKey) => {
-        if (tab === 'profile') {
-          this.profileFeatureTarget = 'root';
-          this.profileFeatureSeq += 1;
-        }
-        if (tab !== this.activeTab) {
-          this.userCardPausedForTopic = false;
-          this.inspectUsername = '';
-          this.mobileShowingDetail = false;
-          this.searchPausedForTopic = false;
-          this.pinnedSheetPausedForTopic = false;
-          this.lastHomeRetapMs = 0;
-        }
-        this.activeTab = tab;
-        if (tab === 'messages' && this.currentUser !== null) {
-          const nowMs: number = Date.now();
-          this.resumeMessages(nowMs);
-          if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, nowMs)) {
-            this.refreshDirectChatUnread();
-          }
-        }
-        if (tab === 'discover') {
-          if (this.categories.length === 0) {
-            this.loadCategories();
-          }
-          if (!this.hotInitialized && !this.hotLoading) {
-            this.loadHotTopics();
-          }
-        }
+        this.handleBottomNavTabSelect(tab);
       },
       onRetapActiveTab: (tab: MainTabKey) => {
         if (tab === 'home') {

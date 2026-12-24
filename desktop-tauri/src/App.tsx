@@ -1,6 +1,5 @@
 import { createPortal } from "react-dom";
 import {
-  DEFAULT_PREFS,
   DESKTOP_UNREAD_BACKOFF_BASE_MS,
   DESKTOP_UNREAD_BACKOFF_MAX_MS,
   DESKTOP_UNREAD_FOCUS_DELAY_MS,
@@ -9,7 +8,6 @@ import {
   localReplySlot,
   mergePostPreservingBadges,
   mergeTopicDetailInPlace,
-  normalizeDefaultFeedSort,
   normalizeUserPreferences,
   resolveInitialFeedSort,
   sanitizeSplitFraction,
@@ -34,7 +32,7 @@ import { ReadingSyncVerifyPill } from "./components/overlays/ReadingSyncVerifyPi
 import { resolveFeature, guestBoot, readGuestChoice, writeGuestChoice, type Destination, type GuestTarget } from "./lib/guestAndLinks";
 import { DiagnosticExportModal, FeatureFrame } from "./components/FeatureControls";
 import { ShortcutGuide } from "./components/ShortcutGuide";
-import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
+import { BetaUpdateConfirmModal } from "./screens/UpdateNotice";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
 import { MascotIllustration } from "./components/MascotIllustration";
 import {
@@ -59,19 +57,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdatePrompt } from "./lib/useUpdatePrompt";
-import { initialVerificationStatus, verificationStatus, type VerifyPillEvent } from "./lib/verificationStatus";
+import { initialVerificationStatus, verificationStatus } from "./lib/verificationStatus";
 import { LinDoIcons } from "./components/LinDoIcons";
 import { ensureGlobalImeTracking, isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "./lib/imeGuard";
 import type {
   CategoryMeta,
   ComposerLaunchRequest,
   CustomTopDateRange,
-  DefaultFeedSortPref,
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
   LatestFeedSubFilter,
-  LocalDraftRecord,
   MainTab,
   PinnedTopicRecord,
   PostItemModel,
@@ -79,77 +75,23 @@ import type {
   ReaderFontFamily,
   ReaderPaperMode,
   ReaderWidthMode,
-  SavedAccountEntry,
   SiteWindowRescueEvent,
   TopPeriod,
   TopicDetailModel,
   TopicSummary,
   UpdateProgressPayload,
   UserPreferences,
-  UserProfile,
 } from "./lib/types";
-import {
-  addAccountWebLoginInRust,
-  clearTopicDetailCache,
-  bootstrapApp,
-  checkBetaAppUpdateInRust,
-  clearExpiredNoticeInRust,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  desktopScreenTrack,
-  downloadAndInstallUpdateInRust,
-  downloadAndOpenSiteAttachment,
-  currentRecoveryEpoch,
-  resetNotificationReadState,
-  drainPendingMarkReads,
-  extractTauriErrorMessage,
-  fetchCustomRangeTopTopics,
-  fetchPostsByIds,
-  fetchSiteCategories,
-  fetchTopicDetail,
-  fetchTopicFeed,
-  fetchPinnedTopicOpMetadata,
-  flushTopicTimingsNow,
-  getCachedCategories,
-  getCachedTopicDetail,
-  getEchStatus,
-  getShortCachedUnreadCount,
-  hasViewerParticipatedInTopic,
-  invalidateNotificationShortCache,
-  isLotteryTopicTags,
-  isSiteAttachmentUrl,
-  logoutAccount,
-  markManualRetryIntent,
-  MAX_PINNED_TOPICS,
-  normalizePinnedTopicList,
-  openInAppForumPanel,
-  openOrCreateDirectMessageChannel,
-  pauseAndDropPendingTimings,
-  putCachedTopicDetail,
-  recordConfirmedTopicFloorForNotifications,
-  recordLocalTopicVisit,
-  recordReadFloorInRust,
-  refreshCurrentUserSession,
-  removeSavedAccountInRust,
-  resumeTimingsAfterVerify,
-  savePinnedTopicsInRust,
-  savePreferencesToRust,
-  setApiDarkTheme,
-  setDesktopAppIcon,
-  seedForumBadges,
-  subscribeForumBadges,
-  getForumBadges,
-  setChatBadgeInRust,
-  siteVerify,
-  SiteError,
-  serverRetryDeadline,
-  type InteractiveVerifyOptions,
-  startBrowserOneClickAuth,
-  switchSavedAccount,
-  switchToForceDirectAndRetrySiteWindow,
-  triggerInteractiveVerifyOnce,
-  updateDesktopSessionContext,
-} from "./lib/api";
+import { addAccountWebLoginInRust, clearExpiredNoticeInRust, currentRecoveryEpoch, extractTauriErrorMessage, logoutAccount, markManualRetryIntent, removeSavedAccountInRust, setApiDarkTheme, siteVerify, SiteError, serverRetryDeadline, type InteractiveVerifyOptions, startBrowserOneClickAuth, switchSavedAccount, triggerInteractiveVerifyOnce } from "./lib/session/desktopSessionContext";
+import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCachedTopicDetail, putCachedTopicDetail, recordLocalTopicVisit } from "./lib/cache/topicDetailCache";
+import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust } from "./lib/bootstrap";
+import { deleteCloudDraft } from "./lib/drafts/api";
+import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
+import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
+import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
+import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
+import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
 import {
   applyPaletteToDocument,
   normalizeColorSchemePreset,
@@ -180,21 +122,13 @@ import {
   resolvePendingFeedApply,
 } from "./lib/pendingFeedState";
 import {
-  clampReaderFontStep,
-  normalizeReaderFontFamily,
-  normalizeReaderPaperMode,
-  normalizeReaderWidthMode,
-} from "./components/ReaderModeFeatures";
-import {
   ProfileDraftPreviewPane,
   ProfileWorkbenchPane,
   type ActivitySubFilter,
   type ProfileDraftPreviewItem,
 } from "./components/ProfileWorkbench";
-import { diagLog, observeRuntimePerf, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
+import { diagLog, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
 import {
-  measureDisplayRefresh,
-  observeScrollActivity,
   setModalMotionPaused,
   setWindowFocusedState,
 } from "./lib/scrollActivity";
@@ -206,31 +140,19 @@ import { ComposerModal } from "./components/ComposerModal";
 import { EnhancedReadingModal } from "./components/EnhancedReadingModal";
 import {
   FloatingRefreshButton,
-  FLOATING_REFRESH_DEFAULT_EDGE,
-  FLOATING_REFRESH_DEFAULT_Y_RATIO,
   clampFloatingRefreshYRatio,
   normalizeFloatingRefreshEdge,
 } from "./components/FloatingRefreshButton";
-import {
-  AuthModal,
-  BadgeDetailModal,
-  ConfirmDialog,
-  DesktopUpdateModal,
-  DesktopUpdateNotice,
-  createDiscoverSession,
-  DiscoverView,
-  GlobalSearchModal,
-  GuestLoginGuideModal,
-  ImageLightboxModal,
-  MessagesView,
-  ProfileSettingsView,
-  PublicUserCardModal,
-  QrLoginModal,
-  SiteBadgesModal,
-  WelcomeLoginScreen,
-  NetworkRoutingSetting,
-  VisualStyleChoices,
-} from "./components/SecondaryScreens";
+import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
+import { BadgeDetailModal } from "./screens/BadgeDetailModal";
+import { DesktopUpdateModal, DesktopUpdateNotice, SiteBadgesModal } from "./screens/UpdateNotice";
+import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
+import { GlobalSearchModal } from "./screens/SearchScreen";
+import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
+import { MessagesView } from "./screens/MessagesScreen";
+import { ProfileSettingsView } from "./screens/ProfileScreen";
+import { WelcomeLoginScreen } from "./screens/WelcomeLoginScreen";
+import { NetworkRoutingSetting, VisualStyleChoices } from "./screens/SettingsScreen";
 
 interface OpenTopicView {
   detail: TopicDetailModel;
@@ -2349,7 +2271,6 @@ export const App: React.FC = () => {
   );
 
   const {
-    persistPinnedTopics,
     togglePinTopic,
     getPinnedDrawerAnchorRect,
     unpinTopic,
@@ -4872,7 +4793,6 @@ export const App: React.FC = () => {
               />
             ) : isWideLayout || currentTab === "DISCOVER" || viewingChat ? (
               (() => {
-                const railWidthPx = activeRailWidthPx;
                 const workspaceWidthPx = activeWorkspaceWidthPx;
                 const safeSplitFraction = sanitizeSplitFraction(preferences.splitFraction);
                 const splitFractionPct = Math.round(safeSplitFraction * 1000) / 10;

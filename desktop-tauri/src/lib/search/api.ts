@@ -5,7 +5,7 @@
 // Log tag:        [desktop.search]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/tagBrowsingUx.test.ts
 
-import { CANONICAL_NAME_BY_ID, findCategoryMeta, getLocalTopicHistory, getSiteCanCreateTag } from "../cache/topicDetailCache";
+import { CANONICAL_NAME_BY_ID, findCategoryMeta, getLocalTopicHistory, getSiteCanCreateTag, registerLocalCacheCleaner } from "../cache/topicDetailCache";
 import { parseForumTemplates } from "../composerTemplates";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
 import { SiteError, rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
@@ -108,85 +108,6 @@ export function buildDiscourseSearchQuery(
     parts.push(`order:${order}`);
   }
   return parts.join(" ").trim();
-}
-
-const SEARCH_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
-
-/**
- * 提取适合并行补查 `/u/search/users.json` 的用户关键词：
- * - 显式 `@用户名` 始终提取（去掉前缀 `@`/`＠`）；
- * - 无高级筛选的单个纯净关键词（不含空格/操作符 `:`/`#`，中文 >=1 字或英文 >=2 字）提取；
- * - 带筛选条件或多词长句返回 `null`，避免触发额外请求。
- */
-export function extractInlineUserSearchTerm(
-  rawQuery: string,
-  filters?: CommunitySearchFilters
-): string | null {
-  if (
-    filters &&
-    (filters.categorySlug ||
-      filters.tag ||
-      filters.author ||
-      filters.inTitle ||
-      filters.solved ||
-      (filters.afterDays && filters.afterDays > 0))
-  ) {
-    return null;
-  }
-  const trimmed = rawQuery.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("@") || trimmed.startsWith("＠")) {
-    const handle = trimmed.slice(1).trim().split(/\s+/)[0] || "";
-    return handle.length >= 1 ? handle : null;
-  }
-  if (/[\s:#]/.test(trimmed)) return null;
-  if (SEARCH_CJK_RE.test(trimmed)) return trimmed.length >= 1 ? trimmed : null;
-  return trimmed.length >= 2 ? trimmed : null;
-}
-
-export function mergeSearchUserHits(
-  primary: CommunitySearchUserHit[],
-  secondary: CommunitySearchUserHit[],
-  term?: string | null,
-  limit = 6
-): CommunitySearchUserHit[] {
-  const byKey = new Map<string, CommunitySearchUserHit>();
-  for (const list of [primary, secondary]) {
-    for (const u of list) {
-      const uname = u.username?.trim();
-      if (!uname) continue;
-      const key = uname.toLowerCase();
-      const prev = byKey.get(key);
-      if (!prev) {
-        byKey.set(key, {
-          username: uname,
-          name: u.name?.trim() || undefined,
-          avatarTemplate: u.avatarTemplate || "",
-          trustLevel: u.trustLevel,
-        });
-      } else {
-        byKey.set(key, {
-          username: prev.username,
-          name: prev.name || u.name?.trim() || undefined,
-          avatarTemplate: prev.avatarTemplate || u.avatarTemplate || "",
-          trustLevel: prev.trustLevel ?? u.trustLevel,
-        });
-      }
-    }
-  }
-  const merged = Array.from(byKey.values());
-  const normalizedTerm = term?.trim().replace(/^[@＠]/, "").toLowerCase();
-  if (normalizedTerm) {
-    merged.sort((a, b) => {
-      const aExact = a.username.toLowerCase() === normalizedTerm ? 0 : 1;
-      const bExact = b.username.toLowerCase() === normalizedTerm ? 0 : 1;
-      if (aExact !== bExact) return aExact - bExact;
-      const aPrefix = a.username.toLowerCase().startsWith(normalizedTerm) ? 0 : 1;
-      const bPrefix = b.username.toLowerCase().startsWith(normalizedTerm) ? 0 : 1;
-      return aPrefix - bPrefix;
-    });
-  }
-  return merged.slice(0, Math.max(1, limit));
 }
 
 export const directoryUserSearchCache = new Map<string, { expiresAt: number; items: CommunitySearchUserHit[] }>();
@@ -556,11 +477,6 @@ export function normalizeBrowseTagInput(raw: string): string {
   return raw.trim().replace(/^#+/, "").trim();
 }
 
-export function clearBrowseTagSearchCache(): void {
-  browseTagSearchCache.clear();
-  browseTagSearchInFlight.clear();
-}
-
 /**
  * 429-safe cached tag search for Home Feed browsing/switching (GitHub Issue #8).
  * Uses `background = true` (`Discourse-Background: true`) so autocomplete NEVER triggers
@@ -626,4 +542,12 @@ export async function searchBrowseTags(query: string): Promise<BrowseTagSuggesti
 }
 
 
-export function clearRecentLinkTopicsCache(): void { recentLinkTopicsCache = null; }
+registerLocalCacheCleaner(() => {
+  recentLinkTopicsCache = null;
+  directoryUserSearchCache.clear();
+  mentionUserSearchCache.clear();
+  categoryAllowedTagCache.clear();
+  linkPickerSearchCache.clear();
+  browseTagSearchCache.clear();
+  browseTagSearchInFlight.clear();
+});

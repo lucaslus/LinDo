@@ -1,7 +1,7 @@
 import { formatRelativeTime, NotificationItem } from '../core/model/LinuxDoModels';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from './components/SmartAvatarAndBadges';
 
 /**

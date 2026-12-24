@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,7 +89,6 @@ internal fun MessageUnreadCountBadge(
 @Composable
 internal fun BoxScope.MessagesPendingNewPill(
     topClearance: Dp,
-    floatingGlassHeader: Boolean,
     onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
@@ -104,15 +106,10 @@ internal fun BoxScope.MessagesPendingNewPill(
                 .height(31.dp)
                 .testTag("messages_pending_new_pill")
                 .then(
-                    if (floatingGlassHeader && !palette.isLightweight) {
+                    if (!palette.isLightweight) {
                         Modifier.floatingGlass(palette, pillShape)
                     } else {
                         Modifier
-                            .shadow(
-                                elevation = if (palette.isLightweight) 0.dp else if (palette.isDark) 6.dp else 3.dp,
-                                shape = pillShape,
-                                clip = false
-                            )
                             .background(pillBg, pillShape)
                             .border(0.6.dp, palette.brandGold.copy(alpha = 0.55f), pillShape)
                     }
@@ -151,7 +148,6 @@ internal fun MessagesPullRefreshBox(
     isEmpty: Boolean,
     isRefreshing: Boolean,
     topClearance: Dp,
-    floatingGlassHeader: Boolean,
     onRefresh: () -> Unit,
     showPendingNewPill: Boolean = false,
     onClickPendingNewPill: () -> Unit = onRefresh,
@@ -259,15 +255,10 @@ internal fun MessagesPullRefreshBox(
                         .height(36.dp)
                         .testTag("messages_pull_refresh_indicator")
                         .then(
-                            if (floatingGlassHeader && !palette.isLightweight) {
+                            if (!palette.isLightweight) {
                                 Modifier.floatingGlass(palette, pillShape)
                             } else {
                                 Modifier
-                                    .shadow(
-                                        elevation = if (palette.isLightweight) 0.dp else if (palette.isDark) 6.dp else 3.dp,
-                                        shape = pillShape,
-                                        clip = false
-                                    )
                                     .background(
                                         (if (palette.isDark) palette.cardSurface else palette.elevatedCardSurface).copy(alpha = 0.96f),
                                         pillShape
@@ -298,7 +289,6 @@ internal fun MessagesPullRefreshBox(
         } else if (showPendingNewPill && !isRefreshing) {
             MessagesPendingNewPill(
                 topClearance = topClearance,
-                floatingGlassHeader = floatingGlassHeader,
                 onClick = onClickPendingNewPill
             )
         }

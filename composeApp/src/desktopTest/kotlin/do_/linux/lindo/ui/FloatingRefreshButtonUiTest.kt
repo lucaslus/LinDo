@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider

@@ -1,5 +1,10 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -12,12 +17,12 @@ import do_.linux.lindo.core.compose.ComposerAction
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -59,7 +64,6 @@ class FoldableSplitDragAndEditorPerfUiTest {
     }
 
     private fun resetGlobals() {
-        isAndroidRuntimeOverrideForTest = null
         SavedAccounts.resetForTest()
         QrLoginManager.resetForTest()
         PlatformWebLoginHost.webLoginRenderer = null
@@ -200,7 +204,6 @@ class FoldableSplitDragAndEditorPerfUiTest {
         var rightDraggedWidth = 0f
 
         runDesktopComposeUiTest(width = 840, height = 760) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.uiEnableAnimations = true
             UserApiKeyAuthManager.uiSplitFraction = 0.5f
             UserApiKeyAuthManager.onPersistSplitFraction = { persistedFractions.add(it) }
@@ -322,7 +325,6 @@ class FoldableSplitDragAndEditorPerfUiTest {
         // 5. Simulate cold restart with persisted uiSplitFraction -> layout restores exact dragged width
         val savedFraction = persistedFractions.last()
         runDesktopComposeUiTest(width = 840, height = 760) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.uiEnableAnimations = true
             UserApiKeyAuthManager.uiSplitFraction = savedFraction
             UserApiKeyAuthManager.onSessionAuthenticated(
@@ -361,7 +363,6 @@ class FoldableSplitDragAndEditorPerfUiTest {
     }
 
     private fun loginAsLucasForWideLayout() {
-        isAndroidRuntimeOverrideForTest = true
         UserApiKeyAuthManager.uiEnableAnimations = false
         UserApiKeyAuthManager.uiSplitFraction = 0.5f
         UserApiKeyAuthManager.onSessionAuthenticated(

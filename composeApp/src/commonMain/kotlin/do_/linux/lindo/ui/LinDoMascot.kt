@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,10 +42,10 @@ import do_.linux.lindo.core.copy.UiErrorKind
 import do_.linux.lindo.core.copy.isAuthOrPermissionError
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
-import do_.linux.lindo.core.network.ChallengeLoopNetworkEnv
+import do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.ui.components.LocalRequestGuestLogin

@@ -5,8 +5,14 @@
 // Log tag:        [ui.markdown_workbench]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.composer
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -93,10 +99,10 @@ import coil3.compose.AsyncImage
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.CommunitySearchResult
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.MentionCandidate
-import do_.linux.lindo.core.network.PlatformMediaPicker
-import do_.linux.lindo.core.network.UploadedMediaResult
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.discourse.MentionCandidate
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
+import do_.linux.lindo.core.discourse.UploadedMediaResult
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger

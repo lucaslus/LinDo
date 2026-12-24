@@ -1,6 +1,6 @@
 import { FeaturePicker } from "./FeatureControls";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { fetchForumTemplates } from "../lib/api";
+import { fetchForumTemplates } from "../lib/search/api";
 import type { ForumTemplate } from "../lib/composerTemplates";
 import { chartMarkup, dateMarkup, forumMarkup, forumTools, wrapMarkup, type ForumTool, type MarkupTool, type ChartRow } from "../lib/forumComposerTools";
 import { useImeSearchInput } from "../lib/imeSearch";

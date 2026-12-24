@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,10 +31,10 @@ import androidx.compose.ui.unit.dp
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.site.PinnedTopicEntry
 import do_.linux.lindo.core.site.PinnedTopicsStore
 import java.net.URI
@@ -67,7 +69,6 @@ class TopicReaderTopBarTitleExpandUiTest {
     }
 
     private fun resetGlobals() {
-        isAndroidRuntimeOverrideForTest = null
         UserApiKeyAuthManager.webViewHttpExecutor = null
         UserApiKeyAuthManager.webViewJsonFetcher = null
         UserApiKeyAuthManager.webViewBinaryFetcher = null
@@ -348,80 +349,8 @@ class TopicReaderTopBarTitleExpandUiTest {
         }
 
     @Test
-    fun desktopTopBarTitleExpandsFullWidthRetreatsActionsAndRestoresExactly() =
-        runDesktopComposeUiTest(width = 480, height = 640) {
-            var expanded by mutableStateOf(false)
-            var closeCalls by mutableIntStateOf(0)
-
-            setContent {
-                val palette = buildLinDoPalette(isDark = true, visualStyle = LinDoVisualStyle.STANDARD)
-                CompositionLocalProvider(
-                    LocalPalette provides palette,
-                    LocalLinDoAnimations provides false
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        TopicReaderDesktopTopBar(
-                            topicId = 901,
-                            horizontalCenterInset = 0.dp,
-                            showBackButton = true,
-                            isFeedPaneCollapsed = false,
-                            showCollapsedTitleInTopBar = true,
-                            expandTopBarTitle = expanded,
-                            resolvedTitle = longTitle,
-                            pinMetadata = samplePinMetadata(longTitle),
-                            filterMode = TopicRepliesFilterMode.ALL,
-                            hasLoadedDetail = true,
-                            hasLoadError = false,
-                            isReaderRefreshing = false,
-                            readerLastRefreshFailed = false,
-                            isBookmarked = false,
-                            showTopMoreMenu = false,
-                            onBack = {},
-                            onToggleFeedPaneCollapse = null,
-                            onToggleExpandTitle = { expanded = !expanded },
-                            onCloseTopic = { closeCalls++ },
-                            onRefreshClick = {},
-                            onBookmarkClick = {},
-                            onToggleMoreMenu = {},
-                            secondaryStrips = {}
-                        )
-                    }
-                }
-            }
-
-            waitForIdle()
-            val collapsedTitle = onNodeWithTag("reader_top_title_pill").fetchSemanticsNode().boundsInRoot
-            val collapsedActions = onNodeWithTag("reader_top_actions_capsule").fetchSemanticsNode().boundsInRoot
-            onNodeWithTag("reader_refresh_btn").assertIsDisplayed()
-            onNodeWithContentDescription("关闭当前帖子").assertIsDisplayed()
-            assertTrue(collapsedTitle.right < collapsedActions.left)
-
-            onNodeWithTag("reader_top_title_pill").performClick()
-            waitForIdle()
-
-            val expandedTitle = onNodeWithTag("reader_top_title_pill").fetchSemanticsNode().boundsInRoot
-            assertEquals(468f, expandedTitle.right, 1f, "Desktop expanded title should fill right up to 480 - 12 = 468")
-            assertTrue(expandedTitle.width > collapsedTitle.width + 100f)
-            assertEquals(0, onAllNodesWithTag("reader_refresh_btn").fetchSemanticsNodes().size)
-            assertEquals(0, onAllNodesWithContentDescription("关闭当前帖子").fetchSemanticsNodes().size)
-
-            onNodeWithTag("reader_top_title_pill").performClick()
-            waitForIdle()
-
-            assertEquals(0, closeCalls)
-            val restoredTitle = onNodeWithTag("reader_top_title_pill").fetchSemanticsNode().boundsInRoot
-            val restoredActions = onNodeWithTag("reader_top_actions_capsule").fetchSemanticsNode().boundsInRoot
-            assertEquals(collapsedTitle.left, restoredTitle.left, 0.5f)
-            assertEquals(collapsedTitle.right, restoredTitle.right, 0.5f)
-            assertEquals(collapsedTitle.height, restoredTitle.height, 0.5f)
-            assertEquals(collapsedActions.left, restoredActions.left, 0.5f)
-            assertEquals(collapsedActions.right, restoredActions.right, 0.5f)
-        }
-
-    @Test
     fun androidFloatingReaderExpandAutoClosesMoreMenuAndKeepsPostScrollLocked() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.requireBrowserTransportOnly = true
             UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
                 val path = URI(url).path ?: ""

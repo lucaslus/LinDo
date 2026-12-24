@@ -34,7 +34,7 @@ import {
   HARMONY_LIST_FRICTION,
   HARMONY_REFRESH_OFFSET_VP,
   HARMONY_REFRESH_PULL_DOWN_RATIO
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import {
   ChatDisplaySpan,
   ChatFormatBar,
@@ -137,6 +137,15 @@ struct ChatMessageText {
     }
   }
 
+  handleEmojiVisibilityChanged(visible: boolean): void {
+    if (!visible && this.emojiRequests.size > 0) {
+      this.resumeEmojis = true;
+      this.cancelEmojiRequests();
+    } else if (visible && this.resumeEmojis) {
+      this.loadEmojis();
+    }
+  }
+
   build() {
     Text() {
       ForEach(this.spans, (sp: ChatDisplaySpan) => {
@@ -171,12 +180,7 @@ struct ChatMessageText {
       }, (_sp: ChatDisplaySpan, idx: number) => this.generation.toString() + '_' + idx.toString())
     }
     .onVisibleAreaChange([0], (visible: boolean) => {
-      if (!visible && this.emojiRequests.size > 0) {
-        this.resumeEmojis = true;
-        this.cancelEmojiRequests();
-      } else if (visible && this.resumeEmojis) {
-        this.loadEmojis();
-      }
+      this.handleEmojiVisibilityChanged(visible);
     })
     .lineHeight(this.lineVp)
     .maxLines(this.singleLine ? 1 : undefined)

@@ -5,8 +5,17 @@
 // Log tag:        [ui.root_dialogs]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.dialogs
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.profile.*
+import do_.linux.lindo.ui.search.*
+import do_.linux.lindo.ui.state.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.network.ForumConnectionStage
@@ -86,10 +95,10 @@ import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.UserActivityItem
 import do_.linux.lindo.core.model.UserFullProfileSummary
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.compose.*
@@ -555,7 +564,6 @@ internal fun LinDoRootThemeShell(
     requestGuestLogin: (String, String) -> Unit,
     guestReturn: GuestReturn,
     featureOpen: (NativeFeature) -> Unit,
-    macTitleBarInset: Dp,
     scaledDensity: Density,
     materialScheme: androidx.compose.material3.ColorScheme,
     appTypography: androidx.compose.material3.Typography,
@@ -589,7 +597,6 @@ internal fun LinDoRootThemeShell(
         LocalGuestReturn provides guestReturn,
         LocalFeatureOpen provides rememberUpdatedFeatureOpen(featureOpen),
         androidx.compose.ui.platform.LocalUriHandler provides featureUriHandler(featureOpen),
-        LocalMacTitleBarInset provides macTitleBarInset,
         LocalDensity provides scaledDensity
     ) {
         MaterialTheme(
@@ -597,18 +604,11 @@ internal fun LinDoRootThemeShell(
             shapes = if (palette.isLightweight) lightweightSharpShapes else MaterialTheme.shapes,
             typography = appTypography
         ) {
-            val desktopIndication = remember(palette.isDark, palette.inkPrimary, palette.brandGold) {
-                platformIndicationOverride(palette.isDark, palette.inkPrimary, palette.brandGold)
-            }
-            CompositionLocalProvider(
-                *(if (desktopIndication != null) arrayOf(androidx.compose.foundation.LocalIndication provides desktopIndication) else emptyArray())
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = palette.canvas,
-                    content = content
-                )
-            }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = palette.canvas,
+                content = content
+            )
         }
     }
 }
@@ -641,31 +641,25 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
     val horizontalCutoutMod = Modifier.windowInsetsPadding(
         WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     )
-    val placeBottomStartOnAndroid = isAndroidRuntime && (useWide || mobileShowingDetail)
+    val placeBottomStartOnAndroid = useWide || mobileShowingDetail
     val verifyPillAlign = if (placeBottomStartOnAndroid) Alignment.BottomStart else Alignment.BottomEnd
-    val verifyPillMod = when {
-        placeBottomStartOnAndroid -> {
-            val bottomPad = if (useWide) {
-                dockClearanceBottom
-            } else {
-                sysNavBottom + 14.dp
-            }
-            Modifier
-                .align(verifyPillAlign)
-                .then(horizontalCutoutMod)
-                .imePadding()
-                .padding(start = 14.dp, bottom = bottomPad)
+    val verifyPillMod = if (placeBottomStartOnAndroid) {
+        val bottomPad = if (useWide) {
+            dockClearanceBottom
+        } else {
+            sysNavBottom + 14.dp
         }
-        isAndroidRuntime -> Modifier
+        Modifier
+            .align(verifyPillAlign)
+            .then(horizontalCutoutMod)
+            .imePadding()
+            .padding(start = 14.dp, bottom = bottomPad)
+    } else {
+        Modifier
             .align(verifyPillAlign)
             .then(horizontalCutoutMod)
             .imePadding()
             .padding(end = 16.dp, bottom = dockClearanceBottom)
-        else -> Modifier
-            .align(verifyPillAlign)
-            .then(if (useWide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
-            .imePadding()
-            .padding(bottom = if (useWide) 24.dp else FloatingNavClearance, end = 16.dp)
     }
     if (showVerificationStatus) {
         Row(
@@ -807,20 +801,19 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                 }
             },
             onDismiss = {
-                val currentCf = do_.linux.lindo.core.network.CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                val currentCf = do_.linux.lindo.core.cf.CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
                 do_.linux.lindo.core.network.NetworkPolicyEngine.dismissReadingSyncVerifyHint(currentCf)
             }
         )
     }
 
     overlays.verificationFeedbackNotice?.let { noticeText ->
-        val toastBottom = if (!isAndroidRuntime && useWide) 28.dp else dockClearanceBottom
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .then(horizontalCutoutMod)
                 .imePadding()
-                .padding(bottom = toastBottom, start = 20.dp, end = 20.dp)
+                .padding(bottom = dockClearanceBottom, start = 20.dp, end = 20.dp)
                 .shadow(
                     elevation = 8.dp,
                     shape = CircleShape,
@@ -842,13 +835,12 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
     }
 
     if (activeExpiredUser != null) {
-        val expiredBottom = if (!isAndroidRuntime && useWide) 24.dp else dockClearanceBottom
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .then(horizontalCutoutMod)
                 .imePadding()
-                .padding(bottom = expiredBottom, start = 20.dp, end = 20.dp)
+                .padding(bottom = dockClearanceBottom, start = 20.dp, end = 20.dp)
                 .shadow(
                     elevation = if (palette.isDark) 8.dp else 6.dp,
                     shape = CircleShape,
@@ -958,14 +950,12 @@ internal fun LinDoSecondaryBrowseSheets(
     currentUser: AuthenticatedUserProfile?,
     onFullUserProfileChange: (UserFullProfileSummary?) -> Unit,
     onLiveUnreadNotificationCountChange: (Int) -> Unit,
-    desktopProfileSubSheetStartPad: Dp,
     isWideLayout: Boolean,
     wideSplitEnabled: Boolean,
     isFeedPaneCollapsed: Boolean,
     isReaderPaneCollapsed: Boolean,
     onReaderPaneCollapseChange: (Boolean) -> Unit,
     onReaderClosedChange: (Boolean) -> Unit,
-    macTitleBarInset: Dp,
     splitFraction: Float,
     knownTopics: List<TopicSummary>,
     isAuthorized: Boolean,
@@ -1067,8 +1057,7 @@ internal fun LinDoSecondaryBrowseSheets(
                 onSelectTopic = { tid, title ->
                     overlays.showMyTopicsSheet = false
                     onOpenTopicById(tid, title, 1, false, MobileDetailReturnSheet.MyTopics, false, null)
-                },
-                modifier = Modifier.padding(start = desktopProfileSubSheetStartPad)
+                }
             )
         }
     }
@@ -1076,7 +1065,7 @@ internal fun LinDoSecondaryBrowseSheets(
     if (overlays.showActivitiesSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Activities) {
         val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
         val browse = remember(listSession, searchOwner, uname) { ActivityList(overlays.activitiesInitialTab) }
-        if (overlays.showActivitiesSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+        if (overlays.showActivitiesSheet) Box(Modifier.fillMaxSize()) {
             UserActivitiesSheet(
                 browse = browse,
                 username = uname,
@@ -1092,7 +1081,7 @@ internal fun LinDoSecondaryBrowseSheets(
     if (overlays.showBookmarksSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Bookmarks) {
         val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
         val browse = remember(listSession, searchOwner, uname) { MobilePage<UserActivityItem>() }
-        if (overlays.showBookmarksSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+        if (overlays.showBookmarksSheet) Box(Modifier.fillMaxSize()) {
             UserBookmarksSheet(
                 browse = browse,
                 username = uname,
@@ -1126,7 +1115,6 @@ internal fun LinDoSecondaryBrowseSheets(
                 )
             },
             isWideLayout = wideAnchorLeftPane,
-            macTitleBarInset = macTitleBarInset,
             splitFraction = splitFraction,
             isReaderPaneCollapsed = isReaderPaneCollapsed,
             knownTopics = knownTopics
@@ -1135,7 +1123,7 @@ internal fun LinDoSecondaryBrowseSheets(
 
     if (overlays.showReadHistorySheet || mobileDetailReturnSheet == MobileDetailReturnSheet.ReadHistory) {
         val browse = remember(listSession, searchOwner) { HistoryList() }
-        if (overlays.showReadHistorySheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+        if (overlays.showReadHistorySheet) Box(Modifier.fillMaxSize()) {
             UserReadHistorySheet(
                 browse = browse,
                 onDismiss = { overlays.showReadHistorySheet = false },
@@ -1149,7 +1137,7 @@ internal fun LinDoSecondaryBrowseSheets(
 
     if (overlays.showCloudDraftsSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.CloudDrafts) {
         val browse = remember(listSession, searchOwner) { LazyListState() }
-        if (overlays.showCloudDraftsSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+        if (overlays.showCloudDraftsSheet) Box(Modifier.fillMaxSize()) {
             UserCloudDraftsSheet(
                 listState = browse,
                 onDismiss = { overlays.showCloudDraftsSheet = false },
@@ -1211,7 +1199,7 @@ internal fun LinDoSecondaryBrowseSheets(
     if (overlays.showFollowSheet || mobileDetailReturnSheet == MobileDetailReturnSheet.Follow) {
         val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
         val browse = remember(listSession, searchOwner, uname) { FollowList() }
-        if (overlays.showFollowSheet) Box(Modifier.fillMaxSize().padding(start = desktopProfileSubSheetStartPad)) {
+        if (overlays.showFollowSheet) Box(Modifier.fillMaxSize()) {
             UserFollowNetworkSheet(
                 browse = browse,
                 username = uname,

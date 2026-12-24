@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -475,96 +478,94 @@ internal fun NavigationInteractionSettingsSection() {
         CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
     }
 
-    if (isAndroidRuntime) {
-        SettingsToggleRow(
-            icon = LinDoIcons.Globe,
-            title = "内置浏览器打开外链",
-            checked = prefs.openExternalLinksInAppTab,
-            info = "点击外部网页链接时使用系统安全内置标签页打开，无需跳出应用，也不会共享客户端登录凭据。"
-        ) {
-            CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
-        }
-        SettingsToggleRow(
-            icon = LinDoIcons.Lock,
-            title = "锁定手机竖屏浏览",
-            checked = prefs.lockPhonePortrait,
-            info = "侧躺刷帖时保持竖屏显示不自动旋转；平板与折叠屏展开状态下自动豁免。"
-        ) {
-            CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
-        }
-        if (PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting) {
-            val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
-            var appLinkInfoOpen by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth()) {
+    SettingsToggleRow(
+        icon = LinDoIcons.Globe,
+        title = "内置浏览器打开外链",
+        checked = prefs.openExternalLinksInAppTab,
+        info = "点击外部网页链接时使用系统安全内置标签页打开，无需跳出应用，也不会共享客户端登录凭据。"
+    ) {
+        CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.Lock,
+        title = "锁定手机竖屏浏览",
+        checked = prefs.lockPhonePortrait,
+        info = "侧躺刷帖时保持竖屏显示不自动旋转；平板与折叠屏展开状态下自动豁免。"
+    ) {
+        CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
+    }
+    if (PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting) {
+        val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+        var appLinkInfoOpen by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("customization_default_open_links_row")
+                    .clickable(role = Role.Button) {
+                        PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
+                    }
+                    .heightIn(min = LinDoTokens.SettingRowHeight)
+                    .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(LinDoIcons.Link, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+                Spacer(Modifier.width(6.dp))
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag("customization_default_open_links_row")
-                        .clickable(role = Role.Button) {
-                            PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
-                        }
-                        .heightIn(min = LinDoTokens.SettingRowHeight)
-                        .padding(horizontal = LinDoTokens.PageHorizontalPadding),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(LinDoIcons.Link, null, Modifier.size(20.dp), tint = palette.inkSecondary)
-                    Spacer(Modifier.width(6.dp))
-                    Row(
-                        Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                    Text("默认打开站内链接", fontSize = 15.sp, color = palette.inkPrimary)
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (appLinkInfoOpen) palette.activeChipBg else Color.Transparent)
+                            .clickable(role = Role.Button) { appLinkInfoOpen = !appLinkInfoOpen }
+                            .semantics { contentDescription = "查看「默认打开站内链接」说明" },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("默认打开站内链接", fontSize = 15.sp, color = palette.inkPrimary)
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (appLinkInfoOpen) palette.activeChipBg else Color.Transparent)
-                                .clickable(role = Role.Button) { appLinkInfoOpen = !appLinkInfoOpen }
-                                .semantics { contentDescription = "查看「默认打开站内链接」说明" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                LinDoIcons.InfoCircle,
-                                null,
-                                Modifier.size(14.dp),
-                                tint = if (appLinkInfoOpen) palette.activeChipText else palette.inkTertiary
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (defaultOpenEnabled) "已开启" else "去开启",
-                        fontSize = 13.sp,
-                        fontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText
-                    )
-                    Icon(
-                        LinDoIcons.ChevronRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = palette.inkTertiary
-                    )
-                }
-                if (appLinkInfoOpen) {
-                    Text(
-                        text = "在系统设置中勾选关联 linux.do 域名后，点击外部聊天或浏览器里的分享链接即可直接拉起 Lindo。",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = palette.inkSecondary,
-                        modifier = Modifier.padding(
-                            start = 50.dp,
-                            end = LinDoTokens.PageHorizontalPadding,
-                            bottom = 10.dp
+                        Icon(
+                            LinDoIcons.InfoCircle,
+                            null,
+                            Modifier.size(14.dp),
+                            tint = if (appLinkInfoOpen) palette.activeChipText else palette.inkTertiary
                         )
-                    )
+                    }
                 }
-                androidx.compose.material3.HorizontalDivider(
-                    modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
-                    thickness = 0.5.dp,
-                    color = palette.hairline
+                Text(
+                    text = if (defaultOpenEnabled) "已开启" else "去开启",
+                    fontSize = 13.sp,
+                    fontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText
+                )
+                Icon(
+                    LinDoIcons.ChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = palette.inkTertiary
                 )
             }
+            if (appLinkInfoOpen) {
+                Text(
+                    text = "在系统设置中勾选关联 linux.do 域名后，点击外部聊天或浏览器里的分享链接即可直接拉起 Lindo。",
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.inkSecondary,
+                    modifier = Modifier.padding(
+                        start = 50.dp,
+                        end = LinDoTokens.PageHorizontalPadding,
+                        bottom = 10.dp
+                    )
+                )
+            }
+            androidx.compose.material3.HorizontalDivider(
+                modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp,
+                color = palette.hairline
+            )
         }
     }
 

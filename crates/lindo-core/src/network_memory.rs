@@ -1,10 +1,13 @@
-//! Local routing evidence. Never persist a network name, address, account or proxy.
+//! Local routing evidence (thin disk-file persistence adapter over canonical `net::network_history::NetworkHistoryCore`).
+//! Never persist a network name, address, account or proxy.
+use crate::net::network_history::{NetworkHistoryCore, NetworkHistoryEntryRecord};
+use crate::unified_net_guard::NETWORK_HISTORY_MAX_ENTRIES as LIMIT;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
-const TTL: u64 = 86400;
-const LIMIT: usize = 16;
+#[cfg(test)]
+const TTL: u64 = (crate::unified_net_guard::NETWORK_HISTORY_TTL_MS / 1_000) as u64;
 
 /// Both the route cache and the startup cookie migration must see the same packaged build.
 /// The macOS preview pipeline overrides CFBundleVersion even when the short version is unchanged.
@@ -38,69 +41,110 @@ struct Entry {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct History {
-    #[serde(skip)]
-    file: PathBuf,
+struct DiskHistory {
     // Required on disk. An unversioned file belongs to the previous routing policy.
     app_version: String,
     salt: [u8; 32],
     entries: Vec<Entry>,
 }
 
+pub(super) struct History {
+    file: PathBuf,
+    app_version: String,
+    salt: [u8; 32],
+    core: NetworkHistoryCore,
+}
+
 impl History {
+    #[inline]
+    fn secs_to_ms(secs: u64) -> i64 {
+        (secs.min((i64::MAX / 1_000) as u64) as i64).saturating_mul(1_000)
+    }
+
     pub fn load(file: PathBuf, at: u64) -> Self {
         Self::load_for_build(file, at, build_id())
     }
+
     fn load_for_build(file: PathBuf, at: u64, version: String) -> Self {
-        let loaded = fs::metadata(&file).ok().filter(|m| m.len() < 16384)
+        let loaded = fs::metadata(&file)
+            .ok()
+            .filter(|m| m.len() < 16384)
             .and_then(|_| fs::read(&file).ok())
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<DiskHistory>(&bytes).ok())
             .filter(|h| h.app_version == version && h.entries.len() <= LIMIT && h.salt != [0; 32]);
-        let mut h = loaded.unwrap_or_else(|| Self {
-            file: PathBuf::new(), app_version: version,
-            salt: rand::random(), entries: Vec::new(),
-        });
-        h.file = file;
-        h.prune(at);
-        h
+        let (app_version, salt, raw_entries) = match loaded {
+            Some(h) => (
+                h.app_version,
+                h.salt,
+                h.entries
+                    .into_iter()
+                    .map(|e| NetworkHistoryEntryRecord {
+                        key: e.key.to_ascii_lowercase(),
+                        fake: e.fake,
+                        observed: Self::secs_to_ms(e.observed),
+                        ech_success: e.ech_success,
+                    })
+                    .collect(),
+            ),
+            None => (version, rand::random(), Vec::new()),
+        };
+        let core = NetworkHistoryCore::from_entries(raw_entries, Self::secs_to_ms(at));
+        Self {
+            file,
+            app_version,
+            salt,
+            core,
+        }
     }
-    fn prune(&mut self, at: u64) {
-        self.entries.retain(|e| e.key.len() == 64 && e.key.bytes().all(|c| c.is_ascii_hexdigit())
-            && at.checked_sub(e.observed).is_some_and(|age| age < TTL));
-    }
+
     pub fn key(&self, identity: &str) -> String {
         format!("{:x}", Sha256::new().chain_update(self.salt).chain_update(identity).finalize())
     }
+
     pub fn hint(&self, key: &str, at: u64) -> bool {
-        self.entries.iter().any(|e| e.key == key && e.fake &&
-            at.checked_sub(e.observed).is_some_and(|age| age < TTL))
+        self.core.hint(key, Self::secs_to_ms(at))
     }
+
     pub fn record(&mut self, key: &str, fake: bool, at: u64) {
-        self.prune(at);
-        let old = self.entries.iter().find(|e| e.key == key && e.fake == fake);
-        if old.is_some_and(|e| at.saturating_sub(e.observed) < 60) { return; }
-        let ech_success = old.and_then(|e| e.ech_success);
-        self.entries.retain(|e| e.key != key);
-        self.entries.insert(0, Entry {key:key.into(), fake, observed:at, ech_success});
-        self.entries.truncate(LIMIT);
-        self.persist();
-    }
-    pub fn success(&mut self, key: &str, ech: bool, at: u64) {
-        self.prune(at);
-        if let Some(e) = self.entries.iter_mut().find(|e| e.key == key && e.ech_success != Some(ech)) {
-            e.ech_success = Some(ech);
+        if self.core.record(key, fake, Self::secs_to_ms(at)) {
             self.persist();
         }
     }
+
+    pub fn success(&mut self, key: &str, ech: bool, at: u64) {
+        if self.core.success(key, ech, Self::secs_to_ms(at)) {
+            self.persist();
+        }
+    }
+
+    fn to_disk(&self) -> DiskHistory {
+        DiskHistory {
+            app_version: self.app_version.clone(),
+            salt: self.salt,
+            entries: self
+                .core
+                .entries()
+                .iter()
+                .map(|e| Entry {
+                    key: e.key.clone(),
+                    fake: e.fake,
+                    observed: (e.observed.max(0) / 1_000) as u64,
+                    ech_success: e.ech_success,
+                })
+                .collect(),
+        }
+    }
+
     fn persist(&self) {
-        let Ok(data) = serde_json::to_vec(self) else { return };
+        let Ok(data) = serde_json::to_vec(&self.to_disk()) else { return };
         let tmp = self.file.with_extension("tmp");
         if fs::write(&tmp, data).is_err() || fs::rename(&tmp, &self.file).is_err() {
             let _ = fs::remove_file(tmp);
         }
     }
+
     pub fn clear(&mut self) -> std::io::Result<()> {
-        self.entries.clear();
+        self.core.clear();
         self.salt = rand::random();
         match fs::remove_file(&self.file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -172,19 +216,19 @@ mod tests {
         let key = history.key("network");
         history.record(&key, true, 100);
         history.success(&key, true, 101);
-        let mut old = serde_json::to_value(&history).unwrap();
+        let mut old = serde_json::to_value(&history.to_disk()).unwrap();
         old.as_object_mut().unwrap().remove("app_version");
         let mut previous = old.clone();
         previous["app_version"] = "previous".into();
         for old in [old, previous] {
             fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
             let mut upgraded = History::load(file.clone(), 102);
-            assert!(upgraded.entries.is_empty());
+            assert!(upgraded.core.entries().is_empty());
             assert!(!upgraded.hint(&key, 102));
             upgraded.record(&upgraded.key("network"), true, 103);
             let restarted = History::load(file.clone(), 104);
             assert!(restarted.hint(&restarted.key("network"), 104));
-            assert_eq!(restarted.entries[0].ech_success, None);
+            assert_eq!(restarted.core.entries()[0].ech_success, None);
         }
         fs::remove_dir_all(dir).unwrap();
     }
@@ -230,7 +274,7 @@ mod tests {
         let mut restored = History::load(file.clone(), 111);
         assert_eq!(restored.key("fixture-home-dns1"), key);
         assert!(restored.hint(&key, 111));
-        assert_eq!(restored.entries[0].ech_success, Some(false));
+        assert_eq!(restored.core.entries()[0].ech_success, Some(false));
         assert!(!restored.hint(&restored.key("fixture-home-dns2"), 111));
         assert!(!restored.hint(&key, 99));
         assert!(!restored.hint(&key, 100 + TTL));
@@ -240,12 +284,12 @@ mod tests {
             restored.record(&restored.key(&format!("fixture-{i}")), true, 120 + i);
         }
         let mut restarted = History::load(file.clone(), 150);
-        assert_eq!(restarted.entries.len(), 16);
+        assert_eq!(restarted.core.entries().len(), 16);
         assert!(!restarted.hint(&restarted.key("fixture-0"), 150));
         restarted.clear().unwrap();
-        assert!(History::load(file.clone(), 151).entries.is_empty());
+        assert!(History::load(file.clone(), 151).core.entries().is_empty());
         std::fs::write(&file, "{truncated").unwrap();
-        assert!(History::load(file, 151).entries.is_empty());
+        assert!(History::load(file, 151).core.entries().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

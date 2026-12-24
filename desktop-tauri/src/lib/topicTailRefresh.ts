@@ -1,26 +1,5 @@
 import type { PostItemModel, TopicDetailModel } from "./types";
 
-/**
- * 提取远端尾部 `post_ids` 中尚未加载的新楼层 ID（去重保序，最多单批 20 条）。
- */
-export function computeTailNewPostIds(
-  loadedPosts: readonly PostItemModel[],
-  candidatePostIds: readonly number[],
-  batchLimit = 20
-): number[] {
-  const loadedIds = new Set(loadedPosts.map((p) => p.id));
-  const out: number[] = [];
-  const seen = new Set<number>();
-  for (const id of candidatePostIds) {
-    if (!Number.isFinite(id) || id <= 0) continue;
-    if (loadedIds.has(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-    if (out.length >= batchLimit) break;
-  }
-  return out;
-}
-
 export interface TailRefreshMergeOptions {
   onlyOpFilter: boolean;
 }

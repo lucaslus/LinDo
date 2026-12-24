@@ -6,37 +6,18 @@
 // Targeted test:  node scripts/test-harmony-regressions.cjs
 
 import { asRecord, readStr } from '../../model/LinuxDoModels';
-import { LindoCoreSyncDispatcher } from '../LindoCoreBridge';
 import { DiscourseCallResult, LindoDiscourseClient } from '../LindoDiscourseClient';
 import { ArkWebApiBridge } from '../ArkWebApiBridge';
 import { NetworkPolicyEngine } from '../NetworkPolicyEngine';
 
 export class UploadShortUrlResolver {
   private static readonly MAX_SHORT_URL_CACHE: number = 400;
-  private static readonly SHORT_UPLOAD_PATH_RE: RegExp =
-    /^https?:\/\/(?:www\.)?linux\.do\/uploads\/short-url\/([A-Za-z0-9_.-]+)(?:[?#].*)?$/i;
-  private static readonly SHORT_UPLOAD_TOKEN_RE: RegExp = /^[A-Za-z0-9_.-]+$/;
 
   private static uploadShortUrlCache: Map<string, string> = new Map<string, string>();
   private static inFlightShortUrlLookups: Map<string, Promise<string>> = new Map<string, Promise<string>>();
 
   static normalizeShortUploadKey(rawUrl: string): string {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return LindoDiscourseClient.normalizeShortUploadKey(rawUrl);
-    }
-    const trimmed: string = rawUrl.trim();
-    if (trimmed.length === 0) {
-      return '';
-    }
-    if (trimmed.toLowerCase().startsWith('upload://')) {
-      const cleanToken: string = trimmed.slice('upload://'.length).replace(/^\/+/, '').split('?')[0].split('#')[0];
-      return UploadShortUrlResolver.SHORT_UPLOAD_TOKEN_RE.test(cleanToken) ? ('upload://' + cleanToken) : '';
-    }
-    const m: RegExpExecArray | null = UploadShortUrlResolver.SHORT_UPLOAD_PATH_RE.exec(trimmed);
-    if (m === null) {
-      return '';
-    }
-    return 'upload://' + (m[1] ?? '');
+    return LindoDiscourseClient.normalizeShortUploadKey(rawUrl);
   }
 
   private static putBounded(shortKey: string, fullUrl: string): void {

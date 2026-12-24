@@ -22,12 +22,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { HomeFeedPane } from "../components/HomeFeedPane";
-import {
-  clearBrowseTagSearchCache,
-  normalizeBrowseTagInput,
-  searchBrowseTags,
-  type BrowseTagSuggestion,
-} from "../lib/api";
+import { clearLocalCachesInRust } from "../lib/bootstrap";
+import { normalizeBrowseTagInput, searchBrowseTags, type BrowseTagSuggestion } from "../lib/search/api";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -164,10 +160,12 @@ function renderHomeFeed(overrides: {
 }
 
 describe("GitHub Issue #8: Desktop tag browsing & editing UX", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.useRealTimers();
     invokeMock.mockReset();
-    clearBrowseTagSearchCache();
+    invokeMock.mockResolvedValue({ freedBytes: 0, clearedEntries: 0 });
+    await clearLocalCachesInRust();
+    invokeMock.mockReset();
     (globalThis as any).IntersectionObserver = class {
       observe() {}
       unobserve() {}
@@ -175,10 +173,11 @@ describe("GitHub Issue #8: Desktop tag browsing & editing UX", () => {
     };
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     unmountActive();
     vi.useRealTimers();
-    clearBrowseTagSearchCache();
+    invokeMock.mockResolvedValue({ freedBytes: 0, clearedEntries: 0 });
+    await clearLocalCachesInRust();
   });
 
   it("normalizes tag input by stripping surrounding whitespace and leading # while preserving inner #", () => {

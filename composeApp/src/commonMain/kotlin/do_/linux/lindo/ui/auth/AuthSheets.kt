@@ -5,8 +5,13 @@
 // Log tag:        [ui.auth_sheets]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.auth
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,10 +68,10 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CloudDraftItem
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.discourse.CloudDraftItem
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.render.InlineReplyPreview
 import do_.linux.lindo.ui.components.LinDoIcons
@@ -152,7 +157,7 @@ internal fun SiteVerificationSheet(
     onOpenBrowserVerify: () -> Unit,
     onRetryVerified: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onCloseQuietly: () -> Unit = onDismiss
+    onCloseQuietly: () -> Unit = {}
 ) {
     val getRestoreVersion by rememberUpdatedState(restoreVersionProvider)
     val verified by rememberUpdatedState(onRetryVerified)

@@ -162,9 +162,9 @@ class DirectChatUnreadTest {
         state.channels = listOf(row, ChatChannel(2, "Bob", true, 1),
             ChatChannel(3, "Muted", true, 8, muted = true), ChatChannel(4, "Public", false, 99))
         assertEquals(5, state.directUnreadCount)
-        assertEquals(7, do_.linux.lindo.ui.messageBadgeTotal(2, state.directUnreadCount))
+        assertEquals(7, do_.linux.lindo.ui.home.messageBadgeTotal(2, state.directUnreadCount))
         state.confirmRead(row, 1, 12)
-        assertEquals(2, do_.linux.lindo.ui.messageBadgeTotal(0, state.directUnreadCount))
+        assertEquals(2, do_.linux.lindo.ui.home.messageBadgeTotal(0, state.directUnreadCount))
         assertEquals(0, do_.linux.lindo.ui.CommunityPanelState("other").directUnreadCount)
     }
 

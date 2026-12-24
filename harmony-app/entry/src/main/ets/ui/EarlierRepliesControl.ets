@@ -1,5 +1,5 @@
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { LinDoWaveDots } from './LinDoMascot';
 
 /**

@@ -42,7 +42,7 @@ import {
   BackNavigationBridge,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import {
   DEFAULT_LIGHT_PALETTE,
   LinDoPalette,
@@ -59,7 +59,7 @@ import {
   ComposerTagPickerSheet,
   ComposerToolsSheet
 } from '../ui/ComposerPickers';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from './LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { LinDoEmptyState, LinDoLoadingIndicator, LinDoMascot } from '../ui/LinDoMascot';
 import { EchImage } from './EchImage';

@@ -26,11 +26,9 @@
   --headline-tracking: 0.005em;
 
   --canvas: #161a23;
-  --grouped-canvas: #161a23;
   --card-surface: #161a23;
   --feed-surface: #11141b;
   --selected-card-bg: #1c212e;
-  --selected-card-border: rgba(252, 211, 77, 0.22);
   --subtle-surface: #1b202b;
   --code-bg: #1b202b;
   --nav-bar-surface: #0c0e13;

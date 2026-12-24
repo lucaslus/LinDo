@@ -129,8 +129,6 @@ const ECC_FORMAT_BITS: Record<QrEccLevel, number> = {
   H: 0b10,
 };
 
-const FORMAT_BITS_TO_ECC: readonly QrEccLevel[] = ["M", "L", "H", "Q"];
-
 const ECC_CODEWORDS_PER_BLOCK: Record<QrEccLevel, readonly number[]> = {
   L: [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28],
   M: [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26],

@@ -9,18 +9,45 @@ import {
 registerDiagMemoryCollector
 } from "../diagnostics";
 import { LindoDiscourseClient } from "../LindoDiscourseClient";
-import { stripHtmlTags, TOPIC_DETAIL_CACHE_MAX, TOPIC_DETAIL_CACHE_TTL_MS } from "../mappers/discourseMappers";
-import { invalidateNotificationShortCache } from "../notifications/api";
+import {
+  registerManualRetryListener,
+  registerSessionResetListener,
+  registerVerifySuccessListener,
+} from "../session/desktopSessionContext";
 import { clearTopicPositions } from "../topicResume";
-import { cardReads } from "../topics/api";
 import type {
 CategoryMeta,
-ConnectTrustLevelReport,
 GrantedBadge,
 LocalHistoryItem,
 TopicDetailModel,
 TopicSummary
 } from "../types";
+
+export const TOPIC_DETAIL_CACHE_TTL_MS = 90_000;
+export const TOPIC_DETAIL_CACHE_MAX = 16;
+
+const cacheInvalidators = new Set<() => void>();
+const localCacheCleaners = new Set<() => void>();
+
+export function registerCacheInvalidator(listener: () => void): () => void {
+  cacheInvalidators.add(listener);
+  return () => { cacheInvalidators.delete(listener); };
+}
+
+export function registerLocalCacheCleaner(listener: () => void): () => void {
+  localCacheCleaners.add(listener);
+  return () => { localCacheCleaners.delete(listener); };
+}
+
+export function runLocalCacheCleaners(): void {
+  for (const cleaner of localCacheCleaners) {
+    try {
+      cleaner();
+    } catch {
+      // isolate cache cleaner errors so remaining cleaners always run
+    }
+  }
+}
 
 const CANONICAL_TOP_CATEGORIES: CategoryMeta[] = [
   { id: 4, name: "开发调优", displayName: "开发调优", slug: "develop", colorHex: "32C3C3", description: "软件开发与开源实践", readRestricted: false, icon: "code", canCreateTopic: true },
@@ -128,8 +155,11 @@ function hasNonAscii(s: string): boolean {
   return false;
 }
 
-function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermissions: boolean): CategoryMeta[] {
-  if (!Array.isArray(rawCategories) || rawCategories.length === 0) {
+function mergeCategoriesFromTypedArray(
+  typedCategories: Array<Record<string, unknown>>,
+  hasFullSitePermissions: boolean
+): CategoryMeta[] {
+  if (!Array.isArray(typedCategories) || typedCategories.length === 0) {
     return categoryCatalog;
   }
 
@@ -143,17 +173,17 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
     subById.set(subDef.id, { ...subDef });
   }
 
-  const rawById = new Map<number, any>();
-  for (const item of rawCategories) {
+  const rawById = new Map<number, Record<string, unknown>>();
+  for (const item of typedCategories) {
     if (!item || typeof item !== "object") continue;
     const id = Number(item.id || 0);
     if (id <= 0) continue;
     rawById.set(id, item);
-    if (Array.isArray(item.subcategory_list)) {
-      for (const sub of item.subcategory_list) {
+    if (Array.isArray(item.subcategories)) {
+      for (const sub of item.subcategories as Array<Record<string, unknown>>) {
         const sid = Number(sub?.id || 0);
         if (sid > 0 && !rawById.has(sid)) {
-          rawById.set(sid, { ...sub, parent_category_id: sub.parent_category_id ?? id });
+          rawById.set(sid, { ...sub, parentCategoryId: sub.parentCategoryId ?? id });
         }
       }
     }
@@ -161,7 +191,7 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
 
   interface PendingSub {
     id: number;
-    cObj: any;
+    cObj: Record<string, unknown>;
     preferredName: string;
     slug: string;
     rawParentId: number | null;
@@ -172,11 +202,12 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
   const pendingSubs: PendingSub[] = [];
 
   // Pass 1: Top-level categories (prefer canonical Chinese name over ASCII slugs like "Develop")
+  // Note: Rust `map_category_obj` intentionally omits `icon`; Desktop maps category icons by name/slug via `LinDoCategoryBadge`.
   for (const [id, cObj] of rawById.entries()) {
     const rawName = String(cObj.name || "").trim();
     if (!rawName) continue;
     const slug = String(cObj.slug || `cat-${id}`).trim();
-    const rawParentId = cObj.parent_category_id ? Number(cObj.parent_category_id) : null;
+    const rawParentId = cObj.parentCategoryId ? Number(cObj.parentCategoryId) : null;
     const existingTop = topById.get(id);
     const canonicalName = CANONICAL_NAME_BY_ID.get(id);
 
@@ -209,20 +240,18 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
       continue;
     }
 
-    const colorHex = String(cObj.color || existingTop?.colorHex || "32C3C3").replace("#", "").trim();
+    const colorHex = String(cObj.colorHex || existingTop?.colorHex || "32C3C3").replace("#", "").trim();
     const readRestricted =
-      cObj.read_restricted != null ? Boolean(cObj.read_restricted) : Boolean(existingTop?.readRestricted);
-    const desc = stripHtmlTags(String(cObj.description_text || cObj.description_excerpt || existingTop?.description || preferredName)).slice(0, 42);
+      cObj.readRestricted != null ? Boolean(cObj.readRestricted) : Boolean(existingTop?.readRestricted);
+    const desc = String(cObj.description || existingTop?.description || preferredName).trim().slice(0, 42);
     const canCreateTopic =
       cObj.permission != null
         ? Number(cObj.permission) === 1
         : hasFullSitePermissions
           ? false
           : !READ_ONLY_ADMIN_CATEGORY_IDS.has(id);
-    const topicTemplate = cObj.topic_template ? String(cObj.topic_template).trim() : existingTop?.topicTemplate;
+    const topicTemplate = cObj.topicTemplate ? String(cObj.topicTemplate).trim() : existingTop?.topicTemplate;
 
-    // Remove any canonical fallback entry that shares the same Chinese display name under an older hardcoded ID
-    // (prevents duplicate pills like `积分乐园` / `深海幽域` when server category IDs differ from canonical defaults).
     for (const [existingId, existingMeta] of Array.from(topById.entries())) {
       if (existingId !== id && existingMeta.name === preferredName) {
         topById.delete(existingId);
@@ -238,10 +267,10 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
       description: desc,
       readRestricted,
       parentId: null,
-      icon: cObj.icon ? String(cObj.icon) : existingTop?.icon,
+      icon: existingTop?.icon,
       canCreateTopic,
       topicTemplate,
-      topicCount: Number(cObj.topic_count || 0),
+      topicCount: Number(cObj.topicCount || 0),
     });
   }
 
@@ -260,7 +289,7 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
     let guard = 0;
     while (rootParentId !== null && !topById.has(rootParentId) && guard++ < 5) {
       const pRaw = rawById.get(rootParentId);
-      const upper = pRaw?.parent_category_id ? Number(pRaw.parent_category_id) : null;
+      const upper = pRaw?.parentCategoryId ? Number(pRaw.parentCategoryId) : null;
       if (upper && upper !== rootParentId) {
         rootParentId = upper;
       } else if (sub.preferredName.startsWith("网盘资源")) {
@@ -275,19 +304,19 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
       cObj.permission != null
         ? Number(cObj.permission) === 1
         : !READ_ONLY_ADMIN_CATEGORY_IDS.has(id);
-    const topicTemplate = cObj.topic_template ? String(cObj.topic_template).trim() : undefined;
+    const topicTemplate = cObj.topicTemplate ? String(cObj.topicTemplate).trim() : undefined;
 
     if (!rootParentId || rootParentId === id) {
       const existingTop = topById.get(id);
-      const colorHex = String(cObj.color || existingTop?.colorHex || "32C3C3").replace("#", "").trim();
+      const colorHex = String(cObj.colorHex || existingTop?.colorHex || "32C3C3").replace("#", "").trim();
       topById.set(id, {
         id,
         name: sub.preferredName,
         displayName: sub.preferredName,
         slug: sub.slug,
         colorHex,
-        description: stripHtmlTags(String(cObj.description_text || cObj.description_excerpt || sub.preferredName)).slice(0, 42),
-        readRestricted: cObj.read_restricted != null ? Boolean(cObj.read_restricted) : Boolean(sub.detectedLv),
+        description: String(cObj.description || sub.preferredName).trim().slice(0, 42),
+        readRestricted: cObj.readRestricted != null ? Boolean(cObj.readRestricted) : Boolean(sub.detectedLv),
         parentId: null,
         canCreateTopic,
         topicTemplate,
@@ -297,9 +326,9 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
 
     const parentMeta = topById.get(rootParentId);
     const directParentObj = sub.rawParentId ? rawById.get(sub.rawParentId) : null;
-    const rawColor = cObj.color ? String(cObj.color).replace("#", "").trim() : "";
-    const parentColor = directParentObj?.color
-      ? String(directParentObj.color).replace("#", "").trim()
+    const rawColor = cObj.colorHex ? String(cObj.colorHex).replace("#", "").trim() : "";
+    const parentColor = directParentObj?.colorHex
+      ? String(directParentObj.colorHex).replace("#", "").trim()
       : parentMeta?.colorHex;
     const colorHex =
       rawColor && !(parentColor && rawColor.toUpperCase() === "0088CC")
@@ -318,7 +347,7 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
               : sub.preferredName;
 
     const directParentIsTopLevel =
-      sub.rawParentId !== null && !rawById.get(sub.rawParentId)?.parent_category_id;
+      sub.rawParentId !== null && !rawById.get(sub.rawParentId)?.parentCategoryId;
     const serverParentSlug = directParentIsTopLevel
       ? String(directParentObj?.slug || parentMeta?.slug || "").trim() || null
       : null;
@@ -335,17 +364,17 @@ function mergeCategoriesFromRawArray(rawCategories: any[], hasFullSitePermission
       displayName,
       slug: sub.slug,
       colorHex,
-      description: stripHtmlTags(String(cObj.description_text || cObj.description_excerpt || sub.preferredName)).slice(0, 42),
-      readRestricted: cObj.read_restricted != null ? Boolean(cObj.read_restricted) : Boolean(sub.detectedLv),
+      description: String(cObj.description || sub.preferredName).trim().slice(0, 42),
+      readRestricted: cObj.readRestricted != null ? Boolean(cObj.readRestricted) : Boolean(sub.detectedLv),
       parentId: rootParentId,
       parentSlug: serverParentSlug,
       hasServerParent: directParentIsTopLevel,
       subLabel: computedSubLabel,
       trustLevel: sub.detectedLv,
-      icon: cObj.icon ? String(cObj.icon) : parentMeta?.icon,
+      icon: parentMeta?.icon,
       canCreateTopic,
       topicTemplate: topicTemplate || parentMeta?.topicTemplate,
-      topicCount: Number(cObj.topic_count || 0),
+      topicCount: Number(cObj.topicCount || 0),
     });
   }
 
@@ -395,18 +424,9 @@ export async function fetchSiteCategories(force = false, owner = categoriesOwner
       if (typeof res?.canCreateTag === "boolean") {
         siteCanCreateTag = res.canCreateTag;
       }
-      const rawRoot = res?.rawRoot as any;
-      if (res?.source === "site" && Array.isArray(rawRoot?.categories) && rawRoot.categories.length > 0) {
-        categoryCatalog = mergeCategoriesFromRawArray(rawRoot.categories, true);
-        lastCategoriesFetchedAt = Date.now();
-        return categoryCatalog;
-      }
-      const rawList: any[] =
-        (Array.isArray(rawRoot?.category_list?.categories) && rawRoot.category_list.categories) ||
-        (Array.isArray(rawRoot?.categories) && rawRoot.categories) ||
-        [];
-      if (rawList.length > 0) {
-        categoryCatalog = mergeCategoriesFromRawArray(rawList, res?.source === "site");
+      const typedCategories = Array.isArray(res?.categories) ? res.categories : [];
+      if (typedCategories.length > 0) {
+        categoryCatalog = mergeCategoriesFromTypedArray(typedCategories, res?.source === "site");
         lastCategoriesFetchedAt = Date.now();
       }
     } catch {
@@ -438,12 +458,26 @@ export const SHORT_LIST_CACHE_TTL_MS = 12000;
 export const shortFeedCache = new Map<string, { ts: number; data: { topics: TopicSummary[]; hasMore: boolean } }>();
 
 export function clearTopicDetailCache(): void {
-  cardReads.clear();
   topicDetailMemoryCache.clear();
   shortFeedCache.clear();
-  invalidateNotificationShortCache();
+  for (const invalidate of cacheInvalidators) invalidate();
   LindoDiscourseClient.clearInflightReads();
 }
+
+registerManualRetryListener(() => {
+  shortFeedCache.clear();
+});
+
+registerVerifySuccessListener((login) => {
+  if (login) {
+    topicDetailMemoryCache.clear();
+  }
+  shortFeedCache.clear();
+});
+
+registerSessionResetListener(() => {
+  clearTopicDetailCache();
+});
 
 export function getCachedTopicDetail(topicId: number): TopicDetailModel | null {
   const hit = topicDetailMemoryCache.get(topicId);
@@ -469,78 +503,6 @@ export function putCachedTopicDetail(detail: TopicDetailModel): void {
     const oldestKey = topicDetailMemoryCache.keys().next().value;
     if (oldestKey === undefined) break;
     topicDetailMemoryCache.delete(oldestKey);
-  }
-}
-
-
-export interface ConnectBaselineSummary {
-  trustLevel: number;
-  daysVisited: number;
-  topicsEntered: number;
-  postsReadCount: number;
-  postCount: number;
-  likesGiven: number;
-  likesReceived: number;
-  timeReadSeconds: number;
-}
-
-const CONNECT_REPORT_CACHE_KEY = "lindo_connect_report_cache_v1";
-function normalizeConnectUsernameKey(username?: string | null): string {
-  return (username || "").trim().replace(/^@/, "").toLowerCase();
-}
-
-export function getCachedConnectReport(username?: string | null): ConnectTrustLevelReport | null {
-  const key = normalizeConnectUsernameKey(username);
-  if (!key || typeof localStorage === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(CONNECT_REPORT_CACHE_KEY);
-    if (!raw) return null;
-    const map = JSON.parse(raw) as Record<string, ConnectTrustLevelReport>;
-    const hit = map?.[key];
-    if (hit && hit.isLiveConnectData && Array.isArray(hit.metrics) && hit.metrics.length > 0) {
-      return hit;
-    }
-  } catch {
-    // ignore corrupted cache
-  }
-  return null;
-}
-
-export function saveCachedConnectReport(
-  username: string | undefined | null,
-  report: ConnectTrustLevelReport
-): void {
-  const key = normalizeConnectUsernameKey(username);
-  if (!key || !report.isLiveConnectData || !report.metrics?.length || typeof localStorage === "undefined") {
-    return;
-  }
-  try {
-    const raw = localStorage.getItem(CONNECT_REPORT_CACHE_KEY);
-    const map: Record<string, ConnectTrustLevelReport> = raw ? JSON.parse(raw) || {} : {};
-    map[key] = report;
-    localStorage.setItem(CONNECT_REPORT_CACHE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-export function clearCachedConnectReport(username?: string | null): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    if (!username) {
-      localStorage.removeItem(CONNECT_REPORT_CACHE_KEY);
-      return;
-    }
-    const key = normalizeConnectUsernameKey(username);
-    const raw = localStorage.getItem(CONNECT_REPORT_CACHE_KEY);
-    if (!raw) return;
-    const map: Record<string, ConnectTrustLevelReport> = JSON.parse(raw) || {};
-    if (key in map) {
-      delete map[key];
-      localStorage.setItem(CONNECT_REPORT_CACHE_KEY, JSON.stringify(map));
-    }
-  } catch {
-    // ignore
   }
 }
 
@@ -617,5 +579,4 @@ export function clearLocalTopicHistory(): void {
 
 export function setLastTopicTrackVisitAtMs(ms: number): void { lastTopicTrackVisitAtMs = ms; }
 export function getSiteCanCreateTag(): boolean { return siteCanCreateTag; }
-export function setCategoriesOwner(owner: string): void { categoriesOwner = owner; }
 

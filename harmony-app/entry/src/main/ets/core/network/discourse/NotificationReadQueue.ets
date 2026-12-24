@@ -1,67 +1,170 @@
 // @contract
-// Owned state:    locallyReadNotifIds, pendingMarkReadQueue, pendingMarkReadSet, markReadDraining, markReadNotBefore, markReadTimer, markReadEpoch
-// Inputs/Events:  acknowledgeLocal, acknowledgeAll, enqueueAutoMark, resume, overlayReadStates, resolveAuthoritativeUnreadCount, clear
-// Forbidden:      UI imports, DiscourseClient direct import
+// Owned state:    markReadDraining, markReadNotBefore, markReadTimer, markReadEpoch (read ledger delegated to Rust lindo-core)
+// Inputs/Events:  ensureOwner, acknowledgeLocal, acknowledgeAll, enqueue, resume, overlayReadStates, resolveAuthoritativeUnreadCount, clear
+// Forbidden:      UI imports, DiscourseClient direct import, duplicating Rust notif_read_* coordinator state
 // Log tag:        [harmony.cache.notif_read]
 // Targeted test:  node scripts/test-harmony-regressions.cjs
 
-import { NotificationItem } from '../../model/LinuxDoModels';
+import { asArray, NotificationItem, readBool } from '../../model/LinuxDoModels';
 import { ArkWebApiBridge } from '../ArkWebApiBridge';
+import { HarmonyRustSync } from '../LindoCoreSyncDispatcher';
 import { NetworkPolicyEngine } from '../NetworkPolicyEngine';
 import { ApiResult } from './DiscourseClientModels';
 
+/**
+ * 通知本地已读队列薄适配层：
+ * - 所有 `notif_read_*` 命令均作用于 Rust `lindo-core` 的单一进程全局协调器 `global_notification_read_coordinator()`；
+ * - 统一透传 `HarmonyRustSync.scopedPrefix()`（`"scope":"harmony"`），其中 `ensureOwner` / `clear` / `restoreLedger`
+ *   会在所有权或账本变更时同步重置 Harmony scope 下的 `forum_unread` 缓存，避免切号残留未读角标。
+ */
 export class NotificationReadQueue {
-  private static readonly MAX_LOCAL_READ_NOTIF_IDS: number = 1000;
   private static readonly POST_FLOOR_READABLE_NOTIF_TYPES: Set<number> = new Set<number>([
-    1, 2, 3, 6, 9, 15, 17, 36, 37, 38, 801, 802
+    1, 2, 3, 6, 7, 9, 15, 17, 36, 37, 38, 801, 802
   ]);
 
-  static locallyReadNotifIds: Set<number> = new Set<number>();
-  static pendingMarkReadQueue: number[] = [];
-  private static pendingMarkReadSet: Set<number> = new Set<number>();
   private static markReadDraining: boolean = false;
   private static markReadNotBefore: number = 0;
   private static markReadTimer: number = -1;
   private static markReadEpoch: number = 0;
+  static onPersist: ((encoded: string) => void) | null = null;
 
-  static clear(): void {
-    NotificationReadQueue.locallyReadNotifIds.clear();
-    NotificationReadQueue.pendingMarkReadQueue = [];
-    NotificationReadQueue.pendingMarkReadSet.clear();
+  private static scopedPayload(extraFields: string = ''): string {
+    return extraFields.length > 0
+      ? (HarmonyRustSync.scopedPrefix() + ',' + extraFields + '}')
+      : (HarmonyRustSync.scopedPrefix() + '}');
+  }
+
+  private static persistIfChanged(res: Record<string, Object> | null, allowEmptyClear: boolean = false): void {
+    if (res === null || !readBool(res, 'changed', false)) {
+      return;
+    }
+    const exported: string | null = HarmonyRustSync.readOptStr(res, 'exported');
+    if (exported === null) {
+      return;
+    }
+    if (!allowEmptyClear && exported.length === 0) {
+      return;
+    }
+    const cb: ((encoded: string) => void) | null = NotificationReadQueue.onPersist;
+    if (cb === null) {
+      return;
+    }
+    try {
+      cb(exported);
+    } catch (_err) {
+      // isolate persistence errors
+    }
+  }
+
+  static snapshotPendingIds(): number[] {
+    const raw: Object[] = HarmonyRustSync.callArr(
+      'notif_read_snapshot_pending',
+      NotificationReadQueue.scopedPayload()
+    );
+    const out: number[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const val: Object = raw[i];
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        out.push(Math.floor(val));
+      }
+    }
+    return out;
+  }
+
+  static get pendingMarkReadQueue(): number[] {
+    return NotificationReadQueue.snapshotPendingIds();
+  }
+
+  static ensureOwner(username: string): void {
+    const clean: string = username.trim().toLowerCase();
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'notif_read_ensure_owner',
+      NotificationReadQueue.scopedPayload(
+        '"username":' + HarmonyRustSync.encodeNullableStr(clean.length > 0 ? clean : null)
+      )
+    );
+    NotificationReadQueue.persistIfChanged(res, true);
+  }
+
+  static clear(persist: boolean = false): void {
     NotificationReadQueue.markReadEpoch += 1;
     NotificationReadQueue.markReadNotBefore = 0;
     if (NotificationReadQueue.markReadTimer >= 0) {
       clearTimeout(NotificationReadQueue.markReadTimer);
       NotificationReadQueue.markReadTimer = -1;
     }
-  }
-
-  private static addBoundedLocalReadNotifId(id: number): boolean {
-    if (id <= 0) {
-      return false;
-    }
-    if (NotificationReadQueue.locallyReadNotifIds.has(id)) {
-      return false;
-    }
-    NotificationReadQueue.locallyReadNotifIds.add(id);
-    while (NotificationReadQueue.locallyReadNotifIds.size > NotificationReadQueue.MAX_LOCAL_READ_NOTIF_IDS) {
-      const oldest: number | undefined = NotificationReadQueue.locallyReadNotifIds.values().next().value;
-      if (oldest === undefined) {
-        break;
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'notif_read_clear',
+      NotificationReadQueue.scopedPayload('"persist":' + (persist ? 'true' : 'false'))
+    );
+    if (persist && res !== null && NotificationReadQueue.onPersist !== null) {
+      const exported: string | null = HarmonyRustSync.readOptStr(res, 'exported');
+      if (exported !== null) {
+        try {
+          NotificationReadQueue.onPersist(exported);
+        } catch (_err) {
+          // isolate persistence errors
+        }
       }
-      NotificationReadQueue.locallyReadNotifIds.delete(oldest);
     }
-    return true;
   }
 
-  static acknowledgeLocal(notificationId: number): void {
-    NotificationReadQueue.addBoundedLocalReadNotifId(notificationId);
+  static acknowledgeLocal(notificationId: number, wasUnreadOnServer: boolean = true): boolean {
+    if (notificationId <= 0) {
+      return false;
+    }
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'notif_read_ack_single',
+      NotificationReadQueue.scopedPayload(
+        '"id":' + HarmonyRustSync.encodeInt(notificationId) +
+          ',"wasUnreadOnServer":' + (wasUnreadOnServer ? 'true' : 'false')
+      )
+    );
+    NotificationReadQueue.persistIfChanged(res);
+    return readBool(res, 'added', false);
   }
 
   static acknowledgeAll(knownIds: number[]): void {
+    const encodedIds: string[] = [];
     for (let i = 0; i < knownIds.length; i++) {
-      NotificationReadQueue.addBoundedLocalReadNotifId(knownIds[i]);
+      if (knownIds[i] > 0 && Number.isFinite(knownIds[i])) {
+        encodedIds.push(Math.floor(knownIds[i]).toString());
+      }
     }
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'notif_read_ack_all',
+      NotificationReadQueue.scopedPayload('"knownIds":[' + encodedIds.join(',') + ']')
+    );
+    NotificationReadQueue.persistIfChanged(res);
+  }
+
+  static isLocallyRead(notificationId: number): boolean {
+    if (notificationId <= 0) {
+      return false;
+    }
+    return HarmonyRustSync.callBool(
+      'notif_read_is_locally_read',
+      NotificationReadQueue.scopedPayload('"id":' + HarmonyRustSync.encodeInt(notificationId))
+    );
+  }
+
+  static adjustExternalServerUnreadCount(serverReportedUnread: number): number {
+    return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+      'notif_read_adjust_unread',
+      NotificationReadQueue.scopedPayload('"serverReportedUnread":' + HarmonyRustSync.encodeInt(serverReportedUnread)),
+      Math.max(0, Math.floor(serverReportedUnread))
+    )));
+  }
+
+  static exportLedger(): string {
+    return HarmonyRustSync.callStr('notif_read_export', NotificationReadQueue.scopedPayload(), '');
+  }
+
+  static restoreLedger(encoded: string): boolean {
+    return HarmonyRustSync.callBool(
+      'notif_read_restore',
+      NotificationReadQueue.scopedPayload('"encoded":' + HarmonyRustSync.encodeStr(encoded))
+    );
   }
 
   static isAutoReadableByFloor(item: NotificationItem): boolean {
@@ -75,14 +178,10 @@ export class NotificationReadQueue {
     notificationId: number,
     markNotificationRead: (id: number, isBackground: boolean) => Promise<ApiResult<boolean>>
   ): void {
-    if (notificationId <= 0 || NotificationReadQueue.pendingMarkReadSet.has(notificationId)) {
+    if (notificationId <= 0) {
       return;
     }
-    if (NotificationReadQueue.pendingMarkReadQueue.length >= 60) {
-      return;
-    }
-    NotificationReadQueue.pendingMarkReadSet.add(notificationId);
-    NotificationReadQueue.pendingMarkReadQueue.push(notificationId);
+    NotificationReadQueue.acknowledgeLocal(notificationId, true);
     if (!NotificationReadQueue.markReadDraining) {
       NotificationReadQueue.drain(markNotificationRead);
     }
@@ -91,7 +190,7 @@ export class NotificationReadQueue {
   static resume(
     markNotificationRead: (id: number, isBackground: boolean) => Promise<ApiResult<boolean>>
   ): void {
-    if (NotificationReadQueue.pendingMarkReadQueue.length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
+    if (NotificationReadQueue.snapshotPendingIds().length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
       NotificationReadQueue.drain(markNotificationRead);
     }
   }
@@ -107,7 +206,8 @@ export class NotificationReadQueue {
   private static async drain(
     markNotificationRead: (id: number, isBackground: boolean) => Promise<ApiResult<boolean>>
   ): Promise<void> {
-    if (NotificationReadQueue.markReadDraining || NotificationReadQueue.pendingMarkReadQueue.length === 0 ||
+    const pendingBefore: number[] = NotificationReadQueue.snapshotPendingIds();
+    if (NotificationReadQueue.markReadDraining || pendingBefore.length === 0 ||
       !ArkWebApiBridge.shared().isAppInForeground()) {
       return;
     }
@@ -124,7 +224,7 @@ export class NotificationReadQueue {
         retryDelay = 3000;
         return;
       }
-      const id: number = NotificationReadQueue.pendingMarkReadQueue[0];
+      const id: number = pendingBefore[0];
       const res: ApiResult<boolean> = await markNotificationRead(id, true);
       if (epoch !== NotificationReadQueue.markReadEpoch) {
         return;
@@ -134,14 +234,22 @@ export class NotificationReadQueue {
         NotificationReadQueue.markReadNotBefore = Date.now() + retryDelay;
         return;
       }
-      NotificationReadQueue.pendingMarkReadQueue.shift();
-      NotificationReadQueue.pendingMarkReadSet.delete(id);
-      if (!res.ok) {
-        NotificationReadQueue.locallyReadNotifIds.delete(id);
+      if (res.ok) {
+        const confirmRes: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'notif_read_confirm_server',
+          NotificationReadQueue.scopedPayload('"id":' + HarmonyRustSync.encodeInt(id))
+        );
+        NotificationReadQueue.persistIfChanged(confirmRes);
+      } else {
+        const discardRes: Record<string, Object> | null = HarmonyRustSync.callObj(
+          'notif_read_discard_pending',
+          NotificationReadQueue.scopedPayload('"id":' + HarmonyRustSync.encodeInt(id))
+        );
+        NotificationReadQueue.persistIfChanged(discardRes);
       }
     } finally {
       NotificationReadQueue.markReadDraining = false;
-      if (NotificationReadQueue.pendingMarkReadQueue.length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
+      if (NotificationReadQueue.snapshotPendingIds().length > 0 && ArkWebApiBridge.shared().isAppInForeground()) {
         NotificationReadQueue.markReadTimer = setTimeout(() => {
           NotificationReadQueue.markReadTimer = -1;
           NotificationReadQueue.drain(markNotificationRead);
@@ -153,30 +261,48 @@ export class NotificationReadQueue {
   static overlayReadStates(
     items: NotificationItem[],
     confirmedFloorMap: Map<number, number>,
-    markNotificationRead: (id: number, isBackground: boolean) => Promise<ApiResult<boolean>>
+    markNotificationRead: (id: number, isBackground: boolean) => Promise<ApiResult<boolean>>,
+    fromAuthoritativeServerPayload: boolean = true,
+    isAuthoritativePageZero: boolean = false,
+    pageSizeLimit: number = 60
   ): NotificationItem[] {
     if (items.length === 0) {
       return items;
     }
-    if (NotificationReadQueue.pendingMarkReadQueue.length > 0 && NotificationReadQueue.pendingReadDelay() === 0) {
-      NotificationReadQueue.drain(markNotificationRead);
+    const itemsJson: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item: NotificationItem = items[i];
+      const confirmedFloor: number = (!item.read && NotificationReadQueue.isAutoReadableByFloor(item))
+        ? (confirmedFloorMap.get(item.topicId) ?? 0)
+        : 0;
+      itemsJson.push(
+        '{"id":' + HarmonyRustSync.encodeInt(item.id) +
+          ',"notificationType":' + HarmonyRustSync.encodeInt(item.notificationType) +
+          ',"read":' + (item.read ? 'true' : 'false') +
+          ',"topicId":' + HarmonyRustSync.encodeInt(item.topicId) +
+          ',"postNumber":' + HarmonyRustSync.encodeInt(item.postNumber) +
+          ',"count":' + HarmonyRustSync.encodeInt(item.count) +
+          ',"confirmedTopicFloor":' + HarmonyRustSync.encodeInt(confirmedFloor) + '}'
+      );
     }
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'notif_read_overlay',
+      NotificationReadQueue.scopedPayload(
+        '"fromAuthoritativeServerPayload":' + (fromAuthoritativeServerPayload ? 'true' : 'false') +
+          ',"isAuthoritativePageZero":' + (isAuthoritativePageZero ? 'true' : 'false') +
+          ',"pageSizeLimit":' + HarmonyRustSync.encodeInt(pageSizeLimit) +
+          ',"items":[' + itemsJson.join(',') + ']'
+      )
+    );
+    NotificationReadQueue.persistIfChanged(res);
+    const flags: Object[] = res !== null ? asArray(res['readFlags']) : [];
     const out: NotificationItem[] = [];
     for (let i = 0; i < items.length; i++) {
       const item: NotificationItem = items[i];
-      if (item.read) {
-        out.push(item);
-        continue;
-      }
-      const readLocally: boolean = NotificationReadQueue.locallyReadNotifIds.has(item.id);
-      const confirmedFloor: number = confirmedFloorMap.get(item.topicId) ?? 0;
-      const readByFloor: boolean = NotificationReadQueue.isAutoReadableByFloor(item) &&
-        confirmedFloor >= item.postNumber;
-      if (readLocally || readByFloor) {
-        const newlyAdded: boolean = NotificationReadQueue.addBoundedLocalReadNotifId(item.id);
-        if (readByFloor && newlyAdded) {
-          NotificationReadQueue.enqueue(item.id, markNotificationRead);
-        }
+      const nextRead: boolean = i < flags.length && typeof flags[i] === 'boolean'
+        ? (flags[i] as boolean)
+        : item.read;
+      if (nextRead && !item.read) {
         const clone: NotificationItem = new NotificationItem();
         clone.id = item.id;
         clone.notificationType = item.notificationType;
@@ -202,6 +328,9 @@ export class NotificationReadQueue {
         out.push(item);
       }
     }
+    if (NotificationReadQueue.snapshotPendingIds().length > 0 && NotificationReadQueue.pendingReadDelay() === 0) {
+      NotificationReadQueue.drain(markNotificationRead);
+    }
     return out;
   }
 
@@ -210,15 +339,18 @@ export class NotificationReadQueue {
     previousCachedCount: number,
     pageSizeLimit: number = 60
   ): number {
-    let pageUnread: number = 0;
+    const flags: string[] = [];
     for (let i = 0; i < pageZeroItems.length; i++) {
-      if (!pageZeroItems[i].read) {
-        pageUnread += 1;
-      }
+      flags.push(pageZeroItems[i].read ? 'true' : 'false');
     }
-    if (pageZeroItems.length < pageSizeLimit || pageUnread < pageZeroItems.length) {
-      return pageUnread;
-    }
-    return Math.max(Math.max(0, previousCachedCount), pageUnread);
+    return Math.max(0, Math.floor(HarmonyRustSync.callNum(
+      'notif_read_resolve_unread',
+      NotificationReadQueue.scopedPayload(
+        '"readFlags":[' + flags.join(',') + ']' +
+          ',"previousCachedCount":' + HarmonyRustSync.encodeInt(previousCachedCount) +
+          ',"pageSizeLimit":' + HarmonyRustSync.encodeInt(pageSizeLimit)
+      ),
+      Math.max(0, Math.floor(previousCachedCount))
+    )));
   }
 }

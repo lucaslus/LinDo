@@ -1,10 +1,10 @@
 package do_.linux.lindo
 
 import do_.linux.lindo.core.compose.LocalComposerDrafts
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.site.PinnedTopicsStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest

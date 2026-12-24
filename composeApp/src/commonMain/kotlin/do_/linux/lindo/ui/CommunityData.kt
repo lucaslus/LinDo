@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,7 +14,7 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.model.UserFullProfileSummary
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.ui.components.LinDoIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch

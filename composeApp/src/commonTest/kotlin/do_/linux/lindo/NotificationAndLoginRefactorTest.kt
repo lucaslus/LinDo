@@ -2,12 +2,11 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.model.UserNotificationItem
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.DesktopNetworkPolicy
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.NotificationReadCoordinator
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
@@ -33,8 +32,6 @@ class NotificationAndLoginRefactorTest {
 
     @BeforeTest
     fun reset() {
-        DesktopNetworkPolicy.enabled = false
-        DesktopNetworkPolicy.verifying = false
         NetworkRecoveryPolicy.androidEnabled = false
         NetworkRecoveryPolicy.androidVerifying = false
         UserApiKeyAuthManager.onAuthStateChanged = null

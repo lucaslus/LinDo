@@ -14,13 +14,9 @@
  * - 点赞/表情回应/Boost/投票/回复/上传附件/收藏等互动操作
  */
 import React,{ useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-extractTauriErrorMessage,
-fetchPostByNumber,
-fetchPostLocationById,
-removePollVote,
-voteInPoll
-} from "../../lib/api";
+import { extractTauriErrorMessage } from "../../lib/session/desktopSessionContext";
+import { fetchPostByNumber, fetchPostLocationById } from "../../lib/topics/api";
+import { removePollVote, voteInPoll } from "../../lib/posts/api";
 import {
 isDirectImageAssetHref,
 parseInternalForumLink,

@@ -2,19 +2,35 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerModal } from "../components/ComposerModal";
-import { fetchForumTemplates, fetchPostRawMarkdown, fetchTopicDetail, recordForumTemplateUse, publishTopic, publishReply } from "../lib/api";
+import { fetchForumTemplates, recordForumTemplateUse } from "../lib/search/api";
+import { fetchPostRawMarkdown, publishTopic, publishReply } from "../lib/posts/api";
+import { fetchTopicDetail } from "../lib/topics/api";
 import { expandForumTemplate, parseForumTemplates } from "../lib/composerTemplates";
 import { chartMarkup, dateMarkup, forumMarkup, forumTools, wrapMarkup } from "../lib/forumComposerTools";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import type { ComposerLaunchRequest, TopicDetailModel } from "../lib/types";
 
-vi.mock("../lib/api", async original => ({
-  ...await original<typeof import("../lib/api")>(),
-  fetchForumTemplates: vi.fn(), recordForumTemplateUse: vi.fn(), fetchPostRawMarkdown: vi.fn(),
-  fetchTopicDetail: vi.fn(), getCachedTopicDetail: vi.fn(() => null),
+vi.mock("../lib/search/api", async original => ({
+  ...await original<typeof import("../lib/search/api")>(),
+  fetchForumTemplates: vi.fn(), recordForumTemplateUse: vi.fn(),
+  fetchCategoryAllowedTags: vi.fn(async () => ({ options: [] })),
+}));
+vi.mock("../lib/posts/api", async original => ({
+  ...await original<typeof import("../lib/posts/api")>(),
+  fetchPostRawMarkdown: vi.fn(), publishTopic: vi.fn(), publishReply: vi.fn(),
+}));
+vi.mock("../lib/topics/api", async original => ({
+  ...await original<typeof import("../lib/topics/api")>(),
+  fetchTopicDetail: vi.fn(),
+  fetchSiteCustomEmojis: vi.fn(async () => []),
+}));
+vi.mock("../lib/cache/topicDetailCache", async original => ({
+  ...await original<typeof import("../lib/cache/topicDetailCache")>(),
+  getCachedTopicDetail: vi.fn(() => null),
+}));
+vi.mock("../lib/drafts/api", async original => ({
+  ...await original<typeof import("../lib/drafts/api")>(),
   fetchSingleCloudDraft: vi.fn(async () => ({ draft: null, sequence: 0 })),
-  fetchSiteCustomEmojis: vi.fn(async () => []), fetchCategoryAllowedTags: vi.fn(async () => ({ options: [] })),
-  publishTopic: vi.fn(), publishReply: vi.fn(),
 }));
 let host: HTMLDivElement, root: Root;
 const template = { id: 17, title: "周报 %{my_username}", content: "你好 %{my_name}", tags: ["weekly"], usages: 2 };

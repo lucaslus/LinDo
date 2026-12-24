@@ -94,12 +94,51 @@ function avatar(value: unknown) {
 
 export function channelRows(data: any, ownerId?: number): Channel[] {
   const rows = new Map<number, Channel>();
+  const isTyped =
+    data &&
+    typeof data === "object" &&
+    ("directMessageChannels" in data || "publicChannels" in data || "channelTracking" in data);
   for (const direct of [true, false]) {
-    const channels = direct ? data?.direct_message_channels : data?.public_channels;
+    const channels = isTyped
+      ? (direct ? data?.directMessageChannels : data?.publicChannels)
+      : (direct ? data?.direct_message_channels : data?.public_channels);
     if (!Array.isArray(channels)) continue;
     for (const channel of channels) {
       const id = channel?.id;
       if (!Number.isSafeInteger(id) || id <= 0 || rows.has(id)) continue;
+      if (isTyped) {
+        const state = data.channelTracking?.[id] ?? data.channelTracking?.[String(id)];
+        const unreadRaw = Number(state?.unreadCount || 0) + Number(state?.watchedThreadsUnreadCount || 0);
+        const title = typeof channel.title === "string" ? channel.title.trim() : "";
+        const members = Array.isArray(channel.members)
+          ? channel.members.filter((u: any) => typeof u?.username === "string" && (!ownerId || u.id !== ownerId))
+          : [];
+        const people = members.map((u: any) => u.username).join("、");
+        const peer = direct && members.length === 1 ? members[0] : undefined;
+        const last = channel.lastMessage && typeof channel.lastMessage === "object" ? channel.lastMessage : null;
+        const muted = Boolean(channel.muted);
+        rows.set(id, {
+          id,
+          direct,
+          peer: peer?.username,
+          avatar: avatar(peer?.avatarTemplate),
+          threadUnread: Number.isSafeInteger(state?.watchedThreadsUnreadCount)
+            ? Math.max(0, state.watchedThreadsUnreadCount)
+            : 0,
+          cursor:
+            typeof channel.cursor === "number" && Number.isSafeInteger(channel.cursor) && channel.cursor >= 0
+              ? channel.cursor
+              : undefined,
+          memberRead: Number.isSafeInteger(channel.memberRead) ? channel.memberRead : undefined,
+          title: title || people || "会话 " + id,
+          preview: typeof last?.preview === "string" ? last.preview.slice(0, 160).trim() : "",
+          date: typeof last?.createdAt === "string" ? last.createdAt : "",
+          lastId: Number.isSafeInteger(last?.id) ? last.id : undefined,
+          muted,
+          unread: !muted && Number.isSafeInteger(unreadRaw) && unreadRaw > 0 ? unreadRaw : 0,
+        });
+        continue;
+      }
       const state = data.tracking?.channel_tracking?.[id];
       const count = Number(state?.unread_count || 0) + Number(state?.watched_threads_unread_count || 0);
       const title = typeof channel.title === "string" ? channel.title.trim() : "";

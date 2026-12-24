@@ -24,7 +24,7 @@ import {
   getCachedUploadShortUrl,
   rememberUploadShortUrl,
 } from "../lib/forumMedia";
-import { lookupUploadShortUrls } from "../lib/api";
+import { lookupUploadShortUrls } from "../lib/bootstrap";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

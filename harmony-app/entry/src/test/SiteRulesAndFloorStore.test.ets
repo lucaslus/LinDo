@@ -1,7 +1,7 @@
 import { LinuxDoEmojiCatalog } from '../main/ets/core/site/LinuxDoEmojiCatalog';
-import { chatBottomInsetVp, shouldUseWideSplitLayout } from '../main/ets/state/AppState';
+import { chatBottomInsetVp, shouldUseWideSplitLayout } from '../main/ets/ui/layout/LayoutMetrics';
 import { resolveAvatarUrl } from '../main/ets/core/theme/LinDoPalette';
-import { describe, beforeEach, it, expect } from '@ohos/hypium';
+import { describe, it, expect } from '@ohos/hypium';
 import {
   ExternalUrlAssessment,
   ExternalUrlSafetyTier,
@@ -9,10 +9,6 @@ import {
   LinuxDoInternalRoute,
   LinuxDoSiteRules,
 } from '../main/ets/core/site/LinuxDoSiteRules';
-import {
-  TopicLastViewedFloorStore,
-  TopicOpenFloorResolution,
-} from '../main/ets/core/site/TopicLastViewedFloorStore';
 import {
   PendingFeedApplyDecision,
   PendingFeedSnapshot,
@@ -50,7 +46,6 @@ import {
   parseBookmarkName,
   serializeBookmarkName,
 } from '../main/ets/core/site/BookmarkTagStore';
-import { PinnedTopicEntry, PinnedTopicsStore } from '../main/ets/core/site/PinnedTopicsStore';
 import {
   AnimatedSignatureSlotPool,
   NormalizedPostSignature,
@@ -69,7 +64,6 @@ import {
 } from '../main/ets/core/site/TopicReaderBackStack';
 import { TopicExportEngine } from '../main/ets/core/export/TopicExportEngine';
 import {
-  HarmonyDeepLinkPolicy,
   HarmonyOrientationPolicy,
   MINI_APP_SERVICES,
   MiniAppLibrary,
@@ -90,11 +84,7 @@ function makeTopic(id: number, postsCount: number, highestPostNumber: number, pi
 }
 
 export default function siteRulesAndFloorStoreTest(): void {
-  describe('SiteRulesAndFloorStoreSuite', () => {
-    beforeEach(() => {
-      TopicLastViewedFloorStore.clear(false);
-    });
-
+  describe('SiteRulesAndHarmonyHelpersSuite', () => {
     it('search_opensSharedTopicsFloorsAndPermalinks', 0, () => {
       const bare = LinuxDoSiteRules.parseInternalRoute('https://linux.do/t/12345/8');
       expect(bare?.topicId).assertEqual(12345);
@@ -229,37 +219,6 @@ export default function siteRulesAndFloorStoreTest(): void {
       }
     });
 
-    it('floorStore_sevenStepResolutionAndRoundtrip', 0, () => {
-      TopicLastViewedFloorStore.record(101, 42);
-      expect(TopicLastViewedFloorStore.get(101)).assertEqual(42);
-
-      const encoded: string = TopicLastViewedFloorStore.exportEncoded();
-      TopicLastViewedFloorStore.clear(false);
-      expect(TopicLastViewedFloorStore.get(101)).assertEqual(0);
-      TopicLastViewedFloorStore.restore(encoded);
-      expect(TopicLastViewedFloorStore.get(101)).assertEqual(42);
-
-      // 1. Explicit target floor wins over everything
-      const explicitRes: TopicOpenFloorResolution = TopicLastViewedFloorStore.resolveTopicOpenFloor(
-        15, false, false, 30, true, 42, 20, 100
-      );
-      expect(explicitRes.targetFloor).assertEqual(15);
-      expect(explicitRes.resumedFromHistory).assertFalse();
-
-      // 5. Local floor overrides older server floor and clamps to highestPostNumber
-      const localRes: TopicOpenFloorResolution = TopicLastViewedFloorStore.resolveTopicOpenFloor(
-        0, false, false, 0, true, 120, 20, 80
-      );
-      expect(localRes.targetFloor).assertEqual(80);
-      expect(localRes.resumedFromHistory).assertTrue();
-
-      // 4. Disabled rememberReadingFloor opens OP
-      const disabledRes: TopicOpenFloorResolution = TopicLastViewedFloorStore.resolveTopicOpenFloor(
-        0, false, false, 0, false, 42, 20, 100
-      );
-      expect(disabledRes.targetFloor).assertEqual(0);
-    });
-
     it('pendingFeedStateMachine_tracksNewTopicsAndRespectsStaleWindow', 0, () => {
       const now: number = 1_700_000_500_000;
       const current: TopicSummary[] = [
@@ -302,7 +261,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(DirectChatUnread.parseDirectChatUnread(activeJson, 7)).assertTrue();
     });
 
-    it('v1163_featureLinksAndDiagnosticTimeRangeAndSnippetOmission', 0, () => {
+    it('featureLinksAndDiagnosticTimeRangeAndSnippetOmission', 0, () => {
       const fNet: NativeFeature | null = FeatureLinks.resolveFeature('lindo://go/network');
       expect(fNet !== null && fNet.slug === 'network').assertTrue();
 
@@ -328,7 +287,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(DiagnosticLogger.formatHttpResponseSnippet(403, '<html>cf</html>', 'challenge')).assertEqual('response: challenge_page');
     });
 
-    it('v1164_composerUploadGuard_detectsStripsAndAborts', 0, () => {
+    it('composerUploadGuard_detectsStripsAndAborts', 0, () => {
       const pendingZh: string = '先写两句\n![正在上传 demo.png...](uploading-0-1)\n再写一句';
       const pendingScheme: string = '正文 ![正在上传 a.webp](uploading://pending-99)';
       const pendingDiscourse: string = '正文 ![Uploading: Screen_1.png]() 结尾';
@@ -353,7 +312,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(strippedCount).assertEqual(1);
     });
 
-    it('v1164_bookmarkTagStore_parseSerializeEscapeAndOwnerHistory', 0, () => {
+    it('bookmarkTagStore_parseSerializeEscapeAndOwnerHistory', 0, () => {
       BookmarkTagHistoryStore.clearMemoryForTest();
       BookmarkTagHistoryStore.read = null;
       BookmarkTagHistoryStore.write = null;
@@ -386,7 +345,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(aliceSuggestions.includes('前端')).assertFalse();
     });
 
-    it('beta3_signatureThemeLinksAndCachedSvg', 0, () => {
+    it('signature_themeLinksAndCachedSvg', 0, () => {
       const sig: NormalizedPostSignature = normalizeAndClassifySignature(
         '<picture><source media="(prefers-color-scheme: dark)" srcset="//cdn.example/a.svg 1x, //cdn.example/b.svg 2x">' +
         '<source srcset="https://cdn.example/day.svg" media="(prefers-color-scheme: light)">' +
@@ -412,13 +371,13 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(isSignatureSvgDocument('<html><svg></svg></html>')).assertFalse();
     });
 
-    it('beta3_badgeTotalClampsAndSeparatesForumFromDirectMessages', 0, () => {
+    it('messages_badgeTotalClampsAndSeparatesForumFromDirectMessages', 0, () => {
       expect(messageBadgeTotal(4, 9)).assertEqual(13);
       expect(messageBadgeTotal(-1, 9)).assertEqual(9);
       expect(messageBadgeTotal(2147483647, 6)).assertEqual(2147483647);
     });
 
-    it('v1164_postSignatureClassifier_sanitizesXssClassifiesSvgAndCapsSlots', 0, () => {
+    it('postSignatureClassifier_sanitizesXssClassifiesSvgAndCapsSlots', 0, () => {
       AnimatedSignatureSlotPool.resetForTest();
 
       const xssRaw: string =
@@ -454,7 +413,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       AnimatedSignatureSlotPool.resetForTest();
     });
 
-    it('v1164_topicReaderBackStack_capsAtTenDedupesAndPopsLifo', 0, () => {
+    it('topicReaderBackStack_capsAtTenDedupesAndPopsLifo', 0, () => {
       const stack: TopicReaderBackStack = new TopicReaderBackStack(10);
       for (let i = 1; i <= 12; i++) {
         stack.push(new TopicBackStackEntry(makeTopic(1000 + i, 10, 10), i, i * 10, 'all', i));
@@ -482,7 +441,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       }
     });
 
-    it('v1164_diagnosticLogger_filtersReportOnlyPreservesSafePaginationAndExportsMedia60s', 0, () => {
+    it('diagnosticLogger_filtersReportOnlyPreservesSafePaginationAndExportsMedia60s', 0, () => {
       DiagnosticLogger.clear();
       expect(
         DiagnosticLogger.isNoisyWebViewConsoleError(
@@ -507,80 +466,6 @@ export default function siteRulesAndFloorStoreTest(): void {
       const tag: string = DiagnosticLogger.secretTag('_t', 'super_secret_cookie_value');
       expect(tag.startsWith('_t#') && tag.length === 9).assertTrue();
       expect(tag.includes('super_secret')).assertFalse();
-    });
-
-    it('v1164beta3_pinnedTopicsStore_togglePinMoveMetadata20CapAndRestore', 0, () => {
-      PinnedTopicsStore.resetForTest();
-      let persistedPayload: string = '';
-      PinnedTopicsStore.onPersist = (encoded: string): void => {
-        persistedPayload = encoded;
-      };
-
-      expect(PinnedTopicsStore.parseTopicIdFromInput('123456')).assertEqual(123456);
-      expect(PinnedTopicsStore.parseTopicIdFromInput('https://linux.do/t/topic/987654/12')).assertEqual(987654);
-      expect(PinnedTopicsStore.parseTopicIdFromInput('https://example.com/t/999')).assertEqual(0);
-
-      expect(
-        PinnedTopicsStore.toggle(101, '  第一帖\n标题  ', '开发调优', 1_000, '0088CC', false, ['鸿蒙', '鸿蒙', 'ECH'], 'lucas', '/user_avatar/linux.do/lucas/{size}/1.png')
-      ).assertTrue();
-      expect(PinnedTopicsStore.isPinned(101)).assertTrue();
-      expect(PinnedTopicsStore.toggle(102, '第二帖', '福利羊毛', 2_000)).assertTrue();
-      // Newest pinned sits at index 0
-      expect(PinnedTopicsStore.getEntries()[0].topicId).assertEqual(102);
-      expect(PinnedTopicsStore.getEntries()[1].topicId).assertEqual(101);
-      expect(PinnedTopicsStore.getEntries()[1].title).assertEqual('第一帖 标题');
-      expect(PinnedTopicsStore.getEntries()[1].tags.length).assertEqual(2);
-
-      // Update metadata in place without changing order or pinnedAtMs
-      expect(
-        PinnedTopicsStore.updateMetadataIfPinned(101, '第一帖更新标题', '开发调优', '10B981', true, ['HarmonyOS'])
-      ).assertTrue();
-      expect(PinnedTopicsStore.getEntries()[1].title).assertEqual('第一帖更新标题');
-      expect(PinnedTopicsStore.getEntries()[1].pinnedAtMs).assertEqual(1_000);
-      expect(PinnedTopicsStore.getEntries()[1].categoryRestricted).assertTrue();
-
-      // Move 101 up to index 0
-      expect(PinnedTopicsStore.move(101, true)).assertTrue();
-      expect(PinnedTopicsStore.getEntries()[0].topicId).assertEqual(101);
-      expect(PinnedTopicsStore.move(101, true)).assertFalse();
-
-      // Export & restore roundtrip
-      const snapshot: string = persistedPayload;
-      expect(snapshot.length > 10).assertTrue();
-      PinnedTopicsStore.clear(false);
-      expect(PinnedTopicsStore.getEntries().length).assertEqual(0);
-      PinnedTopicsStore.restore(snapshot);
-      expect(PinnedTopicsStore.getEntries().length).assertEqual(2);
-      expect(PinnedTopicsStore.getEntries()[0].topicId).assertEqual(101);
-
-      // Toggle off unpins
-      expect(PinnedTopicsStore.toggle(102, '')).assertFalse();
-      expect(PinnedTopicsStore.isPinned(102)).assertFalse();
-
-      // Cap at MAX_ITEMS (20)
-      for (let id = 200; id < 225; id++) {
-        PinnedTopicsStore.pin(id, 'Topic ' + id.toString(), '', id * 10);
-      }
-      const capped: PinnedTopicEntry[] = PinnedTopicsStore.getEntries();
-      expect(capped.length).assertEqual(PinnedTopicsStore.MAX_ITEMS);
-      expect(capped[0].topicId).assertEqual(224);
-      PinnedTopicsStore.resetForTest();
-    });
-
-    it('pinnedTopicAuthorChangeNeverCarriesThePreviousAvatar', 0, () => {
-      PinnedTopicsStore.resetForTest();
-      PinnedTopicsStore.pin(701, '原保存标题', '', 1_000, '', false, [], 'alex', '/avatar/alex.png');
-      expect(PinnedTopicsStore.updateMetadataIfPinned(701, '', '', '', false, [], 'sam')).assertTrue();
-      let entry: PinnedTopicEntry = PinnedTopicsStore.getEntries()[0];
-      expect(entry.title).assertEqual('原保存标题');
-      expect(entry.authorUsername).assertEqual('sam');
-      expect(entry.authorAvatarTemplate).assertEqual('');
-      PinnedTopicsStore.updateMetadataIfPinned(701, '', '', '', false, [], 'sam', '/avatar/sam.png');
-      PinnedTopicsStore.pin(701, '', '', 2_000, '', false, [], 'SAM');
-      entry = PinnedTopicsStore.getEntries()[0];
-      expect(entry.authorAvatarTemplate).assertEqual('/avatar/sam.png');
-      expect(entry.pinnedAtMs).assertEqual(1_000);
-      PinnedTopicsStore.resetForTest();
     });
 
     it('nativeChat_snapshotMessagesUploadsAndCoveredUnreadSync', 0, () => {
@@ -705,7 +590,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       ChatRuntimeStore.clear();
     });
 
-    it('v1164formal_pendingFeedNewTopicsOnly_ignoresBumpedOldTopics', 0, () => {
+    it('pendingFeedNewTopicsOnly_ignoresBumpedOldTopics', 0, () => {
       const now: number = 1_830_000_000_000;
       const current: TopicSummary[] = [
         makeTopic(100, 5, 5, false),
@@ -740,7 +625,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(countEffectivePendingTopics(snapNewOnly, current, false)).assertEqual(1);
     });
 
-    it('v1164formal_topicExportEngine_filenameScopesMarkdownAndPrintHtmlSanitizer', 0, () => {
+    it('topicExportEngine_filenameScopesMarkdownAndPrintHtmlSanitizer', 0, () => {
       expect(TopicExportEngine.buildSafeExportFilename('  鸿蒙 / LinuxDo : 指南?*"<>|  ', 4288, '.MD'))
         .assertEqual('鸿蒙-LinuxDo-指南-4288.md');
       expect(TopicExportEngine.buildSafeExportFilename('   ', 4288, 'html'))
@@ -819,31 +704,13 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(htmlOut).assertContain('https://linux.do/uploads/default/a.png');
     });
 
-    it('v1164formal_deepLinkOrientationAndSiteRules_routesAndRejections', 0, () => {
+    it('orientationPolicyAndSiteRules_routesAndRejections', 0, () => {
       // Orientation policy: phones (< 600vp) lock portrait when enabled; foldables/tablets (>= 600vp) rotate freely
       expect(HarmonyOrientationPolicy.shouldLockPortrait(true, 360)).assertTrue();
       expect(HarmonyOrientationPolicy.shouldLockPortrait(true, 599)).assertTrue();
       expect(HarmonyOrientationPolicy.shouldLockPortrait(true, 600)).assertFalse();
       expect(HarmonyOrientationPolicy.shouldLockPortrait(true, 720)).assertFalse();
       expect(HarmonyOrientationPolicy.shouldLockPortrait(false, 360)).assertFalse();
-
-      // DeepLink allowlist & rejections
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('lindo://go/apps')).assertEqual('lindo://go/apps');
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('lindo://go/t/topic/12345/6'))
-        .assertEqual('https://linux.do/t/topic/12345/6');
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/tags/c/develop/4/arkts'))
-        .assertEqual('https://linux.do/tags/c/develop/4/arkts');
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/badges'))
-        .assertEqual('https://linux.do/badges');
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('http://linux.do/t/topic/12345') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/login') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/user-api-key/new') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/challenge') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/t/topic/12345?web=1') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/t/topic/12345#lindo-verify') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://linux.do/t/../admin') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://user@linux.do/t/topic/12345') === null).assertTrue();
-      expect(HarmonyDeepLinkPolicy.extractInAppRouteUrl('https://evil.example.com/t/topic/12345') === null).assertTrue();
 
       // Slug-only category route & /badges route in LinuxDoSiteRules
       const slugOnlyCat: LinuxDoInternalRoute | null = LinuxDoSiteRules.parseInternalRoute('https://linux.do/c/develop');
@@ -852,7 +719,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(badgesRoute !== null && badgesRoute.kind === 'badges').assertTrue();
     });
 
-    it('v1164formal_miniAppLibrary_parseFavoriteCapAndCatalogs', 0, () => {
+    it('miniAppLibrary_parseFavoriteCapAndCatalogs', 0, () => {
       expect(MINI_APP_SERVICES.length).assertEqual(4);
       expect(WIKI_GUIDE_ENTRIES.length >= 8).assertTrue();
 
@@ -891,7 +758,7 @@ export default function siteRulesAndFloorStoreTest(): void {
       MiniAppLibrary.write = null;
     });
 
-    it('v1164formal_signatureIsolationAndCircuitBreakerCopy_blocksFirstPartyOrigin', 0, () => {
+    it('signatureIsolationAndCircuitBreakerCopy_blocksFirstPartyOrigin', 0, () => {
       // Main frame allows isolated neutral HTTPS origin, blocks linux.do
       expect(isAllowedSignatureWebViewRequestUrl(SIGNATURE_SAFE_HTTPS_BASE_URL, true)).assertTrue();
       expect(isAllowedSignatureWebViewRequestUrl('https://linux.do/', true)).assertFalse();

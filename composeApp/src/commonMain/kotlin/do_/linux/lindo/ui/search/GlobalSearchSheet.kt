@@ -5,8 +5,14 @@
 // Log tag:        [ui.global_search]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.search
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.background
@@ -80,7 +86,7 @@ import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.CommunitySearchResult
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.core.site.AdvancedSearchFilter

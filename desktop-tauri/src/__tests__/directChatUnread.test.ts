@@ -227,6 +227,20 @@ it("keeps chat inside the Messages split, preserves drafts, switches to a single
           isUnauthenticated: false,
         }));
       }
+      if (op === "fetch_current_session") {
+        return {
+          authenticated: true,
+          currentUser: {
+            id: 42,
+            username: "reader",
+            name: "reader",
+            avatarTemplate: "",
+            trustLevel: 2,
+            unreadNotifications,
+            allUnreadNotificationsCount: unreadNotifications,
+          },
+        };
+      }
       return {};
     }
     if (command !== "site_request") return {};
@@ -403,6 +417,20 @@ it("never locks chat list as failed on post-verify localCooldown and loads immed
           isChallenge: false,
           isUnauthenticated: false,
         }));
+      }
+      if (op === "fetch_current_session") {
+        return {
+          authenticated: true,
+          currentUser: {
+            id: 42,
+            username: "reader",
+            name: "reader",
+            avatarTemplate: "",
+            trustLevel: 2,
+            unreadNotifications: 0,
+            allUnreadNotificationsCount: 0,
+          },
+        };
       }
       return {};
     }

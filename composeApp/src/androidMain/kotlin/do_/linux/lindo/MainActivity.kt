@@ -1,5 +1,7 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.login.*
+import do_.linux.lindo.webview.*
 import do_.linux.lindo.ui.PlatformSessionRecovery
 import coil3.disk.directory
 import do_.linux.lindo.core.network.SavedAccounts
@@ -82,32 +84,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.ForegroundChallenge429Action
+import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.policy.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.policy.VerifyPresentation
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.network.isCompactBrowseWebUrl
 import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.network.webPageToolbarLabel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.PlatformMediaPicker
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 import do_.linux.lindo.core.network.QrLoginManager
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshot
 import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.ui.PlatformQrScanner
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.AppAppearance
-import do_.linux.lindo.ui.BrandThemeOption
+import do_.linux.lindo.ui.theme.BrandThemeOption
 import do_.linux.lindo.ui.LinDoIconBackground
-import do_.linux.lindo.ui.BackNavigationBridge
-import do_.linux.lindo.ui.LinDoReadRegressionPreview
+import do_.linux.lindo.ui.navigation.BackNavigationBridge
+import do_.linux.lindo.ui.profile.LinDoReadRegressionPreview
 import do_.linux.lindo.ui.LinDoApp
 import do_.linux.lindo.ui.GuestStartup
 import do_.linux.lindo.ui.GuestChoice
@@ -123,11 +125,11 @@ import do_.linux.lindo.ui.LinDoMascotGallery
 import do_.linux.lindo.ui.LinDoMascotState
 import do_.linux.lindo.ui.LinDoStatePanel
 import do_.linux.lindo.ui.LocalLinDoDarkTheme
-import do_.linux.lindo.ui.LocalPalette
+import do_.linux.lindo.ui.theme.LocalPalette
 import do_.linux.lindo.ui.LinDoWelcomeScreen
 import do_.linux.lindo.ui.VerificationModalScaffold
 import do_.linux.lindo.ui.WebModalInlineBanner
-import do_.linux.lindo.ui.buildLinDoPalette
+import do_.linux.lindo.ui.theme.buildLinDoPalette
 import do_.linux.lindo.ui.verificationModalSurfaceColor
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
@@ -139,7 +141,7 @@ import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.update.AppUpdateManager
-import do_.linux.lindo.ui.PlatformWebLoginHost
+import do_.linux.lindo.ui.components.PlatformWebLoginHost
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -544,7 +546,7 @@ class MainActivity : ComponentActivity() {
     internal var apiWebViewNavBarrier: CompletableDeferred<Boolean>? = null
     // A JS callback with status 0 proves only that the renderer is alive.
     // Confine failure accounting and the last idle check to the main thread.
-    private val fetchFailures = do_.linux.lindo.core.network.TimeoutBlackholeDetector(rotateCooldownMs = 60_000L)
+    private val fetchFailures = do_.linux.lindo.core.policy.TimeoutBlackholeDetector(rotateCooldownMs = 60_000L)
     private var failureAccount = -1L
     private var recoveryStartedMs: Long? = null
     @Volatile
@@ -1601,7 +1603,6 @@ class MainActivity : ComponentActivity() {
         previousAuthStateListener = prevAuthChangedForTimings
         val boundAuthListener: () -> Unit = {
             prevAuthChangedForTimings?.invoke()
-            clearRustBridgePendingChallenge429()
             restorePendingTimingsForActiveAccount()
             do_.linux.lindo.core.network.LindoDiscourseClient.clearCache(all = false)
             androidLindoWebViewHost.syncHostSessionAuth()
@@ -1833,7 +1834,7 @@ class MainActivity : ComponentActivity() {
         do_.linux.lindo.ui.PlatformSessionRecovery.verifySession = {
             if (androidLindoWebViewHost.isRegistered()) {
                 val dark = isCurrentThemeDark()
-                val oneShotForce = do_.linux.lindo.ui.PlatformWebLoginHost.consumeOneShotForceRefresh(isVerificationFlow = true)
+                val oneShotForce = do_.linux.lindo.ui.components.PlatformWebLoginHost.consumeOneShotForceRefresh(isVerificationFlow = true)
                 val readingSyncForce = do_.linux.lindo.core.network.NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify()
                 val forceRefresh = oneShotForce || readingSyncForce
                 val preferredUrl = do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl
@@ -1979,7 +1980,6 @@ class MainActivity : ComponentActivity() {
             )
         }
         UserApiKeyAuthManager.onLogoutPlatformClear = {
-            clearRustBridgePendingChallenge429()
             releaseParkedLoginWebView("logout")
             sessionRestoreIncomplete = false
             GuestStartup.select(if (UserApiKeyAuthManager.expiredSessionUsername != null) GuestChoice.EXPIRED else GuestChoice.WELCOME)
@@ -4150,7 +4150,6 @@ class MainActivity : ComponentActivity() {
 
 
     override fun onDestroy() {
-        clearRustBridgePendingChallenge429()
         androidLindoWebViewHost.unregister()
         if (UserApiKeyAuthManager.onAuthStateChanged === activityAuthStateListener) {
             UserApiKeyAuthManager.onAuthStateChanged = previousAuthStateListener

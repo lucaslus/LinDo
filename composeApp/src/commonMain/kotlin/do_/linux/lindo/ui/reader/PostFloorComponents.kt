@@ -5,8 +5,12 @@
 // Log tag:        [ui.post_floor]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.reader
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.dialogs.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -84,7 +88,7 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.PostReactionItem
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.render.inlineReplyPreview
 import do_.linux.lindo.core.render.DiscourseAstParser

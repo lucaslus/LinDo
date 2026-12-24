@@ -50,7 +50,9 @@ jobs:
 
       - name: Run cross-platform WebView bridge & verification probe contract tests
         shell: bash
-        run: node --test scripts/test-android-webview-bridge.mjs scripts/test-desktop-webview-bridge.mjs scripts/test-passive-session-expiry.mjs scripts/test-web-verification-probe.mjs scripts/test-web-login-session-probe.mjs
+        run: |
+          node --test scripts/test-desktop-webview-bridge.mjs scripts/test-passive-session-expiry.mjs scripts/test-web-verification-probe.mjs scripts/test-web-login-session-probe.mjs scripts/test-android-login-frame-layout.mjs
+          python3 -m unittest scripts/test_render_download_matrix.py
 
       - name: Install Linux WebKitGTK & BoringSSL dependencies for Rust tests
         if: runner.os == 'Linux'
@@ -108,9 +110,12 @@ jobs:
         working-directory: native-ech
         run: cargo test --locked
 
-      - name: macOS sheets preserve the main window appearance
+      - name: macOS WebKit appearance, session & upgrade cookie contracts
         if: runner.os == 'macOS'
-        run: scripts/test-macos-sheet-appearance.sh
+        run: |
+          scripts/test-macos-sheet-appearance.sh
+          scripts/test-macos-upgrade-cookies.sh
+          node --test scripts/test-macos-reply-session.mjs
       - name: Ubuntu 26.04 WebKitGTK reader, appearance, Connect and search
         if: runner.os == 'Linux'
         run: scripts/test-linux-webkit.sh
@@ -139,17 +144,30 @@ jobs:
           GRADLE_CODE=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
           KT_VER=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           KT_CODE=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER core=$CORE_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
+          HARMONY_APP_VER=$(grep -E '"versionName"[[:space:]]*:' harmony-app/AppScope/app.json5 | head -n1 | sed -E 's/.*"versionName"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          HARMONY_APP_CODE=$(grep -E '"versionCode"[[:space:]]*:' harmony-app/AppScope/app.json5 | head -n1 | sed -E 's/.*"versionCode"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/')
+          BASE_VER="${PKG_VER%%-*}"
+          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER core=$CORE_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE) harmony=$HARMONY_APP_VER(code=$HARMONY_APP_CODE)"
           for v in "$TAURI_VER" "$CARGO_VER" "$CORE_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
             if [ "$v" != "$PKG_VER" ]; then
               echo "ERROR: Version mismatch detected across manifests ($v != $PKG_VER)" >&2
               exit 1
             fi
           done
+          if [ "$HARMONY_APP_VER" != "$BASE_VER" ]; then
+            echo "ERROR: Harmony app.json5 versionName ($HARMONY_APP_VER) != base version ($BASE_VER)" >&2
+            exit 1
+          fi
+          EXPECTED_HARMONY_CODE=$((1001000 + GRADLE_CODE))
+          if [ "$HARMONY_APP_CODE" != "$EXPECTED_HARMONY_CODE" ]; then
+            echo "ERROR: Harmony app.json5 versionCode ($HARMONY_APP_CODE) != expected ($EXPECTED_HARMONY_CODE)" >&2
+            exit 1
+          fi
           if [ "$GRADLE_CODE" != "$KT_CODE" ]; then
             echo "ERROR: Android versionCode ($GRADLE_CODE) != DEFAULT_APP_BUILD ($KT_CODE)" >&2
             exit 1
           fi
+          python3 scripts/validate_harmony_version_json.py website/public/harmony-version.json
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

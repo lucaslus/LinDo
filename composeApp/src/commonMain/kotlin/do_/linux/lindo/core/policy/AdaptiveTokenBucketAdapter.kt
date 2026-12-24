@@ -5,11 +5,9 @@
 // Log tag:        [policy.token_bucket]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import do_.linux.lindo.core.NativeLindoCoreBridge
+import do_.linux.lindo.core.network.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
@@ -21,17 +19,10 @@ import kotlinx.serialization.json.put
 class AdaptiveTokenBucket private constructor(
     private val handleId: Long,
     private val bucketName: String,
-    private val fallbackInitialRate: Double = 2.0,
-    private val fallbackMinRate: Double = 0.5,
-    private val fallbackMaxRate: Double = 2.0,
-    private val fallbackMaxBurst: Double = 4.0
-) {
-    private val fallbackLock = Any()
-    private var fallbackRate: Double = fallbackInitialRate
-    private var fallbackTokens: Double = fallbackMaxBurst
-    private var fallbackLastRefillMs: Long = 0L
-    private var fallbackTotal429s: Int = 0
-
+    private val defaultInitialRate: Double = 2.0,
+    private val defaultMaxBurst: Double = 4.0
+) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         initialRate: Double = 3.4,
         minRate: Double = 1.0,
@@ -50,8 +41,6 @@ class AdaptiveTokenBucket private constructor(
         ),
         "api",
         initialRate,
-        minRate,
-        maxRate,
         maxBurst
     )
 
@@ -61,102 +50,50 @@ class AdaptiveTokenBucket private constructor(
                 AdaptiveTokenBucket(
                     handleId = 0L,
                     bucketName = bucketName,
-                    fallbackInitialRate = 2.0,
-                    fallbackMinRate = 0.8,
-                    fallbackMaxRate = 2.5,
-                    fallbackMaxBurst = 3.0
+                    defaultInitialRate = 2.0,
+                    defaultMaxBurst = 3.0
                 )
             } else {
                 AdaptiveTokenBucket(
                     handleId = 0L,
                     bucketName = bucketName,
-                    fallbackInitialRate = 2.0,
-                    fallbackMinRate = 0.5,
-                    fallbackMaxRate = 2.0,
-                    fallbackMaxBurst = 6.0
+                    defaultInitialRate = 2.0,
+                    defaultMaxBurst = 6.0
                 )
             }
     }
 
-    private fun statusOrNull(): JsonObject? {
-        if (!NativeLindoCoreBridge.loaded) return null
-        return runCatching {
-            NativeLindoCoreBridge.callSyncObjectOrNull(
-                "ug_bucket_status",
-                buildJsonObject {
-                    put("scope", ANDROID_SCOPE)
-                    put("handle", handleId)
-                    put("bucket", bucketName)
-                }
-            )
-        }.getOrNull()
-    }
-
-    private fun fallbackReserveDelayMs(nowMs: Long, cost: Double): Long =
-        synchronized(fallbackLock) {
-            if (fallbackLastRefillMs == 0L) fallbackLastRefillMs = nowMs
-            val effectiveBurst = if (fallbackTotal429s == 0 || fallbackRate >= fallbackInitialRate) {
-                fallbackMaxBurst
-            } else {
-                (fallbackMaxBurst * (fallbackRate / fallbackInitialRate.coerceAtLeast(0.1)))
-                    .coerceIn(2.0, fallbackMaxBurst)
-            }
-            val elapsedSec = ((nowMs - fallbackLastRefillMs).coerceAtLeast(0L)) / 1000.0
-            fallbackTokens = (fallbackTokens + elapsedSec * fallbackRate).coerceAtMost(effectiveBurst)
-            fallbackLastRefillMs = nowMs
-            val c = cost.coerceAtLeast(0.01)
-            if (fallbackTokens >= c) {
-                fallbackTokens -= c
-                0L
-            } else {
-                val deficit = c - fallbackTokens
-                fallbackTokens -= c
-                ((deficit / fallbackRate.coerceAtLeast(0.2)) * 1000.0)
-                    .toLong()
-                    .coerceIn(0L, 4_000L)
-            }
+    private fun statusOrNull(): JsonObject = safeJniObject(
+        "ug_bucket_status",
+        buildJsonObject {
+            put("scope", ANDROID_SCOPE)
+            put("handle", handleId)
+            put("bucket", bucketName)
         }
+    )
 
     fun currentRate(): Double =
-        statusOrNull()?.get("rate")?.jsonPrimitive?.doubleOrNull
-            ?: synchronized(fallbackLock) { fallbackRate }
+        statusOrNull()["rate"]?.jsonPrimitive?.doubleOrNull ?: defaultInitialRate
 
     fun total429s(): Int =
-        statusOrNull()?.get("total429s")?.jsonPrimitive?.intOrNull
-            ?: synchronized(fallbackLock) { fallbackTotal429s }
+        statusOrNull()["total429s"]?.jsonPrimitive?.intOrNull ?: 0
 
     fun currentMaxBurst(): Double =
-        statusOrNull()?.get("maxBurst")?.jsonPrimitive?.doubleOrNull
-            ?: fallbackMaxBurst
+        statusOrNull()["maxBurst"]?.jsonPrimitive?.doubleOrNull ?: defaultMaxBurst
 
-    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long {
-        if (!NativeLindoCoreBridge.loaded) {
-            return fallbackReserveDelayMs(nowMs, cost)
-        }
-        return runCatching {
-            NativeLindoCoreBridge.callSyncNullableLong(
-                "ug_bucket_reserve_delay_ms",
-                buildJsonObject {
-                    put("scope", ANDROID_SCOPE)
-                    put("handle", handleId)
-                    put("bucket", bucketName)
-                    put("nowMs", nowMs)
-                    put("cost", cost)
-                }
-            )
-        }.getOrNull() ?: fallbackReserveDelayMs(nowMs, cost)
-    }
+    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long =
+        safeJniLong(
+            "ug_bucket_reserve_delay_ms",
+            buildJsonObject {
+                put("scope", ANDROID_SCOPE)
+                put("handle", handleId)
+                put("bucket", bucketName)
+                put("nowMs", nowMs)
+                put("cost", cost)
+            }
+        )
 
     fun onTrue429(nowMs: Long = System.currentTimeMillis()) {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                fallbackTotal429s += 1
-                fallbackRate = (fallbackRate * 0.55).coerceAtLeast(fallbackMinRate)
-                fallbackTokens = fallbackTokens.coerceAtMost(0.0)
-                fallbackLastRefillMs = nowMs
-            }
-            return
-        }
         safeJniVoid(
             "ug_bucket_on_true_429",
             buildJsonObject {
@@ -169,12 +106,6 @@ class AdaptiveTokenBucket private constructor(
     }
 
     fun onSuccess2xx() {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                fallbackRate = (fallbackRate + 0.12).coerceAtMost(fallbackMaxRate)
-            }
-            return
-        }
         safeJniVoid(
             "ug_bucket_on_success_2xx",
             buildJsonObject {
@@ -186,15 +117,6 @@ class AdaptiveTokenBucket private constructor(
     }
 
     fun reset() {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                fallbackRate = fallbackInitialRate
-                fallbackTokens = fallbackMaxBurst
-                fallbackLastRefillMs = 0L
-                fallbackTotal429s = 0
-            }
-            return
-        }
         safeJniVoid(
             "ug_bucket_reset",
             buildJsonObject {
@@ -204,6 +126,12 @@ class AdaptiveTokenBucket private constructor(
                 put("nowMs", System.currentTimeMillis())
             }
         )
+    }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_bucket_destroy", buildJsonObject { put("handle", handleId) })
+        }
     }
 }
 

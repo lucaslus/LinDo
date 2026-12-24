@@ -1,5 +1,8 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -7,7 +10,7 @@ import kotlin.test.*
 import kotlinx.coroutines.*
 
 class AndroidSessionRecoveryRegressionTest {
-    private val fixture = Issue9SafetyTest()
+    private val fixture = NetworkRouteSafetyTest()
     private val auth = UserApiKeyAuthManager
     private val repo = LinuxDoRepository
     private val oldGate = repo.postForegroundBgGateMs

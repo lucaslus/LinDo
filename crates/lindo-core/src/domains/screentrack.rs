@@ -51,8 +51,8 @@ impl ReadingTimingBackoffDomain {
     }
 
     pub fn remaining(&self, account: i64, now_ms: i64) -> i64 {
-        if self.owner == account && now_ms >= self.last_hit_at_ms {
-            (self.until_ms - now_ms).max(0)
+        if self.owner == account && self.until_ms > 0 && now_ms >= self.last_hit_at_ms {
+            (self.until_ms - now_ms).clamp(0, Self::MAX_BACKOFF_MS)
         } else {
             0
         }

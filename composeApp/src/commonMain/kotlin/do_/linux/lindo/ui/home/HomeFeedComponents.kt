@@ -5,8 +5,13 @@
 // Log tag:        [ui.home_feed]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.home
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.update.AppUpdateManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -125,9 +130,9 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.TopicSummary
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.BrowseTagOption
-import do_.linux.lindo.core.network.LinuxDoCategoryMeta
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.discourse.BrowseTagOption
+import do_.linux.lindo.core.discourse.LinuxDoCategoryMeta
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.site.LinuxDoSiteRules
@@ -845,24 +850,20 @@ internal fun CommunityHomeFeedPane(
     }
 
     val paneSurfaceBg = if (useWideFeedSurface) palette.feedSurface else palette.cardSurface
-    val floatingGlassHeader = isAndroidRuntime
     var measuredHeaderHeightPx by remember { mutableIntStateOf(0) }
     val homeDensity = LocalDensity.current
     val homeStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerOverlayClearance = if (!floatingGlassHeader) {
-        0.dp
-    } else if (measuredHeaderHeightPx > 0) {
+    val headerOverlayClearance = if (measuredHeaderHeightPx > 0) {
         with(homeDensity) { measuredHeaderHeightPx.toDp() }
     } else {
         homeStatusTopInset + 96.dp
     }
 
     @Composable
-    fun renderHomeTopHeader(inGlassBar: Boolean) {
+    fun renderHomeTopHeader() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (inGlassBar) Modifier else Modifier.background(paneSurfaceBg))
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 9.dp)
         ) {
             Row(
@@ -889,11 +890,8 @@ internal fun CommunityHomeFeedPane(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Android tablets and foldables keep the bottom dock, which has no pinned list.
-                if (!useWideFeedSurface || isAndroidRuntime) {
-                    HomeTopPinnedTopicsButton(onClick = onOpenPinnedTopics)
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
+                HomeTopPinnedTopicsButton(onClick = onOpenPinnedTopics)
+                Spacer(modifier = Modifier.width(4.dp))
 
                 // 顶部搜索入口图标：直接打开全站搜索页（去除冗余内联搜索框与展开/收起切换）
                 Box(
@@ -1427,7 +1425,6 @@ internal fun CommunityHomeFeedPane(
         modifier = Modifier
             .fillMaxSize()
             .background(paneSurfaceBg)
-            .then(if (floatingGlassHeader) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
     ) {
         // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
         remember {
@@ -1436,17 +1433,6 @@ internal fun CommunityHomeFeedPane(
             AppUpdateManager.checking
         }
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!floatingGlassHeader) {
-                renderHomeTopHeader(inGlassBar = false)
-                openTopicsBar?.invoke(null)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(palette.hairline)
-                )
-            }
-
             // 5. 话题流（统一采用通栏「轻分割线」风格，宽松与紧凑模式仅区分展示内容丰富度与排版密度）
             val feedContainerBg = paneSurfaceBg
             Box(
@@ -2007,25 +1993,7 @@ internal fun CommunityHomeFeedPane(
                         Row(
                             modifier = Modifier
                                 .height(38.dp)
-                                .then(
-                                    if (floatingGlassHeader) {
-                                        Modifier.floatingGlass(palette, CircleShape)
-                                    } else {
-                                        Modifier
-                                            .shadow(
-                                                elevation = if (palette.isDark) 6.dp else 3.dp,
-                                                shape = CircleShape,
-                                                clip = false,
-                                                ambientColor = Color.Black.copy(alpha = 0.28f),
-                                                spotColor = Color.Black.copy(alpha = 0.40f)
-                                            )
-                                            .background(
-                                                (if (palette.isDark) palette.cardSurface else palette.elevatedCardSurface).copy(alpha = 0.96f),
-                                                CircleShape
-                                            )
-                                            .border(0.6.dp, palette.hairline, CircleShape)
-                                    }
-                                )
+                                .floatingGlass(palette, CircleShape)
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2050,76 +2018,20 @@ internal fun CommunityHomeFeedPane(
                         }
                     }
                 } else if (pendingNewCount > 0 && !isLoading) {
-                    val pillInteraction = remember { MutableInteractionSource() }
-                    val pillHovered by pillInteraction.collectIsHoveredAsState()
-                    val pillPressed by pillInteraction.collectIsPressedAsState()
-                    val pillBg = if (palette.isDark) {
-                        when {
-                            pillPressed -> Color(0xFF262C39)
-                            pillHovered -> Color(0xFF212733)
-                            else -> Color(0xFF1B202A)
-                        }
-                    } else {
-                        when {
-                            pillPressed -> palette.tonalPill
-                            pillHovered -> palette.subtleSurface
-                            else -> palette.elevatedCardSurface
-                        }
-                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .then(
-                                if (floatingGlassHeader) {
-                                    Modifier.padding(top = headerOverlayClearance + 6.dp, bottom = 10.dp)
-                                } else {
-                                    Modifier
-                                        .background(
-                                            Brush.verticalGradient(
-                                                0.0f to feedContainerBg,
-                                                0.58f to feedContainerBg.copy(alpha = 0.88f),
-                                                1.0f to Color.Transparent
-                                            )
-                                        )
-                                        .padding(top = 8.dp, bottom = 10.dp)
-                                }
-                            ),
+                            .padding(top = headerOverlayClearance + 6.dp, bottom = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
                             modifier = Modifier
                                 .height(30.dp)
                                 .testTag("pending_new_topics_banner")
-                                .then(
-                                    if (floatingGlassHeader) {
-                                        Modifier.floatingGlass(palette, CircleShape)
-                                    } else {
-                                        Modifier
-                                            .shadow(
-                                                elevation = if (palette.isDark) 8.dp else 4.dp,
-                                                shape = CircleShape,
-                                                clip = false,
-                                                ambientColor = Color.Black.copy(alpha = 0.32f),
-                                                spotColor = Color.Black.copy(alpha = 0.46f)
-                                            )
-                                            .background(pillBg, CircleShape)
-                                            .border(
-                                                width = 0.75.dp,
-                                                brush = Brush.verticalGradient(
-                                                    0f to palette.brandGold.copy(alpha = if (palette.isDark) 0.42f else 0.36f),
-                                                    1f to palette.brandGold.copy(alpha = if (palette.isDark) 0.24f else 0.22f)
-                                                ),
-                                                shape = CircleShape
-                                            )
-                                    }
-                                )
+                                .floatingGlass(palette, CircleShape)
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(
-                                    interactionSource = pillInteraction,
-                                    indication = null,
-                                    onClick = onApplyPendingNewTopics
-                                )
+                                .clickable(onClick = onApplyPendingNewTopics)
                                 .padding(horizontal = 13.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.5.dp)
@@ -2142,25 +2054,23 @@ internal fun CommunityHomeFeedPane(
                 }
             }
         }
-        if (floatingGlassHeader) {
-            Column(
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { measuredHeaderHeightPx = it.height }
+                .testTag("home_top_glass_bar")
+                .frostedTopBarGlass(palette, baseSurface = paneSurfaceBg)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            renderHomeTopHeader()
+            openTopicsBar?.invoke(null)
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .onSizeChanged { measuredHeaderHeightPx = it.height }
-                    .testTag("home_top_glass_bar")
-                    .frostedTopBarGlass(palette, baseSurface = paneSurfaceBg)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-            ) {
-                renderHomeTopHeader(inGlassBar = true)
-                openTopicsBar?.invoke(null)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f))
-                )
-            }
+                    .height(0.5.dp)
+                    .background(palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f))
+            )
         }
     }
 }

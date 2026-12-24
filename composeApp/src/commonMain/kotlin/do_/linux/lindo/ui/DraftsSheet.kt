@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,6 +34,7 @@ import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import do_.linux.lindo.core.discourse.CloudDraftItem
 
 internal fun resolveDraftKindLabel(draft: CloudDraftItem): String =
     CloudDraftKind.resolve(draft.action, draft.draftKey).badgeCopy.text

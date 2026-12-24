@@ -8,7 +8,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.security.MessageDigest
 
 internal typealias ReplyCookieDigests = Map<String, List<String>>

@@ -5,8 +5,16 @@
 // Log tag:        [ui.profile]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.profile
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.messages.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.update.AppUpdateManager
 import androidx.compose.foundation.background
@@ -81,7 +89,7 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.GrantedBadge
 import do_.linux.lindo.core.model.UserFullProfileSummary
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
 import do_.linux.lindo.core.compose.*
@@ -102,6 +110,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import do_.linux.lindo.ui.composer.WorkbenchCompactInputBox
 
 /**
  * 理想型社区（Warm Minimalist Editorial）「我的」页（对齐参考图 4 + 主题色选择器）：
@@ -185,13 +194,10 @@ internal fun CommunityProfileScreen(
     fun promptGuest(scenario: GuestGateScenario) =
         onRequestGuestLogin(scenario.titleCopy.text, scenario.subtitleCopy.text)
 
-    val profileFloatingGlass = isAndroidRuntime
     var profileHeaderHeightPx by remember { mutableIntStateOf(0) }
     val profileDensity = LocalDensity.current
     val profileStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val profileTopClearance = if (!profileFloatingGlass) {
-        0.dp
-    } else if (profileHeaderHeightPx > 0) {
+    val profileTopClearance = if (profileHeaderHeightPx > 0) {
         with(profileDensity) { profileHeaderHeightPx.toDp() }
     } else {
         profileStatusTopInset + LinDoTokens.PageHeaderHeight
@@ -231,8 +237,7 @@ internal fun CommunityProfileScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (profileFloatingGlass) palette.cardSurface else palette.canvas)
-            .then(if (profileFloatingGlass) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
+            .background(palette.cardSurface)
     ) {
         // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
         remember {
@@ -241,10 +246,6 @@ internal fun CommunityProfileScreen(
             AppUpdateManager.checking
         }
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!profileFloatingGlass) {
-                // 顶栏：我的 + 昼夜主题切换（小太阳/月亮），圆形悬停热区对齐 34dp
-                renderProfileHeader()
-            }
 
             BoxWithConstraints(
                 modifier = Modifier
@@ -992,17 +993,15 @@ internal fun CommunityProfileScreen(
                 }
             }
         }
-        if (profileFloatingGlass) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { profileHeaderHeightPx = it.height }
-                    .frostedTopBarGlass(palette)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-            ) {
-                renderProfileHeader(transparentBackground = true)
-            }
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { profileHeaderHeightPx = it.height }
+                .frostedTopBarGlass(palette)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            renderProfileHeader(transparentBackground = true)
         }
     }
 }

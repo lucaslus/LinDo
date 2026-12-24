@@ -8,35 +8,12 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  DEFAULT_ENABLED_REACTIONS,
-  SiteError,
-  canShowPostBoostAction,
-  classifyBoostSubmitFailure,
-  deletePostBoost,
-  deletePostFloor,
-  extractTauriErrorMessage,
-  fetchAllNestedTopicChildren,
-  fetchNestedTopicTree,
-  fetchPostByNumber,
-  fetchPostLocationById,
-  fetchPostsByIds,
-  fetchSiteCustomEmojis,
-  fetchSiteEnabledReactions,
-  fetchTopicDetail,
-  isPostOwnedByCurrentUser,
-  isPostReactionBlocked,
-  publishReply,
-  removePollVote,
-  removeTopicBookmarks,
-  sendPostBoost,
-  sendTopicTimingsBatch,
-  toggleCorePostLike,
-  togglePostBookmark,
-  togglePostReaction,
-  uploadMediaToSite,
-  voteInPoll,
-} from "../lib/api";
+import { DEFAULT_ENABLED_REACTIONS } from "../lib/mappers/discourseMappers";
+import { SiteError, extractTauriErrorMessage } from "../lib/session/desktopSessionContext";
+import { canShowPostBoostAction, classifyBoostSubmitFailure, deletePostBoost, deletePostFloor, isPostOwnedByCurrentUser, isPostReactionBlocked, publishReply, removeTopicBookmarks, sendPostBoost, toggleCorePostLike, togglePostBookmark, togglePostReaction } from "../lib/posts/api";
+import { fetchAllNestedTopicChildren, fetchNestedTopicTree, fetchPostByNumber, fetchPostsByIds, fetchSiteCustomEmojis, fetchSiteEnabledReactions, fetchTopicDetail } from "../lib/topics/api";
+import { sendTopicTimingsBatch } from "../lib/timings/api";
+import { uploadMediaToSite } from "../lib/bootstrap";
 import {
   buildUploadPlaceholder,
   fileToPreparedUpload,
@@ -46,25 +23,19 @@ import {
   type PreparedUploadFile,
 } from "../lib/composerMedia";
 import {
-  isDirectImageAssetHref,
-  parseInternalForumLink,
-  prepareCookedHtml,
   prepareCookedHtmlCached,
 } from "../lib/cooked";
 import {
   attachEnhancedChildren,
   buildEnhancedTreeFromFlatPosts,
-  canVoteInEnhancedPoll,
   computeEnhancedStreamGaps,
   createEnhancedReadTracker,
   enhancedLikeActed,
   enhancedLikeDisplayCount,
-  enhancedPollBounds,
   findEnhancedNode,
   formatEnhancedTime,
   indexEnhancedTree,
   insertEnhancedReply,
-  isEnhancedPollClosed,
   isEnhancedPollRenderable,
   isEnhancedPostDeleted,
   mergeCoveredStreamRanges,
@@ -73,7 +44,6 @@ import {
   parseEnhancedNestedChildren,
   parseEnhancedTopicPayload,
   resolveEnhancedTargetFloor,
-  updateEnhancedNodeInTree,
   updateEnhancedPostInTree,
   type EnhancedReadTracker,
   type EnhancedReplyNode,
@@ -81,22 +51,17 @@ import {
   type EnhancedTopicMeta,
 } from "../lib/enhancedReading";
 import { shouldAnchorMiddleGapFromBelow } from "../lib/postReplyJump";
-import { observeCookedForumImages } from "../lib/forumMedia";
-import type { GuestTarget } from "../lib/guestAndLinks";
 import { computeBoostStats } from "../lib/palette";
-import { observeCookedRichContent } from "../lib/richDecorators";
 import type {
-  CategoryMeta,
   CustomEmojiItem,
   PostBoostItem,
   PostItemModel,
   PostPollModel,
   TopicDetailModel,
-  UserProfile,
 } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";
 import { ReaderFloorNavigation, ReaderFloorScrubberRail } from "./ReaderEnhancements";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 import { SiteEmojiPicker } from "./SiteEmojiPicker";
 import { BOOST_QUICK_EMOJIS, BOOST_QUICK_PHRASES, ENHANCED_FLOOR_TOP_PADDING, EnhancedCookedBody, type EnhancedFloorJumpMode, EnhancedMiddleGapLoader, EnhancedPollCard, type EnhancedReadingModalProps, REPLY_QUICK_EMOJIS, ReactionImage, alignEnhancedFloorElement, applyOptimisticReactionToggle, attachEnhancedJumpSettleWatch, reactionAriaLabel, scrollElementIntoView, sortNodesByPostNumber, supplementMeta } from "./enhancedReading/enhancedReadingSections";
 export { type EnhancedReadingModalProps } from "./enhancedReading/enhancedReadingSections";

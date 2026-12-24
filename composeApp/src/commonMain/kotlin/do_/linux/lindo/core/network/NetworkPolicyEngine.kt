@@ -1,6 +1,7 @@
 // DO NOT ADD LOGIC: thin policy forwarding facade; adapters live in core/policy/*.kt.
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.policy.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -581,67 +582,21 @@ object NetworkPolicyEngine {
         )
     }
 
-    internal fun parseLocalServerRetryAfterMillis(
-        retryAfterHeader: String?,
-        rateLimitResetHeader: String?,
-        bodyText: String?,
-        nowMs: Long
-    ): Long? {
-        val maxWaitMs = 604_800_000L
-        retryAfterHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            raw.toDoubleOrNull()?.let { secs ->
-                if (secs > 0.0) return (kotlin.math.ceil(secs).toLong() * 1_000L).coerceIn(1_000L, maxWaitMs)
-            }
-            val parsedDateMs = runCatching {
-                val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
-                fmt.timeZone = java.util.TimeZone.getTimeZone("GMT")
-                fmt.parse(raw)?.time
-            }.getOrNull()
-            if (parsedDateMs != null && parsedDateMs > nowMs) {
-                return (parsedDateMs - nowMs).coerceIn(1_000L, maxWaitMs)
-            }
-        }
-        rateLimitResetHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            raw.toLongOrNull()?.let { v ->
-                if (v > 0L) {
-                    val deltaMs = when {
-                        v >= 1_000_000_000_000L -> v - nowMs
-                        v >= 1_000_000_000L -> (v * 1_000L) - nowMs
-                        else -> v * 1_000L
-                    }
-                    if (deltaMs > 0L) return deltaMs.coerceIn(1_000L, maxWaitMs)
-                }
-            }
-        }
-        bodyText?.trim()?.takeIf { it.startsWith("{") }?.let { b ->
-            val m = Regex(""""(?:wait_seconds|time_left|retry_after)"\s*:\s*([0-9]+(?:\.[0-9]+)?)""").find(b)
-            m?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { secs ->
-                if (secs > 0.0) return (kotlin.math.ceil(secs).toLong() * 1_000L).coerceIn(1_000L, maxWaitMs)
-            }
-        }
-        return null
-    }
-
     fun parseRetryAfterMillis(
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long {
-        if (!NativeLindoCoreBridge.loaded) {
-            return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs) ?: 4_000L
-        }
-        return safeJniLong(
-            "ug_parse_retry_after_ms",
-            buildJsonObject {
-                put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
-                put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
-                put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
-                put("nowMs", nowMs)
-            },
-            default = parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs) ?: 4_000L
-        )
-    }
+    ): Long = safeJniLong(
+        "ug_parse_retry_after_ms",
+        buildJsonObject {
+            put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
+            put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
+            put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
+            put("nowMs", nowMs)
+        },
+        default = 4_000L
+    )
 
     internal fun effectiveRetryAfter(
         status: Int,
@@ -659,46 +614,20 @@ object NetworkPolicyEngine {
         default = retryAfter
     )
 
-    internal fun serverRetryAfterMillisWith(
-        retryAfterHeader: String? = null,
-        rateLimitResetHeader: String? = null,
-        bodyText: String? = null,
-        nowMs: Long = System.currentTimeMillis(),
-        syncCall: (String, JsonObject) -> JsonElement?
-    ): Long? {
-        val raw = runCatching {
-            syncCall(
-                "ug_server_retry_after_ms",
-                buildJsonObject {
-                    put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
-                    put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
-                    put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
-                    put("nowMs", nowMs)
-                }
-            )
-        }.getOrNull() ?: return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
-        if (raw is JsonNull) return null
-        return (raw as? JsonPrimitive)?.longOrNull
-            ?: parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
-    }
-
     fun serverRetryAfterMillis(
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
         bodyText: String? = null,
         nowMs: Long = System.currentTimeMillis()
-    ): Long? {
-        if (!NativeLindoCoreBridge.loaded) {
-            return parseLocalServerRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs)
+    ): Long? = safeJniNullableLong(
+        "ug_server_retry_after_ms",
+        buildJsonObject {
+            put("retryAfterHeader", retryAfterHeader?.let(::JsonPrimitive) ?: JsonNull)
+            put("rateLimitResetHeader", rateLimitResetHeader?.let(::JsonPrimitive) ?: JsonNull)
+            put("bodyText", bodyText?.let(::JsonPrimitive) ?: JsonNull)
+            put("nowMs", nowMs)
         }
-        return serverRetryAfterMillisWith(
-            retryAfterHeader = retryAfterHeader,
-            rateLimitResetHeader = rateLimitResetHeader,
-            bodyText = bodyText,
-            nowMs = nowMs,
-            syncCall = { cmd, args -> NativeLindoCoreBridge.callSync(cmd, args) }
-        )
-    }
+    )
 
     fun resetOnNetworkChange() {
         safeJniVoid(

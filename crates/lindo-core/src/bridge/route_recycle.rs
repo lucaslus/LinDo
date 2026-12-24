@@ -491,7 +491,7 @@ impl BridgeEngine {
             rt.media_cooldown_until = None;
             rt.last_near_expiry_refresh_at = None;
             rt.pending_interactive_challenge = false;
-            rt.screentrack.reset(true);
+            rt.screentrack.lock().unwrap().reset(true);
         }
         self.ech_micro_pacer.lock().unwrap().reset();
         self.verify_coord.lock().unwrap().reset_on_network_change();

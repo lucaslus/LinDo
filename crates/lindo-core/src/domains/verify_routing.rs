@@ -220,12 +220,6 @@ impl VerifySessionStateMachine {
         self.target_url = "https://linux.do/challenge".to_string();
     }
 
-    pub fn observe_challenge(&mut self, observed: bool) {
-        if observed {
-            self.saw_challenge = true;
-        }
-    }
-
     pub fn step_main_frame_status(
         &mut self,
         main_frame_status: Option<u64>,

@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  fetchUserAccountPreferences,
-  fetchUserBadges,
-  updateUserProfileInfo,
-} from "../lib/api";
+import { fetchUserAccountPreferences, fetchUserBadges, updateUserProfileInfo } from "../lib/topics/api";
 import {
   optionLabels,
   type CommunityRoute,
@@ -134,7 +130,7 @@ function Preferences({
     let active = true;
     fetchUserBadges(owner, true)
       .then(badges => {
-        if (active) setBadgeTitles(badges.filter(b => b?.allow_title).map(b => String(b.name || "").trim()).filter(Boolean));
+        if (active) setBadgeTitles(badges.filter(b => b?.allowTitle).map(b => String(b.name || "").trim()).filter(Boolean));
       })
       .catch(() => {});
     return () => { active = false; };

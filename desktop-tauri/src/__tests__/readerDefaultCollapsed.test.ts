@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import { clearTopicDetailCache } from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 

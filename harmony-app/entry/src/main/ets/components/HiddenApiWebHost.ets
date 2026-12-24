@@ -16,7 +16,7 @@ import {
 } from '../core/network/HarmonyLindoWebViewHost';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { WebBridgeContract } from '../core/network/WebBridgeContract';
-import { APP_STORAGE_TOP_AVOID_VP } from '../state/AppState';
+import { APP_STORAGE_TOP_AVOID_VP } from '../ui/layout/LayoutMetrics';
 
 /**
  * 统一单实例常驻 ArkWeb 宿主（对齐 Android 单 WebView reparent 与 macOS/iOS 单 WKWebView 显隐模型）：

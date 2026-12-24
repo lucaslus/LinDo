@@ -11,14 +11,9 @@ import type {
   TopicSummary,
   UserProfile,
 } from "../lib/types";
-import {
-  type BrowseTagSuggestion,
-  handleTitlebarMouseDown,
-  markManualRetryIntent,
-  normalizeBrowseTagInput,
-  searchBrowseTags,
-  useServerWait,
-} from "../lib/api";
+import { type BrowseTagSuggestion, normalizeBrowseTagInput, searchBrowseTags } from "../lib/search/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
+import { markManualRetryIntent, useServerWait } from "../lib/session/desktopSessionContext";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { useImeSearchInput } from "../lib/imeSearch";
 import { usePaneHeader } from "../lib/usePaneHeader";
@@ -37,7 +32,8 @@ import {
   resolveOfficialCategoryVisual,
   resolveOfficialTagVisual,
 } from "./LinDoIcons";
-import { AvatarWithFlair, PanelRightToggleIcon, SmoothRefreshIcon } from "./SecondaryScreens";
+import { AvatarWithFlair, SmoothRefreshIcon } from "../screens/sharedUi";
+import { PanelRightToggleIcon } from "../screens/screenSharedPrimitives";
 
 interface HomeFeedPaneProps {
   showHomeMotto?: boolean;

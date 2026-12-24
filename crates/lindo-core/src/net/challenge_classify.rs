@@ -7,16 +7,10 @@
 
 use crate::unified_net_guard::*;
 use super::*;
-use crate::stores::*;
 use chrono::{DateTime, NaiveDateTime};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::SafeMutex as Mutex;
-use std::sync::{Arc, OnceLock};
 
 pub(super) const CHALLENGE_MARKERS: &[&str] = &[
     "_cf_chl_opt",
@@ -798,7 +792,7 @@ pub fn effective_global_challenge_429_cooldown_ms(
 
 #[derive(Debug, Default, Clone)]
 pub struct Cf429AdaptiveClassifierState {
-    pub(super) consecutive_hits: i32,
+    pub(crate) consecutive_hits: i32,
     pub(crate) session_hits: i32,
     pub(super) backoff_until_ms: i64,
     pub(super) operation: Option<String>,
@@ -911,9 +905,9 @@ pub struct BackgroundChallengeTrackerState {
     pub(super) stale_reset_window_ms: i64,
     pub(super) read_wave_window_ms: i64,
     pub(super) write_bypasses_healthy_clearance: bool,
-    pub(super) read_waves: i32,
+    pub(crate) read_waves: i32,
     pub(super) last_read_wave_at_ms: i64,
-    pub(super) consecutive_write_hits: i32,
+    pub(crate) consecutive_write_hits: i32,
     pub(super) telemetry_hits_without_cf: i32,
     pub(crate) consecutive_telemetry_hits: i32,
     pub(super) last_hit_at_ms: i64,

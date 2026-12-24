@@ -1,11 +1,15 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.*
 import coil3.compose.LocalAsyncImagePreviewHandler
-import do_.linux.lindo.Issue9SafetyTest
+import do_.linux.lindo.NetworkRouteSafetyTest
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.ui.components.LocalAllowAvatarLookup
@@ -18,7 +22,7 @@ class BoostVerificationReturnUiTest {
     @Test fun cancellingActualChallengeKeepsVerificationRequired() = exercise(returnToDraft = false)
 
     private fun exercise(returnToDraft: Boolean) = runImageComposeUiTest(width = 390, height = 728) {
-        val fixture = Issue9SafetyTest()
+        val fixture = NetworkRouteSafetyTest()
         val auth = UserApiKeyAuthManager
         val recovery = PlatformSessionRecovery
         val oldHandler = recovery.verifySession

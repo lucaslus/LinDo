@@ -175,129 +175,91 @@ impl Drop for PriorityPermit {
 }
 
 // ============================================================================
-// 4. AdaptiveTokenBucket — AIMD Congestion-Controlled Smooth Pacer
+// 4. AdaptiveTokenBucket & Pacers (delegate to canonical `crate::net::rate_pacer`)
 // ============================================================================
 
 pub struct AdaptiveTokenBucket {
-    pub(super) tokens: f64,
-    pub(super) capacity: f64,
-    pub(super) refill_per_sec: f64,
-    pub(super) min_refill_per_sec: f64,
-    pub(super) max_refill_per_sec: f64,
-    pub(super) last_refill: Instant,
+    clock: MonotonicMsClock,
+    inner: crate::net::rate_pacer::AdaptiveTokenBucketState,
 }
 
 impl AdaptiveTokenBucket {
     pub fn new(capacity: f64, nominal_rate: f64, min_rate: f64, max_rate: f64) -> Self {
+        let clock = MonotonicMsClock::default();
+        let now_ms = clock.to_ms(Instant::now());
         Self {
-            tokens: capacity,
-            capacity,
-            refill_per_sec: nominal_rate.clamp(min_rate, max_rate),
-            min_refill_per_sec: min_rate,
-            max_refill_per_sec: max_rate,
-            last_refill: Instant::now(),
-        }
-    }
-
-    fn refill_to(&mut self, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
-        if elapsed > 0.0 {
-            self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
-            self.last_refill = now;
+            clock,
+            inner: crate::net::rate_pacer::AdaptiveTokenBucketState::with_options(
+                nominal_rate,
+                min_rate,
+                max_rate,
+                capacity,
+                now_ms,
+                6_500,
+                false,
+            ),
         }
     }
 
     /// Reserves 1 request slot using virtual-time debt so concurrent bursts glide smoothly
     /// without thundering herds or holding a mutex across `.await`.
     pub fn reserve(&mut self, now: Instant, min_floor: f64) -> Duration {
-        self.refill_to(now);
-        let needed_level = 1.0 + min_floor;
-        let wait_secs = if self.tokens >= needed_level {
-            0.0
-        } else {
-            ((needed_level - self.tokens) / self.refill_per_sec).min(6.5)
-        };
-        self.tokens -= 1.0;
-        Duration::from_secs_f64(wait_secs)
+        let now_ms = self.clock.to_ms(now);
+        let wait_ms = self.inner.reserve_delay_with_floor_ms(now_ms, 1.0, min_floor);
+        Duration::from_millis(wait_ms.max(0) as u64)
     }
 
     /// AIMD multiplicative decrease on genuine 429 rate-limit: cuts send rate cleanly and drains burst debt.
     pub fn on_rate_limit(&mut self, now: Instant) {
-        self.refill_to(now);
-        self.refill_per_sec = (self.refill_per_sec * 0.55).max(self.min_refill_per_sec);
-        if self.tokens > 0.0 {
-            self.tokens = 0.0;
-        }
+        let now_ms = self.clock.to_ms(now);
+        self.inner.on_true_429(now_ms);
     }
 
     /// AIMD additive increase on healthy 2xx response: gently restores send rate back to nominal ceiling.
     pub fn on_success(&mut self, now: Instant) {
-        self.refill_to(now);
-        if self.refill_per_sec < self.max_refill_per_sec {
-            self.refill_per_sec = (self.refill_per_sec + 0.12).min(self.max_refill_per_sec);
-        }
+        let now_ms = self.clock.to_ms(now);
+        self.inner.on_success_2xx_at(now_ms);
     }
 
     pub fn current_rate(&self) -> f64 {
-        self.refill_per_sec
+        self.inner.current_rate()
     }
 }
 
 /// Keep the initial burst responsive. Separate delayed reservations even when
 /// several old slots expire at the exact same instant.
 pub struct SlidingWindowPacer {
-    pub(super) max_per_window: usize,
-    pub(super) window: Duration,
-    pub(super) scheduled: std::collections::VecDeque<Instant>,
-    pub(super) next_queued_slot: Option<Instant>,
+    clock: MonotonicMsClock,
+    inner: crate::net::rate_pacer::SlidingWindowPacerState,
 }
 
 impl SlidingWindowPacer {
     pub fn new(max_per_window: usize, window: Duration) -> Self {
         Self {
-            max_per_window: max_per_window.max(1),
-            window,
-            scheduled: std::collections::VecDeque::with_capacity(max_per_window.max(1) + 2),
-            next_queued_slot: None,
+            clock: MonotonicMsClock::default(),
+            inner: crate::net::rate_pacer::SlidingWindowPacerState::new(
+                max_per_window,
+                window.as_millis().min(i64::MAX as u128) as i64,
+            ),
         }
     }
 
     pub fn reserve(&mut self, now: Instant) -> Duration {
-        while let Some(&front) = self.scheduled.front() {
-            if now.saturating_duration_since(front) >= self.window {
-                self.scheduled.pop_front();
-            } else {
-                break;
-            }
-        }
-        let available = if self.scheduled.len() >= self.max_per_window {
-            self.scheduled.pop_front().unwrap_or(now) + self.window
-        } else {
-            now
-        };
-        let departure = now.max(available).max(self.next_queued_slot.unwrap_or(now));
-        self.next_queued_slot = (departure > now).then(|| departure + Duration::from_millis(100));
-        self.scheduled.push_back(departure);
-        departure.saturating_duration_since(now)
+        let now_ms = self.clock.to_ms(now);
+        let wait_ms = self.inner.reserve_delay_ms(now_ms);
+        Duration::from_millis(wait_ms.max(0) as u64)
     }
 
     pub fn reset(&mut self) {
-        self.scheduled.clear();
-        self.next_queued_slot = None;
+        self.clock.reset();
+        self.inner.reset();
     }
 }
 
-/// Gentle micro-pacer active strictly under unproxied `Native ECH` direct routing (`ech_active == true`):
-/// - Lets the first 3 requests in any 6s sliding window pass at `0ms` so startup & normal browsing stay instant;
-/// - Gently spaces the 4th+ rapid request within 6s by `280ms` (capped at `1400ms`), smoothing burst spikes
-///   against the single pinned Cloudflare Anycast edge IP;
-/// - Zero-cost no-op (`0ms`) whenever a local proxy, TUN/VPN, Fake-IP gateway, or `system_default` is active.
+/// Gentle micro-pacer active strictly under unproxied `Native ECH` direct routing (`ech_active == true`).
 pub struct EchDirectMicroPacer {
-    pub(super) free_burst: usize,
-    pub(super) window: Duration,
-    pub(super) step_spacing: Duration,
-    pub(super) max_wait: Duration,
-    pub(super) scheduled: std::collections::VecDeque<Instant>,
+    clock: MonotonicMsClock,
+    inner: crate::net::rate_pacer::EchDirectMicroPacerState,
 }
 
 impl Default for EchDirectMicroPacer {
@@ -319,49 +281,32 @@ impl EchDirectMicroPacer {
         max_wait: Duration,
     ) -> Self {
         Self {
-            free_burst: free_burst.max(1),
-            window,
-            step_spacing,
-            max_wait,
-            scheduled: std::collections::VecDeque::with_capacity(free_burst.max(1) + 4),
+            clock: MonotonicMsClock::default(),
+            inner: crate::net::rate_pacer::EchDirectMicroPacerState::new(
+                free_burst.max(1),
+                window.as_millis().min(i64::MAX as u128) as i64,
+                step_spacing.as_millis().min(i64::MAX as u128) as i64,
+                max_wait.as_millis().min(i64::MAX as u128) as i64,
+            ),
         }
     }
 
     pub fn reserve(&mut self, ech_active: bool, now: Instant) -> Duration {
-        if !ech_active {
-            return Duration::ZERO;
-        }
-        while let Some(&front) = self.scheduled.front() {
-            if now.saturating_duration_since(front) >= self.window {
-                self.scheduled.pop_front();
-            } else {
-                break;
-            }
-        }
-        if self.scheduled.len() < self.free_burst {
-            self.scheduled.push_back(now);
-            return Duration::ZERO;
-        }
-        let last = self.scheduled.back().copied().unwrap_or(now);
-        let departure = now.max(last + self.step_spacing).min(now + self.max_wait);
-        self.scheduled.push_back(departure);
-        departure.saturating_duration_since(now)
+        let now_ms = self.clock.to_ms(now);
+        let wait_ms = self.inner.reserve_delay_ms(ech_active, now_ms);
+        Duration::from_millis(wait_ms.max(0) as u64)
     }
 
     pub fn reset(&mut self) {
-        self.scheduled.clear();
+        self.clock.reset();
+        self.inner.reset();
     }
 }
 
-/// Dedicated background-lane pacer (`Discourse-Background: true`) that caps passive background
-/// burst density (e.g. timings + notifications + profile summary + top prefetch) and briefly yields
-/// right after a foreground navigation so shared proxy IPs reserve burst headroom for user clicks.
+/// Dedicated background-lane pacer (`Discourse-Background: true`).
 pub struct BackgroundRequestPacer {
-    pub(super) min_spacing: Duration,
-    pub(super) post_fg_hold: Duration,
-    pub(super) max_wait: Duration,
-    pub(super) last_bg_slot: Option<Instant>,
-    pub(super) fg_quiet_until: Option<Instant>,
+    clock: MonotonicMsClock,
+    inner: crate::net::rate_pacer::BackgroundRequestPacerState,
 }
 
 impl Default for BackgroundRequestPacer {
@@ -377,46 +322,29 @@ impl Default for BackgroundRequestPacer {
 impl BackgroundRequestPacer {
     pub fn new(min_spacing: Duration, post_fg_hold: Duration, max_wait: Duration) -> Self {
         Self {
-            min_spacing,
-            post_fg_hold,
-            max_wait,
-            last_bg_slot: None,
-            fg_quiet_until: None,
+            clock: MonotonicMsClock::default(),
+            inner: crate::net::rate_pacer::BackgroundRequestPacerState::new(
+                min_spacing.as_millis().min(i64::MAX as u128) as i64,
+                post_fg_hold.as_millis().min(i64::MAX as u128) as i64,
+                max_wait.as_millis().min(i64::MAX as u128) as i64,
+            ),
         }
     }
 
     pub fn note_foreground(&mut self, now: Instant) {
-        let next_until = now + self.post_fg_hold;
-        self.fg_quiet_until = Some(match self.fg_quiet_until {
-            Some(prev) => prev.max(next_until),
-            None => next_until,
-        });
+        let now_ms = self.clock.to_ms(now);
+        self.inner.note_foreground_navigation(now_ms);
     }
 
     pub fn reserve(&mut self, now: Instant, is_exempt_interactive_bg: bool) -> Duration {
-        if is_exempt_interactive_bg {
-            return Duration::ZERO;
-        }
-        let mut next_allowed = now;
-        if let Some(fg_until) = self.fg_quiet_until {
-            if fg_until > next_allowed {
-                next_allowed = fg_until;
-            }
-        }
-        if let Some(last) = self.last_bg_slot {
-            let spaced = last + self.min_spacing;
-            if spaced > next_allowed {
-                next_allowed = spaced;
-            }
-        }
-        let capped = next_allowed.min(now + self.max_wait);
-        self.last_bg_slot = Some(capped);
-        capped.saturating_duration_since(now)
+        let now_ms = self.clock.to_ms(now);
+        let wait_ms = self.inner.reserve_delay_ms(now_ms, is_exempt_interactive_bg);
+        Duration::from_millis(wait_ms.max(0) as u64)
     }
 
     pub fn reset(&mut self) {
-        self.last_bg_slot = None;
-        self.fg_quiet_until = None;
+        self.clock.reset();
+        self.inner.reset();
     }
 }
 
@@ -503,23 +431,35 @@ pub fn transient_backoff_ms(attempt_idx: u8, jitter_unit: f64) -> u64 {
     (base_ms * factor).round() as u64
 }
 
-/// Detects Cloudflare `HTTP 429 [cf-mitigated: challenge]` verification loops:
-/// - Tracks interactive verification passes within a 15-minute sliding window.
-/// - Tracks challenge-429 hits within a 10-minute sliding window (for `chl429` diagnostics).
-/// - Triggers loop guidance when >= 2 passes occurred in 15 minutes AND a foreground challenge-429 occurs
-///   within 10 minutes of the latest pass.
-/// - Supports per-network-signature 24-hour user dismissal.
-#[derive(Debug, Default)]
+/// Detects Cloudflare `HTTP 429 [cf-mitigated: challenge]` verification loops
+/// (delegates 100% to canonical `crate::net::verify_coordinator::ChallengeLoopDetectorState`).
+#[derive(Debug)]
 pub struct ChallengeLoopDetector {
-    pub(super) verify_passes_ms: VecDeque<u64>,
-    pub(super) challenge_429_hits_ms: VecDeque<u64>,
-    pub(super) last_pass_at_ms: Option<u64>,
-    pub(super) last_loop_hit_ms: Option<u64>,
-    pub(super) last_sticky_rotate_at_ms: Option<u64>,
-    pub(super) dismissed_until_by_net: HashMap<String, u64>,
+    inner: Arc<StdMutex<crate::net::verify_coordinator::ChallengeLoopDetectorState>>,
+}
+
+impl Default for ChallengeLoopDetector {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(StdMutex::new(
+                crate::net::verify_coordinator::ChallengeLoopDetectorState::new(
+                    Self::PASS_WINDOW_MS as i64,
+                    Self::POST_PASS_CHALLENGE_WINDOW_MS as i64,
+                    Self::RECENT_429_WINDOW_MS as i64,
+                    Self::DISMISS_TTL_MS as i64,
+                ),
+            )),
+        }
+    }
 }
 
 impl ChallengeLoopDetector {
+    pub(crate) fn from_shared(
+        inner: Arc<StdMutex<crate::net::verify_coordinator::ChallengeLoopDetectorState>>,
+    ) -> Self {
+        Self { inner }
+    }
+
     pub const PASS_WINDOW_MS: u64 = 15 * 60 * 1_000;
     pub const POST_PASS_CHALLENGE_WINDOW_MS: u64 = 10 * 60 * 1_000;
     pub const RECENT_429_WINDOW_MS: u64 = 10 * 60 * 1_000;
@@ -527,93 +467,62 @@ impl ChallengeLoopDetector {
     pub const SHORT_POST_PASS_ROTATE_WINDOW_MS: u64 = 5 * 60 * 1_000;
     pub const STICKY_ROTATE_COOLDOWN_MS: u64 = 60_000;
 
-    fn prune(&mut self, now_ms: u64) {
-        while let Some(&front) = self.verify_passes_ms.front() {
-            if now_ms.saturating_sub(front) > Self::PASS_WINDOW_MS {
-                self.verify_passes_ms.pop_front();
-            } else {
-                break;
-            }
-        }
-        while let Some(&front) = self.challenge_429_hits_ms.front() {
-            if now_ms.saturating_sub(front) > Self::RECENT_429_WINDOW_MS {
-                self.challenge_429_hits_ms.pop_front();
-            } else {
-                break;
-            }
-        }
-        self.dismissed_until_by_net.retain(|_, &mut until| until > now_ms);
-        if self.verify_passes_ms.len() < 2
-            || self.last_loop_hit_ms.is_some_and(|t| now_ms.saturating_sub(t) > Self::RECENT_429_WINDOW_MS)
-        {
-            self.last_loop_hit_ms = None;
-        }
-    }
-
     pub fn note_verify_passed(&mut self, now_ms: u64) {
-        self.prune(now_ms);
-        self.verify_passes_ms.push_back(now_ms);
-        self.last_pass_at_ms = Some(now_ms);
+        self.inner
+            .lock()
+            .unwrap()
+            .note_verify_passed(now_ms.min(i64::MAX as u64) as i64);
     }
 
     pub fn note_background_challenge_429(&mut self, now_ms: u64) {
-        // Background reads count for diagnostics only, including after a successful verification.
-        self.prune(now_ms);
-        self.challenge_429_hits_ms.push_back(now_ms);
+        let _ = self
+            .inner
+            .lock()
+            .unwrap()
+            .note_challenge_429(now_ms.min(i64::MAX as u64) as i64, true);
     }
 
     pub fn note_challenge_429(&mut self, now_ms: u64) -> bool {
-        self.prune(now_ms);
-        self.challenge_429_hits_ms.push_back(now_ms);
-        let recently_passed = self
-            .last_pass_at_ms
-            .is_some_and(|t| now_ms >= t && now_ms - t <= Self::POST_PASS_CHALLENGE_WINDOW_MS);
-        if self.verify_passes_ms.len() >= 2 && recently_passed {
-            self.last_loop_hit_ms = Some(now_ms);
-        }
-        self.last_loop_hit_ms.is_some()
+        self.inner
+            .lock()
+            .unwrap()
+            .note_challenge_429(now_ms.min(i64::MAX as u64) as i64, false)
     }
 
     pub fn is_loop_detected(&mut self, now_ms: u64) -> bool {
-        self.prune(now_ms);
-        self.last_loop_hit_ms.is_some()
+        self.inner
+            .lock()
+            .unwrap()
+            .is_loop_detected(now_ms.min(i64::MAX as u64) as i64)
     }
 
     pub fn should_show_hint(&mut self, net_sig: &str, now_ms: u64) -> bool {
-        self.prune(now_ms);
-        if self.last_loop_hit_ms.is_none() {
-            return false;
-        }
-        let key = if net_sig.trim().is_empty() {
-            "unknown"
-        } else {
-            net_sig.trim()
-        };
-        !self
-            .dismissed_until_by_net
-            .get(key)
-            .is_some_and(|&until| until > now_ms)
+        self.inner
+            .lock()
+            .unwrap()
+            .should_show_hint(net_sig, now_ms.min(i64::MAX as u64) as i64)
     }
 
     pub fn dismiss_hint(&mut self, net_sig: &str, now_ms: u64) {
-        self.prune(now_ms);
-        let key = if net_sig.trim().is_empty() {
-            "unknown"
-        } else {
-            net_sig.trim()
-        };
-        self.dismissed_until_by_net
-            .insert(key.to_string(), now_ms.saturating_add(Self::DISMISS_TTL_MS));
+        self.inner
+            .lock()
+            .unwrap()
+            .dismiss_hint(net_sig, now_ms.min(i64::MAX as u64) as i64);
     }
 
     pub fn recent_challenge_429_count(&mut self, now_ms: u64) -> usize {
-        self.prune(now_ms);
-        self.challenge_429_hits_ms.len()
+        self.inner
+            .lock()
+            .unwrap()
+            .recent_challenge_429_count(now_ms.min(i64::MAX as u64) as i64)
     }
 
     pub fn last_pass_age_secs(&self, now_ms: u64) -> Option<u64> {
-        self.last_pass_at_ms
-            .map(|t| now_ms.saturating_sub(t) / 1_000)
+        self.inner
+            .lock()
+            .unwrap()
+            .last_pass_age_secs(now_ms.min(i64::MAX as u64) as i64)
+            .map(|s| s.max(0) as u64)
     }
 
     pub fn should_rotate_ech_sticky_ip_on_challenge_429(
@@ -622,38 +531,22 @@ impl ChallengeLoopDetector {
         verifying: bool,
         now_ms: u64,
     ) -> bool {
-        if !ech_active || verifying {
-            return false;
-        }
-        self.prune(now_ms);
-        if self
-            .last_sticky_rotate_at_ms
-            .is_some_and(|t| now_ms >= t && now_ms - t < Self::STICKY_ROTATE_COOLDOWN_MS)
-        {
-            return false;
-        }
-        let short_post_pass_repeat = self
-            .last_pass_at_ms
-            .is_some_and(|t| now_ms >= t && now_ms - t <= Self::SHORT_POST_PASS_ROTATE_WINDOW_MS);
-        let repeated_recent_challenge_429 = self.challenge_429_hits_ms.len() >= 2;
-        if !short_post_pass_repeat && !repeated_recent_challenge_429 && self.last_loop_hit_ms.is_none() {
-            return false;
-        }
-        self.last_sticky_rotate_at_ms = Some(now_ms);
-        true
+        self.inner
+            .lock()
+            .unwrap()
+            .should_rotate_ech_sticky_ip_on_challenge_429(
+                ech_active,
+                verifying,
+                now_ms.min(i64::MAX as u64) as i64,
+            )
     }
 
     pub fn reset_on_network_change(&mut self) {
-        self.verify_passes_ms.clear();
-        self.challenge_429_hits_ms.clear();
-        self.last_pass_at_ms = None;
-        self.last_loop_hit_ms = None;
-        self.last_sticky_rotate_at_ms = None;
+        self.inner.lock().unwrap().reset(false);
     }
 
     pub fn reset_all(&mut self) {
-        self.reset_on_network_change();
-        self.dismissed_until_by_net.clear();
+        self.inner.lock().unwrap().reset(true);
     }
 }
 

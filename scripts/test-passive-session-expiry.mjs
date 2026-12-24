@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const probe = read('../crates/lindo-core/src/confirm-session-expiry.js');
-const inspector = read('../composeApp/src/androidMain/assets/visible-forum-page.js');
+const inspector = read('../crates/lindo-core/assets/visible-forum-page.js');
 const response = (status, type, body, blocked = false) => ({
   status, headers: {get: key => key === 'content-type' ? type : (blocked ? 'challenge' : null)},
   json: async () => JSON.parse(body), text: async () => body

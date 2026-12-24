@@ -1,6 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use crate::bridge::NO_NAVIGATION_ERROR;
+use crate::lindo_ech;
 use crate::platform_bridge::{
     build_win_async_cancel_js, build_win_async_isolated_js, build_win_async_launch_js,
     build_win_async_poll_js, format_windows_memory_diag, next_win_async_poll_delay_ms,

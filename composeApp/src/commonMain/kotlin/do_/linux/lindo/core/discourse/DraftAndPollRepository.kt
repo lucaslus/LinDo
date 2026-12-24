@@ -5,36 +5,27 @@
 // Log tag:        [discourse.drafts_polls]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-// DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.discourse
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.network.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.LinuxDoRepository.PollVoteSnapshot
-
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.copy.CloudDraftKind
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitFormWithBinaryData
-import io.ktor.client.request.get
-import kotlinx.coroutines.CancellationException
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 
 /**

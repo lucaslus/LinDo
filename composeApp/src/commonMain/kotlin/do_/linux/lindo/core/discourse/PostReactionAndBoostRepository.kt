@@ -5,32 +5,21 @@
 // Log tag:        [discourse.reactions]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-// DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.discourse
 
+import do_.linux.lindo.core.network.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.LinuxDoRepository.PostReactionSnapshot
 import do_.linux.lindo.core.network.LinuxDoRepository.PostBoostSnapshot
 import do_.linux.lindo.core.network.LinuxDoRepository.ReactionToggleResult
 import do_.linux.lindo.core.network.LinuxDoRepository.BoostMutationResult
-
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.model.BoostInputStats
 import do_.linux.lindo.core.model.PostBoostItem
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
-import io.ktor.client.request.get
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 
 fun LinuxDoRepository.getPostReactionSnapshotImpl(postId: Int): PostReactionSnapshot? = postReactionSnapshots[postId]

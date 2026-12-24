@@ -64,10 +64,10 @@ impl SiteAttachmentDownloadResult {
     }
 }
 
-pub(crate) fn is_linux_do_host(host: &str) -> bool {
-    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    h == "linux.do" || h == "www.linux.do"
-}
+pub(crate) use lindo_core::{
+    extract_lowercase_path_ext, is_linux_do_host, is_web_page_ext,
+    validate_attachment_redirect_url,
+};
 
 #[cfg(test)]
 pub(crate) fn has_download_query_flag(parsed: &url::Url) -> bool {
@@ -75,20 +75,6 @@ pub(crate) fn has_download_query_flag(parsed: &url::Url) -> bool {
         let kl = k.to_ascii_lowercase();
         (kl == "dl" || kl == "download") && matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true")
     })
-}
-
-pub(crate) fn extract_lowercase_path_ext(path: &str) -> Option<String> {
-    let base = path.rsplit('/').next().unwrap_or("");
-    let (stem, ext) = base.rsplit_once('.')?;
-    if stem.is_empty() {
-        return None;
-    }
-    let clean = ext.trim().to_ascii_lowercase();
-    if !clean.is_empty() && clean.len() <= 16 && clean.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        Some(clean)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -111,15 +97,12 @@ pub(crate) fn is_image_attachment_ext(ext: &str) -> bool {
     )
 }
 
-pub(crate) fn is_web_page_ext(ext: &str) -> bool {
-    matches!(ext, "html" | "htm" | "xhtml" | "php" | "asp" | "aspx" | "jsp")
-}
-
 /// Strict allowlist of passive, viewable document/image/media extensions that are safe to
 /// auto-open in the OS default viewer after download.
 /// Explicitly EXCLUDES `svg`, `html`/`htm`, all Office/macro formats, all archives
 /// (`.zip`/`.7z`/`.rar`/`.tar.*`), and all executables/scripts/installers/shortcuts so a
 /// malicious forum attachment can NEVER achieve 1-click code execution.
+#[cfg(test)]
 pub(crate) fn is_safe_auto_open_attachment_ext(ext: &str) -> bool {
     matches!(
         ext,
@@ -154,6 +137,7 @@ pub(crate) fn is_safe_auto_open_attachment_ext(ext: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn is_safe_auto_open_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|s| s.to_str())
@@ -198,100 +182,6 @@ pub(crate) fn extract_short_upload_key(parsed: &url::Url) -> Option<String> {
         None
     } else {
         Some(key.to_string())
-    }
-}
-
-pub(crate) fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    let is_this_network = octets[0] == 0;
-    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || is_this_network
-        || is_cgnat
-}
-
-pub(crate) fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), String> {
-    if next_url.scheme() != "https" || next_url.port().is_some() {
-        return Err("附件仅支持标准 HTTPS 端口".to_string());
-    }
-    if !next_url.username().is_empty() || next_url.password().is_some() {
-        return Err("已拦截包含凭据段的附件重定向".to_string());
-    }
-    match next_url.host() {
-        Some(url::Host::Domain(domain)) => {
-            let d = domain.trim_end_matches('.').to_ascii_lowercase();
-            if d.is_empty()
-                || d == "localhost"
-                || d.ends_with(".localhost")
-                || d.ends_with(".local")
-                || d.ends_with(".internal")
-            {
-                return Err("已拦截指向本地地址的附件重定向".to_string());
-            }
-            Ok(())
-        }
-        Some(url::Host::Ipv4(ip)) => {
-            if is_blocked_ipv4(ip) {
-                return Err("已拦截指向内网 IP 的附件重定向".to_string());
-            }
-            Ok(())
-        }
-        Some(url::Host::Ipv6(ip)) => {
-            if let Some(mapped_v4) = ip.to_ipv4_mapped() {
-                if is_blocked_ipv4(mapped_v4) {
-                    return Err("已拦截指向内网 IPv4 映射地址的附件重定向".to_string());
-                }
-            }
-            let segs = ip.segments();
-            if segs[..6] == [0, 0, 0, 0, 0, 0] && !ip.is_unspecified() && !ip.is_loopback() {
-                let compat_v4 = std::net::Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    (segs[6] & 0xff) as u8,
-                    (segs[7] >> 8) as u8,
-                    (segs[7] & 0xff) as u8,
-                );
-                if is_blocked_ipv4(compat_v4) {
-                    return Err("已拦截指向内网 IPv6 兼容地址的附件重定向".to_string());
-                }
-            }
-            // Block IPv6-to-IPv4 transition/translation prefixes (NAT64 64:ff9b::/96 & 64:ff9b:1::/48,
-            // 6to4 2002::/16, Teredo 2001:0000::/32) as well as discard/documentation ranges to prevent
-            // SSRF bypasses to internal IPv4 endpoints.
-            let is_nat64_well_known =
-                segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
-            let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
-            let is_6to4 = segs[0] == 0x2002;
-            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
-            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
-            let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
-            let is_doc_v6 = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            let seg0 = segs[0];
-            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
-            let is_unicast_link_local = (seg0 & 0xffc0) == 0xfe80;
-            if ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || is_unique_local
-                || is_unicast_link_local
-                || is_nat64_well_known
-                || is_nat64_local
-                || is_6to4
-                || is_teredo
-                || is_discard
-                || is_benchmarking
-                || is_doc_v6
-            {
-                return Err("已拦截指向内网 IPv6 的附件重定向".to_string());
-            }
-            Ok(())
-        }
-        None => Err("附件重定向缺少目标主机".to_string()),
     }
 }
 

@@ -56,7 +56,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import do_.linux.lindo.core.network.QrLoginManager
-import do_.linux.lindo.ui.LocalPalette
+import do_.linux.lindo.ui.theme.LocalPalette
 import do_.linux.lindo.ui.components.LinDoIcons
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong

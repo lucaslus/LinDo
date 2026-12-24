@@ -428,6 +428,7 @@
     }
 
     #[tokio::test]
+    #[ignore = "opt-in live GitHub release E2E test (set LINDO_LIVE_GH_RELEASE_MODE)"]
     async fn live_github_release_e2e_when_enabled() {
         let mode = std::env::var("LINDO_LIVE_GH_RELEASE_MODE").unwrap_or_default();
         if mode.is_empty() {
@@ -917,13 +918,13 @@
         std::fs::write(updates_dir.join("old_extracted").join("a.txt"), b"stale").unwrap();
 
         // Standard cleanup removes stale files/dirs and ensures updates_dir exists.
-        prepare_update_cache_dir(&updates_dir).unwrap();
+        prepare_update_cache_dir_preserving(&updates_dir, "__keep_none__").unwrap();
         assert!(updates_dir.is_dir());
         assert!(!updates_dir.join("Lindo-update-setup.exe").exists());
         assert!(!updates_dir.join("old_extracted").exists());
 
         // Simulate a stale locked nested file (non-writable subdir on Unix prevents unlink)
-        // and verify prepare_update_cache_dir does NOT hard-fail and still allows writing
+        // and verify prepare_update_cache_dir_preserving does NOT hard-fail and still allows writing
         // a newly-named update package into updates_dir!
         #[cfg(unix)]
         {
@@ -937,7 +938,8 @@
             std::fs::set_permissions(&locked_sub, ro).unwrap();
 
             // Must NOT return Err even though locked_av_dir/locked.exe cannot be deleted!
-            prepare_update_cache_dir(&updates_dir).expect("stale locked entry must not fail update prep");
+            prepare_update_cache_dir_preserving(&updates_dir, "__keep_none__")
+                .expect("stale locked entry must not fail update prep");
             let fresh_pkg = updates_dir.join(build_unique_update_filename(
                 "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-setup.exe",
                 "1.1.60",
@@ -953,10 +955,10 @@
             std::fs::set_permissions(&locked_sub, rw).unwrap();
         }
 
-        // If a regular file sits at base_dir, prepare_update_cache_dir replaces it with a directory.
+        // If a regular file sits at base_dir, prepare_update_cache_dir_preserving replaces it with a directory.
         let file_blocking = root.join("file_blocking_updates");
         std::fs::write(&file_blocking, b"not-a-dir").unwrap();
-        prepare_update_cache_dir(&file_blocking).unwrap();
+        prepare_update_cache_dir_preserving(&file_blocking, "__keep_none__").unwrap();
         assert!(file_blocking.is_dir());
 
         let _ = std::fs::remove_dir_all(&root);

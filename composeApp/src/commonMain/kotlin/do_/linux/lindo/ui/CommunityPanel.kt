@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +14,7 @@ import do_.linux.lindo.core.network.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
 
 private val chatRoute = Regex("""https://linux\.do/chat(?:/c/[^/]+/(\d+))?/?""")
 private val appLink = Regex("""https://linux\.do/apps/([a-zA-Z0-9_-]{1,100})/?(?:[?#].*)?""")

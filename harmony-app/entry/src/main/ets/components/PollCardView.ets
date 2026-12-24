@@ -5,7 +5,7 @@ import {
   APP_STORAGE_MEDIA_RECOVERY_EPOCH,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { LinDoWaveDots } from '../ui/LinDoMascot';
 import { LinDoIcon } from './LinDoIcon';
 import { SmartAvatar } from './SmartAvatar';

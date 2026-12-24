@@ -1067,7 +1067,7 @@ it("clears visible unread badge immediately when markChatRead hits Cloudflare 40
 
     // Once verification passes, draining queued reads flushes 88 to server
     challenged = false;
-    const { markChatRead } = await import("../lib/api");
+    const { markChatRead } = await import("../lib/chat/api");
     await act(async () => {
       await markChatRead(9, capturedReceipts!.queued.get(9)!);
       capturedReceipts!.confirm(9, 88);

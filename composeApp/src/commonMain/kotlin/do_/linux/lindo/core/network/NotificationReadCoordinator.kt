@@ -43,19 +43,16 @@ object NotificationReadCoordinator {
     }
 
     fun ensureOwner(username: String?) {
-        if (!NativeLindoCoreBridge.loaded) return
         var myEpoch = 0L
         var ownerChanged = false
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_ensure_owner",
-                    buildJsonObject {
-                        put("username", username?.let(::JsonPrimitive) ?: JsonNull)
-                        put("scope", "android")
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_ensure_owner",
+                buildJsonObject {
+                    put("username", username?.let(::JsonPrimitive) ?: JsonNull)
+                    put("scope", "android")
+                }
+            ) ?: return@synchronized null
             ownerChanged = (res["changed"] as? JsonPrimitive)?.booleanOrNull == true
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
@@ -68,19 +65,17 @@ object NotificationReadCoordinator {
     }
 
     fun acknowledgeSingleRead(id: Int, wasUnreadOnServer: Boolean = true): Boolean {
-        if (id <= 0 || !NativeLindoCoreBridge.loaded) return false
+        if (id <= 0) return false
         var myEpoch = 0L
         var toPersist: String? = null
         val added = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_ack_single",
-                    buildJsonObject {
-                        put("id", id)
-                        put("wasUnreadOnServer", wasUnreadOnServer)
-                    }
-                )
-            }.getOrNull() ?: return@synchronized false
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_ack_single",
+                buildJsonObject {
+                    put("id", id)
+                    put("wasUnreadOnServer", wasUnreadOnServer)
+                }
+            ) ?: return@synchronized false
             toPersist = extractPersistIfChanged(res)
             if (toPersist != null) myEpoch = persistGate.bump()
             (res["added"] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -90,17 +85,14 @@ object NotificationReadCoordinator {
     }
 
     fun acknowledgeAllRead(knownIds: Collection<Int> = emptyList()) {
-        if (!NativeLindoCoreBridge.loaded) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_ack_all",
-                    buildJsonObject {
-                        put("knownIds", buildJsonArray { knownIds.forEach { add(JsonPrimitive(it)) } })
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_ack_all",
+                buildJsonObject {
+                    put("knownIds", buildJsonArray { knownIds.forEach { add(JsonPrimitive(it)) } })
+                }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -109,15 +101,13 @@ object NotificationReadCoordinator {
     }
 
     fun onServerMarkReadConfirmed(id: Int) {
-        if (id <= 0 || !NativeLindoCoreBridge.loaded) return
+        if (id <= 0) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_confirm_server",
-                    buildJsonObject { put("id", id) }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_confirm_server",
+                buildJsonObject { put("id", id) }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -126,15 +116,13 @@ object NotificationReadCoordinator {
     }
 
     fun discardPendingId(id: Int) {
-        if (id <= 0 || !NativeLindoCoreBridge.loaded) return
+        if (id <= 0) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_discard_pending",
-                    buildJsonObject { put("id", id) }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_discard_pending",
+                buildJsonObject { put("id", id) }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -149,41 +137,38 @@ object NotificationReadCoordinator {
         pageSizeLimit: Int = 60,
         confirmedFloorForTopic: (Int) -> Int
     ): List<UserNotificationItem> {
-        if (!NativeLindoCoreBridge.loaded) return items
         var myEpoch = 0L
         var toPersist: String? = null
         val overlaid = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "notif_read_overlay",
-                    buildJsonObject {
-                        put("fromAuthoritativeServerPayload", fromAuthoritativeServerPayload)
-                        put("isAuthoritativePageZero", isAuthoritativePageZero)
-                        put("pageSizeLimit", pageSizeLimit)
-                        put(
-                            "items",
-                            buildJsonArray {
-                                for (item in items) {
-                                    add(
-                                        buildJsonObject {
-                                            put("id", item.id)
-                                            put("notificationType", item.notificationType)
-                                            put("read", item.read)
-                                            put("topicId", item.topicId)
-                                            put("postNumber", item.postNumber)
-                                            put("count", item.count)
-                                            put(
-                                                "confirmedTopicFloor",
-                                                if (!item.read && isAutoReadableByTopicFloor(item)) confirmedFloorForTopic(item.topicId) else 0
-                                            )
-                                        }
-                                    )
-                                }
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "notif_read_overlay",
+                buildJsonObject {
+                    put("fromAuthoritativeServerPayload", fromAuthoritativeServerPayload)
+                    put("isAuthoritativePageZero", isAuthoritativePageZero)
+                    put("pageSizeLimit", pageSizeLimit)
+                    put(
+                        "items",
+                        buildJsonArray {
+                            for (item in items) {
+                                add(
+                                    buildJsonObject {
+                                        put("id", item.id)
+                                        put("notificationType", item.notificationType)
+                                        put("read", item.read)
+                                        put("topicId", item.topicId)
+                                        put("postNumber", item.postNumber)
+                                        put("count", item.count)
+                                        put(
+                                            "confirmedTopicFloor",
+                                            if (!item.read && isAutoReadableByTopicFloor(item)) confirmedFloorForTopic(item.topicId) else 0
+                                        )
+                                    }
+                                )
                             }
-                        )
-                    }
-                )
-            }.getOrNull() ?: return@synchronized items
+                        }
+                    )
+                }
+            ) ?: return@synchronized items
             toPersist = extractPersistIfChanged(res)
             if (toPersist != null) myEpoch = persistGate.bump()
             val flags = res["readFlags"] as? JsonArray ?: return@synchronized items
@@ -196,49 +181,38 @@ object NotificationReadCoordinator {
         return overlaid
     }
 
-    fun adjustExternalServerUnreadCount(serverReportedUnread: Int): Int {
-        if (!NativeLindoCoreBridge.loaded) return serverReportedUnread.coerceAtLeast(0)
-        return runCatching {
-            NativeLindoCoreBridge.callSyncInt(
-                "notif_read_adjust_unread",
-                buildJsonObject { put("serverReportedUnread", serverReportedUnread) }
-            )
-        }.getOrDefault(serverReportedUnread.coerceAtLeast(0))
-    }
+    fun adjustExternalServerUnreadCount(serverReportedUnread: Int): Int =
+        NativeLindoCoreBridge.callSyncInt(
+            "notif_read_adjust_unread",
+            buildJsonObject { put("serverReportedUnread", serverReportedUnread) },
+            default = serverReportedUnread.coerceAtLeast(0)
+        )
 
-    fun snapshotPendingIds(): List<Int> {
-        if (!NativeLindoCoreBridge.loaded) return emptyList()
-        return runCatching {
-            NativeLindoCoreBridge.callSyncArray("notif_read_snapshot_pending")
-                .mapNotNull { (it as? JsonPrimitive)?.intOrNull }
-        }.getOrDefault(emptyList())
-    }
+    fun snapshotPendingIds(): List<Int> =
+        NativeLindoCoreBridge.callSyncArray("notif_read_snapshot_pending")
+            .mapNotNull { (it as? JsonPrimitive)?.intOrNull }
 
     fun isLocallyRead(id: Int): Boolean {
-        if (id <= 0 || !NativeLindoCoreBridge.loaded) return false
-        return runCatching {
-            NativeLindoCoreBridge.callSyncBool(
-                "notif_read_is_locally_read",
-                buildJsonObject { put("id", id) }
-            )
-        }.getOrDefault(false)
+        if (id <= 0) return false
+        return NativeLindoCoreBridge.callSyncBool(
+            "notif_read_is_locally_read",
+            buildJsonObject { put("id", id) }
+        )
     }
 
     fun filterLocallyReadIds(ids: Collection<Int>): Set<Int> {
-        if (ids.isEmpty() || !NativeLindoCoreBridge.loaded) return emptySet()
+        if (ids.isEmpty()) return emptySet()
         val uniquePositive = LinkedHashSet<Int>(ids.size)
         for (id in ids) {
             if (id > 0) uniquePositive.add(id)
         }
         if (uniquePositive.isEmpty()) return emptySet()
-        val arr = runCatching {
-            NativeLindoCoreBridge.callSyncArray(
-                "notif_read_filter_locally_read",
-                buildJsonObject {
-                    put("ids", buildJsonArray { uniquePositive.forEach { add(JsonPrimitive(it)) } })
-                }
-            )
-        }.getOrNull() ?: return emptySet()
+        val arr = NativeLindoCoreBridge.callSyncArray(
+            "notif_read_filter_locally_read",
+            buildJsonObject {
+                put("ids", buildJsonArray { uniquePositive.forEach { add(JsonPrimitive(it)) } })
+            }
+        )
         if (arr.isEmpty()) return emptySet()
         return buildSet(arr.size) {
             for (el in arr) {
@@ -251,52 +225,43 @@ object NotificationReadCoordinator {
         pageZeroItems: List<UserNotificationItem>,
         previousCachedCount: Int,
         pageSizeLimit: Int = 60
-    ): Int {
-        if (!NativeLindoCoreBridge.loaded) return previousCachedCount.coerceAtLeast(0)
-        return runCatching {
-            NativeLindoCoreBridge.callSyncInt(
-                "notif_read_resolve_unread",
-                buildJsonObject {
-                    put(
-                        "items",
-                        buildJsonArray {
-                            for (item in pageZeroItems) {
-                                add(
-                                    buildJsonObject {
-                                        put("read", item.read)
-                                        put("isPrivateMessage", item.isPrivateMessage)
-                                    }
-                                )
+    ): Int = NativeLindoCoreBridge.callSyncInt(
+        "notif_read_resolve_unread",
+        buildJsonObject {
+            put(
+                "items",
+                buildJsonArray {
+                    for (item in pageZeroItems) {
+                        add(
+                            buildJsonObject {
+                                put("read", item.read)
+                                put("isPrivateMessage", item.isPrivateMessage)
                             }
-                        }
-                    )
-                    put("previousCachedCount", previousCachedCount)
-                    put("pageSizeLimit", pageSizeLimit)
+                        )
+                    }
                 }
             )
-        }.getOrDefault(previousCachedCount.coerceAtLeast(0))
-    }
+            put("previousCachedCount", previousCachedCount)
+            put("pageSizeLimit", pageSizeLimit)
+        },
+        default = previousCachedCount.coerceAtLeast(0)
+    )
 
     fun export(): String = synchronized(lock) {
-        if (!NativeLindoCoreBridge.loaded) return@synchronized ""
-        runCatching { NativeLindoCoreBridge.callSyncString("notif_read_export") }.getOrDefault("")
+        NativeLindoCoreBridge.callSyncString("notif_read_export")
     }
 
     fun restore(encoded: String?, persistNow: Boolean = false) {
         var myEpoch = 0L
         synchronized(lock) {
             myEpoch = persistGate.bump()
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "notif_read_restore",
-                        buildJsonObject {
-                            put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull)
-                            put("scope", "android")
-                        }
-                    )
+            NativeLindoCoreBridge.callSync(
+                "notif_read_restore",
+                buildJsonObject {
+                    put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull)
+                    put("scope", "android")
                 }
-            }
+            )
         }
         forumUnread.reset()
         if (persistNow) {
@@ -308,17 +273,13 @@ object NotificationReadCoordinator {
         var myEpoch = 0L
         synchronized(lock) {
             myEpoch = persistGate.bump()
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "notif_read_clear",
-                        buildJsonObject {
-                            put("persist", persist)
-                            put("scope", "android")
-                        }
-                    )
+            NativeLindoCoreBridge.callSync(
+                "notif_read_clear",
+                buildJsonObject {
+                    put("persist", persist)
+                    put("scope", "android")
                 }
-            }
+            )
         }
         forumUnread.reset()
         if (persist) {

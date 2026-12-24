@@ -1,5 +1,8 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
@@ -9,7 +12,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class ForumChallengeIsolationTest {
-    private val fixture = Issue9SafetyTest()
+    private val fixture = NetworkRouteSafetyTest()
     private val auth = UserApiKeyAuthManager
     private val repo = LinuxDoRepository
     private val oldGate = repo.postForegroundBgGateMs
@@ -437,7 +440,7 @@ class ForumChallengeIsolationTest {
         assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 75_000L))
 
         // 4. ECH direct micro-pacer lets first 3 requests in 6s pass at 0ms, then gently pads 280ms only when echActive=true
-        val micro = do_.linux.lindo.core.network.EchDirectMicroPacer()
+        val micro = do_.linux.lindo.core.policy.EchDirectMicroPacer()
         val m0 = 900_000L
         repeat(6) { assertEquals(0L, micro.reserveDelayMs(echActive = false, nowMs = m0)) }
         repeat(3) { assertEquals(0L, micro.reserveDelayMs(echActive = true, nowMs = m0)) }

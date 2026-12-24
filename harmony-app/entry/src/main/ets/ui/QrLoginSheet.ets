@@ -8,8 +8,8 @@ import {
   APP_STORAGE_KEYBOARD_HEIGHT_VP,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
-import { LinDoIcon } from './components/LinDoIcons';
+} from './layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from './components/SmartAvatarAndBadges';
 import { LinDoWaveDots } from './LinDoMascot';
 

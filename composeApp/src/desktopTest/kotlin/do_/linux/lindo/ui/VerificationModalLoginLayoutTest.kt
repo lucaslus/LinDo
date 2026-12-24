@@ -116,7 +116,7 @@ class VerificationModalLoginLayoutTest {
                             onDismiss = {},
                             headerExtraContent = {
                                 WebModalInlineBanner(
-                                    message = do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+                                    message = do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
                                         .describeChallengeWidgetSubresourceBlocked(
                                             vpnOrProxyActive = true,
                                             canEnableSmartEch = false

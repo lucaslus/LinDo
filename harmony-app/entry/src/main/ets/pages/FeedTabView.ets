@@ -23,10 +23,10 @@ import {
   HARMONY_LIST_FRICTION,
   HARMONY_REFRESH_OFFSET_VP,
   HARMONY_REFRESH_PULL_DOWN_RATIO
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { TopicRow } from '../components/TopicRow';
 import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';

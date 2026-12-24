@@ -285,7 +285,14 @@ fn bdd_non_ascii_deep_links_iso_retry_after_and_windows_cross_crate_exports() {
     assert_eq!(snap["active"], false);
     assert_eq!(snap["round"], 2);
     assert_eq!(snap["consecutiveFailures"], 1);
-    dispatch_sync_command("ug_verify_destroy", &json!({ "handle": vh }));
+    assert_eq!(
+        dispatch_sync_command("ug_verify_destroy", &json!({ "handle": vh })),
+        Some(json!(true))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_verify_destroy", &json!({ "handle": vh })),
+        Some(json!(false))
+    );
 
     // P2: PinnedTopicsStore Unicode case-insensitive author comparison preserves avatar & op_verified
     let mut pins = lindo_core::unified_net_guard::PinnedTopicsStoreState::default();

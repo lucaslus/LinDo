@@ -5,7 +5,7 @@
  * - 校验投票可渲染性/截止时间/投票权限
  * - 统计可见楼层真实停留时长并批量上报阅读进度
  */
-import { parsePostModel } from "./api";
+import { mapDiscoursePostModel } from "./mappers/discourseMappers";
 import type { TimingBatchPayload, TimingSendOutcome } from "./screenTrack";
 import type { PostItemModel, PostPollModel } from "./types";
 
@@ -134,12 +134,6 @@ export function enhancedLikeActed(post?: PostItemModel | null): boolean {
   return Boolean(post.currentUserReaction || post.liked);
 }
 
-/** 返回点赞按钮优先展示的表情 ID，未表态时默认显示爱心。 */
-export function enhancedPrimaryReactionId(post?: PostItemModel | null): string {
-  if (!post) return "heart";
-  return post.currentUserReaction || "heart";
-}
-
 /** 返回点赞按钮应显示的数字：优先当前表情的计数，否则回退核心点赞数。 */
 export function enhancedLikeDisplayCount(post?: PostItemModel | null): number {
   if (!post) return 0;
@@ -184,7 +178,7 @@ export function mergeEnhancedPost(
   };
 }
 
-/** 递归解析 `/n/-` 子回复数组，兼容 `<post> children` 嵌套格式并计算直接回复数。 */
+/** 递归解析 `/n/-` 子回复数组，直接消费 Rust 类型化 `parse_nested_node` DTO。 */
 export function parseEnhancedNestedChildren(
   rawPosts: unknown,
   topicId: number
@@ -193,17 +187,17 @@ export function parseEnhancedNestedChildren(
   return rawPosts
     .filter((raw) => raw && typeof raw === "object")
     .map((raw: any) => {
-      const post = parsePostModel(raw, topicId);
+      const post = mapDiscoursePostModel(raw, topicId);
       const childRaws = Array.isArray(raw.children) ? raw.children : [];
       const children = parseEnhancedNestedChildren(childRaws, topicId);
-      const explicitRaw = raw.direct_reply_count;
+      const explicitRaw = raw.directReplyCount ?? raw.direct_reply_count;
       const explicit = Number(explicitRaw);
       const hasExplicit =
         explicitRaw != null &&
         explicitRaw !== "" &&
         Number.isFinite(explicit) &&
         explicit >= 0;
-      const fallbackCount = Math.max(children.length, Number(raw.reply_count) || 0);
+      const fallbackCount = Math.max(children.length, Number(raw.replyCount ?? raw.reply_count) || 0);
       const directReplyCount = hasExplicit
         ? Math.max(explicit, children.length)
         : fallbackCount;
@@ -217,84 +211,123 @@ function buildMeta(
   opPost: PostItemModel | null,
   fallbackTitle: string
 ): EnhancedTopicMeta {
+  const m = data?.meta && typeof data.meta === "object" ? data.meta : null;
   const topic = data?.topic && typeof data.topic === "object" ? data.topic : null;
-  const rawPostsCount = Number(topic?.posts_count ?? data?.posts_count ?? opPost?.replyCount ?? 1);
+  const rawPostsCount = Number(
+    m?.postsCount ?? topic?.posts_count ?? data?.posts_count ?? opPost?.replyCount ?? 1
+  );
   const postsCount = Number.isFinite(rawPostsCount) && rawPostsCount > 0 ? rawPostsCount : 1;
-  const rawHighest = Number(topic?.highest_post_number ?? data?.highest_post_number ?? postsCount);
+  const rawHighest = Number(
+    m?.highestPostNumber ?? topic?.highest_post_number ?? data?.highest_post_number ?? postsCount
+  );
   const highestPostNumber =
     Number.isFinite(rawHighest) && rawHighest > 0 ? rawHighest : postsCount;
-  const rawCategoryId = Number(topic?.category_id ?? data?.category_id);
+  const rawCategoryId = Number(m?.categoryId ?? topic?.category_id ?? data?.category_id);
   const categoryId =
     Number.isFinite(rawCategoryId) && rawCategoryId > 0 ? rawCategoryId : undefined;
-  const rawViews = Number(data?.views ?? topic?.views);
+  const rawViews = Number(m?.views ?? data?.views ?? topic?.views);
   const views = Number.isFinite(rawViews) && rawViews > 0 ? rawViews : undefined;
   const opUsername =
     toTrimmedString(opPost?.username) ||
+    toTrimmedString(m?.opUsername) ||
     toTrimmedString(data?.details?.created_by?.username) ||
     toTrimmedString(data?.op_post?.username) ||
     undefined;
   const bookmarked = Boolean(
-    topic?.bookmarked ?? data?.bookmarked ?? opPost?.bookmarked
+    m?.bookmarked ?? topic?.bookmarked ?? data?.bookmarked ?? opPost?.bookmarked
   );
   const bookmarkId =
+    normalizeBookmarkId(m?.bookmarkId) ??
     normalizeBookmarkId(topic?.bookmark_id) ??
     normalizeBookmarkId(data?.bookmark_id) ??
     normalizeBookmarkId(opPost?.bookmarkId);
-  const rawLastRead = Number(data?.last_read_post_number);
+  const rawLastRead = Number(
+    m?.lastReadPostNumber ?? topic?.last_read_post_number ?? data?.last_read_post_number
+  );
   const lastReadPostNumber =
-    Number.isFinite(rawLastRead) && rawLastRead >= 0 ? rawLastRead : null;
+    (m?.lastReadPostNumber != null ||
+      topic?.last_read_post_number != null ||
+      data?.last_read_post_number != null) &&
+    Number.isFinite(rawLastRead) &&
+    rawLastRead >= 0
+      ? rawLastRead
+      : null;
   return {
-    title: toTrimmedString(topic?.title) || toTrimmedString(data?.title) || fallbackTitle,
+    title:
+      toTrimmedString(m?.title) ||
+      toTrimmedString(topic?.title) ||
+      toTrimmedString(data?.title) ||
+      fallbackTitle,
     categoryId,
     categoryName:
-      toTrimmedString(topic?.category_name) || toTrimmedString(data?.category_name) || undefined,
-    tags: normalizeTagList(topic?.tags ?? data?.tags),
+      toTrimmedString(m?.categoryName) ||
+      toTrimmedString(topic?.category_name) ||
+      toTrimmedString(data?.category_name) ||
+      undefined,
+    tags: normalizeTagList(m?.tags ?? topic?.tags ?? data?.tags),
     postsCount,
     highestPostNumber,
     views,
     bookmarked,
     bookmarkId,
     validReactions: normalizeReactionList(
-      topic?.valid_reactions ?? data?.valid_reactions ?? opPost?.reactions?.map((r) => r.id)
+      m?.validReactions ?? topic?.valid_reactions ?? data?.valid_reactions ?? opPost?.reactions?.map((r) => r.id)
     ),
     opUsername,
     lastReadPostNumber,
   };
 }
 
-/** 解析增强阅读话题响应：优先识别 `/n/-` 嵌套树，否则降级为标准话题 JSON。 */
+/** 解析增强阅读话题响应：直接消费 Rust `fetch_nested_topic_tree` 类型化 DTO（嵌套树与扁平降级）。 */
 export function parseEnhancedTopicPayload(
   data: any,
   topicId: number,
   fallbackTitle = ""
 ): ParsedEnhancedTopic {
-  const isNested =
-    Array.isArray(data?.roots) || (data?.op_post && typeof data.op_post === "object");
-  if (isNested) {
-    const opRaw = data?.op_post;
-    const op = opRaw && typeof opRaw === "object" ? parsePostModel(opRaw, topicId) : null;
+  const isFlatEnvelope = data?.kind === "flat";
+  const isNestedEnvelope =
+    !isFlatEnvelope &&
+    (data?.kind === "nested" ||
+      (data?.opPost && typeof data.opPost === "object") ||
+      (Array.isArray(data?.roots) && data.roots.length > 0) ||
+      Array.isArray(data?.roots) ||
+      (data?.op_post && typeof data.op_post === "object"));
+
+  if (isNestedEnvelope) {
+    const opSrc = data?.opPost ?? data?.op_post;
+    const op = opSrc && typeof opSrc === "object" ? mapDiscoursePostModel(opSrc, topicId) : null;
     const roots = parseEnhancedNestedChildren(data?.roots, topicId);
     const meta = buildMeta(data, op, fallbackTitle);
+    const rawPage = Number(data?.page);
     return {
       kind: "nested",
       meta,
       op,
       roots,
-      hasMoreRoots: Boolean(data?.has_more_roots),
-      page: Number.isFinite(Number(data?.page)) ? Number(data.page) : 0,
+      hasMoreRoots: Boolean(data?.hasMoreRoots ?? data?.has_more_roots),
+      page: Number.isFinite(rawPage) ? rawPage : 0,
     };
   }
 
-  const rawPosts: any[] = Array.isArray(data?.post_stream?.posts) ? data.post_stream.posts : [];
+  const rawOp = data?.opPost && typeof data.opPost === "object"
+    ? mapDiscoursePostModel(data.opPost, topicId)
+    : null;
+  const rawPosts: any[] = Array.isArray(data?.posts)
+    ? data.posts
+    : Array.isArray(data?.post_stream?.posts)
+      ? data.post_stream.posts
+      : [];
   const parsed = rawPosts
     .filter((raw) => raw && typeof raw === "object")
-    .map((raw) => parsePostModel(raw, topicId, undefined, data?.last_read_post_number ?? null))
+    .map((raw) => mapDiscoursePostModel(raw, topicId))
     .sort((a, b) => a.postNumber - b.postNumber);
-  const op = parsed.find((post) => post.postNumber === 1) ?? null;
+  const op = rawOp ?? parsed.find((post) => post.postNumber === 1) ?? null;
   const posts = parsed.filter((post) => post.postNumber !== 1);
-  const streamIds: number[] = Array.isArray(data?.post_stream?.stream)
-    ? data.post_stream.stream.map((value: unknown) => Number(value)).filter((n: number) => n > 0)
-    : [];
+  const streamIds: number[] = Array.isArray(data?.streamIds)
+    ? data.streamIds.map((value: unknown) => Number(value)).filter((n: number) => n > 0)
+    : Array.isArray(data?.post_stream?.stream)
+      ? data.post_stream.stream.map((value: unknown) => Number(value)).filter((n: number) => n > 0)
+      : [];
   const meta = buildMeta(data, op, fallbackTitle);
   return { kind: "flat", meta, op, posts, streamIds };
 }
@@ -371,16 +404,6 @@ export function updateEnhancedPostInTree(
   });
 }
 
-/** 将接口返回的最新楼层数据合并进树中对应节点。 */
-export function mergeEnhancedPostInTree(
-  nodes: readonly EnhancedReplyNode[],
-  updated: PostItemModel
-): EnhancedReplyNode[] {
-  return updateEnhancedPostInTree(nodes, updated.postNumber, (existing) =>
-    mergeEnhancedPost(existing, updated)
-  );
-}
-
 /** 收集子树中出现过的全部楼层号，用于去重与孤儿节点收敛。 */
 export function collectEnhancedTreePostNumbers(
   nodes: readonly EnhancedReplyNode[],
@@ -437,20 +460,6 @@ export function insertEnhancedReply(
       directReplyCount: Math.max(node.directReplyCount + 1, nextChildren.length),
     };
   });
-}
-
-/** 将新回复插入为目标楼层的首个子回复；目标为主楼（<=1）时作为新的根评论。 */
-export function prependEnhancedReply(
-  roots: readonly EnhancedReplyNode[],
-  parentNumber: number,
-  child: EnhancedReplyNode
-): EnhancedReplyNode[] {
-  if (parentNumber <= 1) return [child, ...roots];
-  return updateEnhancedNodeInTree(roots, parentNumber, (node) => ({
-    ...node,
-    children: [child, ...node.children],
-    directReplyCount: Math.max(node.directReplyCount + 1, node.children.length + 1),
-  }));
 }
 
 /** 递归校验节点子节点按楼层号升序排列，且直接回复数不小于已挂载子回复数。 */
@@ -742,48 +751,6 @@ export function buildEnhancedTreeFromFlatPosts(
     node.directReplyCount = Math.max(node.directReplyCount, node.children.length);
   }
   return roots;
-}
-
-/** 将嵌套的原始子回复数组压平成楼层列表，同时按父楼层补全 `replyToPostNumber` 与回复数。 */
-export function flattenEnhancedRawChildren(
-  rawChildren: readonly any[],
-  topicId: number,
-  parentPostNumber: number
-): PostItemModel[] {
-  const out: PostItemModel[] = [];
-  for (const raw of rawChildren) {
-    if (!raw || typeof raw !== "object") continue;
-    const childRaws = Array.isArray(raw.children) ? raw.children : [];
-    const parsed = parsePostModel(raw, topicId);
-    const directCount = Number(raw.direct_reply_count);
-    const replyCount = Math.max(
-      Number.isFinite(directCount) && directCount >= 0 ? directCount : 0,
-      Number(raw.reply_count) || 0,
-      childRaws.length
-    );
-    out.push({
-      ...parsed,
-      replyToPostNumber: parsed.replyToPostNumber ?? parentPostNumber,
-      replyCount,
-    });
-    if (childRaws.length > 0) {
-      out.push(...flattenEnhancedRawChildren(childRaws, topicId, parsed.postNumber));
-    }
-  }
-  return out;
-}
-
-/** 合并两份扁平楼层列表：按楼层号去重，重复楼层按 `mergeEnhancedPost` 规则合并并保持升序。 */
-export function mergeEnhancedFlatPosts(
-  existing: readonly PostItemModel[],
-  incoming: readonly PostItemModel[]
-): PostItemModel[] {
-  const map = new Map<number, PostItemModel>();
-  for (const post of existing) map.set(post.postNumber, post);
-  for (const post of incoming) {
-    map.set(post.postNumber, mergeEnhancedPost(map.get(post.postNumber), post));
-  }
-  return Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber);
 }
 
 /** 目标楼层不可见时，解析到下一个可用楼层；没有更后面的楼层则回退到最后一个可用楼层。 */

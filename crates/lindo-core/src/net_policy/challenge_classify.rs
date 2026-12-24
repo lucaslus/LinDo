@@ -44,20 +44,35 @@ impl VerifyPresentation {
 }
 
 // ============================================================================
-// 1b. Adaptive Two-Stage CF 429 Challenge Classifier
+// 1b. Adaptive Two-Stage CF 429 Challenge Classifier (delegates to canonical `net::Cf429AdaptiveClassifierState`)
 // ============================================================================
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Cf429AdaptiveClassifier {
-    pub(super) operation: Option<u64>,
-    pub(super) until: Option<Instant>,
-    pub(super) consecutive_hits: u32,
-    pub(super) session_hits: u32,
+    clock: MonotonicMsClock,
+    inner: Arc<StdMutex<crate::net::challenge_classify::Cf429AdaptiveClassifierState>>,
+}
+
+impl Default for Cf429AdaptiveClassifier {
+    fn default() -> Self {
+        Self {
+            clock: MonotonicMsClock::default(),
+            inner: Arc::new(StdMutex::new(
+                crate::net::challenge_classify::Cf429AdaptiveClassifierState::default(),
+            )),
+        }
+    }
 }
 
 impl Cf429AdaptiveClassifier {
-    const FIRST_BACKOFF: Duration = Duration::from_secs(30);
-    const REPEAT_BACKOFF: Duration = Duration::from_secs(60);
+    pub(crate) fn from_shared(
+        inner: Arc<StdMutex<crate::net::challenge_classify::Cf429AdaptiveClassifierState>>,
+    ) -> Self {
+        Self {
+            clock: MonotonicMsClock::anchored_to_epoch(),
+            inner,
+        }
+    }
 
     #[cfg(test)]
     pub fn backoff_until(&mut self, now: Instant) -> Instant {
@@ -65,18 +80,14 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn for_operation(&mut self, now: Instant, operation: Option<u64>, manual: bool) -> Instant {
-        self.session_hits = self.session_hits.saturating_add(1);
-        if let Some(until) = self.until.filter(|until| *until > now) {
-            return until;
-        }
-        let repeat = manual && operation.is_some() && operation == self.operation;
-        self.operation = operation;
-        if !repeat { self.consecutive_hits = 0; }
-        let wait = if repeat { Self::REPEAT_BACKOFF } else { Self::FIRST_BACKOFF };
-        let until = now + wait;
-        self.until = Some(until);
-        self.consecutive_hits = self.consecutive_hits.saturating_add(1);
-        until
+        let now_ms = self.clock.to_ms(now);
+        let op_key = operation.map(|op| op.to_string());
+        let remain_ms = self
+            .inner
+            .lock()
+            .unwrap()
+            .challenge_backoff(now_ms, op_key.as_deref(), manual);
+        now + Duration::from_millis(remain_ms.max(0) as u64)
     }
 
     pub fn confirm(&mut self, operation: Option<u64>, now: Instant) -> bool {
@@ -84,13 +95,12 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn confirm_read(&mut self, operation: Option<u64>, now: Instant, explicit_retry: bool) -> bool {
-        if self.operation.is_some() && self.operation != operation { return false; }
-        if self.until.is_some_and(|until| now < until)
-            && !(explicit_retry && operation.is_some() && self.operation == operation) {
-            return false;
-        }
-        self.reset();
-        true
+        let now_ms = self.clock.to_ms(now);
+        let op_key = operation.map(|op| op.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .confirm(op_key.as_deref(), now_ms, explicit_retry)
     }
 
     #[cfg(test)]
@@ -99,15 +109,16 @@ impl Cf429AdaptiveClassifier {
     }
 
     pub fn consecutive_hits(&self) -> u32 {
-        self.consecutive_hits
+        self.inner.lock().unwrap().consecutive_hits.max(0) as u32
     }
 
     pub fn session_hits(&self) -> u32 {
-        self.session_hits
+        self.inner.lock().unwrap().session_hits.max(0) as u32
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.clock.reset();
+        self.inner.lock().unwrap().reset();
     }
 }
 

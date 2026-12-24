@@ -16,10 +16,11 @@ const count = (value: unknown) => {
 };
 
 export function splitSessionUnread(data: any): ForumBadges {
-  const privateMessages = count(data?.unread_private_messages);
+  const privateMessages = count(data?.unreadPrivateMessages ?? data?.unread_private_messages);
   const total = Math.max(
-    count(data?.all_unread_notifications_count),
-    count(data?.unread_notifications) + count(data?.unread_high_priority_notifications),
+    count(data?.allUnreadNotificationsCount ?? data?.all_unread_notifications_count),
+    count(data?.unreadNotifications ?? data?.unread_notifications) +
+      count(data?.unreadHighPriorityNotifications ?? data?.unread_high_priority_notifications),
     privateMessages
   );
   return { notifications: total - privateMessages, privateMessages };

@@ -1005,13 +1005,7 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
 // Keep this aligned with BridgeEngine::account_cookies_to_restore. The browser
 // owns transient cookies, including partitioned clearance and single-use _rt.
 pub fn account_cookie_snapshot(raw: &str) -> String {
-    raw.split(';')
-        .map(str::trim)
-        .filter(|pair| pair.split_once('=').is_some_and(|(name, value)| {
-            matches!(name.trim(), "_t" | "_forum_session") && !value.trim().is_empty()
-        }))
-        .collect::<Vec<_>>()
-        .join("; ")
+    crate::net::network_history::account_cookie_snapshot(raw)
 }
 
 impl PersistedState {

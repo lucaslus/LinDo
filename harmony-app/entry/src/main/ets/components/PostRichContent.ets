@@ -36,8 +36,8 @@ import {
   APP_STORAGE_MEDIA_RECOVERY_EPOCH,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+} from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from './LinDoIcon';
 import {
   AcademicPreviewDialog,
   extractFootnotesFromHtml,
@@ -2949,19 +2949,23 @@ export struct PostRichContent {
     .height('100%')
   }
 
+  handleEmojiVisibilityChanged(visible: boolean): void {
+    if (!visible && this.loadingEmojiUrls.size > 0) {
+      this.resumeEmojis = true;
+      this.cancelEmojiRequests();
+    } else if (visible && this.resumeEmojis && !this.disposed) {
+      this.prefetchEmojisFromCurrentBlocks();
+      this.expandedQuoteBlocks.forEach((blocks: RichBlockNode[]) => this.scanBlockListForEmojis(blocks));
+    }
+  }
+
   build() {
     Column() {
       this.renderRichRoot()
     }
     .width('100%')
     .onVisibleAreaChange([0], (visible: boolean) => {
-      if (!visible && this.loadingEmojiUrls.size > 0) {
-        this.resumeEmojis = true;
-        this.cancelEmojiRequests();
-      } else if (visible && this.resumeEmojis && !this.disposed) {
-        this.prefetchEmojisFromCurrentBlocks();
-        this.expandedQuoteBlocks.forEach((blocks: RichBlockNode[]) => this.scanBlockListForEmojis(blocks));
-      }
+      this.handleEmojiVisibilityChanged(visible);
     })
     .bindContentCover(this.hasActiveRichDialog(), this.richDialogOverlayBuilder(), {
       modalTransition: ModalTransition.NONE,

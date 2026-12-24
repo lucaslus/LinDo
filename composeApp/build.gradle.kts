@@ -40,8 +40,6 @@ kotlin {
 
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.okhttp)
-            implementation(libs.ktor.client.content.negotiation)
-            implementation(libs.ktor.serialization.kotlinx.json)
 
             implementation(libs.coil.compose)
             implementation(libs.coil.network.ktor3)
@@ -196,8 +194,7 @@ val buildHostLindoCore by tasks.registering(Exec::class) {
     inputs.dir(rootProject.file("crates/lindo-core/src"))
     inputs.file(rootProject.file("crates/lindo-core/build.rs"))
     inputs.dir(rootProject.file("crates/lindo-core/native"))
-    inputs.file(rootProject.file("composeApp/src/androidMain/assets/visible-forum-page.js"))
-    inputs.file(rootProject.file("composeApp/src/androidMain/assets/visible-login-session.js"))
+    inputs.dir(rootProject.file("crates/lindo-core/assets"))
     inputs.file(rootProject.file("desktop-tauri/src-tauri/native/macos_webkit_bridge.m"))
     inputs.file(cargoManifest)
     inputs.dir(rootProject.file("native-ech/src"))
@@ -291,7 +288,7 @@ fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>
                     }
                     if (!found) {
                         throw GradleException(
-                            "Stale Android native library ${soFile.path} is missing required v1.1.77-beta.2 ABI symbol " +
+                            "Stale Android native library ${soFile.path} is missing required lindo-core ABI symbol " +
                                 "$symName. Rebuild with `./scripts/build_android_ech.sh`."
                         )
                     }

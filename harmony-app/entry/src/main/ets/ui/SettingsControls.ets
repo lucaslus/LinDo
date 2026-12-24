@@ -10,7 +10,7 @@ import {
   LinDoPalette,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 export class SettingsChoiceItem {
   key: string;

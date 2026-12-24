@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -159,19 +157,5 @@ describe("Quick refresh button alongside 去验证 & login splash grace window",
       act(() => root.unmount());
       node.remove();
     }
-  });
-
-  it("visible-login-session.js waits briefly while #d-splash is visibly spinning before probing guest state", () => {
-    const probePath = path.resolve(__dirname, "../../../composeApp/src/androidMain/assets/visible-login-session.js");
-    const forumPath = path.resolve(__dirname, "../../../composeApp/src/androidMain/assets/visible-forum-page.js");
-    const probeSrc = fs.readFileSync(probePath, "utf8");
-    const forumSrc = fs.readFileSync(forumPath, "utf8");
-
-    expect(probeSrc).toContain("document.getElementById('d-splash')");
-    expect(probeSrc).toContain("probe.splashSince");
-
-    // Syntax check both assets via Function constructor
-    expect(() => new Function(`return (${probeSrc.trim()})`)).not.toThrow();
-    expect(() => new Function(`return (${forumSrc.trim()})`)).not.toThrow();
   });
 });

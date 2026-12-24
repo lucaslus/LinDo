@@ -1,5 +1,7 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.ui.PlatformSessionRecovery
 import io.ktor.client.engine.mock.MockEngine
@@ -10,8 +12,6 @@ import kotlin.test.*
 
 class OtpSessionExchangeRegressionTest {
     @BeforeTest fun reset() {
-        DesktopNetworkPolicy.enabled = false
-        DesktopNetworkPolicy.verifying = false
         NetworkRecoveryPolicy.androidEnabled = false
         NetworkRecoveryPolicy.androidVerifying = false
         UserApiKeyAuthManager.onAuthStateChanged = null

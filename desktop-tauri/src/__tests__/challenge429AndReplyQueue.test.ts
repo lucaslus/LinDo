@@ -26,22 +26,51 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 import { App } from "../App";
 import { HomeFeedPane } from "../components/HomeFeedPane";
-import { MessagesView, NetworkRoutingSetting } from "../components/SecondaryScreens";
+import { MessagesView } from "../screens/MessagesScreen";
+import { NetworkRoutingSetting } from "../screens/SettingsScreen";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { clearTopicDetailCache, fetchPostReplies, fetchTopicDetail, fetchTopicFeed, markManualRetryIntent, SiteError, testForumConnection } from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { fetchPostReplies, fetchTopicDetail, fetchTopicFeed } from "../lib/topics/api";
+import { markManualRetryIntent, SiteError, testForumConnection } from "../lib/session/desktopSessionContext";
 import { shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
 
-it("tests the selected route with one foreground read and reports the HTTP result without opening verification", async () => {
+it("tests the selected route via unified fetch_community_about and reports HTTP status without opening verification", async () => {
   invokeMock.mockReset();
-  invokeMock.mockResolvedValue({ status: 403, isChallenge: true, body: "challenge" });
-  await expect(testForumConnection()).resolves.toEqual({status:403,challenge:true,deferred:false});
+  invokeMock.mockRejectedValueOnce(
+    JSON.stringify({
+      code: "challenge",
+      messageZh: "需要完成站点验证",
+      status: 403,
+      retryable: true,
+      isChallenge: true,
+      isUnauthenticated: false,
+    })
+  );
+  await expect(testForumConnection()).resolves.toEqual({ status: 403, challenge: true, deferred: false });
   expect(invokeMock).toHaveBeenCalledTimes(1);
-  expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
-    url: "https://linux.do/about.json",
-    method: "GET",
-    headers: { "Cache-Control": "no-cache", "X-LinDo-Connection-Probe": "1" },
-  }));
+  expect(invokeMock).toHaveBeenCalledWith("discourse_call", {
+    op: "fetch_community_about",
+    params: expect.objectContaining({ noCache: true, background: false }),
+  });
+
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValueOnce({ title: "LINUX DO" });
+  await expect(testForumConnection()).resolves.toEqual({ status: 200, challenge: false, deferred: false });
+
+  invokeMock.mockReset();
+  invokeMock.mockRejectedValueOnce(
+    JSON.stringify({
+      code: "rate_limited",
+      messageZh: "本地冷却",
+      status: 429,
+      retryable: true,
+      isChallenge: false,
+      isUnauthenticated: false,
+      localCooldown: true,
+    })
+  );
+  await expect(testForumConnection()).resolves.toEqual({ status: 429, challenge: false, deferred: true });
 });
 
 const CURRENT_USER: UserProfile = {
@@ -175,15 +204,17 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
   });
 
   it("keeps route feedback local and never clears memory without confirmation", async () => {
-    let finish!: (v: unknown) => void;
-    invokeMock.mockImplementation(async (cmd: string) => {
+    let rejectProbe!: (err: unknown) => void;
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "get_ech_status") return { mode: "smart_auto", statusSubtitle: "旧的状态说明" };
-      if (cmd === "site_request") return new Promise(resolve => { finish = resolve; });
+      if (cmd === "discourse_call" && args?.op === "fetch_community_about") {
+        return new Promise((_resolve, reject) => { rejectProbe = reject; });
+      }
     });
     const host = mount(React.createElement(NetworkRoutingSetting, { mode:"smart_auto", onSelect:vi.fn(), initiallyOpen:true }));
     await flushMicrotasks();
     expect(host.textContent).not.toContain("网络设置");
-    expect(invokeMock.mock.calls.filter(([s]) => s === "site_request")).toHaveLength(0);
+    expect(invokeMock.mock.calls.filter(([s, a]) => s === "discourse_call" && a?.op === "fetch_community_about")).toHaveLength(0);
     expect(host.textContent).not.toContain("旧的状态说明");
     expect(host.textContent).not.toContain("24 小时");
     const radios = Array.from(host.querySelectorAll<HTMLButtonElement>("[role=radio]"));
@@ -206,8 +237,16 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     await flushMicrotasks();
     expect(probe.textContent).toBe("测试中");
     expect(clear.disabled).toBe(true);
-    expect(invokeMock.mock.calls.filter(([s])=>s==="site_request")).toHaveLength(1);
-    await act(async () => finish({status:429,body:"{}",isChallenge:true}));
+    expect(invokeMock.mock.calls.filter(([s, a]) => s === "discourse_call" && a?.op === "fetch_community_about")).toHaveLength(1);
+    await act(async () => rejectProbe(JSON.stringify({
+      code: "challenge",
+      messageZh: "需要完成站点验证",
+      status: 429,
+      retryable: true,
+      isChallenge: true,
+      isChallenge429: true,
+      isUnauthenticated: false,
+    })));
     expect(probe.textContent).toBe("需要验证");
     act(()=>clear.click());
     expect(invokeMock).not.toHaveBeenCalledWith("clear_network_memory");

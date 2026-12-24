@@ -29,13 +29,8 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
-import {
-  extractLotteryReplyCostFromOpHtml,
-  fetchTopicDetail,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  resolveTopicReplyCost,
-} from "../lib/api";
+import { fetchTopicDetail } from "../lib/topics/api";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "../lib/mappers/discourseMappers";
 import { TopicReaderPane } from "../components/TopicReaderPane";
 import { ComposerModal } from "../components/ComposerModal";
 
@@ -160,25 +155,10 @@ afterEach(() => {
 });
 
 describe("Lottery & reply_cost participation hints, confirm dialog, and toast (#171)", () => {
-  it("parses reply_cost from API JSON, falls back to Post #1 HTML only on lottery tags, and detects viewer participation", async () => {
+  it("maps replyCost from unified Rust fetchTopicDetail DTO, recognizes lottery tags, and detects viewer participation", async () => {
     expect(isLotteryTopicTags(["抽奖"])).toBe(true);
     expect(isLotteryTopicTags(["Lottery", "福利"])).toBe(true);
     expect(isLotteryTopicTags(["技术"])).toBe(false);
-
-    // Direct reply_cost wins
-    expect(resolveTopicReplyCost(24, ["抽奖"], "<p>免费回复</p>")).toBe(24);
-
-    // Fallback from OP HTML only when lottery tag is present
-    expect(
-      resolveTopicReplyCost(0, ["抽奖"], "<p>参与：回复即可，自动扣 24 社区点数。</p>")
-    ).toBe(24);
-    expect(
-      extractLotteryReplyCostFromOpHtml("<p>说明：回复后自动扣除 15 社区积分</p>")
-    ).toBe(15);
-    // Non-lottery topic mentioning points must return 0!
-    expect(
-      resolveTopicReplyCost(0, ["开发调优"], "<p>参与：回复即可，自动扣 24 社区点数</p>")
-    ).toBe(0);
 
     // End-to-end fetchTopicDetail DTO mapping via unified discourse_call
     invokeMock.mockImplementation(async (cmd, args) => {

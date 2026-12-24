@@ -1,5 +1,11 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.discover.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,12 +24,12 @@ import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.copy.LinDoFeedCopy
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.render.DiscourseAstParser
 import java.net.URI
@@ -73,7 +79,6 @@ class UiPolishAndSplitCollapseRegressionTest {
     }
 
     private fun resetGlobals() {
-        isAndroidRuntimeOverrideForTest = null
         SavedAccounts.resetForTest()
         QrLoginManager.resetForTest()
         PlatformWebLoginHost.webLoginRenderer = null
@@ -327,8 +332,8 @@ class UiPolishAndSplitCollapseRegressionTest {
             waitForContentDescription("展开阅读区")
             edt {
                 val feedBounds = onNodeWithTag("wide_feed_pane_container").fetchSemanticsNode().boundsInRoot
-                // Desktop side rail is 72dp on non-mac inset, so content workspace is [72, 1280], center = 676
-                val workspaceCenterX = (72f + 1280f) / 2f
+                // Android tablet/foldable uses floating bottom dock (no desktop side rail), so workspace is [0, 1280], center = 640
+                val workspaceCenterX = 1280f / 2f
                 assertTrue(feedBounds.width <= WIDE_FEED_ONLY_MAX_WIDTH_DP + 1f, "Centered feed width must be <= 820dp, got ${feedBounds.width}")
                 assertTrue(
                     abs(feedBounds.center.x - workspaceCenterX) <= 3f,
@@ -358,7 +363,7 @@ class UiPolishAndSplitCollapseRegressionTest {
             edt {
                 onAllNodesWithTag("wide_feed_pane_container").assertCountEquals(0)
                 val readerHeader = onNodeWithTag("topic_reader_header_column").fetchSemanticsNode().boundsInRoot
-                val workspaceCenterX = (72f + 1280f) / 2f
+                val workspaceCenterX = 1280f / 2f
                 assertTrue(
                     readerHeader.width <= WIDE_READER_ONLY_MAX_WIDTH_DP + 1f,
                     "Centered reader column width must be <= 860dp, got ${readerHeader.width}"
@@ -402,9 +407,8 @@ class UiPolishAndSplitCollapseRegressionTest {
         val sampleHot = listOf(
             TopicSummary(id = 1, title = "热门话题榜首", postsCount = 20, replyCount = 19, views = 900, originalPoster = TopicUser(1, "alice"))
         )
-        for ((w, h, android) in listOf(Triple(390, 840, true), Triple(760, 840, true), Triple(1280, 840, false))) {
+        for ((w, h) in listOf(390 to 840, 760 to 840, 1280 to 840)) {
             runDesktopComposeUiTest(width = w, height = h) {
-                isAndroidRuntimeOverrideForTest = android
                 setContent {
                     CommunityDiscoverScreen(
                         hotTopics = sampleHot,
@@ -434,7 +438,6 @@ class UiPolishAndSplitCollapseRegressionTest {
     @Test
     fun mobileHomeTopSearchOpensGlobalSearchDirectlyWithNoRedundantInlineBox() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
                 rawCookies = "_t=valid_session_cookie"
@@ -455,7 +458,6 @@ class UiPolishAndSplitCollapseRegressionTest {
     @Test
     fun mobileBottomNavDoubleTapHomeTriggersLiveRefresh() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
                 rawCookies = "_t=valid_session_cookie"
@@ -837,7 +839,6 @@ class UiPolishAndSplitCollapseRegressionTest {
 
             // 1. Mobile Portrait Home (Dark + Light) & Discover (Hot Topics first) & Post Detail (Red Envelope + Mini-App)
             runDesktopComposeUiTest(width = 390, height = 844) {
-                isAndroidRuntimeOverrideForTest = true
                 AppAppearance.selectAppearance("dark")
                 setContent { LinDoApp(systemAnimationsEnabled = false) }
                 waitForText("周末福利：LDC 积分红包", substring = true)
@@ -865,7 +866,6 @@ class UiPolishAndSplitCollapseRegressionTest {
 
             // 2. Mobile Compact BottomSheet WebView chrome
             runDesktopComposeUiTest(width = 390, height = 844) {
-                isAndroidRuntimeOverrideForTest = true
                 AppAppearance.selectAppearance("dark")
                 setContent {
                     val palette = buildLinDoPalette(isDark = true)
@@ -902,7 +902,6 @@ class UiPolishAndSplitCollapseRegressionTest {
             // 3. Wide-Screen Split View, Feed-Only Centered, Reader-Only Centered, and Wide Discover
             do_.linux.lindo.core.network.NetworkPolicyEngine.resetForTesting()
             runDesktopComposeUiTest(width = 1280, height = 840) {
-                isAndroidRuntimeOverrideForTest = false
                 AppAppearance.selectAppearance("dark")
                 setContent { LinDoApp(systemAnimationsEnabled = false) }
                 waitForText("周末福利：LDC 积分红包", substring = true)

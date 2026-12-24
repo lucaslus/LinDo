@@ -5,19 +5,11 @@
 // Log tag:        [session.reseed_guard]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.session
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import io.ktor.client.request.get
-import kotlinx.coroutines.flow.update
+import do_.linux.lindo.core.network.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.json.*
-
-/**
- * RFC 6265bis 4-元组 Cookie 实体 (`name`, `domain`, `path`, `hostOnly`)
- */
 
 internal class SessionReseedGuard {
     // A denial can arrive while a request using the same account and cookie is in flight.

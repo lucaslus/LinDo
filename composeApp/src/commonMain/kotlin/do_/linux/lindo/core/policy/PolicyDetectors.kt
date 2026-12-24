@@ -5,10 +5,9 @@
 // Log tag:        [policy.detectors]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.network.*
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,7 +28,8 @@ data class BackgroundChallengeDecision(
     val rotateEchStickyIp: Boolean = false
 )
 
-class BackgroundChallengeTracker private constructor(private val handleId: Long) {
+class BackgroundChallengeTracker private constructor(private val handleId: Long) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         staleResetWindowMs: Long = 30L * 60L * 1000L,
         readWaveWindowMs: Long = 5_000L
@@ -102,6 +102,12 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
             }
         )
     }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_bg_tracker_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 enum class ChallengeLoopNetworkEnv {
@@ -111,7 +117,8 @@ enum class ChallengeLoopNetworkEnv {
     DIRECT
 }
 
-class ChallengeLoopDetector private constructor(private val handleId: Long) {
+class ChallengeLoopDetector private constructor(private val handleId: Long) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         passWindowMs: Long = 15L * 60L * 1000L,
         postPass429WindowMs: Long = 10L * 60L * 1000L,
@@ -245,6 +252,12 @@ class ChallengeLoopDetector private constructor(private val handleId: Long) {
             }
         )
     }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_loop_detector_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 data class NetworkHealthSnapshot(
@@ -273,7 +286,8 @@ data class NetworkHealthSnapshot(
     }
 }
 
-class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
+class TimeoutBlackholeDetector private constructor(private val handleId: Long) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         waveWindowMs: Long = 4_000L,
         requiredWaves: Int = 2,
@@ -354,6 +368,12 @@ class TimeoutBlackholeDetector private constructor(private val handleId: Long) {
             }
         )
     }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_blackhole_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 /** Only a failed fetch before headers is evidence. Shared CSRF waiters, body timeouts
@@ -368,49 +388,50 @@ internal fun bridgeConnectionFailurePhase(diag: String): String? {
 }
 
 /**
- * Instance-isolated per-session `POST /topics/timings` backoff (`120s -> 240s -> 300s`, `<4s` dedupe,
- * `600s` idle reset; matches `crates/lindo-core/src/domains/screentrack.rs::ReadingTimingBackoffDomain`).
- * Kept isolated per instance so constructing a test instance never clobbers global state and passing
- * verification never prematurely clears an active timings backoff (P1-3).
+ * Thin instance-isolated JNI facade over `crates/lindo-core`'s canonical
+ * `domains::screentrack::ReadingTimingBackoffDomain` (`ug_timing_backoff_*`).
+ * Each instance owns an isolated Rust handle so constructing test instances never clobbers
+ * global state and passing verification never prematurely clears an active timings backoff (P1-3).
  */
-internal class ReadingTimingBackoff {
-    private var owner: Long = -1L
-    private var untilMs: Long = 0L
-    private var durationMs: Long = 0L
-    private var lastHitAtMs: Long = 0L
+internal class ReadingTimingBackoff : AutoCloseable {
+    private val handleId: Long = safeJniLong(
+        "ug_timing_backoff_create",
+        buildJsonObject {},
+        default = 0L
+    )
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    @Synchronized
-    fun record(account: Long, now: Long): Long {
-        val elapsed = now - lastHitAtMs
-        if (durationMs == 0L || owner != account || elapsed !in 0L..IDLE_RESET_MS) {
-            durationMs = 0L
-        } else if (elapsed < DEDUPE_MS) {
-            return remaining(account, now)
-        }
-        owner = account
-        lastHitAtMs = now
-        durationMs = (durationMs * 2L).coerceIn(MIN_BACKOFF_MS, MAX_BACKOFF_MS)
-        untilMs = now + durationMs
-        return durationMs
-    }
+    fun record(account: Long, now: Long): Long = safeJniLong(
+        "ug_timing_backoff_record",
+        buildJsonObject {
+            put("handle", handleId)
+            put("account", account)
+            put("nowMs", now)
+        },
+        default = 120_000L
+    )
 
-    @Synchronized
     fun reset() {
-        owner = -1L
-        untilMs = 0L
-        durationMs = 0L
-        lastHitAtMs = 0L
+        safeJniVoid(
+            "ug_timing_backoff_reset",
+            buildJsonObject { put("handle", handleId) }
+        )
     }
 
-    @Synchronized
-    fun remaining(account: Long, now: Long): Long =
-        if (owner == account && now >= lastHitAtMs) (untilMs - now).coerceAtLeast(0L) else 0L
+    fun remaining(account: Long, now: Long): Long = safeJniLong(
+        "ug_timing_backoff_remaining",
+        buildJsonObject {
+            put("handle", handleId)
+            put("account", account)
+            put("nowMs", now)
+        },
+        default = 0L
+    )
 
-    companion object {
-        private const val MIN_BACKOFF_MS = 120_000L
-        private const val MAX_BACKOFF_MS = 300_000L
-        private const val IDLE_RESET_MS = 600_000L
-        private const val DEDUPE_MS = 4_000L
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_timing_backoff_destroy", buildJsonObject { put("handle", handleId) })
+        }
     }
 }
 

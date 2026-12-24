@@ -1,55 +1,6 @@
 import type React from "react";
 import { useCallback, useRef, useState } from "react";
 
-export interface ImeSearchState {
-  getInputValue(): string;
-  getCommittedValue(): string;
-  isComposing(): boolean;
-  onCompositionStart(): void;
-  onChange(nextValue: string): void;
-  onCompositionEnd(finalValue: string): void;
-  setDirect(nextValue: string): void;
-}
-
-/**
- * 纯状态机：把「输入框显示值 inputValue」与「真正用于过滤/搜索的已上屏值 committedValue」彻底解耦。
- *
- * - 拼音拼写未按空格/选词期间（compositionstart ~ compositionend）：
- *   `inputValue` 实时同步保证光标和候选窗 0 延迟，`committedValue` 保持冻结，
- *   不触发无意义的拼音字母云端请求，也不会把本地列表瞬间闪空成「未找到」。
- * - 同时兼容 Chrome/WebView2（onChange 先于 compositionend）和 macOS WKWebView（compositionend 先于 onChange）。
- */
-export function createImeSearchState(initialValue = ""): ImeSearchState {
-  let inputValue = initialValue;
-  let committedValue = initialValue;
-  let composing = false;
-
-  return {
-    getInputValue: () => inputValue,
-    getCommittedValue: () => committedValue,
-    isComposing: () => composing,
-    onCompositionStart() {
-      composing = true;
-    },
-    onChange(nextValue: string) {
-      inputValue = nextValue;
-      if (!composing || nextValue === "") {
-        committedValue = nextValue;
-      }
-    },
-    onCompositionEnd(finalValue: string) {
-      composing = false;
-      inputValue = finalValue;
-      committedValue = finalValue;
-    },
-    setDirect(nextValue: string) {
-      composing = false;
-      inputValue = nextValue;
-      committedValue = nextValue;
-    },
-  };
-}
-
 /**
  * 轻量内存 LRU + TTL 搜索结果缓存：
  * 退格回到上一关键词或切换排序/历史词时 0ms 瞬出结果，避免重复拉网和白屏抖动。

@@ -6,8 +6,8 @@ import do_.linux.lindo.core.compose.ComposerAction
 import do_.linux.lindo.core.compose.ComposerDraft
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.ui.ImeInputGuard
-import do_.linux.lindo.ui.detectInlineComposerTriggers
-import do_.linux.lindo.ui.resolveSplitPaneArrowShortcut
+import do_.linux.lindo.ui.composer.detectInlineComposerTriggers
+import do_.linux.lindo.ui.navigation.resolveSplitPaneArrowShortcut
 import do_.linux.lindo.ui.trimmedTextLength
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch

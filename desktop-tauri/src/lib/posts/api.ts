@@ -7,8 +7,9 @@
 
 import { clearTopicDetailCache } from "../cache/topicDetailCache";
 import { LindoDiscourseClient } from "../LindoDiscourseClient";
-import { mapDiscoursePollModel, mapDiscoursePostModel } from "../mappers/discourseMappers";
+import { isPostOwnedByCurrentUser, mapDiscoursePollModel, mapDiscoursePostModel } from "../mappers/discourseMappers";
 import { SiteError, rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
+export { isPostOwnedByCurrentUser };
 import type {
 PollVoterItem,
 PostBoostItem,
@@ -52,26 +53,6 @@ export async function toggleCorePostLike(
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "点赞操作失败，请稍后重试");
   }
-}
-
-/**
- * 权威判定某楼层/回复是否属于当前登录用户：
- * 优先尊重 Discourse 服务端下发的 `yours === true`，再回退 `userId` / `username` 匹配，
- * 避免用户信息尚未同步或大小写差异导致误判。
- */
-export function isPostOwnedByCurrentUser(
-  post: Pick<PostItemModel, "yours" | "userId" | "username">,
-  currentUser?: Pick<UserProfile, "userId" | "username"> | null
-): boolean {
-  if (post.yours === true) return true;
-  if (currentUser?.userId && currentUser.userId > 0 && post.userId && post.userId > 0) {
-    return post.userId === currentUser.userId;
-  }
-  return Boolean(
-    currentUser?.username &&
-      post.username &&
-      post.username.toLowerCase() === currentUser.username.toLowerCase()
-  );
 }
 
 /**

@@ -10,12 +10,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { App } from "../App";
 import { EnhancedReadingModal } from "../components/EnhancedReadingModal";
-import {
-  clearTopicDetailCache,
-  parsePostModel,
-  resetNotificationReadState,
-  toggleCorePostLike,
-} from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { mapDiscoursePostModel } from "../lib/mappers/discourseMappers";
+import { resetNotificationReadState } from "../lib/notifications/api";
+import { toggleCorePostLike } from "../lib/posts/api";
 import {
   ENHANCED_READ_THRESHOLD_MS,
   attachEnhancedChildren,
@@ -81,41 +79,46 @@ function makeRect(overrides: Partial<DOMRect> = {}): DOMRect {
   } as DOMRect;
 }
 
-/** 构造 `/n/-` 嵌套树响应：主楼 + 7 条根评论，元信息声明共 12 楼（用于跳转未加载楼层）。 */
+/** 构造 Rust `fetch_nested_topic_tree` 类型化嵌套树响应：主楼 + 7 条根评论，元信息声明共 12 楼。 */
 function makeEnhancedFloorTopicPayload() {
   return {
-    op_post: {
+    kind: "nested",
+    opPost: {
       id: 101,
-      topic_id: 777,
-      post_number: 1,
+      topicId: 777,
+      postNumber: 1,
       username: "jedilus",
-      name: "Jedilus",
+      displayName: "Jedilus",
       cooked: "<p>主楼增强阅读内容</p>",
-      created_at: "2026-12-15T10:00:00.000Z",
+      createdAt: "2026-12-15T10:00:00.000Z",
     },
     roots: [2, 3, 4, 5, 6, 7, 8].map((postNumber) => ({
       id: 100 + postNumber,
-      topic_id: 777,
-      post_number: postNumber,
+      topicId: 777,
+      postNumber,
       username: `user${postNumber}`,
-      name: `用户${postNumber}`,
+      displayName: `用户${postNumber}`,
       cooked: `<p>第 ${postNumber} 楼内容</p>`,
-      reply_to_post_number: 1,
-      reply_count: 0,
-      created_at: "2026-12-16T10:00:00.000Z",
+      replyToPostNumber: 1,
+      replyCount: 0,
+      directReplyCount: 0,
+      children: [],
+      createdAt: "2026-12-16T10:00:00.000Z",
     })),
-    topic: {
-      id: 777,
+    meta: {
       title: "增强阅读测试话题",
-      posts_count: 12,
-      highest_post_number: 12,
-      category_id: 4,
-      category_name: "开发调优",
+      postsCount: 12,
+      highestPostNumber: 12,
+      categoryId: 4,
+      categoryName: "开发调优",
       tags: ["测试"],
-      valid_reactions: ["heart"],
+      validReactions: ["heart"],
       bookmarked: false,
+      opUsername: "jedilus",
     },
-    has_more_roots: false,
+    posts: [],
+    streamIds: [],
+    hasMoreRoots: false,
     page: 0,
   };
 }
@@ -126,41 +129,43 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
   it("parses nested /n/- topic payloads with metadata and child trees", () => {
     const parsed = parseEnhancedTopicPayload(
       {
-        op_post: {
+        kind: "nested",
+        opPost: {
           id: 101,
-          post_number: 1,
+          postNumber: 1,
           username: "jedilus",
           cooked: "<p>主楼</p>",
         },
         roots: [
           {
             id: 202,
-            post_number: 2,
+            postNumber: 2,
             username: "bob",
             cooked: "<p>第一层</p>",
-            direct_reply_count: 2,
+            directReplyCount: 2,
             children: [
               {
                 id: 203,
-                post_number: 3,
+                postNumber: 3,
                 username: "carol",
                 cooked: "<p>第二层</p>",
+                children: [],
               },
             ],
           },
         ],
-        topic: {
-          id: 777,
+        meta: {
           title: "增强阅读测试话题",
-          posts_count: 4,
-          highest_post_number: 4,
-          category_id: 4,
+          postsCount: 4,
+          highestPostNumber: 4,
+          categoryId: 4,
           tags: ["测试", "增强阅读"],
-          valid_reactions: ["heart", ":heart:", "+1"],
+          validReactions: ["heart", ":heart:", "+1"],
           bookmarked: true,
-          bookmark_id: 88,
+          bookmarkId: 88,
+          opUsername: "jedilus",
         },
-        has_more_roots: true,
+        hasMoreRoots: true,
         page: 1,
       },
       777,
@@ -189,25 +194,29 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
     });
   });
 
-  // 验证私信等不支持树形接口的话题能降级为标准话题 JSON。
+  // 验证私信等不支持树形接口的话题能降级为标准话题 DTO。
   it("falls back to flat standard topic payloads", () => {
     const parsed = parseEnhancedTopicPayload(
       {
-        id: 8,
-        title: "普通响应",
-        posts_count: 2,
-        post_stream: {
-          stream: [11, 12],
-          posts: [
-            { id: 11, post_number: 1, username: "op", cooked: "<p>OP</p>" },
-            {
-              id: 12,
-              post_number: 2,
-              username: "replier",
-              cooked: "<p>flat reply</p>",
-            },
-          ],
+        kind: "flat",
+        meta: {
+          title: "普通响应",
+          postsCount: 2,
+          highestPostNumber: 2,
+          tags: [],
+          bookmarked: false,
+          validReactions: [],
         },
+        opPost: { id: 11, postNumber: 1, username: "op", cooked: "<p>OP</p>" },
+        posts: [
+          {
+            id: 12,
+            postNumber: 2,
+            username: "replier",
+            cooked: "<p>flat reply</p>",
+          },
+        ],
+        streamIds: [11, 12],
       },
       8,
       "回退"
@@ -221,36 +230,36 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
     expect(parsed.meta.title).toBe("普通响应");
   });
 
-  // 验证服务端未提供 direct_reply_count 时不把回复数误判为 0。
-  it("distinguishes missing/null/empty direct_reply_count from an explicit zero", () => {
+  // 验证服务端未提供 directReplyCount 时不把回复数误判为 0。
+  it("distinguishes missing/null/empty directReplyCount from an explicit zero", () => {
     const nodes = parseEnhancedNestedChildren(
       [
-        { id: 1, post_number: 2, username: "a", cooked: "<p>a</p>", reply_count: 5 },
+        { id: 1, postNumber: 2, username: "a", cooked: "<p>a</p>", replyCount: 5 },
         {
           id: 2,
-          post_number: 3,
+          postNumber: 3,
           username: "b",
           cooked: "<p>b</p>",
-          direct_reply_count: null,
-          reply_count: 3,
+          directReplyCount: null,
+          replyCount: 3,
         },
         {
           id: 3,
-          post_number: 4,
+          postNumber: 4,
           username: "c",
           cooked: "<p>c</p>",
-          direct_reply_count: "",
-          reply_count: 2,
+          directReplyCount: "",
+          replyCount: 2,
         },
         {
           id: 4,
-          post_number: 5,
+          postNumber: 5,
           username: "d",
           cooked: "<p>d</p>",
-          direct_reply_count: 0,
-          reply_count: 9,
+          directReplyCount: 0,
+          replyCount: 9,
           children: [
-            { id: 5, post_number: 6, username: "e", cooked: "<p>e</p>" },
+            { id: 5, postNumber: 6, username: "e", cooked: "<p>e</p>" },
           ],
         },
       ],
@@ -368,12 +377,12 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
     ).toBe(false);
   });
 
-  // 验证 parsePostModel 同时兼容 snake_case 与 camelCase 的投票截止时间/权限字段。
-  it("parses poll close and can_vote/canVote fields through parsePostModel", () => {
-    const fromSnake = parsePostModel(
+  // 验证 mapDiscoursePostModel 正确解析投票截止时间与权限字段。
+  it("parses poll close and canVote fields through mapDiscoursePostModel", () => {
+    const fromClosed = mapDiscoursePostModel(
       {
         id: 9,
-        post_number: 2,
+        postNumber: 2,
         username: "pollmaker",
         cooked: "<p>poll</p>",
         polls: [
@@ -382,19 +391,18 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
             type: "regular",
             status: "open",
             close: "2026-12-31T00:00:00.000Z",
-            can_vote: false,
+            canVote: false,
             options: [{ id: "1", html: "A", votes: 1 }],
             voters: 1,
           },
         ],
-        polls_votes: {},
       },
       777
     );
-    const fromCamel = parsePostModel(
+    const fromOpen = mapDiscoursePostModel(
       {
         id: 10,
-        post_number: 3,
+        postNumber: 3,
         username: "pollmaker",
         cooked: "<p>poll</p>",
         polls: [
@@ -411,9 +419,9 @@ describe("enhancedReading parsing, tree building and poll helpers", () => {
       777
     );
 
-    expect(fromSnake.polls[0].close).toBe("2026-12-31T00:00:00.000Z");
-    expect(fromSnake.polls[0].canVote).toBe(false);
-    expect(fromCamel.polls[0].canVote).toBe(true);
+    expect(fromClosed.polls[0].close).toBe("2026-12-31T00:00:00.000Z");
+    expect(fromClosed.polls[0].canVote).toBe(false);
+    expect(fromOpen.polls[0].canVote).toBe(true);
   });
 
   // 验证已覆盖区间合并、中间空洞/尾部空洞计算（不把已覆盖区间内的折叠楼中楼误判为空洞）。
@@ -782,40 +790,45 @@ describe("Desktop enhanced reading integration", () => {
       },
     };
     const nestedTree = {
-      op_post: {
+      kind: "nested",
+      opPost: {
         id: 101,
-        topic_id: 777,
-        post_number: 1,
+        topicId: 777,
+        postNumber: 1,
         username: "jedilus",
-        name: "Jedilus",
+        displayName: "Jedilus",
         cooked: "<p>主楼增强阅读内容</p>",
-        created_at: "2026-12-15T10:00:00.000Z",
+        createdAt: "2026-12-15T10:00:00.000Z",
       },
       roots: [
         {
           id: 202,
-          topic_id: 777,
-          post_number: 2,
+          topicId: 777,
+          postNumber: 2,
           username: "bob",
-          name: "Bob",
+          displayName: "Bob",
           cooked: "<p>第一条评论内容</p>",
-          reply_to_post_number: 1,
-          reply_count: 0,
-          created_at: "2026-12-16T10:00:00.000Z",
+          replyToPostNumber: 1,
+          replyCount: 0,
+          directReplyCount: 0,
+          children: [],
+          createdAt: "2026-12-16T10:00:00.000Z",
         },
       ],
-      topic: {
-        id: 777,
+      meta: {
         title: "增强阅读测试话题",
-        posts_count: 3,
-        highest_post_number: 3,
-        category_id: 4,
-        category_name: "开发调优",
+        postsCount: 3,
+        highestPostNumber: 3,
+        categoryId: 4,
+        categoryName: "开发调优",
         tags: ["测试"],
-        valid_reactions: ["heart", "+1"],
+        validReactions: ["heart", "+1"],
         bookmarked: false,
+        opUsername: "jedilus",
       },
-      has_more_roots: false,
+      posts: [],
+      streamIds: [],
+      hasMoreRoots: false,
       page: 0,
     };
 
@@ -883,7 +896,19 @@ describe("Desktop enhanced reading integration", () => {
             };
           }
           if (op === "fetch_nested_topic_tree" && args?.params?.topicId === 777) {
-            return { rawRoot: nestedTree };
+            return nestedTree;
+          }
+          if (op === "fetch_current_session") {
+            return {
+              authenticated: true,
+              currentUser: {
+                id: 42,
+                username: "jedilus",
+                name: "Jedilus",
+                avatarTemplate: "",
+                trustLevel: 3,
+              },
+            };
           }
           if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
           if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
@@ -1012,7 +1037,7 @@ describe("Desktop enhanced reading integration", () => {
     mockIPC(
       async (cmd, args: any) => {
         if (cmd === "discourse_call" && args?.op === "fetch_nested_topic_tree" && args?.params?.topicId === 777) {
-          return { rawRoot: payload };
+          return payload;
         }
         return {};
       },
@@ -1185,7 +1210,7 @@ describe("Desktop enhanced reading integration", () => {
         if (cmd !== "discourse_call") return {};
         const op = String(args?.op || "");
         if (op === "fetch_nested_topic_tree" && args?.params?.topicId === 777) {
-          return { rawRoot: payload };
+          return payload;
         }
         if (op === "fetch_topic_detail" && args?.params?.topicId === 777) {
           return {
@@ -1342,37 +1367,6 @@ describe("Desktop enhanced reading integration", () => {
 
     const totalFloors = 650;
     const stream = Array.from({ length: totalFloors }, (_, idx) => 1001 + idx);
-    const makeRawPost = (postNumber: number) => ({
-      id: 1000 + postNumber,
-      topic_id: 777,
-      post_number: postNumber,
-      username: `user${postNumber}`,
-      name: `用户${postNumber}`,
-      cooked: `<p>第 ${postNumber} 楼内容</p>`,
-      reply_to_post_number: postNumber === 1 ? null : 1,
-      reply_count: 0,
-      created_at: "2026-12-16T10:00:00.000Z",
-    });
-
-    const nestedPage0 = {
-      op_post: makeRawPost(1),
-      // 模拟已浏览到第 200 层（为加快测试仅放关键代表楼层含边界 #200）。
-      roots: [2, 198, 199, 200].map(makeRawPost),
-      topic: {
-        id: 777,
-        title: "超长贴跳楼回滚测试",
-        posts_count: totalFloors,
-        highest_post_number: totalFloors,
-        category_id: 4,
-        category_name: "开发调优",
-        tags: ["测试"],
-        valid_reactions: ["heart"],
-        bookmarked: false,
-      },
-      has_more_roots: true,
-      page: 0,
-    };
-
     const makeCanonicalPost = (postNumber: number) => ({
       id: 1000 + postNumber,
       topicId: 777,
@@ -1382,8 +1376,31 @@ describe("Desktop enhanced reading integration", () => {
       cooked: `<p>第 ${postNumber} 楼内容</p>`,
       replyToPostNumber: postNumber === 1 ? null : 1,
       replyCount: 0,
+      directReplyCount: 0,
+      children: [],
       createdAt: "2026-12-16T10:00:00.000Z",
     });
+
+    const nestedPage0 = {
+      kind: "nested",
+      opPost: makeCanonicalPost(1),
+      // 模拟已浏览到第 200 层（为加快测试仅放关键代表楼层含边界 #200）。
+      roots: [2, 198, 199, 200].map(makeCanonicalPost),
+      meta: {
+        title: "超长贴跳楼回滚测试",
+        postsCount: totalFloors,
+        highestPostNumber: totalFloors,
+        categoryId: 4,
+        categoryName: "开发调优",
+        tags: ["测试"],
+        validReactions: ["heart"],
+        bookmarked: false,
+      },
+      posts: [],
+      streamIds: [],
+      hasMoreRoots: true,
+      page: 0,
+    };
 
     const fetchedPostBatches: number[][] = [];
     const nestedPagesRequested: number[] = [];
@@ -1395,7 +1412,7 @@ describe("Desktop enhanced reading integration", () => {
         if (op === "fetch_nested_topic_tree" && args?.params?.topicId === 777) {
           const page = Number(args?.params?.page ?? 0);
           nestedPagesRequested.push(page);
-          return { rawRoot: nestedPage0 };
+          return nestedPage0;
         }
         if (op === "fetch_topic_detail" && args?.params?.topicId === 777 && args?.params?.targetPostNumber === 600) {
           // 模拟 Discourse 锚点响应：返回完整 stream 与 #595..#614 窗口。

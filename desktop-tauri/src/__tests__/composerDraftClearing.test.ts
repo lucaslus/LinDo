@@ -2,16 +2,32 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerModal } from "../components/ComposerModal";
-import {
-  deleteCloudDraft, deleteLocalDraftInRust, fetchSingleCloudDraft, publishReply, saveCloudDraft, saveLocalDraftInRust, searchUsersForMention,
-} from "../lib/api";
+import { deleteCloudDraft, fetchSingleCloudDraft, saveCloudDraft } from "../lib/drafts/api";
+import { deleteLocalDraftInRust, saveLocalDraftInRust } from "../lib/bootstrap";
+import { publishReply } from "../lib/posts/api";
+import { searchUsersForMention } from "../lib/search/api";
 import type { CategoryMeta, CloudDraftItem, ComposerLaunchRequest, LocalDraftRecord } from "../lib/types";
 
-vi.mock("../lib/api", async original => ({
-  ...await original<typeof import("../lib/api")>(),
+vi.mock("../lib/drafts/api", async original => ({
+  ...await original<typeof import("../lib/drafts/api")>(),
   fetchSingleCloudDraft: vi.fn(), saveCloudDraft: vi.fn(), deleteCloudDraft: vi.fn(),
-  saveLocalDraftInRust: vi.fn(), deleteLocalDraftInRust: vi.fn(), publishReply: vi.fn(), searchUsersForMention: vi.fn(),
-  fetchSiteCustomEmojis: vi.fn(async () => []), fetchCategoryAllowedTags: vi.fn(async () => ({ options: [] })),
+}));
+vi.mock("../lib/bootstrap", async original => ({
+  ...await original<typeof import("../lib/bootstrap")>(),
+  saveLocalDraftInRust: vi.fn(), deleteLocalDraftInRust: vi.fn(),
+}));
+vi.mock("../lib/posts/api", async original => ({
+  ...await original<typeof import("../lib/posts/api")>(),
+  publishReply: vi.fn(),
+}));
+vi.mock("../lib/search/api", async original => ({
+  ...await original<typeof import("../lib/search/api")>(),
+  searchUsersForMention: vi.fn(),
+  fetchCategoryAllowedTags: vi.fn(async () => ({ options: [] })),
+}));
+vi.mock("../lib/topics/api", async original => ({
+  ...await original<typeof import("../lib/topics/api")>(),
+  fetchSiteCustomEmojis: vi.fn(async () => []),
 }));
 
 let host: HTMLDivElement, root: Root;

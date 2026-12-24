@@ -1,5 +1,6 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import do_.linux.lindo.core.copy.ReaderFontScalePreset

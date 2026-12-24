@@ -18,7 +18,7 @@ import {
   SIGNATURE_SAFE_HTTPS_BASE_URL
 } from '../core/render/PostSignatureClassifier';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { APP_STORAGE_READER_SCROLLING } from '../state/AppState';
+import { APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 
 /**
  * 楼层个人签名（`user_signature`）展示组件（1:1 对齐 Android `PostSignatureView.kt` v1.1.64）：

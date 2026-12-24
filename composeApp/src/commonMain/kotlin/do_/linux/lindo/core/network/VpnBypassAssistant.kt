@@ -25,46 +25,22 @@ internal enum class VpnBypassRouteState {
     NO_VPN
 }
 
-private fun fallbackResolveVpnBypassRouteState(
-    vpnActive: Boolean,
-    echSnapshot: EchRuntimeSnapshot
-): VpnBypassRouteState {
-    val modeIsForceDirect = echSnapshot.mode == EchRoutingMode.FORCE_DIRECT
-    return when {
-        echSnapshot.vpnLockdownYielded ||
-            (vpnActive && modeIsForceDirect && !echSnapshot.active && echSnapshot.supported) ->
-            VpnBypassRouteState.BLOCKED
-        vpnActive && modeIsForceDirect && echSnapshot.active ->
-            VpnBypassRouteState.BYPASSED
-        vpnActive && !modeIsForceDirect ->
-            VpnBypassRouteState.PROXY_MODE
-        else ->
-            VpnBypassRouteState.NO_VPN
-    }
-}
-
 internal fun resolveVpnBypassRouteState(
     echSnapshot: EchRuntimeSnapshot,
     mobileSnapshot: MobileVpnBypassSnapshot?
 ): VpnBypassRouteState {
     val vpnActive = echSnapshot.vpnActive || mobileSnapshot?.vpnTransportActive == true
-    if (!NativeLindoCoreBridge.loaded) {
-        return fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot)
-    }
-    val raw = runCatching {
-        NativeLindoCoreBridge.callSyncNullableString(
-            "ug_vpn_bypass_resolve_route_state",
-            buildJsonObject {
-                put("vpnActive", vpnActive)
-                put("vpnLockdownYielded", echSnapshot.vpnLockdownYielded)
-                put("modeIsForceDirect", echSnapshot.mode == EchRoutingMode.FORCE_DIRECT)
-                put("echActive", echSnapshot.active)
-                put("echSupported", echSnapshot.supported)
-            }
-        )
-    }.getOrNull() ?: return fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot)
-    return runCatching { VpnBypassRouteState.valueOf(raw) }
-        .getOrElse { fallbackResolveVpnBypassRouteState(vpnActive, echSnapshot) }
+    val raw = NativeLindoCoreBridge.callSyncNullableString(
+        "ug_vpn_bypass_resolve_route_state",
+        buildJsonObject {
+            put("vpnActive", vpnActive)
+            put("vpnLockdownYielded", echSnapshot.vpnLockdownYielded)
+            put("modeIsForceDirect", echSnapshot.mode == EchRoutingMode.FORCE_DIRECT)
+            put("echActive", echSnapshot.active)
+            put("echSupported", echSnapshot.supported)
+        }
+    ) ?: return VpnBypassRouteState.NO_VPN
+    return runCatching { VpnBypassRouteState.valueOf(raw) }.getOrDefault(VpnBypassRouteState.NO_VPN)
 }
 
 internal object VpnBypassAssistantBridge {

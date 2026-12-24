@@ -1,4 +1,5 @@
 import { asArray, asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
 
 const CHAT_IMAGE_EXTENSIONS: Set<string> = new Set<string>([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'
@@ -495,6 +496,78 @@ export function parseChatMessages(root: Record<string, Object> | null, channelId
 }
 
 /**
+ * 解析 Rust `fetch_chat_history` 规范化输出（`messages` 数组已由 `lindo-core` 过滤、去重、升序排序并校验 URL）。
+ */
+export function parseChatMessagesFromCoreDto(dataRec: Record<string, Object> | null): ChatMessage[] | null {
+  if (dataRec === null || !Array.isArray(dataRec['messages'])) {
+    return null;
+  }
+  const rawArr: Object[] = asArray(dataRec['messages']);
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < rawArr.length; i++) {
+    const row: Record<string, Object> | null = asRecord(rawArr[i]);
+    if (row === null) {
+      continue;
+    }
+    const id: number = readPositiveInt(row, 'id');
+    if (id <= 0) {
+      continue;
+    }
+    const author: string = readFlexibleString(row, 'author').trim();
+    const date: string = readFlexibleString(row, 'date').trim();
+    const text: string = readFlexibleString(row, 'text');
+    const avatar: string = readFlexibleString(row, 'avatar').trim();
+    let quote: ChatQuote | null = null;
+    const qRec: Record<string, Object> | null = asRecord(row['quote']);
+    if (qRec !== null) {
+      const qId: number = readPositiveInt(qRec, 'id');
+      if (qId > 0) {
+        const qAuthor: string = readFlexibleString(qRec, 'author').trim();
+        const qText: string = readFlexibleString(qRec, 'text').trim();
+        quote = new ChatQuote(
+          qId,
+          qAuthor.length > 0 ? qAuthor : '原消息',
+          qText.length > 0 ? qText : '查看原消息'
+        );
+      }
+    }
+    const attachments: ChatAttachment[] = [];
+    const rawAtts: Object[] = asArray(row['attachments']);
+    for (let j = 0; j < rawAtts.length; j++) {
+      const aRec: Record<string, Object> | null = asRecord(rawAtts[j]);
+      if (aRec === null) {
+        continue;
+      }
+      const aId: number = readPositiveInt(aRec, 'id');
+      const aUrl: string = readFlexibleString(aRec, 'url').trim();
+      if (aId <= 0 || aUrl.length === 0) {
+        continue;
+      }
+      const aName: string = readFlexibleString(aRec, 'name').trim();
+      const aThumb: string = readFlexibleString(aRec, 'thumbnailUrl').trim();
+      const aIsImg: boolean = readBool(aRec, 'isImage', false);
+      attachments.push(new ChatAttachment(
+        aId,
+        aName.length > 0 ? aName : '附件',
+        aUrl,
+        aThumb,
+        aIsImg
+      ));
+    }
+    out.push(new ChatMessage(
+      id,
+      author.length > 0 ? author : '系统',
+      text,
+      date,
+      avatar,
+      quote,
+      attachments
+    ));
+  }
+  return out;
+}
+
+/**
  * 合并单条实时到达消息（若早于当前已加载窗口起点则返回 `null`，交由上层提示“有新消息”）。
  */
 export function mergeChatArrival(existing: ChatMessage[], incoming: ChatMessage): ChatMessage[] | null {
@@ -709,6 +782,141 @@ export class DirectChatUnread {
     return new DirectChatSnapshot(hasUnreadDm, cursors, rows);
   }
 
+  /**
+   * 解析 Rust `fetch_chat_channels` 规范化输出（直接消费强类型字段，不再依赖 `rawRoot`）。
+   */
+  static parseDirectChatSnapshotFromCoreDto(
+    dataRec: Record<string, Object> | null,
+    currentUserId: number
+  ): DirectChatSnapshot | null {
+    if (dataRec === null) {
+      return null;
+    }
+    if (dataRec['hasDirectMessageChannels'] === false || dataRec['hasChannelTracking'] === false) {
+      return null;
+    }
+    if (!Array.isArray(dataRec['directMessageChannels'])) {
+      return null;
+    }
+    const channelTracking: Record<string, Object> | null = asRecord(dataRec['channelTracking']);
+    if (channelTracking === null) {
+      return null;
+    }
+    const dmChannels: Object[] = asArray(dataRec['directMessageChannels']);
+    const pubChannels: Object[] = asArray(dataRec['publicChannels']);
+    const globalBus: Record<string, Object> | null = asRecord(dataRec['messageBusLastIds']);
+    const cursors: Map<string, number> = new Map<string, number>();
+    cursors.set('/chat/new-channel', readNonNegativeInt(globalBus, 'newChannel', -1));
+    cursors.set('/chat/user-tracking-state/' + currentUserId.toString(), readNonNegativeInt(globalBus, 'userTrackingState', -1));
+    cursors.set('/chat/bulk-user-tracking-state/' + currentUserId.toString(), readNonNegativeInt(globalBus, 'bulkUserTrackingState', -1));
+    cursors.set('/chat/user-channel-mute/' + currentUserId.toString(), readNonNegativeInt(globalBus, 'userChannelMute', -1));
+
+    let hasUnreadDm: boolean = false;
+    for (let i = 0; i < dmChannels.length; i++) {
+      const ch: Record<string, Object> | null = asRecord(dmChannels[i]);
+      if (ch === null) {
+        return null;
+      }
+      const id: number = readPositiveInt(ch, 'id');
+      if (id <= 0) {
+        return null;
+      }
+      if (readBool(ch, 'muted', false)) {
+        continue;
+      }
+      const state: Record<string, Object> | null = asRecord(channelTracking[id.toString()]);
+      if (state === null) {
+        return null;
+      }
+      const count: number = readNonNegativeInt(state, 'unreadCount', -1);
+      if (count < 0) {
+        return null;
+      }
+      const watched: number = Math.max(0, readNonNegativeInt(state, 'watchedThreadsUnreadCount', 0));
+      if (count > 0 || watched > 0) {
+        hasUnreadDm = true;
+      }
+      cursors.set('/chat/' + id.toString() + '/new-messages', readNonNegativeInt(ch, 'cursor', -1));
+    }
+
+    const rows: ChatChannel[] = [];
+    const seenChannelIds: Set<number> = new Set<number>();
+
+    const appendCoreChannel = (rawItem: Object, direct: boolean): void => {
+      const ch: Record<string, Object> | null = asRecord(rawItem);
+      if (ch === null) {
+        return;
+      }
+      const id: number = readPositiveInt(ch, 'id');
+      if (id <= 0 || seenChannelIds.has(id)) {
+        return;
+      }
+      const muted: boolean = readBool(ch, 'muted', false);
+      const state: Record<string, Object> | null = asRecord(channelTracking[id.toString()]);
+      const threads: number = Math.max(0, readNonNegativeInt(state, 'watchedThreadsUnreadCount', 0));
+      const baseUnread: number = Math.max(0, readNonNegativeInt(state, 'unreadCount', 0));
+      const totalUnread: number = muted ? 0 : Math.max(0, baseUnread + threads);
+
+      const rawMembers: Object[] = asArray(ch['members']);
+      const peers: Record<string, Object>[] = [];
+      for (let uIdx = 0; uIdx < rawMembers.length; uIdx++) {
+        const uObj: Record<string, Object> | null = asRecord(rawMembers[uIdx]);
+        if (uObj !== null && readPositiveInt(uObj, 'id') !== currentUserId) {
+          peers.push(uObj);
+        }
+      }
+      const singlePeer: Record<string, Object> | null = (direct && peers.length === 1) ? peers[0] : null;
+      let title: string = readFlexibleString(ch, 'title').trim();
+      if (title.length === 0) {
+        const peerNames: string[] = [];
+        for (let pIdx = 0; pIdx < peers.length; pIdx++) {
+          const uname: string = readFlexibleString(peers[pIdx], 'username').trim();
+          if (uname.length > 0) {
+            peerNames.push(uname);
+          }
+        }
+        title = peerNames.length > 0 ? peerNames.join('、') : ('会话 ' + id.toString());
+      }
+
+      const lastMsg: Record<string, Object> | null = asRecord(ch['lastMessage']);
+      const preview: string = lastMsg !== null
+        ? readFlexibleString(lastMsg, 'preview').slice(0, 160).replace(/\r?\n/g, ' ').trim()
+        : '';
+      const lastDate: string = lastMsg !== null ? readFlexibleString(lastMsg, 'createdAt').trim() : '';
+      const lastId: number = lastMsg !== null ? readPositiveInt(lastMsg, 'id') : 0;
+      const peerUsername: string = singlePeer !== null ? readFlexibleString(singlePeer, 'username').trim() : '';
+      const peerAvatar: string = singlePeer !== null ? readFlexibleString(singlePeer, 'avatarTemplate').trim() : '';
+      const msgCursor: number = readNonNegativeInt(ch, 'cursor', -1);
+      const memberRead: number = readPositiveInt(ch, 'memberRead');
+
+      seenChannelIds.add(id);
+      rows.push(new ChatChannel(
+        id,
+        title,
+        direct,
+        totalUnread,
+        preview,
+        lastDate,
+        muted,
+        lastId,
+        peerUsername,
+        peerAvatar,
+        muted ? 0 : threads,
+        msgCursor,
+        memberRead
+      ));
+    };
+
+    for (let i = 0; i < dmChannels.length; i++) {
+      appendCoreChannel(dmChannels[i], true);
+    }
+    for (let i = 0; i < pubChannels.length; i++) {
+      appendCoreChannel(pubChannels[i], false);
+    }
+
+    return new DirectChatSnapshot(hasUnreadDm, cursors, rows);
+  }
+
   static isMuted(
     ch: Record<string, Object>,
     meta: Record<string, Object> | null,
@@ -759,21 +967,89 @@ export class ChatRuntimeStore {
   private static confirmedRows: Map<number, ChatChannel> = new Map<number, ChatChannel>();
   // channelId -> session generation. Old receipts must not block a new login.
   static pendingReads: Map<number, number> = new Map<number, number>();
+  static onPersist: ((encoded: string) => void) | null = null;
+
+  private static persistIfChanged(res: Record<string, Object> | null, allowEmptyClear: boolean = false): void {
+    if (res === null || !readBool(res, 'changed', false)) {
+      return;
+    }
+    const exported: string | null = HarmonyRustSync.readOptStr(res, 'exported');
+    if (exported === null) {
+      return;
+    }
+    if (!allowEmptyClear && exported.length === 0) {
+      return;
+    }
+    const cb: ((encoded: string) => void) | null = ChatRuntimeStore.onPersist;
+    if (cb === null) {
+      return;
+    }
+    try {
+      cb(exported);
+    } catch (_err) {
+      // isolate persistence errors
+    }
+  }
+
+  private static decodePairs(rawPairs: Object[]): Map<number, number> {
+    const out: Map<number, number> = new Map<number, number>();
+    for (let i = 0; i < rawPairs.length; i++) {
+      const pair: Object[] = asArray(rawPairs[i]);
+      if (pair.length < 2) {
+        continue;
+      }
+      const chId: number = typeof pair[0] === 'number' && Number.isFinite(pair[0]) ? Math.floor(pair[0] as number) : 0;
+      const msgId: number = typeof pair[1] === 'number' && Number.isFinite(pair[1]) ? Math.floor(pair[1] as number) : 0;
+      if (chId > 0 && msgId > 0) {
+        out.set(chId, msgId);
+      }
+    }
+    return out;
+  }
+
+  private static syncReadThroughFromRust(): void {
+    const owner: string = ChatRuntimeStore.activeOwner;
+    if (owner.length === 0) {
+      return;
+    }
+    const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_snapshot',
+      '{"username":' + HarmonyRustSync.encodeStr(owner) + '}'
+    );
+    if (snap === null) {
+      return;
+    }
+    const nextMap: Map<number, number> = ChatRuntimeStore.decodePairs(asArray(snap['localReadThrough']));
+    ChatRuntimeStore.readThrough.clear();
+    nextMap.forEach((msgId: number, chId: number) => {
+      ChatRuntimeStore.readThrough.set(chId, msgId);
+    });
+  }
 
   static ensureOwner(username: string): void {
     const clean: string = username.trim().toLowerCase();
-    if (clean.length === 0 || clean !== ChatRuntimeStore.activeOwner) {
-      ChatRuntimeStore.clear();
+    if (clean.length === 0) {
+      ChatRuntimeStore.clear(false);
+      return;
+    }
+    const ownerChanged: boolean = clean !== ChatRuntimeStore.activeOwner;
+    if (ownerChanged) {
+      ChatRuntimeStore.resetLocalUiState();
       ChatRuntimeStore.activeOwner = clean;
     }
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_ensure_owner',
+      '{"username":' + HarmonyRustSync.encodeStr(clean) + '}'
+    );
+    ChatRuntimeStore.persistIfChanged(res, ownerChanged);
+    ChatRuntimeStore.syncReadThroughFromRust();
   }
 
   static getOwner(): string {
     return ChatRuntimeStore.activeOwner;
   }
 
-  static clear(): void {
-    ChatRuntimeStore.activeOwner = '';
+  private static resetLocalUiState(): void {
     ChatRuntimeStore.channels = null;
     ChatRuntimeStore.listFailed = false;
     ChatRuntimeStore.lastSnapshotAtMs = 0;
@@ -788,11 +1064,50 @@ export class ChatRuntimeStore {
     ChatRuntimeStore.pendingReads.clear();
   }
 
+  static clear(persist: boolean = false): void {
+    ChatRuntimeStore.activeOwner = '';
+    ChatRuntimeStore.resetLocalUiState();
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_clear',
+      '{"persist":' + (persist ? 'true' : 'false') + '}'
+    );
+    if (persist && res !== null && ChatRuntimeStore.onPersist !== null) {
+      const exported: string | null = HarmonyRustSync.readOptStr(res, 'exported');
+      if (exported !== null) {
+        try {
+          ChatRuntimeStore.onPersist(exported);
+        } catch (_err) {
+          // isolate persistence errors
+        }
+      }
+    }
+  }
+
   static applySnapshot(username: string, snapshot: DirectChatSnapshot, nowMs: number = Date.now()): void {
     ChatRuntimeStore.ensureOwner(username);
     ChatRuntimeStore.channels = snapshot.channels;
     ChatRuntimeStore.listFailed = false;
     ChatRuntimeStore.lastSnapshotAtMs = nowMs;
+    if (snapshot.channels.length > 0) {
+      const itemsJson: string[] = [];
+      for (let i = 0; i < snapshot.channels.length; i++) {
+        const ch: ChatChannel = snapshot.channels[i];
+        itemsJson.push(
+          '{"id":' + HarmonyRustSync.encodeInt(ch.id) +
+            ',"unread":' + HarmonyRustSync.encodeInt(ch.unread) +
+            ',"threadUnread":' + HarmonyRustSync.encodeInt(ch.threadUnread) +
+            ',"lastId":' + (ch.lastId > 0 ? HarmonyRustSync.encodeInt(ch.lastId) : 'null') +
+            ',"memberRead":' + (ch.memberRead > 0 ? HarmonyRustSync.encodeInt(ch.memberRead) : 'null') + '}'
+        );
+      }
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'chat_read_reconcile_channels',
+        '{"username":' + HarmonyRustSync.encodeNullableStr(ChatRuntimeStore.activeOwner.length > 0 ? ChatRuntimeStore.activeOwner : null) +
+          ',"channels":[' + itemsJson.join(',') + ']}'
+      );
+      ChatRuntimeStore.persistIfChanged(res);
+      ChatRuntimeStore.syncReadThroughFromRust();
+    }
   }
 
   static findChannel(channelId: number): ChatChannel | null {
@@ -841,18 +1156,110 @@ export class ChatRuntimeStore {
     return created;
   }
 
+  static acknowledgeLocalRead(channelId: number, throughMessageId: number, username: string = ChatRuntimeStore.activeOwner): boolean {
+    if (channelId <= 0 || throughMessageId <= 0) {
+      return false;
+    }
+    const cleanOwner: string = username.trim().toLowerCase();
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_ack_local',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(cleanOwner.length > 0 ? cleanOwner : null) +
+        ',"channelId":' + HarmonyRustSync.encodeInt(channelId) +
+        ',"throughMessageId":' + HarmonyRustSync.encodeInt(throughMessageId) + '}'
+    );
+    ChatRuntimeStore.persistIfChanged(res);
+    ChatRuntimeStore.syncReadThroughFromRust();
+    return readBool(res, 'ackChanged', false);
+  }
+
+  static discardPendingRead(channelId: number, username: string = ChatRuntimeStore.activeOwner): void {
+    if (channelId <= 0) {
+      return;
+    }
+    const cleanOwner: string = username.trim().toLowerCase();
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_discard_pending',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(cleanOwner.length > 0 ? cleanOwner : null) +
+        ',"channelId":' + HarmonyRustSync.encodeInt(channelId) + '}'
+    );
+    ChatRuntimeStore.persistIfChanged(res);
+    ChatRuntimeStore.syncReadThroughFromRust();
+  }
+
   static confirmRead(row: ChatChannel | null, channelId: number, throughMessageId: number): void {
     if (channelId <= 0 || throughMessageId <= 0) {
       return;
     }
-    const prev: number = ChatRuntimeStore.readThrough.get(channelId) ?? 0;
-    if (prev > throughMessageId) {
-      return;
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_confirm_server',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(ChatRuntimeStore.activeOwner.length > 0 ? ChatRuntimeStore.activeOwner : null) +
+        ',"channelId":' + HarmonyRustSync.encodeInt(channelId) +
+        ',"throughMessageId":' + HarmonyRustSync.encodeInt(throughMessageId) + '}'
+    );
+    ChatRuntimeStore.persistIfChanged(res);
+    if (ChatRuntimeStore.activeOwner.length > 0) {
+      ChatRuntimeStore.syncReadThroughFromRust();
+    } else {
+      const prev: number = ChatRuntimeStore.readThrough.get(channelId) ?? 0;
+      if (throughMessageId > prev) {
+        ChatRuntimeStore.readThrough.set(channelId, throughMessageId);
+      }
     }
-    ChatRuntimeStore.readThrough.set(channelId, throughMessageId);
     if (row !== null) {
       ChatRuntimeStore.confirmedRows.set(channelId, row);
     }
+  }
+
+  static snapshotLocalReadThrough(username: string = ChatRuntimeStore.activeOwner): Map<number, number> {
+    const cleanOwner: string = username.trim().toLowerCase();
+    const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_snapshot',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(cleanOwner.length > 0 ? cleanOwner : null) + '}'
+    );
+    return snap !== null ? ChatRuntimeStore.decodePairs(asArray(snap['localReadThrough'])) : new Map<number, number>();
+  }
+
+  static snapshotServerConfirmedThrough(username: string = ChatRuntimeStore.activeOwner): Map<number, number> {
+    const cleanOwner: string = username.trim().toLowerCase();
+    const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_snapshot',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(cleanOwner.length > 0 ? cleanOwner : null) + '}'
+    );
+    return snap !== null ? ChatRuntimeStore.decodePairs(asArray(snap['serverConfirmedThrough'])) : new Map<number, number>();
+  }
+
+  static snapshotPendingReadIds(username: string = ChatRuntimeStore.activeOwner): Map<number, number> {
+    const cleanOwner: string = username.trim().toLowerCase();
+    const snap: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'chat_read_snapshot',
+      '{"username":' + HarmonyRustSync.encodeNullableStr(cleanOwner.length > 0 ? cleanOwner : null) + '}'
+    );
+    return snap !== null ? ChatRuntimeStore.decodePairs(asArray(snap['pendingReads'])) : new Map<number, number>();
+  }
+
+  static exportReadLedger(): string {
+    return HarmonyRustSync.callStr('chat_read_export', '{}', '');
+  }
+
+  static restoreReadLedger(encoded: string, username: string = ''): boolean {
+    const restored: boolean = HarmonyRustSync.callBool(
+      'chat_read_restore',
+      '{"encoded":' + HarmonyRustSync.encodeStr(encoded) + '}'
+    );
+    if (!restored) {
+      return false;
+    }
+    const cleanOwner: string = username.trim().toLowerCase();
+    if (cleanOwner.length > 0) {
+      ChatRuntimeStore.activeOwner = cleanOwner;
+    } else if (encoded.startsWith('v1|')) {
+      const parts: string[] = encoded.split('|');
+      if (parts.length >= 2 && parts[1].trim().length > 0) {
+        ChatRuntimeStore.activeOwner = parts[1].trim().toLowerCase();
+      }
+    }
+    ChatRuntimeStore.syncReadThroughFromRust();
+    return true;
   }
 
   static remaining(row: ChatChannel): number {

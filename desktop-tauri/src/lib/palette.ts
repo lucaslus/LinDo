@@ -191,17 +191,6 @@ export function resolveAvatarGlowClass(
   return "";
 }
 
-export function getAvatarClassName(
-  baseSizeClass: string,
-  username?: string | null,
-  primaryGroupName?: string | null,
-  avatarUrl?: string | null
-): string {
-  const shape = isSquareAvatar(username, avatarUrl) ? "lindo-avatar-square" : "rounded-full";
-  const glow = resolveAvatarGlowClass(username, primaryGroupName, avatarUrl);
-  return `${baseSizeClass} ${shape} ${glow} object-cover`.trim();
-}
-
 export function isHolographicTitle(userTitle?: string | null): boolean {
   if (!userTitle) return false;
   return HOLOGRAPHIC_TITLES.has(userTitle.trim().toLowerCase());
@@ -257,7 +246,6 @@ export function applyPaletteToDocument(
     if (isDark) {
       if (preset === "linuxdo_web") {
         root.style.setProperty("--canvas", "#222222");
-        root.style.setProperty("--grouped-canvas", "#1E1E1E");
         root.style.setProperty("--card-surface", "#222222");
         root.style.setProperty("--feed-surface", "#1E1E1E");
         root.style.setProperty("--selected-card-bg", "#2C2C2C");
@@ -274,7 +262,6 @@ export function applyPaletteToDocument(
         root.style.setProperty("--code-bg", "#1B1B1B");
       } else if (preset === "soft_charcoal") {
         root.style.setProperty("--canvas", "#1C2128");
-        root.style.setProperty("--grouped-canvas", "#191E24");
         root.style.setProperty("--card-surface", "#1C2128");
         root.style.setProperty("--feed-surface", "#191E24");
         root.style.setProperty("--selected-card-bg", "#262C35");
@@ -291,7 +278,6 @@ export function applyPaletteToDocument(
         root.style.setProperty("--code-bg", "#191E24");
       } else {
         root.style.setProperty("--canvas", "#111214");
-        root.style.setProperty("--grouped-canvas", "#111214");
         root.style.setProperty("--card-surface", "#111214");
         root.style.setProperty("--feed-surface", "#141619");
         root.style.setProperty("--selected-card-bg", "#1C1F24");
@@ -307,17 +293,14 @@ export function applyPaletteToDocument(
         root.style.setProperty("--hairline-soft", "#1C1F26");
         root.style.setProperty("--code-bg", "#1A1D22");
       }
-      root.style.setProperty("--selected-card-border", "transparent");
       root.style.setProperty("--publish-btn-fg", "#111214");
       root.style.setProperty("--hover-overlay", "rgba(236, 238, 242, 0.05)");
       root.style.setProperty("--press-overlay", "rgba(236, 238, 242, 0.085)");
     } else {
       root.style.setProperty("--canvas", preset === "soft_charcoal" ? "#F2F4F7" : "#FFFFFF");
-      root.style.setProperty("--grouped-canvas", preset === "linuxdo_web" ? "#F5F6F7" : preset === "soft_charcoal" ? "#EAECEF" : "#FFFFFF");
       root.style.setProperty("--card-surface", preset === "soft_charcoal" ? "#F7F8FA" : "#FFFFFF");
       root.style.setProperty("--feed-surface", preset === "linuxdo_web" ? "#F5F6F7" : preset === "soft_charcoal" ? "#EAECEF" : "#FAFAFB");
       root.style.setProperty("--selected-card-bg", "#F2F4F7");
-      root.style.setProperty("--selected-card-border", "transparent");
       root.style.setProperty("--subtle-surface", preset === "linuxdo_web" ? "#F5F6F7" : "#F3F4F6");
       root.style.setProperty("--nav-bar-surface", preset === "linuxdo_web" ? "#FFFFFF" : "#F7F8FA");
       root.style.setProperty("--tonal-pill", "#EEF0F4");
@@ -354,7 +337,6 @@ export function applyPaletteToDocument(
     root.style.setProperty("--error-border", "rgba(248, 113, 113, 0.68)");
     if (preset === "linuxdo_web") {
       root.style.setProperty("--canvas", "#222222");
-      root.style.setProperty("--grouped-canvas", "#1E1E1E");
       root.style.setProperty("--card-surface", "#2A2A2A");
       root.style.setProperty("--feed-surface", "#222222");
       root.style.setProperty("--selected-card-bg", "#313131");
@@ -375,7 +357,6 @@ export function applyPaletteToDocument(
       );
     } else if (preset === "soft_charcoal") {
       root.style.setProperty("--canvas", "#1C2128");
-      root.style.setProperty("--grouped-canvas", "#191E24");
       root.style.setProperty("--card-surface", "#22272E");
       root.style.setProperty("--feed-surface", "#1C2128");
       root.style.setProperty("--selected-card-bg", "#292F38");
@@ -396,7 +377,6 @@ export function applyPaletteToDocument(
       );
     } else {
       root.style.setProperty("--canvas", "#161A23");
-      root.style.setProperty("--grouped-canvas", "#161A23");
       root.style.setProperty("--card-surface", "#161A23");
       root.style.setProperty("--feed-surface", "#11141B");
       root.style.setProperty("--selected-card-bg", "#1C212E");
@@ -416,10 +396,6 @@ export function applyPaletteToDocument(
         `color-mix(in srgb, ${opt.darkChipText} 12%, #1B202B)`
       );
     }
-    root.style.setProperty(
-      "--selected-card-border",
-      `color-mix(in srgb, ${opt.darkChipText} 22%, rgba(255, 255, 255, 0.05))`
-    );
     root.style.setProperty("--accent", opt.darkChipText);
     root.style.setProperty("--brand-gold", opt.darkChipText);
     root.style.setProperty("--logo-do", "#F59E0B");
@@ -435,7 +411,6 @@ export function applyPaletteToDocument(
   } else {
     if (preset === "linuxdo_web") {
       root.style.setProperty("--canvas", "#FFFFFF");
-      root.style.setProperty("--grouped-canvas", "#F5F6F7");
       root.style.setProperty("--card-surface", "#FFFFFF");
       root.style.setProperty("--feed-surface", "#F5F6F7");
       root.style.setProperty("--selected-card-bg", "#F0F4F8");
@@ -452,7 +427,6 @@ export function applyPaletteToDocument(
       root.style.setProperty("--code-bg", "#F5F6F7");
     } else if (preset === "soft_charcoal") {
       root.style.setProperty("--canvas", "#F2F4F7");
-      root.style.setProperty("--grouped-canvas", "#EAECEF");
       root.style.setProperty("--card-surface", "#F7F8FA");
       root.style.setProperty("--feed-surface", "#EAECEF");
       root.style.setProperty("--selected-card-bg", "#FFFFFF");
@@ -469,7 +443,6 @@ export function applyPaletteToDocument(
       root.style.setProperty("--code-bg", "#EAECEF");
     } else {
       root.style.setProperty("--canvas", "#F4F6F8");
-      root.style.setProperty("--grouped-canvas", "#F4F6F8");
       root.style.setProperty("--card-surface", "#F8F9FB");
       root.style.setProperty("--feed-surface", "#ECEEF2");
       root.style.setProperty("--selected-card-bg", "#FAFBFD");
@@ -485,10 +458,6 @@ export function applyPaletteToDocument(
       root.style.setProperty("--hairline-soft", "rgba(15, 23, 42, 0.062)");
       root.style.setProperty("--code-bg", "#E5E7EB");
     }
-    root.style.setProperty(
-      "--selected-card-border",
-      `color-mix(in srgb, ${opt.lightChipText} 22%, rgba(15, 23, 42, 0.08))`
-    );
     root.style.setProperty("--accent", opt.lightChipText);
     root.style.setProperty("--brand-gold", opt.key === "OFFICIAL_GOLD" ? "#936000" : opt.lightChipText);
     root.style.setProperty("--logo-do", "#E58E09");

@@ -8,7 +8,7 @@ import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
 import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 import { SessionStore } from '../storage/SessionStore';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
-import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
+import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
 import { LindoCoreBridge } from './LindoCoreBridge';
 import {
   FakeIpProbeHistory,
@@ -23,73 +23,24 @@ export const APP_STORAGE_ECH_READY: string = 'lindoEchReady';
 export type EchRoutingMode = 'ech_force_direct' | 'smart_auto' | 'system_default';
 
 export function normalizeEchRoutingMode(raw: string): EchRoutingMode {
-  if (LindoCoreSyncDispatcher.hasInvoker()) {
-    const parsed: string = HarmonyRustSync.callStr(
-      'ug_ech_parse_mode',
-      '{"rawMode":' + HarmonyRustSync.encodeStr(raw) + '}',
-      ''
-    );
-    if (parsed === 'ech_force_direct' || parsed === 'smart_auto' || parsed === 'system_default') {
-      return parsed;
-    }
-  }
-  const clean: string = raw.trim().toLowerCase();
-  if (clean === 'ech_force_direct' || clean === 'force_direct') {
-    return 'ech_force_direct';
-  }
-  if (clean === 'system_default') {
-    return 'system_default';
-  }
-  if (clean === 'smart_auto' || clean === 'ech_priority' || clean === 'direct_only' || clean === 'smart_bypass') {
-    return 'smart_auto';
+  const parsed: string = HarmonyRustSync.callStr(
+    'ug_ech_parse_mode',
+    '{"rawMode":' + HarmonyRustSync.encodeStr(raw) + '}',
+    ''
+  );
+  if (parsed === 'ech_force_direct' || parsed === 'smart_auto' || parsed === 'system_default') {
+    return parsed;
   }
   return 'ech_force_direct';
 }
 
 export function parseChromiumMajorVersion(rawUaOrVersion: string): number {
-  if (LindoCoreSyncDispatcher.hasInvoker()) {
-    const major: number = Math.floor(HarmonyRustSync.callNum(
-      'ug_parse_chromium_major_version',
-      '{"raw":' + HarmonyRustSync.encodeStr(rawUaOrVersion) + '}',
-      -1
-    ));
-    if (major >= 0) {
-      return major;
-    }
-  }
-  const trimmed: string = rawUaOrVersion.trim();
-  if (trimmed.length === 0) {
-    return 0;
-  }
-  const lower: string = trimmed.toLowerCase();
-  const markers: string[] = ['chrome/', 'crios/'];
-  for (let i = 0; i < markers.length; i++) {
-    const pos: number = lower.indexOf(markers[i]);
-    if (pos >= 0) {
-      const after: string = trimmed.slice(pos + markers[i].length);
-      const m: RegExpExecArray | null = /^(\d+)/.exec(after);
-      if (m !== null) {
-        const n: number = Number(m[1] ?? '0');
-        if (Number.isFinite(n) && n >= 1 && n <= 999) {
-          return Math.floor(n);
-        }
-      }
-      return 0;
-    }
-  }
-  const firstToken: string = trimmed.split('.')[0] ?? '';
-  const leadMatch: RegExpExecArray | null = /^(\d+)/.exec(firstToken);
-  if (leadMatch !== null) {
-    const n: number = Number(leadMatch[1] ?? '0');
-    if (Number.isFinite(n) && n >= 1 && n <= 999) {
-      return Math.floor(n);
-    }
-  }
-  return 0;
-}
-
-export function isFakeOrTunIpv4String(ip: string): boolean {
-  return classifySystemDnsAddresses([ip]) === 'FAKE_IP';
+  const major: number = Math.floor(HarmonyRustSync.callNum(
+    'ug_parse_chromium_major_version',
+    '{"raw":' + HarmonyRustSync.encodeStr(rawUaOrVersion) + '}',
+    0
+  ));
+  return major > 0 ? major : 0;
 }
 
 export class EchStatusSnapshot {
@@ -165,48 +116,25 @@ export function decideHarmonyEchRoute(
   hasIpv4Route: boolean,
   canBindPhys: boolean = false
 ): RouteDecision {
-  if (LindoCoreSyncDispatcher.hasInvoker()) {
-    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-      'ug_decide_ech_gateway_route',
-      '{"mode":' + HarmonyRustSync.encodeStr(mode) +
-        ',"vpnNow":' + (vpnNow ? 'true' : 'false') +
-        ',"hasSysProxy":' + (sysProxyPresent ? 'true' : 'false') +
-        ',"sysProxySupportedForBridge":' + (sysProxySupportedForBridge ? 'true' : 'false') +
-        ',"upstreamFakeIpDetected":' + (fakeIpNow ? 'true' : 'false') +
-        ',"hasIpv4Route":' + (hasIpv4Route ? 'true' : 'false') +
-        ',"canBindPhys":' + (canBindPhys ? 'true' : 'false') + '}'
-    );
-    if (res !== null) {
-      return new RouteDecision(
-        readBool(res, 'wantEchDirect', false),
-        readBool(res, 'wantTlsBridge', false),
-        readBool(res, 'bypassVpn', false),
-        readBool(res, 'yielded', false)
-      );
-    }
-  }
-  if (mode === 'system_default') {
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+    'ug_decide_ech_gateway_route',
+    '{"mode":' + HarmonyRustSync.encodeStr(mode) +
+      ',"vpnNow":' + (vpnNow ? 'true' : 'false') +
+      ',"hasSysProxy":' + (sysProxyPresent ? 'true' : 'false') +
+      ',"sysProxySupportedForBridge":' + (sysProxySupportedForBridge ? 'true' : 'false') +
+      ',"upstreamFakeIpDetected":' + (fakeIpNow ? 'true' : 'false') +
+      ',"hasIpv4Route":' + (hasIpv4Route ? 'true' : 'false') +
+      ',"canBindPhys":' + (canBindPhys ? 'true' : 'false') + '}'
+  );
+  if (res === null) {
     return new RouteDecision(false, false, false, false);
   }
-  const wantBridge: boolean = hasIpv4Route && (!sysProxyPresent || sysProxySupportedForBridge);
-  if (mode === 'ech_force_direct') {
-    if (!hasIpv4Route) {
-      return new RouteDecision(false, false, false, false);
-    }
-    if (!vpnNow) {
-      return new RouteDecision(true, false, false, false);
-    }
-    if (canBindPhys) {
-      return new RouteDecision(true, false, true, false);
-    }
-    return new RouteDecision(false, wantBridge, false, true);
-  }
-  // smart_auto ("代理优先")
-  const hasProxyOrVpn: boolean = vpnNow || sysProxyPresent || fakeIpNow;
-  if (hasIpv4Route && !hasProxyOrVpn) {
-    return new RouteDecision(true, false, false, false);
-  }
-  return new RouteDecision(false, wantBridge, false, false);
+  return new RouteDecision(
+    readBool(res, 'wantEchDirect', false),
+    readBool(res, 'wantTlsBridge', false),
+    readBool(res, 'bypassVpn', false),
+    readBool(res, 'yielded', false)
+  );
 }
 
 class ResolvedNetworkProps {
@@ -1632,9 +1560,6 @@ export class EchGatewayBridge {
   }
 
   private static syncSnapshotToRustCore(): void {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return;
-    }
     try {
       const syncPayload: Record<string, Object> = {};
       syncPayload['supported'] = EchGatewayBridge.snapshot.supported;
@@ -1658,6 +1583,9 @@ export class EchGatewayBridge {
         'ug_sync_host_ech_snapshot',
         JSON.stringify(syncPayload)
       );
+      if (syncRaw.trim().length === 0) {
+        return;
+      }
       const syncRec: Record<string, Object> | null = asRecord(JSON.parse(syncRaw) as Object);
       if (syncRec === null || !readBool(syncRec, 'ok', false)) {
         DiagnosticLogger.warn('NETWORK', 'EchGateway', 'ug_sync_host_ech_snapshot failed: ' + syncRaw.slice(0, 120));

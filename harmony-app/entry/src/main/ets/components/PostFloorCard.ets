@@ -34,8 +34,8 @@ import {
 } from '../core/site/LinuxDoEmojiCatalog';
 import { LinuxDoInternalRoute } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, isSquareAvatarUser, LinDoPalette, resolveAvatarUrl, withHexAlpha } from '../core/theme/LinDoPalette';
-import { APP_STORAGE_READER_DWELL_TICK, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION, ReaderDwellReadTracker } from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { APP_STORAGE_READER_DWELL_TICK, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION, ReaderDwellReadTracker } from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from './LinDoIcon';
 import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/components/SmartAvatarAndBadges';
 import { LinDoWaveDots } from '../ui/LinDoMascot';
 import { EchImage } from './EchImage';

@@ -6,11 +6,8 @@
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/liveTopicReplies.test.ts
 
 import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-classifyBoostSubmitFailure,
-sendPostBoost,
-SiteError
-} from "../../lib/api";
+import { classifyBoostSubmitFailure, sendPostBoost } from "../../lib/posts/api";
+import { SiteError } from "../../lib/session/desktopSessionContext";
 import {
 prepareCookedHtml
 } from "../../lib/cooked";

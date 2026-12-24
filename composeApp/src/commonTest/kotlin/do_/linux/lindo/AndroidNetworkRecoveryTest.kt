@@ -1,5 +1,8 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.*
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicInteger
@@ -8,7 +11,7 @@ import kotlin.test.*
 /** Exercise Android policy with its browser executor, without enabling Mac behavior. */
 class AndroidNetworkRecoveryTest {
     @Test fun suspectSessionSnapshotRemainsBlockedUntilTheSameSessionConfirmsIt() {
-        val guard = do_.linux.lindo.core.network.SessionReseedGuard()
+        val guard = do_.linux.lindo.core.session.SessionReseedGuard()
         guard.noteSuspect("old-fixture", 1)
         assertFalse(guard.canRestore("old-fixture", 1))
         guard.noteConfirmed("old-fixture", 2)
@@ -23,7 +26,6 @@ class AndroidNetworkRecoveryTest {
     }
 
     @BeforeTest fun setup() {
-        DesktopNetworkPolicy.enabled = false
         NetworkRecoveryPolicy.androidEnabled = true
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         NetworkRecoveryPolicy.reads.clear()
@@ -216,12 +218,12 @@ class AndroidNetworkRecoveryTest {
     }
 
     @Test fun loadingTheSameFailedTopicDoesNotRestartItsRetryBudget() = runBlocking {
-        val topic = do_.linux.lindo.ui.RecoverableRead.TOPIC
-        val failed = androidx.compose.runtime.mutableStateOf<do_.linux.lindo.ui.RecoverableRead?>(topic)
+        val topic = do_.linux.lindo.ui.overlays.RecoverableRead.TOPIC
+        val failed = androidx.compose.runtime.mutableStateOf<do_.linux.lindo.ui.overlays.RecoverableRead?>(topic)
         val attempts = mutableListOf<Int>()
         val waits = mutableListOf<Long>()
         val observer = launch(start = CoroutineStart.UNDISPATCHED) {
-            do_.linux.lindo.ui.observeReadRecovery({ failed.value }, { waits.add(it) }) { _, attempt ->
+            do_.linux.lindo.ui.overlays.observeReadRecovery({ failed.value }, { waits.add(it) }) { _, attempt ->
                 attempts.add(attempt)
                 failed.value = null
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -248,12 +250,12 @@ class AndroidNetworkRecoveryTest {
     }
 
     @Test fun androidCanaryErrorClassifierNeverRetriesRateLimitOrCloudflare() {
-        assertTrue(do_.linux.lindo.ui.isSafeCanaryRecoverableError("网络连接不稳定，请稍后重试"))
-        assertTrue(do_.linux.lindo.ui.isSafeCanaryRecoverableError("加载失败，请重试"))
-        assertFalse(do_.linux.lindo.ui.isSafeCanaryRecoverableError("请求较频繁，请稍后再试"))
-        assertFalse(do_.linux.lindo.ui.isSafeCanaryRecoverableError("HTTP 429 限流中"))
-        assertFalse(do_.linux.lindo.ui.isSafeCanaryRecoverableError("需要完成站点验证后重试"))
-        assertFalse(do_.linux.lindo.ui.isSafeCanaryRecoverableError("登录状态已过期，请重新登录"))
+        assertTrue(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("网络连接不稳定，请稍后重试"))
+        assertTrue(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("加载失败，请重试"))
+        assertFalse(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("请求较频繁，请稍后再试"))
+        assertFalse(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("HTTP 429 限流中"))
+        assertFalse(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("需要完成站点验证后重试"))
+        assertFalse(do_.linux.lindo.ui.overlays.isSafeCanaryRecoverableError("登录状态已过期，请重新登录"))
     }
 
     @Test fun modalNavigationAllowsAllSubframesAndHttpsOrBlankMainFrameOnly() {
@@ -835,7 +837,7 @@ class AndroidNetworkRecoveryTest {
             assertEquals("tok_rotated", CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value)
 
             // 3. Redacted forensic `BridgeCallDiagSink` metadata carries `t=t#...`, `rtTag=rt#...`, `loggedOutHdr=true`
-            val sink = do_.linux.lindo.core.network.BridgeCallDiagSink().apply {
+            val sink = do_.linux.lindo.core.policy.BridgeCallDiagSink().apply {
                 cfTag = "cf#b34952"
                 tTag = "t#1a2b3c"
                 hasRt = true

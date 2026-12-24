@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import kotlinx.serialization.json.*
@@ -94,38 +95,16 @@ internal fun tagWebViewChallengeBody(status: Int, body: String, cfMitigated: Str
     return CF_MITIGATED_CHALLENGE_PREFIX + body
 }
 
-private fun fallbackLooksLikeCloudflareChallengeBody(sample: String): Boolean {
-    val lower = sample.lowercase()
-    return lower.contains("_cf_chl_opt") ||
-        lower.contains("__cf_chl_tk") ||
-        lower.contains("cf-chl-bypass") ||
-        lower.contains("cdn-cgi/challenge-platform") ||
-        lower.contains("challenges.cloudflare.com") ||
-        lower.contains("id=\"challenge-running\"") ||
-        lower.contains("id=\"challenge-stage\"") ||
-        lower.contains("class=\"cf-turnstile\"") ||
-        lower.contains("cf-turnstile") ||
-        lower.contains("<title>just a moment") ||
-        lower.contains("<title>请稍候") ||
-        lower.contains("<title>attention required") ||
-        lower.contains("<title>security check") ||
-        lower.contains("enable javascript and cookies to continue") ||
-        (lower.contains("请稍候") && lower.contains("cloudflare"))
-}
-
 internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {
     if (rawBody.isNullOrBlank()) return false
     if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
     val firstNonWs = rawBody.firstOrNull { !it.isWhitespace() } ?: return false
     if (firstNonWs == '{' || firstNonWs == '[') return false
     val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
-    if (!NativeLindoCoreBridge.loaded) return fallbackLooksLikeCloudflareChallengeBody(sample)
-    return runCatching {
-        NativeLindoCoreBridge.callSyncBool(
-            "ug_looks_like_cf_challenge",
-            buildJsonObject { put("rawBody", sample) }
-        )
-    }.getOrElse { fallbackLooksLikeCloudflareChallengeBody(sample) }
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_looks_like_cf_challenge",
+        buildJsonObject { put("rawBody", sample) }
+    )
 }
 
 /**
@@ -150,16 +129,13 @@ internal fun looksLikeCloudflareChallengeResponse(status: Int, rawBody: String?)
     val firstNonWs = rawBody.firstOrNull { !it.isWhitespace() } ?: return false
     if (firstNonWs == '{' || firstNonWs == '[') return false
     val sample = if (rawBody.length > 8192) rawBody.substring(0, 8192) else rawBody
-    if (!NativeLindoCoreBridge.loaded) return fallbackLooksLikeCloudflareChallengeBody(sample)
-    return runCatching {
-        NativeLindoCoreBridge.callSyncBool(
-            "ug_looks_like_cf_challenge_response",
-            buildJsonObject {
-                put("status", status)
-                put("rawBody", sample)
-            }
-        )
-    }.getOrElse { fallbackLooksLikeCloudflareChallengeBody(sample) }
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_looks_like_cf_challenge_response",
+        buildJsonObject {
+            put("status", status)
+            put("rawBody", sample)
+        }
+    )
 }
 
 class ApiReadException(
@@ -216,35 +192,26 @@ private fun normalizeAuthenticationMessage(serverMsg: String?): String? {
     return if (isGenericLoginRequired) LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text else trimmed
 }
 
-private fun fallbackIsLocalGateway502(rawBody: String): Boolean =
-    rawBody.contains("Lindo ECH gateway", ignoreCase = true) ||
-        rawBody.contains("[LINDO_LOCAL_GW_502]", ignoreCase = true)
-
 internal fun isLocalGatewayTransportFailure502(status: Int, rawBody: String?): Boolean {
     if (status != 502 || rawBody.isNullOrBlank()) return false
-    if (!NativeLindoCoreBridge.loaded) return fallbackIsLocalGateway502(rawBody)
-    return runCatching {
-        NativeLindoCoreBridge.callSyncBool(
-            "ug_is_local_gateway_502",
-            buildJsonObject {
-                put("status", status)
-                put("rawBody", rawBody)
-            }
-        )
-    }.getOrElse { fallbackIsLocalGateway502(rawBody) }
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_is_local_gateway_502",
+        buildJsonObject {
+            put("status", status)
+            put("rawBody", rawBody)
+        }
+    )
 }
 
 internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: String?): Boolean {
-    if (status != 502 || rawBody.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return false
-    return runCatching {
-        NativeLindoCoreBridge.callSyncBool(
-            "ug_requires_external_sticky_rotate_502",
-            buildJsonObject {
-                put("status", status)
-                put("rawBody", rawBody)
-            }
-        )
-    }.getOrDefault(false)
+    if (status != 502 || rawBody.isNullOrBlank()) return false
+    return NativeLindoCoreBridge.callSyncBool(
+        "ug_requires_external_sticky_rotate_502",
+        buildJsonObject {
+            put("status", status)
+            put("rawBody", rawBody)
+        }
+    )
 }
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {

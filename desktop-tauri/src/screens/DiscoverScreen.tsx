@@ -3,7 +3,7 @@
 // Inputs/Events:  DiscoverView, classifyVerifyRecoveryError, resolveVerifyRecoveryLabel
 // Forbidden:      global mutable cross-account discover state
 // Log tag:        [desktop.screens.discover]
-// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/uxWaveUiPolish.test.ts
+// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/feedAndSidebar.test.ts
 
 import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,10 +11,8 @@ LinDoIcons,
 resolveOfficialCategoryVisual,
 resolveOfficialTagVisual
 } from "../components/LinDoIcons";
-import {
-fetchTopicFeed,
-handleTitlebarMouseDown
-} from "../lib/api";
+import { fetchTopicFeed } from "../lib/topics/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
 import { discoverSectionOrder } from "../lib/customization";
 import {
 formatCompactCount,
@@ -110,7 +108,6 @@ export const DiscoverView: React.FC<{
   onToggleReaderCollapse,
   selectedTopicId,
   categories,
-  isAuthorized,
   keepOpenTopics = false,
   sectionOrder,
   onSelectTopic,

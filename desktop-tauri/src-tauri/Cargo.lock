@@ -2352,11 +2352,8 @@ dependencies = [
  "javascriptcore-rs",
  "libc",
  "lindo-core",
- "lindo_ech",
  "log",
- "rand 0.8.8",
  "reqwest 0.12.28",
- "rsa",
  "serde",
  "serde_json",
  "sha2",
@@ -2372,7 +2369,6 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows-core",
- "windows-sys 0.61.2",
  "winreg",
 ]
 

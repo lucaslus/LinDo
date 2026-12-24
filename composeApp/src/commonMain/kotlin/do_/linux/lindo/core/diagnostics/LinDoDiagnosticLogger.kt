@@ -6,12 +6,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.copy.LinDoMessagesCopy
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.runUiSafeStateWrite
 import java.io.File
 import java.io.FileOutputStream

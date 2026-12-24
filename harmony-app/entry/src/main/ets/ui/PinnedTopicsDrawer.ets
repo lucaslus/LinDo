@@ -1,4 +1,4 @@
-import { pinnedDrawerWidthVp } from '../state/AppState';
+import { pinnedDrawerWidthVp } from './layout/LayoutMetrics';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { CategoryMeta, TopicSummary } from '../core/model/LinuxDoModels';
 import { PinnedTopicEntry, PinnedTopicsStore } from '../core/site/PinnedTopicsStore';
@@ -9,7 +9,7 @@ import {
   TagVisualSpec,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from './components/SmartAvatarAndBadges';
 
 function normalizeCategoryDotHex(rawHex: string): string {

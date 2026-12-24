@@ -1,57 +1,116 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
-import { createImeSearchState, SearchResultLruCache } from "../lib/imeSearch";
+// @vitest-environment jsdom
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { SearchResultLruCache, useImeSearchInput, type UseImeSearchInputResult } from "../lib/imeSearch";
 
-describe("IME-aware search query state & LRU cache (PC)", () => {
-  it("freezes committedQuery while Pinyin IME is composing and commits cleanly on compositionend (Chrome order)", () => {
-    const state = createImeSearchState("");
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-    // User starts typing Chinese Pinyin "huancun" -> "缓存"
-    state.onCompositionStart();
-    state.onChange("h");
-    expect(state.getInputValue()).toBe("h");
-    expect(state.getCommittedValue()).toBe(""); // must NOT search raw Pinyin!
+let activeRoot: Root | null = null;
+let activeHost: HTMLDivElement | null = null;
 
-    state.onChange("huan'cun");
-    expect(state.getInputValue()).toBe("huan'cun");
-    expect(state.getCommittedValue()).toBe(""); // list must NOT flash empty!
+function mountImeHook(initialValue = "") {
+  let latest!: UseImeSearchInputResult;
+  function Harness() {
+    latest = useImeSearchInput(initialValue);
+    return React.createElement("input", { ...latest.inputProps });
+  }
+  activeHost = document.createElement("div");
+  document.body.appendChild(activeHost);
+  activeRoot = createRoot(activeHost);
+  act(() => {
+    activeRoot!.render(React.createElement(Harness));
+  });
+  return {
+    get state() {
+      return latest;
+    },
+    input: activeHost.querySelector("input")!,
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, value);
+}
+
+describe("IME-aware search query hook & LRU cache (PC)", () => {
+  afterEach(() => {
+    if (activeRoot) {
+      act(() => activeRoot!.unmount());
+      activeRoot = null;
+    }
+    if (activeHost) {
+      activeHost.remove();
+      activeHost = null;
+    }
+  });
+
+  it("freezes committedValue while Pinyin IME is composing and commits cleanly on compositionend (Chrome order)", () => {
+    const h = mountImeHook("");
+
+    act(() => {
+      h.state.inputProps.onCompositionStart();
+      h.state.inputProps.onChange({ target: { value: "h" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.inputValue).toBe("h");
+    expect(h.state.committedValue).toBe("");
+
+    act(() => {
+      h.state.inputProps.onChange({ target: { value: "huan'cun" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.inputValue).toBe("huan'cun");
+    expect(h.state.committedValue).toBe("");
 
     // Chrome order: final onChange("缓存") arrives before compositionend
-    state.onChange("缓存");
-    expect(state.getCommittedValue()).toBe("");
-    state.onCompositionEnd("缓存");
-    expect(state.getInputValue()).toBe("缓存");
-    expect(state.getCommittedValue()).toBe("缓存");
+    act(() => {
+      h.state.inputProps.onChange({ target: { value: "缓存" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.committedValue).toBe("");
+    act(() => {
+      setInputValue(h.input, "缓存");
+      h.state.inputProps.onCompositionEnd({ currentTarget: h.input } as React.CompositionEvent<HTMLInputElement>);
+    });
+    expect(h.state.inputValue).toBe("缓存");
+    expect(h.state.committedValue).toBe("缓存");
   });
 
   it("handles macOS WKWebView order where compositionend fires BEFORE final onChange", () => {
-    const state = createImeSearchState("antigravity");
+    const h = mountImeHook("antigravity");
 
-    state.onCompositionStart();
-    state.onChange("antigravityhuan'cun");
-    // Still frozen at previously committed "antigravity"!
-    expect(state.getCommittedValue()).toBe("antigravity");
+    act(() => {
+      h.state.inputProps.onCompositionStart();
+      h.state.inputProps.onChange({ target: { value: "antigravityhuan'cun" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.committedValue).toBe("antigravity");
 
-    // macOS WKWebView fires compositionend first, then final onChange
-    state.onCompositionEnd("antigravity缓存");
-    expect(state.getCommittedValue()).toBe("antigravity缓存");
-    state.onChange("antigravity缓存");
-    expect(state.getCommittedValue()).toBe("antigravity缓存");
+    act(() => {
+      setInputValue(h.input, "antigravity缓存");
+      h.state.inputProps.onCompositionEnd({ currentTarget: h.input } as React.CompositionEvent<HTMLInputElement>);
+    });
+    expect(h.state.committedValue).toBe("antigravity缓存");
+    act(() => {
+      h.state.inputProps.onChange({ target: { value: "antigravity缓存" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.committedValue).toBe("antigravity缓存");
   });
 
   it("updates immediately when typing non-IME text or clearing programmatically", () => {
-    const state = createImeSearchState("");
+    const h = mountImeHook("");
 
-    state.onChange("codex");
-    expect(state.getInputValue()).toBe("codex");
-    expect(state.getCommittedValue()).toBe("codex");
+    act(() => {
+      h.state.inputProps.onChange({ target: { value: "codex" } } as React.ChangeEvent<HTMLInputElement>);
+    });
+    expect(h.state.inputValue).toBe("codex");
+    expect(h.state.committedValue).toBe("codex");
 
-    // Even if clearing happens mid-composition (e.g. clicking X button), both clear immediately
-    state.onCompositionStart();
-    state.onChange("codexnihao");
-    state.setDirect("");
-    expect(state.getInputValue()).toBe("");
-    expect(state.getCommittedValue()).toBe("");
+    act(() => {
+      h.state.inputProps.onCompositionStart();
+      h.state.inputProps.onChange({ target: { value: "codexnihao" } } as React.ChangeEvent<HTMLInputElement>);
+      h.state.setDirect("");
+    });
+    expect(h.state.inputValue).toBe("");
+    expect(h.state.committedValue).toBe("");
   });
 
   it("caches recent search responses with TTL and LRU eviction", () => {

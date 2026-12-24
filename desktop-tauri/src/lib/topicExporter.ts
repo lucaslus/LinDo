@@ -1,4 +1,5 @@
-import { fetchPostByNumber, printMainWebviewInRust, saveBinaryFileInRust } from "./api";
+import { fetchPostByNumber } from "./topics/api";
+import { printMainWebviewInRust, saveBinaryFileInRust } from "./bootstrap";
 import {
   getCachedForumMediaBlobUrl,
   getCachedUploadShortUrl,

@@ -207,4 +207,78 @@ fn bdd_screentrack_snooze_not_bypassed_by_cookie_after_unresolved_or_none_dismis
     assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 33_000));
     assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 34_000));
     assert!(sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 35_000));
+
+    // FFI exposure for canonical streak delay & isolated timing backoff handle lifecycle
+    assert_eq!(
+        dispatch_sync_command("ug_screentrack_verification_block_delay_ms", &json!({ "streak": 4 })),
+        Some(json!(180_000))
+    );
+    let h = dispatch_sync_command("ug_timing_backoff_create", &json!({}))
+        .unwrap()
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        dispatch_sync_command("ug_timing_backoff_record", &json!({ "handle": h, "account": 7, "nowMs": 10_000 })),
+        Some(json!(120_000))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_timing_backoff_remaining", &json!({ "handle": h, "account": 7, "nowMs": 20_000 })),
+        Some(json!(110_000))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_timing_backoff_destroy", &json!({ "handle": h })),
+        Some(json!(true))
+    );
+    assert_eq!(
+        dispatch_sync_command("ug_timing_backoff_destroy", &json!({ "handle": h })),
+        Some(json!(false))
+    );
+}
+
+#[test]
+fn bdd_timing_backoff_clock_domain_is_consistent_across_bridge_and_ffi_and_clamped_on_skew() {
+    use lindo_core::domains::screentrack::ReadingTimingBackoffDomain;
+
+    // 1. Backward wall-clock / NTP skew never traps timings in multi-year cooldown and is bounded <= 300s
+    let mut dom = ReadingTimingBackoffDomain::default();
+    let epoch_ms: i64 = 1_770_000_000_000;
+    assert_eq!(dom.record(42, epoch_ms), 120_000);
+    assert_eq!(dom.remaining(42, epoch_ms + 10_000), 110_000);
+    // Relative/skewed timestamp earlier than last_hit_at_ms must return 0 (never ~56 years!)
+    assert_eq!(dom.remaining(42, 5_000), 0);
+
+    // 2. Shared canonical FFI `ug_net_defer_reading_timings` + `BridgeEngine::new_for_app` share epoch-ms domain
+    let _ = dispatch_sync_command("ug_net_reset_reading_timings", &json!({ "scope": "android" }));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let deferred = dispatch_sync_command(
+        "ug_net_defer_reading_timings",
+        &json!({ "scope": "android", "account": 99, "nowMs": now_ms }),
+    )
+    .unwrap()
+    .as_i64()
+    .unwrap();
+    assert_eq!(deferred, 120_000);
+    let rem = dispatch_sync_command(
+        "ug_net_reading_timings_remaining_ms",
+        &json!({ "scope": "android", "account": 99, "nowMs": now_ms + 5_000 }),
+    )
+    .unwrap()
+    .as_i64()
+    .unwrap();
+    assert_eq!(rem, 115_000);
+
+    // Reset via BridgeEngine::new_for_app clears shared canonical state cleanly
+    let eng = lindo_core::bridge::BridgeEngine::new_for_app(Default::default());
+    eng.reset_reading_timings_backoff();
+    let after_reset = dispatch_sync_command(
+        "ug_net_reading_timings_remaining_ms",
+        &json!({ "scope": "android", "account": 99, "nowMs": now_ms + 5_000 }),
+    )
+    .unwrap()
+    .as_i64()
+    .unwrap();
+    assert_eq!(after_reset, 0);
 }

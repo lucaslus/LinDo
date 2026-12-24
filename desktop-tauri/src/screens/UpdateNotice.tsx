@@ -11,10 +11,7 @@ import { CopyFeature } from "../components/FeatureControls";
 import {
 LinDoIcons
 } from "../components/LinDoIcons";
-import {
-fetchSiteBadges,
-mapSiteBadgeList
-} from "../lib/api";
+import { fetchSiteBadges } from "../lib/topics/api";
 import { copyTextSafely } from "../lib/clipboard";
 import {
 type ExternalUrlAssessment
@@ -489,7 +486,7 @@ export const SiteBadgesModal: React.FC<{
     setError(null);
     fetchSiteBadges()
       .then((list) => {
-        if (alive) setBadges(mapSiteBadgeList(list, false));
+        if (alive) setBadges(list);
       })
       .catch((e: any) => {
         if (alive) setError(classifyVerifyRecoveryError(e, "加载全站徽章失败"));

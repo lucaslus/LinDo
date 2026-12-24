@@ -2,13 +2,13 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.BrowseTagOption
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.discourse.BrowseTagOption
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.ui.buildBrowseTagSuggestions
-import do_.linux.lindo.ui.normalizeTagInput
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
+import do_.linux.lindo.ui.navigation.buildBrowseTagSuggestions
+import do_.linux.lindo.ui.navigation.normalizeTagInput
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger

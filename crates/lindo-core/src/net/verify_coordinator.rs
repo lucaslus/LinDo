@@ -6,17 +6,9 @@
 // Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib unified_net_guard
 
 use crate::unified_net_guard::*;
-use super::*;
-use crate::stores::*;
-use chrono::{DateTime, NaiveDateTime};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::SafeMutex as Mutex;
-use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct ChallengeLoopDetectorState {
@@ -29,8 +21,7 @@ pub struct ChallengeLoopDetectorState {
     pub(super) last_pass_at_ms: i64,
     pub(super) last_loop_hit_ms: Option<i64>,
     pub(super) last_sticky_rotate_at_ms: i64,
-    pub(super) dismissed_until_ms: i64,
-    pub(super) dismissed_net_sig: String,
+    pub(super) dismissed_until_by_net: HashMap<String, i64>,
 }
 
 impl ChallengeLoopDetectorState {
@@ -53,8 +44,7 @@ impl ChallengeLoopDetectorState {
             last_pass_at_ms: 0,
             last_loop_hit_ms: None,
             last_sticky_rotate_at_ms: 0,
-            dismissed_until_ms: 0,
-            dismissed_net_sig: String::new(),
+            dismissed_until_by_net: HashMap::new(),
         }
     }
 
@@ -75,6 +65,7 @@ impl ChallengeLoopDetectorState {
                 break;
             }
         }
+        self.dismissed_until_by_net.retain(|_, &mut until| until > now_ms);
     }
 
     pub fn note_verify_passed(&mut self, now_ms: i64) {
@@ -114,15 +105,17 @@ impl ChallengeLoopDetectorState {
             return false;
         }
         let norm = normalize_effective_network_signature_or_default(network_signature);
-        if self.dismissed_until_ms > now_ms && self.dismissed_net_sig == norm {
-            return false;
-        }
-        true
+        !self
+            .dismissed_until_by_net
+            .get(&norm)
+            .is_some_and(|&until| until > now_ms)
     }
 
     pub fn dismiss_hint(&mut self, network_signature: &str, now_ms: i64) {
-        self.dismissed_net_sig = normalize_effective_network_signature_or_default(network_signature);
-        self.dismissed_until_ms = now_ms + self.dismiss_ttl_ms;
+        self.prune(now_ms);
+        let norm = normalize_effective_network_signature_or_default(network_signature);
+        self.dismissed_until_by_net
+            .insert(norm, now_ms.saturating_add(self.dismiss_ttl_ms));
     }
 
     pub fn recent_challenge_429_count(&mut self, now_ms: i64) -> usize {
@@ -191,8 +184,7 @@ impl ChallengeLoopDetectorState {
         self.last_loop_hit_ms = None;
         self.last_sticky_rotate_at_ms = 0;
         if clear_dismiss {
-            self.dismissed_until_ms = 0;
-            self.dismissed_net_sig.clear();
+            self.dismissed_until_by_net.clear();
         }
     }
 }
@@ -287,10 +279,197 @@ pub struct UnifiedCfClearanceAuthority {
     pub(super) inner: crate::net_policy::CfClearanceAuthority,
 }
 
-impl UnifiedCfClearanceAuthority {
+/// Zero-copy borrowed read view over a shared canonical `CfClearanceAuthority` for FFI scopes.
+pub struct CfClearanceFfiRef<'a>(pub &'a crate::net_policy::CfClearanceAuthority);
+
+/// Zero-copy borrowed mutable view over a shared canonical `CfClearanceAuthority` for FFI scopes.
+pub struct CfClearanceFfiMut<'a>(pub &'a mut crate::net_policy::CfClearanceAuthority);
+
+impl<'a> CfClearanceFfiRef<'a> {
     #[inline]
     fn to_u64(ms: i64) -> u64 {
         ms.max(0) as u64
+    }
+
+    pub fn incumbent(&self) -> Option<&str> {
+        self.0.incumbent.as_deref()
+    }
+
+    pub fn challenged_values(&self) -> &VecDeque<String> {
+        self.0.challenged_values()
+    }
+
+    pub fn hard_challenged_values(&self) -> &VecDeque<String> {
+        self.0.hard_challenged_values()
+    }
+
+    pub fn updated_at_epoch_ms(&self) -> i64 {
+        i64::try_from(self.0.updated_at_ms).unwrap_or(i64::MAX)
+    }
+
+    pub fn total_rotations(&self) -> i32 {
+        i32::try_from(self.0.total_rotations).unwrap_or(i32::MAX)
+    }
+
+    pub fn is_challenged(&self, value: &str) -> bool {
+        self.0.is_challenged(value)
+    }
+
+    pub fn is_hard_challenged(&self, value: &str) -> bool {
+        self.0.is_hard_challenged(value)
+    }
+
+    pub fn challenged_last(&self) -> Option<&str> {
+        self.0.challenged_last()
+    }
+
+    pub fn has_healthy_incumbent(&self) -> bool {
+        self.0.has_healthy_incumbent()
+    }
+
+    pub fn age_secs(&self, now_ms: i64) -> Option<i64> {
+        self.0
+            .age_secs(Self::to_u64(now_ms))
+            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
+    }
+
+    pub fn is_freshly_rotated_within(&self, value: &str, max_age_ms: i64, now_ms: i64) -> bool {
+        self.0
+            .is_freshly_rotated_within(value, Self::to_u64(max_age_ms), Self::to_u64(now_ms))
+    }
+
+    pub fn fresh_verify_rotated_age_secs(&self, now_ms: i64) -> Option<i64> {
+        self.0
+            .fresh_verify_rotated_age_secs(Self::to_u64(now_ms))
+            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
+    }
+
+    pub fn select_rotated_verify_candidate(
+        &self,
+        observed: &[String],
+        initial_clearances: &[String],
+        purged_stale: &[String],
+        probed_failed: &[String],
+    ) -> Option<String> {
+        let mut excluded: HashSet<String> = initial_clearances
+            .iter()
+            .chain(purged_stale.iter())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let failed: HashSet<String> = probed_failed
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        excluded.retain(|s| !s.is_empty());
+        self.0
+            .select_rotated_verify_candidate(observed, &excluded, &failed)
+            .map(str::to_string)
+    }
+}
+
+impl<'a> CfClearanceFfiMut<'a> {
+    #[inline]
+    fn to_u64(ms: i64) -> u64 {
+        ms.max(0) as u64
+    }
+
+    pub fn as_ref(&self) -> CfClearanceFfiRef<'_> {
+        CfClearanceFfiRef(self.0)
+    }
+
+    pub fn confirm_healthy(&mut self, value: &str, now_ms: i64) {
+        self.0.confirm_healthy(value, Self::to_u64(now_ms));
+    }
+
+    pub fn note_verify_rotated(
+        &mut self,
+        value: &str,
+        now_ms: i64,
+        issue_updated_at_ms: Option<i64>,
+    ) {
+        self.0.note_verify_rotated_with_issue_ts(
+            value,
+            Self::to_u64(now_ms),
+            issue_updated_at_ms.filter(|&t| t > 0).map(Self::to_u64),
+        );
+    }
+
+    pub fn note_challenged(
+        &mut self,
+        carried_value: Option<&str>,
+        extra_values: &[String],
+        soft_429: bool,
+    ) {
+        let carried = carried_value.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(val) = carried {
+            if soft_429 {
+                self.0.note_challenged_soft_429(Some(val));
+            } else {
+                self.0.note_challenged(Some(val));
+            }
+        } else if extra_values.is_empty() {
+            if soft_429 {
+                self.0.note_challenged_soft_429(None);
+            } else {
+                self.0.note_challenged(None);
+            }
+        }
+        for v in extra_values {
+            let clean = v.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if soft_429 {
+                self.0.note_challenged_soft_429(Some(clean));
+            } else {
+                self.0.note_challenged(Some(clean));
+            }
+        }
+    }
+
+    pub fn rehabilitate_soft_429_if_confirmed(
+        &mut self,
+        healthy_value: Option<&str>,
+        now_ms: i64,
+    ) -> bool {
+        self.0
+            .rehabilitate_soft_429_if_confirmed(healthy_value, Self::to_u64(now_ms))
+    }
+
+    pub fn select_winner(
+        &mut self,
+        observed: &[String],
+        verified: bool,
+        now_ms: i64,
+    ) -> Option<String> {
+        let candidates: Vec<(String, bool)> = observed
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| (s.to_string(), false))
+            .collect();
+        self.0
+            .select_winner(&candidates, verified, Self::to_u64(now_ms))
+    }
+
+    pub fn clear_incumbent(&mut self) {
+        self.0.clear_incumbent();
+    }
+
+    pub fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+impl UnifiedCfClearanceAuthority {
+    fn as_ffi(&self) -> CfClearanceFfiRef<'_> {
+        CfClearanceFfiRef(&self.inner)
+    }
+
+    fn as_ffi_mut(&mut self) -> CfClearanceFfiMut<'_> {
+        CfClearanceFfiMut(&mut self.inner)
     }
 
     pub fn incumbent(&self) -> Option<&str> {
@@ -306,19 +485,19 @@ impl UnifiedCfClearanceAuthority {
     }
 
     pub fn updated_at_epoch_ms(&self) -> i64 {
-        i64::try_from(self.inner.updated_at_ms).unwrap_or(i64::MAX)
+        self.as_ffi().updated_at_epoch_ms()
     }
 
     pub fn total_rotations(&self) -> i32 {
-        i32::try_from(self.inner.total_rotations).unwrap_or(i32::MAX)
+        self.as_ffi().total_rotations()
     }
 
     pub fn is_challenged(&self, value: &str) -> bool {
-        self.inner.is_challenged(value)
+        self.as_ffi().is_challenged(value)
     }
 
     pub fn is_hard_challenged(&self, value: &str) -> bool {
-        self.inner.is_hard_challenged(value)
+        self.as_ffi().is_hard_challenged(value)
     }
 
     pub fn challenged_last(&self) -> Option<&str> {
@@ -326,17 +505,15 @@ impl UnifiedCfClearanceAuthority {
     }
 
     pub fn has_healthy_incumbent(&self) -> bool {
-        self.inner.has_healthy_incumbent()
+        self.as_ffi().has_healthy_incumbent()
     }
 
     pub fn age_secs(&self, now_ms: i64) -> Option<i64> {
-        self.inner
-            .age_secs(Self::to_u64(now_ms))
-            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
+        self.as_ffi().age_secs(now_ms)
     }
 
     pub fn confirm_healthy(&mut self, value: &str, now_ms: i64) {
-        self.inner.confirm_healthy(value, Self::to_u64(now_ms));
+        self.as_ffi_mut().confirm_healthy(value, now_ms);
     }
 
     pub fn note_verify_rotated(
@@ -345,22 +522,17 @@ impl UnifiedCfClearanceAuthority {
         now_ms: i64,
         issue_updated_at_ms: Option<i64>,
     ) {
-        self.inner.note_verify_rotated_with_issue_ts(
-            value,
-            Self::to_u64(now_ms),
-            issue_updated_at_ms.filter(|&t| t > 0).map(Self::to_u64),
-        );
+        self.as_ffi_mut()
+            .note_verify_rotated(value, now_ms, issue_updated_at_ms);
     }
 
     pub fn is_freshly_rotated_within(&self, value: &str, max_age_ms: i64, now_ms: i64) -> bool {
-        self.inner
-            .is_freshly_rotated_within(value, Self::to_u64(max_age_ms), Self::to_u64(now_ms))
+        self.as_ffi()
+            .is_freshly_rotated_within(value, max_age_ms, now_ms)
     }
 
     pub fn fresh_verify_rotated_age_secs(&self, now_ms: i64) -> Option<i64> {
-        self.inner
-            .fresh_verify_rotated_age_secs(Self::to_u64(now_ms))
-            .map(|s| i64::try_from(s).unwrap_or(i64::MAX))
+        self.as_ffi().fresh_verify_rotated_age_secs(now_ms)
     }
 
     pub fn note_challenged(
@@ -369,31 +541,8 @@ impl UnifiedCfClearanceAuthority {
         extra_values: &[String],
         soft_429: bool,
     ) {
-        let carried = carried_value.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(val) = carried {
-            if soft_429 {
-                self.inner.note_challenged_soft_429(Some(val));
-            } else {
-                self.inner.note_challenged(Some(val));
-            }
-        } else if extra_values.is_empty() {
-            if soft_429 {
-                self.inner.note_challenged_soft_429(None);
-            } else {
-                self.inner.note_challenged(None);
-            }
-        }
-        for v in extra_values {
-            let clean = v.trim();
-            if clean.is_empty() {
-                continue;
-            }
-            if soft_429 {
-                self.inner.note_challenged_soft_429(Some(clean));
-            } else {
-                self.inner.note_challenged(Some(clean));
-            }
-        }
+        self.as_ffi_mut()
+            .note_challenged(carried_value, extra_values, soft_429);
     }
 
     pub fn rehabilitate_soft_429_if_confirmed(
@@ -401,8 +550,8 @@ impl UnifiedCfClearanceAuthority {
         healthy_value: Option<&str>,
         now_ms: i64,
     ) -> bool {
-        self.inner
-            .rehabilitate_soft_429_if_confirmed(healthy_value, Self::to_u64(now_ms))
+        self.as_ffi_mut()
+            .rehabilitate_soft_429_if_confirmed(healthy_value, now_ms)
     }
 
     pub fn evaluate_verify_outcome(
@@ -432,21 +581,12 @@ impl UnifiedCfClearanceAuthority {
         purged_stale: &[String],
         probed_failed: &[String],
     ) -> Option<String> {
-        let mut excluded: HashSet<String> = initial_clearances
-            .iter()
-            .chain(purged_stale.iter())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let failed: HashSet<String> = probed_failed
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        excluded.retain(|s| !s.is_empty());
-        self.inner
-            .select_rotated_verify_candidate(observed, &excluded, &failed)
-            .map(str::to_string)
+        self.as_ffi().select_rotated_verify_candidate(
+            observed,
+            initial_clearances,
+            purged_stale,
+            probed_failed,
+        )
     }
 
     pub fn select_winner(
@@ -455,22 +595,15 @@ impl UnifiedCfClearanceAuthority {
         verified: bool,
         now_ms: i64,
     ) -> Option<String> {
-        let candidates: Vec<(String, bool)> = observed
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| (s.to_string(), false))
-            .collect();
-        self.inner
-            .select_winner(&candidates, verified, Self::to_u64(now_ms))
+        self.as_ffi_mut().select_winner(observed, verified, now_ms)
     }
 
     pub fn clear_incumbent(&mut self) {
-        self.inner.clear_incumbent();
+        self.as_ffi_mut().clear_incumbent();
     }
 
     pub fn reset(&mut self) {
-        self.inner.reset();
+        self.as_ffi_mut().reset();
     }
 }
 
@@ -478,20 +611,53 @@ impl UnifiedCfClearanceAuthority {
 // VerifyCoordinator State Core + SilentVerifyPolicy + ManualForceRefreshPolicy
 // ============================================================================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyJoinDecision {
+    Leader {
+        round: i64,
+        presentation: i32,
+    },
+    Follower {
+        round: i64,
+        presentation: i32,
+        upgraded: bool,
+    },
+    RecentPass {
+        round: i64,
+    },
+    BlockedByCooldown {
+        remain_ms: i64,
+        ineffective: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyFinishDecision {
+    pub matched: bool,
+    pub passed: bool,
+    pub round: i64,
+    pub ineffective_blocked: bool,
+    pub cooldown_remain_ms: i64,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct VerifyCoordinatorState {
-    pub(super) round: i64,
-    pub(super) active_round: Option<i64>,
-    pub(super) active_presentation: i32,
-    pub(super) consecutive_failures: i32,
-    pub(super) failure_counted_round: Option<i64>,
-    pub(super) cooldown_until_ms: i64,
-    pub(super) cooldown_is_ineffective: bool,
-    pub(super) silent_backoff_until_ms: i64,
-    pub(super) last_passed_round: i64,
-    pub(super) last_passed_at_ms: i64,
-    pub(super) reply_prompt_quiet_until_ms: i64,
-    pub(super) unresolved_ineffective_clearance: bool,
+    pub(crate) round: i64,
+    pub(crate) active_round: Option<i64>,
+    pub(crate) active_presentation: i32,
+    pub(crate) consecutive_failures: i32,
+    pub(crate) failure_counted_round: Option<i64>,
+    pub(crate) ineffective_strikes: u32,
+    pub(crate) unresolved_write_challenge: bool,
+    pub(crate) cooldown_until_ms: i64,
+    pub(crate) cooldown_is_ineffective: bool,
+    pub(crate) silent_backoff_until_ms: i64,
+    pub(crate) user_dismissed_until_ms: i64,
+    pub(crate) user_dismissed_net_sig: String,
+    pub(crate) last_passed_round: i64,
+    pub(crate) last_passed_at_ms: i64,
+    pub(crate) reply_prompt_quiet_until_ms: i64,
+    pub(crate) unresolved_ineffective_clearance: bool,
 }
 
 impl VerifyCoordinatorState {
@@ -502,9 +668,78 @@ impl VerifyCoordinatorState {
             self.unresolved_ineffective_clearance = false;
             self.consecutive_failures = 0;
             self.failure_counted_round = None;
+            self.ineffective_strikes = 0;
         }
         if self.silent_backoff_until_ms > 0 && now_ms >= self.silent_backoff_until_ms {
             self.silent_backoff_until_ms = 0;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_round.is_some()
+    }
+
+    pub fn current_round(&self) -> i64 {
+        self.round
+    }
+
+    pub fn last_passed_round(&self) -> i64 {
+        self.last_passed_round
+    }
+
+    pub fn note_write_challenge(&mut self) {
+        self.unresolved_write_challenge = true;
+    }
+
+    pub fn has_unresolved_write_challenge(&self) -> bool {
+        self.unresolved_write_challenge
+    }
+
+    pub fn invalidate_last_passed(&mut self) {
+        self.last_passed_at_ms = 0;
+    }
+
+    pub fn record_pass_round(&mut self, round: i64, now_ms: i64) {
+        self.clear_user_dismiss();
+        self.consecutive_failures = 0;
+        self.failure_counted_round = None;
+        self.cooldown_until_ms = 0;
+        self.cooldown_is_ineffective = false;
+        self.silent_backoff_until_ms = 0;
+        self.unresolved_ineffective_clearance = false;
+        self.last_passed_round = round;
+        self.last_passed_at_ms = now_ms;
+        self.reply_prompt_quiet_until_ms = now_ms + VERIFY_REPLY_PROMPT_QUIET_MS;
+    }
+
+    pub fn record_user_dismiss(&mut self, net_sig: &str, now_ms: i64) -> i64 {
+        self.user_dismissed_until_ms = now_ms + SILENT_USER_DISMISS_SNOOZE_MS;
+        self.user_dismissed_net_sig = net_sig.to_string();
+        SILENT_USER_DISMISS_SNOOZE_MS
+    }
+
+    pub fn clear_user_dismiss(&mut self) {
+        self.user_dismissed_until_ms = 0;
+        self.user_dismissed_net_sig.clear();
+    }
+
+    pub fn is_user_dismiss_snoozed(&mut self, current_net_sig: &str, now_ms: i64) -> Option<i64> {
+        if self.user_dismissed_until_ms <= 0 {
+            return None;
+        }
+        let sig_changed = !self.user_dismissed_net_sig.is_empty()
+            && !current_net_sig.is_empty()
+            && self.user_dismissed_net_sig != current_net_sig;
+        if now_ms >= self.user_dismissed_until_ms || sig_changed {
+            self.clear_user_dismiss();
+            return None;
+        }
+        let remain_ms = self.user_dismissed_until_ms - now_ms;
+        if remain_ms > 0 {
+            Some(remain_ms)
+        } else {
+            self.clear_user_dismiss();
+            None
         }
     }
 
@@ -530,6 +765,7 @@ impl VerifyCoordinatorState {
     pub fn clear_cooldown_for_manual_verify(&mut self) {
         self.consecutive_failures = 0;
         self.failure_counted_round = None;
+        self.ineffective_strikes = 0;
         self.cooldown_until_ms = 0;
         self.cooldown_is_ineffective = false;
         self.silent_backoff_until_ms = 0;
@@ -540,6 +776,7 @@ impl VerifyCoordinatorState {
     pub fn record_manual_verify_completed(&mut self, now_ms: i64) -> i64 {
         self.consecutive_failures = 0;
         self.failure_counted_round = None;
+        self.ineffective_strikes = 0;
         self.cooldown_until_ms = 0;
         self.cooldown_is_ineffective = false;
         self.silent_backoff_until_ms = 0;
@@ -572,63 +809,167 @@ impl VerifyCoordinatorState {
         })
     }
 
-    pub fn join_or_start(
+    /// Canonical single-flight verification decision supporting both Desktop (5-level)
+    /// and Mobile (4-level) presentation profiles without duplicating state machine logic.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_or_start_profile(
         &mut self,
         requested_level: i32,
+        is_manual: bool,
+        is_silent_tier: bool,
         now_ms: i64,
         is_post_pass_replay: bool,
-    ) -> Value {
+        bypass_user_dismiss: bool,
+        current_net_sig: &str,
+        reuse_round: bool,
+    ) -> VerifyJoinDecision {
+        if is_manual {
+            self.clear_user_dismiss();
+        } else if !bypass_user_dismiss {
+            if let Some(remain_ms) = self.is_user_dismiss_snoozed(current_net_sig, now_ms) {
+                return VerifyJoinDecision::BlockedByCooldown {
+                    remain_ms,
+                    ineffective: false,
+                };
+            }
+        }
+
         if let Some(active_r) = self.active_round {
             let mut upgraded = false;
             if requested_level > self.active_presentation {
                 self.active_presentation = requested_level;
                 upgraded = true;
             }
-            return json!({
-                "kind": "follower",
-                "round": active_r,
-                "presentation": self.active_presentation,
-                "upgraded": upgraded
-            });
+            return VerifyJoinDecision::Follower {
+                round: active_r,
+                presentation: self.active_presentation,
+                upgraded,
+            };
         }
 
         self.expire_cooldowns(now_ms);
-        // MANUAL == 3
-        if requested_level != 3 {
+        if !is_manual {
             if self.cooldown_until_ms > now_ms {
-                return json!({
-                    "kind": "blocked",
-                    "remainMs": self.cooldown_until_ms - now_ms,
-                    "ineffective": self.cooldown_is_ineffective
-                });
+                return VerifyJoinDecision::BlockedByCooldown {
+                    remain_ms: self.cooldown_until_ms - now_ms,
+                    ineffective: self.cooldown_is_ineffective,
+                };
             }
-            // SILENT == 0
-            if requested_level == 0 && self.silent_backoff_until_ms > now_ms {
-                return json!({
-                    "kind": "blocked",
-                    "remainMs": self.silent_backoff_until_ms - now_ms,
-                    "ineffective": false
-                });
+            if is_silent_tier && self.silent_backoff_until_ms > now_ms {
+                return VerifyJoinDecision::BlockedByCooldown {
+                    remain_ms: self.silent_backoff_until_ms - now_ms,
+                    ineffective: false,
+                };
             }
             if !is_post_pass_replay
                 && self.last_passed_at_ms > 0
                 && (now_ms - self.last_passed_at_ms) <= VERIFY_RECENT_PASS_COALESCE_MS
             {
-                return json!({
-                    "kind": "recent_pass",
-                    "round": self.last_passed_round
-                });
+                return VerifyJoinDecision::RecentPass {
+                    round: self.last_passed_round,
+                };
             }
         }
 
-        self.round += 1;
+        if !reuse_round {
+            self.round = self.round.saturating_add(1);
+        }
         self.active_round = Some(self.round);
         self.active_presentation = requested_level;
-        json!({
-            "kind": "leader",
-            "round": self.round,
-            "presentation": requested_level
-        })
+        VerifyJoinDecision::Leader {
+            round: self.round,
+            presentation: requested_level,
+        }
+    }
+
+    pub fn join_or_start(
+        &mut self,
+        requested_level: i32,
+        now_ms: i64,
+        is_post_pass_replay: bool,
+    ) -> Value {
+        // Mobile 4-level profile: SILENT == 0, MANUAL == 3.
+        match self.join_or_start_profile(
+            requested_level,
+            requested_level == 3,
+            requested_level == 0,
+            now_ms,
+            is_post_pass_replay,
+            true,
+            "",
+            false,
+        ) {
+            VerifyJoinDecision::Leader {
+                round,
+                presentation,
+            } => json!({
+                "kind": "leader",
+                "round": round,
+                "presentation": presentation
+            }),
+            VerifyJoinDecision::Follower {
+                round,
+                presentation,
+                upgraded,
+            } => json!({
+                "kind": "follower",
+                "round": round,
+                "presentation": presentation,
+                "upgraded": upgraded
+            }),
+            VerifyJoinDecision::RecentPass { round } => json!({
+                "kind": "recent_pass",
+                "round": round
+            }),
+            VerifyJoinDecision::BlockedByCooldown {
+                remain_ms,
+                ineffective,
+            } => json!({
+                "kind": "blocked",
+                "remainMs": remain_ms,
+                "ineffective": ineffective
+            }),
+        }
+    }
+
+    pub fn finish_flight_profile(
+        &mut self,
+        round: i64,
+        passed: bool,
+        is_silent_tier: bool,
+        now_ms: i64,
+        abandoned: bool,
+    ) -> VerifyFinishDecision {
+        if self.active_round != Some(round) {
+            return VerifyFinishDecision {
+                matched: false,
+                passed: false,
+                round,
+                ineffective_blocked: false,
+                cooldown_remain_ms: 0,
+            };
+        }
+        self.active_round = None;
+        self.active_presentation = 0;
+
+        if !passed && abandoned {
+            // Passive abort never counts as a failure or backoff.
+        } else if passed {
+            self.record_pass_round(round, now_ms);
+        } else if is_silent_tier {
+            self.silent_backoff_until_ms = now_ms + VERIFY_SILENT_BACKOFF_MS;
+        } else {
+            self.record_round_failure_locked(Some(round), now_ms);
+        }
+
+        let remain = (self.cooldown_until_ms - now_ms).max(0);
+        VerifyFinishDecision {
+            matched: true,
+            passed,
+            round,
+            ineffective_blocked: self.cooldown_is_ineffective && remain > 0,
+            cooldown_remain_ms: remain,
+        }
     }
 
     pub fn finish_flight(
@@ -639,42 +980,13 @@ impl VerifyCoordinatorState {
         now_ms: i64,
         abandoned: bool,
     ) -> Value {
-        if self.active_round != Some(round) {
-            return json!({
-                "matched": false,
-                "passed": false,
-                "round": round,
-                "ineffectiveBlocked": false,
-                "cooldownRemainMs": 0
-            });
-        }
-        self.active_round = None;
-        self.active_presentation = 0;
-
-        if !passed && abandoned {
-            // Passive abort never counts as a failure or backoff.
-        } else if passed {
-            self.consecutive_failures = 0;
-            self.failure_counted_round = None;
-            self.cooldown_until_ms = 0;
-            self.cooldown_is_ineffective = false;
-            self.silent_backoff_until_ms = 0;
-            self.last_passed_round = round;
-            self.last_passed_at_ms = now_ms;
-            self.reply_prompt_quiet_until_ms = now_ms + VERIFY_REPLY_PROMPT_QUIET_MS;
-        } else if final_level == 0 {
-            self.silent_backoff_until_ms = now_ms + VERIFY_SILENT_BACKOFF_MS;
-        } else {
-            self.record_round_failure_locked(Some(round), now_ms);
-        }
-
-        let remain = (self.cooldown_until_ms - now_ms).max(0);
+        let dec = self.finish_flight_profile(round, passed, final_level == 0, now_ms, abandoned);
         json!({
-            "matched": true,
-            "passed": passed,
-            "round": round,
-            "ineffectiveBlocked": self.cooldown_is_ineffective && remain > 0,
-            "cooldownRemainMs": remain
+            "matched": dec.matched,
+            "passed": dec.passed,
+            "round": dec.round,
+            "ineffectiveBlocked": dec.ineffective_blocked,
+            "cooldownRemainMs": dec.cooldown_remain_ms
         })
     }
 
@@ -702,6 +1014,7 @@ impl VerifyCoordinatorState {
             self.unresolved_ineffective_clearance = true;
             self.failure_counted_round = Some(round);
             self.consecutive_failures = VERIFY_MAX_FAILURES_BEFORE_COOLDOWN;
+            self.ineffective_strikes = self.ineffective_strikes.saturating_add(1);
             self.cooldown_until_ms = now_ms + VERIFY_INEFFECTIVE_COOLDOWN_MS;
             self.cooldown_is_ineffective = true;
             self.last_passed_at_ms = 0;
@@ -709,16 +1022,38 @@ impl VerifyCoordinatorState {
         (self.cooldown_until_ms - now_ms).max(0)
     }
 
+    /// Guards against WAF read/write asymmetry: while ANY write challenge remains unresolved,
+    /// an ordinary `GET 200` MUST NOT wipe `ineffective_strikes` or the 60s circuit breaker.
+    pub fn note_healthy_response(&mut self, is_write: bool, has_unresolved_bg_writes: bool) {
+        if !is_write && (self.unresolved_write_challenge || has_unresolved_bg_writes) {
+            return;
+        }
+        if is_write {
+            self.unresolved_write_challenge = false;
+        }
+        if !has_unresolved_bg_writes {
+            self.reset_on_healthy_response();
+        }
+    }
+
     pub fn reset_on_healthy_response(&mut self) {
         self.consecutive_failures = 0;
         self.failure_counted_round = None;
+        self.ineffective_strikes = 0;
         self.cooldown_until_ms = 0;
         self.cooldown_is_ineffective = false;
         self.silent_backoff_until_ms = 0;
         self.unresolved_ineffective_clearance = false;
     }
 
+    pub fn reset_on_network_change(&mut self) {
+        self.unresolved_write_challenge = false;
+        self.reset_on_healthy_response();
+    }
+
     pub fn reset_on_session_change(&mut self, otp_start_passed_round: Option<i64>) {
+        self.unresolved_write_challenge = false;
+        self.clear_user_dismiss();
         self.reset_on_healthy_response();
         self.last_passed_at_ms = 0;
         if otp_start_passed_round.is_none_or(|start| self.last_passed_round <= start) {
@@ -751,9 +1086,12 @@ impl VerifyCoordinatorState {
             "active": self.active_round.is_some(),
             "round": self.round,
             "consecutiveFailures": self.consecutive_failures,
+            "ineffectiveStrikes": self.ineffective_strikes,
             "cooldownRemainMs": (self.cooldown_until_ms - now_ms).max(0),
             "cooldownIsIneffective": self.cooldown_is_ineffective && self.cooldown_until_ms > now_ms,
             "silentBackoffRemainMs": (self.silent_backoff_until_ms - now_ms).max(0),
+            "userDismissedRemainMs": (self.user_dismissed_until_ms - now_ms).max(0),
+            "unresolvedWriteChallenge": self.unresolved_write_challenge,
             "lastPassedAgeSecs": last_passed_age_secs,
             "lastPassedRound": self.last_passed_round
         })

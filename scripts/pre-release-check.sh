@@ -592,7 +592,6 @@ check_compose_compile_and_bytecode() {
 check_linux_webkit_scripts() {
   cd "$ROOT_DIR" || return 1
   node --test \
-    scripts/test-android-webview-bridge.mjs \
     scripts/test-desktop-webview-bridge.mjs \
     scripts/test-passive-session-expiry.mjs \
     scripts/test-web-verification-probe.mjs \
@@ -670,7 +669,7 @@ check_android_unit() {
       unit_classes+=(
         "do_.linux.lindo.TopicLastViewedFloorStoreTest"
         "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
-        "do_.linux.lindo.V1165FeaturesUnitTest"
+        "do_.linux.lindo.TopicExportAndDeepLinkUnitTest"
       )
     fi
     local args=()

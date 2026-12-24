@@ -1,4 +1,3 @@
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,12 +29,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
 }));
 
-import {
-  AuthModal,
-  GuestLoginGuideModal,
-  QrLoginModal,
-  WelcomeLoginScreen,
-} from "../components/SecondaryScreens";
+import { AuthModal, GuestLoginGuideModal, QrLoginModal } from "../screens/AuthModals";
+import { WelcomeLoginScreen } from "../screens/WelcomeLoginScreen";
 import { HomeFeedPane } from "../components/HomeFeedPane";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

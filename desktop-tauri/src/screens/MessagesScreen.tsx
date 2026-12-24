@@ -11,12 +11,12 @@ import {
 LinDoIcons
 } from "../components/LinDoIcons";
 import { MascotIllustration } from "../components/MascotIllustration";
-import {
-archivePrivateMessage,fetchNotificationsPage,fetchPrivateMessages,fetchRecentTopicsForLinkPicker,fetchSiteCustomEmojis,getShortCachedUnreadCount,
-handleTitlebarMouseDown,hasLocalNotificationRead,invalidateNotificationShortCache,isPrivateThreadUnread,LINDO_AUTHOR_USERNAME,markAllNotificationsRead,markManualRetryIntent,markSingleNotificationRead,searchTopicsForLinkPicker,
-sendPrivateMessage,serverRetryDeadline,SiteError,subscribeInboxRefresh,uploadMediaToSite,useServerWait,type CommunitySearchHit,type PrivateMailbox,
-type PrivateMessageSummary
-} from "../lib/api";
+import { archivePrivateMessage, fetchPrivateMessages, isPrivateThreadUnread, LINDO_AUTHOR_USERNAME, sendPrivateMessage, subscribeInboxRefresh, type PrivateMailbox, type PrivateMessageSummary } from "../lib/chat/api";
+import { fetchNotificationsPage, getShortCachedUnreadCount, hasLocalNotificationRead, invalidateNotificationShortCache, markAllNotificationsRead, markSingleNotificationRead } from "../lib/notifications/api";
+import { fetchRecentTopicsForLinkPicker, searchTopicsForLinkPicker, type CommunitySearchHit } from "../lib/search/api";
+import { fetchSiteCustomEmojis } from "../lib/topics/api";
+import { handleTitlebarMouseDown, uploadMediaToSite } from "../lib/bootstrap";
+import { markManualRetryIntent, serverRetryDeadline, SiteError, useServerWait } from "../lib/session/desktopSessionContext";
 import {
 buildUploadPlaceholder,
 fileToPreparedUpload,

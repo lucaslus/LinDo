@@ -18,12 +18,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshot
 import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.ui.AppAppearance

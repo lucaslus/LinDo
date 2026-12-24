@@ -14,8 +14,8 @@ import {
   LinDoPalette,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { BackNavigationBridge, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { BackNavigationBridge, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from './LinDoIcon';
 import {
   BadgeDetailBottomSheet,
   PostGrantedBadgeIcon,

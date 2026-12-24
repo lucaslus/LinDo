@@ -17,8 +17,10 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
-import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../core/network/LindoCoreSyncDispatcher';
+import { HarmonyRustSync } from '../core/network/LindoCoreSyncDispatcher';
+import { PostLoginSettlePolicy, PostLoginSettleResult } from '../core/network/PostLoginSettlePolicy';
 import {
+  BridgeHttpResponse,
   CHALLENGE_LOOP_MIN_ELAPSED_MS,
   CHALLENGE_LOOP_MIN_RESPONSES,
   canOfferForceDirectRecovery,
@@ -30,8 +32,8 @@ import {
 } from '../core/network/WebBridgeContract';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from './LinDoIcon';
 
 /**
  * 承载全屏内嵌登录页与官方生态浏览页（Connect / Credit / CDK / LD Hub / Wiki 等）。
@@ -98,6 +100,12 @@ export struct WebModalOverlay {
   private navEpoch: number = 0;
   private firstChallengeAtMs: number = 0;
   private challengeLoopTimerId: number = -1;
+  private pageFinishedAtMs: number = 0;
+  private settleStartedAtMs: number = 0;
+  private settleBaselineT: string = '';
+  private settleBaselineRt: string = '';
+  private settleRtRotated: boolean = false;
+  private settleTimerId: number = -1;
   @State private challengeLooping: boolean = false;
 
   aboutToAppear(): void {
@@ -133,6 +141,7 @@ export struct WebModalOverlay {
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
     this.clearChallengeLoopTimer();
+    this.resetPostLoginSettleState();
     this.backInterceptorId = BackNavigationBridge.register(() => this.handleSystemBack(), 100);
     try {
       webview.WebCookieManager.putAcceptCookieEnabled(true);
@@ -177,6 +186,19 @@ export struct WebModalOverlay {
     this.backInterceptorId = -1;
     this.stopProbeLoop();
     this.stopLoginSlowTimer();
+    this.resetPostLoginSettleState();
+  }
+
+  private resetPostLoginSettleState(): void {
+    if (this.settleTimerId >= 0) {
+      clearInterval(this.settleTimerId);
+      this.settleTimerId = -1;
+    }
+    this.pageFinishedAtMs = 0;
+    this.settleStartedAtMs = 0;
+    this.settleBaselineT = '';
+    this.settleBaselineRt = '';
+    this.settleRtRotated = false;
   }
 
   private nextLoginProbeOwner(): string {
@@ -236,9 +258,15 @@ export struct WebModalOverlay {
   }
 
   private retryLoginConfirmNow(): void {
+    this.completed = false;
     this.loginRetryConfirmVisible = false;
+    this.resetPostLoginSettleState();
+    this.syncBridgeGatesForMode(this.mode);
     this.loginProbeOwner = this.nextLoginProbeOwner();
     this.statusHint = '正在重新确认登录态…';
+    if (this.mode === 'login' && this.probeTimerId < 0) {
+      this.startProbeLoop();
+    }
     this.runSessionProbe(false);
   }
 
@@ -277,6 +305,7 @@ export struct WebModalOverlay {
     this.loginSlowHintVisible = false;
     this.loginRetryConfirmVisible = false;
     this.loginCompactScale = false;
+    this.resetPostLoginSettleState();
     this.cancelPendingJsPrompt();
     this.syncBridgeGatesForMode(this.mode);
     if (this.mode === 'login') {
@@ -395,20 +424,15 @@ export struct WebModalOverlay {
     const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
     const canSmart: boolean = this.canOfferSmartEchSwitch();
     if (!canSmart) {
-      if (LindoCoreSyncDispatcher.hasInvoker()) {
-        const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-          'ug_decide_rescue_banner',
-          '{"reason":"widget_blocked"' +
-            ',"echSupported":' + (snap.supported ? 'true' : 'false') +
-            ',"echActive":' + (snap.active ? 'true' : 'false') +
-            ',"echMode":' + HarmonyRustSync.encodeStr(EchGatewayBridge.getRoutingMode()) +
-            ',"vpnYielded":' + (snap.vpnLockdownYielded ? 'true' : 'false') + '}'
-        );
-        if (res !== null && res['suppressed'] === true) {
-          return '';
-        }
-      } else if (snap.supported && !snap.vpnLockdownYielded &&
-        (EchGatewayBridge.getRoutingMode() === 'ech_force_direct' || snap.active)) {
+      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+        'ug_decide_rescue_banner',
+        '{"reason":"widget_blocked"' +
+          ',"echSupported":' + (snap.supported ? 'true' : 'false') +
+          ',"echActive":' + (snap.active ? 'true' : 'false') +
+          ',"echMode":' + HarmonyRustSync.encodeStr(EchGatewayBridge.getRoutingMode()) +
+          ',"vpnYielded":' + (snap.vpnLockdownYielded ? 'true' : 'false') + '}'
+      );
+      if (res !== null && res['suppressed'] === true) {
         return '';
       }
     }
@@ -981,23 +1005,114 @@ export struct WebModalOverlay {
       return;
     }
     if (text.includes('"state":"ready"')) {
-      this.completed = true;
-      this.loginSlowHintVisible = false;
-      this.loginRetryConfirmVisible = false;
-      this.stopProbeLoop();
-      this.stopLoginSlowTimer();
-      this.dismissLoginKeyboard();
-      this.syncPreloadedReactionsFromPage();
-      DiagnosticLogger.info('AUTH', 'WebModal', 'Detected completed LINUX DO login in ArkWeb');
-      ArkWebApiBridge.shared().persistAuthCookiesToStore().then(() => {
-        if (this.disposed) {
-          return;
-        }
-        this.releaseAllBridgeGates();
-        ArkWebApiBridge.shared().ensureOriginLoaded();
-        this.onLoginSucceeded();
-      });
+      this.beginPostLoginSettle();
     }
+  }
+
+  private beginPostLoginSettle(): void {
+    if (this.completed || this.settleStartedAtMs > 0) {
+      return;
+    }
+    this.loginSlowHintVisible = false;
+    this.loginRetryConfirmVisible = false;
+    this.statusHint = '正在同步登录状态…';
+    this.stopProbeLoop();
+    this.stopLoginSlowTimer();
+    this.dismissLoginKeyboard();
+    this.syncPreloadedReactionsFromPage();
+    const cookies: string = ArkWebApiBridge.shared().readCookies();
+    this.settleBaselineT = ArkWebApiBridge.extractCookieValue(cookies, '_t');
+    this.settleBaselineRt = ArkWebApiBridge.extractCookieValue(cookies, '_rt');
+    this.settleRtRotated = false;
+    this.settleStartedAtMs = Date.now();
+    if (this.pageFinished && this.pageFinishedAtMs <= 0) {
+      this.pageFinishedAtMs = this.settleStartedAtMs;
+    }
+    this.evaluatePostLoginSettleStep();
+    if (!this.completed && this.settleStartedAtMs > 0 && this.settleTimerId < 0) {
+      this.settleTimerId = setInterval(() => {
+        this.evaluatePostLoginSettleStep();
+      }, PostLoginSettlePolicy.POLL_INTERVAL_MS);
+    }
+  }
+
+  private evaluatePostLoginSettleStep(): void {
+    if (this.completed || this.settleStartedAtMs <= 0) {
+      return;
+    }
+    const nowMs: number = Date.now();
+    const liveCookies: string = ArkWebApiBridge.shared().readCookies();
+    const liveT: string = ArkWebApiBridge.extractCookieValue(liveCookies, '_t');
+    const liveRt: string = ArkWebApiBridge.extractCookieValue(liveCookies, '_rt');
+    if (liveRt.length > 0 && liveRt !== this.settleBaselineRt) {
+      this.settleRtRotated = true;
+    }
+    if (this.settleBaselineT.length === 0 && liveT.length > 0) {
+      this.settleBaselineT = liveT;
+    }
+    const sessionStillMatches: boolean = !this.disposed &&
+      this.mode === 'login' &&
+      (this.settleBaselineT.length === 0 || (liveT.length > 0 && liveT === this.settleBaselineT));
+    const parkedElapsedMs: number = Math.max(0, nowMs - this.settleStartedAtMs);
+    const pageFinishedElapsedMs: number | null = this.pageFinishedAtMs > 0
+      ? Math.max(0, nowMs - this.pageFinishedAtMs)
+      : null;
+    const verdict: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(
+      parkedElapsedMs,
+      pageFinishedElapsedMs,
+      this.settleRtRotated,
+      sessionStillMatches
+    );
+    if (verdict.decision === 'abort_session_changed') {
+      DiagnosticLogger.warn('AUTH', 'WebModal', 'Aborted post-login settle: ' + verdict.reason);
+      this.resetPostLoginSettleState();
+      this.statusHint = '';
+      if (!this.disposed && this.mode === 'login') {
+        this.loginRetryConfirmVisible = true;
+        this.loginProbeOwner = this.nextLoginProbeOwner();
+        this.startProbeLoop();
+      }
+      return;
+    }
+    if (verdict.decision === 'complete') {
+      this.completePostLoginSettle(verdict.reason);
+      return;
+    }
+    if (sessionStillMatches && parkedElapsedMs >= PostLoginSettlePolicy.HARD_MAX_PARK_MS) {
+      this.completePostLoginSettle('hard_cap_fallback');
+    }
+  }
+
+  private completePostLoginSettle(reason: string): void {
+    if (this.completed) {
+      return;
+    }
+    this.completed = true;
+    this.resetPostLoginSettleState();
+    DiagnosticLogger.info('AUTH', 'WebModal', 'Detected completed LINUX DO login in ArkWeb (settle=' + reason + ')');
+    PostLoginSettlePolicy.resetVerifyCoordinatorOnSessionChange(Date.now());
+    ArkWebApiBridge.shared().persistAuthCookiesToStore().then(() => {
+      if (this.disposed) {
+        this.releaseAllBridgeGates();
+        return;
+      }
+      this.releaseAllBridgeGates();
+      ArkWebApiBridge.shared().ensureOriginLoaded();
+      this.onLoginSucceeded();
+    }).catch((err: Object) => {
+      DiagnosticLogger.warn(
+        'AUTH',
+        'WebModal',
+        'Failed to persist auth cookies after post-login settle: ' + String(err)
+      );
+      this.releaseAllBridgeGates();
+      if (this.disposed) {
+        return;
+      }
+      this.completed = false;
+      this.statusHint = '';
+      this.loginRetryConfirmVisible = true;
+    });
   }
 
   @Builder
@@ -1098,6 +1213,7 @@ export struct WebModalOverlay {
       .onRenderExited((event) => {
         this.renderExited = true;
         this.pageFinished = false;
+        this.pageFinishedAtMs = 0;
         this.statusHint = '页面渲染进程已中断，请点击重新加载';
         DiagnosticLogger.warn(
           'NETWORK',
@@ -1143,6 +1259,9 @@ export struct WebModalOverlay {
         }
         this.navEpoch += 1;
         this.pageFinished = false;
+        if (this.settleStartedAtMs <= 0) {
+          this.pageFinishedAtMs = 0;
+        }
       })
       .onRefreshAccessedHistory((event) => {
         if (event !== undefined && event.url.length > 0) {
@@ -1207,8 +1326,7 @@ export struct WebModalOverlay {
             break;
           }
         }
-        const isChallengeResp: boolean = (code === 403 || code === 429 || (code >= 500 && code <= 599)) &&
-          cfMitigated.includes('challenge');
+        const isChallengeResp: boolean = new BridgeHttpResponse(code, '', cfMitigated).isCloudflareChallenge();
         DiagnosticLogger.info('NETWORK', 'WebModal', 'MainFrame HTTP ' + code.toString() + ' cf=' + cfMitigated + ' epoch=' + this.navEpoch.toString() + ' url=' + reqUrl);
         if (isChallengeResp) {
           ArkWebApiBridge.shared().noteChallengedClearance();
@@ -1263,6 +1381,9 @@ export struct WebModalOverlay {
       })
       .onPageEnd(() => {
         this.pageFinished = true;
+        if (this.pageFinishedAtMs <= 0) {
+          this.pageFinishedAtMs = Date.now();
+        }
         if (this.mode === 'login') {
           this.loginSlowHintVisible = false;
           this.stopLoginSlowTimer();

@@ -3,8 +3,8 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { UpdateCheckInfo } from '../core/update/AppUpdateManager';
-import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
-import { LinDoIcon } from './components/LinDoIcons';
+import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from './layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { LinDoWaveDots } from './LinDoMascot';
 
 /**

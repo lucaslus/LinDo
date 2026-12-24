@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchNewTopicReplies, SiteError } from "./api";
+import { fetchNewTopicReplies } from "./topics/api";
+import { SiteError } from "./session/desktopSessionContext";
 import { discourseMessageBus } from "./messageBus";
 import { liveTailFloor, mergeLiveReplies, newLiveReplies } from "./topicTailRefresh";
 import type { GrantedBadge, TopicDetailModel } from "./types";

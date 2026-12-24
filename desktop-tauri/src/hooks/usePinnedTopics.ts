@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import type React from "react";
-import { savePinnedTopicsInRust } from "../lib/api";
+import { savePinnedTopicsInRust } from "../lib/bootstrap";
 import type {
   CategoryMeta,
   FeedSort,

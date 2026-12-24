@@ -201,7 +201,6 @@ object ScreenTrackEngine {
     internal const val MAX_PENDING_TOPICS = 200
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
-    private val VERIFICATION_BLOCK_BACKOFF_MS = longArrayOf(90_000L, 90_000L, 90_000L, 180_000L, 360_000L, 600_000L)
     private val persistJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Serializable
@@ -222,8 +221,16 @@ object ScreenTrackEngine {
     var ownerUsernameProvider: (() -> String?)? = null
     var onPersistPendingQueue: ((ownerKey: String, json: String?) -> Unit)? = null
 
-    internal fun verificationBlockDelayMsForStreak(streak: Int): Long =
-        VERIFICATION_BLOCK_BACKOFF_MS[(streak - 1).coerceIn(0, VERIFICATION_BLOCK_BACKOFF_MS.lastIndex)]
+    internal fun verificationBlockDelayMsForStreak(streak: Int): Long {
+        val fallback = (90_000L shl (streak - 3).coerceIn(0, 3)).coerceAtMost(600_000L)
+        return do_.linux.lindo.core.NativeLindoCoreBridge.callSyncLong(
+            "ug_screentrack_verification_block_delay_ms",
+            kotlinx.serialization.json.buildJsonObject {
+                put("streak", kotlinx.serialization.json.JsonPrimitive(streak))
+            },
+            default = fallback
+        )
+    }
     private val lock = Any()
     private val flushSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     // Never invoke `flushSignal.trySend(Unit)` while holding `lock`: resuming a suspended waiter

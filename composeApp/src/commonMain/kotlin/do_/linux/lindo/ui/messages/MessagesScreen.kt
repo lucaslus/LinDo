@@ -5,8 +5,14 @@
 // Log tag:        [ui.messages]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.messages
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,7 +66,7 @@ import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.GrantedBadge
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion
@@ -396,13 +402,10 @@ internal fun CommunityMessagesScreen(
         }
     }
 
-    val messagesFloatingGlass = isAndroidRuntime
     var messagesHeaderHeightPx by remember { mutableIntStateOf(0) }
     val messagesDensity = LocalDensity.current
     val messagesStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val messagesTopClearance = if (!messagesFloatingGlass) {
-        0.dp
-    } else if (messagesHeaderHeightPx > 0) {
+    val messagesTopClearance = if (messagesHeaderHeightPx > 0) {
         with(messagesDensity) { messagesHeaderHeightPx.toDp() }
     } else if (isAuthorized && subTab == MessagesSubTab.NOTIFICATIONS) {
         messagesStatusTopInset + 124.dp
@@ -412,11 +415,10 @@ internal fun CommunityMessagesScreen(
         messagesStatusTopInset + LinDoTokens.PageHeaderHeight
     }
     @Composable
-    fun renderMessagesHeader(inGlassBar: Boolean) {
+    fun renderMessagesHeader() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (inGlassBar) Modifier else Modifier.background(palette.cardSurface))
         ) {
             Column(
                 modifier = Modifier
@@ -504,7 +506,6 @@ internal fun CommunityMessagesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (inGlassBar) Modifier else Modifier.background(palette.cardSurface))
                         .horizontalScroll(lists.filters)
                         .padding(horizontal = 12.dp)
                         .selectableGroup(),
@@ -524,11 +525,7 @@ internal fun CommunityMessagesScreen(
             }
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = if (inGlassBar) {
-                    palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f)
-                } else {
-                    palette.hairline
-                }
+                color = palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f)
             )
         }
     }
@@ -536,15 +533,11 @@ internal fun CommunityMessagesScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (messagesFloatingGlass) palette.cardSurface else palette.canvas)
-            .then(if (messagesFloatingGlass) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
+            .background(palette.cardSurface)
     ) {
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
-        if (!messagesFloatingGlass) {
-            renderMessagesHeader(inGlassBar = false)
-        }
 
         if (!isAuthorized) {
             Box(
@@ -578,7 +571,6 @@ internal fun CommunityMessagesScreen(
                     isEmpty = rows.isEmpty(),
                     isRefreshing = isLoading,
                     topClearance = messagesTopClearance,
-                    floatingGlassHeader = messagesFloatingGlass,
                     onRefresh = triggerRefreshCurrentSubTab
                 ) {
                 LazyColumn(
@@ -657,7 +649,6 @@ internal fun CommunityMessagesScreen(
                     isEmpty = filteredNotifications.isEmpty(),
                     isRefreshing = isLoading,
                     topClearance = messagesTopClearance,
-                    floatingGlassHeader = messagesFloatingGlass,
                     onRefresh = triggerRefreshCurrentSubTab,
                     showPendingNewPill = hasPendingNewNotifications && !notifListState.isAtStart(),
                     onClickPendingNewPill = triggerRefreshCurrentSubTab
@@ -828,17 +819,15 @@ internal fun CommunityMessagesScreen(
             }
         }
     }
-    if (messagesFloatingGlass) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .onSizeChanged { messagesHeaderHeightPx = it.height }
-                .frostedTopBarGlass(palette)
-                .windowInsetsPadding(WindowInsets.statusBars)
-        ) {
-            renderMessagesHeader(inGlassBar = true)
-        }
+    Column(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .onSizeChanged { messagesHeaderHeightPx = it.height }
+            .frostedTopBarGlass(palette)
+            .windowInsetsPadding(WindowInsets.statusBars)
+    ) {
+        renderMessagesHeader()
     }
     }
     if (showMarkAllConfirm) LinDoConfirmDialog(

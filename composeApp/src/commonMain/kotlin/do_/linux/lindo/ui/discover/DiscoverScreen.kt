@@ -5,8 +5,13 @@
 // Log tag:        [ui.discover]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.discover
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.update.AppUpdateManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -70,7 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.TopicSummary
-import do_.linux.lindo.core.network.LinuxDoCategoryMeta
+import do_.linux.lindo.core.discourse.LinuxDoCategoryMeta
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.site.LinuxDoSiteRules
@@ -152,13 +157,10 @@ internal fun CommunityDiscoverScreen(
         ).chunked(2)
     }
 
-    val discoverFloatingGlass = isAndroidRuntime
     var discoverHeaderHeightPx by remember { mutableIntStateOf(0) }
     val discoverDensity = LocalDensity.current
     val discoverStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val discoverTopClearance = if (!discoverFloatingGlass) {
-        0.dp
-    } else if (discoverHeaderHeightPx > 0) {
+    val discoverTopClearance = if (discoverHeaderHeightPx > 0) {
         with(discoverDensity) { discoverHeaderHeightPx.toDp() }
     } else {
         discoverStatusTopInset + LinDoTokens.PageHeaderHeight
@@ -205,8 +207,7 @@ internal fun CommunityDiscoverScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (discoverFloatingGlass) palette.cardSurface else palette.canvas)
-            .then(if (discoverFloatingGlass) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
+            .background(palette.cardSurface)
     ) {
         // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
         remember {
@@ -215,9 +216,6 @@ internal fun CommunityDiscoverScreen(
             AppUpdateManager.checking
         }
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!discoverFloatingGlass) {
-                renderDiscoverHeader()
-            }
 
             BoxWithConstraints(
                 modifier = Modifier
@@ -644,17 +642,15 @@ internal fun CommunityDiscoverScreen(
                 }
             }
         }
-        if (discoverFloatingGlass) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { discoverHeaderHeightPx = it.height }
-                    .frostedTopBarGlass(palette)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-            ) {
-                renderDiscoverHeader(transparentBackground = true)
-            }
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { discoverHeaderHeightPx = it.height }
+                .frostedTopBarGlass(palette)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            renderDiscoverHeader(transparentBackground = true)
         }
     }
 }

@@ -9,13 +9,12 @@ import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.DesktopNetworkPolicy
-import do_.linux.lindo.core.network.ForegroundChallenge429Action
+import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.policy.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.readApiObject
 import kotlinx.coroutines.CancellationException
@@ -48,7 +47,6 @@ class Challenge429RecoveryRegressionTest {
 
     @BeforeTest
     fun setUp() {
-        DesktopNetworkPolicy.enabled = false
         NetworkRecoveryPolicy.androidEnabled = true
         NetworkRecoveryPolicy.androidVerifying = false
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
@@ -384,7 +382,7 @@ class Challenge429RecoveryRegressionTest {
         CfClearanceAuthority.confirmHealthy("cf_soft_429")
 
         val topicUrl = "https://linux.do/t/424242.json"
-        val opKey = do_.linux.lindo.core.network.challengeReadKey(UserApiKeyAuthManager.sessionGeneration, "GET", topicUrl)
+        val opKey = do_.linux.lindo.core.policy.challengeReadKey(UserApiKeyAuthManager.sessionGeneration, "GET", topicUrl)
         val now = System.currentTimeMillis()
         NetworkPolicyEngine.handleForegroundChallenge429(429, cfChallengeHtml, nowMs = now - 35_000L, operation = opKey)
         NetworkPolicyEngine.handleForegroundChallenge429(429, cfChallengeHtml, nowMs = now - 34_000L, operation = opKey)

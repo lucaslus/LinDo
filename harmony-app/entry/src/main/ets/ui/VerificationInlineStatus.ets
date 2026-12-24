@@ -1,7 +1,7 @@
 import { ArkWebApiBridge, ChallengeLoopNetworkEnv, VERIFY_LOOP_GUIDE_URL } from '../core/network/ArkWebApiBridge';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 /**
  * 1:1 复刻 Android `ChallengeLoopGuidanceNotice`（v1.1.57 验证循环提示与排查指引）。

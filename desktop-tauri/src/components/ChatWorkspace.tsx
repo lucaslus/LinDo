@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { fetchChatHistory, handleTitlebarMouseDown, markChatRead, sendChatMessage, SiteError } from "../lib/api";
+import { fetchChatHistory, markChatRead, sendChatMessage } from "../lib/chat/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
+import { SiteError } from "../lib/session/desktopSessionContext";
 import { extractSyncClipboardFiles, fileToPreparedUpload, handleComposerTextareaPaste, prepareDroppedPaths, type PreparedUploadFile } from "../lib/composerMedia";
 import { mergeChatArrival, remainingUnread, type Channel, type Message, type Quote } from "../lib/communityTools";
 import { useChatReads } from "../lib/chatUnread";
 import { discourseMessageBus } from "../lib/messageBus";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { LinDoIcons as I } from "./LinDoIcons";

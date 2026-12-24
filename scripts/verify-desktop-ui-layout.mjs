@@ -294,6 +294,213 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
         const body = JSON.stringify(mockResponse(new URL(args.url)));
         return { status: 200, body };
       }
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        const params = args?.params || {};
+        const camelTopics = topics.map((t) => ({
+          id: t.id,
+          title: t.title,
+          slug: "topic-" + t.id,
+          postsCount: t.posts_count,
+          replyCount: Math.max(0, t.posts_count - 1),
+          views: t.views,
+          likeCount: t.like_count,
+          highestPostNumber: t.posts_count,
+          categoryId: t.category_id,
+          tags: t.tags,
+          createdAt: t.created_at,
+          lastPostedAt: t.last_posted_at,
+          originalPoster: {
+            userId: t.posters[0]?.user_id || 101,
+            username: t.posters[0]?.user_id === 102 ? "alice" : "kingkare",
+            name: t.posters[0]?.user_id === 102 ? "Alice" : "kingkare",
+            avatarTemplate: "",
+          },
+        }));
+        const camelPosts = posts.map((p) => ({
+          id: p.id,
+          postNumber: p.post_number,
+          userId: p.username === "alice" ? 102 : 101,
+          username: p.username,
+          displayName: p.name,
+          avatarTemplate: "",
+          cooked: p.cooked,
+          replyCount: p.reply_count || 0,
+          replyToPostNumber: p.reply_to_post_number ?? null,
+          createdAt: p.created_at,
+          canWiki: Boolean(p.can_wiki),
+          topicOwner: p.post_number === 1,
+        }));
+        if (op === "fetch_current_session") {
+          return {
+            authenticated: true,
+            currentUser: {
+              id: 101,
+              username: "kingkare",
+              name: "kingkare",
+              avatarTemplate: "",
+              animatedAvatar: null,
+              trustLevel,
+              canUseTemplates: true,
+              title: "不二之选",
+              admin: false,
+              moderator: false,
+              unreadNotifications: 0,
+              unreadHighPriorityNotifications: 0,
+              unreadPrivateMessages: 0,
+              allUnreadNotificationsCount: 0,
+            },
+          };
+        }
+        if (op === "fetch_site_enabled_reactions") {
+          return { reactions: ["heart", "+1", "laughing", "clap", "hugs"] };
+        }
+        if (op === "poll_message_bus") {
+          return { messages: [] };
+        }
+        if (op === "fetch_direct_link_preview") {
+          return { preview: null };
+        }
+        if (op === "fetch_site_categories") {
+          return {
+            source: "site",
+            canCreateTag: true,
+            categories: categories.map((c) => ({
+              id: c.id,
+              name: c.name,
+              slug: c.slug,
+              colorHex: c.color,
+              parentId: c.parent_category_id ?? null,
+              canCreateTopic: true,
+            })),
+            rawRoot: { categories, top_tags: ["人工智能", "前端", "福利", "工具", "开源"] },
+          };
+        }
+        if (op === "fetch_topic_feed" || op === "fetch_custom_range_top_topics" || op === "fetch_read_history_topics") {
+          return { topics: camelTopics, hasMore: false, nextCursor: null };
+        }
+        if (op === "fetch_topic_detail") {
+          const tid = Number(params.topicId || 711);
+          const t = camelTopics.find((item) => item.id === tid) || camelTopics[0];
+          const detailPosts = tid === 712 ? [{ ...camelPosts[0], id: 703 }] : camelPosts;
+          return {
+            id: t.id,
+            title: t.title,
+            slug: t.slug,
+            postsCount: t.postsCount,
+            views: t.views,
+            likeCount: t.likeCount,
+            highestPostNumber: t.highestPostNumber,
+            categoryId: t.categoryId,
+            tags: t.tags,
+            canCreatePost: true,
+            createdBy: t.originalPoster,
+            stream: detailPosts.map((p) => p.id),
+            posts: detailPosts,
+            participants: [{ username: "kingkare", postCount: 1 }, { username: "alice", postCount: 1 }],
+            suggestedTopics: [],
+          };
+        }
+        if (op === "fetch_notifications_page") {
+          return {
+            items: [
+              {
+                id: 901,
+                notificationType: 1,
+                isPrivateMessage: false,
+                read: false,
+                createdAt: "2026-12-20T06:00:00.000Z",
+                topicId: 711,
+                postNumber: 2,
+                title: topics[0].title,
+                actorUsername: "alice",
+                primaryActor: "alice",
+              },
+            ],
+            nextPageUrl: null,
+            avatarWarmups: [],
+          };
+        }
+        if (op === "fetch_private_messages") {
+          return {
+            topics: [
+              {
+                id: 801,
+                title: "关于 Lindo 布局自检的私信",
+                postsCount: 2,
+                highestPostNumber: 2,
+                unreadPosts: 0,
+                unseen: false,
+                createdAt: "2026-12-20T05:00:00.000Z",
+                lastPostedAt: "2026-12-20T05:20:00.000Z",
+                originalPoster: { id: 102, username: "alice", name: "Alice", avatarTemplate: "" },
+                participantAvatars: [{ id: 102, username: "alice", name: "Alice", avatarTemplate: "" }],
+              },
+            ],
+            hasMore: false,
+          };
+        }
+        if (op === "search_community" || op === "search_topics_for_link_picker") {
+          return {
+            hits: camelTopics.map((t) => ({
+              id: "p_" + t.id + "_1",
+              topicId: t.id,
+              postNumber: 1,
+              title: t.title,
+              blurb: t.title,
+              username: "kingkare",
+              avatarTemplate: "",
+              createdAt: t.createdAt,
+              categoryId: t.categoryId,
+              likeCount: t.likeCount,
+              postsCount: t.postsCount,
+            })),
+            users: [],
+            tags: [],
+            hasMore: false,
+          };
+        }
+        if (op === "search_browse_tags" || op === "fetch_category_allowed_tags") {
+          return {
+            tags: ["人工智能", "前端", "福利", "工具", "开源"].map((name) => ({ name, count: 42 })),
+            requiredTagGroup: null,
+            minimumRequiredTags: 0,
+          };
+        }
+        if (op === "fetch_public_user_profile") {
+          return {
+            userId: 101,
+            username: "kingkare",
+            displayName: "kingkare",
+            trustLevel,
+            userTitle: "不二之选",
+            unreadNotifications: 1,
+            avatarTemplate: "",
+          };
+        }
+        if (op === "fetch_user_badges" || op === "fetch_all_site_badges") {
+          return { badges: [] };
+        }
+        if (op === "fetch_post_replies") {
+          return { posts: [camelPosts[1]] };
+        }
+        if (op === "fetch_chat_channels") {
+          return { publicChannels: [], directChannels: [], totalUnread: 0 };
+        }
+        if (op === "fetch_site_emojis") {
+          return { entries: [] };
+        }
+        if (op === "fetch_forum_templates") {
+          return { templates: [] };
+        }
+        if (op === "fetch_cloud_draft_by_key") {
+          return { draft: null };
+        }
+        if (op === "fetch_community_about") {
+          return { title: "LINUX DO", description: "" };
+        }
+        return {};
+      }
       if (cmd === "open_in_app_forum_panel") {
         return {};
       }

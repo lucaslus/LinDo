@@ -5,8 +5,10 @@
 // Log tag:        [ui.root_states]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.state
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.core.links.NativeFeature
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,7 +21,7 @@ import do_.linux.lindo.core.model.GrantedBadge
 import do_.linux.lindo.core.model.PendingFeedSnapshot
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
-import do_.linux.lindo.core.network.CloudDraftItem
+import do_.linux.lindo.core.discourse.CloudDraftItem
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import lindo.composeapp.generated.resources.*

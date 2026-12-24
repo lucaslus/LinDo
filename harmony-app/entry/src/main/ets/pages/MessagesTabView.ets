@@ -15,8 +15,8 @@ import {
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION,
   HARMONY_REFRESH_PULL_DOWN_RATIO
-} from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+} from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 import {
   LinearPulseLoadingFooter,
   LinDoEmptyState,

@@ -20,7 +20,7 @@ import {
   normalizeReaderPaperMode,
   normalizeReaderWidthMode,
 } from "../components/ReaderModeFeatures";
-import { putCachedTopicDetail } from "../lib/api";
+import { putCachedTopicDetail } from "../lib/cache/topicDetailCache";
 import type {
   ComposerLaunchRequest,
   DefaultFeedSortPref,

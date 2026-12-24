@@ -3,7 +3,7 @@
 // Inputs/Events:  NetworkRoutingSetting, VisualStyleChoices
 // Forbidden:      legacy background-only ECH controls removed in v1.1.77
 // Log tag:        [desktop.screens.settings]
-// Targeted test:  node scripts/test-desktop-qr-login.mjs
+// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/qrLogin.test.ts
 
 import { listen } from "@tauri-apps/api/event";
 import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -12,12 +12,8 @@ import {
 LinDoIcons
 } from "../components/LinDoIcons";
 import { VpnBypassAssistantPanel } from "../components/VpnBypassAssistantPanel";
-import {
-clearNetworkMemory,
-getEchStatus,
-recheckEchStatus,
-testForumConnection
-} from "../lib/api";
+import { clearNetworkMemory, getEchStatus, recheckEchStatus } from "../lib/bootstrap";
+import { testForumConnection } from "../lib/session/desktopSessionContext";
 import {
 BRAND_THEMES
 } from "../lib/palette";

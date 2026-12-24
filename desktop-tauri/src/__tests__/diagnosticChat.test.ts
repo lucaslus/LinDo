@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import React, {act} from "react";
+import React, {act, useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {beforeEach, afterEach, expect, it, vi} from "vitest";
-import {DiagnosticEntry} from "../components/FeatureControls";
+import {DiagnosticExportButton} from "../components/FeatureControls";
 import {clearDiagEntries, diagLog, recordBreadcrumb} from "../lib/diagnostics";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -15,7 +15,22 @@ const opened = vi.fn();
 const chat = {id: 42, chatable_type: "DirectMessage", chatable: {group: false, users: [{username: "jedilus"}]}};
 const ok = (data: unknown) => ({status: 200, body: JSON.stringify(data)});
 const args = (name: string) => invoke.mock.calls.filter(call => call[0] === name).map(call => call[1]);
-const render = (user = "alice") => act(() => root.render(React.createElement(DiagnosticEntry, {
+const DiagnosticHarness = (props: { authorized: boolean; user: string; onChat: (id: number) => void }) => {
+  const [notice, setNotice] = useState("");
+  return React.createElement(
+    "div",
+    null,
+    React.createElement(DiagnosticExportButton, {
+      key: props.authorized ? props.user : "",
+      ...props,
+      notify: setNotice,
+      label: "导出日志",
+      className: "lindo-settings-button is-primary",
+    }),
+    notice ? React.createElement("p", { role: "status" }, notice) : null
+  );
+};
+const render = (user = "alice") => act(() => root.render(React.createElement(DiagnosticHarness, {
   authorized: !!user, user, onChat: opened
 })));
 const click = async (label: string) => {

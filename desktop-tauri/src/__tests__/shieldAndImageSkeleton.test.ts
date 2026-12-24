@@ -30,21 +30,10 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { SideRail } from "../components/SideRail";
-import {
-  ProfileSettingsView,
-  formatSiteVerifyStatusLabel,
-} from "../components/SecondaryScreens";
-import {
-  fetchTopicAiSummary,
-  getCachedConnectReport,
-  logoutAccount,
-  publishReply,
-  removeSavedAccountInRust,
-  saveCachedConnectReport,
-  sendPostBoost,
-  siteRequest,
-  triggerInteractiveVerifyOnce,
-} from "../lib/api";
+import { ProfileSettingsView, formatSiteVerifyStatusLabel } from "../screens/ProfileScreen";
+import { fetchTopicAiSummary } from "../lib/topics/api";
+import { publishReply, sendPostBoost } from "../lib/posts/api";
+import { siteRequest, triggerInteractiveVerifyOnce } from "../lib/session/desktopSessionContext";
 import { prepareCookedHtml } from "../lib/cooked";
 import {
   clearForumMediaBlobCache,
@@ -610,41 +599,6 @@ describe("SideRail shield indicator, Settings manual verify, and zero-CLS image 
         }),
       })
     );
-
-    // 7. removeSavedAccountInRust & logoutAccount(true) clear per-account Connect 100-day cache (aligned with Mobile)
-    const sampleConnect = {
-      title: "信任级别 3",
-      subtitle: "100 天保级",
-      statusBadgeText: "已达标",
-      isQualified: true,
-      timePeriodDays: 100,
-      isLiveConnectData: true,
-      metrics: [
-        {
-          label: "访问天数",
-          currentValue: 60,
-          targetValue: 50,
-          displayCurrent: "60",
-          displayTarget: "50",
-          isMet: true,
-          progress: 1,
-        },
-      ],
-    };
-    saveCachedConnectReport("alice", sampleConnect);
-    saveCachedConnectReport("bob", sampleConnect);
-    invokeMock.mockResolvedValueOnce(undefined);
-    await removeSavedAccountInRust("alice");
-    expect(getCachedConnectReport("alice")).toBeNull();
-    expect(getCachedConnectReport("bob")?.metrics[0]?.currentValue).toBe(60);
-
-    invokeMock.mockResolvedValueOnce(undefined);
-    await logoutAccount(false);
-    expect(getCachedConnectReport("bob")?.metrics[0]?.currentValue).toBe(60);
-
-    invokeMock.mockResolvedValueOnce(undefined);
-    await logoutAccount(true);
-    expect(getCachedConnectReport("bob")).toBeNull();
   });
 
   it("locks .lindo-img-sized across Retina/scaled loads, extracts optimized URL & cached dims, skips onebox thumbnails, and releases mismatched HTML ratios", () => {

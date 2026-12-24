@@ -7,7 +7,7 @@
 
 use super::*;
 
-pub(super) const FORUM_DOCUMENT: &str = include_str!("../../../../composeApp/src/androidMain/assets/visible-forum-page.js");
+pub(super) const FORUM_DOCUMENT: &str = include_str!("../../assets/visible-forum-page.js");
 /// Read-only isolated-world probe for Desktop `SiteWindow::Verification` (`!needs_user`).
 /// Confirms a committed Discourse origin document as soon as `#data-preloaded` or
 /// `[data-discourse-setup]` appears in the DOM (~100-300ms after HTTP 200 commit),

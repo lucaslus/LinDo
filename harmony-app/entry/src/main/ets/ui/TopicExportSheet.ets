@@ -21,7 +21,7 @@ import {
 import { PostItem, TopicDetail } from '../core/model/LinuxDoModels';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 @Component
 export struct TopicExportSheet {

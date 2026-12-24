@@ -8,15 +8,7 @@
 use crate::unified_net_guard::*;
 use super::*;
 use crate::stores::*;
-use chrono::{DateTime, NaiveDateTime};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::SafeMutex as Mutex;
-use std::sync::{Arc, OnceLock};
 
 pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
     let reg = registry();
@@ -325,7 +317,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         // --- CfClearanceAuthority ---
         "ug_cf_snapshot" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
+            let guard = scope.cf_auth.lock().unwrap();
+            let auth = CfClearanceFfiRef(&guard);
             let now = now_arg(args);
             json!({
                 "incumbent": auth.incumbent(),
@@ -341,25 +334,26 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_is_challenged" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
-            json!(auth.is_challenged(arg_str(args, "value").unwrap_or("")))
+            let guard = scope.cf_auth.lock().unwrap();
+            json!(CfClearanceFfiRef(&guard).is_challenged(arg_str(args, "value").unwrap_or("")))
         }
         "ug_cf_is_hard_challenged" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
-            json!(auth.is_hard_challenged(arg_str(args, "value").unwrap_or("")))
+            let guard = scope.cf_auth.lock().unwrap();
+            json!(CfClearanceFfiRef(&guard).is_hard_challenged(arg_str(args, "value").unwrap_or("")))
         }
         "ug_cf_confirm_healthy" => {
             let scope = reg.scope(args);
-            let mut auth = scope.cf_auth.lock().unwrap();
-            auth.confirm_healthy(arg_str(args, "value").unwrap_or(""), now_arg(args));
+            let mut guard = scope.cf_auth.lock().unwrap();
+            CfClearanceFfiMut(&mut guard)
+                .confirm_healthy(arg_str(args, "value").unwrap_or(""), now_arg(args));
             json!(true)
         }
         "ug_cf_note_verify_rotated" => {
             let scope = reg.scope(args);
-            let mut auth = scope.cf_auth.lock().unwrap();
+            let mut guard = scope.cf_auth.lock().unwrap();
             let issue_ts = arg_i64(args, "issueUpdatedAtMs", 0);
-            auth.note_verify_rotated(
+            CfClearanceFfiMut(&mut guard).note_verify_rotated(
                 arg_str(args, "value").unwrap_or(""),
                 now_arg(args),
                 (issue_ts > 0).then_some(issue_ts),
@@ -368,8 +362,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_is_freshly_rotated_within" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
-            json!(auth.is_freshly_rotated_within(
+            let guard = scope.cf_auth.lock().unwrap();
+            json!(CfClearanceFfiRef(&guard).is_freshly_rotated_within(
                 arg_str(args, "value").unwrap_or(""),
                 arg_i64(args, "maxAgeMs", 30_000),
                 now_arg(args)
@@ -377,9 +371,9 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_note_challenged" => {
             let scope = reg.scope(args);
-            let mut auth = scope.cf_auth.lock().unwrap();
+            let mut guard = scope.cf_auth.lock().unwrap();
             let extra = arg_str_vec(args, "cookieValues");
-            auth.note_challenged(
+            CfClearanceFfiMut(&mut guard).note_challenged(
                 arg_str(args, "carriedValue"),
                 &extra,
                 arg_bool(args, "soft429", false),
@@ -388,8 +382,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_rehabilitate_soft_429" => {
             let scope = reg.scope(args);
-            let mut auth = scope.cf_auth.lock().unwrap();
-            json!(auth.rehabilitate_soft_429_if_confirmed(
+            let mut guard = scope.cf_auth.lock().unwrap();
+            json!(CfClearanceFfiMut(&mut guard).rehabilitate_soft_429_if_confirmed(
                 arg_str(args, "healthyValue"),
                 now_arg(args)
             ))
@@ -403,8 +397,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_select_rotated_candidate" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
-            json!(auth.select_rotated_verify_candidate(
+            let guard = scope.cf_auth.lock().unwrap();
+            json!(CfClearanceFfiRef(&guard).select_rotated_verify_candidate(
                 &arg_str_vec(args, "observedClearances"),
                 &arg_str_vec(args, "initialClearances"),
                 &arg_str_vec(args, "purgedStaleClearances"),
@@ -413,17 +407,19 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_select_winner" => {
             let scope = reg.scope(args);
-            let mut auth = scope.cf_auth.lock().unwrap();
+            let mut guard = scope.cf_auth.lock().unwrap();
+            let mut auth = CfClearanceFfiMut(&mut guard);
             let winner = auth.select_winner(
                 &arg_str_vec(args, "observedValues"),
                 arg_bool(args, "verified", false),
                 now_arg(args),
             );
+            let r = auth.as_ref();
             json!({
                 "winner": winner,
-                "incumbent": auth.incumbent(),
-                "totalRotations": auth.total_rotations(),
-                "updatedAtEpochMs": auth.updated_at_epoch_ms()
+                "incumbent": r.incumbent(),
+                "totalRotations": r.total_rotations(),
+                "updatedAtEpochMs": r.updated_at_epoch_ms()
             })
         }
         "ug_cf_clear_incumbent" => {
@@ -436,7 +432,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_cf_inspect_values" => {
             let scope = reg.scope(args);
-            let auth = scope.cf_auth.lock().unwrap();
+            let guard = scope.cf_auth.lock().unwrap();
+            let auth = CfClearanceFfiRef(&guard);
             let values = arg_str_vec(args, "values");
             let first_challenged = values
                 .iter()
@@ -2061,7 +2058,15 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
             let now = now_arg(args);
-            let out = scope.net.lock().unwrap().screentrack.timing_backoff.record(account, now);
+            let out = scope
+                .net
+                .lock()
+                .unwrap()
+                .screentrack
+                .lock()
+                .unwrap()
+                .timing_backoff
+                .record(account, now);
             json!(out)
         }
         "ug_net_reading_timings_remaining_ms" => {
@@ -2072,13 +2077,89 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
             let now = now_arg(args);
-            let out = scope.net.lock().unwrap().screentrack.timing_backoff.remaining(account, now);
+            let out = scope
+                .net
+                .lock()
+                .unwrap()
+                .screentrack
+                .lock()
+                .unwrap()
+                .timing_backoff
+                .remaining(account, now);
             json!(out)
         }
         "ug_net_reset_reading_timings" => {
             let scope = reg.scope(args);
-            scope.net.lock().unwrap().screentrack.timing_backoff.reset();
+            scope
+                .net
+                .lock()
+                .unwrap()
+                .screentrack
+                .lock()
+                .unwrap()
+                .timing_backoff
+                .reset();
             json!(true)
+        }
+        "ug_screentrack_verification_block_delay_ms" => {
+            let streak = arg_i32(args, "streak", 1);
+            json!(crate::domains::screentrack::verification_block_delay_ms_for_streak(streak))
+        }
+        "ug_timing_backoff_create" => {
+            let id = reg.alloc_id();
+            insert_bounded(
+                &mut reg.timing_backoffs.lock().unwrap(),
+                id,
+                crate::domains::screentrack::ReadingTimingBackoffDomain::default(),
+            );
+            json!(id)
+        }
+        "ug_timing_backoff_record" => {
+            let account = args
+                .get("account")
+                .or_else(|| args.get("sessionGen"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let now = now_arg(args);
+            let out = arg_handle(args)
+                .and_then(|h| {
+                    reg.timing_backoffs
+                        .lock()
+                        .unwrap()
+                        .get_mut(&h)
+                        .map(|tb| tb.record(account, now))
+                })
+                .unwrap_or(0);
+            json!(out)
+        }
+        "ug_timing_backoff_remaining" => {
+            let account = args
+                .get("account")
+                .or_else(|| args.get("sessionGen"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let now = now_arg(args);
+            let out = arg_handle(args)
+                .and_then(|h| {
+                    reg.timing_backoffs
+                        .lock()
+                        .unwrap()
+                        .get(&h)
+                        .map(|tb| tb.remaining(account, now))
+                })
+                .unwrap_or(0);
+            json!(out)
+        }
+        "ug_timing_backoff_reset" => {
+            let ok = arg_handle(args).is_some_and(|h| {
+                reg.timing_backoffs
+                    .lock()
+                    .unwrap()
+                    .get_mut(&h)
+                    .map(|tb| tb.reset())
+                    .is_some()
+            });
+            json!(ok)
         }
         "ug_net_query_status" => {
             let scope = reg.scope(args);
@@ -2113,6 +2194,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 && cf_until <= now
                 && bg_chal_until <= now
                 && !cf429_backing;
+            let st = net.screentrack.lock().unwrap();
             json!({
                 "networkChangeEpoch": net.network_change_epoch,
                 "rateLimitEpoch": net.rate_limit_epoch,
@@ -2127,8 +2209,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 "fgChallenge429CrossOpRemainingMs": fg_cross_rem,
                 "csrfInCooldown": now < net.csrf_cooldown_until_ms,
                 "verifyAttentionNeeded": net.verify_attention_needed,
-                "readingSyncVerifyNeeded": net.screentrack.reading_sync_verify_needed,
-                "hasUnresolvedTimingsChallenge": net.screentrack.has_unresolved_timings_challenge,
+                "readingSyncVerifyNeeded": st.reading_sync_verify_needed,
+                "hasUnresolvedTimingsChallenge": st.has_unresolved_timings_challenge,
                 "pendingInteractiveVerifyFromBackground": net.pending_interactive_verify_from_background,
                 "hasUnresolvedForegroundWriteChallenge": net.foreground_write_challenge_pending,
                 "shouldBlockBackgroundForRateLimit": should_block_bg,
@@ -2203,7 +2285,14 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 scope.cf_auth.lock().unwrap().reset();
             }
             scope.forum_unread.lock().unwrap().reset();
-            *scope.net.lock().unwrap() = UnifiedNetEngineState::default();
+            let mut net = scope.net.lock().unwrap();
+            let screentrack = std::sync::Arc::clone(&net.screentrack);
+            {
+                let mut st = screentrack.lock().unwrap();
+                st.reset(true);
+                st.timing_backoff.reset();
+            }
+            *net = UnifiedNetEngineState::with_screentrack(screentrack);
             json!(true)
         }
 
@@ -2374,15 +2463,26 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
 
         // --- Explicit Handle Cleanup ---
-        "ug_fakeip_destroy"
+        "ug_verify_destroy"
+        | "ug_cf429_destroy"
+        | "ug_bucket_destroy"
+        | "ug_pacer_destroy"
+        | "ug_ech_pacer_destroy"
+        | "ug_bg_pacer_destroy"
+        | "ug_forum_unread_destroy"
+        | "ug_bg_tracker_destroy"
+        | "ug_loop_detector_destroy"
+        | "ug_blackhole_destroy"
+        | "ug_fakeip_destroy"
         | "ug_nethist_destroy"
-        | "ug_forum_unread_destroy" => {
+        | "ug_timing_backoff_destroy" => {
             let mut removed = false;
             if let Some(h) = arg_handle(args) {
                 if !removed && reg.fake_ip_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.blackholes.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.net_histories.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.forum_unreads.lock().unwrap().remove(&h).is_some() { removed = true; }
+                if !removed && reg.timing_backoffs.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.buckets.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.pacers.lock().unwrap().remove(&h).is_some() { removed = true; }
                 if !removed && reg.ech_pacers.lock().unwrap().remove(&h).is_some() { removed = true; }

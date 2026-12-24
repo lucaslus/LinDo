@@ -1,9 +1,5 @@
 import type React from "react";
-import {
-  type ClipboardMediaItem,
-  readClipboardMediaInRust,
-  readDroppedFilesInRust,
-} from "./api";
+import { type ClipboardMediaItem, readClipboardMediaInRust, readDroppedFilesInRust } from "./bootstrap";
 
 export interface PreparedUploadFile {
   filename: string;

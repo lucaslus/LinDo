@@ -37,49 +37,43 @@ object TopicLastViewedFloorStore {
     }
 
     fun record(topicId: Int, floor: Int): Boolean {
-        if (topicId <= 0 || floor <= 0 || !NativeLindoCoreBridge.loaded) return false
+        if (topicId <= 0 || floor <= 0) return false
         return synchronized(lock) {
             // Do NOT bump `persistGate` here: `record()` only marks dirty in memory until
             // `flushPendingPersist()` runs; bumping without persisting would cause a concurrent
             // `clear(persist = true)` / `restore(..., persistNow = true)` disk write to be dropped.
-            runCatching {
-                NativeLindoCoreBridge.callSyncBool(
-                    "ug_floor_record",
-                    buildJsonObject {
-                        put("topicId", topicId)
-                        put("floor", floor)
-                        // Match v1.1.76 LinkedHashMap(accessOrder = true): promote to MRU on same
-                        // floor without dirtying disk state.
-                        put("touchOnSame", true)
-                    }
-                )
-            }.getOrDefault(false)
+            NativeLindoCoreBridge.callSyncBool(
+                "ug_floor_record",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("floor", floor)
+                    // Match v1.1.76 LinkedHashMap(accessOrder = true): promote to MRU on same
+                    // floor without dirtying disk state.
+                    put("touchOnSame", true)
+                }
+            )
         }
     }
 
     fun get(topicId: Int): Int? {
-        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return null
-        return runCatching {
-            NativeLindoCoreBridge.callSyncNullableInt(
-                "ug_floor_get",
-                buildJsonObject { put("topicId", topicId) }
-            )
-        }.getOrNull()
+        if (topicId <= 0) return null
+        return NativeLindoCoreBridge.callSyncNullableInt(
+            "ug_floor_get",
+            buildJsonObject { put("topicId", topicId) }
+        )
     }
 
     fun remove(topicId: Int, persistNow: Boolean = false) {
-        if (topicId <= 0 || !NativeLindoCoreBridge.loaded) return
+        if (topicId <= 0) return
         var myEpoch = 0L
         val persisted = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "ug_floor_remove",
-                    buildJsonObject {
-                        put("topicId", topicId)
-                        put("persistNow", persistNow)
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_floor_remove",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("persistNow", persistNow)
+                }
+            ) ?: return@synchronized null
             val out = (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
             if (out != null) {
                 myEpoch = persistGate.bump()
@@ -92,16 +86,13 @@ object TopicLastViewedFloorStore {
     }
 
     fun clear(persist: Boolean = true) {
-        if (!NativeLindoCoreBridge.loaded) return
         var myEpoch = 0L
         val persisted = synchronized(lock) {
             myEpoch = persistGate.bump()
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "ug_floor_clear",
-                    buildJsonObject { put("persist", persist) }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_floor_clear",
+                buildJsonObject { put("persist", persist) }
+            ) ?: return@synchronized null
             (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
         }
         if (persisted != null) {
@@ -109,25 +100,16 @@ object TopicLastViewedFloorStore {
         }
     }
 
-    fun export(): String {
-        if (!NativeLindoCoreBridge.loaded) return ""
-        return runCatching {
-            NativeLindoCoreBridge.callSyncString("ug_floor_export")
-        }.getOrDefault("")
-    }
+    fun export(): String = NativeLindoCoreBridge.callSyncString("ug_floor_export")
 
     fun restore(encoded: String?, persistNow: Boolean = false) {
         var myEpoch = 0L
         synchronized(lock) {
             myEpoch = persistGate.bump()
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "ug_floor_restore",
-                        buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
-                    )
-                }
-            }
+            NativeLindoCoreBridge.callSync(
+                "ug_floor_restore",
+                buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
+            )
         }
         if (persistNow) {
             persistSafe(myEpoch, encoded.orEmpty())
@@ -135,12 +117,10 @@ object TopicLastViewedFloorStore {
     }
 
     fun flushPendingPersist() {
-        if (!NativeLindoCoreBridge.loaded) return
         var myEpoch = 0L
         val persisted = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject("ug_floor_flush_persist")
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull("ug_floor_flush_persist")
+                ?: return@synchronized null
             val out = (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
             if (out != null) {
                 myEpoch = persistGate.bump()
@@ -156,61 +136,12 @@ object TopicLastViewedFloorStore {
         synchronized(lock) {
             persistGate.bump()
             onPersist = null
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "ug_floor_clear",
-                        buildJsonObject { put("persist", false) }
-                    )
-                }
-            }
+            NativeLindoCoreBridge.callSync(
+                "ug_floor_clear",
+                buildJsonObject { put("persist", false) }
+            )
         }
     }
-}
-
-private fun clampResumeFloorFallback(floor: Int, highestPostNumber: Int): Int? {
-    if (floor <= 1) return null
-    val clamped = if (highestPostNumber > 0) minOf(floor, highestPostNumber) else floor
-    return if (clamped > 1) clamped else null
-}
-
-private fun fallbackResolveTopicOpenFloor(
-    explicitTargetFloor: Int?,
-    isManualRetry: Boolean,
-    bypassCache: Boolean,
-    openTabFloor: Int?,
-    rememberReadingFloor: Boolean,
-    localLastViewedFloor: Int?,
-    serverLastReadFloor: Int?,
-    topicHighestPostNumber: Int
-): TopicOpenFloorPlan {
-    if (explicitTargetFloor != null && explicitTargetFloor > 0) {
-        return TopicOpenFloorPlan(explicitTargetFloor, resumedFromHistory = false)
-    }
-    if (isManualRetry || bypassCache) {
-        return TopicOpenFloorPlan(null, resumedFromHistory = false)
-    }
-    if (openTabFloor != null && openTabFloor > 1) {
-        return TopicOpenFloorPlan(
-            clampResumeFloorFallback(openTabFloor, topicHighestPostNumber),
-            resumedFromHistory = false
-        )
-    }
-    if (!rememberReadingFloor) {
-        return TopicOpenFloorPlan(null, resumedFromHistory = false)
-    }
-    if (localLastViewedFloor != null) {
-        if (localLastViewedFloor <= 1) {
-            return TopicOpenFloorPlan(null, resumedFromHistory = false)
-        }
-        val target = clampResumeFloorFallback(localLastViewedFloor, topicHighestPostNumber)
-        return TopicOpenFloorPlan(target, resumedFromHistory = target != null)
-    }
-    if (serverLastReadFloor != null && serverLastReadFloor > 1) {
-        val target = clampResumeFloorFallback(serverLastReadFloor, topicHighestPostNumber)
-        return TopicOpenFloorPlan(target, resumedFromHistory = target != null)
-    }
-    return TopicOpenFloorPlan(null, resumedFromHistory = false)
 }
 
 internal fun resolveTopicOpenFloor(
@@ -223,41 +154,18 @@ internal fun resolveTopicOpenFloor(
     serverLastReadFloor: Int?,
     topicHighestPostNumber: Int
 ): TopicOpenFloorPlan {
-    if (!NativeLindoCoreBridge.loaded) {
-        return fallbackResolveTopicOpenFloor(
-            explicitTargetFloor,
-            isManualRetry,
-            bypassCache,
-            openTabFloor,
-            rememberReadingFloor,
-            localLastViewedFloor,
-            serverLastReadFloor,
-            topicHighestPostNumber
-        )
-    }
-    val res = runCatching {
-        NativeLindoCoreBridge.callSyncObject(
-            "ug_floor_resolve_open",
-            buildJsonObject {
-                put("explicitTargetFloor", explicitTargetFloor?.let(::JsonPrimitive) ?: JsonNull)
-                put("isManualRetry", isManualRetry)
-                put("bypassCache", bypassCache)
-                put("openTabFloor", openTabFloor?.let(::JsonPrimitive) ?: JsonNull)
-                put("rememberReadingFloor", rememberReadingFloor)
-                put("localLastViewedFloor", localLastViewedFloor?.let(::JsonPrimitive) ?: JsonNull)
-                put("serverLastReadFloor", serverLastReadFloor?.let(::JsonPrimitive) ?: JsonNull)
-                put("topicHighestPostNumber", topicHighestPostNumber)
-            }
-        )
-    }.getOrNull() ?: return fallbackResolveTopicOpenFloor(
-        explicitTargetFloor,
-        isManualRetry,
-        bypassCache,
-        openTabFloor,
-        rememberReadingFloor,
-        localLastViewedFloor,
-        serverLastReadFloor,
-        topicHighestPostNumber
+    val res = NativeLindoCoreBridge.callSyncObject(
+        "ug_floor_resolve_open",
+        buildJsonObject {
+            put("explicitTargetFloor", explicitTargetFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("isManualRetry", isManualRetry)
+            put("bypassCache", bypassCache)
+            put("openTabFloor", openTabFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("rememberReadingFloor", rememberReadingFloor)
+            put("localLastViewedFloor", localLastViewedFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("serverLastReadFloor", serverLastReadFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("topicHighestPostNumber", topicHighestPostNumber)
+        }
     )
     return TopicOpenFloorPlan(
         targetFloor = (res["targetFloor"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.intOrNull,

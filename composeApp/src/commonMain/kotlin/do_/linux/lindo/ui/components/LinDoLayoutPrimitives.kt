@@ -5,8 +5,11 @@
 // Log tag:        [ui.layout_primitives]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.components
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -519,13 +522,7 @@ internal fun LinDoPageTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isAndroidRuntime) {
-                    Modifier.frostedTopBarGlass(palette)
-                } else {
-                    Modifier.background(palette.cardSurface)
-                }
-            )
+            .frostedTopBarGlass(palette)
     ) {
         Row(
             modifier = Modifier
@@ -579,11 +576,7 @@ internal fun LinDoPageTopBar(
         }
         HorizontalDivider(
             thickness = 0.5.dp,
-            color = if (isAndroidRuntime) {
-                palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f)
-            } else {
-                palette.hairline
-            }
+            color = palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f)
         )
     }
 }

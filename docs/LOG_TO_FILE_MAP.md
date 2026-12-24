@@ -16,10 +16,10 @@
 | `[session.auth]` / passive session expiry | `crates/lindo-core/src/domains/session_auth.rs` | `node scripts/test-passive-session-expiry.mjs` |
 | `[ffi.dispatch]` / duplicate `call_id` (`-5`) | `crates/lindo-core/src/ffi/command_dispatch.rs` | `cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib ffi` |
 | `[ech.gateway]` / DoH / Sticky IP / TLS | `native-ech/src/lib.rs` | `cargo test --manifest-path native-ech/Cargo.toml --locked` |
-| `[macos.proxy_network]` / `challenges.cloudflare.com` | `desktop-tauri/src-tauri/native/macos/LindoMacProxyAndNetwork.m` | `node scripts/test-desktop-qr-login.mjs` |
+| `[macos.proxy_network]` / `challenges.cloudflare.com` | `desktop-tauri/src-tauri/native/macos/LindoMacProxyAndNetwork.m` | `cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --test routing_bdd` |
 | `[ios.bridge_host]` / `LindoIosBridgeHost` | `crates/lindo-core/native/ios/LindoIosBridgeHost.m` | `cargo check --manifest-path crates/lindo-core/Cargo.toml --locked --target aarch64-apple-ios-sim` |
 | `[webview.host]` / `installBinaryBridgeHelperJs` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/webview/ApiWebViewHostController.kt` | `cd desktop-tauri && npx vitest run src/__tests__/androidBinaryRecovery.test.ts` |
-| `[webview.upload]` / `uploadOnce` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/UploadBridgeChannel.kt` | `node scripts/test-android-webview-bridge.mjs` |
+| `[webview.upload]` / `uploadOnce` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/UploadBridgeChannel.kt` | `scripts/fast-verify.sh --compose-only` |
 | `[store.session]` / `restoreSessionFromDisk` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/SessionPersistenceWriter.kt` | `scripts/fast-verify.sh --compose-only` |
 | `[webview.network_recovery]` / `handleNetworkRestoreRecycle` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/NetworkRecoveryMonitor.kt` | `scripts/fast-verify.sh --compose-only` |
 | `[login.modal]` / `AndroidWebLoginModal` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/login/LoginModalController.kt` | `scripts/fast-verify.sh --compose-only` |
@@ -33,7 +33,7 @@
 | `[desktop.session]` / `sessionGeneration` | `desktop-tauri/src/lib/session/desktopSessionContext.ts` | `cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts` |
 | `[desktop.pinned_topics]` / `usePinnedTopics` | `desktop-tauri/src/hooks/usePinnedTopics.ts` | `scripts/fast-verify.sh --desktop-ts-only` |
 | `[desktop.profile.feedback]` / `AuthorFeedbackModal` | `desktop-tauri/src/screens/profile/AuthorFeedbackModal.tsx` | `scripts/fast-verify.sh --desktop-ts-only` |
-| `[desktop.qr_login]` / QR login deep link | `desktop-tauri/src/screens/AuthModals.tsx` | `node scripts/test-desktop-qr-login.mjs` |
+| `[desktop.qr_login]` / QR login deep link | `desktop-tauri/src/screens/AuthModals.tsx` | `cd desktop-tauri && npx vitest run src/__tests__/qrLogin.test.ts` |
 | `[desktop.feed_signals]` / `useFeedUiSignals` | `desktop-tauri/src/state/feedFilterStore.ts` | `cd desktop-tauri && npx vitest run src/__tests__/feedResume.test.ts` |
 | `[desktop.ui]` / WebKit layout | `desktop-tauri/src/App.tsx` | `cd desktop-tauri && npx vitest run src/__tests__/linuxWebkitRenderingFix.test.ts` |
 | `[desktop.rust]` / Tauri commands | `desktop-tauri/src-tauri/src/commands/mod.rs` | `cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked` |

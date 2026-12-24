@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -513,7 +514,7 @@ internal fun PostSignatureSection(
     var svgDataUrl by remember(post.id, rawSig, imgUrl, allowAnimated) { mutableStateOf<String?>(null) }
     val fragment = remember(normalized, svgDataUrl) { normalized.animationFragment(svgDataUrl) }
     // A WebView can still render an external SVG that the static decoder rejected.
-    val canAnimate = allowAnimated && !animationFailed && fragment != null && isAndroidRuntime
+    val canAnimate = allowAnimated && !animationFailed && fragment != null && isDalvikRuntime
     val fallbackUrl = imgUrl?.takeUnless { imageFailed }
     if (!canAnimate && fallbackUrl == null && normalized.plainTextFallback.isBlank()) return
 

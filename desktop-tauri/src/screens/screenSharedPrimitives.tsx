@@ -6,7 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --desktop-ts-only
 
 import React from "react";
-import { SiteError } from "../lib/api";
+import { SiteError } from "../lib/session/desktopSessionContext";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 
 export const PanelRightToggleIcon: React.FC<{ collapsed?: boolean; size?: number }> = ({

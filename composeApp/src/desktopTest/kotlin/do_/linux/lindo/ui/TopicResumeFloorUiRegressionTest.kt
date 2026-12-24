@@ -4,11 +4,11 @@ import androidx.compose.ui.test.*
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
@@ -22,10 +22,10 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * End-to-end UI regression tests for GitHub #3 ("增加一个历史查看楼层的功能吧"):
- * runs real `LinDoApp` in Android phone layout (`isAndroidRuntimeOverrideForTest = true`)
- * to verify persistent floor recording, cold-restart auto-resume, one-tap "回主楼",
- * settings toggle disabling auto-resume, and graceful 404 fallback when a remembered floor was deleted.
+ * End-to-end UI regression tests for persistent reading floor tracking:
+ * runs real `LinDoApp` in Android phone layout to verify persistent floor recording,
+ * cold-restart auto-resume, one-tap "回主楼", settings toggle disabling auto-resume,
+ * and graceful 404 fallback when a remembered floor was deleted.
  */
 @OptIn(ExperimentalTestApi::class)
 class TopicResumeFloorUiRegressionTest {
@@ -33,13 +33,10 @@ class TopicResumeFloorUiRegressionTest {
     private val requestedPaths = CopyOnWriteArrayList<String>()
     private val failTopic9902Floor88 = AtomicBoolean(true)
     private var originalCustomization: CustomizationPreferences = CustomizationPreferences()
-    private var originalPlatformOverride: Boolean? = null
 
     @BeforeTest
     fun setUp() {
         originalCustomization = CommunityCustomization.preferences
-        originalPlatformOverride = isAndroidRuntimeOverrideForTest
-        isAndroidRuntimeOverrideForTest = true
         requestedPaths.clear()
         failTopic9902Floor88.set(true)
         resetGlobals()
@@ -54,7 +51,6 @@ class TopicResumeFloorUiRegressionTest {
         resetGlobals()
         CommunityCustomization.onPersist = null
         CommunityCustomization.update(originalCustomization)
-        isAndroidRuntimeOverrideForTest = originalPlatformOverride
     }
 
     private fun resetGlobals() {

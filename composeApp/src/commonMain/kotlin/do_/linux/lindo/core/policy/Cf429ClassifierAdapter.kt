@@ -5,10 +5,9 @@
 // Log tag:        [policy.cf429_classifier]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.network.*
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,7 +30,8 @@ internal fun challengeReadKey(generation: Long, method: String, url: String): St
         default = "$generation:${method.uppercase()}:${url.substringBefore('?')}"
     )
 
-class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
+class Cf429AdaptiveClassifier private constructor(private val handleId: Long) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor() : this(safeJniLong("ug_cf429_create"))
 
     companion object {
@@ -125,6 +125,12 @@ class Cf429AdaptiveClassifier private constructor(private val handleId: Long) {
                 put("handle", handleId)
             }
         )
+    }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_cf429_destroy", buildJsonObject { put("handle", handleId) })
+        }
     }
 }
 

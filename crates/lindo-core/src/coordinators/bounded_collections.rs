@@ -5,8 +5,7 @@
 // Log tag:        [coordinators.bounded_collections]
 // Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib coordinators
 
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 
 #[derive(Debug, Default)]

@@ -927,180 +927,47 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
                 Err(err) => json!({ "ok": false, "error": format!("invalid session auth sync: {err}") }),
             }
         }
-        "ug_net_dismiss_reading_sync_hint" => {
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                let cf = args
-                    .get("carriedCf")
-                    .or_else(|| args.get("currentCf"))
-                    .or_else(|| args.get("cfClearance"))
-                    .and_then(Value::as_str);
+        "ug_net_dismiss_reading_sync_hint"
+        | "ug_net_on_verify_finished_without_pass"
+        | "ug_net_reset_reading_sync_challenge"
+        | "ug_net_note_reading_sync_healthy"
+        | "ug_net_reset_on_network_change" => {
+            // Single canonical `ScreenTrackStateMachine` is shared between `BridgeEngine::new_for_app`
+            // and `unified_net_guard` app scopes; only emit the UI clear event when `verifyNeeded` flips false.
+            let was_needed = NATIVE_FFI_HOST.get().is_some_and(|host| {
                 host.engine
-                    .dismiss_reading_sync_verify_hint(crate::host::global_core_host(), cf);
-            }
-            if let Some(val) = crate::unified_net_guard::dispatch_sync_command(cmd, &args) {
-                json!({ "ok": true, "value": val })
-            } else {
-                json!({ "ok": true, "value": true })
-            }
-        }
-        "ug_net_arm_reading_sync_force_verify" => {
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                host.engine.arm_reading_sync_force_verify();
-            }
+                    .reading_sync_status_json()
+                    .get("verifyNeeded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            });
             let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
                 .unwrap_or_else(|| json!({}));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_consume_reading_sync_force_verify" => {
-            let engine_armed = NATIVE_FFI_HOST
-                .get()
-                .is_some_and(|host| host.engine.consume_reading_sync_force_verify());
-            let ug_armed = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            json!({ "ok": true, "value": engine_armed || ug_armed })
-        }
-        "ug_net_on_verify_finished_without_pass" => {
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                host.engine
-                    .note_reading_sync_verify_finished_without_pass(crate::host::global_core_host());
-            }
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!({}));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_reset_reading_sync_challenge" => {
-            let clear_dismiss = args
-                .get("clearDismiss")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                host.engine
-                    .reset_reading_sync_challenge(crate::host::global_core_host(), clear_dismiss);
-            }
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!({}));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_note_reading_sync_healthy" => {
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                host.engine
-                    .clear_reading_sync_challenge_state(crate::host::global_core_host());
-            }
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!({}));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_reset_on_network_change" => {
-            let reset_reading_sync = args
-                .get("resetReadingSync")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if reset_reading_sync {
+            if cmd == "ug_net_reset_on_network_change"
+                && args
+                    .get("resetReadingSync")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            {
                 if let Some(host) = NATIVE_FFI_HOST.get() {
-                    host.engine
-                        .reset_reading_sync_challenge(crate::host::global_core_host(), true);
                     host.engine.reset_reading_timings_backoff();
                 }
             }
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!({}));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_reset_reading_timings" => {
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                host.engine.reset_reading_timings_backoff();
-            }
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!(true));
-            json!({ "ok": true, "value": val })
-        }
-        "ug_net_reading_sync_status" => {
-            let ug_val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
-                .unwrap_or_else(|| json!({}));
-            if let Some(host) = NATIVE_FFI_HOST.get() {
-                let mut merged = ug_val;
-                let eng = host.engine.reading_sync_status_json();
-                if let (Some(dst), Some(src)) = (merged.as_object_mut(), eng.as_object()) {
-                    let needed = dst
-                        .get("readingSyncVerifyNeeded")
-                        .or_else(|| dst.get("verifyNeeded"))
+            if was_needed {
+                let still_needed = NATIVE_FFI_HOST.get().is_some_and(|host| {
+                    host.engine
+                        .reading_sync_status_json()
+                        .get("verifyNeeded")
                         .and_then(Value::as_bool)
                         .unwrap_or(false)
-                        || src
-                            .get("readingSyncVerifyNeeded")
-                            .or_else(|| src.get("verifyNeeded"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let has_unresolved = dst
-                        .get("hasUnresolved")
-                        .or_else(|| dst.get("hasUnresolvedTimingsChallenge"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || src
-                            .get("hasUnresolved")
-                            .or_else(|| src.get("hasUnresolvedTimingsChallenge"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let force_refresh = dst
-                        .get("forceRefreshArmed")
-                        .or_else(|| dst.get("forceRefreshClearanceOnNextManualVerify"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || src
-                            .get("forceRefreshArmed")
-                            .or_else(|| src.get("forceRefreshClearanceOnNextManualVerify"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let in_flight = dst
-                        .get("verifyArmedInFlight")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || src
-                            .get("verifyArmedInFlight")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let consecutive = dst
-                        .get("consecutiveChallenges")
-                        .or_else(|| dst.get("streak"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                        .max(
-                            src.get("consecutiveChallenges")
-                                .or_else(|| src.get("streak"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0),
-                        );
-                    let snoozed_until = dst
-                        .get("snoozedUntilMs")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0)
-                        .max(
-                            src.get("snoozedUntilMs")
-                                .and_then(Value::as_i64)
-                                .unwrap_or(0),
-                        );
-                    dst.insert("readingSyncVerifyNeeded".to_string(), json!(needed));
-                    dst.insert("verifyNeeded".to_string(), json!(needed));
-                    dst.insert("hasUnresolved".to_string(), json!(has_unresolved));
-                    dst.insert(
-                        "hasUnresolvedTimingsChallenge".to_string(),
-                        json!(has_unresolved),
-                    );
-                    dst.insert("forceRefreshArmed".to_string(), json!(force_refresh));
-                    dst.insert(
-                        "forceRefreshClearanceOnNextManualVerify".to_string(),
-                        json!(force_refresh),
-                    );
-                    dst.insert("verifyArmedInFlight".to_string(), json!(in_flight));
-                    dst.insert("consecutiveChallenges".to_string(), json!(consecutive));
-                    dst.insert("streak".to_string(), json!(consecutive));
-                    dst.insert("snoozedUntilMs".to_string(), json!(snoozed_until));
+                });
+                if !still_needed {
+                    if let Some(handle) = crate::host::global_core_host() {
+                        let _ = handle.emit("lindo://reading-sync-verify-needed", false);
+                    }
                 }
-                json!({ "ok": true, "value": merged })
-            } else {
-                json!({ "ok": true, "value": ug_val })
             }
+            json!({ "ok": true, "value": val })
         }
         _ => {
             if let Some(res) = crate::discourse::try_dispatch_sync_command(cmd, &args) {

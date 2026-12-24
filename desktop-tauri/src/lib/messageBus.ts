@@ -7,7 +7,7 @@
  * - Immediately pauses when window is hidden (`document.hidden`)
  * - Exponential backoff on transient errors / Cloudflare 429 — never hammers linux.do!
  */
-import { siteRequest } from "./api";
+import { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
 
 export interface MessageBusEvent {
   channel: string;
@@ -132,81 +132,71 @@ export class DiscourseMessageBusClient {
       for (const [ch, cursor] of this.cursors.entries()) {
         form[ch] = String(cursor);
       }
-      const resp = await siteRequest(
-        `https://linux.do/message-bus/${encodeURIComponent(this.clientId)}/poll?dlp=t`,
-        "POST",
-        form,
-        {
-          "X-Silence-Logger": "true",
-          "Discourse-Background": "true",
-        },
-        { silentDiag: true }
-      );
-
-      if (resp.status === 200 && resp.body) {
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(resp.body);
-        } catch {
-          parsed = null;
-        }
-        if (Array.isArray(parsed)) {
-          this.consecutiveFailures = 0;
-          this.transientFailures = 0;
-          for (const msg of parsed) {
-            const ch = String(msg?.channel || "");
-            const mid = Number(msg?.message_id ?? -1);
-            if (!ch) continue;
-            if (ch === "/__status" && msg?.data && typeof msg.data === "object") {
-              for (const [statusCh, statusId] of Object.entries(msg.data)) {
-                const n = Number(statusId);
-                if (this.cursors.has(statusCh) && Number.isFinite(n)) {
-                  this.cursors.set(statusCh, n);
-                }
+      const res = await LindoDiscourseClient.pollMessageBus({
+        clientId: this.clientId,
+        channels: form,
+      });
+      const parsed = res?.messages;
+      if (Array.isArray(parsed)) {
+        this.consecutiveFailures = 0;
+        this.transientFailures = 0;
+        for (const msg of parsed as any[]) {
+          const ch = String(msg?.channel || "");
+          const mid = Number(msg?.message_id ?? -1);
+          if (!ch) continue;
+          if (ch === "/__status" && msg?.data && typeof msg.data === "object") {
+            for (const [statusCh, statusId] of Object.entries(msg.data)) {
+              const n = Number(statusId);
+              if (this.cursors.has(statusCh) && Number.isSafeInteger(n) && n >= 0) {
+                this.cursors.set(statusCh, n);
               }
-              continue;
             }
-            if (Number.isFinite(mid) && mid >= 0 && this.cursors.has(ch)) {
-              this.cursors.set(ch, mid);
-            }
-            const subs = this.handlers.get(ch);
-            if (subs) {
-              for (const fn of subs) {
-                try {
-                  fn(msg.data, mid);
-                } catch {
-                  // isolate subscriber exceptions
-                }
+            continue;
+          }
+          if (Number.isSafeInteger(mid) && mid >= 0 && this.cursors.has(ch)) {
+            this.cursors.set(ch, mid);
+          }
+          const subs = this.handlers.get(ch);
+          if (subs) {
+            for (const fn of subs) {
+              try {
+                fn(msg.data, mid);
+              } catch {
+                // isolate subscriber exceptions
               }
             }
           }
-          // Calm 12s cadence keeps updates near-real-time without tripping Cloudflare WAF burst limits
-          this.scheduleNext(12_000);
-          return;
         }
-      }
-
-      if (
-        resp.status === 404 &&
-        !resp.isChallenge &&
-        !/cf-turnstile|cf_chl_opt|challenge-platform/i.test(resp.body || "")
-      ) {
-        this.endpointUnsupported = true;
-        this.stop();
+        // Calm 12s cadence keeps updates near-real-time without tripping Cloudflare WAF burst limits
+        this.scheduleNext(12_000);
         return;
       }
 
       this.consecutiveFailures += 1;
-      this.transientFailures = resp.status === 0 || resp.status >= 500 ? this.transientFailures + 1 : 0;
-      const backoff =
-        resp.status === 429 || resp.status === 403
-          ? Math.min(180_000, 45_000 * this.consecutiveFailures)
-          : Math.min(90_000, 18_000 * this.consecutiveFailures);
-      this.scheduleNext(backoff);
-    } catch {
       this.transientFailures += 1;
-      this.consecutiveFailures += 1;
-      this.scheduleNext(Math.min(120_000, 22_000 * this.consecutiveFailures));
+      this.scheduleNext(Math.min(90_000, 18_000 * this.consecutiveFailures));
+    } catch (err) {
+      if (err instanceof DiscourseClientError) {
+        const challengeSignature = /just a moment|cf-challenge|cf_chl_opt|challenge-platform|turnstile|attention required/i.test(
+          `${err.discourseError?.rawError || ""} ${err.message || ""}`
+        );
+        if (err.status === 404 && !err.isChallenge && !challengeSignature) {
+          this.endpointUnsupported = true;
+          this.stop();
+          return;
+        }
+        this.consecutiveFailures += 1;
+        this.transientFailures = err.status === 0 || err.status >= 500 ? this.transientFailures + 1 : 0;
+        const backoff =
+          err.status === 429 || err.status === 403 || err.isChallenge
+            ? Math.min(180_000, 45_000 * this.consecutiveFailures)
+            : Math.min(90_000, 18_000 * this.consecutiveFailures);
+        this.scheduleNext(backoff);
+      } else {
+        this.transientFailures += 1;
+        this.consecutiveFailures += 1;
+        this.scheduleNext(Math.min(120_000, 22_000 * this.consecutiveFailures));
+      }
     } finally {
       this.inFlight = false;
     }

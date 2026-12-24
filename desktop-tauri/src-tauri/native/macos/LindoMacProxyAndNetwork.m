@@ -3,7 +3,7 @@
 // Inputs/Events:  TLS auth challenge, HTTPS rules, proxy barrier, NWPathMonitor, media helpers
 // Forbidden:      excluding challenges.cloudflare.com onto split exit IP
 // Log tag:        [macos.proxy_network]
-// Targeted test:  node scripts/test-desktop-qr-login.mjs
+// Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --test routing_bdd
 
 static _Atomic uint16_t gWebKitEchProxyPort = 0;
 

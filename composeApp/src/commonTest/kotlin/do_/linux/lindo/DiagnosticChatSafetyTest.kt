@@ -1,11 +1,13 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.*
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 class DiagnosticChatSafetyTest {
-    private val fixture = Issue9SafetyTest()
+    private val fixture = NetworkRouteSafetyTest()
     private val auth = UserApiKeyAuthManager
     private val repo = LinuxDoRepository
     private val previousUpload = PlatformMediaPicker.webViewBinaryUploadExecutor

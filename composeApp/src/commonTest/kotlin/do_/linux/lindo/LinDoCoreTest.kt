@@ -10,10 +10,10 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.afterTailUnloadedStreamIds
 import do_.linux.lindo.core.model.decodeDiscourseHtmlSnippet
 import do_.linux.lindo.core.model.middleGapStreamIdsBetween
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.CookieVariant
+import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.cf.CookieVariant
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.render.PostBlockNode
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog

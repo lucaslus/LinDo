@@ -12,13 +12,8 @@ import {
 LinDoIcons
 } from "../components/LinDoIcons";
 import { MascotIllustration } from "../components/MascotIllustration";
-import {
-generateQrLoginInRust,
-importManualCredentialInRust,
-readClipboardMediaInRust,
-readDroppedFilesInRust,
-type QrLoginGrantDto
-} from "../lib/api";
+import { generateQrLoginInRust, importManualCredentialInRust, type QrLoginGrantDto } from "../lib/session/desktopSessionContext";
+import { readClipboardMediaInRust, readDroppedFilesInRust } from "../lib/bootstrap";
 import { copyTextSafely } from "../lib/clipboard";
 import {
 extractSyncClipboardFiles,

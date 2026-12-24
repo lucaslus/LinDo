@@ -1,4 +1,3 @@
-import type { GuestTarget } from "../lib/guestAndLinks";
 import { copyTextSafely } from "../lib/clipboard";
 import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
 import { MascotIllustration } from "./MascotIllustration";
@@ -25,45 +24,14 @@ import type {
   ReaderPaperMode,
   ReaderWidthMode,
   TopicDetailModel,
-  TopicSummary,
-  UserProfile,
 } from "../lib/types";
-import {
-  acceptPostSolution,
-  archivePrivateMessage,
-  canShowPostBoostAction,
-  classifyBoostSubmitFailure,
-  isPostOwnedByCurrentUser,
-  isPostReactionBlocked,
-  deletePostBoost,
-  deletePostFloor,
-  desktopScreenTrack,
-  fetchPollVoters,
-  fetchPostByNumber,
-  fetchPostLocationById,
-  fetchPostReplies,
-  fetchPostsByIds,
-  fetchSiteCustomEmojis,
-  fetchSiteEnabledReactions,
-  fetchTopicAiSummary,
-  fetchTopicDetail,
-  fetchTopicTailNewPosts,
-  flagPost,
-  getEnabledReactionsSync,
-  handleTitlebarMouseDown,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  markManualRetryIntent,
-  removePollVote,
-  removeTopicBookmarks,
-  sendPostBoost,
-  setTopicNotificationLevel,
-  SiteError,
-  togglePostBookmark,
-  togglePostReaction,
-  useServerWait,
-  voteInPoll,
-} from "../lib/api";
+import { acceptPostSolution, canShowPostBoostAction, isPostOwnedByCurrentUser, isPostReactionBlocked, deletePostBoost, deletePostFloor, fetchPollVoters, flagPost, removePollVote, removeTopicBookmarks, setTopicNotificationLevel, togglePostBookmark, togglePostReaction, voteInPoll } from "../lib/posts/api";
+import { archivePrivateMessage } from "../lib/chat/api";
+import { desktopScreenTrack } from "../lib/timings/api";
+import { fetchPostByNumber, fetchPostLocationById, fetchPostReplies, fetchPostsByIds, fetchSiteCustomEmojis, fetchSiteEnabledReactions, fetchTopicAiSummary, fetchTopicDetail, fetchTopicTailNewPosts, getEnabledReactionsSync } from "../lib/topics/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "../lib/mappers/discourseMappers";
+import { markManualRetryIntent, SiteError, useServerWait } from "../lib/session/desktopSessionContext";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import {
   classifyExternalUrl,
@@ -76,8 +44,6 @@ import {
   prepareCookedHtmlCached,
   rememberTrustedExternalHost,
 } from "../lib/cooked";
-import { detachQuoteImages, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
 import {
   computeFilterScrollTarget,
   describeRepliesFilterBar,
@@ -95,23 +61,14 @@ import {
   TopicTocPopover,
 } from "./ReaderEnhancements";
 import {
-  computeBoostStats,
   formatCompactCount,
   formatPostTime,
   isHolographicTitle,
-  resolveAvatarUrl,
   resolveCategoryVisual,
 } from "../lib/palette";
-import {
-  AvatarWithFlair,
-  ConfirmDialog,
-  ExternalLinkSafetyModal,
-  OfficialBadgeIcon,
-  SmoothRefreshIcon,
-  StatusEmojiIcon,
-} from "./SecondaryScreens";
-
-import { SiteEmojiPicker } from "./SiteEmojiPicker";
+import { AvatarWithFlair, OfficialBadgeIcon, SmoothRefreshIcon, StatusEmojiIcon } from "../screens/sharedUi";
+import { ConfirmDialog } from "../screens/AuthModals";
+import { ExternalLinkSafetyModal } from "../screens/UpdateNotice";
 import {
   ImmersiveReaderTypographyPopover,
   InlineParentFloorCard,
@@ -127,7 +84,6 @@ import {
 } from "./ReaderModeFeatures";
 import { useLiveTopicReplies } from "../lib/useLiveTopicReplies";
 import {
-  type InlineReplyJumpTarget,
   resolveContiguousJumpWindowPosts,
   shouldAnchorMiddleGapFromBelow,
 } from "../lib/postReplyJump";
@@ -202,7 +158,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onFloorSeen,
   winCaptionInset = true,
   allowFindShortcut = true,
-  isWideReader,
   readerFontFamily,
   readerFontStep,
   readerWidthMode,
@@ -4081,9 +4036,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const readerTrackMaxWidth = immersiveMode
     ? resolveImmersiveTrackMaxWidth(effectiveReaderWidthMode)
     : "900px";
-
-  const effectiveWideReader =
-    isWideReader ?? (typeof window !== "undefined" ? window.innerWidth >= 860 : true);
 
   const firstReplyFloor =
     detail?.posts.find((p) => p.postNumber > 1 && !p.isDeletedTombstone)?.postNumber ?? 2;
@@ -8385,7 +8337,7 @@ const FlagPostModal: React.FC<{
   onClose: () => void;
   onSubmitted: () => void;
   onTriggerVerify: () => void;
-}> = ({ post, onClose, onSubmitted, onTriggerVerify }) => {
+}> = ({ post, onClose, onSubmitted }) => {
   const [selectedType, setSelectedType] = useState<8 | 4 | 3 | 7>(4);
   const [customMessage, setCustomMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);

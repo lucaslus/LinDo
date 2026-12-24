@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +42,9 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoComposerCopy
 import do_.linux.lindo.core.copy.LinDoFeedCopy
-import do_.linux.lindo.core.network.ComposerTagChoices
-import do_.linux.lindo.core.network.ComposerTagOption
-import do_.linux.lindo.core.network.LinuxDoCategoryMeta
+import do_.linux.lindo.core.discourse.ComposerTagChoices
+import do_.linux.lindo.core.discourse.ComposerTagOption
+import do_.linux.lindo.core.discourse.LinuxDoCategoryMeta
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.components.LinDoIcons

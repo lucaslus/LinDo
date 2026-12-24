@@ -23,7 +23,7 @@ import {
 } from "../lib/cooked";
 import { buildDiagReport } from "../lib/diagnostics";
 import { observeScrollActivity } from "../lib/scrollActivity";
-import "../lib/api";
+import "../lib/cache/topicDetailCache";
 
 describe("Windows & Desktop memory optimization guards", () => {
   const originalCreateObjectURL = URL.createObjectURL;

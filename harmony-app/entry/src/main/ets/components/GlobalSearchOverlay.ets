@@ -29,8 +29,8 @@ import {
   HARMONY_LIST_CACHED_COUNT,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+} from '../ui/layout/LayoutMetrics';
+import { LinDoIcon } from './LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import {
   LinearPulseLoadingFooter,

@@ -5,8 +5,9 @@
 // Log tag:        [ui.theme]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.theme
 
+import do_.linux.lindo.ui.*
 import androidx.compose.foundation.background
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -387,15 +388,17 @@ internal fun resolveMorandiCategoryColors(categoryName: String, isDark: Boolean)
     }
 }
 
-/** Android 运行时（折叠屏 / 平板宽屏沿用移动端底部导航；桌面 JVM 保持侧栏）。 */
-internal val detectedAndroidRuntime: Boolean by lazy {
+private val detectedDalvikRuntime: Boolean by lazy {
     System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
 }
 
-internal var isAndroidRuntimeOverrideForTest: Boolean? = null
+/** 测试可覆盖钩子：允许无头 JVM UI 测试模拟真实 Dalvik/ART 分支。 */
+@Volatile
+internal var isDalvikRuntimeOverrideForTests: Boolean? = null
 
-internal val isAndroidRuntime: Boolean
-    get() = isAndroidRuntimeOverrideForTest ?: detectedAndroidRuntime
+/** 真实 Android Dalvik/ART 运行时（供需要 Android 平台能力的组件区分 headless JVM 测试环境）。 */
+internal val isDalvikRuntime: Boolean
+    get() = isDalvikRuntimeOverrideForTests ?: detectedDalvikRuntime
 
 /** 悬浮底栏占用高度（不含系统导航区）：外边距 10dp + 胶囊 58dp，再留 12dp 间距。 */
 internal val FloatingNavClearance = 80.dp

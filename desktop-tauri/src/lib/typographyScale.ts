@@ -18,16 +18,6 @@ export const FONT_SCALE_PRESETS: readonly FontScalePreset[] = [
   { label: "最大", scale: 1.28 },
 ];
 
-export const PC_TYPOGRAPHY_BASELINES = {
-  detailTitlePx: 21,
-  feedLooseTitlePx: 16,
-  feedCompactTitlePx: 15,
-  postBodyPx: 15,
-  replyBodyPx: 14.5,
-  compactMetaPx: 12,
-  looseMetaPx: 12.2,
-} as const;
-
 export interface TieredFontScales {
   /** 核心阅读层（Feed 标题、详情标题、正文、回复）：100% 跟随用户档位 */
   reading: number;

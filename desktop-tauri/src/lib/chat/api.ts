@@ -10,12 +10,61 @@ import { clearTopicDetailCache } from "../cache/topicDetailCache";
 import { chatFile, messageRows } from "../communityTools";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
 import { confirmedTopicReadFloors } from "../notifications/api";
+import { forum, publishForumBadges } from "../notifications/forumBadges";
 import { SiteError, buildOwnerExpectedSession, rethrowDiscourseAsSiteError, type ExpectedSession } from "../session/desktopSessionContext";
-import { forum, publishForumBadges } from "../topics/api";
 import type {
 TopicPoster,
 TopicSummary
 } from "../types";
+
+import type { ChatFile, Message, Quote } from "../communityTools";
+
+function normalizeTypedChatMessages(rawMessages: unknown[]): Message[] {
+  const out: Message[] = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = Number(rec.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    const author = typeof rec.author === "string" && rec.author.trim() ? rec.author : "系统";
+    const text = typeof rec.text === "string" ? rec.text : "";
+    const date = typeof rec.date === "string" ? rec.date : "";
+    const avatar = typeof rec.avatar === "string" && rec.avatar.trim() ? rec.avatar.trim() : undefined;
+    let quote: Quote | undefined;
+    if (rec.quote && typeof rec.quote === "object") {
+      const q = rec.quote as Record<string, unknown>;
+      const qid = Number(q.id);
+      if (Number.isSafeInteger(qid) && qid > 0) {
+        quote = {
+          id: qid,
+          author: typeof q.author === "string" && q.author.trim() ? q.author : "系统",
+          text: typeof q.text === "string" ? q.text : "",
+        };
+      }
+    }
+    let attachments: ChatFile[] | undefined;
+    if (Array.isArray(rec.attachments)) {
+      const validFiles: ChatFile[] = [];
+      for (const f of rec.attachments) {
+        if (!f || typeof f !== "object") continue;
+        const fr = f as Record<string, unknown>;
+        const fid = Number(fr.id);
+        const url = typeof fr.url === "string" ? fr.url.trim() : "";
+        if (!Number.isSafeInteger(fid) || fid <= 0 || !url) continue;
+        validFiles.push({
+          id: fid,
+          name: typeof fr.name === "string" && fr.name.trim() ? fr.name : "附件",
+          url,
+          thumbnailUrl: typeof fr.thumbnailUrl === "string" && fr.thumbnailUrl.trim() ? fr.thumbnailUrl.trim() : undefined,
+          isImage: Boolean(fr.isImage),
+        });
+      }
+      if (validFiles.length > 0) attachments = validFiles;
+    }
+    out.push({ id, author, text, date, avatar, quote, attachments });
+  }
+  return out;
+}
 
 export async function fetchChatHistory(
   owner: string,
@@ -31,7 +80,10 @@ export async function fetchChatHistory(
       background: Boolean(opts?.background),
       expectedSession: buildOwnerExpectedSession(owner),
     });
-    return messageRows(res?.rawRoot, channel);
+    if (Array.isArray(res?.messages)) {
+      return normalizeTypedChatMessages(res.messages);
+    }
+    return messageRows((res as any)?.rawRoot, channel);
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "无法读取聊天记录，请在网页版查看");
   }
@@ -156,7 +208,10 @@ export async function fetchChatChannels(owner: string, foreground = false): Prom
       background: !foreground,
       expectedSession: buildOwnerExpectedSession(owner),
     });
-    return res?.rawRoot;
+    if (res && ("directMessageChannels" in res || "publicChannels" in res)) {
+      return res;
+    }
+    return (res as any)?.rawRoot;
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载聊天频道列表失败");
   }
@@ -258,7 +313,13 @@ export async function fetchPrivateMessages(
     }
     forum.inboxPage(rows, page === 0 && !data.moreTopicsUrl && rows.length < 25);
     if (backgroundCheck) {
-      for (const listener of inboxListeners) listener(rows);
+      for (const listener of inboxListeners) {
+        try {
+          listener(rows);
+        } catch {
+          // isolate subscriber errors
+        }
+      }
     } else publishForumBadges("inbox");
   }
   return rows;

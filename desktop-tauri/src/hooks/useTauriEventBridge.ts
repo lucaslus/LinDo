@@ -3,17 +3,14 @@
 // Inputs/Events:  lindo://state-updated, verified, diag-event, auth-completing, cf-attention-needed, reading-sync-verify-needed, site-window-rescue, verify-pill, qr-login-deeplink, tray-command, update-progress, window-focus
 // Forbidden:      registering listeners after bootstrap sync completes (causes cold-start deep-link races)
 // Log tag:        [desktop.tauri_events]
-// Targeted test:  node scripts/test-desktop-qr-login.mjs
+// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts
 
 import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import {
-  currentRecoveryEpoch,
-  getEchStatus,
-  resumeTimingsAfterVerify,
-  updateDesktopSessionContext,
-} from "../lib/api";
+import { currentRecoveryEpoch, updateDesktopSessionContext } from "../lib/session/desktopSessionContext";
+import { getEchStatus } from "../lib/bootstrap";
+import { resumeTimingsAfterVerify } from "../lib/timings/api";
 import { diagLog, observeRuntimePerf } from "../lib/diagnostics";
 import { guestBoot, readGuestChoice } from "../lib/guestAndLinks";
 import { measureDisplayRefresh, observeScrollActivity } from "../lib/scrollActivity";

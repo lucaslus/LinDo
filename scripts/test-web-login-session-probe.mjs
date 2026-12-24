@@ -2,8 +2,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const body=readFileSync(new URL('../composeApp/src/androidMain/assets/visible-login-session.js',import.meta.url),'utf8');
-const inspect=readFileSync(new URL('../composeApp/src/androidMain/assets/visible-forum-page.js',import.meta.url),'utf8');
+const body=readFileSync(new URL('../crates/lindo-core/assets/visible-login-session.js',import.meta.url),'utf8');
+const inspect=readFileSync(new URL('../crates/lindo-core/assets/visible-forum-page.js',import.meta.url),'utf8');
 const user={id:42,username:'reader',name:'Reader'};
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function page({path='/',challenge=false,preload=null,response,legacyThrows=false,scriptPreload=false,readyState='complete',embeddedWidget=false,csrf=true,forum=false}={}) {

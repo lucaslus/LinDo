@@ -8,7 +8,7 @@ import { CopyFeature } from "../components/FeatureControls";
 import { ChatBody } from "../components/ChatEditor";
 import { prepareCookedHtml } from "../lib/cooked";
 import { App } from "../App";
-import { ProfileSettingsView } from "../components/SecondaryScreens";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
 import type { DesktopUpdateInfo, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

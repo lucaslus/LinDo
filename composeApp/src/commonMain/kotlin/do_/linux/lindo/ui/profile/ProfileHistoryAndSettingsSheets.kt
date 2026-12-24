@@ -12,8 +12,16 @@
 // Log tag:        [ui.profile_sheets]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.profile
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.search.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,10 +91,10 @@ import do_.linux.lindo.core.model.TopicUser
 import do_.linux.lindo.core.model.UserFullProfileSummary
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
-import do_.linux.lindo.core.network.CloudDraftItem
+import do_.linux.lindo.core.discourse.CloudDraftItem
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserAccountPreferencesSnapshot
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.render.PostBlockNode

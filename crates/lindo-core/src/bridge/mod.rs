@@ -53,28 +53,23 @@ mod verify_window;
 mod tests;
 
 pub use self::diagnostics::{DiagRuntimeSnapshot, SiteHttpDiag, NATIVE_DIAG_RING_TEST_LOCK, clear_native_diag_ring, emit_diag, lock_native_diag_ring_for_test, record_native_diag_ring, redact_native_diag_fragment, snapshot_native_diag_ring, try_record_native_diag_ring};
-pub(crate) use self::js_transport::{build_http_bridge_script, build_http_bridge_script_with_req_key, DESKTOP_HTTP_BRIDGE_TEMPLATE_JS, DESKTOP_VERIFY_PAGE_PROBE_JS, NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS};
+pub(crate) use self::js_transport::{build_http_bridge_script, build_http_bridge_script_with_req_key, DESKTOP_VERIFY_PAGE_PROBE_JS, NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS};
 pub use self::js_transport::now_epoch_ms;
 pub use self::media_clipboard::{ClipboardMediaItem, ClipboardMediaResult, ForumMediaPayload};
-pub(crate) use self::media_clipboard::MAX_MEDIA_BRIDGE_FETCH_BYTES;
 pub use self::qr_login::{encode_qr_login_uri, is_qr_login_uri, parse_qr_login_uri, percent_encode_component, PendingRsaGrant, QrLoginGrantDto, QrLoginPayload, QR_LOGIN_APPLICATION_NAME, QR_LOGIN_CURRENT_VERSION, QR_LOGIN_DEFAULT_TTL_MS};
 pub use self::route_recycle::{set_main_window_active, ChallengeLoopHintPayload, LOOP_HINT_ENV_DIRECT, LOOP_HINT_ENV_FAKE_IP, LOOP_HINT_ENV_SYSTEM_PROXY, LOOP_HINT_ENV_TUN};
 #[cfg(any(windows, test))]
 pub use self::route_recycle::{windows_navigation_notice, NO_NAVIGATION_ERROR};
-pub(crate) use self::route_recycle::{can_evict_idle_bridge, net_env_poll_interval, notify_system_dns_changed, should_defer_passive_poll_for_lazy_or_evicted_bridge, should_eagerly_warmup_bridge_at_startup, BRIDGE_IDLE_EVICT_MS};
+pub(crate) use self::route_recycle::{notify_system_dns_changed, should_defer_passive_poll_for_lazy_or_evicted_bridge};
 pub use self::session::{ExpectedSession, HostSessionAuthSync};
 pub use self::site_transport::{enable_high_refresh, native_call, SiteHttpResponse};
 #[cfg(test)]
 pub(crate) use self::site_transport::TEST_NATIVE_CALL_HOOK;
-pub(crate) use self::site_transport::is_interactive_search_url;
 pub use self::verify_window::{AttachmentSessionSnapshot, UiActivityEventPayload, WebViewAttachmentFetchResult};
-pub(crate) use self::verify_window::{decide_challenged_path_reprobe, decide_unchallenged_verify_origin_action, is_reprobeable_challenge_url, resolve_proactive_cf_presentation, should_allow_proactive_prewarm, ChallengedPathReprobeDecision, UnchallengedVerifyOriginDecision, VerifyPollStepEvaluation};
+pub(crate) use self::verify_window::{is_reprobeable_challenge_url, resolve_proactive_cf_presentation, should_allow_proactive_prewarm};
 
-use self::cookie_jar::*;
-use self::diagnostics::*;
 use self::js_transport::*;
 use self::media_clipboard::*;
-use self::qr_login::*;
 use self::route_recycle::*;
 use self::session::*;
 use self::site_transport::*;
@@ -122,7 +117,7 @@ pub struct BridgeEngine {
     #[doc(hidden)]
     pub inner: StdMutex<BridgeRuntime>,
     verify_coord: Arc<StdMutex<VerifyCoordinator>>,
-    cf_authority: StdMutex<CfClearanceAuthority>,
+    cf_authority: Arc<StdMutex<CfClearanceAuthority>>,
     cf_429_classifier: StdMutex<Cf429AdaptiveClassifier>,
     bg_challenge_tracker: StdMutex<BackgroundChallengeTracker>,
     challenge_loop_detector: StdMutex<ChallengeLoopDetector>,
@@ -138,7 +133,7 @@ pub struct BridgeEngine {
 #[doc(hidden)]
 pub struct BridgeRuntime {
     fetch_recovery: FetchRecovery,
-    timing_backoff: TimingBackoff,
+    timing_backoff_clock: crate::net_policy::MonotonicMsClock,
     last_user_window: Option<ReplySessionSnapshot>,
     initialized: bool,
     origin_ready: bool,
@@ -176,7 +171,7 @@ pub struct BridgeRuntime {
     post_verify_bg_quiet_until: Option<Instant>,
     media_cooldown_until: Option<Instant>,
     challenge_429_streak: u32,
-    screentrack: crate::domains::screentrack::ScreenTrackStateMachine,
+    screentrack: Arc<StdMutex<crate::domains::screentrack::ScreenTrackStateMachine>>,
     session_auth: crate::domains::session_auth::SessionAuthStateMachine,
     cf_attention_notified: bool,
     pub verifying: bool,
@@ -203,14 +198,9 @@ impl BridgeRuntime {
     // Only optional refreshes share this interval. Autocomplete, explicit
     // reads and writes (including chat receipts) keep their usual priority.
     pub(super) fn is_passive_poll(background: bool, method: &str, url: &str) -> bool {
-        if !background { return false; }
-        let Some(path) = url.strip_prefix("https://linux.do/") else { return false };
-        let path = path.split(['?', '#']).next().unwrap_or_default();
-        if method == "POST" { return matches!(path, "topics/timings" | "drafts.json"); }
-        method == "GET" && (matches!(path,
-            "latest.json" | "hot.json" | "new.json" | "unread.json" | "read.json" | "session/current.json"
-            | "notifications.json" | "chat/api/me/channels")
-            || (path.starts_with("t/") && path.ends_with("/posts.json")))
+        background
+            && url.starts_with("https://linux.do/")
+            && crate::net::challenge_classify::is_passive_background_poll_url(method, url)
     }
 
     pub(super) fn refresh_on_route_change(&mut self, now: Instant) -> bool {
@@ -359,7 +349,52 @@ impl BridgeRuntime {
 
 
 impl BridgeEngine {
-    pub fn new(mut initial: PersistedState) -> Arc<Self> {
+    pub fn new(initial: PersistedState) -> Arc<Self> {
+        Self::new_with_shared(
+            initial,
+            Arc::new(StdMutex::new(
+                crate::domains::screentrack::ScreenTrackStateMachine::default(),
+            )),
+            crate::net_policy::MonotonicMsClock::default(),
+            Arc::new(StdMutex::new(VerifyCoordinator::default())),
+            Arc::new(StdMutex::new(CfClearanceAuthority::default())),
+            Cf429AdaptiveClassifier::default(),
+            BackgroundChallengeTracker::default(),
+            ChallengeLoopDetector::default(),
+        )
+    }
+
+    /// Production constructor sharing the canonical process-wide domain engines
+    /// (`ScreenTrackStateMachine`, `CfClearanceAuthority`, `VerifyCoordinatorState`,
+    /// `Cf429AdaptiveClassifierState`, `BackgroundChallengeTrackerState`, `ChallengeLoopDetectorState`)
+    /// with canonical `unified_net_guard` app scopes so Desktop, Android, HarmonyOS, and iOS
+    /// never split-brain or double-account state across layers.
+    pub fn new_for_app(initial: PersistedState) -> Arc<Self> {
+        use crate::net::engine_registry as reg;
+        Self::new_with_shared(
+            initial,
+            reg::canonical_screentrack(),
+            crate::net_policy::MonotonicMsClock::anchored_to_epoch(),
+            Arc::new(StdMutex::new(VerifyCoordinator::from_shared(
+                reg::canonical_verify_coordinator(),
+            ))),
+            reg::canonical_cf_authority(),
+            Cf429AdaptiveClassifier::from_shared(reg::canonical_cf429_classifier()),
+            BackgroundChallengeTracker::from_shared(reg::canonical_bg_challenge_tracker()),
+            ChallengeLoopDetector::from_shared(reg::canonical_challenge_loop_detector()),
+        )
+    }
+
+    fn new_with_shared(
+        mut initial: PersistedState,
+        screentrack: Arc<StdMutex<crate::domains::screentrack::ScreenTrackStateMachine>>,
+        timing_backoff_clock: crate::net_policy::MonotonicMsClock,
+        verify_coord: Arc<StdMutex<VerifyCoordinator>>,
+        cf_authority: Arc<StdMutex<CfClearanceAuthority>>,
+        cf_429_classifier: Cf429AdaptiveClassifier,
+        bg_challenge_tracker: BackgroundChallengeTracker,
+        challenge_loop_detector: ChallengeLoopDetector,
+    ) -> Arc<Self> {
         initial.retain_account_cookies();
 
         let saved_ua = initial.last_bridge_ua.clone();
@@ -414,7 +449,7 @@ impl BridgeEngine {
                 browser_login_proof: None,
                 last_expiry_check: None,
                 fetch_recovery: FetchRecovery::default(),
-                timing_backoff: TimingBackoff::default(),
+                timing_backoff_clock,
                 rate_limit_until: None,
                 background_read_wait_until: None,
                 last_passive_poll: None,
@@ -428,7 +463,7 @@ impl BridgeEngine {
                 post_verify_bg_quiet_until: None,
                 media_cooldown_until: None,
                 challenge_429_streak: 0,
-                screentrack: crate::domains::screentrack::ScreenTrackStateMachine::default(),
+                screentrack,
                 session_auth: crate::domains::session_auth::SessionAuthStateMachine::default(),
                 cf_attention_notified: false,
                 verifying: false,
@@ -449,11 +484,11 @@ impl BridgeEngine {
                 pending_qr_deeplink: None,
                 pending_qr_deeplink_error: None,
             }),
-            verify_coord: Arc::new(StdMutex::new(VerifyCoordinator::default())),
-            cf_authority: StdMutex::new(CfClearanceAuthority::default()),
-            cf_429_classifier: StdMutex::new(Cf429AdaptiveClassifier::default()),
-            bg_challenge_tracker: StdMutex::new(BackgroundChallengeTracker::default()),
-            challenge_loop_detector: StdMutex::new(ChallengeLoopDetector::default()),
+            verify_coord,
+            cf_authority,
+            cf_429_classifier: StdMutex::new(cf_429_classifier),
+            bg_challenge_tracker: StdMutex::new(bg_challenge_tracker),
+            challenge_loop_detector: StdMutex::new(challenge_loop_detector),
             last_loop_hint_visible: AtomicBool::new(false),
             media_cache: StdMutex::new(MediaCacheState::default()),
             media_inflight: StdMutex::new(HashMap::new()),

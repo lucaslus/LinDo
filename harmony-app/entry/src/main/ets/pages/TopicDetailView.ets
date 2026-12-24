@@ -58,9 +58,9 @@ import {
   ReaderDwellReadTracker,
   readerControlsBottomVp,
   readerViewportBottomVp
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { BadgeDetailBottomSheet, SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { EarlierRepliesControl, EarlierRepliesLoadingPill } from '../ui/EarlierRepliesControl';
 import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';

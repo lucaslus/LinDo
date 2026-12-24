@@ -16,7 +16,7 @@ internal class NetworkHistory(
     now: Long,
     private val appBuild: Int,
     private val persist: (String) -> Unit
-) {
+) : AutoCloseable {
     companion object {
         fun identity(
             wifi: String?,
@@ -50,6 +50,7 @@ internal class NetworkHistory(
             put("appBuild", appBuild)
         }
     )
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun key(identity: String): String = NativeLindoCoreBridge.callSyncString(
         "ug_nethist_key",
@@ -119,14 +120,12 @@ internal class NetworkHistory(
         persist("")
     }
 
-    fun close() {
-        if (handleId > 0L && NativeLindoCoreBridge.loaded) {
-            runCatching {
-                NativeLindoCoreBridge.callSync(
-                    "ug_nethist_destroy",
-                    buildJsonObject { put("handle", handleId) }
-                )
-            }
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            NativeLindoCoreBridge.callSync(
+                "ug_nethist_destroy",
+                buildJsonObject { put("handle", handleId) }
+            )
         }
     }
 }

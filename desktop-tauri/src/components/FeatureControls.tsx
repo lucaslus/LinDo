@@ -1,6 +1,6 @@
 import { DiagnosticTimeRange } from "./DiagnosticTimeRange";
 import { copyTextSafely } from "../lib/clipboard";
-import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from "../lib/api";
+import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from "../lib/chat/api";
 import {useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode} from "react";
 import {createPortal} from "react-dom";
 import {destinations, featureMarkdown, readGuestChoice, writeGuestChoice, type Destination} from "../lib/guestAndLinks";
@@ -348,16 +348,4 @@ export function DiagnosticExportButton({authorized, user, onChat, notify, label,
       />
     )}
   </>;
-}
-
-export function DiagnosticEntry(props: ExportProps) {
-  const [notice,setNotice]=useState("");
-  return <div className="text-sm">
-    <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-      导出本地运行日志用于问题排查，已自动过滤 Cookie、Token 等隐私信息。
-    </p>
-    <DiagnosticExportButton key={props.authorized ? props.user : ""} {...props} notify={setNotice} label="导出日志"
-      className="lindo-settings-button is-primary mt-3.5"/>
-    {notice && <p role="status" className="mt-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>{notice}</p>}
-  </div>;
 }

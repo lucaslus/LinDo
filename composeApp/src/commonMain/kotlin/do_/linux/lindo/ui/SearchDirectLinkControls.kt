@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.search.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.model.CommunitySearchResult
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.site.PastedLinuxDoLinkTarget
 import do_.linux.lindo.ui.components.LinDoIcons

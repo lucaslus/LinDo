@@ -5,30 +5,22 @@
 // Log tag:        [session.user_api_key]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.session
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.model.UserFullProfileSummary
 import do_.linux.lindo.core.site.LinuxDoSiteRules
-import io.ktor.client.request.get
 import java.security.KeyPairGenerator
 import java.util.Base64
 import java.util.UUID
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-
-/**
- * RFC 6265bis 4-元组 Cookie 实体 (`name`, `domain`, `path`, `hostOnly`)
- */
 
 /**
  * 已登录的 Linux.do 账号资料快照

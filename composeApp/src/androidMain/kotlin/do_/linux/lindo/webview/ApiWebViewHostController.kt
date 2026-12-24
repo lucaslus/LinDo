@@ -3,10 +3,11 @@
 // Inputs/Events:  installBinaryBridgeHelperJs, fetchBinaryViaWebViewBridge, isChallengeResponse, executeHttpViaRustBridgeEngine
 // Forbidden:      changing lock/mutex acquisition order or lifecycle callback sequence
 // Log tag:        [webview.host]
-// Targeted test:  node scripts/test-android-webview-bridge.mjs
+// Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo
+package do_.linux.lindo.webview
 
+import do_.linux.lindo.*
 
 import android.webkit.WebView
 import androidx.compose.foundation.background
@@ -16,11 +17,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.ForegroundChallenge429Action
+import do_.linux.lindo.core.policy.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import java.util.UUID
@@ -364,23 +365,6 @@ internal fun MainActivity.isChallengeResponse(candidate: Pair<Int, String>?): Bo
             do_.linux.lindo.core.network.looksLikeCloudflareChallenge(candidate.second))
 }
 
-private data class PendingRustChallenge429(
-    val clearEpoch: Long,
-    val sessionGen: Long,
-    val verifyWindow: Long,
-    val softTicket: String?
-)
-
-private val rustBridgePendingChallenge429 =
-    java.util.concurrent.atomic.AtomicReference<PendingRustChallenge429?>(null)
-private val rustBridgePendingChallenge429ClearEpoch =
-    java.util.concurrent.atomic.AtomicLong(0L)
-
-internal fun clearRustBridgePendingChallenge429() {
-    rustBridgePendingChallenge429ClearEpoch.incrementAndGet()
-    rustBridgePendingChallenge429.set(null)
-}
-
 internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     url: String,
     method: String,
@@ -401,10 +385,8 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     }
     val requestAccount = UserApiKeyAuthManager.sessionGeneration
     val verifyWindowAtDispatch = lastCompletedVerificationWindow
-    val clearEpochAtDispatch = rustBridgePendingChallenge429ClearEpoch.get()
-    val dispatchedCfAtDispatch = CfClearanceAuthority.incumbent
     val routeTicket = do_.linux.lindo.ech.EchGatewayManager.routeTicket()
-    val callerDiagSink = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.BridgeCallDiagSink]
+    val callerDiagSink = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.policy.BridgeCallDiagSink]
     val args = kotlinx.serialization.json.buildJsonObject {
         put("url", kotlinx.serialization.json.JsonPrimitive(url))
         put("method", kotlinx.serialization.json.JsonPrimitive(upperMethod))
@@ -522,110 +504,29 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     if (isRead && !isBackground && isJsonOk) {
         do_.linux.lindo.ech.EchGatewayManager.noteSuccessfulRead(routeTicket)
     }
-    val readKey = if (isRead) "${upperMethod}:${url.substringBefore('?')}" else null
-    val manualRetry = headers.any { (k, v) ->
-        k.equals("X-LinDo-Force-Retry", ignoreCase = true) && v == "1"
-    }
-    if (isJsonOk && !isBackground && !isSilentTiming) {
-        val pending = rustBridgePendingChallenge429.get()
-        if (pending != null) {
-            if (pending.clearEpoch != clearEpochAtDispatch ||
-                pending.sessionGen != requestAccount ||
-                pending.verifyWindow != verifyWindowAtDispatch
-            ) {
-                if (pending.clearEpoch < rustBridgePendingChallenge429ClearEpoch.get() ||
-                    pending.sessionGen < UserApiKeyAuthManager.sessionGeneration ||
-                    pending.verifyWindow < lastCompletedVerificationWindow
-                ) {
-                    rustBridgePendingChallenge429.compareAndSet(pending, null)
-                }
-            } else if (!isRead || NetworkPolicyEngine.cf429Classifier.confirm(readKey, manualRetry = manualRetry)) {
-                rustBridgePendingChallenge429.compareAndSet(pending, null)
-                if (!isRead) {
-                    NetworkPolicyEngine.cf429Classifier.reset()
-                }
-                CfClearanceAuthority.rehabilitateSoft429IfConfirmed(
-                    pending.softTicket ?: CfClearanceAuthority.incumbent
-                )
-            }
-        }
-    }
     val body = if (isChallenge && status in setOf(403, 429, 503) && !rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) {
         CF_MITIGATED_CHALLENGE_PREFIX + rawBody
     } else {
         rawBody
     }
-    // Round 15/16: Mirror foreground no-Retry-After challenge-429 soft-marking into Android's
-    // `NetworkPolicyEngine` / `CfClearanceAuthority` (skipping `sharedCsrf` waiters so one
-    // shared CSRF 429 exchange never double-counts across concurrent writers).
-    if (!isBackground && !isSilentTiming && !isSharedCsrf &&
+    // Rust `BridgeEngine::new_for_app` shares the canonical `Cf429AdaptiveClassifierState`,
+    // `CfClearanceAuthority`, `ChallengeLoopDetectorState`, and `VerifyCoordinatorState` with
+    // Android's `NetworkPolicyEngine`. Mirror the passive UI attention badge using the canonical
+    // classifier threshold (>= 2 session hits) and clear it on healthy foreground 2xx (JSON or 204/empty).
+    val isHealthyForeground2xx = !isBackground && status in 200..299 && !isChallenge &&
+        (isJsonOk || status == 204 || trimmedRawBody.isEmpty())
+    if (isHealthyForeground2xx) {
+        if (NetworkPolicyEngine.verifyAttentionNeeded) {
+            NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
+        }
+    } else if (!isBackground && !isSilentTiming && !isSharedCsrf &&
         status == 429 && isChallenge && rateLimitedMs <= 0L &&
         requestAccount == UserApiKeyAuthManager.sessionGeneration &&
         verifyWindowAtDispatch == lastCompletedVerificationWindow &&
-        !NetworkRecoveryPolicy.androidVerifying
+        !NetworkRecoveryPolicy.androidVerifying &&
+        NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset() >= 2
     ) {
-        val action = NetworkPolicyEngine.handleForegroundChallenge429(
-            status = 429,
-            rawBody = body,
-            retryAfterHeader = retryAfter,
-            rateLimitResetHeader = rateLimitReset,
-            operation = readKey,
-            manualRetry = manualRetry
-        )
-        if (action is ForegroundChallenge429Action.Backoff) {
-            val sessionHits = NetworkPolicyEngine.cf429Classifier.totalHitsSinceReset()
-            var effectiveTicket: String? = null
-            while (true) {
-                if (rustBridgePendingChallenge429ClearEpoch.get() != clearEpochAtDispatch ||
-                    UserApiKeyAuthManager.sessionGeneration != requestAccount ||
-                    lastCompletedVerificationWindow != verifyWindowAtDispatch
-                ) {
-                    break
-                }
-                val prev = rustBridgePendingChallenge429.get()
-                if (prev != null &&
-                    (prev.clearEpoch > clearEpochAtDispatch ||
-                        prev.sessionGen > requestAccount ||
-                        (prev.sessionGen == requestAccount && prev.verifyWindow > verifyWindowAtDispatch))
-                ) {
-                    break
-                }
-                val prevSoftTicket = prev
-                    ?.takeIf {
-                        it.clearEpoch == clearEpochAtDispatch &&
-                            it.sessionGen == requestAccount &&
-                            it.verifyWindow == verifyWindowAtDispatch
-                    }
-                    ?.softTicket
-                val nextTicket = dispatchedCfAtDispatch ?: prevSoftTicket
-                val next = PendingRustChallenge429(
-                    clearEpoch = clearEpochAtDispatch,
-                    sessionGen = requestAccount,
-                    verifyWindow = verifyWindowAtDispatch,
-                    softTicket = nextTicket
-                )
-                if (rustBridgePendingChallenge429.compareAndSet(prev, next)) {
-                    // Re-check tombstone epoch after CAS: if clearRustBridgePendingChallenge429()
-                    // raced right after our pre-check, immediately retract the stale entry.
-                    if (rustBridgePendingChallenge429ClearEpoch.get() != clearEpochAtDispatch) {
-                        rustBridgePendingChallenge429.compareAndSet(next, null)
-                        effectiveTicket = null
-                    } else {
-                        effectiveTicket = nextTicket
-                    }
-                    break
-                }
-            }
-            if (sessionHits >= 2 &&
-                !effectiveTicket.isNullOrBlank() &&
-                rustBridgePendingChallenge429ClearEpoch.get() == clearEpochAtDispatch &&
-                UserApiKeyAuthManager.sessionGeneration == requestAccount &&
-                lastCompletedVerificationWindow == verifyWindowAtDispatch &&
-                !NetworkRecoveryPolicy.androidVerifying
-            ) {
-                CfClearanceAuthority.noteChallenged(effectiveTicket, soft429 = true)
-            }
-        }
+        NetworkPolicyEngine.updateVerifyAttentionNeeded(true)
     }
     return status to body
 }

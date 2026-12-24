@@ -7,83 +7,10 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BridgeTimeoutSpec {
-    pub fetch_timeout_ms: u64,
-    pub csrf_timeout_ms: u64,
-    pub retry_fetch_timeout_ms: u64,
-    pub js_hard_cap_ms: u64,
-    pub rust_ipc_timeout_secs: u64,
-}
-
-// Creating a post is user initiated and cannot be replayed on a lost response.
-pub const POST_CREATION_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
-    fetch_timeout_ms: 25_000,
-    csrf_timeout_ms: 8_000,
-    retry_fetch_timeout_ms: 0,
-    js_hard_cap_ms: 34_000,
-    rust_ipc_timeout_secs: 40,
+pub use crate::net::network_history::{
+    compute_bridge_timeouts_spec as compute_bridge_timeouts, BridgeTimeoutSpec,
+    AI_SUMMARY_TIMEOUTS, POST_CREATION_TIMEOUTS,
 };
-
-// First-time Discourse AI summarization can take up to 35s to stream/generate server-side.
-// Invariants: js_hard_cap_ms (45s) > csrf_timeout_ms (8s) + fetch_timeout_ms (35s) = 43s,
-// and rust_ipc_timeout_secs (52s) >= js_hard_cap_ms (45s) + 5s.
-pub const AI_SUMMARY_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
-    fetch_timeout_ms: 35_000,
-    csrf_timeout_ms: 8_000,
-    retry_fetch_timeout_ms: 0,
-    js_hard_cap_ms: 45_000,
-    rust_ipc_timeout_secs: 52,
-};
-
-/// Authoritative timeout budget matrix across JS `fetch()` / `AbortSignal`, JS outer hard-cap,
-/// and Rust `native_call("evaluate", ..., timeout_secs)`.
-/// Invariant: `rust_ipc_timeout_secs * 1000 >= js_hard_cap_ms + 5_000` across ALL lanes!
-pub fn compute_bridge_timeouts(
-    is_read: bool,
-    is_background: bool,
-    is_timings: bool,
-) -> BridgeTimeoutSpec {
-    if is_timings {
-        return BridgeTimeoutSpec {
-            fetch_timeout_ms: 6_000,
-            csrf_timeout_ms: 5_000,
-            retry_fetch_timeout_ms: 5_000,
-            js_hard_cap_ms: 12_000,
-            rust_ipc_timeout_secs: 18,
-        };
-    }
-    match (is_read, is_background) {
-        (true, true) => BridgeTimeoutSpec {
-            fetch_timeout_ms: 9_000,
-            csrf_timeout_ms: 0,
-            retry_fetch_timeout_ms: 7_000,
-            js_hard_cap_ms: 11_000,
-            rust_ipc_timeout_secs: 17,
-        },
-        (false, true) => BridgeTimeoutSpec {
-            fetch_timeout_ms: 10_000,
-            csrf_timeout_ms: 6_000,
-            retry_fetch_timeout_ms: 8_000,
-            js_hard_cap_ms: 17_000,
-            rust_ipc_timeout_secs: 23,
-        },
-        (true, false) => BridgeTimeoutSpec {
-            fetch_timeout_ms: 12_000,
-            csrf_timeout_ms: 0,
-            retry_fetch_timeout_ms: 10_000,
-            js_hard_cap_ms: 22_000,
-            rust_ipc_timeout_secs: 28,
-        },
-        (false, false) => BridgeTimeoutSpec {
-            fetch_timeout_ms: 15_000,
-            csrf_timeout_ms: 8_000,
-            retry_fetch_timeout_ms: 12_000,
-            js_hard_cap_ms: 30_000,
-            rust_ipc_timeout_secs: 36,
-        },
-    }
-}
 
 pub const BG_READ_WAVE_DEDUP_WINDOW: Duration = Duration::from_secs(5);
 pub const BG_WRITE_ESCALATE_THRESHOLD: u32 = 2;
@@ -98,15 +25,37 @@ pub const BG_READ_WAVE_ESCALATE_THRESHOLD: u32 = 3;
 /// Stale reset window for `BackgroundChallengeTracker` (30 minutes, matching mobile/unified core).
 pub const BG_CHALLENGE_STALE_RESET_WINDOW: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BackgroundChallengeTracker {
-    pub(super) read_waves: u32,
-    pub(super) last_read_wave_at: Option<Instant>,
-    pub(super) consecutive_write_hits: u32,
-    pub(super) last_hit_at: Option<Instant>,
+    clock: MonotonicMsClock,
+    inner: Arc<StdMutex<crate::net::challenge_classify::BackgroundChallengeTrackerState>>,
+}
+
+impl Default for BackgroundChallengeTracker {
+    fn default() -> Self {
+        Self {
+            clock: MonotonicMsClock::default(),
+            inner: Arc::new(StdMutex::new(
+                crate::net::challenge_classify::BackgroundChallengeTrackerState::new(
+                    BG_CHALLENGE_STALE_RESET_WINDOW.as_millis() as i64,
+                    BG_READ_WAVE_DEDUP_WINDOW.as_millis() as i64,
+                    false,
+                ),
+            )),
+        }
+    }
 }
 
 impl BackgroundChallengeTracker {
+    pub(crate) fn from_shared(
+        inner: Arc<StdMutex<crate::net::challenge_classify::BackgroundChallengeTrackerState>>,
+    ) -> Self {
+        Self {
+            clock: MonotonicMsClock::anchored_to_epoch(),
+            inner,
+        }
+    }
+
     /// Records a background CF challenge and returns `true` when silent/proactive verification should trigger.
     pub fn note_background_challenge(&mut self, is_write: bool, now: Instant) -> bool {
         self.note_background_challenge_classified(is_write, true, false, now)
@@ -124,10 +73,8 @@ impl BackgroundChallengeTracker {
         self.note_background_challenge_classified(is_write, has_healthy_incumbent, false, now)
     }
 
-    /// Full classified variant aligned with `BackgroundChallengeTrackerState`:
-    /// - resets stale counters after `BG_CHALLENGE_STALE_RESET_WINDOW` (30m)
-    /// - isolates telemetry polls (`/message-bus/`, `/topics/timings`) so they NEVER escalate,
-    ///   NEVER increment `consecutive_write_hits` / `read_waves`, and NEVER poison `cf_clearance`.
+    /// Delegates to canonical `net::challenge_classify::BackgroundChallengeTrackerState`.
+    /// Telemetry polls (`/message-bus/`, `/topics/timings`) are isolated from write/read escalation.
     pub fn note_background_challenge_classified(
         &mut self,
         is_write: bool,
@@ -135,73 +82,45 @@ impl BackgroundChallengeTracker {
         is_telemetry_poll: bool,
         now: Instant,
     ) -> bool {
-        if self
-            .last_hit_at
-            .is_some_and(|prev| now.saturating_duration_since(prev) > BG_CHALLENGE_STALE_RESET_WINDOW)
-        {
-            self.reset();
-        }
+        let now_ms = self.clock.to_ms(now);
+        let mut inner = self.inner.lock().unwrap();
         if is_telemetry_poll {
+            let _ = inner.on_background_challenge(
+                is_write,
+                has_healthy_incumbent,
+                now_ms,
+                true,
+            );
             return false;
         }
-        self.last_hit_at = Some(now);
-        if is_write {
-            self.consecutive_write_hits = self.consecutive_write_hits.saturating_add(1);
-        } else {
-            let is_new_wave = self
-                .last_read_wave_at
-                .map(|prev| now.saturating_duration_since(prev) >= BG_READ_WAVE_DEDUP_WINDOW)
-                .unwrap_or(true);
-            if is_new_wave {
-                self.last_read_wave_at = Some(now);
-                self.read_waves = self.read_waves.saturating_add(1);
-            }
-        }
-        let write_threshold = if has_healthy_incumbent {
-            BG_WRITE_ESCALATE_THRESHOLD
-        } else {
-            1
-        };
-        let read_threshold = if has_healthy_incumbent {
-            BG_READ_WAVE_ESCALATE_THRESHOLD
-        } else {
-            2
-        };
-        self.consecutive_write_hits >= write_threshold || self.read_waves >= read_threshold
+        let decision = inner.on_background_challenge(
+            is_write,
+            has_healthy_incumbent,
+            now_ms,
+            false,
+        );
+        decision.invalidate_clearance || decision.request_prewarm
     }
 
     pub fn note_healthy_response(&mut self, is_write: bool) {
-        if is_write {
-            self.consecutive_write_hits = 0;
-            if self.read_waves == 0 {
-                self.last_hit_at = None;
-            }
-        } else {
-            self.read_waves = 0;
-            self.last_read_wave_at = None;
-            if self.consecutive_write_hits == 0 {
-                self.last_hit_at = None;
-            }
-        }
+        self.inner.lock().unwrap().note_healthy_response(is_write);
     }
 
     pub fn has_unresolved_write_challenges(&self) -> bool {
-        self.consecutive_write_hits > 0
+        self.inner.lock().unwrap().consecutive_write_hits > 0
     }
 
     pub fn consecutive_write_hits(&self) -> u32 {
-        self.consecutive_write_hits
+        self.inner.lock().unwrap().consecutive_write_hits.max(0) as u32
     }
 
     pub fn read_waves(&self) -> u32 {
-        self.read_waves
+        self.inner.lock().unwrap().read_waves.max(0) as u32
     }
 
     pub fn reset(&mut self) {
-        self.read_waves = 0;
-        self.last_read_wave_at = None;
-        self.consecutive_write_hits = 0;
-        self.last_hit_at = None;
+        self.clock.reset();
+        self.inner.lock().unwrap().reset();
     }
 }
 
@@ -291,9 +210,7 @@ impl CsrfFailureCooldown {
 /// Logout (`DELETE /session/...`) and ephemeral key self-revocation (`POST /user-api-key/revoke`)
 /// must NEVER trigger 401/403 session self-heal loops on the current user session.
 pub fn is_logout_exempt_from_session_recovery(method: &str, url: &str) -> bool {
-    let lower_url = url.to_ascii_lowercase();
-    (method.eq_ignore_ascii_case("DELETE") && lower_url.contains("/session/"))
-        || (method.eq_ignore_ascii_case("POST") && lower_url.contains("/user-api-key/revoke"))
+    crate::net::network_history::is_logout_exempt_from_session_recovery(method, url)
 }
 
 /// Zero-resident idle near-expiry silent refresh:
@@ -303,20 +220,21 @@ pub fn should_trigger_near_expiry_silent_refresh(
     active_fg_requests: usize,
     is_verifying: bool,
 ) -> bool {
-    if active_fg_requests > 0 || is_verifying {
-        return false;
-    }
-    incumbent_age_secs
-        .map(|age| age >= CF_NEAR_EXPIRY_SILENT_REFRESH_SECS)
-        .unwrap_or(false)
+    crate::net::network_history::should_trigger_near_expiry_silent_refresh(
+        incumbent_age_secs.map(|s| s.min(i64::MAX as u64) as i64),
+        active_fg_requests.min(i32::MAX as usize) as i32,
+        is_verifying,
+    )
 }
 
 // ============================================================================
-// Mobile persistent `apiWebView` transport recycle coalescing (1:1 Android `ApiWebViewRecyclePolicy`)
+// Mobile persistent `apiWebView` transport recycle coalescing (delegates to canonical `net::network_history`)
 // ============================================================================
 
-pub const LONG_PAUSE_RECYCLE_THRESHOLD_MS: u64 = 300_000;
-pub const SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: u64 = 5_000;
+pub const LONG_PAUSE_RECYCLE_THRESHOLD_MS: u64 =
+    crate::unified_net_guard::LONG_PAUSE_RECYCLE_THRESHOLD_MS as u64;
+pub const SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: u64 =
+    crate::unified_net_guard::SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS as u64;
 
 pub fn build_api_webview_route_signature(
     ech_active: bool,
@@ -324,9 +242,11 @@ pub fn build_api_webview_route_signature(
     ech_bridge_port: u16,
     network_signature: &str,
 ) -> String {
-    format!(
-        "ech={ech_active}:port={ech_listen_port}:bridge={ech_bridge_port}:net={}",
-        network_signature.trim()
+    crate::net::network_history::build_api_webview_route_signature(
+        ech_active,
+        ech_listen_port as i32,
+        ech_bridge_port as i32,
+        network_signature,
     )
 }
 
@@ -336,18 +256,12 @@ pub fn should_arm_long_resume_recycle(
     last_rebuild_at_ms: u64,
     now_ms: u64,
 ) -> bool {
-    if paused_ms < LONG_PAUSE_RECYCLE_THRESHOLD_MS {
-        return false;
-    }
-    if last_rebuild_at_ms > 0 {
-        if paused_at_ms > 0 && last_rebuild_at_ms >= paused_at_ms {
-            return false;
-        }
-        if now_ms.saturating_sub(last_rebuild_at_ms) < SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS {
-            return false;
-        }
-    }
-    true
+    crate::net::network_history::should_arm_long_resume_recycle(
+        paused_at_ms.min(i64::MAX as u64) as i64,
+        paused_ms.min(i64::MAX as u64) as i64,
+        last_rebuild_at_ms.min(i64::MAX as u64) as i64,
+        now_ms.min(i64::MAX as u64) as i64,
+    )
 }
 
 pub fn should_skip_redundant_network_recycle(
@@ -358,17 +272,12 @@ pub fn should_skip_redundant_network_recycle(
     last_rebuild_at_ms: u64,
     now_ms: u64,
 ) -> bool {
-    if reason != "network_changed_recycle" && reason != "long_resume_recycle" {
-        return false;
-    }
-    if !has_ready_healthy_webview {
-        return false;
-    }
-    if current_route_signature.trim().is_empty()
-        || current_route_signature != last_built_route_signature
-    {
-        return false;
-    }
-    last_rebuild_at_ms > 0
-        && now_ms.saturating_sub(last_rebuild_at_ms) < SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS
+    crate::net::network_history::should_skip_redundant_network_recycle(
+        reason,
+        has_ready_healthy_webview,
+        current_route_signature,
+        last_built_route_signature,
+        last_rebuild_at_ms.min(i64::MAX as u64) as i64,
+        now_ms.min(i64::MAX as u64) as i64,
+    )
 }

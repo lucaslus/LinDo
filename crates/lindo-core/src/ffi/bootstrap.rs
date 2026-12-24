@@ -115,7 +115,7 @@ pub extern "C" fn lindo_core_start(
         register_tokio_handle(rt_handle);
 
         let initial_state = load_or_migrate_state();
-        let engine = BridgeEngine::new(initial_state);
+        let engine = BridgeEngine::new_for_app(initial_state);
         let app_version = cstr_to_string(app_version_utf8)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());

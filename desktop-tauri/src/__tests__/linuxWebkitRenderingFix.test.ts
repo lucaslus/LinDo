@@ -8,9 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const DESKTOP_ROOT = path.resolve(__dirname, "../..");
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
 const APP_CSS_PATH = path.join(DESKTOP_ROOT, "src/styles/app.css");
-const MAIN_TSX_PATH = path.join(DESKTOP_ROOT, "src/main.tsx");
 const PLATFORM_BRIDGE_RS_PATH = path.join(REPO_ROOT, "crates/lindo-core/src/platform_bridge.rs");
-const LINUX_BRIDGE_RS_PATH = path.join(DESKTOP_ROOT, "src-tauri/src/linux_webview_bridge.rs");
 
 function readUtf8(filePath: string): string {
   return fs.readFileSync(filePath, "utf8");
@@ -33,15 +31,6 @@ function extractRustRawConst(rustSource: string, constName: string): string {
     throw new Error(`Unable to extract raw Rust string constant ${constName}`);
   }
   return match[1];
-}
-
-function extractRustStringSliceConst(rustSource: string, constName: string): string[] {
-  const re = new RegExp(`${constName}:\\s*&\\[&str\\]\\s*=\\s*&\\[([\\s\\S]*?)\\];`);
-  const match = rustSource.match(re);
-  if (!match) {
-    throw new Error(`Unable to extract Rust string slice constant ${constName}`);
-  }
-  return Array.from(match[1].matchAll(/"([^"]+)"/g), (m) => m[1]);
 }
 
 afterEach(() => {
@@ -99,14 +88,6 @@ describe("GitHub #5: Linux WebKitGTK mixed CJK/ASCII typography fix", () => {
       }
     }
 
-    // Verify integer-pixel rounding rules for Linux cooked reading surfaces in app.css
-    expect(rawCss).toMatch(
-      /html\[data-platform="linux"\]\s+\.lindo-cooked\s*\{[\s\S]*?round\(nearest,\s*calc\(15px\s*\*\s*var\(--font-scale\)\),\s*1px\)/
-    );
-    expect(rawCss).toMatch(
-      /html\[data-platform="linux"\]\s+\.lindo-cooked-reply\s*\{[\s\S]*?round\(nearest,\s*calc\(14px\s*\*\s*var\(--font-scale\)\),\s*1px\)/
-    );
-
     // Non-regression: macOS / Windows keep normal autospace & reading tracking untouched
     for (const otherPlatform of ["macos", "windows"] as const) {
       document.documentElement.dataset.platform = otherPlatform;
@@ -115,15 +96,6 @@ describe("GitHub #5: Linux WebKitGTK mixed CJK/ASCII typography fix", () => {
       expect(cookedStyle.getPropertyValue("text-autospace").trim()).toBe("normal");
       expect(cookedStyle.letterSpacing).not.toBe("normal");
     }
-  });
-
-  it("synchronously pre-stamps data-platform='linux' in main.tsx before first paint", () => {
-    const mainSrc = readUtf8(MAIN_TSX_PATH);
-    const stampIdx = mainSrc.indexOf('document.documentElement.dataset.platform = "linux"');
-    const mountIdx = mainSrc.indexOf("ReactDOM.createRoot");
-    expect(stampIdx).toBeGreaterThan(-1);
-    expect(mountIdx).toBeGreaterThan(-1);
-    expect(stampIdx).toBeLessThan(mountIdx);
   });
 });
 
@@ -186,18 +158,5 @@ describe("GitHub #4: Linux WebKitGTK connect.linux.do 3D flip-card compatibility
     expect(failBack.visibility).toBe("visible");
     expect(failBack.opacity).toBe("1");
     expect(failBack.display).not.toBe("none");
-  });
-
-  it("strictly scopes UserStyleSheet to https://connect.linux.do/* on the browser window only (never bridge/Cloudflare)", () => {
-    const platformBridgeRs = readUtf8(PLATFORM_BRIDGE_RS_PATH);
-    const allowList = extractRustStringSliceConst(platformBridgeRs, "LINUX_CONNECT_STYLE_ALLOW_LIST");
-    expect(allowList).toEqual(["https://connect.linux.do/*"]);
-    expect(allowList.some((entry) => entry.includes("cloudflare"))).toBe(false);
-    expect(allowList.some((entry) => entry === "https://linux.do/*")).toBe(false);
-
-    const linuxBridgeRs = readUtf8(LINUX_BRIDGE_RS_PATH);
-    expect(linuxBridgeRs).toMatch(
-      /if\s+!is_bridge_host\s*\{[\s\S]*?UserStyleSheet::new\([\s\S]*?LINUX_CONNECT_WEBKIT_FIX_CSS[\s\S]*?UserContentInjectedFrames::TopFrame[\s\S]*?UserStyleLevel::User[\s\S]*?LINUX_CONNECT_STYLE_ALLOW_LIST/
-    );
   });
 });

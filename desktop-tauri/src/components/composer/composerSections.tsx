@@ -22,7 +22,7 @@ LinDoIcons,
 resolveOfficialCategoryVisual,
 resolveOfficialTagVisual,
 } from "../LinDoIcons";
-import { AvatarWithFlair } from "../SecondaryScreens";
+import { AvatarWithFlair } from "../../screens/sharedUi";
 
 
 export interface ComposerModalProps {

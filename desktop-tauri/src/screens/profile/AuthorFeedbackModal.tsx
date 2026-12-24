@@ -16,7 +16,8 @@ import React,{ useEffect, useRef, useState } from "react";
 import {
 LinDoIcons
 } from "../../components/LinDoIcons";
-import { LINDO_AUTHOR_USERNAME, sendPrivateMessage, uploadMediaToSite } from "../../lib/api";
+import { LINDO_AUTHOR_USERNAME, sendPrivateMessage } from "../../lib/chat/api";
+import { uploadMediaToSite } from "../../lib/bootstrap";
 import {
 buildUploadPlaceholder,
 fileToPreparedUpload,

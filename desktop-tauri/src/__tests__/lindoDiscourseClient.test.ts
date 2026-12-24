@@ -1,15 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { LindoDiscourseClient } from "../lib/LindoDiscourseClient";
-import {
-  SiteError,
-  currentRecoveryEpoch,
-  deleteCloudDraft,
-  fetchCloudDrafts,
-  fetchPostRawMarkdown,
-  fetchReadHistoryTopics,
-  markManualRetryIntent,
-} from "../lib/api";
+import { SiteError, currentRecoveryEpoch, markManualRetryIntent } from "../lib/session/desktopSessionContext";
+import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
+import { fetchPostRawMarkdown } from "../lib/posts/api";
+import { fetchReadHistoryTopics } from "../lib/topics/api";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

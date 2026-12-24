@@ -934,6 +934,7 @@ pub fn step_topic_read(
         "fetch_post_replies" => step_fetch_post_replies(params, http),
         "fetch_nested_topic_tree" => step_fetch_nested_topic_tree(params, http),
         "fetch_nested_topic_children" => step_fetch_nested_topic_children(params, http),
+        "fetch_direct_link_preview" => step_fetch_direct_link_preview(scope, params, http),
         "fetch_post_revisions" => step_fetch_post_revisions(params, http),
         "fetch_reaction_users" => step_fetch_reaction_users(params, http),
         "fetch_poll_voters" => step_fetch_poll_voters(params, http),
@@ -1493,25 +1494,28 @@ fn step_fetch_posts_by_ids(
         return DiscourseStepOutput::Error { error: err };
     };
     let (badges_by_id, user_badges_by_post, user_badges_by_user) = build_badge_lookup_maps(&root);
-    let posts: Vec<Value> = root
+    let Some(arr) = root
         .get("post_stream")
         .and_then(|ps| ps.get("posts"))
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|p| {
-                    parse_post_json(
-                        p,
-                        &badges_by_id,
-                        &user_badges_by_post,
-                        &user_badges_by_user,
-                        last_read,
-                        topic_owner,
-                    )
-                })
-                .collect()
+    else {
+        let mut err = DiscourseError::from_http(resp.status, &resp.body, false, false, "楼层数据格式无效");
+        err.code = "invalid_payload".to_string();
+        return DiscourseStepOutput::Error { error: err };
+    };
+    let posts: Vec<Value> = arr
+        .iter()
+        .map(|p| {
+            parse_post_json(
+                p,
+                &badges_by_id,
+                &user_badges_by_post,
+                &user_badges_by_user,
+                last_read,
+                topic_owner,
+            )
         })
-        .unwrap_or_default();
+        .collect();
     DiscourseStepOutput::Done {
         data: json!({ "posts": posts }),
     }
@@ -2242,6 +2246,27 @@ fn parse_nested_node(
     post
 }
 
+fn normalize_reaction_list_value(raw: Option<&Value>) -> Vec<String> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in arr {
+        let Some(name) = item
+            .as_str()
+            .map(|s| s.trim().trim_matches(':'))
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 fn step_fetch_nested_topic_tree(
     params: &Value,
     http: Option<&HttpResponseInput>,
@@ -2287,33 +2312,334 @@ fn step_fetch_nested_topic_tree(
         return DiscourseStepOutput::Error { error: err };
     };
     let topic_meta = root.get("topic").filter(|v| v.is_object()).unwrap_or(&root);
-    let last_read = topic_meta.get("last_read_post_number").and_then(Value::as_i64);
-    let topic_owner = topic_meta
+    let last_read = root
+        .get("last_read_post_number")
+        .and_then(Value::as_i64)
+        .or_else(|| topic_meta.get("last_read_post_number").and_then(Value::as_i64));
+    let topic_owner = root
         .get("details")
         .and_then(|d| d.get("created_by"))
         .and_then(|cb| cb.get("username"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .or_else(|| {
+            topic_meta
+                .get("details")
+                .and_then(|d| d.get("created_by"))
+                .and_then(|cb| cb.get("username"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            root.get("op_post")
+                .and_then(|p| p.get("username"))
+                .and_then(Value::as_str)
+        });
     let (b, ub, uu) = build_badge_lookup_maps(&root);
-    let op_post = root
-        .get("op_post")
-        .filter(|v| v.is_object())
-        .map(|p| parse_nested_node(p, &b, &ub, &uu, last_read, topic_owner, 0));
-    let roots: Vec<Value> = root
-        .get("roots")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|r| parse_nested_node(r, &b, &ub, &uu, last_read, topic_owner, 0))
-                .collect()
+    let is_nested = root.get("roots").and_then(Value::as_array).is_some()
+        || root.get("op_post").is_some_and(Value::is_object);
+
+    let (op_post, roots, flat_posts, stream_ids) = if is_nested {
+        let op = root
+            .get("op_post")
+            .filter(|v| v.is_object())
+            .map(|p| parse_nested_node(p, &b, &ub, &uu, last_read, topic_owner, 0));
+        let roots_vec: Vec<Value> = root
+            .get("roots")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|r| parse_nested_node(r, &b, &ub, &uu, last_read, topic_owner, 0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (op, roots_vec, Vec::new(), Vec::new())
+    } else {
+        let mut parsed: Vec<Value> = root
+            .get("post_stream")
+            .and_then(|ps| ps.get("posts"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|v| v.is_object())
+                    .map(|p| parse_post_json(p, &b, &ub, &uu, last_read, topic_owner))
+                    .collect()
+            })
+            .unwrap_or_default();
+        parsed.sort_by_key(|p| p.get("postNumber").and_then(Value::as_i64).unwrap_or(0));
+        let op = parsed
+            .iter()
+            .find(|p| p.get("postNumber").and_then(Value::as_i64) == Some(1))
+            .cloned();
+        let rest: Vec<Value> = parsed
+            .into_iter()
+            .filter(|p| p.get("postNumber").and_then(Value::as_i64) != Some(1))
+            .collect();
+        let stream: Vec<i64> = root
+            .get("post_stream")
+            .and_then(|ps| ps.get("stream"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_i64)
+                    .filter(|&id| id > 0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        (op, Vec::new(), rest, stream)
+    };
+
+    let title = topic_meta
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            root.get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         })
         .unwrap_or_default();
+    let category_id = topic_meta
+        .get("category_id")
+        .and_then(Value::as_i64)
+        .or_else(|| root.get("category_id").and_then(Value::as_i64))
+        .filter(|&v| v > 0);
+    let category_name = topic_meta
+        .get("category_name")
+        .and_then(Value::as_str)
+        .or_else(|| root.get("category_name").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tags = parse_tags_array(topic_meta.get("tags").or_else(|| root.get("tags")));
+    let posts_count = topic_meta
+        .get("posts_count")
+        .and_then(Value::as_i64)
+        .or_else(|| root.get("posts_count").and_then(Value::as_i64))
+        .or_else(|| {
+            op_post
+                .as_ref()
+                .and_then(|p| p.get("replyCount"))
+                .and_then(Value::as_i64)
+        })
+        .filter(|&v| v > 0)
+        .unwrap_or(1);
+    let highest_post_number = topic_meta
+        .get("highest_post_number")
+        .and_then(Value::as_i64)
+        .or_else(|| root.get("highest_post_number").and_then(Value::as_i64))
+        .filter(|&v| v > 0)
+        .unwrap_or(posts_count);
+    let views = root
+        .get("views")
+        .and_then(Value::as_i64)
+        .or_else(|| topic_meta.get("views").and_then(Value::as_i64))
+        .filter(|&v| v > 0);
+    let bookmarked = topic_meta
+        .get("bookmarked")
+        .and_then(Value::as_bool)
+        .or_else(|| root.get("bookmarked").and_then(Value::as_bool))
+        .or_else(|| {
+            op_post
+                .as_ref()
+                .and_then(|p| p.get("bookmarked"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    let bookmark_id = topic_meta
+        .get("bookmark_id")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0)
+        .or_else(|| root.get("bookmark_id").and_then(Value::as_i64).filter(|&v| v > 0))
+        .or_else(|| {
+            op_post
+                .as_ref()
+                .and_then(|p| p.get("bookmarkId"))
+                .and_then(Value::as_i64)
+                .filter(|&v| v > 0)
+        });
+    let mut valid_reactions = normalize_reaction_list_value(
+        topic_meta
+            .get("valid_reactions")
+            .or_else(|| root.get("valid_reactions")),
+    );
+    if valid_reactions.is_empty() {
+        if let Some(arr) = op_post
+            .as_ref()
+            .and_then(|p| p.get("reactions"))
+            .and_then(Value::as_array)
+        {
+            let ids: Vec<Value> = arr
+                .iter()
+                .filter_map(|r| r.get("id").cloned())
+                .collect();
+            valid_reactions = normalize_reaction_list_value(Some(&Value::Array(ids)));
+        }
+    }
+    let op_username = op_post
+        .as_ref()
+        .and_then(|p| p.get("username"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| topic_owner.map(str::trim).filter(|s| !s.is_empty()));
+
     DiscourseStepOutput::Done {
         data: json!({
+            "kind": if is_nested { "nested" } else { "flat" },
+            "meta": {
+                "title": title,
+                "categoryId": category_id,
+                "categoryName": category_name,
+                "tags": tags,
+                "postsCount": posts_count,
+                "highestPostNumber": highest_post_number,
+                "views": views,
+                "bookmarked": bookmarked,
+                "bookmarkId": bookmark_id,
+                "validReactions": valid_reactions,
+                "opUsername": op_username,
+                "lastReadPostNumber": last_read,
+            },
             "opPost": op_post,
             "roots": roots,
+            "posts": flat_posts,
+            "streamIds": stream_ids,
             "hasMoreRoots": root.get("has_more_roots").and_then(Value::as_bool).unwrap_or(false),
             "page": root.get("page").and_then(Value::as_i64).unwrap_or(page),
-            "rawRoot": root,
+        }),
+    }
+}
+
+fn step_fetch_direct_link_preview(
+    scope: Option<&str>,
+    params: &Value,
+    http: Option<&HttpResponseInput>,
+) -> DiscourseStepOutput {
+    let topic_id = params.get("topicId").and_then(Value::as_i64).unwrap_or(0);
+    if topic_id <= 0 {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_params("无效的话题 ID"),
+        };
+    }
+    let post_number = params
+        .get("postNumber")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 1 && v != 999_999);
+    let Some(resp) = http else {
+        let url = match post_number {
+            Some(floor) => format!("{LINUX_DO_ORIGIN}/t/{topic_id}/{floor}.json"),
+            None => format!("{LINUX_DO_ORIGIN}/t/{topic_id}.json"),
+        };
+        return DiscourseStepOutput::Http {
+            request: HttpRequestSpec::get(url, "fetch_direct_link_preview").with_background(true),
+            next_state: json!({ "stage": "done" }),
+        };
+    };
+    if resp.is_challenge || resp.is_unauthenticated || !(200..300).contains(&resp.status) {
+        return DiscourseStepOutput::Done {
+            data: json!({ "preview": Value::Null }),
+        };
+    }
+    let Ok(root) = serde_json::from_str::<Value>(resp.body.trim()) else {
+        return DiscourseStepOutput::Done {
+            data: json!({ "preview": Value::Null }),
+        };
+    };
+    let raw_title = root
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| root.get("fancy_title").and_then(Value::as_str))
+        .unwrap_or_default();
+    let title = decode_html_snippet(raw_title);
+    if title.is_empty() {
+        return DiscourseStepOutput::Done {
+            data: json!({ "preview": Value::Null }),
+        };
+    }
+    let posts = root
+        .get("post_stream")
+        .and_then(|ps| ps.get("posts"))
+        .and_then(Value::as_array);
+    let chosen_post = posts.and_then(|arr| {
+        post_number
+            .and_then(|f| arr.iter().find(|p| p.get("post_number").and_then(Value::as_i64) == Some(f)))
+            .or_else(|| arr.iter().find(|p| p.get("post_number").and_then(Value::as_i64) == Some(1)))
+            .or_else(|| arr.first())
+    });
+    let created_by = root.get("details").and_then(|d| d.get("created_by"));
+    let chosen_num = chosen_post
+        .and_then(|p| p.get("post_number"))
+        .and_then(Value::as_i64)
+        .unwrap_or(1);
+    let blurb: String = decode_html_snippet(
+        chosen_post
+            .and_then(|p| p.get("cooked"))
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
+    .chars()
+    .take(220)
+    .collect();
+    let username = chosen_post
+        .and_then(|p| p.get("username"))
+        .and_then(Value::as_str)
+        .or_else(|| created_by.and_then(|u| u.get("username")).and_then(Value::as_str))
+        .unwrap_or_default();
+    let avatar_template = chosen_post
+        .and_then(|p| p.get("avatar_template"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            created_by
+                .and_then(|u| u.get("avatar_template"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default();
+    let created_at = chosen_post
+        .and_then(|p| p.get("created_at"))
+        .and_then(Value::as_str)
+        .or_else(|| root.get("created_at").and_then(Value::as_str))
+        .unwrap_or_default();
+    let like_count = chosen_post
+        .and_then(|p| {
+            p.get("like_count")
+                .and_then(Value::as_i64)
+                .filter(|&v| v > 0)
+                .or_else(|| {
+                    p.get("actions_summary")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|a| a.get("id").and_then(Value::as_i64) == Some(2))
+                                .and_then(|a| a.get("count"))
+                                .and_then(Value::as_i64)
+                        })
+                        .filter(|&v| v > 0)
+                })
+        })
+        .unwrap_or(0);
+    let cat_id = root
+        .get("category_id")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0);
+    let (cat_name, cat_color, _) = resolve_optional_category_meta_fields(scope, cat_id);
+    DiscourseStepOutput::Done {
+        data: json!({
+            "preview": {
+                "topicId": topic_id,
+                "postNumber": chosen_num,
+                "visited": root.get("last_read_post_number").and_then(Value::as_i64).unwrap_or(0) > 0,
+                "title": title,
+                "blurb": blurb,
+                "username": username,
+                "avatarTemplate": avatar_template,
+                "createdAt": created_at,
+                "categoryId": cat_id,
+                "categoryName": cat_name,
+                "categoryColorHex": cat_color,
+                "likeCount": like_count,
+                "postsCount": root.get("posts_count").and_then(Value::as_i64).unwrap_or(1).max(1),
+            }
         }),
     }
 }

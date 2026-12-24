@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -47,6 +51,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 private const val CHAT_VERIFY_URL = "https://linux.do/challenge#lindo-verify"
 
@@ -788,7 +793,7 @@ private fun ChatNoticeBanner(
 @Composable
 private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: LazyListState, obscured: Boolean) {
     val state = timeline.state
-    if (isAndroidRuntime && !androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) return
+    if (isDalvikRuntime && !androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) return
     val id = timeline.id
     val scope = state.readScope ?: rememberCoroutineScope()
     val latest = timeline.messages.lastOrNull()?.id ?: return

@@ -5,9 +5,9 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { MainTabKey } from '../core/model/LinuxDoModels';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { DEFAULT_NAV_ORDER, NavigationItemKey } from '../ui/CommunityCustomization';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from './LinDoIcon';
 import { AppIconArtworkKey, LinDoIconArtworkView } from '../ui/LinDoAppIcon';
-import { DOCK_BOTTOM_GAP_VP, FLAT_DOCK_HEIGHT_VP, FLOATING_DOCK_HEIGHT_VP, FLOATING_DOCK_TOP_GAP_VP } from '../state/AppState';
+import { DOCK_BOTTOM_GAP_VP, FLAT_DOCK_HEIGHT_VP, FLOATING_DOCK_HEIGHT_VP, FLOATING_DOCK_TOP_GAP_VP } from '../ui/layout/LayoutMetrics';
 
 @Component
 struct BottomNavSlot {

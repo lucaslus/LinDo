@@ -1,9 +1,9 @@
 package do_.linux.lindo
 
 import android.content.SharedPreferences
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.GeneralSecurityException

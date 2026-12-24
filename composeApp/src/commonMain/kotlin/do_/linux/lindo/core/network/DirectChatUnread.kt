@@ -131,10 +131,45 @@ private fun parseChatMessage(row: JsonObject, channel: Int): ChatMessage? {
         row.string("created_at"), user?.avatar(), quote, files)
 }
 
+private fun parseTypedChatMessage(row: JsonObject): ChatMessage? {
+    val id = (row["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return null
+    val quote = (row["quote"] as? JsonObject)?.let { q ->
+        val qid = (q["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return@let null
+        ChatQuote(qid, q.string("author").ifBlank { "原消息" }, q.string("text").ifBlank { "查看原消息" })
+    }
+    val files = (row["attachments"] as? JsonArray)?.mapNotNull { elem ->
+        val a = elem as? JsonObject ?: return@mapNotNull null
+        val aid = (a["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return@mapNotNull null
+        val url = a.string("url").takeIf(String::isNotBlank) ?: return@mapNotNull null
+        ChatAttachment(
+            id = aid,
+            name = a.string("name").ifBlank { "附件" },
+            url = url,
+            thumbnailUrl = a.string("thumbnailUrl").takeIf(String::isNotBlank),
+            isImageHint = (a["isImage"] as? JsonPrimitive)?.booleanOrNull == true
+        )
+    }.orEmpty()
+    return ChatMessage(
+        id = id,
+        author = row.string("author").ifBlank { "系统" },
+        text = row.string("text"),
+        date = row.string("date"),
+        avatar = row.string("avatar").takeIf(String::isNotBlank),
+        quote = quote,
+        attachments = files
+    )
+}
+
 internal fun parseChatMessages(root: JsonObject, channel: Int): List<ChatMessage> {
     val messages = root["messages"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-    return messages.mapNotNull { (it as? JsonObject)?.let { row -> parseChatMessage(row, channel) } }
-        .distinctBy { it.id }.sortedBy { it.id }
+    val isTyped = messages.any { elem ->
+        val obj = elem as? JsonObject ?: return@any false
+        "author" in obj || "text" in obj
+    }
+    return messages.mapNotNull { elem ->
+        val row = elem as? JsonObject ?: return@mapNotNull null
+        if (isTyped) parseTypedChatMessage(row) else parseChatMessage(row, channel)
+    }.distinctBy { it.id }.sortedBy { it.id }
 }
 
 internal val communityOptionLabels = mapOf(
@@ -151,6 +186,71 @@ internal fun communityOptions(source: JsonObject?): Map<String, Int> = buildMap 
 }
 
 internal fun parseDirectChatSnapshot(root: JsonObject, userId: Int): DirectChatSnapshot? {
+    if ("directMessageChannels" in root || "channelTracking" in root) {
+        if ((root["hasDirectMessageChannels"] as? JsonPrimitive)?.booleanOrNull == false ||
+            (root["hasChannelTracking"] as? JsonPrimitive)?.booleanOrNull == false
+        ) return null
+        val channels = root["directMessageChannels"] as? JsonArray ?: return null
+        val tracking = root["channelTracking"] as? JsonObject ?: return null
+        val ids = root["messageBusLastIds"] as? JsonObject
+        fun typedCursor(obj: JsonObject?, name: String) =
+            (obj?.get(name) as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 } ?: -1L
+        val cursors = mutableMapOf(
+            "/chat/new-channel" to typedCursor(ids, "newChannel"),
+            "/chat/user-tracking-state/$userId" to typedCursor(ids, "userTrackingState"),
+            "/chat/bulk-user-tracking-state/$userId" to typedCursor(ids, "bulkUserTrackingState"),
+            "/chat/user-channel-mute/$userId" to typedCursor(ids, "userChannelMute")
+        )
+        var unread = false
+        for (item in channels) {
+            val channel = item as? JsonObject ?: return null
+            val id = (channel["id"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: return null
+            if ((channel["muted"] as? JsonPrimitive)?.booleanOrNull == true) continue
+            val state = tracking[id.toString()] as? JsonObject ?: return null
+            val count = (state["unreadCount"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 } ?: return null
+            val watched = (state["watchedThreadsUnreadCount"] as? JsonPrimitive)?.intOrNull ?: 0
+            if (count > 0 || watched > 0) unread = true
+            cursors["/chat/$id/new-messages"] = typedCursor(channel, "cursor")
+        }
+        val rows = buildList {
+            fun appendTypedChannel(item: JsonElement, direct: Boolean) {
+                val channel = item as? JsonObject ?: return
+                val id = (channel["id"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: return
+                val muted = (channel["muted"] as? JsonPrimitive)?.booleanOrNull == true
+                val state = tracking[id.toString()] as? JsonObject
+                val threads = (state?.get("watchedThreadsUnreadCount") as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+                val count = ((state?.get("unreadCount") as? JsonPrimitive)?.intOrNull ?: 0) + threads
+                val people = (channel["members"] as? JsonArray)
+                    .orEmpty().filterIsInstance<JsonObject>()
+                    .filter { (it["id"] as? JsonPrimitive)?.intOrNull != userId }
+                val peer = people.singleOrNull()?.takeIf { direct }
+                val title = channel.string("title").trim().ifBlank {
+                    people.mapNotNull { it.string("username").takeIf(String::isNotBlank) }
+                        .joinToString("、").ifBlank { "会话 $id" }
+                }
+                val last = channel["lastMessage"] as? JsonObject
+                val preview = last?.string("preview").orEmpty().take(160).replace('\n', ' ').trim()
+                add(ChatChannel(
+                    id = id,
+                    title = title,
+                    direct = direct,
+                    unread = if (muted) 0 else count.coerceAtLeast(0),
+                    preview = preview,
+                    date = last?.string("createdAt").orEmpty(),
+                    muted = muted,
+                    lastId = (last?.get("id") as? JsonPrimitive)?.longOrNull,
+                    peer = peer?.string("username")?.takeIf(String::isNotBlank),
+                    avatar = peer?.string("avatarTemplate")?.takeIf(String::isNotBlank),
+                    threadUnread = if (muted) 0 else threads,
+                    cursor = typedCursor(channel, "cursor").takeIf { it >= 0 },
+                    memberRead = (channel["memberRead"] as? JsonPrimitive)?.longOrNull
+                ))
+            }
+            channels.forEach { appendTypedChannel(it, true) }
+            (root["publicChannels"] as? JsonArray)?.forEach { appendTypedChannel(it, false) }
+        }
+        return DirectChatSnapshot(unread, cursors, rows.distinctBy { it.id })
+    }
     val channels = root["direct_message_channels"] as? JsonArray ?: return null
     val tracking = (root["tracking"] as? JsonObject)?.get("channel_tracking") as? JsonObject ?: return null
     fun ids(obj: JsonObject?) = (obj?.get("meta") as? JsonObject)?.get("message_bus_last_ids") as? JsonObject

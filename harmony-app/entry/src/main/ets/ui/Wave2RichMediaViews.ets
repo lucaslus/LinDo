@@ -5,8 +5,8 @@ import { DiscourseClient } from '../core/network/DiscourseClient';
 import { CodeSyntaxHighlighter, MermaidPreviewModel } from '../core/render/CodeSyntaxHighlighter';
 import { ExternalUrlAssessment, ExternalUrlSafetyTier } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
-import { LinDoIcon } from './components/LinDoIcons';
+import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from './layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 class NotifLevelSpec {
   level: number;

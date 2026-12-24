@@ -34,10 +34,9 @@ impl EchRoutingMode {
     }
 
     pub fn from_pref(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ech_force_direct" | "force_direct" => EchRoutingMode::ForceDirect,
+        match crate::net::ech_routing::parse_ech_routing_mode(raw) {
             "system_default" => EchRoutingMode::SystemDefault,
-            "smart_auto" | "smart_bypass" | "ech_priority" | "direct_only" => EchRoutingMode::SmartAuto,
+            "smart_auto" => EchRoutingMode::SmartAuto,
             _ => EchRoutingMode::ForceDirect,
         }
     }
@@ -231,26 +230,11 @@ enum DnsClassification {
 }
 
 fn classify_system_dns(addresses: &[IpAddr]) -> DnsClassification {
-    if addresses.iter().any(|ip| matches!(ip, IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))) {
-        return DnsClassification::FakeIp;
-    }
-    if !addresses.is_empty() && addresses.iter().all(|ip| match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            (1..=223).contains(&a)
-                && !matches!((a, b, c),
-                    (10 | 127, _, _) | (100, 64..=127, _) | (169, 254, _) |
-                    (172, 16..=31, _) | (192, 168, _) | (192, 0, 0 | 2) |
-                    (192, 88, 99) | (198, 18 | 19, _) | (198, 51, 100) | (203, 0, 113))
-        }
-        IpAddr::V6(ip) => {
-            let octets = ip.octets();
-            (0x20..=0x3f).contains(&octets[0]) && !octets.starts_with(&[0x20, 0x01, 0x0d, 0xb8])
-        }
-    }) {
-        DnsClassification::Public
-    } else {
-        DnsClassification::Unknown
+    let as_strings: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    match crate::net::verify_coordinator::classify_system_dns_addresses(&as_strings) {
+        "FAKE_IP" => DnsClassification::FakeIp,
+        "PUBLIC" => DnsClassification::Public,
+        _ => DnsClassification::Unknown,
     }
 }
 
@@ -603,12 +587,7 @@ pub fn parse_http_proxy_addr(raw: &str) -> Option<SocketAddr> {
 }
 
 fn is_fake_or_tun_ip(ip_str: &str) -> bool {
-    let Ok(ip) = ip_str.parse::<Ipv4Addr>() else {
-        return false;
-    };
-    let oct = ip.octets();
-    // 198.18.0.0/15 FakeIP/benchmark TUN, 172.19.0.0/16 Clash TUN
-    (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) || (oct[0] == 172 && oct[1] == 19)
+    crate::net::verify_coordinator::is_fake_or_tun_ipv4(ip_str)
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -2316,32 +2295,4 @@ mod tests {
         }
         assert_eq!(unsafe { lindo_macos_test_dns_digest_safety() }, 0);
     }
-}
-
-#[cfg(all(test, target_os = "windows"))]
-#[test]
-#[ignore = "Run on an isolated Windows runner with scripts/windows-proxy-lab"]
-fn windows_loopback_webview() {
-    use std::process::Command;
-    let lab = std::path::PathBuf::from(std::env::var_os("LINDO_WIN_LAB").unwrap());
-    let env = NetEnv {
-        sys_proxy: true,
-        upstream_proxy: parse_upstream_proxy("127.0.0.1:10808"),
-        proxy_bypass: "localhost;127.*;10.*;192.168.*;<local>".to_string(),
-        ..Default::default()
-    };
-    let (cert, key) = lindo_ech::ca::generate_root_ca_pem().unwrap();
-    let port = lindo_ech::start_gateway_with_mode(
-        &cert, &key, 0, false, build_system_route_for_env(&env),
-    ).unwrap();
-    let mut failures = Vec::new();
-    for mode in [EchRoutingMode::SmartAuto, EchRoutingMode::SystemDefault] {
-        assert_eq!(decide_should_use_ech(mode, &env), (false, false));
-        lindo_ech::set_gateway_route_mode(build_system_route_for_env(&env));
-        let status = Command::new(lab.join("out/Lab.exe")).current_dir(&lab)
-            .arg(port.to_string()).arg(mode.as_str()).status().unwrap();
-        if !status.success() { failures.push(mode.as_str()); }
-    }
-    lindo_ech::stop_gateway();
-    assert!(failures.is_empty(), "failed modes: {failures:?}");
 }

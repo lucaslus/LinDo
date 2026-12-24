@@ -1,13 +1,13 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DesktopUpdateModal, DesktopUpdateNotice } from "../components/SecondaryScreens";
+import { DesktopUpdateModal, DesktopUpdateNotice } from "../screens/UpdateNotice";
 import { useUpdatePrompt } from "../lib/useUpdatePrompt";
-import { checkAppUpdateInRust } from "../lib/api";
+import { checkAppUpdateInRust } from "../lib/bootstrap";
 import type { DesktopUpdateInfo } from "../lib/types";
 
-vi.mock("../lib/api", async importOriginal => ({
-  ...await importOriginal<typeof import("../lib/api")>(),
+vi.mock("../lib/bootstrap", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/bootstrap")>(),
   checkAppUpdateInRust: vi.fn(),
 }));
 

@@ -11,21 +11,13 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({}),
 }));
 
-import {
-  drainPendingMarkReads,
-  fetchNotifications,
-  fetchNotificationsPage,
-  getForumBadges,
-  getShortCachedUnreadCount,
-  markAllNotificationsRead,
-  markSingleNotificationRead,
-  normalizeNotificationsLoadMoreUrl,
-  recordConfirmedTopicFloorForNotifications,
-  resetNotificationReadState,
-  resolveAuthoritativeUnreadCount,
-  saveCloudDraft,
-  SiteError,
-} from "../lib/api";
+import { drainPendingMarkReads, fetchNotificationsPage, getShortCachedUnreadCount, markAllNotificationsRead, markSingleNotificationRead, normalizeNotificationsLoadMoreUrl, recordConfirmedTopicFloorForNotifications, resetNotificationReadState, resolveAuthoritativeUnreadCount } from "../lib/notifications/api";
+import { getForumBadges } from "../lib/notifications/forumBadges";
+import { saveCloudDraft } from "../lib/drafts/api";
+import { SiteError } from "../lib/session/desktopSessionContext";
+
+const fetchNotificationsItems = (nextPageUrl: string | null = null, forceRefresh = false) =>
+  fetchNotificationsPage(nextPageUrl, forceRefresh).then((page) => page.items);
 
 function makeNotif(id: number, overrides: Partial<NotificationItem> = {}): NotificationItem {
   return {
@@ -130,7 +122,7 @@ describe("Notification read-state & 60-page sync refactor", () => {
       return {};
     });
 
-    const initial = await fetchNotifications(null, true);
+    const initial = await fetchNotificationsItems(null, true);
     expect(initial.map((x) => x.read)).toEqual([false, false]);
 
     await markSingleNotificationRead(11);
@@ -138,7 +130,7 @@ describe("Notification read-state & 60-page sync refactor", () => {
     expect(getShortCachedUnreadCount()).toBe(1);
 
     // Opening Messages before the retry reads the optimistic cache, not a server acknowledgement.
-    expect((await fetchNotifications())[0].read).toBe(true);
+    expect((await fetchNotificationsItems())[0].read).toBe(true);
     allowPut = true;
     await drainPendingMarkReads();
     expect(serverNotifs[0].read).toBe(true);
@@ -148,7 +140,7 @@ describe("Notification read-state & 60-page sync refactor", () => {
     await markSingleNotificationRead(11);
     // Even if server hasn't persisted yet, forceRefresh still overlays locallyReadNotifIds
     // and drainPendingMarkReads keeps pending id until server 200
-    const reloadedWhileBlocked = await fetchNotifications(null, true);
+    const reloadedWhileBlocked = await fetchNotificationsItems(null, true);
     expect(reloadedWhileBlocked.find((x) => x.id === 11)?.read).toBe(true);
     expect(reloadedWhileBlocked.find((x) => x.id === 12)?.read).toBe(false);
 
@@ -188,12 +180,12 @@ describe("Notification read-state & 60-page sync refactor", () => {
       return {};
     });
 
-    await fetchNotifications(null, true);
+    await fetchNotificationsItems(null, true);
     const cleared = recordConfirmedTopicFloorForNotifications(500, 8);
     expect(cleared).toBe(1);
     expect(getShortCachedUnreadCount()).toBe(3);
 
-    const refreshed = await fetchNotifications(null, true);
+    const refreshed = await fetchNotificationsItems(null, true);
     expect(refreshed.find((x) => x.id === 21)?.read).toBe(true);
     expect(refreshed.find((x) => x.id === 22)?.read).toBe(false);
     expect(refreshed.find((x) => x.id === 23)?.read).toBe(false);
@@ -215,13 +207,13 @@ describe("Notification read-state & 60-page sync refactor", () => {
       return null;
     });
 
-    await fetchNotifications(null, true);
+    await fetchNotificationsItems(null, true);
     await markSingleNotificationRead(31);
     recordConfirmedTopicFloorForNotifications(700, 5);
-    expect((await fetchNotifications(null, false))[0].read).toBe(true);
+    expect((await fetchNotificationsItems(null, false))[0].read).toBe(true);
 
     resetNotificationReadState();
-    const afterReset = await fetchNotifications(null, true);
+    const afterReset = await fetchNotificationsItems(null, true);
     expect(afterReset[0].read).toBe(false);
   });
 

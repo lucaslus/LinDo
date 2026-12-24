@@ -3,11 +3,11 @@ package do_.linux.lindo
 import do_.linux.lindo.core.connect.ConnectStatsParser
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.CookieVariant
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.cf.CookieVariant
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.executeApiRequest
-import do_.linux.lindo.core.network.isSuccessfulApiResponse
+import do_.linux.lindo.core.discourse.isSuccessfulApiResponse
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import io.ktor.client.HttpClient

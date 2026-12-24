@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { ProfileSettingsView } from "../components/SecondaryScreens";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
 
 it.each([
   ["macos", "macOS", "⌘"],

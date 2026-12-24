@@ -15,12 +15,13 @@ const { spawn } = require('node:child_process');
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEVECO_HOME = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents';
 const WS_PATH = process.env.WS_MODULE || path.join(DEVECO_HOME, 'tools/hvigor/hvigor/node_modules/ws');
-const TS_PATH = process.env.TS_MODULE || path.join(DEVECO_HOME, 'tools/hvigor/hvigor/node_modules/typescript');
+const DEVECO_TS = path.join(DEVECO_HOME, 'tools/hvigor/hvigor/node_modules/typescript');
+const TS_PATH = process.env.TS_MODULE || (fs.existsSync(DEVECO_TS) ? DEVECO_TS : path.join(ROOT_DIR, 'desktop-tauri/node_modules/typescript'));
 const CHROME_BIN = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const REPORT_DIR = path.join(ROOT_DIR, 'harmony-app/build/device-free-report');
 const FAULT_INJECT = process.env.LINDO_FAULT_INJECT || '';
 
-const WebSocket = require(WS_PATH);
+const WebSocketImpl = fs.existsSync(WS_PATH) ? require(WS_PATH) : globalThis.WebSocket;
 const ts = require(TS_PATH);
 
 const PNG_16X16_B64 =
@@ -143,17 +144,23 @@ async function launchChrome() {
 
 async function createCdpClient(browserWsUrl) {
   const browserWs = await new Promise((resolve, reject) => {
-    const ws = new WebSocket(browserWsUrl);
-    ws.once('open', () => resolve(ws));
-    ws.once('error', reject);
+    const ws = new WebSocketImpl(browserWsUrl);
+    if (typeof ws.once === 'function') {
+      ws.once('open', () => resolve(ws));
+      ws.once('error', reject);
+    } else {
+      ws.addEventListener('open', () => resolve(ws), { once: true });
+      ws.addEventListener('error', (ev) => reject(ev?.error || new Error('WebSocket error')), { once: true });
+    }
   });
 
   let nextId = 1;
   const pending = new Map();
   const listeners = new Map();
 
-  browserWs.on('message', (data) => {
-    const msg = JSON.parse(data.toString('utf8'));
+  const onMessage = (raw) => {
+    const text = typeof raw === 'string' ? raw : (raw && typeof raw.data === 'string' ? raw.data : raw.toString('utf8'));
+    const msg = JSON.parse(text);
     if (msg.id && pending.has(msg.id)) {
       const p = pending.get(msg.id);
       pending.delete(msg.id);
@@ -164,7 +171,12 @@ async function createCdpClient(browserWsUrl) {
       const arr = listeners.get(key) || [];
       for (const fn of arr) fn(msg.params);
     }
-  });
+  };
+  if (typeof browserWs.on === 'function') {
+    browserWs.on('message', onMessage);
+  } else {
+    browserWs.addEventListener('message', onMessage);
+  }
 
   const send = (method, params = {}, sessionId = undefined) =>
     new Promise((resolve, reject) => {
@@ -220,7 +232,6 @@ async function main() {
   const startedAt = Date.now();
   fs.mkdirSync(REPORT_DIR, { recursive: true });
   const { libCache, sig, exp } = loadProductionModules();
-  const { WebBridgeContract, BridgeHttpRequestConfig, BridgeTimeoutBudget } = libCache.bridgeContract;
   const { PostItem, TopicDetail } = libCache.models;
   const binScriptInfo = extractBinaryFetchScriptFromArkWebApiBridge();
 
@@ -251,7 +262,6 @@ async function main() {
     });
 
     const recordedRequests = [];
-    const bridgeCallbacks = [];
     const binaryCallbacks = [];
 
     cdp.on('Fetch.requestPaused', async (ev) => {
@@ -290,21 +300,13 @@ async function main() {
     cdp.on('Runtime.bindingCalled', (ev) => {
       if (ev.name !== '__lindoCdpBridgeEmit') return;
       const msg = JSON.parse(ev.payload);
-      if (msg.kind === 'http') bridgeCallbacks.push(msg);
-      else if (msg.kind === 'bin') binaryCallbacks.push(msg);
+      if (msg.kind === 'bin') binaryCallbacks.push(msg);
     });
 
     const installBridgeStubs = async () => {
       await cdp.send('Runtime.evaluate', {
         expression: `
-          window.__lindoLastCsrfUpdate = undefined;
           window.LinDoJsBridge = {
-            onHttpResultDiag: function(reqId, status, body, cfMitigated, retryAfter, loggedOutHeader, cfRay, serverHdr, csrfSrc, responseSource, targetDispatched, rateLimitReset) {
-              window.__lindoCdpBridgeEmit(JSON.stringify({
-                kind: 'http', reqId, status, body, cfMitigated, retryAfter, loggedOutHeader, cfRay, serverHdr, csrfSrc, responseSource, targetDispatched, rateLimitReset
-              }));
-            },
-            onCsrfTokenUpdated: function(tok) { window.__lindoLastCsrfUpdate = tok; },
             onBinaryResult: function(reqId, ok, payload) {
               window.__lindoCdpBridgeEmit(JSON.stringify({ kind: 'bin', reqId, ok, payload }));
             }
@@ -335,149 +337,11 @@ async function main() {
       throw new Error('Timed out waiting for callback reqId=' + reqId);
     };
 
-    // --- TEST 1: Origin bootstrap + executeHttp JSON + lazy CSRF + POST + 403/422 reset ---
+    // --- TEST 1: Origin bootstrap + Binary fetch FileReader round-trip, HTML disguise, >25MB, and CORS redirect reality check ---
     const bootstrapHtml = '<!DOCTYPE html><html><head><title>LinDo Bridge</title></head><body>bridge</body></html>';
     await navigateAndWait('https://linux.do/__lindo_bridge__', bootstrapHtml);
     await installBridgeStubs();
 
-    activeRouter = (ev) => {
-      if (ev.request.url === 'https://linux.do/session/csrf.json') {
-        return {
-          responseCode: 200,
-          responseHeaders: encodeHeaders({ 'Content-Type': 'application/json' }),
-          body: Buffer.from(JSON.stringify({ csrf: 'csrf_tok_live_9876' })).toString('base64')
-        };
-      }
-      if (ev.request.url === 'https://linux.do/posts.json' && ev.request.method === 'POST') {
-        const sentCsrf = ev.request.headers['X-CSRF-Token'] || ev.request.headers['x-csrf-token'] || '';
-        if (sentCsrf === 'csrf_tok_live_9876') {
-          return {
-            responseCode: 200,
-            responseHeaders: encodeHeaders({ 'Content-Type': 'application/json', 'Discourse-Logged-Out': 'true' }),
-            body: Buffer.from(JSON.stringify({ id: 5566, post_number: 2 })).toString('base64')
-          };
-        }
-        return {
-          responseCode: 403,
-          responseHeaders: encodeHeaders({ 'Content-Type': 'application/json' }),
-          body: Buffer.from('{"errors":["invalid authenticity token"]}').toString('base64')
-        };
-      }
-      return {
-        responseCode: 200,
-        responseHeaders: encodeHeaders({
-          'Content-Type': 'application/json',
-          'cf-mitigated': '',
-          'server': 'cloudflare'
-        }),
-        body: Buffer.from(JSON.stringify({ topic_list: { topics: [{ id: 101 }] } })).toString('base64')
-      };
-    };
-
-    const budget = new BridgeTimeoutBudget(2000, 2000, 1, 2500, 2500, 5000, 8000);
-    const getCfg = new BridgeHttpRequestConfig(
-      'req_get_1',
-      'https://linux.do/latest.json',
-      'GET',
-      { 'Discourse-Present': 'true' },
-      '',
-      'https://linux.do/',
-      'user:neo',
-      '',
-      false,
-      false,
-      budget
-    );
-    await cdp.send('Runtime.evaluate', { expression: WebBridgeContract.buildHttpBridgeScript(getCfg) });
-    const getRes = await waitCallback(bridgeCallbacks, 'req_get_1');
-    assert.equal(getRes.status, 200);
-    assert.equal(JSON.parse(getRes.body).topic_list.topics[0].id, 101);
-    recordCase('bridge_origin_and_get_json', true, '200 JSON from https://linux.do/__lindo_bridge__');
-
-    // Lazy CSRF fetch + X-CSRF-Token injection + Discourse-Logged-Out propagation
-    const postCfg = new BridgeHttpRequestConfig(
-      'req_post_1',
-      'https://linux.do/posts.json',
-      'POST',
-      {},
-      'topic_id=101&raw=hello',
-      'https://linux.do/t/topic/101',
-      'user:neo',
-      '',
-      false,
-      false,
-      budget
-    );
-    await cdp.send('Runtime.evaluate', { expression: WebBridgeContract.buildHttpBridgeScript(postCfg) });
-    const postRes = await waitCallback(bridgeCallbacks, 'req_post_1');
-    assert.equal(postRes.status, 200);
-    assert.equal(postRes.csrfSrc, 'fetched');
-    assert.equal(postRes.loggedOutHeader, 'true');
-    const lastCsrf = await cdp.send('Runtime.evaluate', { expression: 'window.__lindoLastCsrfUpdate', returnByValue: true });
-    assert.equal(lastCsrf.result.value, 'csrf_tok_live_9876');
-    recordCase('bridge_post_csrf_and_logged_out_header', true, 'X-CSRF-Token fetched + Discourse-Logged-Out=true forwarded');
-
-    // --- TEST 2: AbortController cancellation via __lindoCancelHttp ---
-    activeRouter = () => ({
-      delayMs: 3000,
-      responseCode: 200,
-      responseHeaders: encodeHeaders({ 'Content-Type': 'application/json' }),
-      body: Buffer.from('{}').toString('base64')
-    });
-    const cancelCfg = new BridgeHttpRequestConfig(
-      'req_cancel_1',
-      'https://linux.do/t/999.json',
-      'GET',
-      {},
-      '',
-      'https://linux.do/',
-      'guest',
-      '',
-      false,
-      false,
-      budget
-    );
-    await cdp.send('Runtime.evaluate', { expression: WebBridgeContract.buildHttpBridgeScript(cancelCfg) });
-    await new Promise((r) => setTimeout(r, 80));
-    await cdp.send('Runtime.evaluate', { expression: 'window.__lindoCancelHttp("req_cancel_1")' });
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(bridgeCallbacks.find((x) => x.reqId === 'req_cancel_1'), undefined);
-    recordCase('bridge_abort_controller_cancel', true, '__lindoCancelHttp suppressed cancelled callback');
-
-    // --- TEST 3: Challenge 403/429 header propagation ---
-    activeRouter = () => ({
-      responseCode: 429,
-      responseHeaders: encodeHeaders({
-        'Content-Type': 'text/html',
-        'cf-mitigated': 'challenge',
-        'Retry-After': '17',
-        'cf-ray': '8a1b2c3d4e5f6a7b-LAX',
-        'server': 'cloudflare'
-      }),
-      body: Buffer.from('<title>Just a moment...</title>').toString('base64')
-    });
-    const chlCfg = new BridgeHttpRequestConfig(
-      'req_chl_1',
-      'https://linux.do/hot.json',
-      'GET',
-      {},
-      '',
-      'https://linux.do/',
-      'guest',
-      '',
-      false,
-      false,
-      budget
-    );
-    await cdp.send('Runtime.evaluate', { expression: WebBridgeContract.buildHttpBridgeScript(chlCfg) });
-    const chlRes = await waitCallback(bridgeCallbacks, 'req_chl_1');
-    assert.equal(chlRes.status, 429);
-    assert.equal(chlRes.cfMitigated, 'challenge');
-    assert.equal(chlRes.retryAfter, '17');
-    assert.equal(chlRes.cfRay, '8a1b2c3d4e5f6a7b-LAX');
-    recordCase('bridge_cf_429_headers_propagated', true, 'cf-mitigated=challenge, Retry-After=17, cf-ray forwarded');
-
-    // --- TEST 4: Binary fetch FileReader round-trip, HTML disguise, >25MB, and CORS redirect reality check ---
     activeRouter = (ev) => {
       const u = ev.request.url;
       if (u.includes('/valid.png')) {
@@ -579,6 +443,14 @@ async function main() {
     assert.equal(settle1.result.value.state, 'settling');
     await cdp.send('Runtime.evaluate', {
       expression: 'document.getElementById("d-splash").style.display = "none";'
+    });
+    const settlePostBootGrace = await cdp.send('Runtime.evaluate', {
+      expression: `JSON.parse((${sessionSrc})('owner', (${inspectSrc}), false, true))`,
+      returnByValue: true
+    });
+    assert.equal(settlePostBootGrace.result.value.state, 'settling');
+    await cdp.send('Runtime.evaluate', {
+      expression: 'window.__lindoLoginHandoff.bootedAt = Date.now() - 1600;'
     });
     const settle2 = await cdp.send('Runtime.evaluate', {
       expression: `JSON.parse((${sessionSrc})('owner', (${inspectSrc}), false, true))`,

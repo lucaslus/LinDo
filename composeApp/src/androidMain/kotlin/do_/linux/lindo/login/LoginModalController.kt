@@ -5,8 +5,9 @@
 // Log tag:        [login.modal]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo
+package do_.linux.lindo.login
 
+import do_.linux.lindo.*
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -49,19 +50,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.network.isCompactBrowseWebUrl
 import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.network.webPageToolbarLabel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.core.site.LinuxDoSiteRules
-import do_.linux.lindo.ui.BackNavigationBridge
-import do_.linux.lindo.ui.LocalPalette
+import do_.linux.lindo.ui.navigation.BackNavigationBridge
+import do_.linux.lindo.ui.theme.LocalPalette
 import do_.linux.lindo.ui.VerificationModalScaffold
 import do_.linux.lindo.ui.WebModalInlineBanner
 import do_.linux.lindo.ui.verificationModalSurfaceColor
@@ -314,7 +315,7 @@ internal fun AndroidWebLoginModal(
     }
 
     BackHandler(onBack = ::handleModalBack)
-    do_.linux.lindo.ui.BackNavigationBridge.Handler(onBack = ::handleModalBack)
+    do_.linux.lindo.ui.navigation.BackNavigationBridge.Handler(onBack = ::handleModalBack)
 
     DisposableEffect(initialUrl) {
         if (login) {

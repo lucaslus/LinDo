@@ -21,7 +21,7 @@ import {
   APP_STORAGE_TOP_AVOID_VP,
   APP_STORAGE_WINDOW_HEIGHT_VP,
   APP_STORAGE_WINDOW_WIDTH_VP
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 
 export const APP_STORAGE_SYSTEM_DARK: string = 'lindoSystemDark';
 export const APP_STORAGE_PENDING_DEEP_LINK: string = 'lindoPendingDeepLink';

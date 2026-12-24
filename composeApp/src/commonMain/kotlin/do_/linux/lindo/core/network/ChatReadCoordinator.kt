@@ -47,15 +47,12 @@ object ChatReadCoordinator {
     }
 
     fun ensureOwner(username: String?) {
-        if (!NativeLindoCoreBridge.loaded) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_ensure_owner",
-                    buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "chat_read_ensure_owner",
+                buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -64,20 +61,18 @@ object ChatReadCoordinator {
     }
 
     fun acknowledgeLocalRead(username: String?, channelId: Int, throughMessageId: Long): Boolean {
-        if (channelId <= 0 || throughMessageId <= 0L || !NativeLindoCoreBridge.loaded) return false
+        if (channelId <= 0 || throughMessageId <= 0L) return false
         var myEpoch = 0L
         var toPersist: String? = null
         val changed = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_ack_local",
-                    buildJsonObject {
-                        put("username", username?.let(::JsonPrimitive) ?: JsonNull)
-                        put("channelId", channelId)
-                        put("throughMessageId", throughMessageId)
-                    }
-                )
-            }.getOrNull() ?: return@synchronized false
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "chat_read_ack_local",
+                buildJsonObject {
+                    put("username", username?.let(::JsonPrimitive) ?: JsonNull)
+                    put("channelId", channelId)
+                    put("throughMessageId", throughMessageId)
+                }
+            ) ?: return@synchronized false
             toPersist = extractPersistIfChanged(res)
             if (toPersist != null) myEpoch = persistGate.bump()
             (res["ackChanged"] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -87,19 +82,17 @@ object ChatReadCoordinator {
     }
 
     fun onServerMarkReadConfirmed(username: String?, channelId: Int, throughMessageId: Long) {
-        if (channelId <= 0 || throughMessageId <= 0L || !NativeLindoCoreBridge.loaded) return
+        if (channelId <= 0 || throughMessageId <= 0L) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_confirm_server",
-                    buildJsonObject {
-                        put("username", username?.let(::JsonPrimitive) ?: JsonNull)
-                        put("channelId", channelId)
-                        put("throughMessageId", throughMessageId)
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "chat_read_confirm_server",
+                buildJsonObject {
+                    put("username", username?.let(::JsonPrimitive) ?: JsonNull)
+                    put("channelId", channelId)
+                    put("throughMessageId", throughMessageId)
+                }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -108,18 +101,16 @@ object ChatReadCoordinator {
     }
 
     fun discardPendingChannel(username: String?, channelId: Int) {
-        if (channelId <= 0 || !NativeLindoCoreBridge.loaded) return
+        if (channelId <= 0) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_discard_pending",
-                    buildJsonObject {
-                        put("username", username?.let(::JsonPrimitive) ?: JsonNull)
-                        put("channelId", channelId)
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "chat_read_discard_pending",
+                buildJsonObject {
+                    put("username", username?.let(::JsonPrimitive) ?: JsonNull)
+                    put("channelId", channelId)
+                }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -128,33 +119,31 @@ object ChatReadCoordinator {
     }
 
     internal fun reconcileChannelSnapshot(username: String?, channels: List<ChatChannel>) {
-        if (channels.isEmpty() || !NativeLindoCoreBridge.loaded) return
+        if (channels.isEmpty()) return
         var myEpoch = 0L
         val toPersist = synchronized(lock) {
-            val res = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_reconcile_channels",
-                    buildJsonObject {
-                        put("username", username?.let(::JsonPrimitive) ?: JsonNull)
-                        put(
-                            "channels",
-                            buildJsonArray {
-                                for (ch in channels) {
-                                    add(
-                                        buildJsonObject {
-                                            put("id", ch.id)
-                                            put("unread", ch.unread)
-                                            put("threadUnread", ch.threadUnread)
-                                            put("lastId", ch.lastId?.let(::JsonPrimitive) ?: JsonNull)
-                                            put("memberRead", ch.memberRead?.let(::JsonPrimitive) ?: JsonNull)
-                                        }
-                                    )
-                                }
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "chat_read_reconcile_channels",
+                buildJsonObject {
+                    put("username", username?.let(::JsonPrimitive) ?: JsonNull)
+                    put(
+                        "channels",
+                        buildJsonArray {
+                            for (ch in channels) {
+                                add(
+                                    buildJsonObject {
+                                        put("id", ch.id)
+                                        put("unread", ch.unread)
+                                        put("threadUnread", ch.threadUnread)
+                                        put("lastId", ch.lastId?.let(::JsonPrimitive) ?: JsonNull)
+                                        put("memberRead", ch.memberRead?.let(::JsonPrimitive) ?: JsonNull)
+                                    }
+                                )
                             }
-                        )
-                    }
-                )
-            }.getOrNull() ?: return@synchronized null
+                        }
+                    )
+                }
+            ) ?: return@synchronized null
             val exp = extractPersistIfChanged(res)
             if (exp != null) myEpoch = persistGate.bump()
             exp
@@ -162,70 +151,50 @@ object ChatReadCoordinator {
         toPersist?.let { persistSafe(myEpoch, it) }
     }
 
-    fun snapshotLocalReadThrough(username: String?): Map<Int, Long> {
-        if (!NativeLindoCoreBridge.loaded) return emptyMap()
-        return synchronized(lock) {
-            val snap = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_snapshot",
-                    buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
-                )
-            }.getOrNull() ?: return@synchronized emptyMap()
-            LinkedHashMap<Int, Long>().apply {
-                for ((k, v) in decodePairsArray(snap["localReadThrough"] as? JsonArray)) {
-                    put(k, v)
-                }
+    fun snapshotLocalReadThrough(username: String?): Map<Int, Long> = synchronized(lock) {
+        val snap = NativeLindoCoreBridge.callSyncObjectOrNull(
+            "chat_read_snapshot",
+            buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
+        ) ?: return@synchronized emptyMap()
+        LinkedHashMap<Int, Long>().apply {
+            for ((k, v) in decodePairsArray(snap["localReadThrough"] as? JsonArray)) {
+                put(k, v)
             }
         }
     }
 
-    fun snapshotServerConfirmedThrough(username: String?): Map<Int, Long> {
-        if (!NativeLindoCoreBridge.loaded) return emptyMap()
-        return synchronized(lock) {
-            val snap = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_snapshot",
-                    buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
-                )
-            }.getOrNull() ?: return@synchronized emptyMap()
-            LinkedHashMap<Int, Long>().apply {
-                for ((k, v) in decodePairsArray(snap["serverConfirmedThrough"] as? JsonArray)) {
-                    put(k, v)
-                }
+    fun snapshotServerConfirmedThrough(username: String?): Map<Int, Long> = synchronized(lock) {
+        val snap = NativeLindoCoreBridge.callSyncObjectOrNull(
+            "chat_read_snapshot",
+            buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
+        ) ?: return@synchronized emptyMap()
+        LinkedHashMap<Int, Long>().apply {
+            for ((k, v) in decodePairsArray(snap["serverConfirmedThrough"] as? JsonArray)) {
+                put(k, v)
             }
         }
     }
 
-    fun snapshotPendingReads(username: String?): List<Pair<Int, Long>> {
-        if (!NativeLindoCoreBridge.loaded) return emptyList()
-        return synchronized(lock) {
-            val snap = runCatching {
-                NativeLindoCoreBridge.callSyncObject(
-                    "chat_read_snapshot",
-                    buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
-                )
-            }.getOrNull() ?: return@synchronized emptyList()
-            decodePairsArray(snap["pendingReads"] as? JsonArray)
-        }
+    fun snapshotPendingReads(username: String?): List<Pair<Int, Long>> = synchronized(lock) {
+        val snap = NativeLindoCoreBridge.callSyncObjectOrNull(
+            "chat_read_snapshot",
+            buildJsonObject { put("username", username?.let(::JsonPrimitive) ?: JsonNull) }
+        ) ?: return@synchronized emptyList()
+        decodePairsArray(snap["pendingReads"] as? JsonArray)
     }
 
     fun export(): String = synchronized(lock) {
-        if (!NativeLindoCoreBridge.loaded) return@synchronized ""
-        runCatching { NativeLindoCoreBridge.callSyncString("chat_read_export") }.getOrDefault("")
+        NativeLindoCoreBridge.callSyncString("chat_read_export")
     }
 
     fun restore(encoded: String?, persistNow: Boolean = false) {
         var myEpoch = 0L
         synchronized(lock) {
             myEpoch = persistGate.bump()
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "chat_read_restore",
-                        buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
-                    )
-                }
-            }
+            NativeLindoCoreBridge.callSync(
+                "chat_read_restore",
+                buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
+            )
         }
         if (persistNow) {
             persistSafe(myEpoch, encoded.orEmpty())
@@ -236,14 +205,10 @@ object ChatReadCoordinator {
         var myEpoch = 0L
         synchronized(lock) {
             myEpoch = persistGate.bump()
-            if (NativeLindoCoreBridge.loaded) {
-                runCatching {
-                    NativeLindoCoreBridge.callSync(
-                        "chat_read_clear",
-                        buildJsonObject { put("persist", persist) }
-                    )
-                }
-            }
+            NativeLindoCoreBridge.callSync(
+                "chat_read_clear",
+                buildJsonObject { put("persist", persist) }
+            )
         }
         if (persist) {
             persistSafe(myEpoch, "")

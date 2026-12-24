@@ -3,17 +3,14 @@
 // Inputs/Events:  verification pill state, reading-sync challenge hint, site-window rescue event
 // Forbidden:      wrapping fixed overlays inside transformed/contained split panes (portal rescue to document.body)
 // Log tag:        [desktop.verify_pill]
-// Targeted test:  node scripts/test-desktop-qr-login.mjs
+// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/composerMessagesAndScreenTrack.test.ts
 
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { LinDoIcons } from "../LinDoIcons";
-import {
-  extractTauriErrorMessage,
-  markManualRetryIntent,
-  switchToForceDirectAndRetrySiteWindow,
-} from "../../lib/api";
+import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
+import { switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
 import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
 
 export interface ReadingSyncVerifyPillProps {

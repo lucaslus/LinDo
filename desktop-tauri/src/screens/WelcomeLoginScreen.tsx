@@ -11,9 +11,7 @@ import {
 LinDoIcons
 } from "../components/LinDoIcons";
 import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
-import {
-handleTitlebarMouseDown
-} from "../lib/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
 
 
 export const WelcomeLoginScreen: React.FC<{

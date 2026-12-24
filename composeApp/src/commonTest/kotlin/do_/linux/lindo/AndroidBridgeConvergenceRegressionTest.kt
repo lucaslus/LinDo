@@ -1,16 +1,14 @@
 package do_.linux.lindo
 
-import do_.linux.lindo.core.network.ActiveCallDeadlineContext
-import do_.linux.lindo.core.network.AndroidBridgeTimeoutBudget
+import do_.linux.lindo.core.policy.ActiveCallDeadlineContext
 import do_.linux.lindo.core.network.AndroidWebViewBridgeContract
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
-import do_.linux.lindo.core.network.CallDeadline
+import do_.linux.lindo.core.policy.CallDeadline
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.VerifyTicketOutcome
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import io.ktor.http.Headers
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -18,7 +16,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -105,40 +102,6 @@ class AndroidBridgeConvergenceRegressionTest {
     fun tearDown() = setUp()
 
     @Test
-    fun bridgeTimeoutMatrixGuaranteesKotlinTimeoutStrictlyExceedsJsHardCapAcrossAllLanes() {
-        for (isRead in listOf(true, false)) {
-            for (isBg in listOf(true, false)) {
-                val budget = AndroidWebViewBridgeContract.computeTimeouts(isRead = isRead, isBackground = isBg)
-                assertTrue(
-                    budget.kotlinTimeoutMs >= budget.jsHardCapMs + AndroidBridgeTimeoutBudget.MIN_KOTLIN_GUARD_MARGIN_MS,
-                    "Expected >=5s guard margin for isRead=$isRead isBg=$isBg, got $budget"
-                )
-                val singleStageSum = budget.headerTimeoutMs + budget.bodyTimeoutMs
-                assertTrue(
-                    budget.jsHardCapMs >= singleStageSum,
-                    "jsHardCapMs (${budget.jsHardCapMs}) must cover single fetch stage ($singleStageSum)"
-                )
-            }
-        }
-        // Regression for 11-23T20:17:26 background PUT /notifications/mark-read.json 14s false kotlin_timeout
-        val bgWrite = AndroidWebViewBridgeContract.computeTimeouts(isRead = false, isBackground = true)
-        assertTrue(bgWrite.kotlinTimeoutMs >= 20_000L)
-
-        // Inverted budget must fail fast at construction time
-        assertFailsWith<IllegalArgumentException> {
-            AndroidBridgeTimeoutBudget(
-                csrfHeaderTimeoutMs = 4_000L,
-                csrfBodyTimeoutMs = 4_000L,
-                csrfMaxAttempts = 2,
-                headerTimeoutMs = 7_500L,
-                bodyTimeoutMs = 5_000L,
-                jsHardCapMs = 16_000L,
-                kotlinTimeoutMs = 14_000L
-            )
-        }
-    }
-
-    @Test
     fun validLinuxDoDocumentGuardRejectsChromeErrorAndBlankPages() {
         assertTrue(AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl("https://linux.do"))
         assertTrue(AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl("https://linux.do/about"))
@@ -150,46 +113,6 @@ class AndroidBridgeConvergenceRegressionTest {
         assertFalse(AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl("chrome-error://chromewebdata/"))
         assertFalse(AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl("http://linux.do/about"))
         assertFalse(AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl("https://evil-linux.do/about"))
-    }
-
-    @Test
-    fun evaluateVerifyOutcomePreventsWashingFalsifiedClearanceOnUnchallengedOrigin404() {
-        // 1. Genuine rotation promotes fresh ticket
-        assertEquals(
-            VerifyTicketOutcome.ROTATED,
-            CfClearanceAuthority.evaluateVerifyOutcome(
-                freshClearance = "cf_rotated_new",
-                previousClearance = "cf_old_rejected",
-                previousWasChallenged = true
-            )
-        )
-        // 2. Unchanged ticket during proactive prewarm (not challenged) stays valid
-        assertEquals(
-            VerifyTicketOutcome.EXISTING_VALID,
-            CfClearanceAuthority.evaluateVerifyOutcome(
-                freshClearance = "cf_healthy",
-                previousClearance = "cf_healthy",
-                previousWasChallenged = false
-            )
-        )
-        // 3. Regression for 11-22T22:51:21: unchanged ticket that WAS just rejected by 403 MUST NOT be washed clean
-        assertEquals(
-            VerifyTicketOutcome.STALE_UNCHALLENGED_404,
-            CfClearanceAuthority.evaluateVerifyOutcome(
-                freshClearance = "cf_rejected_by_403",
-                previousClearance = "cf_rejected_by_403",
-                previousWasChallenged = true
-            )
-        )
-        // 4. Absent clearance
-        assertEquals(
-            VerifyTicketOutcome.ABSENT,
-            CfClearanceAuthority.evaluateVerifyOutcome(
-                freshClearance = null,
-                previousClearance = "cf_rejected_by_403",
-                previousWasChallenged = true
-            )
-        )
     }
 
     @Test
@@ -303,24 +226,84 @@ class AndroidBridgeConvergenceRegressionTest {
     }
 
     @Test
-    fun messageBusPollBridgeScriptSkipsPreflightCsrfFetchWhenUncached() {
-        val script = AndroidWebViewBridgeContract.buildHttpBridgeScript(
-            do_.linux.lindo.core.network.AndroidHttpBridgeConfig(
-                reqId = "mb-1",
-                url = "https://linux.do/message-bus/lindo_abc/poll?dlp=t",
-                method = "POST",
-                headers = mapOf("Discourse-Background" to "true", "X-Silence-Logger" to "true"),
-                formBodyEncoded = "%2Flatest=-1",
-                preferredReferer = "https://linux.do/",
-                csrfOwnerTag = "u1",
-                initialCachedCsrf = "",
-                csrfInCooldown = false,
-                csrfFallbackErrorMsg = "CSRF unavailable",
-                timeouts = AndroidWebViewBridgeContract.computeTimeouts(isRead = false, isBackground = true)
-            )
+    fun bridgeTimeoutMatrixAndSanitizeJsHeadersHoldAcrossAllLanesViaRustCore() {
+        for (isRead in listOf(true, false)) {
+            for (isBg in listOf(true, false)) {
+                val res = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
+                    "ug_bridge_compute_timeouts",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("isRead", kotlinx.serialization.json.JsonPrimitive(isRead))
+                        put("isBackground", kotlinx.serialization.json.JsonPrimitive(isBg))
+                    }
+                )
+                val headerMs = (res["headerTimeoutMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                val bodyMs = (res["bodyTimeoutMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                val jsCapMs = (res["jsHardCapMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                val nativeMs = (res["nativeTimeoutMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                assertTrue(nativeMs >= jsCapMs + 5_000L, "Expected >=5s guard margin for isRead=$isRead isBg=$isBg")
+                assertTrue(bodyMs >= 4_500L, "Expected cellular-safe bodyTimeoutMs >= 4.5s for isRead=$isRead isBg=$isBg, got $bodyMs")
+                assertTrue(headerMs >= 6_000L, "Expected headerTimeoutMs >= 6s for isRead=$isRead isBg=$isBg, got $headerMs")
+            }
+        }
+
+        // sanitizeJsHeaders strips sec-*, proxy-*, origin, referer, and Discourse-Logged-In when unauthenticated
+        val sanitized = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncObject(
+            "ug_bridge_sanitize_headers",
+            kotlinx.serialization.json.buildJsonObject {
+                put("hasSessionCookie", kotlinx.serialization.json.JsonPrimitive(false))
+                put("stripDiscoursePresent", kotlinx.serialization.json.JsonPrimitive(true))
+                put(
+                    "headers",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("Accept", kotlinx.serialization.json.JsonPrimitive("application/json"))
+                        put("X-Requested-With", kotlinx.serialization.json.JsonPrimitive("XMLHttpRequest"))
+                        put("Discourse-Present", kotlinx.serialization.json.JsonPrimitive("true"))
+                        put("Discourse-Logged-In", kotlinx.serialization.json.JsonPrimitive("true"))
+                        put("Origin", kotlinx.serialization.json.JsonPrimitive("https://linux.do"))
+                        put("Referer", kotlinx.serialization.json.JsonPrimitive("https://linux.do/t/123"))
+                        put("Sec-CH-UA", kotlinx.serialization.json.JsonPrimitive("\"Android WebView\";v=\"135\""))
+                        put("Sec-Fetch-Site", kotlinx.serialization.json.JsonPrimitive("same-origin"))
+                        put("Proxy-Authorization", kotlinx.serialization.json.JsonPrimitive("Basic secret"))
+                    }
+                )
+            }
         )
-        assertTrue(script.contains("const isMessageBusPoll = targetUrl.indexOf('/message-bus/') !== -1 && targetUrl.indexOf('/poll') !== -1;"))
-        assertTrue(script.contains("isMessageBusPoll ? null : (await refreshCsrfToken(isOtpExchange))"))
-        assertTrue(script.contains("if (!token && !isMessageBusPoll)"))
+        assertEquals("application/json", (sanitized["Accept"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertEquals("XMLHttpRequest", (sanitized["X-Requested-With"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertFalse("Sec-CH-UA" in sanitized)
+        assertFalse("Sec-Fetch-Site" in sanitized)
+        assertFalse("Proxy-Authorization" in sanitized)
+        assertFalse("Origin" in sanitized)
+        assertFalse("Referer" in sanitized)
+        assertFalse("Discourse-Present" in sanitized)
+        assertFalse("Discourse-Logged-In" in sanitized)
+    }
+
+    @Test
+    fun postLoginSettleHardCapAndAutoCloseableIdempotencyHold() {
+        val aborted = do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.evaluateSettleTick(
+            parkedElapsedMs = 1_000L,
+            pageFinishedElapsedMs = null,
+            rtRotatedWhileParked = false,
+            sessionStillMatches = false
+        )
+        assertTrue(aborted is do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.Decision.AbortSessionChanged)
+
+        val capped = do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.evaluateSettleTick(
+            parkedElapsedMs = do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.HARD_MAX_PARK_MS,
+            pageFinishedElapsedMs = null,
+            rtRotatedWhileParked = false,
+            sessionStillMatches = true
+        )
+        assertTrue(capped is do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy.Decision.Complete)
+
+        // Double-closing AutoCloseable Rust handle adapters must be strictly idempotent
+        val coord = do_.linux.lindo.core.policy.VerifyCoordinator()
+        coord.close()
+        coord.close()
+        val backoff = do_.linux.lindo.core.policy.ReadingTimingBackoff()
+        assertEquals(120_000L, backoff.record(account = 1L, now = 10_000L))
+        backoff.close()
+        backoff.close()
     }
 }

@@ -1,7 +1,7 @@
 // @contract
-// Owned state:    TopicTimingsQueue (account-isolated reading timing batch queue & retry backoff)
+// Owned state:    TopicTimingsQueue (account-isolated reading timing batch queue; backoff/challenge policy delegated to Rust lindo-core)
 // Inputs/Events:  syncOwner, consolidateBatch, drain, clearPendingTopicTimings, pauseAndDropPendingTopicTimingsForColdVerify
-// Forbidden:      UI components, poisoning clearance tickets on timings challenges
+// Forbidden:      UI components, poisoning clearance tickets on timings challenges, duplicating Rust screentrack backoff rules
 // Log tag:        [harmony.topic.timings]
 // Targeted test:  node scripts/test-harmony-regressions.cjs
 
@@ -27,20 +27,20 @@ class ConsolidatedTimingBatch {
 }
 
 /**
- * 账号隔离的阅读时长重试队列（对齐 Android `ScreenTrackEngine`）：
+ * 账号隔离的阅读时长重试队列（对齐 Android `ScreenTrackEngine`，退避/3-hit 挑战隔离/静默期完全委托 Rust `lindo-core`）：
  * - 切号 / 退出登录时调用 `clearPendingTopicTimings()`（或 `TopicTimingsQueue.clearPendingTimings()`）清空旧账号待发批次，
  *   并通过 `sessionGen` 守卫禁止在途失败请求在切号后回灌到新账号队列。
  */
 export class TopicTimingsQueue {
   private static queue: Map<number, ConsolidatedTimingBatch> = new Map<number, ConsolidatedTimingBatch>();
   private static blockUntilMs: number = 0;
+  private static consecutiveVerificationBlocks: number = 0;
   private static drainInFlight: boolean = false;
   private static sessionGen: number = 0;
   private static ownerKey: string = '';
   private static ownerGeneration: number = -1;
 
   private static readonly MAX_PER_POST_MS: number = 360000;
-  private static readonly CF_BLOCK_MS: number = 90000;
   private static readonly RATE_LIMIT_MIN_BLOCK_MS: number = 30000;
   private static readonly MAX_RETRIES: number = 4;
   private static readonly RETRY_BACKOFFS_MS: number[] = [5000, 10000, 20000, 40000];
@@ -48,6 +48,52 @@ export class TopicTimingsQueue {
   private static readonly MIN_DISPATCH_SPACING_MS: number = 15000;
   private static lastPacedDispatchAtMs: number = 0;
   private static deferredDrainTimerId: number = -1;
+
+  static verificationBlockDelayMsForStreak(streak: number): number {
+    return NetworkPolicyEngine.verificationBlockDelayMsForStreak(streak);
+  }
+
+  static getTimingBackoffRemainingMs(nowMs: number = Date.now()): number {
+    if (TopicTimingsQueue.ownerGeneration < 0) {
+      return 0;
+    }
+    return NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(TopicTimingsQueue.ownerGeneration, nowMs);
+  }
+
+  static deferTimings(nowMs: number = Date.now()): number {
+    const gen: number = TopicTimingsQueue.ownerGeneration >= 0
+      ? TopicTimingsQueue.ownerGeneration
+      : ArkWebApiBridge.shared().getSessionGen();
+    return NetworkPolicyEngine.deferReadingTimings(gen, nowMs);
+  }
+
+  static isReadingSyncVerifyNeeded(): boolean {
+    return NetworkPolicyEngine.isReadingSyncVerifyNeeded();
+  }
+
+  static getReadingSyncStatus(): Record<string, Object> | null {
+    return NetworkPolicyEngine.getReadingSyncStatus();
+  }
+
+  static noteHardChallenge(cfKey: string = '', nowMs: number = Date.now(), netSig: string = ''): boolean {
+    return NetworkPolicyEngine.noteTimingsHardChallenge(cfKey, nowMs, netSig);
+  }
+
+  static dismissReadingSyncVerifyHint(cfKey: string = '', nowMs: number = Date.now(), netSig: string = ''): void {
+    NetworkPolicyEngine.dismissReadingSyncVerifyNotice(cfKey, nowMs, netSig);
+  }
+
+  static armReadingSyncForceVerify(): void {
+    NetworkPolicyEngine.armReadingSyncForceVerify();
+  }
+
+  static consumeReadingSyncForceVerify(): boolean {
+    return NetworkPolicyEngine.consumeReadingSyncForceVerify();
+  }
+
+  static onVerificationFinishedWithoutPass(nowMs: number = Date.now(), netSig: string = ''): void {
+    NetworkPolicyEngine.onReadingSyncVerifyFinishedWithoutPass(nowMs, netSig);
+  }
 
   private static clearDeferredTimer(): void {
     if (TopicTimingsQueue.deferredDrainTimerId >= 0) {
@@ -72,14 +118,20 @@ export class TopicTimingsQueue {
     TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.queue.clear();
     TopicTimingsQueue.blockUntilMs = 0;
+    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
     TopicTimingsQueue.lastPacedDispatchAtMs = 0;
     TopicTimingsQueue.ownerKey = '';
     TopicTimingsQueue.ownerGeneration = -1;
+    NetworkPolicyEngine.resetReadingSyncChallengeState();
   }
 
   static pauseAndDropQueuedBatchesForColdVerify(): void {
     TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.queue.clear();
+    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
+    if (TopicTimingsQueue.ownerGeneration >= 0) {
+      NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, Date.now());
+    }
   }
 
   static syncOwner(isLoggedIn: boolean, username: string): boolean {
@@ -167,8 +219,11 @@ export class TopicTimingsQueue {
       return;
     }
     const nowMs: number = Date.now();
+    const timingBackoffRemainMs: number = TopicTimingsQueue.getTimingBackoffRemainingMs(nowMs);
+    const timingBackoffUntilMs: number = timingBackoffRemainMs > 0 ? (nowMs + timingBackoffRemainMs) : 0;
     const globalBlockUntil: number = Math.max(
       TopicTimingsQueue.blockUntilMs,
+      timingBackoffUntilMs,
       DiscourseClient.getCfBlockUntilMs(),
       DiscourseClient.getServerRateLimitUntilMs(),
       ArkWebApiBridge.shared().getBackgroundChallengeCooldownUntilMs(),
@@ -237,8 +292,22 @@ export class TopicTimingsQueue {
       }
       if (res.ok) {
         TopicTimingsQueue.blockUntilMs = 0;
+        TopicTimingsQueue.consecutiveVerificationBlocks = 0;
+        NetworkPolicyEngine.noteTimingsHealthy();
       } else if (res.challengeRequired) {
-        const blockUntil: number = Date.now() + TopicTimingsQueue.CF_BLOCK_MS;
+        const nowAfter: number = Date.now();
+        TopicTimingsQueue.consecutiveVerificationBlocks += 1;
+        const streakDelayMs: number = TopicTimingsQueue.verificationBlockDelayMsForStreak(
+          TopicTimingsQueue.consecutiveVerificationBlocks
+        );
+        const existingBackoffMs: number = NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(
+          TopicTimingsQueue.ownerGeneration,
+          nowAfter
+        );
+        const backoffMs: number = existingBackoffMs > 0
+          ? existingBackoffMs
+          : NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, nowAfter);
+        const blockUntil: number = nowAfter + Math.max(streakDelayMs, backoffMs);
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
         if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
           TopicTimingsQueue.consolidateBatch(
@@ -250,8 +319,19 @@ export class TopicTimingsQueue {
           );
         }
       } else if (res.rateLimited) {
-        const blockMs: number = Math.max(TopicTimingsQueue.RATE_LIMIT_MIN_BLOCK_MS, res.retryAfterMs);
-        const blockUntil: number = Date.now() + blockMs;
+        const nowAfter: number = Date.now();
+        let backoffMs: number = res.retryAfterMs;
+        if (backoffMs <= 0) {
+          const existingBackoffMs: number = NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(
+            TopicTimingsQueue.ownerGeneration,
+            nowAfter
+          );
+          backoffMs = existingBackoffMs > 0
+            ? existingBackoffMs
+            : NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, nowAfter);
+        }
+        const blockMs: number = Math.max(TopicTimingsQueue.RATE_LIMIT_MIN_BLOCK_MS, backoffMs);
+        const blockUntil: number = nowAfter + blockMs;
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
         if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
           TopicTimingsQueue.consolidateBatch(
@@ -324,4 +404,3 @@ export function clearPendingTopicTimings(): void {
 export function pauseAndDropPendingTopicTimingsForColdVerify(): void {
   TopicTimingsQueue.pauseAndDropQueuedBatchesForColdVerify();
 }
-

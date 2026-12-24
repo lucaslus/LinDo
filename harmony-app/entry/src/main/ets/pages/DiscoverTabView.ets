@@ -25,9 +25,9 @@ import {
   HARMONY_LIST_FRICTION,
   HARMONY_REFRESH_OFFSET_VP,
   HARMONY_REFRESH_PULL_DOWN_RATIO
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { DEFAULT_DISCOVER_SECTION_ORDER, DiscoverSectionKey } from '../ui/CommunityCustomization';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';
 import { TieredFontScale, TypographyScalePolicy } from '../ui/TypographyScalePolicy';
 

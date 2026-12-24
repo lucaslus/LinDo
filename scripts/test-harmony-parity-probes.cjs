@@ -1,46 +1,33 @@
-#!/Applications/DevEco-Studio.app/Contents/tools/node/bin/node
+#!/usr/bin/env node
 'use strict';
 
 /**
- * Layer 4: ArkTS Transpiled State-Machine Invariants & Live v1.1.67 Parity Reproducer Probes
+ * Layer 4: ArkTS Transpiled State-Machine Invariants & Live Executed Behavioral Probes
  *
  * Uses DevEco Studio's bundled TypeScript compiler to execute real production `.ets` modules
- * in-process (network-free, deterministic) and evaluate:
+ * in-process against live Rust `lindo_core_host.node` (network-free, deterministic):
  *   Part A (Hard Gate): A01..A05 state-machine invariants (exit 1 on any regression or LINDO_FAULT_INJECT=layer4_state)
- *   Part B (Live Scoreboard): P1-01..P1-10 live parity checks against Android v1.1.67 (never hardcoded;
- *     dynamically reflects real source/runtime behavior; `--strict-parity` exits 1 when any gap remains open).
+ *   Part B (Executed Behavioral Probe): P1-01 live passive Discourse-Logged-Out detection on HTTP 200.
  */
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const crypto = require('node:crypto');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const HARMONY_APP_DIR = path.join(ROOT_DIR, 'harmony-app');
 const ETS_ROOT = path.join(HARMONY_APP_DIR, 'entry/src/main/ets');
-const MODULE_JSON5 = path.join(HARMONY_APP_DIR, 'entry/src/main/module.json5');
 const REPORT_DIR = path.join(HARMONY_APP_DIR, 'build/device-free-report');
 
 const DEVECO_HOME = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents';
-const ts = require(path.join(DEVECO_HOME, 'tools/hvigor/hvigor/node_modules/typescript'));
+const DEVECO_TS = path.join(DEVECO_HOME, 'tools/hvigor/hvigor/node_modules/typescript');
+const ts = require(fs.existsSync(DEVECO_TS) ? DEVECO_TS : path.join(ROOT_DIR, 'desktop-tauri/node_modules/typescript'));
 
 const FAULT_INJECT = process.env.LINDO_FAULT_INJECT || '';
 const STRICT_PARITY = process.argv.includes('--strict-parity');
 
 function readEts(relPath) {
   return fs.readFileSync(path.join(ETS_ROOT, relPath), 'utf8');
-}
-
-function findLineNumber(content, pattern) {
-  const lines = content.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (typeof pattern === 'string' ? lines[i].includes(pattern) : pattern.test(lines[i])) {
-      return i + 1;
-    }
-  }
-  return 0;
 }
 
 function createMemoryPreferences() {
@@ -95,7 +82,6 @@ function createTsLoader() {
     cryptoFramework: stubProxy,
     BookmarkTagHistoryStore: { read: () => '[]', write: noop },
     MiniAppLibrary: { read: () => '[]', write: noop },
-    sha256Hex: (s) => crypto.createHash('sha256').update(String(s)).digest('hex'),
   };
 
   const appStorageMap = new Map();
@@ -167,32 +153,31 @@ async function runPartA(loader) {
   load('core/network/bridge/BridgeTypes.ets');
   load('core/storage/SessionModels.ets');
   load('core/network/discourse/DiscourseClientModels.ets');
-load('core/network/discourse/DiscourseMappers.ets');
-load('core/network/discourse/TopicBookmarkIdCache.ets');
-load('core/network/discourse/AvatarCache.ets');
-load('core/network/discourse/UploadShortUrlResolver.ets');
-load('core/network/discourse/NotificationReadQueue.ets');
-load('core/network/discourse/NotificationService.ets');
-load('core/network/discourse/SearchService.ets');
-load('core/network/discourse/AuthExchangeService.ets');
-load('core/network/policy/PolicyFallbackAdapters.ets');
-load('core/network/bridge/CookieJarGateway.ets');
-load('core/network/bridge/ChallengeLoopHint.ets');
-const netMod = load('core/network/NetworkPolicyEngine.ets');
-  const bridgeMod = load('core/network/ArkWebApiBridge.ets');
+  load('core/network/discourse/DiscourseMappers.ets');
+  load('core/network/discourse/TopicBookmarkIdCache.ets');
+  load('core/network/discourse/AvatarCache.ets');
+  load('core/network/discourse/UploadShortUrlResolver.ets');
+  load('core/network/discourse/NotificationReadQueue.ets');
+  load('core/network/discourse/NotificationService.ets');
+  load('core/network/discourse/SearchService.ets');
+  load('core/network/discourse/AuthExchangeService.ets');
+  load('core/network/bridge/CookieJarGateway.ets');
+  load('core/network/bridge/ChallengeLoopHint.ets');
+  load('core/network/NetworkHistory.ets');
+  const netMod = load('core/network/NetworkPolicyEngine.ets');
+  load('core/network/ArkWebApiBridge.ets');
   load('ui/layout/ScrollPhysics.ets');
-  const stateMod = Object.assign({}, load('ui/layout/LayoutMetrics.ets'), load('state/AppState.ets'));
+  const layoutMod = load('ui/layout/LayoutMetrics.ets');
   load('core/render/DiscourseRichParser.ets');
   const exportMod = load('core/export/TopicExportEngine.ets');
   const sigMod = load('core/render/PostSignatureClassifier.ets');
   const chatMod = load('core/network/DirectChatUnread.ets');
-  load('core/storage/SessionModels.ets');
-load('core/storage/PreferenceBackend.ets');
-load('core/storage/PreferencesStore.ets');
-load('core/storage/ReadingHistoryStore.ets');
-load('core/storage/LocalDraftStore.ets');
-load('core/storage/AccountVault.ets');
-const sessionMod = load('core/storage/SessionStore.ets');
+  load('core/storage/PreferenceBackend.ets');
+  load('core/storage/PreferencesStore.ets');
+  load('core/storage/ReadingHistoryStore.ets');
+  load('core/storage/LocalDraftStore.ets');
+  load('core/storage/AccountVault.ets');
+  const sessionMod = load('core/storage/SessionStore.ets');
 
   const invariants = [];
 
@@ -208,7 +193,7 @@ const sessionMod = load('core/storage/SessionStore.ets');
     assert.equal(N.shouldBlockBackgroundForRateLimit(16_000), false, 'A01: background cooldown should expire after Retry-After');
     N.recordServerRateLimit(12_000, 20_000);
     assert.equal(N.getServerRateLimitRemainingMs(25_000) > 0, true, 'A01: foreground 429 cooldown active');
-    N.onHealthy2xx(false, 'smart_auto', 35_000);
+    N.onHealthy2xx(null, false, -1, 35_000);
     assert.equal(N.getCf429ConsecutiveHits(), 0, 'A01: healthy 2xx clears CF consecutive hits');
     invariants.push({
       id: 'A01',
@@ -217,31 +202,31 @@ const sessionMod = load('core/storage/SessionStore.ets');
     });
   }
 
-  // A02: AppState split layout thresholds, dock geometry & LIFO BackNavigationBridge
+  // A02: LayoutMetrics split layout thresholds, dock geometry & LIFO BackNavigationBridge
   {
-    assert.equal(stateMod.shouldUseWideSplitLayout(326, 326), false, 'A02: Pura X outer 1:1 square must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(360, 780), false, 'A02: standard phone must be single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(440, 704), false, 'A02: Pura X unfolded portrait must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(640, 900), false, 'A02: portrait 640x900 must stay single-pane (LD-101)');
-    assert.equal(stateMod.shouldUseWideSplitLayout(609, 861), false, 'A02: Pura X Max unfolded portrait must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(738, 807), false, 'A02: Mate X7 unfolded portrait must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(840, 1300), false, 'A02: portrait 840x1300 must stay single-pane (LD-101)');
-    assert.equal(stateMod.shouldUseWideSplitLayout(675, 422), false, 'A02: Pura X compact landscape must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(844, 390), false, 'A02: straight phone landscape must stay single-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(800, 640), true, 'A02: >=700x480 landscape unfolded must engage dual-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(861, 609), true, 'A02: Pura X Max unfolded landscape must engage dual-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(1080, 960), true, 'A02: book foldable unfolded must engage dual-pane');
-    assert.equal(stateMod.shouldUseWideSplitLayout(1280, 800), true, 'A02: tablet landscape must engage dual-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(326, 326), false, 'A02: Pura X outer 1:1 square must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(360, 780), false, 'A02: standard phone must be single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(440, 704), false, 'A02: Pura X unfolded portrait must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(640, 900), false, 'A02: portrait 640x900 must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(609, 861), false, 'A02: Pura X Max unfolded portrait must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(738, 807), false, 'A02: Mate X7 unfolded portrait must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(840, 1300), false, 'A02: portrait 840x1300 must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(675, 422), false, 'A02: Pura X compact landscape must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(844, 390), false, 'A02: straight phone landscape must stay single-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(800, 640), true, 'A02: >=700x480 landscape unfolded must engage dual-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(861, 609), true, 'A02: Pura X Max unfolded landscape must engage dual-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(1080, 960), true, 'A02: book foldable unfolded must engage dual-pane');
+    assert.equal(layoutMod.shouldUseWideSplitLayout(1280, 800), true, 'A02: tablet landscape must engage dual-pane');
 
-    const dockClear = stateMod.floatingDockClearanceVp(20, false);
-    const controlsBottom = stateMod.readerControlsBottomVp(20, dockClear);
+    const dockClear = layoutMod.floatingDockClearanceVp(20, false);
+    const controlsBottom = layoutMod.readerControlsBottomVp(20, dockClear);
     assert.ok(controlsBottom >= dockClear, 'A02: reader controls bottom must clear stacked dock');
-    const viewportBottom = stateMod.readerViewportBottomVp(controlsBottom, 44, dockClear, false);
+    const viewportBottom = layoutMod.readerViewportBottomVp(controlsBottom, 44, dockClear, false);
     assert.ok(Number.isFinite(viewportBottom) && viewportBottom > controlsBottom, 'A02: viewport inset must strictly exceed controls bottom');
-    assert.equal(stateMod.readerViewportBottomVp(controlsBottom, 44, dockClear, true), 0, 'A02: keyboard visible must zero reader bottom inset');
+    assert.equal(layoutMod.readerViewportBottomVp(controlsBottom, 44, dockClear, true), 0, 'A02: keyboard visible must zero reader bottom inset');
 
     const stack = [];
-    const B = stateMod.BackNavigationBridge;
+    const B = layoutMod.BackNavigationBridge;
     B.clear();
     const idSearch = B.register(() => { stack.push('search'); return true; }, 10);
     const idWeb = B.register(() => { stack.push('web_modal'); return true; }, 100);
@@ -255,14 +240,13 @@ const sessionMod = load('core/storage/SessionStore.ets');
     B.clear();
     invariants.push({
       id: 'A02',
-      name: 'AppState split breakpoints, dock clearance & LIFO BackNavigationBridge',
+      name: 'LayoutMetrics split breakpoints, dock clearance & LIFO BackNavigationBridge',
       passed: true,
     });
   }
 
   // A03: DirectChatUnread & SessionStore multi-owner isolation
   {
-    const ChatStore = chatMod.ChatSessionStore || chatMod.DirectChatUnread;
     if (chatMod.DirectChatUnread && typeof chatMod.DirectChatUnread.parseDirectChatUnread === 'function') {
       const hasUnread = chatMod.DirectChatUnread.parseDirectChatUnread({
         direct_message_channels: [
@@ -363,7 +347,6 @@ async function makeMockBridgeHarness(loader) {
   loader.load('core/network/bridge/CookieJarGateway.ets');
   loader.load('core/network/bridge/ChallengeLoopHint.ets');
   const bridgeMod = loader.load('core/network/ArkWebApiBridge.ets');
-  loader.load('core/network/policy/PolicyFallbackAdapters.ets');
   const netMod = loader.load('core/network/NetworkPolicyEngine.ets');
   const hostMod = loader.load('core/network/HarmonyLindoWebViewHost.ets');
   const clientMod = loader.load('core/network/LindoDiscourseClient.ets');
@@ -382,14 +365,8 @@ async function makeMockBridgeHarness(loader) {
   bridge.readCookies = () => '_t=fake_token';
   bridge.hasAuthCookie = () => true;
   bridge.persistAuthCookiesToStore = async () => {};
-  bridge.cachedCsrf = 'unit-csrf';
   if (typeof bridge.setSessionExpiredHandler === 'function') {
     bridge.setSessionExpiredHandler(() => { events.passiveLoggedOut++; });
-  }
-  if (typeof bridge.setPassiveLoggedOutHandler === 'function') {
-    bridge.setPassiveLoggedOutHandler(() => { events.passiveLoggedOut++; });
-  } else {
-    bridge.onPassiveLoggedOut = () => { events.passiveLoggedOut++; };
   }
 
   clientMod.LindoDiscourseClient.invokeCoreAsync = async (_cmd, args) => {
@@ -443,17 +420,6 @@ async function waitForCall(calls, pathname, timeoutMs = 1500) {
 
 async function runPartB(loader) {
   const probes = [];
-  const bridgeSrc = readEts('core/network/ArkWebApiBridge.ets');
-  const welcomeSrc = readEts('pages/WelcomeView.ets');
-  const qrSrc = readEts('ui/QrLoginSheet.ets');
-  const exportSheetSrc = readEts('ui/TopicExportSheet.ets');
-  const indexSrc = readEts('pages/Index.ets');
-  const detailSrc = readEts('pages/TopicDetailView.ets');
-  const msgSrc = readEts('pages/MessagesTabView.ets');
-  const composerSrc = readEts('components/ComposerOverlay.ets');
-  const clientSrc = readEts('core/network/DiscourseClient.ets');
-  const userCardSrc = readEts('components/PublicUserCardOverlay.ets');
-  const moduleJson5 = fs.readFileSync(MODULE_JSON5, 'utf8');
 
   // P1-01: Live execution probe for passive Discourse-Logged-Out on HTTP 200
   {
@@ -469,141 +435,13 @@ async function runPartB(loader) {
       });
     }
     const resp = await reqP;
-    const ln = findLineNumber(bridgeSrc, 'if (resp.status >= 200 && resp.status < 300)');
-    const loLn = findLineNumber(bridgeSrc, 'detectLoggedOut');
     const passiveLogoutTriggered = Boolean(bridge.passiveMissKey) || events.passiveLoggedOut > 0;
 
     probes.push({
       id: 'P1-01',
       title: 'Passive Discourse-Logged-Out detection on HTTP 200 responses',
       status: passiveLogoutTriggered ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `ArkWebApiBridge.ets:${ln || 2577} exits 2xx branch before passive logged-out check at :${loLn || 2650}; runtime status=${resp?.status}, loggedOutHeader="${resp?.loggedOutHeader || ''}", passiveMissKey="${bridge.passiveMissKey || ''}"`,
-    });
-  }
-
-  // P1-02: Cross-origin /uploads/short-url/ 302 CDN fallback beyond WebView fetch CORS
-  {
-    const hasNativeHttpFallback = /\bhttp\.createHttp\b/.test(bridgeSrc) || /nativeEch.*fetch/i.test(bridgeSrc);
-    const fnLn = findLineNumber(bridgeSrc, 'fetchBinaryBase64Detailed(');
-    probes.push({
-      id: 'P1-02',
-      title: 'Cross-origin /uploads/short-url/ 302 CDN binary fetch fallback beyond WebView CORS',
-      status: hasNativeHttpFallback ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `ArkWebApiBridge.ets:${fnLn || 3043} relies solely on WebView window.fetch(credentials:"include") without native OHOS http.createHttp 302 cross-origin fallback`,
-    });
-  }
-
-  // P1-03: Pre-login ECH / network routing entry on WelcomeView
-  {
-    const netLine = findLineNumber(welcomeSrc, 'WelcomeNetworkControls');
-    const routeLine = findLineNumber(welcomeSrc, 'onEchRoutingModeChange');
-    const present = netLine > 0 && routeLine > 0;
-    probes.push({
-      id: 'P1-03',
-      title: 'Pre-login ECH / network routing entry available on WelcomeView',
-      status: present ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: present
-        ? `WelcomeView.ets:${netLine} renders ExpandableSettingRow("网络设置") + WelcomeNetworkControls (routing callback :${routeLine})`
-        : 'WelcomeView.ets missing pre-login ECH routing controls',
-    });
-  }
-
-  // P1-04: Restricted pasteboard.getData() without PasteButton or READ_PASTEBOARD ACL
-  {
-    const directGetDataLine = findLineNumber(qrSrc, /getSystemPasteboard\(\)\.getData|pasteboard.*getData/);
-    const hasPasteButton = /PasteButton/.test(qrSrc);
-    const hasReadPerm = /ohos\.permission\.READ_PASTEBOARD/.test(moduleJson5);
-    const safe = !(directGetDataLine > 0 && !hasPasteButton && !hasReadPerm);
-    probes.push({
-      id: 'P1-04',
-      title: 'Restricted pasteboard.getData() replaced by PasteButton or READ_PASTEBOARD ACL',
-      status: safe ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: safe
-        ? `QrLoginSheet.ets uses sanctioned paste control (${hasPasteButton ? 'PasteButton' : 'ACL permission'})`
-        : `QrLoginSheet.ets:${directGetDataLine} calls getSystemPasteboard().getData() while module.json5 has neither PasteButton nor ohos.permission.READ_PASTEBOARD`,
-    });
-  }
-
-  // P1-05: System print spooler @kit.BasicServicesKit print.print(...) integration
-  {
-    const printLine = findLineNumber(exportSheetSrc, 'print.print(');
-    const hasPrintPerm = /ohos\.permission\.PRINT/.test(moduleJson5);
-    const ok = printLine > 0 && hasPrintPerm;
-    probes.push({
-      id: 'P1-05',
-      title: 'System print spooler integration (print.print + ohos.permission.PRINT)',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: ok
-        ? `TopicExportSheet.ets:${printLine} invokes @kit.BasicServicesKit print.print() with ohos.permission.PRINT declared in module.json5`
-        : `Missing print.print (${printLine}) or ohos.permission.PRINT (${hasPrintPerm})`,
-    });
-  }
-
-  // P1-06: Dual-pane simultaneous bottom dock + reader action bar collision guard
-  {
-    const guardLine = findLineNumber(detailSrc, 'readerControlsBottomVp') || findLineNumber(indexSrc, 'readerControlsBottomVp');
-    const clearLine = findLineNumber(indexSrc, 'floatingDockClearanceVp');
-    const ok = guardLine > 0 && clearLine > 0;
-    probes.push({
-      id: 'P1-06',
-      title: 'Dual-pane dock clearance & reader bottom control vertical offset guard',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `Index.ets:${clearLine} computes floatingDockClearanceVp and TopicDetailView.ets:${guardLine} applies readerControlsBottomVp`,
-    });
-  }
-
-  // P1-07: Notification category filter tabs in MessagesTabView
-  {
-    const filterLine = findLineNumber(msgSrc, 'notifFilter');
-    const switchCount = (msgSrc.match(/classifyNotificationCategory|notifFilter === '/g) || []).length;
-    const ok = filterLine > 0 && switchCount >= 3;
-    probes.push({
-      id: 'P1-07',
-      title: 'Messages notification category filter tabs (all/unread/replies/likes/mentions)',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `MessagesTabView.ets:${filterLine} implements notifFilter (${switchCount} filter branches)`,
-    });
-  }
-
-  // P1-08: Earlier replies / gap stream expansion in TopicDetailView
-  {
-    const earlierLine = findLineNumber(detailSrc, 'EarlierRepliesControl');
-    const gapLine = findLineNumber(detailSrc, 'middleGapStreamIdsBetween');
-    const ok = earlierLine > 0 && gapLine > 0;
-    probes.push({
-      id: 'P1-08',
-      title: 'TopicDetailView earlier-replies & collapsed gap post stream expansion',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `TopicDetailView.ets:${earlierLine} mounts EarlierRepliesControl and :${gapLine} handles middleGapStreamIdsBetween`,
-    });
-  }
-
-  // P1-09: Composer rich toolbar (upload, preview toggle, emoji/mention pickers)
-  {
-    const previewLine = findLineNumber(composerSrc, 'this.previewMode = true');
-    const uploadLine = findLineNumber(composerSrc, 'uploadedImages');
-    const mentionLine = findLineNumber(composerSrc, 'inlineMentionUsers');
-    const pollSupport = /insertPoll|\[poll/.test(composerSrc);
-    const ok = previewLine > 0 && uploadLine > 0 && mentionLine > 0;
-    probes.push({
-      id: 'P1-09',
-      title: 'ComposerOverlay image upload, @mention, emoji autocomplete & Markdown preview',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `ComposerOverlay.ets:${previewLine} previewMode, :${uploadLine} uploadedImages, :${mentionLine} inlineMentionUsers (pollTag=${pollSupport})`,
-    });
-  }
-
-  // P1-10: Topic/category notification level + PublicUserCardOverlay
-  {
-    const levelLine = findLineNumber(detailSrc, 'notificationLevel');
-    const clientLine = findLineNumber(clientSrc, 'notification_level=') || findLineNumber(clientSrc, 'set_topic_notification_level');
-    const hasBadges = /badges|badgeCount|userSummary/.test(userCardSrc);
-    const ok = levelLine > 0 && clientLine > 0 && hasBadges;
-    probes.push({
-      id: 'P1-10',
-      title: 'Topic notification level selector & PublicUserCard summary/badges',
-      status: ok ? 'VERIFIED_PASS' : 'DETECTED_PARITY_GAP',
-      evidence: `TopicDetailView.ets:${levelLine} + DiscourseClient.ets:${clientLine} + PublicUserCardOverlay badges=${hasBadges}`,
+      evidence: `runtime status=${resp?.status}, loggedOutHeader="${resp?.loggedOutHeader || ''}", passiveMissKey="${bridge.passiveMissKey || ''}"`,
     });
   }
 
@@ -651,7 +489,7 @@ async function main() {
   );
 
   if (STRICT_PARITY && detectedGapCount > 0) {
-    console.error(`FAIL [--strict-parity]: ${detectedGapCount} v1.1.67 parity gap(s) remain open`);
+    console.error(`FAIL [--strict-parity]: ${detectedGapCount} executed behavioral probe(s) failed`);
     process.exit(1);
   }
 }

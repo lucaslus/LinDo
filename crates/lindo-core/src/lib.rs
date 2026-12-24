@@ -149,6 +149,17 @@ pub fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), Strin
                     return Err("已拦截指向内网 IPv6 兼容地址的附件重定向".to_string());
                 }
             }
+            // Block IPv6-to-IPv4 transition/translation prefixes (NAT64 64:ff9b::/96 & 64:ff9b:1::/48,
+            // 6to4 2002::/16, Teredo 2001:0000::/32) as well as discard/benchmarking/documentation
+            // ranges to prevent SSRF bypasses to internal endpoints.
+            let is_nat64_well_known =
+                segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
+            let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            let is_6to4 = segs[0] == 0x2002;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+            let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+            let is_doc_v6 = segs[0] == 0x2001 && segs[1] == 0x0db8;
             let seg0 = segs[0];
             let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
             let is_unicast_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -157,6 +168,13 @@ pub fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), Strin
                 || ip.is_multicast()
                 || is_unique_local
                 || is_unicast_link_local
+                || is_nat64_well_known
+                || is_nat64_local
+                || is_6to4
+                || is_teredo
+                || is_discard
+                || is_benchmarking
+                || is_doc_v6
             {
                 return Err("已拦截指向内网 IPv6 的附件重定向".to_string());
             }
@@ -228,4 +246,34 @@ pub fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
     }
 
     Err("仅支持下载 linux.do / ldstatic.com 社区附件".to_string())
+}
+
+#[cfg(test)]
+mod attachment_ssrf_tests {
+    use super::validate_attachment_redirect_url;
+
+    #[test]
+    fn blocks_ipv6_transition_and_reserved_ssrf_ranges() {
+        let blocked = [
+            "https://[64:ff9b::127.0.0.1]/a.pdf",
+            "https://[64:ff9b:1::10.0.0.1]/a.pdf",
+            "https://[2002:7f00:0001::1]/a.pdf",
+            "https://[2001:0000:4136:e378::1]/a.pdf",
+            "https://[100::1]/a.pdf",
+            "https://[2001:2::1]/a.pdf",
+            "https://[2001:db8::1]/a.pdf",
+            "https://[fc00::1]/a.pdf",
+            "https://[fe80::1]/a.pdf",
+            "https://[::ffff:127.0.0.1]/a.pdf",
+        ];
+        for raw in blocked {
+            let parsed = url::Url::parse(raw).expect("valid test url");
+            assert!(
+                validate_attachment_redirect_url(&parsed).is_err(),
+                "expected SSRF block for {raw}"
+            );
+        }
+        let public_v6 = url::Url::parse("https://[2606:4700:4700::1111]/a.pdf").unwrap();
+        assert!(validate_attachment_redirect_url(&public_v6).is_ok());
+    }
 }

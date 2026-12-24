@@ -32,62 +32,40 @@ object AndroidPostLoginSettlePolicy {
         data class Complete(val reason: String) : Decision
     }
 
-    private fun fallbackEvaluateSettleTick(
-        parkedElapsedMs: Long,
-        pageFinishedElapsedMs: Long?,
-        rtRotatedWhileParked: Boolean,
-        sessionStillMatches: Boolean
-    ): Decision {
-        if (!sessionStillMatches) return Decision.AbortSessionChanged
-        val safeParked = parkedElapsedMs.coerceAtLeast(0L)
-        val safeFinished = pageFinishedElapsedMs?.coerceAtLeast(0L)
-        if (rtRotatedWhileParked && safeFinished != null && safeFinished >= MIN_POST_FINISH_SETTLE_MS) {
-            return Decision.Complete("rt_rotated_and_settled")
-        }
-        if (safeFinished != null && safeFinished >= UNROTATED_POST_FINISH_SETTLE_MS) {
-            return Decision.Complete("post_finish_settled")
-        }
-        if (safeParked >= HARD_MAX_PARK_MS) {
-            return Decision.Complete("hard_cap_reached")
-        }
-        return Decision.Continue
-    }
-
     fun evaluateSettleTick(
         parkedElapsedMs: Long,
         pageFinishedElapsedMs: Long?,
         rtRotatedWhileParked: Boolean,
         sessionStillMatches: Boolean
     ): Decision {
-        if (!NativeLindoCoreBridge.loaded) {
-            return fallbackEvaluateSettleTick(parkedElapsedMs, pageFinishedElapsedMs, rtRotatedWhileParked, sessionStillMatches)
-        }
-        val res = runCatching {
-            NativeLindoCoreBridge.callSyncObject(
-                "ug_post_login_settle_evaluate",
-                buildJsonObject {
-                    put("parkedElapsedMs", parkedElapsedMs)
-                    put("pageFinishedElapsedMs", pageFinishedElapsedMs?.let(::JsonPrimitive) ?: JsonNull)
-                    put("rtRotatedWhileParked", rtRotatedWhileParked)
-                    put("sessionStillMatches", sessionStillMatches)
-                }
-            )
-        }.getOrNull() ?: return fallbackEvaluateSettleTick(
-            parkedElapsedMs,
-            pageFinishedElapsedMs,
-            rtRotatedWhileParked,
-            sessionStillMatches
+        val res = NativeLindoCoreBridge.callSyncObject(
+            "ug_post_login_settle_evaluate",
+            buildJsonObject {
+                put("parkedElapsedMs", parkedElapsedMs)
+                put("pageFinishedElapsedMs", pageFinishedElapsedMs?.let(::JsonPrimitive) ?: JsonNull)
+                put("rtRotatedWhileParked", rtRotatedWhileParked)
+                put("sessionStillMatches", sessionStillMatches)
+            }
         )
         return when (res["decision"]?.jsonPrimitive?.contentOrNull) {
             "abort_session_changed" -> Decision.AbortSessionChanged
-            "complete" -> Decision.Complete(res["reason"]?.jsonPrimitive?.contentOrNull.orEmpty())
-            "continue" -> Decision.Continue
-            else -> fallbackEvaluateSettleTick(
-                parkedElapsedMs,
-                pageFinishedElapsedMs,
-                rtRotatedWhileParked,
-                sessionStillMatches
-            )
+            "complete" -> if (!sessionStillMatches) {
+                Decision.AbortSessionChanged
+            } else {
+                Decision.Complete(res["reason"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            }
+            "continue" -> when {
+                !sessionStillMatches -> Decision.AbortSessionChanged
+                parkedElapsedMs >= HARD_MAX_PARK_MS -> Decision.Complete("hard_cap_fallback")
+                else -> Decision.Continue
+            }
+            else -> when {
+                !sessionStillMatches -> Decision.AbortSessionChanged
+                parkedElapsedMs >= HARD_MAX_PARK_MS -> Decision.Complete("hard_cap_fallback")
+                pageFinishedElapsedMs != null && pageFinishedElapsedMs >= UNROTATED_POST_FINISH_SETTLE_MS ->
+                    Decision.Complete("post_finish_fallback")
+                else -> Decision.Continue
+            }
         }
     }
 }

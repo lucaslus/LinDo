@@ -12,10 +12,8 @@ LinDoCategoryBadge,
 LinDoIcons
 } from "../components/LinDoIcons";
 import { MascotIllustration } from "../components/MascotIllustration";
-import {
-fetchPublicUserProfile,fetchUserActivityItems,
-fetchUserBadges,fetchUserFollowList,mapSiteBadgeList,saveBinaryFileInRust,toggleFollowUser
-} from "../lib/api";
+import { fetchPublicUserProfile, fetchUserActivityItems, fetchUserBadges, fetchUserFollowList, toggleFollowUser } from "../lib/topics/api";
+import { saveBinaryFileInRust } from "../lib/bootstrap";
 import { copyTextSafely } from "../lib/clipboard";
 import {
 classifyExternalUrl,
@@ -223,9 +221,9 @@ export const PublicUserCardModal: React.FC<{
       setBadgesLoading(true);
       setBadgesError(null);
       fetchUserBadges(username)
-        .then((raw) => {
+        .then((list) => {
           if (!alive) return;
-          setAllBadges(mapSiteBadgeList(raw, true));
+          setAllBadges(list);
         })
         .catch((err: any) => {
           if (!alive) return;
@@ -1077,14 +1075,21 @@ export const PublicUserCardModal: React.FC<{
                       >
                         {act.title}
                       </div>
-                      {act.excerpt && act.excerpt !== act.title && (
-                        <div
-                          className="line-clamp-2 text-[12px] leading-relaxed"
-                          style={{ color: "var(--ink-secondary)" }}
-                        >
-                          {act.excerpt}
-                        </div>
-                      )}
+                      {act.excerpt && act.excerpt !== act.title && (() => {
+                        const plainExcerpt = String(act.excerpt)
+                          .replace(/<[^>]+>/g, " ")
+                          .replace(/\s+/g, " ")
+                          .trim();
+                        if (!plainExcerpt || plainExcerpt === act.title) return null;
+                        return (
+                          <div
+                            className="line-clamp-2 text-[12px] leading-relaxed"
+                            style={{ color: "var(--ink-secondary)" }}
+                          >
+                            {plainExcerpt}
+                          </div>
+                        );
+                      })()}
                     </button>
                   );
                 })}

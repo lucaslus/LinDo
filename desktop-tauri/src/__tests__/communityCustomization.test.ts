@@ -4,7 +4,8 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
 import { App, normalizeDefaultFeedSort, resolveInitialFeedSort } from "../App";
 import { OpenTopicBar } from "../components/OpenTopicBar";
-import { clearTopicDetailCache, fetchTopicFeed } from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { fetchTopicFeed } from "../lib/topics/api";
 import { discoverSectionOrder, navigationOrder } from "../lib/customization";
 import type { TopicSummary, UserPreferences } from "../lib/types";
 

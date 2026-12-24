@@ -122,17 +122,42 @@ internal object NativeLindoCoreBridge {
         return null
     }
 
+    private val lastCallSyncWarnMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun warnCallSyncThrottled(cmd: String, reason: String) {
+        val now = System.currentTimeMillis()
+        val prev = lastCallSyncWarnMs.get()
+        if (now - prev >= 30_000L && lastCallSyncWarnMs.compareAndSet(prev, now)) {
+            runCatching {
+                do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.warn(
+                    do_.linux.lindo.core.diagnostics.DiagnosticCategory.NETWORK,
+                    "LindoCoreBridge",
+                    "callSync($cmd) fallback: $reason"
+                )
+            }
+        }
+    }
+
     fun callSync(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonElement? {
-        if (!loaded) return null
-        return runCatching {
+        if (!loaded) {
+            warnCallSyncThrottled(cmd, "not_loaded err=${loadError ?: "none"}")
+            return null
+        }
+        return try {
             val raw = nativeCallSync(cmd, json.encodeToString(JsonObject.serializer(), args))
             val obj = json.parseToJsonElement(raw).jsonObject
             if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
                 obj["value"] ?: JsonNull
             } else {
+                warnCallSyncThrottled(cmd, "rust_error=${obj["error"]?.jsonPrimitive?.contentOrNull ?: "unknown"}")
                 null
             }
-        }.getOrNull()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            warnCallSyncThrottled(cmd, "${t::class.simpleName}:${t.message.orEmpty().take(80)}")
+            null
+        }
     }
 
     fun requireCallSync(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonElement {

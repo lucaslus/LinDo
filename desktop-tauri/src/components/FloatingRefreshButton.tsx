@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { FloatingRefreshEdge } from "../lib/types";
-import { SmoothRefreshIcon } from "./SecondaryScreens";
+import { SmoothRefreshIcon } from "../screens/sharedUi";
 
 export const FLOATING_REFRESH_DEFAULT_EDGE: FloatingRefreshEdge = "right";
 export const FLOATING_REFRESH_DEFAULT_Y_RATIO = 0.82;

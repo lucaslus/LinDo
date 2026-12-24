@@ -8,16 +8,15 @@ import { SessionStore } from '../storage/SessionStore';
 import { EchGatewayBridge } from './EchGatewayBridge';
 import { LindoDiscourseClient, DiscourseCallResult } from './LindoDiscourseClient';
 import { HarmonyLindoWebViewHost } from './HarmonyLindoWebViewHost';
-import { HarmonyRustSync, LindoCoreSyncDispatcher } from './LindoCoreSyncDispatcher';
+import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
+import { sha256Hex } from './NetworkHistory';
 import {
   BackgroundChallengeDecision,
   BackgroundChallengeTracker,
-  ForegroundChallenge429Result,
   NetworkPolicyEngine,
   challengeReadKey,
   isPassiveBackgroundPollUrl
 } from './NetworkPolicyEngine';
-import { sha256Hex } from './NetworkHistory';
 import {
   BridgeHttpResponse,
   WebBridgeContract
@@ -28,7 +27,6 @@ import {
   ChallengeLoopNetworkEnv,
   DispatchOptions,
   PendingBinaryCall,
-  PendingHttpCall,
   SvgWebRasterOutcome,
   VERIFY_LOOP_GUIDE_URL
 } from './bridge/BridgeTypes';
@@ -41,6 +39,25 @@ export {
   VERIFY_LOOP_GUIDE_URL
 } from './bridge/BridgeTypes';
 
+function parseAllCookieValues(rawCookieHeader: string, targetName: string): string[] {
+  const out: string[] = [];
+  if (rawCookieHeader.trim().length === 0) {
+    return out;
+  }
+  const segments: string[] = rawCookieHeader.split(';');
+  for (let i = 0; i < segments.length; i++) {
+    const seg: string = segments[i].trim();
+    const eq: number = seg.indexOf('=');
+    if (eq > 0 && seg.slice(0, eq).trim() === targetName) {
+      const val: string = seg.slice(eq + 1).trim();
+      if (val.length > 0) {
+        out.push(val);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * 注入至 ArkWeb `window.LinDoJsBridge` 的原生回调代理对象。
  * ArkTS 严格要求暴露给 `javaScriptProxy` 的方法名在 `methodList` 中显式声明。
@@ -50,42 +67,6 @@ export class LinDoJsBridgeProxy {
 
   constructor(owner: ArkWebApiBridge) {
     this.owner = owner;
-  }
-
-  onHttpResultDiag(
-    reqId: string,
-    status: number,
-    body: string,
-    cfMitigated: string,
-    retryAfter: string,
-    loggedOutHeader: string,
-    cfRay: string,
-    serverHdr: string,
-    csrfSrc: string,
-    responseSource: string,
-    targetDispatched: boolean,
-    rateLimitReset: string = ''
-  ): void {
-    const cleanReset: string = (rateLimitReset ?? '').trim();
-    const waitHeader: string = NetworkPolicyEngine.effectiveRetryAfter(status, retryAfter ?? '', cleanReset);
-    const resp: BridgeHttpResponse = new BridgeHttpResponse(
-      status,
-      body,
-      cfMitigated,
-      waitHeader,
-      loggedOutHeader,
-      cfRay,
-      serverHdr,
-      csrfSrc,
-      responseSource,
-      targetDispatched,
-      cleanReset
-    );
-    this.owner.completeHttpRequest(reqId, resp);
-  }
-
-  onCsrfTokenUpdated(token: string): void {
-    this.owner.updateCachedCsrf(token);
   }
 
   onBinaryResult(reqId: string, ok: boolean, dataOrErr: string): void {
@@ -119,36 +100,18 @@ export class ArkWebApiBridge {
 
   readonly proxyObject: LinDoJsBridgeProxy;
   readonly proxyMethodList: string[] = [
-    'onHttpResultDiag',
-    'onCsrfTokenUpdated',
     'onBinaryResult',
     'onCoreEvalResolve',
     'onCoreEvalReject',
   ];
 
   private static readonly COOKIE_MAX_AGE_ATTR: string = '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=5184000';
-  private static readonly CSRF_COOLDOWN_MS: number = 30_000;
   private static readonly POST_FOREGROUND_BG_GATE_MS: number = 3_000;
   private static readonly POST_VERIFY_BG_QUIET_WINDOW_MS: number = 20_000;
   private static readonly LONG_PAUSE_RECYCLE_THRESHOLD_MS: number = 300_000;
   private static readonly SAME_ROUTE_RECYCLE_COALESCE_WINDOW_MS: number = 5_000;
-  private static readonly MAX_CHALLENGED_CLEARANCES: number = 4;
   private static readonly UNCERTAIN_SESSION_WINDOW_MS: number = 30_000;
   private static readonly APP_IN_FOREGROUND_KEY: string = 'lindoAppInForeground';
-  private static readonly SUBDOMAIN_COOKIE_HOSTS: string[] = [
-    'connect.linux.do',
-    'credit.linux.do',
-    'cdk.linux.do',
-    'hub.linux.do',
-    'lottery.linux.do'
-  ];
-  private static readonly CF_PRESERVED_COOKIE_NAMES: string[] = [
-    'cf_clearance',
-    '__cf_bm',
-    '_cfuvid',
-    '__cfuvid',
-    '__cflb'
-  ];
   static isOriginAttachment(url: string): boolean {
     return /^https:\/\/linux\.do\/(?:uploads|secure-uploads|secure-media-uploads)\//i.test(url.trim());
   }
@@ -165,13 +128,10 @@ export class ArkWebApiBridge {
   private originReloadInFlight: boolean = false;
   private originReloadSafetyTimerId: number = -1;
   private originReadyWaiters: Array<(ok: boolean) => void> = [];
-  private pendingCalls: Map<string, PendingHttpCall> = new Map<string, PendingHttpCall>();
   private pendingBinaryCalls: Map<string, PendingBinaryCall> = new Map<string, PendingBinaryCall>();
   private localSvgRasterPayloads: Map<string, ArrayBuffer> = new Map<string, ArrayBuffer>();
   private reqSeq: number = 0;
   private sessionGen: number = 0;
-  private cachedCsrf: string = '';
-  private lastCsrfClearAtMs: number = 0;
   private cachedUserAgent: string = '';
   private startupAgentCheck: Promise<void> | null = null;
   private csrfOwnerTag: string = 'guest';
@@ -197,8 +157,6 @@ export class ArkWebApiBridge {
   private readonly binaryMediaSemaphore: AsyncSemaphore = new AsyncSemaphore(2);
   private unresolvedWriteChallenge: boolean = false;
   private writeChallengeStreak: number = 0;
-  private challengedClearances: Set<string> = new Set<string>();
-  private hardChallengedClearances: Set<string> = new Set<string>();
   private verifyPassedSeq: number = 0;
   private loopHintVisibleState: boolean = false;
   private sessionCheckInFlight: boolean = false;
@@ -267,36 +225,9 @@ export class ArkWebApiBridge {
     return this.loginOwners.size > 0;
   }
 
-  setVerifying(active: boolean): void {
-    this.verifyingActive = active;
-  }
-
   clearPostVerifyCooldowns(): void {
     this.verifyingActive = false;
     this.backgroundChallengeUntilMs = 0;
-  }
-
-  noteCoreVerifiedClearance(cfValue: string, updatedAtMs: number): void {
-    const clean: string = cfValue.trim();
-    if (clean.length === 0) {
-      return;
-    }
-    this.challengedClearances.delete(clean);
-    this.hardChallengedClearances.delete(clean);
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const nowMs: number = Date.now();
-      const issueTs: number = updatedAtMs > 0 ? Math.floor(updatedAtMs) : 0;
-      const issuePart: string = issueTs > 0
-        ? ',"issueUpdatedAtMs":' + HarmonyRustSync.encodeInt(issueTs)
-        : '';
-      HarmonyRustSync.callBool(
-        'ug_cf_note_verify_rotated',
-        HarmonyRustSync.scopedPrefix() +
-          ',"value":' + HarmonyRustSync.encodeStr(clean) +
-          ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
-          issuePart + '}'
-      );
-    }
   }
 
   recoverPendingRendererExitIfNeeded(): void {
@@ -397,13 +328,6 @@ export class ArkWebApiBridge {
     if (reqId.length === 0) {
       return;
     }
-    const pending: PendingHttpCall | undefined = this.pendingCalls.get(reqId);
-    if (pending !== undefined) {
-      this.pendingCalls.delete(reqId);
-      clearTimeout(pending.timerId);
-      pending.resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:run_js_failed]'));
-      return;
-    }
     const binary: PendingBinaryCall | undefined = this.pendingBinaryCalls.get(reqId);
     if (binary !== undefined) {
       this.pendingBinaryCalls.delete(reqId);
@@ -434,30 +358,8 @@ export class ArkWebApiBridge {
     }
   }
 
-  /**
-   * 计算当前 `cf_clearance` 的不可逆 6 位十六进制短指纹（绝不暴露原始令牌值）。
-   */
-  getCurrentClearanceTag(): string {
-    const vals: string[] = this.readCurrentClearanceValues();
-    if (vals.length === 0) {
-      return '';
-    }
-    const raw: string = vals[vals.length - 1];
-    let hash: number = 0x811c9dc5;
-    for (let i = 0; i < raw.length; i++) {
-      hash ^= raw.charCodeAt(i);
-      hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    const hex: string = (hash & 0xffffff).toString(16).padStart(6, '0');
-    return 'cf:' + hex;
-  }
-
   private clearChallengedClearances(): void {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      HarmonyRustSync.callBool('ug_cf_reset', HarmonyRustSync.scopedPrefix() + '}');
-    }
-    this.challengedClearances.clear();
-    this.hardChallengedClearances.clear();
+    HarmonyRustSync.callBool('ug_cf_reset', HarmonyRustSync.scopedPrefix() + '}');
   }
 
   clearManualRecoveryCooldowns(explicitRetry: boolean = true): void {
@@ -495,7 +397,6 @@ export class ArkWebApiBridge {
     this.backgroundChallengeUntilMs = 0;
     this.unresolvedWriteChallenge = false;
     this.writeChallengeStreak = 0;
-    this.lastCsrfClearAtMs = 0;
     this.clearChallengedClearances();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.resetOnNetworkChange();
@@ -590,52 +491,20 @@ export class ArkWebApiBridge {
     return this.loopHintVisibleState;
   }
 
-  private addChallengedClearanceCapped(raw: string, soft429: boolean = false): void {
-    const trimmed: string = raw.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    if (this.challengedClearances.has(trimmed)) {
-      this.challengedClearances.delete(trimmed);
-    } else {
-      while (this.challengedClearances.size >= ArkWebApiBridge.MAX_CHALLENGED_CLEARANCES) {
-        const iter: IterableIterator<string> = this.challengedClearances.values();
-        const oldest: IteratorResult<string> = iter.next();
-        if (oldest.done) {
-          break;
-        }
-        this.challengedClearances.delete(oldest.value);
-        this.hardChallengedClearances.delete(oldest.value);
-      }
-    }
-    this.challengedClearances.add(trimmed);
-    if (!soft429) {
-      this.hardChallengedClearances.delete(trimmed);
-      this.hardChallengedClearances.add(trimmed);
-    }
-  }
-
   noteChallengedClearance(token: string = '', soft429: boolean = false): void {
     const trimmed: string = token.trim();
     // When attributing a challenge to a specific dispatched `cf_clearance` token, mark ONLY
     // that token so a brand-new clearance rotated in the live cookie jar is never poisoned.
     const vals: string[] = trimmed.length > 0
       ? []
-      : ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      HarmonyRustSync.callBool(
-        'ug_cf_note_challenged',
-        HarmonyRustSync.scopedPrefix() +
-          ',"carriedValue":' + HarmonyRustSync.encodeNullableStr(trimmed.length > 0 ? trimmed : null) +
-          ',"cookieValues":' + HarmonyRustSync.encodeStrArr(vals) +
-          ',"soft429":' + (soft429 ? 'true' : 'false') + '}'
-      );
-      return;
-    }
-    this.addChallengedClearanceCapped(trimmed, soft429);
-    for (let i = 0; i < vals.length; i++) {
-      this.addChallengedClearanceCapped(vals[i], soft429);
-    }
+      : parseAllCookieValues(this.readCookies(), 'cf_clearance');
+    HarmonyRustSync.callBool(
+      'ug_cf_note_challenged',
+      HarmonyRustSync.scopedPrefix() +
+        ',"carriedValue":' + HarmonyRustSync.encodeNullableStr(trimmed.length > 0 ? trimmed : null) +
+        ',"cookieValues":' + HarmonyRustSync.encodeStrArr(vals) +
+        ',"soft429":' + (soft429 ? 'true' : 'false') + '}'
+    );
   }
 
   rehabilitateSoft429IfConfirmed(healthyCf?: string): boolean {
@@ -645,22 +514,12 @@ export class ArkWebApiBridge {
     if (liveCf.length === 0) {
       return false;
     }
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const removedAny: boolean = HarmonyRustSync.callBool(
-        'ug_cf_rehabilitate_soft_429',
-        HarmonyRustSync.scopedPrefix() +
-          ',"healthyValue":' + HarmonyRustSync.encodeStr(liveCf) +
-          ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
-      );
-      if (removedAny) {
-        NetworkPolicyEngine.setVerifyAttentionNeeded(false);
-      }
-      return removedAny;
-    }
-    if (this.hardChallengedClearances.has(liveCf)) {
-      return false;
-    }
-    const removedAny: boolean = this.challengedClearances.delete(liveCf);
+    const removedAny: boolean = HarmonyRustSync.callBool(
+      'ug_cf_rehabilitate_soft_429',
+      HarmonyRustSync.scopedPrefix() +
+        ',"healthyValue":' + HarmonyRustSync.encodeStr(liveCf) +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
+    );
     if (removedAny) {
       NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     }
@@ -668,47 +527,31 @@ export class ArkWebApiBridge {
   }
 
   isClearanceChallenged(val: string): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return HarmonyRustSync.callBool(
-        'ug_cf_is_challenged',
-        HarmonyRustSync.scopedPrefix() + ',"value":' + HarmonyRustSync.encodeStr(val) + '}'
-      );
-    }
-    const clean: string = val.trim();
-    return clean.length > 0 && this.challengedClearances.has(clean);
+    return HarmonyRustSync.callBool(
+      'ug_cf_is_challenged',
+      HarmonyRustSync.scopedPrefix() + ',"value":' + HarmonyRustSync.encodeStr(val) + '}'
+    );
   }
 
   isClearanceHardChallenged(val: string): boolean {
     const clean: string = val.trim();
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      return HarmonyRustSync.callBool(
-        'ug_cf_is_hard_challenged',
-        HarmonyRustSync.scopedPrefix() + ',"value":' + HarmonyRustSync.encodeStr(clean) + '}'
-      );
-    }
-    return clean.length > 0 && this.hardChallengedClearances.has(clean);
+    return HarmonyRustSync.callBool(
+      'ug_cf_is_hard_challenged',
+      HarmonyRustSync.scopedPrefix() + ',"value":' + HarmonyRustSync.encodeStr(clean) + '}'
+    );
   }
 
   hasHealthyUnchallengedClearance(): boolean {
-    const vals: string[] = ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const res: Record<string, Object> | null = HarmonyRustSync.callObj(
-        'ug_cf_inspect_values',
-        HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
-      );
-      return readBool(res, 'hasHealthy', false);
-    }
-    for (let i = 0; i < vals.length; i++) {
-      const v: string = vals[i].trim();
-      if (v.length > 0 && !this.challengedClearances.has(v)) {
-        return true;
-      }
-    }
-    return false;
+    const vals: string[] = parseAllCookieValues(this.readCookies(), 'cf_clearance');
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'ug_cf_inspect_values',
+      HarmonyRustSync.scopedPrefix() + ',"values":' + HarmonyRustSync.encodeStrArr(vals) + '}'
+    );
+    return readBool(res, 'hasHealthy', false);
   }
 
   readCurrentClearanceValues(): string[] {
-    return ArkWebApiBridge.extractAllCookieValues(this.readCookies(), 'cf_clearance');
+    return parseAllCookieValues(this.readCookies(), 'cf_clearance');
   }
 
   private async saveCookieAsyncBounded(timeoutMs: number = 2000): Promise<void> {
@@ -729,27 +572,6 @@ export class ArkWebApiBridge {
         done();
       }
     });
-  }
-
-  async flushCookiesAsync(): Promise<void> {
-    try {
-      await this.saveCookieAsyncBounded();
-    } catch (_err) {
-      // ignore flush errors
-    }
-  }
-
-  sanitizeStaleClearanceCookiesBeforeVerify(
-    maxDurationMs: number = 2500,
-    purgeIfOnlyChallenged: boolean = false
-  ): Promise<void> {
-    return CookieJarGateway.sanitizeStaleClearanceCookiesBeforeVerify(
-      maxDurationMs,
-      purgeIfOnlyChallenged,
-      (hdr: string, nm: string) => ArkWebApiBridge.extractAllCookieValues(hdr, nm),
-      (val: string) => this.isClearanceChallenged(val),
-      () => this.saveCookieAsyncBounded()
-    );
   }
 
   clearBackgroundChallengeCooldown(force: boolean = false): void {
@@ -800,10 +622,6 @@ export class ArkWebApiBridge {
     return decision;
   }
 
-  private currentNetworkSignature(): Promise<string> {
-    return ChallengeLoopHint.currentNetworkSignature();
-  }
-
   resolveChallengeLoopNetworkEnv(): Promise<ChallengeLoopNetworkEnv> {
     return ChallengeLoopHint.resolveEnv();
   }
@@ -811,7 +629,6 @@ export class ArkWebApiBridge {
   async noteVerifyPassed(challengeObserved: boolean): Promise<void> {
     this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
-    this.lastCsrfClearAtMs = 0;
     this.clearChallengedClearances();
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
@@ -829,8 +646,6 @@ export class ArkWebApiBridge {
     this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
     this.postVerifyBgQuietUntilMs = 0;
-    this.lastCsrfClearAtMs = 0;
-    this.cachedCsrf = '';
     this.clearChallengedClearances();
     this.bgChallengeTracker.reset();
     this.passiveMissKey = '';
@@ -885,7 +700,7 @@ export class ArkWebApiBridge {
     }
     HarmonyLindoWebViewHost.shared().attachController(controller, this.cachedUserAgent);
     HarmonyLindoWebViewHost.shared().bindExclusiveStateListener((active: boolean) => {
-      this.setVerifying(active);
+      this.verifyingActive = active;
       if (!active) {
         this.recoverPendingRendererExitIfNeeded();
       }
@@ -898,7 +713,21 @@ export class ArkWebApiBridge {
       () => this.sessionGen,
       () => this.csrfOwnerTag,
       (cfValue: string, updatedAtMs: number) => {
-        this.noteCoreVerifiedClearance(cfValue, updatedAtMs);
+        const clean: string = cfValue.trim();
+        if (clean.length === 0) {
+          return;
+        }
+        const issueTs: number = updatedAtMs > 0 ? Math.floor(updatedAtMs) : 0;
+        const issuePart: string = issueTs > 0
+          ? ',"issueUpdatedAtMs":' + HarmonyRustSync.encodeInt(issueTs)
+          : '';
+        HarmonyRustSync.callBool(
+          'ug_cf_note_verify_rotated',
+          HarmonyRustSync.scopedPrefix() +
+            ',"value":' + HarmonyRustSync.encodeStr(clean) +
+            ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) +
+            issuePart + '}'
+        );
       },
       (rawCookies: string, expectedGen: number, expectedOwner: string, refreshSavedUsername: string) =>
         this.persistVerifiedSessionCookiesSerialized(rawCookies, expectedGen, expectedOwner, refreshSavedUsername)
@@ -944,7 +773,13 @@ export class ArkWebApiBridge {
     // A new application build alone never invalidates the browser's live session.
     if (SessionStore.browserAgentChanged(sha256Hex(agent))) {
       this.noteChallengedClearance();
-      await this.sanitizeStaleClearanceCookiesBeforeVerify(2500, true);
+      await CookieJarGateway.sanitizeStaleClearanceCookiesBeforeVerify(
+        2500,
+        true,
+        (hdr: string, nm: string) => parseAllCookieValues(hdr, nm),
+        (val: string) => this.isClearanceChallenged(val),
+        () => this.saveCookieAsyncBounded()
+      );
     }
   }
 
@@ -957,7 +792,7 @@ export class ArkWebApiBridge {
     if (this.controller === controller) {
       HarmonyLindoWebViewHost.shared().bindExclusiveStateListener(null);
       HarmonyLindoWebViewHost.shared().bindBridgeIntegrationHooks(null, null);
-      this.setVerifying(false);
+      this.verifyingActive = false;
       this.controller = null;
       this.localSvgRasterPayloads.clear();
       this.markOriginFailed('controller_detached');
@@ -1104,16 +939,6 @@ export class ArkWebApiBridge {
     }
   }
 
-  updateCachedCsrf(token: string): void {
-    const clean: string = token.trim();
-    // 绝不因 CSRF 被清除（如 403/422 过期重置）触发冷却，否则会导致随后 30 秒内所有写操作全部被锁死；
-    // CSRF 冷却仅由 `/session/csrf.json` 明确返回 429/503/Challenge 时置位。
-    if (clean.length > 0) {
-      this.lastCsrfClearAtMs = 0;
-    }
-    this.cachedCsrf = clean;
-  }
-
   accountOwner(): string {
     return this.csrfOwnerTag;
   }
@@ -1133,8 +958,6 @@ export class ArkWebApiBridge {
         LindoDiscourseClient.cancelAllPending('owner_changed');
       }
       this.csrfOwnerTag = next;
-      this.cachedCsrf = '';
-      this.lastCsrfClearAtMs = 0;
     } else if (this.csrfOwnerTag !== next) {
       this.csrfOwnerTag = next;
     }
@@ -1162,23 +985,6 @@ export class ArkWebApiBridge {
       candidate !== 'demo_session_token' &&
       this.previousValidTGeneration === expectedGen &&
       candidate !== active
-    ) {
-      return candidate;
-    }
-    return '';
-  }
-
-  consumeFallbackTToken(expectedGen: number, failedCurrentToken: string): string {
-    const candidate: string = this.previousValidTToken;
-    const candidateGen: number = this.previousValidTGeneration;
-    this.previousValidTToken = '';
-    this.previousValidTGeneration = -1;
-    if (
-      candidate.length > 0 &&
-      candidate !== 'demo_session_token' &&
-      candidateGen === expectedGen &&
-      candidate !== failedCurrentToken.trim() &&
-      !this.suspectOrRevokedT.has(candidate)
     ) {
       return candidate;
     }
@@ -1251,8 +1057,6 @@ export class ArkWebApiBridge {
       }
       this.sessionGen += 1;
       this.abortAllPending('switch_account');
-      this.cachedCsrf = '';
-      this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
       this.previousValidTToken = '';
@@ -1380,7 +1184,6 @@ export class ArkWebApiBridge {
       }
       this.beginLogin(this);
       this.sessionGen++;
-      this.cachedCsrf = '';
       this.csrfOwnerTag = 'guest';
       let committed = false;
       let saving = false;
@@ -1406,12 +1209,11 @@ export class ArkWebApiBridge {
       } finally {
         try {
           if (!committed) {
-            this.cachedCsrf = '';
             this.csrfOwnerTag = 'guest';
             this.sessionGen++;
             for (let attempt = 0; attempt < 2 && !this.loginCookiesMatch(previous); attempt++) {
               this.restorePreviousLogin(previous);
-              await this.flushCookiesAsync();
+              await this.saveCookieAsyncBounded();
             }
             if (saving) {
               await SessionStore.saveSessionCookies(previous);
@@ -1440,7 +1242,7 @@ export class ArkWebApiBridge {
     const raw = this.readCookies();
     for (const name of ['_t', '_forum_session']) {
       const expected = ArkWebApiBridge.extractCookieValue(previous, name);
-      const values = ArkWebApiBridge.extractAllCookieValues(raw, name);
+      const values = parseAllCookieValues(raw, name);
       if ((expected.length > 0 && values.length === 0) || values.some((value: string) => value !== expected)) {
         return false;
       }
@@ -1638,7 +1440,7 @@ export class ArkWebApiBridge {
       return false;
     }
     let liveCookies: string = this.readCookies();
-    let liveTValues: string[] = ArkWebApiBridge.extractAllCookieValues(liveCookies, '_t')
+    let liveTValues: string[] = parseAllCookieValues(liveCookies, '_t')
       .filter((v: string): boolean => v.length > 0 && v !== 'demo_session_token');
     let liveT: string = liveTValues.length > 0 ? liveTValues[liveTValues.length - 1] : '';
     // v1.1.64: 当已登录状态下单次 fetchCookieSync 未读到 _t 时，短暂等待 120ms 重读一次，防止服务端刚轮换写入新 _t 瞬间的空读把新票据误覆盖回旧快照
@@ -1651,7 +1453,7 @@ export class ArkWebApiBridge {
         return false;
       }
       liveCookies = this.readCookies();
-      liveTValues = ArkWebApiBridge.extractAllCookieValues(liveCookies, '_t')
+      liveTValues = parseAllCookieValues(liveCookies, '_t')
         .filter((v: string): boolean => v.length > 0 && v !== 'demo_session_token');
       liveT = liveTValues.length > 0 ? liveTValues[liveTValues.length - 1] : '';
     }
@@ -1821,8 +1623,6 @@ export class ArkWebApiBridge {
       const preservedCfBm: string = ArkWebApiBridge.extractCookieValue(preLogoutRawCookies, '__cf_bm');
       this.sessionGen += 1;
       this.abortAllPending('logout');
-      this.cachedCsrf = '';
-      this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
       this.clearChallengedClearances();
@@ -1908,7 +1708,17 @@ export class ArkWebApiBridge {
     }
 
     if (candidatePair.length === 0) {
-      const rotatedFallbackT: string = this.consumeFallbackTToken(expectedGen, cleanFailed);
+      const prevCandidate: string = this.previousValidTToken;
+      const prevCandidateGen: number = this.previousValidTGeneration;
+      this.previousValidTToken = '';
+      this.previousValidTGeneration = -1;
+      const rotatedFallbackT: string = (
+        prevCandidate.length > 0 &&
+        prevCandidate !== 'demo_session_token' &&
+        prevCandidateGen === expectedGen &&
+        prevCandidate !== cleanFailed &&
+        !this.suspectOrRevokedT.has(prevCandidate)
+      ) ? prevCandidate : '';
       if (rotatedFallbackT.length > 0) {
         const curFs: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_forum_session');
         candidatePair = curFs.length > 0
@@ -2000,8 +1810,6 @@ export class ArkWebApiBridge {
       }
       this.sessionGen += 1;
       this.abortAllPending('add_account');
-      this.cachedCsrf = '';
-      this.lastCsrfClearAtMs = 0;
       this.csrfOwnerTag = 'guest';
       this.lastPersistedRuntimeT = '';
       try {
@@ -2142,15 +1950,10 @@ export class ArkWebApiBridge {
     const isSilentTiming: boolean = url.includes('/topics/timings');
     const routeTicket: string = EchGatewayBridge.getRouteTicket();
     const dispatchedCookies: string = this.readCookies();
-    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, 'cf_clearance');
     const dispatchedT: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, '_t');
-    const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
     const dispatchedRateLimitEpoch: number = NetworkPolicyEngine.getRateLimitEpoch();
     const isEffectiveBg: boolean = isBackground || isPassiveBackgroundPollUrl(upperMethod, url);
     const isTelemetryPoll: boolean = isSilentTiming || url.includes('/message-bus/');
-    const readKey: string = isRead ? challengeReadKey(requestGen, upperMethod, url) : '';
-    const manualChallengeRetry: boolean = !isEffectiveBg &&
-      ((rawHeaders !== undefined && rawHeaders.get('X-LinDo-Force-Retry') === '1'));
     const startedAtMs: number = Date.now();
     const headersObj: Record<string, string> = {};
     if (rawHeaders !== undefined) {
@@ -2340,41 +2143,36 @@ export class ArkWebApiBridge {
       DiagnosticLogger.recordHttpObservation(upperMethod, url, status, elapsedMs, 'RustBridge', isChallenge, isBackground);
       if (isChallenge) {
         const nowChlMs: number = Date.now();
+        // Rust `BridgeEngine::site_request` shares canonical `cf_authority`, `cf_429_classifier`,
+        // `challenge_loop_detector`, `verify_coord`, and `screentrack` with `"harmony"` scope and
+        // has already accounted for this challenge response. Here we ONLY mirror Harmony-local
+        // cooldowns, rate-limit UI hints, loop-hint visibility, and `onColdChallengePauseTimings`
+        // without double-incrementing any shared Rust domain state machine.
         if (isSharedCsrf) {
-          // Waiter sharing the single in-flight `/session/csrf.json` exchange: leader already
-          // recorded challenge/429 accounting; never double-count hits or cooldowns.
+          // Waiter sharing the single in-flight `/session/csrf.json` exchange.
         } else if (status === 429 && !isEffectiveBg) {
-          // Round 14 (🔴 #3 & 🟠 #1): Mirror fallback `handleForegroundChallenge429` contract:
-          // - challenge-429 WITH Retry-After -> server rate-limit ONLY (never poison cf_clearance / loop)
-          // - no-Retry-After challenge-429 -> soft-mark ONLY on >= 2 hits in same verify pass epoch
-          const action: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
-            429,
-            body,
-            retryAfterSec,
-            manualChallengeRetry,
-            nowChlMs,
-            readKey.length > 0 ? readKey : url
-          );
-          if (action.kind === 'short_cooldown' || action.kind === 'escalate_passive_attention') {
-            const markedSoft: boolean = action.sessionHits >= 2;
-            if (markedSoft && dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-              this.noteChallengedClearance(dispatchedCf, true);
-            }
-            if (!isRead || action.kind === 'escalate_passive_attention') {
+          if (retryAfterSec.trim().length > 0 || rateLimitedMs > 0) {
+            const waitMs: number = rateLimitedMs > 0
+              ? rateLimitedMs
+              : NetworkPolicyEngine.parseRetryAfterMs(retryAfterSec, resp.rateLimitReset, body);
+            NetworkPolicyEngine.recordServerRateLimit(waitMs);
+          } else {
+            const classifierRemMs: number = NetworkPolicyEngine.getCf429BackoffRemainingMs(nowChlMs);
+            const sessionHits: number = NetworkPolicyEngine.getCf429SessionHits();
+            if (!isRead || sessionHits >= 2) {
               this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
             }
             const missingCfCold: boolean =
               this.readCurrentClearanceValues().length === 0 &&
-              !this.hasHealthyUnchallengedClearance() &&
-              retryAfterSec.trim().length === 0;
+              !this.hasHealthyUnchallengedClearance();
             const globalCooldownMs: number = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
-              action.cooldownMs,
-              action.sessionHits,
+              classifierRemMs,
+              sessionHits,
               missingCfCold
             );
             NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowChlMs);
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
-            this.noteChallenge429(nowChlMs);
+            this.refreshLoopHintVisibility().catch(() => {});
             if (missingCfCold) {
               if (this.onColdChallengePauseTimings !== null) {
                 try {
@@ -2385,51 +2183,25 @@ export class ArkWebApiBridge {
               }
               NetworkPolicyEngine.setVerifyAttentionNeeded(true);
             }
-          } else {
-            const waitMs: number = rateLimitedMs > 0
-              ? rateLimitedMs
-              : NetworkPolicyEngine.parseRetryAfterMs(retryAfterSec, resp.rateLimitReset, body);
-            NetworkPolicyEngine.recordServerRateLimit(waitMs);
           }
         } else if (isEffectiveBg) {
-          // Round 14 (🔴 #2 & 🟠 #1): Isolate background / message-bus / timings challenges from
-          // the unique healthy `cf_clearance` and 90s global `cfBlock`.
           if (isSilentTiming) {
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
-            if (status !== 429 && dispatchedCf.length > 0) {
-              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
-            }
           }
-          const bgDecision: BackgroundChallengeDecision = this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
+          this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
           if (status === 429) {
-            NetworkPolicyEngine.challengeLoopDetector.noteBackgroundChallenge429(nowChlMs);
-          } else if (
-            !isTelemetryPoll &&
-            bgDecision.invalidateClearance &&
-            dispatchedVerifyPassSeq === this.verifyPassedSeq &&
-            dispatchedCf.length > 0
-          ) {
-            this.noteChallengedClearance(dispatchedCf, false);
+            this.refreshLoopHintVisibility().catch(() => {});
           }
         } else {
           if (!isTelemetryPoll) {
-            if (dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-              this.noteChallengedClearance(dispatchedCf, false);
-            }
             NetworkPolicyEngine.noteCfChallenge(nowChlMs);
           } else if (isSilentTiming) {
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
-            if (status !== 429 && dispatchedCf.length > 0) {
-              NetworkPolicyEngine.noteTimingsHardChallenge(dispatchedCf);
-            }
           }
           this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
         }
         DiagnosticLogger.recordHttpFailure(upperMethod, url, status, elapsedMs, 'RustBridge', '', true, isBackground);
       } else if (status >= 200 && status < 300) {
-        if (isSilentTiming) {
-          NetworkPolicyEngine.noteTimingsHealthy();
-        }
         const trimmedOk: string = body.trim();
         const isJsonOk: boolean = trimmedOk.startsWith('{') || trimmedOk.startsWith('[');
         if (isJsonOk && !isEffectiveBg) {
@@ -2437,18 +2209,11 @@ export class ArkWebApiBridge {
           if (isRead) {
             EchGatewayBridge.noteSuccessfulRead(routeTicket);
           }
-          const hadPending429Read: boolean = isRead && NetworkPolicyEngine.hasPendingChallenge429Read();
-          const confirmed429: boolean = NetworkPolicyEngine.onHealthy2xx(
-            isRead ? readKey : null,
-            manualChallengeRetry,
-            dispatchedRateLimitEpoch,
-            Date.now()
-          );
-          if (!isSilentTiming && (!isRead || (hadPending429Read && confirmed429 && !this.unresolvedWriteChallenge))) {
-            if (!isRead) {
-              NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
-            }
-            this.rehabilitateSoft429IfConfirmed();
+          // Pass `null` confirmedReadKey so Harmony updates local `api_bucket` & cooldown gates
+          // without double-confirming the shared `cf_429_classifier` already confirmed by Rust.
+          NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
+          if (!isSilentTiming && (!isRead || !this.bgChallengeTracker.hasUnresolvedWriteChallenges())) {
+            NetworkPolicyEngine.clearCfBlock();
           }
         } else {
           NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
@@ -3030,47 +2795,6 @@ export class ArkWebApiBridge {
     return promise;
   }
 
-  private static shouldOmitFailureSnippet(url: string, status: number, isChallenge: boolean): boolean {
-    if (isChallenge || status === 401 || status === 403 || status === 429) {
-      return true;
-    }
-    const lower: string = url.toLowerCase();
-    return lower.includes('/session/') || lower.includes('/uploads');
-  }
-
-  completeHttpRequest(reqId: string, response: BridgeHttpResponse): void {
-    const pending: PendingHttpCall | undefined = this.pendingCalls.get(reqId);
-    if (pending === undefined) {
-      return;
-    }
-    this.pendingCalls.delete(reqId);
-    clearTimeout(pending.timerId);
-    if (response.status === 0 || response.status >= 400) {
-      const omitBody: boolean = ArkWebApiBridge.shouldOmitFailureSnippet(
-        pending.url,
-        response.status,
-        response.isCloudflareChallenge()
-      );
-      const snippet: string = omitBody
-        ? 'body=<omitted>'
-        : DiagnosticLogger.formatHttpResponseSnippet(
-            response.status,
-            response.body,
-            response.cfMitigated
-          );
-      DiagnosticLogger.warn(
-        'NETWORK',
-        'ApiBridge',
-        'HTTP status=' + response.status.toString() + ' cf=' + response.cfMitigated + ' src=' + response.responseSource + ' ' + snippet
-      );
-      if (response.body.includes('[BRIDGE_DIAG:origin_lost]')) {
-        this.originReady = false;
-        this.reloadOriginDocument();
-      }
-    }
-    pending.resolve(response);
-  }
-
   completeBinaryRequest(reqId: string, ok: boolean, dataOrErr: string): void {
     const pending: PendingBinaryCall | undefined = this.pendingBinaryCalls.get(reqId);
     if (pending === undefined) {
@@ -3514,15 +3238,22 @@ export class ArkWebApiBridge {
     if (deniedUpload !== null) {
       return deniedUpload;
     }
-    if (!this.originReady && this.controller !== null) {
-      this.reloadOriginDocument();
-    }
-    const ready: boolean = await this.waitForOriginReady(9000);
-    const ctrl: webview.WebviewController | null = this.controller;
-    if (!ready || ctrl === null) {
-      return new BridgeHttpResponse(0, '[BRIDGE_DIAG:not_ready] Hidden ArkWeb origin not ready');
+    if (!await HarmonyLindoWebViewHost.shared().awaitAsyncBridgeReady(1500)) {
+      return new BridgeHttpResponse(
+        0,
+        '[BRIDGE_DIAG:native_unavailable] 核心网络组件未就绪，请重启应用后重试',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'local',
+        false
+      );
     }
     await this.acquireAccountReadGate();
+    let cancelCoreCall: (() => void) | null = null;
     try {
       if (generation !== this.sessionGen || this.isSigningIn() || (controller !== undefined && epoch !== controller.currentEpoch())) {
         return this.staleSessionResponse();
@@ -3530,7 +3261,190 @@ export class ArkWebApiBridge {
       if (this.sessionChangedWhileQueued()) {
         return new BridgeHttpResponse(0, '[BRIDGE_DIAG:session_uncertain] 登录状态发生变化，上传未发送');
       }
-      return await this.dispatchUpload(ctrl, fileName, mimeType, base64Data, uploadType, controller);
+      const uploadId: string = 'up_' + (++this.reqSeq).toString() + '_' + Date.now().toString();
+      const safeUploadType: string = uploadType.trim().length > 0 ? uploadType.trim() : 'composer';
+      const rawUploadCookies: string = this.readCookies();
+      const dispatchedT: string = ArkWebApiBridge.extractCookieValue(rawUploadCookies, '_t');
+      const dispatchedAtMs: number = Date.now();
+      let abortedByUser: boolean = false;
+      const args: Record<string, Object> = {};
+      args['filename'] = fileName;
+      args['mime'] = mimeType;
+      args['data_base64'] = base64Data;
+      args['upload_type'] = safeUploadType;
+      args['upload_id'] = uploadId;
+      if (this.csrfOwnerTag !== 'guest' && this.csrfOwnerTag.length > 0) {
+        const expSession: Record<string, Object> = {};
+        expSession['username'] = this.csrfOwnerTag;
+        expSession['generation'] = 0;
+        expSession['hostGeneration'] = generation;
+        args['expected_session'] = expSession as Object;
+      }
+      controller?.bindAbort(() => {
+        abortedByUser = true;
+        if (cancelCoreCall !== null) {
+          cancelCoreCall();
+        }
+        const cancelArgs: Record<string, Object> = {};
+        cancelArgs['uploadId'] = uploadId;
+        LindoDiscourseClient.invokeCoreAsync('cancel_site_upload', cancelArgs, 3000, false, false).catch(() => {});
+      });
+      this.inFlightForegroundCount += 1;
+      let res: DiscourseCallResult;
+      try {
+        res = await LindoDiscourseClient.invokeCoreAsync(
+          'site_upload',
+          args,
+          undefined,
+          false,
+          false,
+          (fn: () => void) => {
+            cancelCoreCall = fn;
+            if (abortedByUser) {
+              fn();
+            }
+          }
+        );
+      } finally {
+        this.inFlightForegroundCount = Math.max(0, this.inFlightForegroundCount - 1);
+        this.lastForegroundFinishedAtMs = Date.now();
+      }
+      if (abortedByUser) {
+        return new BridgeHttpResponse(0, '[BRIDGE_DIAG:upload_cancelled]');
+      }
+      if (generation !== this.sessionGen) {
+        return this.staleSessionResponse();
+      }
+      const elapsedMs: number = Math.max(0, Date.now() - dispatchedAtMs);
+      if (!res.ok || res.data === null) {
+        if (res.isChallenge || res.errorCode === 'challenge') {
+          DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', 403, elapsedMs, 'RustBridge', res.errorMessageZh, true, false);
+          return new BridgeHttpResponse(403, '[CF_MITIGATED:challenge]preblocked: ' + res.errorMessageZh, 'challenge', '', '', '', '', '', 'local', false);
+        }
+        if (res.isUnauthenticated || res.errorCode === 'unauthenticated') {
+          DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', 403, elapsedMs, 'RustBridge', res.errorMessageZh, false, false);
+          return new BridgeHttpResponse(403, '{"errors":["not_logged_in"],"error_type":"not_logged_in"}', '', '', 'true', '', '', '', 'local', false);
+        }
+        if (res.errorCode === 'rate_limited' || res.status === 429) {
+          const waitSec: string = res.rateLimitedMs !== undefined && res.rateLimitedMs > 0
+            ? Math.max(1, Math.ceil(res.rateLimitedMs / 1000)).toString()
+            : '5';
+          DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', 429, elapsedMs, 'RustBridge', res.errorMessageZh, false, false);
+          return new BridgeHttpResponse(429, res.errorMessageZh, '', waitSec, '', '', '', '', 'local', false);
+        }
+        DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', 0, elapsedMs, 'RustBridge', res.errorMessageZh, false, false);
+        return new BridgeHttpResponse(0, '[BRIDGE_DIAG:upload_err] ' + (res.errorMessageZh || ''), '', '', '', '', '', '', 'bridge_err', true);
+      }
+      const rec: Record<string, Object> | null = asRecord(res.data);
+      const status: number = readNum(rec, 'status', 0);
+      const body: string = readStr(rec, 'body', '');
+      const isChallenge: boolean = readBool(rec, 'isChallenge', false);
+      const isUnauthenticated: boolean = readBool(rec, 'isUnauthenticated', false);
+      const rateLimitedMs: number = readNum(rec, 'rateLimitedMs', 0);
+      const diagRec: Record<string, Object> | null = asRecord(rec !== null ? rec['diag'] : null);
+      const responseSource: string = readStr(diagRec, 'responseSource', 'target');
+      const retryAfterSec: string = rateLimitedMs > 0
+        ? Math.max(1, Math.ceil(rateLimitedMs / 1000)).toString()
+        : readStr(diagRec, 'retryAfter', '');
+      const response: BridgeHttpResponse = new BridgeHttpResponse(
+        status,
+        body,
+        isChallenge ? 'challenge' : '',
+        retryAfterSec,
+        isUnauthenticated ? 'true' : '',
+        readStr(diagRec, 'cfRay', ''),
+        '',
+        '',
+        responseSource,
+        readBool(diagRec, 'targetDispatched', true),
+        readStr(diagRec, 'rateLimitReset', '')
+      );
+      if (WebBridgeContract.requiresExternalStickyRotateForLocal502(status, body)) {
+        EchGatewayBridge.rotateStickyIp();
+      }
+      if (status >= 200 && status < 300 && !isChallenge) {
+        this.clearBackgroundChallengeCooldown(true);
+        NetworkPolicyEngine.onHealthy2xx(null, false, -1, Date.now());
+        NetworkPolicyEngine.clearCfBlock();
+        DiagnosticLogger.recordHttpObservation('POST', 'https://linux.do/uploads.json', status, elapsedMs, 'RustBridge', false, false);
+      } else {
+        if (isChallenge) {
+          // Rust `BridgeEngine::site_upload` already updated canonical `cf_authority`,
+          // `cf_429_classifier`, `challenge_loop_detector`, and `verify_coord`.
+          if (status === 429) {
+            if (retryAfterSec.trim().length > 0 || rateLimitedMs > 0) {
+              const waitMs: number = rateLimitedMs > 0
+                ? rateLimitedMs
+                : NetworkPolicyEngine.parseRetryAfterMs(retryAfterSec, response.rateLimitReset, body);
+              NetworkPolicyEngine.recordServerRateLimit(waitMs);
+            } else {
+              const nowUpChlMs: number = Date.now();
+              const classifierRemMs: number = NetworkPolicyEngine.getCf429BackoffRemainingMs(nowUpChlMs);
+              const sessionHits: number = NetworkPolicyEngine.getCf429SessionHits();
+              const missingCfCold: boolean =
+                this.readCurrentClearanceValues().length === 0 &&
+                !this.hasHealthyUnchallengedClearance();
+              const computedCooldownMs: number = NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(
+                classifierRemMs,
+                sessionHits,
+                missingCfCold
+              );
+              const globalCooldownMs: number = computedCooldownMs > 0
+                ? computedCooldownMs
+                : NetworkPolicyEngine.FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS;
+              NetworkPolicyEngine.noteForegroundChallenge429CrossOpCooldown(globalCooldownMs, nowUpChlMs);
+              NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowUpChlMs);
+              this.noteBackgroundChallenge(true);
+              this.refreshLoopHintVisibility().catch(() => {});
+              if (missingCfCold) {
+                if (this.onColdChallengePauseTimings !== null) {
+                  try {
+                    this.onColdChallengePauseTimings();
+                  } catch (_err) {
+                    // ignore callback errors
+                  }
+                }
+                NetworkPolicyEngine.setVerifyAttentionNeeded(true);
+              }
+            }
+          } else {
+            NetworkPolicyEngine.noteCfChallenge();
+            this.noteBackgroundChallenge(true);
+          }
+        } else if (status === 429) {
+          const waitMs: number = rateLimitedMs > 0
+            ? rateLimitedMs
+            : NetworkPolicyEngine.parseRetryAfterMs(retryAfterSec, response.rateLimitReset, body);
+          if (body.trim().startsWith('{') && (responseSource === 'target' || responseSource === 'csrf')) {
+            NetworkPolicyEngine.onTrue429();
+            if (waitMs > 0 && waitMs <= 300_000) {
+              NetworkPolicyEngine.recordServerRateLimit(waitMs);
+            }
+          } else {
+            NetworkPolicyEngine.recordServerRateLimit(waitMs);
+            if (retryAfterSec.trim().length === 0 && rateLimitedMs <= 0) {
+              NetworkPolicyEngine.deferReadingTimings(this.sessionGen);
+            }
+          }
+        }
+        if (!isChallenge) {
+          const jsonNotLoggedIn: boolean = status === 403 && body.includes('not_logged_in');
+          const currentT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
+          if (
+            (status === 401 || isUnauthenticated || jsonNotLoggedIn) &&
+            generation === this.sessionGen &&
+            !this.isSigningIn() &&
+            !this.isVerifying() &&
+            this.csrfOwnerTag !== 'guest' &&
+            dispatchedT.length > 0 &&
+            (currentT.length === 0 || dispatchedT === currentT)
+          ) {
+            this.verifySessionExpiryInBackground(false, generation, this.csrfOwnerTag, dispatchedT);
+          }
+        }
+        DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', status, elapsedMs, 'RustBridge', '', isChallenge, false);
+      }
+      return response;
     } finally {
       if (controller !== undefined && epoch === controller.currentEpoch()) {
         controller.bindAbort(null);
@@ -3539,186 +3453,9 @@ export class ArkWebApiBridge {
     }
   }
 
-  private async dispatchUpload(ctrl: webview.WebviewController, fileName: string, mimeType: string,
-    base64Data: string, uploadType: string, controller?: MarkdownUploadController): Promise<BridgeHttpResponse> {
-    const reqId: string = 'up_' + (++this.reqSeq).toString() + '_' + Date.now().toString();
-    const safeUploadType: string = uploadType.trim().length > 0 ? uploadType.trim() : 'composer';
-    const dispatchedSessionGen: number = this.sessionGen;
-    const rawUploadCookies: string = this.readCookies();
-    const dispatchedT: string = ArkWebApiBridge.extractCookieValue(rawUploadCookies, '_t');
-    const dispatchedCf: string = ArkWebApiBridge.extractCookieValue(rawUploadCookies, 'cf_clearance');
-    const dispatchedVerifyPassSeq: number = this.verifyPassedSeq;
-    const dispatchedAtMs: number = Date.now();
-    this.inFlightForegroundCount += 1;
-    const script: string =
-      '(async function(){var id=' + JSON.stringify(reqId) + ';var nativeCsrf=' + JSON.stringify(this.cachedCsrf) + ';var curOwner=' + JSON.stringify(this.csrfOwnerTag) + ';var ut=' + JSON.stringify(safeUploadType) + ';' +
-      'window.__lindoActiveHttp=window.__lindoActiveHttp||{};' +
-      'window.__lindoCancelHttp=window.__lindoCancelHttp||function(k){var fn=window.__lindoActiveHttp&&window.__lindoActiveHttp[k];if(fn){delete window.__lindoActiveHttp[k];try{fn();}catch(_){}}};' +
-      'var ac=new AbortController();var cancelled=false;var reported=false;var dispatched=false;' +
-      'window.__lindoActiveHttp[id]=function(){cancelled=true;try{ac.abort();}catch(_){}};' +
-      'function rep(st,bd,cf,lo,ra,ray,srv,src,hdrs){if(cancelled||reported)return;reported=true;var rlr=(hdrs&&(hdrs.get("x-ratelimit-reset")||hdrs.get("ratelimit-reset")||hdrs.get("x-rate-limit-reset")))||"";try{window.LinDoJsBridge.onHttpResultDiag(id,st,bd||"",cf||"",ra||"",lo||"",ray||"",srv||"","",src||"target",dispatched,rlr);}catch(_){}}' +
-      'try{if(!window.location||window.location.origin!=="https://linux.do"){rep(0,"[BRIDGE_DIAG:origin_lost]","","","","","","local",null);return;}' +
-      'var hadPrior=typeof window.__lindoCsrfCookieOwner==="string";' +
-      'var ownerChanged=hadPrior&&window.__lindoCsrfCookieOwner!==curOwner;' +
-      'if(window.__lindoCsrfCookieOwner!==curOwner){if(ownerChanged){window.__lindoCsrf=null;window.__lindoCsrfPromise=null;window.__lindoIgnoreDomCsrf=true;}window.__lindoCsrfCookieOwner=curOwner;}' +
-      'if(nativeCsrf&&!ownerChanged&&!window.__lindoCsrf){window.__lindoCsrf=nativeCsrf;}' +
-      'async function getCsrf(force){if(!force&&window.__lindoCsrf)return {ok:true,csrf:window.__lindoCsrf};' +
-      'if(!force&&!window.__lindoIgnoreDomCsrf){var m=document.querySelector("meta[name=csrf-token]");var mv=m?m.getAttribute("content")||"":"";if(mv)return {ok:true,csrf:mv};}' +
-      'var cr=await fetch("https://linux.do/session/csrf.json",{credentials:"include",cache:"no-store",signal:ac.signal,headers:{"X-Requested-With":"XMLHttpRequest","Accept":"application/json"}});' +
-      'var ccf=(cr.headers&&cr.headers.get("cf-mitigated"))||"";var cray=(cr.headers&&cr.headers.get("cf-ray"))||"";var csrv=(cr.headers&&cr.headers.get("server"))||"";var cra=(cr.headers&&cr.headers.get("Retry-After"))||"";var clo=(cr.headers&&cr.headers.get("discourse-logged-out"))||"";' +
-      'if(!cr.ok||ccf){var ctxt=await cr.text();return {ok:false,st:cr.status,bd:ctxt,cf:ccf,lo:clo,ra:cra,ray:cray,srv:csrv,hdrs:cr.headers};}' +
-      'var cj=await cr.json();var tok=cj&&cj.csrf?cj.csrf:"";if(tok){window.__lindoCsrf=tok;window.__lindoIgnoreDomCsrf=false;if(window.LinDoJsBridge&&window.LinDoJsBridge.onCsrfTokenUpdated)window.LinDoJsBridge.onCsrfTokenUpdated(tok);return {ok:true,csrf:tok};}' +
-      'return {ok:false,st:0,bd:"[BRIDGE_DIAG:csrf_failed] phase=upload_csrf",cf:"",lo:"",ra:"",ray:"",srv:"",hdrs:null};}' +
-      'var b64=' + JSON.stringify(base64Data) + ';var bin=atob(b64);var arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);' +
-      'var blob=new Blob([arr],{type:' + JSON.stringify(mimeType) + '});var fname=' + JSON.stringify(fileName) + ';' +
-      'for(var attempt=0;attempt<2;attempt++){' +
-      'var cRes=await getCsrf(attempt>0);if(!cRes.ok){rep(cRes.st,cRes.bd,cRes.cf,cRes.lo,cRes.ra,cRes.ray,cRes.srv,"csrf",cRes.hdrs);return;}' +
-      'var fd=new FormData();fd.append("upload_type",ut);fd.append("type",ut);fd.append("synchronous","true");fd.append("files[]",blob,fname);' +
-      'dispatched=true;' +
-      'var res=await fetch("https://linux.do/uploads.json",{method:"POST",credentials:"include",signal:ac.signal,headers:{"X-Requested-With":"XMLHttpRequest","Accept":"application/json","X-CSRF-Token":cRes.csrf},body:fd});' +
-      'var txt=await res.text();var cf=(res.headers&&res.headers.get("cf-mitigated"))||"";var ray=(res.headers&&res.headers.get("cf-ray"))||"";var srv=(res.headers&&res.headers.get("server"))||"";var ra=(res.headers&&res.headers.get("Retry-After"))||"";var lo=(res.headers&&res.headers.get("discourse-logged-out"))||"";' +
-      'var badCsrf=!cf&&(res.status===403||res.status===422)&&/csrf|invalid authenticity token|bad csrf/i.test(txt);' +
-      'if(badCsrf){window.__lindoCsrf=null;window.__lindoIgnoreDomCsrf=true;if(window.LinDoJsBridge&&window.LinDoJsBridge.onCsrfTokenUpdated)window.LinDoJsBridge.onCsrfTokenUpdated("");if(attempt===0)continue;}' +
-      'rep(res.status,txt,cf,lo,ra,ray,srv,"target",res.headers);return;}' +
-      '}catch(e){rep(0,"[BRIDGE_DIAG:upload_err] "+String(e),"","","","","","local",null);}finally{if(window.__lindoActiveHttp)delete window.__lindoActiveHttp[id];}})();';
-
-    let response: BridgeHttpResponse;
-    try {
-      response = await new Promise<BridgeHttpResponse>((resolve: (resp: BridgeHttpResponse) => void) => {
-        const timerId: number = setTimeout(() => {
-          this.pendingCalls.delete(reqId);
-          this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(reqId) + ');');
-          resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:native_timeout] Upload timeout'));
-        }, 95000);
-        this.pendingCalls.set(reqId, {
-          resolve: resolve,
-          timerId: timerId,
-          isBackground: false,
-          isRead: false,
-          url: 'https://linux.do/uploads.json',
-          createdAtMs: dispatchedAtMs
-        });
-        controller?.bindAbort(() => {
-          if (this.pendingCalls.delete(reqId)) {
-            clearTimeout(timerId);
-            this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(reqId) + ');');
-            resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:upload_cancelled]'));
-          }
-        });
-        this.runBridgeScript(ctrl, script, reqId);
-      });
-    } finally {
-      this.inFlightForegroundCount = Math.max(0, this.inFlightForegroundCount - 1);
-      this.lastForegroundFinishedAtMs = Date.now();
-    }
-
-    if (dispatchedSessionGen !== this.sessionGen) {
-      return this.staleSessionResponse();
-    }
-    const elapsedMs: number = Math.max(0, Date.now() - dispatchedAtMs);
-    const isChallenged: boolean = response.isCloudflareChallenge();
-    if (WebBridgeContract.requiresExternalStickyRotateForLocal502(response.status, response.body)) {
-      EchGatewayBridge.rotateStickyIp();
-    }
-    if (response.status >= 200 && response.status < 300 && !isChallenged) {
-      this.lastCsrfClearAtMs = 0;
-      this.clearBackgroundChallengeCooldown(true);
-      NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
-      this.rehabilitateSoft429IfConfirmed();
-      DiagnosticLogger.recordHttpObservation('POST', 'https://linux.do/uploads.json', response.status, elapsedMs, 'ArkWeb', false, false);
-    } else {
-      if (isChallenged) {
-        if (response.status === 429) {
-          const upAction: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
-            429,
-            response.body,
-            response.retryAfter,
-            true,
-            Date.now(),
-            'https://linux.do/uploads.json'
-          );
-          if (upAction.kind === 'short_cooldown' || upAction.kind === 'escalate_passive_attention') {
-            const markedSoft: boolean = upAction.sessionHits >= 2;
-            if (markedSoft && dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-              this.noteChallengedClearance(dispatchedCf, true);
-            }
-            this.noteBackgroundChallenge(true);
-            this.noteChallenge429(Date.now());
-            DiagnosticLogger.info(
-              'NETWORK',
-              'SiteVerify',
-              'Foreground upload challenge-429 (request=' + reqId.slice(0, 8) +
-                ', backoffMs=' + upAction.cooldownMs.toString() +
-                ', hits=' + upAction.consecutiveHits.toString() + '/' + upAction.sessionHits.toString() +
-                ', markedChallenged=' + (markedSoft ? 'true' : 'false') + ')'
-            );
-          } else {
-            const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(response.retryAfter, response.rateLimitReset, response.body);
-            NetworkPolicyEngine.recordServerRateLimit(waitMs);
-          }
-        } else {
-          if (dispatchedVerifyPassSeq === this.verifyPassedSeq && dispatchedCf.length > 0) {
-            this.noteChallengedClearance(dispatchedCf, false);
-          }
-          NetworkPolicyEngine.noteCfChallenge();
-          this.noteBackgroundChallenge(true);
-        }
-      }
-      if (response.responseSource === 'csrf' && (response.status === 429 || response.status === 503 || isChallenged)) {
-        this.lastCsrfClearAtMs = Date.now();
-      }
-      if (!isChallenged && response.status === 429) {
-        if (response.body.trim().startsWith('{') &&
-          (response.responseSource === 'target' || response.responseSource === 'csrf')) {
-          NetworkPolicyEngine.onTrue429();
-        } else {
-          const waitMs: number = NetworkPolicyEngine.parseRetryAfterMs(response.retryAfter, response.rateLimitReset, response.body);
-          NetworkPolicyEngine.recordServerRateLimit(waitMs);
-        }
-      }
-      if (!isChallenged) {
-        const loggedOutHdr: boolean = response.loggedOutHeader.toLowerCase() === 'true';
-        const jsonNotLoggedIn: boolean = response.status === 403 && response.body.includes('not_logged_in');
-        const currentT: string = ArkWebApiBridge.extractCookieValue(this.readCookies(), '_t');
-        if (
-          (response.status === 401 || loggedOutHdr || jsonNotLoggedIn) &&
-          dispatchedSessionGen === this.sessionGen &&
-          !this.isSigningIn() &&
-          !this.isVerifying() &&
-          this.csrfOwnerTag !== 'guest' &&
-          dispatchedT.length > 0 &&
-          (currentT.length === 0 || dispatchedT === currentT)
-        ) {
-          this.verifySessionExpiryInBackground(false, dispatchedSessionGen, this.csrfOwnerTag, dispatchedT);
-        }
-      }
-      DiagnosticLogger.recordHttpFailure('POST', 'https://linux.do/uploads.json', response.status, elapsedMs, 'ArkWeb', '', isChallenged, false);
-    }
-    return response;
-  }
-
   abortPendingBackgroundRequests(): number {
     const ctrl: webview.WebviewController | null = this.controller;
-    const keys: string[] = [];
-    this.pendingCalls.forEach((val: PendingHttpCall, key: string) => {
-      if (val.isBackground && val.isRead) {
-        keys.push(key);
-      }
-    });
     let aborted: number = 0;
-    for (let i = 0; i < keys.length; i++) {
-      const key: string = keys[i];
-      const pending: PendingHttpCall | undefined = this.pendingCalls.get(key);
-      if (pending !== undefined) {
-        clearTimeout(pending.timerId);
-        this.pendingCalls.delete(key);
-        if (ctrl !== null) {
-          this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(key) + ');');
-        }
-        pending.resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:app_paused] bg_aborted'));
-        aborted += 1;
-      }
-    }
     const binKeys: string[] = [];
     this.pendingBinaryCalls.forEach((_val: PendingBinaryCall, key: string) => {
       binKeys.push(key);
@@ -3750,28 +3487,6 @@ export class ArkWebApiBridge {
     let reaped: number = 0;
     const nowMs: number = Date.now();
     if (pauseMs >= 15_000) {
-      const ctrl: webview.WebviewController | null = this.controller;
-      const staleKeys: string[] = [];
-      this.pendingCalls.forEach((val: PendingHttpCall, key: string) => {
-        const ageMs: number = nowMs - val.createdAtMs;
-        const maxAgeMs: number = (val.isRead || val.isBackground) ? 12_000 : 20_000;
-        if (ageMs >= maxAgeMs) {
-          staleKeys.push(key);
-        }
-      });
-      for (let i = 0; i < staleKeys.length; i++) {
-        const key: string = staleKeys[i];
-        const pending: PendingHttpCall | undefined = this.pendingCalls.get(key);
-        if (pending !== undefined) {
-          clearTimeout(pending.timerId);
-          this.pendingCalls.delete(key);
-          if (ctrl !== null) {
-            this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(key) + ');');
-          }
-          pending.resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:stale_after_pause] pausedMs=' + pauseMs.toString()));
-          reaped += 1;
-        }
-      }
       reaped += LindoDiscourseClient.reapStalePending(pauseMs);
       if (reaped > 0) {
         DiagnosticLogger.info('NETWORK', 'ApiBridge', 'Reaped ' + reaped.toString() + ' stale requests after pause=' + pauseMs.toString() + 'ms');
@@ -3819,8 +3534,6 @@ export class ArkWebApiBridge {
         ', proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag() + ', ' + routeSig + ')'
     );
     this.abortAllPending('recycle_' + reason);
-    this.cachedCsrf = '';
-    this.lastCsrfClearAtMs = 0;
     if (this.onRecycleCallback !== null) {
       try {
         this.onRecycleCallback(reason);
@@ -3835,22 +3548,6 @@ export class ArkWebApiBridge {
     this.localSvgRasterPayloads.clear();
     LindoDiscourseClient.cancelAllPending(reason);
     const ctrl: webview.WebviewController | null = this.controller;
-    const keys: string[] = [];
-    this.pendingCalls.forEach((_val: PendingHttpCall, key: string) => {
-      keys.push(key);
-    });
-    for (let i = 0; i < keys.length; i++) {
-      const key: string = keys[i];
-      const pending: PendingHttpCall | undefined = this.pendingCalls.get(key);
-      if (pending !== undefined) {
-        clearTimeout(pending.timerId);
-        this.pendingCalls.delete(key);
-        if (ctrl !== null) {
-          this.runBridgeScript(ctrl, 'window.__lindoCancelHttp && window.__lindoCancelHttp(' + JSON.stringify(key) + ');');
-        }
-        pending.resolve(new BridgeHttpResponse(0, '[BRIDGE_DIAG:aborted] ' + reason));
-      }
-    }
     const binKeys: string[] = [];
     this.pendingBinaryCalls.forEach((_val: PendingBinaryCall, key: string) => {
       binKeys.push(key);
@@ -3869,27 +3566,8 @@ export class ArkWebApiBridge {
     }
   }
 
-  static extractAllCookieValues(rawCookieHeader: string, targetName: string): string[] {
-    const out: string[] = [];
-    if (rawCookieHeader.trim().length === 0) {
-      return out;
-    }
-    const segments: string[] = rawCookieHeader.split(';');
-    for (let i = 0; i < segments.length; i++) {
-      const seg: string = segments[i].trim();
-      const eq: number = seg.indexOf('=');
-      if (eq > 0 && seg.slice(0, eq).trim() === targetName) {
-        const val: string = seg.slice(eq + 1).trim();
-        if (val.length > 0) {
-          out.push(val);
-        }
-      }
-    }
-    return out;
-  }
-
   static extractCookieValue(rawCookieHeader: string, targetName: string): string {
-    const all: string[] = ArkWebApiBridge.extractAllCookieValues(rawCookieHeader, targetName);
+    const all: string[] = parseAllCookieValues(rawCookieHeader, targetName);
     return all.length > 0 ? all[all.length - 1] : '';
   }
 }

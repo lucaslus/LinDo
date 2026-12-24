@@ -2,7 +2,7 @@ import { RefreshActionIcon } from './RefreshActionIcon';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { FeedSortKey } from '../core/model/LinuxDoModels';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 export function feedActionWidth(available: number, wide: boolean): number {
   return available < 345 ? 33 : (wide ? 40 : 36);

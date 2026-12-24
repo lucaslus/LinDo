@@ -1,6 +1,20 @@
 // LinDoApp root coordinator: shared app state, navigation, and feed/reader wiring; screens split to ui/{theme,navigation,state,home,reader,discover,messages,profile,auth,composer,search,dialogs,overlays}/*.kt.
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.dialogs.*
+import do_.linux.lindo.ui.discover.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.messages.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.profile.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.search.*
+import do_.linux.lindo.ui.state.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.links.resolveFeature
 import do_.linux.lindo.core.update.AppUpdateManager
@@ -253,21 +267,21 @@ import do_.linux.lindo.core.model.formatPendingNewCount
 import do_.linux.lindo.core.model.resolvePendingFeedApply
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.BrowseTagOption
-import do_.linux.lindo.core.network.CloudDraftItem
-import do_.linux.lindo.core.network.FollowUserEntry
-import do_.linux.lindo.core.network.LinuxDoCategoryMeta
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.discourse.BrowseTagOption
+import do_.linux.lindo.core.discourse.CloudDraftItem
+import do_.linux.lindo.core.discourse.FollowUserEntry
+import do_.linux.lindo.core.discourse.LinuxDoCategoryMeta
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.MentionCandidate
+import do_.linux.lindo.core.discourse.MentionCandidate
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.NotificationReadCoordinator
 import do_.linux.lindo.core.network.forumUnread
-import do_.linux.lindo.core.network.PlatformMediaPicker
-import do_.linux.lindo.core.network.UploadedMediaResult
-import do_.linux.lindo.core.network.UserAccountPreferencesSnapshot
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
+import do_.linux.lindo.core.discourse.UploadedMediaResult
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.compose.*
@@ -323,11 +337,8 @@ internal fun LinDoApp(
     appIcon: LinDoAppIcon? = null,
     onApplyAppIcon: ((LinDoAppIcon) -> Boolean)? = null,
     imageCacheDir: java.io.File? = null,
-    macTitleBarInset: Dp = 0.dp,
     onUnreadStateChanged: (Int, String?) -> Unit = { _, _ -> },
     onMessageBadgeChanged: (Int, String?) -> Unit = { _, _ -> },
-    externalDesktopCommand: DesktopTrayCommand? = null,
-    onConsumeDesktopCommand: () -> Unit = {},
     addPlatformImageDecoders: coil3.ComponentRegistry.Builder.() -> Unit = {}
 ) {
     remember {
@@ -777,7 +788,7 @@ internal fun LinDoApp(
             // Preserve the affected topic/page URL for the verification renderer while keeping
             // overlays.activeWebLoginUrl canonical so single-flight modal guards stay invariant.
             PlatformSessionRecovery.preferredVerifyPageUrl =
-                do_.linux.lindo.core.network.AndroidVerificationEnginePolicy.resolveExplicitVerifyPageUrl(trimmed)
+                do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy.resolveExplicitVerifyPageUrl(trimmed)
             overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
             overlays.siteVerifyFromReadingSyncPill = false
             overlays.showSiteVerifySheet = true
@@ -3277,28 +3288,6 @@ internal fun LinDoApp(
     LaunchedEffect(effectiveUnreadCount, currentUser?.username, isAuthorized) {
         onUnreadStateChanged(effectiveUnreadCount, currentUser?.username?.takeIf { isAuthorized && it.isNotBlank() })
     }
-    LaunchedEffect(externalDesktopCommand) {
-        val cmd = externalDesktopCommand ?: return@LaunchedEffect
-        onConsumeDesktopCommand()
-        when (cmd) {
-            DesktopTrayCommand.OPEN_MESSAGES -> {
-                if (!isAuthorized && !isGuestMode) {
-                    isGuestMode = true
-                }
-                feed.mobileShowingDetail = false
-                feed.currentTab = MainTab.MESSAGES
-            }
-            DesktopTrayCommand.OPEN_PUBLISH -> {
-                if (isAuthorized) {
-                    overlays.pendingNewTopicDraft = null
-                    overlays.showCreateTopicSheet = true
-                } else {
-                    if (!isGuestMode) isGuestMode = true
-                    requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
-                }
-            }
-        }
-    }
 
     val verificationActive = overlays.showSiteVerifySheet ||
         overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true ||
@@ -3315,8 +3304,7 @@ internal fun LinDoApp(
         PlatformSessionRecovery.verifying = false
         PlatformSessionRecovery.cancelVerification = null
     } }
-    val baseTypography = MaterialTheme.typography
-    val appTypography = remember(baseTypography) { buildPlatformTypography(baseTypography) }
+    val appTypography = MaterialTheme.typography
     val effectiveAnimations = enableAnimations && systemAnimationsEnabled && !palette.isLightweight
     val lightweightSharpShapes = remember {
         val sharp = RoundedCornerShape(0.dp)
@@ -3345,14 +3333,13 @@ internal fun LinDoApp(
         requestGuestLogin = ::requestGuestLogin,
         guestReturn = guestReturn,
         featureOpen = ::openFeature,
-        macTitleBarInset = macTitleBarInset,
         scaledDensity = scaledDensity,
         materialScheme = materialScheme,
         appTypography = appTypography
     ) {
                 LaunchedEffect(PlatformSessionRecovery.verifying, overlays.showSiteVerifySheet, overlays.activeWebLoginUrl) {
                     if (PlatformSessionRecovery.verifying && !overlays.showSiteVerifySheet && overlays.activeWebLoginUrl == null) {
-                        kotlinx.coroutines.delay(do_.linux.lindo.core.network.VerifyCoordinator.PILL_DELAY_MS)
+                        kotlinx.coroutines.delay(do_.linux.lindo.core.policy.VerifyCoordinator.PILL_DELAY_MS)
                         overlays.delayedVerifyPill = true
                     } else {
                         overlays.delayedVerifyPill = false
@@ -3481,7 +3468,7 @@ internal fun LinDoApp(
                                 listState = profileList,
                                 isDarkTheme = isDarkTheme,
                                 wideSplitEnabled = feed.wideSplitEnabled,
-                                showWideLayoutOption = isAndroidRuntime && feed.windowSupportsWide,
+                                showWideLayoutOption = feed.windowSupportsWide,
                                 onToggleWideSplit = {
                                     feed.wideSplitEnabled = !feed.wideSplitEnabled
                                     UserApiKeyAuthManager.updateWideSplitPref(feed.wideSplitEnabled)
@@ -3582,8 +3569,8 @@ internal fun LinDoApp(
                 }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val canUseWideLayout = shouldUseWideSplitLayout(maxWidth.value, maxHeight.value)
-                    // 移动端可在设置里改为单栏（按直板布局放宽）；桌面端始终分栏
-                    val useWideLayout = canUseWideLayout && (!isAndroidRuntime || feed.wideSplitEnabled)
+                    // 移动端平板/折叠屏可在设置里改为单栏（按直板布局放宽）
+                    val useWideLayout = canUseWideLayout && feed.wideSplitEnabled
                     var navigationDockHeightPx by remember(useWideLayout) { mutableIntStateOf(0) }
                     val navigationDockHeight = with(scaledDensity) { navigationDockHeightPx.toDp() }
                     val measureNavigationDock = Modifier.onSizeChanged { navigationDockHeightPx = it.height }
@@ -3628,7 +3615,6 @@ internal fun LinDoApp(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(top = macTitleBarInset)
                         ) {
                             GoogleWelcomeLoginScreen(
                                 statusMessage = overlays.authStatusHint,
@@ -3652,7 +3638,7 @@ internal fun LinDoApp(
                             )
                         }
                     } else if (useWideLayout) {
-                        val mobileWideNav = isAndroidRuntime
+                        val mobileWideNav = true
                         var readerActionsWidth by remember { mutableStateOf(0.dp) }
                         Box(
                             modifier = Modifier
@@ -3663,37 +3649,15 @@ internal fun LinDoApp(
                                 }
                         ) {
                         Row(modifier = Modifier.fillMaxSize()) {
-                            if (!mobileWideNav) DesktopSideRail(
-                                currentTab = feed.currentTab,
-                                isDarkTheme = isDarkTheme,
-                                unreadCount = messageBadgeCount,
-                                chatUnread = chatUnreadCount > 0,
-                                hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
-                                compactWidth = isCompactWideRail,
-                                topWindowInset = macTitleBarInset,
-                                onSelectTab = ::switchMainTabSafely,
-                                onPublishClick = {
-                                    if (isAuthorized) {
-                                        overlays.pendingNewTopicDraft = null
-                                        overlays.showCreateTopicSheet = true
-                                    } else {
-                                        requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
-                                    }
-                                },
-                                onOpenPinnedTopics = { overlays.showPinnedTopicsSheet = true },
-                                onToggleTheme = { updateThemePref(!isDarkTheme) }
-                            )
-
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .background(palette.cardSurface)
-                                    .padding(top = if (macTitleBarInset > 0.dp) 6.dp else 0.dp)
                                     .windowInsetsPadding(
                                         WindowInsets.systemBars
                                             .union(WindowInsets.displayCutout)
-                                            .only(if (mobileWideNav) WindowInsetsSides.Horizontal else WindowInsetsSides.End)
+                                            .only(WindowInsetsSides.Horizontal)
                                     )
                             ) {
                             when (feed.currentTab) {
@@ -4139,7 +4103,6 @@ internal fun LinDoApp(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(palette.cardSurface)
-                                .padding(top = macTitleBarInset)
                                 .windowInsetsPadding(
                                     WindowInsets.systemBars
                                         .union(WindowInsets.displayCutout)
@@ -4386,15 +4349,6 @@ internal fun LinDoApp(
                     }
                 }
 
-                val desktopProfileSubSheetStartPad = if (isWideLayout && !isAndroidRuntime) {
-                    when {
-                        macTitleBarInset > 0.dp -> 76.dp
-                        compactWideRail -> 64.dp
-                        else -> 72.dp
-                    }
-                } else {
-                    0.dp
-                }
                 LinDoSecondaryBrowseSheets(
                     overlays = overlays,
                     appIcon = appIcon,
@@ -4410,14 +4364,12 @@ internal fun LinDoApp(
                     currentUser = currentUser,
                     onFullUserProfileChange = { fullUserProfile = it },
                     onLiveUnreadNotificationCountChange = { liveUnreadNotificationCount = it },
-                    desktopProfileSubSheetStartPad = desktopProfileSubSheetStartPad,
                     isWideLayout = isWideLayout,
                     wideSplitEnabled = feed.wideSplitEnabled,
                     isFeedPaneCollapsed = isFeedPaneCollapsed,
                     isReaderPaneCollapsed = isReaderPaneCollapsed,
                     onReaderPaneCollapseChange = { isReaderPaneCollapsed = it },
                     onReaderClosedChange = { readerClosed = it },
-                    macTitleBarInset = macTitleBarInset,
                     splitFraction = splitFraction,
                     knownTopics = if (feed.currentSort == FeedSortFilter.FOLLOW) emptyList() else topics,
                     isAuthorized = isAuthorized,

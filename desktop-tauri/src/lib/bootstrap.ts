@@ -8,8 +8,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type React from "react";
-import { CANONICAL_NAME_BY_ID, clearCachedConnectReport, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, knownBadgesCache, userAvatarMemoryCache } from "./cache/topicDetailCache";
-import { clearCookedMemoryCaches, parseInternalTopicLink } from "./cooked";
+import { CANONICAL_NAME_BY_ID, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, knownBadgesCache, runLocalCacheCleaners, userAvatarMemoryCache } from "./cache/topicDetailCache";
+import { clearCookedMemoryCaches } from "./cooked";
 import {
 diagLog,
 formatLast10sApiTraffic,
@@ -24,9 +24,7 @@ rememberUploadShortUrl,
 } from "./forumMedia";
 import { LindoDiscourseClient } from "./LindoDiscourseClient";
 import { resolveForumAssetUrl } from "./palette";
-import { categoryAllowedTagCache, clearRecentLinkTopicsCache, directoryUserSearchCache, linkPickerSearchCache, mentionUserSearchCache } from "./search/api";
 import { IMAGE_ATTACHMENT_EXTENSIONS, SiteError, WEB_PAGE_EXTENSIONS, buildChallengeSiteError, extractDiscourseError, extractTauriErrorMessage, formatHttpDiagDetail, isLocalResponse, responseEndpoint, rethrowDiscourseAsSiteError, safeJson, siteRateLimitError, updateDesktopSessionContext, type ExpectedSession } from "./session/desktopSessionContext";
-import { clearCachedSiteCustomEmojis } from "./topics/api";
 import type {
 BootstrapPayload,
 ClearLocalCachesResult,
@@ -323,16 +321,10 @@ export async function clearReadHistoryInRust(): Promise<void> {
 export async function clearLocalCachesInRust(): Promise<ClearLocalCachesResult> {
   clearTopicDetailCache();
   clearCookedMemoryCaches();
-  clearCachedConnectReport();
   userAvatarMemoryCache.clear();
   knownBadgesCache.clear();
   followFeedCursors.clear();
-  clearCachedSiteCustomEmojis();
-  clearRecentLinkTopicsCache();
-  directoryUserSearchCache.clear();
-  mentionUserSearchCache.clear();
-  categoryAllowedTagCache.clear();
-  linkPickerSearchCache.clear();
+  runLocalCacheCleaners();
   const clearedBlobEntries = clearForumMediaBlobCache();
 
   try {
@@ -414,32 +406,6 @@ export function normalizePinnedTopicList(raw: PinnedTopicRecord[]): PinnedTopicR
     if (out.length >= MAX_PINNED_TOPICS) break;
   }
   return out;
-}
-
-export function parsePinnedTopicInput(raw: string): { topicId: number; slug?: string } | null {
-  const trimmed = (raw || "").trim();
-  if (!trimmed) return null;
-  const idMatch = trimmed.match(/^#?(\d{1,12})$/);
-  if (idMatch) {
-    const topicId = Number(idMatch[1]);
-    return Number.isSafeInteger(topicId) && topicId > 0 ? { topicId } : null;
-  }
-  const internal = parseInternalTopicLink(trimmed);
-  if (internal && internal.topicId > 0) {
-    let slug: string | undefined;
-    try {
-      const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
-      const u = new URL(normalized, "https://linux.do");
-      const m = u.pathname.match(/^\/t\/([^/]+)\/\d+/i);
-      if (m && m[1] && m[1].toLowerCase() !== "topic") {
-        slug = decodeURIComponent(m[1]);
-      }
-    } catch {
-      // ignore slug decode errors
-    }
-    return { topicId: internal.topicId, slug };
-  }
-  return null;
 }
 
 export async function savePinnedTopicsInRust(topics: PinnedTopicRecord[]): Promise<void> {

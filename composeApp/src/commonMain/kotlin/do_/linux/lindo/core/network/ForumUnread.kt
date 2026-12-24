@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.UserNotificationItem
@@ -28,15 +29,15 @@ internal data class ForumCounts(val notifications: Int, val privateMessages: Int
 internal class ForumUnread(
     private val useScopeSingleton: Boolean = false,
     private val onChange: (Int) -> Unit = {}
-) {
+) : AutoCloseable {
     @Volatile
     private var handleId: Long = createNativeHandle()
     private val stateLock = Any()
 
-    private fun createNativeHandle(): Long = if (useScopeSingleton || !NativeLindoCoreBridge.loaded) {
+    private fun createNativeHandle(): Long = if (useScopeSingleton) {
         0L
     } else {
-        runCatching { NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create") }.getOrDefault(0L)
+        NativeLindoCoreBridge.callSyncLong("ug_forum_unread_create")
     }
     @Volatile private var closed: Boolean = false
     private val draining = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -67,7 +68,7 @@ internal class ForumUnread(
             builder()
         }
 
-    fun close() {
+    override fun close() {
         val shouldDestroy = synchronized(stateLock) {
             if (closed) false else {
                 closed = true
@@ -124,7 +125,7 @@ internal class ForumUnread(
     }
 
     private fun rehydrateHandleLocked(): Boolean {
-        if (useScopeSingleton || closed || !NativeLindoCoreBridge.loaded) return false
+        if (useScopeSingleton || closed) return false
         val nextHandle = createNativeHandle()
         if (nextHandle <= 0L) return false
         handleId = nextHandle
@@ -205,7 +206,7 @@ internal class ForumUnread(
         cmd: String,
         argsBuilder: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}
     ): Int {
-        if (closed || !NativeLindoCoreBridge.loaded) return latestCounts?.total ?: 0
+        if (closed) return latestCounts?.total ?: 0
         var shouldDrain = false
         var resultTotal = 0
         // Leaf lock only around Rust JNI + monotonic snapshot tracking; NEVER hold across

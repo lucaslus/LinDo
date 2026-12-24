@@ -16,6 +16,7 @@ cc = "1.2"
 
 [dev-dependencies]
 tempfile = "3"
+uuid = { version = "1.11", features = ["v4"] }
 
 [dependencies]
 tauri = { version = "2.11", features = ["macos-private-api", "tray-icon", "image-png"] }
@@ -26,16 +27,11 @@ serde_json = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process"] }
 futures-util = "0.3"
 sha2 = "0.10"
-rsa = { version = "0.9", features = ["pem"] }
-rand = "0.8"
-cookie = "0.18"
 url = "2.5"
 base64 = "0.22"
 dirs = "6.0"
-uuid = { version = "1.11", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
-lindo_ech = { path = "../../native-ech" }
 lindo-core = { path = "../../crates/lindo-core" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
@@ -45,6 +41,7 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "system-proxy"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cookie = "0.18"
 gio = "0.18"
 glib = "0.18"
 gtk = "0.18"
@@ -58,6 +55,5 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_NetworkManagement_Ndis"] }
 webview2-com = "0.39"
 windows-core = "0.62"

@@ -7,16 +7,9 @@
 
 use crate::unified_net_guard::*;
 use super::*;
-use crate::stores::*;
-use chrono::{DateTime, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::SafeMutex as Mutex;
-use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,10 +22,99 @@ pub struct NetworkHistoryEntryRecord {
 }
 
 impl NetworkHistoryEntryRecord {
-    fn fresh(&self, at_ms: i64) -> bool {
+    pub(crate) fn fresh(&self, at_ms: i64) -> bool {
         self.observed > 0
             && at_ms >= self.observed
             && (at_ms - self.observed) < NETWORK_HISTORY_TTL_MS
+    }
+}
+
+/// Canonical 16-entry / 24h TTL / 60s write-debounce LRU network routing history core
+/// shared by Mobile JSON-string storage (`NetworkHistoryState`) and Desktop atomic file
+/// storage (`crate::network_memory::History`).
+#[derive(Debug, Default, Clone)]
+pub struct NetworkHistoryCore {
+    pub(crate) entries: Vec<NetworkHistoryEntryRecord>,
+}
+
+impl NetworkHistoryCore {
+    pub fn from_entries(entries: Vec<NetworkHistoryEntryRecord>, at_ms: i64) -> Self {
+        let mut core = Self { entries };
+        core.prune(at_ms);
+        core.entries.truncate(NETWORK_HISTORY_MAX_ENTRIES);
+        core
+    }
+
+    pub fn entries(&self) -> &[NetworkHistoryEntryRecord] {
+        &self.entries
+    }
+
+    pub fn prune(&mut self, at_ms: i64) {
+        self.entries
+            .retain(|e| is_hex64(&e.key) && e.fresh(at_ms));
+    }
+
+    pub fn hint(&self, key: &str, at_ms: i64) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.key == key && e.fake && e.fresh(at_ms))
+    }
+
+    pub fn last_success(&self, key: &str) -> Option<bool> {
+        self.entries
+            .iter()
+            .find(|e| e.key == key)
+            .and_then(|e| e.ech_success)
+    }
+
+    /// Returns `true` when mutated and caller should persist (skips redundant writes within 60s debounce).
+    pub fn record(&mut self, key: &str, fake: bool, at_ms: i64) -> bool {
+        let previous = self
+            .entries
+            .iter()
+            .find(|e| e.key == key && e.fake == fake && e.fresh(at_ms))
+            .cloned();
+        if let Some(ref prev) = previous {
+            if at_ms - prev.observed < NETWORK_HISTORY_WRITE_DEBOUNCE_MS {
+                return false;
+            }
+        }
+        let mut next = vec![NetworkHistoryEntryRecord {
+            key: key.to_string(),
+            fake,
+            observed: at_ms,
+            ech_success: previous.and_then(|p| p.ech_success),
+        }];
+        for e in &self.entries {
+            if next.len() >= NETWORK_HISTORY_MAX_ENTRIES {
+                break;
+            }
+            if e.key != key && e.fresh(at_ms) {
+                next.push(e.clone());
+            }
+        }
+        self.entries = next;
+        true
+    }
+
+    /// Returns `true` when `ech_success` changed on a fresh entry and caller should persist.
+    pub fn success(&mut self, key: &str, ech: bool, at_ms: i64) -> bool {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .position(|e| e.key == key && e.fresh(at_ms))
+        else {
+            return false;
+        };
+        if self.entries[idx].ech_success == Some(ech) {
+            return false;
+        }
+        self.entries[idx].ech_success = Some(ech);
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -46,10 +128,12 @@ pub(super) struct NetworkHistoryDiskStore {
 
 #[derive(Debug, Clone)]
 pub struct NetworkHistoryState {
-    pub(super) store: NetworkHistoryDiskStore,
+    pub(super) app_build: i64,
+    pub(super) salt: String,
+    pub(super) core: NetworkHistoryCore,
 }
 
-pub(super) fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -59,6 +143,15 @@ pub(super) fn random_hex32() -> String {
 }
 
 impl NetworkHistoryState {
+    fn to_json_string(&self) -> Option<String> {
+        let disk = NetworkHistoryDiskStore {
+            app_build: self.app_build,
+            salt: self.salt.clone(),
+            entries: self.core.entries.clone(),
+        };
+        serde_json::to_string(&disk).ok()
+    }
+
     pub fn from_raw(raw: Option<&str>, now_ms: i64, app_build: i64) -> Self {
         let parsed = raw
             .filter(|r| !r.is_empty() && r.len() < NETWORK_HISTORY_MAX_RAW_CHARS)
@@ -68,90 +161,50 @@ impl NetworkHistoryState {
                     && is_hex64(&s.salt)
                     && s.entries.len() <= NETWORK_HISTORY_MAX_ENTRIES
             });
-        let store = match parsed {
-            Some(mut s) => {
-                s.entries
-                    .retain(|e| is_hex64(&e.key) && e.fresh(now_ms));
-                s
-            }
-            None => NetworkHistoryDiskStore {
+        match parsed {
+            Some(s) => Self {
+                app_build: s.app_build,
+                salt: s.salt,
+                core: NetworkHistoryCore::from_entries(s.entries, now_ms),
+            },
+            None => Self {
                 app_build,
                 salt: random_hex32(),
-                entries: Vec::new(),
+                core: NetworkHistoryCore::default(),
             },
-        };
-        Self { store }
+        }
     }
 
     pub fn key(&self, identity: &str) -> String {
-        let input = format!("{}{identity}", self.store.salt);
+        let input = format!("{}{identity}", self.salt);
         format!("{:x}", Sha256::digest(input.as_bytes()))
     }
 
     pub fn hint(&self, key: &str, at_ms: i64) -> bool {
-        self.store
-            .entries
-            .iter()
-            .any(|e| e.key == key && e.fake && e.fresh(at_ms))
+        self.core.hint(key, at_ms)
     }
 
     pub fn last_success(&self, key: &str) -> Option<bool> {
-        self.store
-            .entries
-            .iter()
-            .find(|e| e.key == key)
-            .and_then(|e| e.ech_success)
+        self.core.last_success(key)
     }
 
     pub fn record(&mut self, key: &str, fake: bool, at_ms: i64) -> Option<String> {
-        let previous = self
-            .store
-            .entries
-            .iter()
-            .find(|e| e.key == key && e.fake == fake && e.fresh(at_ms))
-            .cloned();
-        if let Some(ref prev) = previous {
-            if at_ms - prev.observed < NETWORK_HISTORY_WRITE_DEBOUNCE_MS {
-                return None;
-            }
-        }
-        let mut next = vec![NetworkHistoryEntryRecord {
-            key: key.to_string(),
-            fake,
-            observed: at_ms,
-            ech_success: previous.and_then(|p| p.ech_success),
-        }];
-        for e in &self.store.entries {
-            if next.len() >= NETWORK_HISTORY_MAX_ENTRIES {
-                break;
-            }
-            if e.key != key && e.fresh(at_ms) {
-                next.push(e.clone());
-            }
-        }
-        self.store.entries = next;
-        serde_json::to_string(&self.store).ok()
+        self.core
+            .record(key, fake, at_ms)
+            .then(|| self.to_json_string())
+            .flatten()
     }
 
     pub fn success(&mut self, key: &str, ech: bool, at_ms: i64) -> Option<String> {
-        let idx = self
-            .store
-            .entries
-            .iter()
-            .position(|e| e.key == key && e.fresh(at_ms))?;
-        if self.store.entries[idx].ech_success == Some(ech) {
-            return None;
-        }
-        self.store.entries[idx].ech_success = Some(ech);
-        serde_json::to_string(&self.store).ok()
+        self.core
+            .success(key, ech, at_ms)
+            .then(|| self.to_json_string())
+            .flatten()
     }
 
     pub fn clear(&mut self) -> String {
-        self.store = NetworkHistoryDiskStore {
-            app_build: self.store.app_build,
-            salt: random_hex32(),
-            entries: Vec::new(),
-        };
+        self.salt = random_hex32();
+        self.core.clear();
         String::new()
     }
 
@@ -385,21 +438,140 @@ pub fn should_trigger_near_expiry_silent_refresh(
     age_secs.is_some_and(|a| a >= CF_NEAR_EXPIRY_SILENT_REFRESH_SECS)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeTimeoutSpec {
+    pub fetch_timeout_ms: u64,
+    pub csrf_timeout_ms: u64,
+    pub retry_fetch_timeout_ms: u64,
+    pub js_hard_cap_ms: u64,
+    pub rust_ipc_timeout_secs: u64,
+}
+
+// Creating a post is user initiated and cannot be replayed on a lost response.
+pub const POST_CREATION_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
+    fetch_timeout_ms: 25_000,
+    csrf_timeout_ms: 8_000,
+    retry_fetch_timeout_ms: 0,
+    js_hard_cap_ms: 34_000,
+    rust_ipc_timeout_secs: 40,
+};
+
+// First-time Discourse AI summarization can take up to 35s to stream/generate server-side.
+// Invariants: js_hard_cap_ms (45s) > csrf_timeout_ms (8s) + fetch_timeout_ms (35s) = 43s,
+// and rust_ipc_timeout_secs (52s) >= js_hard_cap_ms (45s) + 5s.
+pub const AI_SUMMARY_TIMEOUTS: BridgeTimeoutSpec = BridgeTimeoutSpec {
+    fetch_timeout_ms: 35_000,
+    csrf_timeout_ms: 8_000,
+    retry_fetch_timeout_ms: 0,
+    js_hard_cap_ms: 45_000,
+    rust_ipc_timeout_secs: 52,
+};
+
+/// Single authoritative timeout budget matrix shared across JS `fetch()` / `AbortSignal`,
+/// JS outer hard-cap, and native/Rust IPC timeouts.
+/// Invariant: `rust_ipc_timeout_secs * 1000 >= js_hard_cap_ms + 5_000` and
+/// `js_hard_cap_ms >= fetch_timeout_ms + csrf_timeout_ms` across ALL lanes!
+pub fn compute_bridge_timeouts_spec(
+    is_read: bool,
+    is_background: bool,
+    is_timings: bool,
+) -> BridgeTimeoutSpec {
+    if is_timings {
+        return BridgeTimeoutSpec {
+            fetch_timeout_ms: 6_000,
+            csrf_timeout_ms: 5_000,
+            retry_fetch_timeout_ms: 5_000,
+            js_hard_cap_ms: 12_000,
+            rust_ipc_timeout_secs: 18,
+        };
+    }
+    match (is_read, is_background) {
+        (true, true) => BridgeTimeoutSpec {
+            fetch_timeout_ms: 9_000,
+            csrf_timeout_ms: 0,
+            retry_fetch_timeout_ms: 7_000,
+            js_hard_cap_ms: 11_000,
+            rust_ipc_timeout_secs: 17,
+        },
+        (false, true) => BridgeTimeoutSpec {
+            fetch_timeout_ms: 10_000,
+            csrf_timeout_ms: 6_000,
+            retry_fetch_timeout_ms: 8_000,
+            js_hard_cap_ms: 17_000,
+            rust_ipc_timeout_secs: 23,
+        },
+        (true, false) => BridgeTimeoutSpec {
+            fetch_timeout_ms: 12_000,
+            csrf_timeout_ms: 0,
+            retry_fetch_timeout_ms: 10_000,
+            js_hard_cap_ms: 22_000,
+            rust_ipc_timeout_secs: 28,
+        },
+        (false, false) => BridgeTimeoutSpec {
+            fetch_timeout_ms: 15_000,
+            csrf_timeout_ms: 8_000,
+            retry_fetch_timeout_ms: 12_000,
+            js_hard_cap_ms: 30_000,
+            rust_ipc_timeout_secs: 36,
+        },
+    }
+}
+
+/// FFI JSON projection derived directly from the single canonical [`compute_bridge_timeouts_spec`] matrix,
+/// preserving cellular-safe header/body split budgets (`bodyTimeoutMs >= 4.5s`) while remaining strictly
+/// anchored to `jsHardCapMs` and `nativeTimeoutMs` (`nativeTimeoutMs >= jsHardCapMs + 5_000`).
 pub fn compute_bridge_timeouts(is_read: bool, is_background: bool) -> Value {
-    let (csrf_h, csrf_b, csrf_m, h, b, cap, native) = match (is_background, is_read) {
-        (true, true) => (0i64, 0i64, 0i32, 7_500i64, 5_000i64, 13_000i64, 19_000i64),
-        (true, false) => (3_500, 2_500, 1, 6_500, 4_500, 16_000, 22_000),
-        (false, true) => (0, 0, 0, 10_000, 12_000, 22_500, 28_500),
-        (false, false) => (4_000, 3_000, 2, 14_000, 10_000, 30_000, 36_000),
-    };
+    let spec = compute_bridge_timeouts_spec(is_read, is_background, false);
+    let (csrf_h, csrf_b, csrf_m, header_ms, body_ms, cap_ms, native_ms) =
+        match (is_background, is_read) {
+            (true, true) => (
+                0i64,
+                0i64,
+                0i32,
+                7_500i64,
+                5_000i64,
+                spec.js_hard_cap_ms.max(13_000) as i64,
+                (spec.rust_ipc_timeout_secs * 1_000).max(19_000) as i64,
+            ),
+            (true, false) => (
+                3_500i64,
+                (spec.csrf_timeout_ms as i64 - 3_500).max(2_500),
+                1i32,
+                6_500i64,
+                4_500i64,
+                spec.js_hard_cap_ms as i64,
+                (spec.rust_ipc_timeout_secs * 1_000) as i64,
+            ),
+            (false, true) => (
+                0i64,
+                0i64,
+                0i32,
+                10_000i64,
+                12_000i64,
+                spec.js_hard_cap_ms.max(22_500) as i64,
+                (spec.rust_ipc_timeout_secs * 1_000).max(28_500) as i64,
+            ),
+            (false, false) => (
+                4_000i64,
+                (spec.csrf_timeout_ms as i64 - 4_000).max(3_000),
+                2i32,
+                12_000i64,
+                10_000i64,
+                spec.js_hard_cap_ms as i64,
+                (spec.rust_ipc_timeout_secs * 1_000) as i64,
+            ),
+        };
     json!({
         "csrfHeaderTimeoutMs": csrf_h,
         "csrfBodyTimeoutMs": csrf_b,
         "csrfMaxAttempts": csrf_m,
-        "headerTimeoutMs": h,
-        "bodyTimeoutMs": b,
-        "jsHardCapMs": cap,
-        "nativeTimeoutMs": native
+        "headerTimeoutMs": header_ms,
+        "bodyTimeoutMs": body_ms,
+        "fetchTimeoutMs": spec.fetch_timeout_ms,
+        "csrfTimeoutMs": spec.csrf_timeout_ms,
+        "retryFetchTimeoutMs": spec.retry_fetch_timeout_ms,
+        "jsHardCapMs": cap_ms,
+        "nativeTimeoutMs": native_ms
     })
 }
 

@@ -3,7 +3,7 @@ import { AvatarTiming, DiagnosticLogger } from '../core/diagnostics/DiagnosticLo
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
-import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from './LinDoIcon';
 
 /**

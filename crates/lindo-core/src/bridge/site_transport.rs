@@ -429,50 +429,24 @@ impl FetchRecovery {
     }
 }
 
-#[derive(Default)]
-pub(super) struct TimingBackoff {
-    pub(super) origin: Option<Instant>,
-    pub(super) domain: crate::domains::screentrack::ReadingTimingBackoffDomain,
-}
-
-impl TimingBackoff {
-    pub(super) fn to_ms(&mut self, now: Instant) -> i64 {
-        let origin = *self.origin.get_or_insert(now);
-        if now < origin {
-            let delta = origin.saturating_duration_since(now).as_millis().min(i64::MAX as u128) as i64;
-            -delta
-        } else {
-            now.saturating_duration_since(origin).as_millis().min(i64::MAX as u128) as i64
-        }
-    }
-
-    pub(super) fn to_ms_ro(&self, now: Instant) -> Option<i64> {
-        let origin = self.origin?;
-        if now < origin {
-            let delta = origin.saturating_duration_since(now).as_millis().min(i64::MAX as u128) as i64;
-            Some(-delta)
-        } else {
-            Some(now.saturating_duration_since(origin).as_millis().min(i64::MAX as u128) as i64)
-        }
-    }
-
-    pub(super) fn record(&mut self, account: u64, now: Instant) -> u64 {
-        let now_ms = self.to_ms(now);
+impl BridgeRuntime {
+    pub(super) fn record_timing_backoff(&mut self, account: u64, now: Instant) -> u64 {
+        let now_ms = self.timing_backoff_clock.to_ms(now);
         let acct = (account & (i64::MAX as u64)) as i64;
-        let ms = self.domain.record(acct, now_ms);
+        let ms = self.screentrack.lock().unwrap().timing_backoff.record(acct, now_ms);
         (ms.max(0) as u64) / 1_000
     }
 
-    pub(super) fn pause(&self, account: u64, now: Instant) -> Option<SiteHttpResponse> {
-        let now_ms = self.to_ms_ro(now)?;
+    pub(super) fn pause_timing_backoff(&self, account: u64, now: Instant) -> Option<SiteHttpResponse> {
+        let now_ms = self.timing_backoff_clock.to_ms(now);
         let acct = (account & (i64::MAX as u64)) as i64;
-        let rem_ms = self.domain.remaining(acct, now_ms);
+        let rem_ms = self.screentrack.lock().unwrap().timing_backoff.remaining(acct, now_ms);
         (rem_ms > 0).then(|| SiteHttpResponse::cooldown(rem_ms as u64))
     }
 
-    pub(super) fn reset(&mut self) {
-        self.origin = None;
-        self.domain.reset();
+    pub(super) fn reset_timing_backoff(&mut self) {
+        self.timing_backoff_clock.reset();
+        self.screentrack.lock().unwrap().timing_backoff.reset();
     }
 }
 
@@ -836,20 +810,21 @@ impl BridgeEngine {
             Self::parse_cookie_map(&raw).remove("cf_clearance")
         };
         let now_ms = now_epoch_ms() as i64;
-        let mut rt = self.inner.lock().unwrap();
-        let was_notified = rt.screentrack.reading_sync_verify_needed;
+        let rt = self.inner.lock().unwrap();
         let net_sig = rt.last_built_route_signature.clone();
+        let mut st = rt.screentrack.lock().unwrap();
+        let was_notified = st.reading_sync_verify_needed;
         let should_notify =
-            rt.screentrack
-                .note_timings_hard_challenge(carried_cf.as_deref(), &net_sig, now_ms);
+            st.note_timings_hard_challenge(carried_cf.as_deref(), &net_sig, now_ms);
         should_notify && !was_notified
     }
 
     pub fn clear_reading_sync_challenge_state(&self, app: Option<&CoreHostHandle>) {
         let was_notified = {
-            let mut rt = self.inner.lock().unwrap();
-            let prev = rt.screentrack.reading_sync_verify_needed;
-            rt.screentrack.note_timings_healthy();
+            let rt = self.inner.lock().unwrap();
+            let mut st = rt.screentrack.lock().unwrap();
+            let prev = st.reading_sync_verify_needed;
+            st.note_timings_healthy();
             prev
         };
         if was_notified {
@@ -873,10 +848,11 @@ impl BridgeEngine {
         let eff_cf = carried_cf.or(fallback_cf.as_deref());
         let now_ms = now_epoch_ms() as i64;
         let was_notified = {
-            let mut rt = self.inner.lock().unwrap();
-            let prev = rt.screentrack.reading_sync_verify_needed;
+            let rt = self.inner.lock().unwrap();
             let net_sig = rt.last_built_route_signature.clone();
-            rt.screentrack.dismiss_verify_hint(eff_cf, &net_sig, now_ms);
+            let mut st = rt.screentrack.lock().unwrap();
+            let prev = st.reading_sync_verify_needed;
+            st.dismiss_verify_hint(eff_cf, &net_sig, now_ms);
             prev
         };
         if was_notified {
@@ -887,23 +863,29 @@ impl BridgeEngine {
     }
 
     pub fn arm_reading_sync_force_verify(&self) {
-        let mut rt = self.inner.lock().unwrap();
-        rt.screentrack.arm_force_verify();
+        let rt = self.inner.lock().unwrap();
+        rt.screentrack.lock().unwrap().arm_force_verify();
     }
 
     pub fn consume_reading_sync_force_verify(&self) -> bool {
-        let mut rt = self.inner.lock().unwrap();
-        rt.screentrack.consume_force_refresh_on_next_manual_verify()
+        let rt = self.inner.lock().unwrap();
+        let consumed = rt
+            .screentrack
+            .lock()
+            .unwrap()
+            .consume_force_refresh_on_next_manual_verify();
+        consumed
     }
 
     pub fn note_reading_sync_verify_finished_without_pass(&self, app: Option<&CoreHostHandle>) {
         let now_ms = now_epoch_ms() as i64;
         let was_notified = {
-            let mut rt = self.inner.lock().unwrap();
-            let prev = rt.screentrack.reading_sync_verify_needed;
+            let rt = self.inner.lock().unwrap();
             let net_sig = rt.last_built_route_signature.clone();
-            rt.screentrack.on_verification_finished_without_pass(&net_sig, now_ms);
-            prev && !rt.screentrack.reading_sync_verify_needed
+            let mut st = rt.screentrack.lock().unwrap();
+            let prev = st.reading_sync_verify_needed;
+            st.on_verification_finished_without_pass(&net_sig, now_ms);
+            prev && !st.reading_sync_verify_needed
         };
         if was_notified {
             if let Some(handle) = app {
@@ -914,9 +896,10 @@ impl BridgeEngine {
 
     pub fn reset_reading_sync_challenge(&self, app: Option<&CoreHostHandle>, clear_dismiss: bool) {
         let was_notified = {
-            let mut rt = self.inner.lock().unwrap();
-            let prev = rt.screentrack.reading_sync_verify_needed;
-            rt.screentrack.reset(clear_dismiss);
+            let rt = self.inner.lock().unwrap();
+            let mut st = rt.screentrack.lock().unwrap();
+            let prev = st.reading_sync_verify_needed;
+            st.reset(clear_dismiss);
             prev
         };
         if was_notified {
@@ -927,7 +910,7 @@ impl BridgeEngine {
     }
 
     pub fn reset_reading_timings_backoff(&self) {
-        self.inner.lock().unwrap().timing_backoff.reset();
+        self.inner.lock().unwrap().reset_timing_backoff();
     }
 
     pub(super) fn reset_all_reading_sync_on_session_change(
@@ -942,7 +925,7 @@ impl BridgeEngine {
 
     pub fn reading_sync_status_json(&self) -> Value {
         let rt = self.inner.lock().unwrap();
-        let st = rt.screentrack.status_json();
+        let st = rt.screentrack.lock().unwrap().status_json();
         json!({
             "readingSyncVerifyNeeded": st["verifyNeeded"],
             "verifyNeeded": st["verifyNeeded"],
@@ -1085,7 +1068,7 @@ impl BridgeEngine {
                     joined_active_verify = true;
                 }
                 if is_timings_req {
-                    if let Some(response) = rt.timing_backoff.pause(session_gen, Instant::now()) {
+                    if let Some(response) = rt.pause_timing_backoff(session_gen, Instant::now()) {
                         return Ok(response);
                     }
                 }
@@ -1208,7 +1191,7 @@ impl BridgeEngine {
         let dispatch_backoff = |rt: &BridgeRuntime| {
             let now = Instant::now();
             if is_timings_req {
-                if let Some(response) = rt.timing_backoff.pause(session_gen, now) { return Some(response); }
+                if let Some(response) = rt.pause_timing_backoff(session_gen, now) { return Some(response); }
             }
             rt.request_backoff_for_dispatch(now, operation, explicit_retry).or_else(|| {
                 if is_background {
@@ -1798,7 +1781,7 @@ impl BridgeEngine {
                 self.api_pacer.lock().unwrap().on_rate_limit(now);
             }
             if !is_shared_csrf && (is_timings_req || (is_challenge && !is_background)) {
-                let secs = self.inner.lock().unwrap().timing_backoff.record(session_gen, now);
+                let secs = self.inner.lock().unwrap().record_timing_backoff(session_gen, now);
                 emit_diag(app, "INFO", "NETWORK", "BackgroundPause", "延后阅读时长上报",
                     Some(&format!("timings={is_timings_req} challenge={is_challenge} status=429 pauseSecs={secs} serverWaitMs={rate_limited_ms:?}")));
             }

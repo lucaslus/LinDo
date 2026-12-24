@@ -2,8 +2,8 @@ import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { APP_STORAGE_KEYBOARD_HEIGHT_VP } from '../state/AppState';
-import { LinDoIcon } from './components/LinDoIcons';
+import { APP_STORAGE_KEYBOARD_HEIGHT_VP } from './layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 const QUICK_JUMP_TOP_PATH: string = 'M5.5 4.75 L18.5 4.75 M12 8.75 L12 19.5 M7.5 13.25 L12 8.75 L16.5 13.25';
 const QUICK_JUMP_BOTTOM_PATH: string = 'M5.5 19.25 L18.5 19.25 M12 4.5 L12 15.25 M7.5 10.75 L12 15.25 L16.5 10.75';

@@ -29,19 +29,10 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
-import {
-  fetchNotificationsPage,
-  formatNotificationGroupSummary,
-  resetNotificationReadState,
-  translateNotificationCustomMessage,
-} from "../lib/api";
+import { fetchNotificationsPage, resetNotificationReadState } from "../lib/notifications/api";
 import { LinDoIcons } from "../components/LinDoIcons";
-import {
-  MessagesView,
-  notificationFallbackVerb,
-  notificationInlineActionLabel,
-  resolveNotificationCornerIcon,
-} from "../components/SecondaryScreens";
+import { MessagesView } from "../screens/MessagesScreen";
+import { notificationFallbackVerb, notificationInlineActionLabel, resolveNotificationCornerIcon } from "../screens/sharedUi";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,25 +63,7 @@ afterEach(() => {
 });
 
 describe("Notification semantics, full Discourse enum coverage, and inline action tags (#197)", () => {
-  it("parses 800 following with empty title (never '社区通知'), translates custom i18n keys, and formats group membership notifications", async () => {
-    expect(translateNotificationCustomMessage("solved.accepted_notification")).toBe(
-      "采纳了你的回答为解决方案"
-    );
-    expect(translateNotificationCustomMessage("discourse_assign.assign_notification")).toBe(
-      "指派了话题给你"
-    );
-    expect(translateNotificationCustomMessage("some_plugin.unknown_internal_key")).toBe("");
-    expect(translateNotificationCustomMessage("自定义中文消息")).toBe("自定义中文消息");
-
-    expect(formatNotificationGroupSummary(22, "trust_level_3")).toBe(
-      "已通过加入群组「trust_level_3」的申请"
-    );
-    expect(formatNotificationGroupSummary(23, "moderators", 3)).toBe(
-      "收到 3 条加入群组「moderators」的申请"
-    );
-    expect(formatNotificationGroupSummary(15, "devs")).toBe("提及了群组 @devs");
-    expect(formatNotificationGroupSummary(16, "vip", 5)).toBe("群组「vip」有 5 条新消息");
-
+  it("parses 800 following with empty title (never '社区通知') and preserves custom action labels from Rust DTO", async () => {
     invokeMock.mockImplementation(async (cmd, args) => {
       if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         return {

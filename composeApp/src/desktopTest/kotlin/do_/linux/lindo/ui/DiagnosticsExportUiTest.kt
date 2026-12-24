@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -8,6 +11,7 @@ import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 @OptIn(ExperimentalTestApi::class)
 class DiagnosticsExportUiTest {
@@ -123,7 +127,7 @@ class DiagnosticsExportUiTest {
 
     @Test fun shareIsPreselectedButOnlySentAfterConfirmationAndSuccessfulSave() = runDesktopComposeUiTest(width = 390, height = 780) {
         val auth = UserApiKeyAuthManager
-        val fixture = do_.linux.lindo.Issue9SafetyTest()
+        val fixture = do_.linux.lindo.NetworkRouteSafetyTest()
         val previous = PlatformMediaPicker.webViewBinaryUploadExecutor
         val steps = java.util.concurrent.CopyOnWriteArrayList<String>()
         val community = CommunityPanelState("alice")

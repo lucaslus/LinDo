@@ -7,7 +7,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { clearCachedConnectReport, clearTopicDetailCache, shortFeedCache, topicDetailMemoryCache } from "../cache/topicDetailCache";
 import {
 diagLog,
 formatLast10sApiTraffic,
@@ -16,14 +15,56 @@ recordApiTraffic,
 recordDiagBreadcrumb
 } from "../diagnostics";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { invalidateNotificationShortCache, resetNotificationReadState } from "../notifications/api";
-import { desktopScreenTrack } from "../timings/api";
-import { cardReads } from "../topics/api";
 import type {
 SiteHttpResponse,
 UserProfile
 } from "../types";
 import { FORUM_CONNECTION_PENDING } from "../verificationStatus";
+
+const manualRetryListeners = new Set<() => void>();
+const verifySuccessListeners = new Set<(login: boolean) => void>();
+const sessionResetListeners = new Set<() => void>();
+const accountCleanupListeners = new Set<(username?: string) => void>();
+
+export function registerManualRetryListener(listener: () => void): () => void {
+  manualRetryListeners.add(listener);
+  return () => { manualRetryListeners.delete(listener); };
+}
+
+export function registerVerifySuccessListener(listener: (login: boolean) => void): () => void {
+  verifySuccessListeners.add(listener);
+  return () => { verifySuccessListeners.delete(listener); };
+}
+
+export function registerSessionResetListener(listener: () => void): () => void {
+  sessionResetListeners.add(listener);
+  return () => { sessionResetListeners.delete(listener); };
+}
+
+export function registerAccountCleanupListener(listener: (username?: string) => void): () => void {
+  accountCleanupListeners.add(listener);
+  return () => { accountCleanupListeners.delete(listener); };
+}
+
+function notifySessionReset(): void {
+  for (const listener of sessionResetListeners) {
+    try {
+      listener();
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
+
+function notifyAccountCleanup(username?: string): void {
+  for (const listener of accountCleanupListeners) {
+    try {
+      listener(username);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
 
 export class SiteError extends Error {
   get retryReadAfterVerification(): boolean {
@@ -199,8 +240,13 @@ export const inflightGetRequests = new Map<string, Promise<SiteHttpResponse>>();
  */
 export function markManualRetryIntent(): void {
   forceNextRetryUntilMs = Date.now() + 2000;
-  shortFeedCache.clear();
-  invalidateNotificationShortCache();
+  for (const listener of manualRetryListeners) {
+    try {
+      listener();
+    } catch {
+      // isolate subscriber errors
+    }
+  }
 }
 
 /** A server deadline only changes what the user can do. Timers never send requests. */
@@ -314,16 +360,31 @@ export function formatHttpDiagDetail(
   return lines.join("\n");
 }
 
-export async function testForumConnection() {
-  const response = await siteRequest("https://linux.do/about.json", "GET", undefined, {
-    "Cache-Control": "no-cache",
-    "X-LinDo-Connection-Probe": "1",
-  });
-  return {
-    status: response.status,
-    challenge: !!response.isChallenge,
-    deferred: !!response.diag?.localCooldown,
-  };
+export async function testForumConnection(): Promise<{
+  status: number;
+  challenge: boolean;
+  deferred: boolean;
+}> {
+  try {
+    await LindoDiscourseClient.call("fetch_community_about", {
+      noCache: true,
+      background: false,
+    });
+    return { status: 200, challenge: false, deferred: false };
+  } catch (err) {
+    const detail =
+      err instanceof DiscourseClientError
+        ? err.discourseError
+        : LindoDiscourseClient.parseDiscourseError(err);
+    if (detail) {
+      return {
+        status: detail.status,
+        challenge: Boolean(detail.isChallenge),
+        deferred: Boolean(detail.localCooldown),
+      };
+    }
+    throw err;
+  }
 }
 
 export type ExpectedSession = { username: string; generation: number };
@@ -564,14 +625,17 @@ export async function siteVerify(
   });
   if (ok) {
     if (login) {
-      cardReads.clear();
-      topicDetailMemoryCache.clear();
       inflightGetRequests.clear();
       LindoDiscourseClient.clearInflightReads();
       recoveryEpoch++;
     }
-    shortFeedCache.clear();
-    invalidateNotificationShortCache();
+    for (const listener of verifySuccessListeners) {
+      try {
+        listener(login);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   }
   diagLog(
     ok ? "INFO" : "WARN",
@@ -610,8 +674,7 @@ export async function clearExpiredNoticeInRust(): Promise<void> {
 }
 
 export async function switchSavedAccount(username: string): Promise<boolean> {
-  clearTopicDetailCache();
-  resetNotificationReadState();
+  notifySessionReset();
   diagLog("INFO", "AUTH", "AccountSwitch", "切换至已保存账号");
   const ok = await invoke<boolean>("switch_account", { username });
   if (!ok) {
@@ -621,25 +684,21 @@ export async function switchSavedAccount(username: string): Promise<boolean> {
 }
 
 export async function logoutAccount(removeSaved = true): Promise<void> {
-  clearTopicDetailCache();
-  resetNotificationReadState();
+  notifySessionReset();
   if (removeSaved) {
-    clearCachedConnectReport();
-    desktopScreenTrack.clearPersistedAccount(desktopScreenTrack.getAccountScope());
+    notifyAccountCleanup();
   }
   diagLog("INFO", "AUTH", "Logout", removeSaved ? "退出登录并移除本地凭据" : "退出当前会话（保留已保存账号）");
   return invoke("logout_account", { removeSaved });
 }
 
 export async function removeSavedAccountInRust(username: string): Promise<void> {
-  clearCachedConnectReport(username);
-  desktopScreenTrack.clearPersistedAccount(username);
+  notifyAccountCleanup(username);
   return invoke("remove_saved_account", { username });
 }
 
 export async function addAccountWebLoginInRust(isDark: boolean): Promise<boolean> {
-  clearTopicDetailCache();
-  resetNotificationReadState();
+  notifySessionReset();
   return invoke<boolean>("add_account_web_login", { isDark });
 }
 
@@ -654,8 +713,7 @@ export async function generateQrLoginInRust(): Promise<QrLoginGrantDto> {
 }
 
 export async function importManualCredentialInRust(rawInput: string, isDark: boolean): Promise<boolean> {
-  clearTopicDetailCache();
-  resetNotificationReadState();
+  notifySessionReset();
   return invoke<boolean>("import_manual_credential", { rawInput, isDark });
 }
 
@@ -753,79 +811,6 @@ export function siteRateLimitError(res: SiteHttpResponse): SiteError {
     wasChallengedResponse: Boolean(res.isChallenge || res.diag?.isChallenge429),
   });
 }
-
-export async function getJsonOrThrow(
-  url: string,
-  background = false,
-  extraHeaders?: Record<string, string>,
-  readOwner?: string
-): Promise<any> {
-  const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
-  if (background) {
-    headers["Discourse-Background"] = "true";
-  } else if (Date.now() < forceNextRetryUntilMs) {
-    headers["X-LinDo-Force-Retry"] = "1";
-    forceNextRetryUntilMs = 0;
-  }
-  const res = await siteRequest(url, "GET", undefined, Object.keys(headers).length ? headers : undefined, { readOwner });
-  if (res.status === 429) throw siteRateLimitError(res);
-  if (res.isChallenge) {
-    throw buildChallengeSiteError(res, "需要完成站点验证");
-  }
-  if (res.isUnauthenticated) {
-    if (background) {
-      throw new SiteError("", { isAuthRequired: true, status: res.status });
-    }
-    throw new SiteError("登录状态已过期，请重新登录", { isAuthRequired: true, status: res.status });
-  }
-  const data = safeJson(res.body);
-  if (res.status < 200 || res.status >= 300 || !data) {
-    const rawErr = extractDiscourseError(data);
-    const localizedErr =
-      res.status === 404 &&
-      (!rawErr || /could not be found|not_found/i.test(rawErr) || data?.error_type === "not_found")
-        ? "内容不存在，或当前账号暂未获得访问权限"
-        : rawErr;
-    throw new SiteError(localizedErr || `加载失败 (${res.status})`, { status: res.status });
-  }
-  return data;
-}
-
-export async function mutateJsonOrThrow(
-  url: string,
-  method: "POST" | "PUT" | "DELETE",
-  form?: Record<string, string>,
-  extraHeaders?: Record<string, string>,
-  expectedSession?: ExpectedSession
-): Promise<any> {
-  const res = await siteRequest(url, method, form, extraHeaders, { expectedSession });
-  if (res.status === 429) throw siteRateLimitError(res);
-  if (res.isChallenge) {
-    throw buildChallengeSiteError(res, "需要完成安全确认");
-  }
-  if (res.isUnauthenticated) {
-    throw new SiteError("请先登录账号后再执行此操作", { isAuthRequired: true, status: res.status });
-  }
-  const data = safeJson(res.body);
-  if (res.status < 200 || res.status >= 300) {
-    throw new SiteError(extractDiscourseError(data) || `操作未成功 (${res.status})`, { status: res.status });
-  }
-  const error = extractDiscourseError(data);
-  if (error || data?.success === false) throw new SiteError(error || "操作未成功");
-  if (!url.startsWith("https://linux.do/drafts") && !url.startsWith("https://linux.do/notifications/") && !url.startsWith("https://linux.do/chat/")) {
-    clearTopicDetailCache();
-  }
-  return data ?? {};
-}
-
-/* ==================== 1. 官方中文版块目录与权限同步引擎 (1:1 对齐 LinDoNetworkStack.kt) ==================== */
-
-
-export function pausedRead(error: unknown): boolean {
-  return error instanceof SiteError &&
-    (error.status === 429 || error.retryReadAfterVerification || error.isAuthRequired);
-}
-
 
 export function rethrowDiscourseAsSiteError(err: unknown, fallback = "操作失败，请稍后重试"): never {
   if (err instanceof SiteError) throw err;

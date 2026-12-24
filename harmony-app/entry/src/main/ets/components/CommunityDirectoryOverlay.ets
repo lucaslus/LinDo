@@ -23,7 +23,7 @@ import {
   BackNavigationBridge,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from './LinDoIcon';
 
 export type CommunityDirectoryMode = 'none' | 'apps' | 'wiki';

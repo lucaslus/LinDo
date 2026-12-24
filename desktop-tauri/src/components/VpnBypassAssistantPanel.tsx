@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { scanVpnBypassClients } from "../lib/api";
+import { scanVpnBypassClients } from "../lib/bootstrap";
 import { copyTextSafely } from "../lib/clipboard";
 import type {
   EchDesktopSnapshot,

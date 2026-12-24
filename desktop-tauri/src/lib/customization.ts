@@ -36,7 +36,3 @@ export function moveOrderItem<T>(order: readonly T[], from: number, to: number):
   next.splice(to, 0, next.splice(from, 1)[0]);
   return next;
 }
-
-export function moveNavItem(order: NavItem[], from: number, to: number): NavItem[] {
-  return moveOrderItem(order, from, to);
-}

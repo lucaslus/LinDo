@@ -20,19 +20,13 @@ NavigationOrderSettings,
 } from "../components/NavigationOrderSettings";
 import { BookmarkReminderModal } from "../components/ReaderEnhancements";
 import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
-import {
-clearLocalCachesInRust,
-clearLocalTopicHistory,
-clearReadHistoryInRust,
-deleteBookmarkById,
-deleteCloudDraft,
-deleteLocalDraftInRust,fetchCloudDrafts,fetchPendingPosts,fetchReadHistoryTopics,fetchSiteBadges,fetchUserActions,fetchUserBadges,fetchUserBookmarksPage,
-fetchUserFollowList,
-findCategoryMeta,getLocalTopicHistory,handleTitlebarMouseDown,LINDO_AUTHOR_USERNAME,refreshCurrentUserSession,
-requestUserArchive,
-searchCommunity,toggleFollowUser,
-updateUserProfileInfo
-} from "../lib/api";
+import { clearLocalCachesInRust, clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown, requestUserArchive } from "../lib/bootstrap";
+import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
+import { deleteBookmarkById } from "../lib/posts/api";
+import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
+import { fetchPendingPosts, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
+import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
+import { searchCommunity } from "../lib/search/api";
 import {
 DEFAULT_DESKTOP_APP_ICON,
 parseDesktopAppIcon,
@@ -219,9 +213,6 @@ export const ProfileSettingsView: React.FC<{
   onConfirmBetaUpdate,
   onOpenMessages,
   onStartPm,
-  pinnedTopics = [],
-  onUnpinTopic,
-  onMovePinnedTopic,
   openSheetRequest,
   onConsumeOpenSheetRequest,
   resetNonce = 0,
@@ -327,7 +318,7 @@ export const ProfileSettingsView: React.FC<{
   const [followUsers, setFollowUsers] = useState<FollowUserEntry[]>([]);
   const [followsError, setFollowsError] = useState<SubLoadErrorState | null>(null);
   const [badgeTab, setBadgeTab] = useState<"mine" | "site">("mine");
-  const [badges, setBadges] = useState<any[]>([]);
+  const [badges, setBadges] = useState<GrantedBadge[]>([]);
   const [badgesError, setBadgesError] = useState<SubLoadErrorState | null>(null);
   const [earnedBadgeIds, setEarnedBadgeIds] = useState<Set<number>>(new Set());
   const badgeSearchInput = useImeSearchInput("");
@@ -337,9 +328,9 @@ export const ProfileSettingsView: React.FC<{
   const filteredBadges = useMemo(() => {
     if (subSheet !== "badges") return [];
     const bq = deferredBadgeSearch.trim().toLowerCase();
-    return badges.filter((b: any) => {
+    return badges.filter((b) => {
       const bId = Number(b.id ?? 0);
-      const bType = Number(b.badge_type_id ?? 3);
+      const bType = Number(b.badgeTypeId ?? 3);
       const isEarned = badgeTab === "mine" || earnedBadgeIds.has(bId);
       if (badgeTierFilter === "GOLD" && bType !== 1) return false;
       if (badgeTierFilter === "SILVER" && bType !== 2) return false;
@@ -532,7 +523,7 @@ export const ProfileSettingsView: React.FC<{
               : Promise.resolve([]),
           ]).then(([siteList, mineList]) => {
             if (!cancelled) {
-              setEarnedBadgeIds(new Set(mineList.map((m: any) => Number(m.id ?? m.badge_id ?? 0)).filter(Boolean)));
+              setEarnedBadgeIds(new Set(mineList.map((m) => Number(m.id ?? 0)).filter(Boolean)));
             }
             return siteList;
           });
@@ -541,7 +532,7 @@ export const ProfileSettingsView: React.FC<{
         setBadges(list);
         setBadgesError(null);
         if (isMine) {
-          setEarnedBadgeIds(new Set(list.map((m: any) => Number(m.id ?? m.badge_id ?? 0)).filter(Boolean)));
+          setEarnedBadgeIds(new Set(list.map((m) => Number(m.id ?? 0)).filter(Boolean)));
         }
       })
         .catch((err: any) => {
@@ -3501,27 +3492,15 @@ export const ProfileSettingsView: React.FC<{
                         </div>
                       ) : (
                       <div className="grid grid-cols-2 gap-2.5 p-4 border-b-0">
-                      {filteredBadges.map((b: any) => {
+                      {filteredBadges.map((b) => {
                         const isCurrentTitle =
                           Boolean(currentUser?.userTitle) && currentUser?.userTitle === b.name;
                         const isEarned = badgeTab === "mine" || earnedBadgeIds.has(Number(b.id ?? 0));
-                        const canWearTitle = Boolean(isEarned && b.allow_title && currentUser);
-                        const mappedBadge: GrantedBadge = {
-                          id: Number(b.id ?? 0),
-                          name: String(b.name || ""),
-                          description: String(b.description || ""),
-                          longDescription: b.long_description ? String(b.long_description) : undefined,
-                          badgeTypeId: Number(b.badge_type_id ?? 3),
-                          icon: b.icon ?? null,
-                          imageUrl: b.image_url ?? b.image ?? null,
-                          grantCount: Number(b.grant_count ?? 0),
-                          allowTitle: Boolean(b.allow_title),
-                          count: Number(b.count ?? 1),
-                          isEarned,
-                        };
+                        const canWearTitle = Boolean(isEarned && b.allowTitle && currentUser);
+                        const mappedBadge: GrantedBadge = { ...b, isEarned };
                         return (
                           <div
-                            key={`${b.id}_${b.user_badge_id || 0}`}
+                            key={`${b.id}_${b.grantedAt || ""}`}
                             onClick={() => onInspectBadge?.(mappedBadge)}
                             className="lindo-interactive group flex flex-col justify-between rounded-xl p-3 cursor-pointer"
                             style={{
@@ -3573,12 +3552,12 @@ export const ProfileSettingsView: React.FC<{
                                     {isCurrentTitle ? "佩戴中" : "佩戴头衔"}
                                   </button>
                                 )}
-                                {b.grant_count > 0 && (
+                                {(b.grantCount ?? 0) > 0 && (
                                   <span
                                     className="text-[10.5px] tabular-nums"
                                     style={{ color: "var(--ink-tertiary)" }}
                                   >
-                                    {formatCompactCount(b.grant_count)} 人
+                                    {formatCompactCount(b.grantCount ?? 0)} 人
                                   </span>
                                 )}
                               </div>

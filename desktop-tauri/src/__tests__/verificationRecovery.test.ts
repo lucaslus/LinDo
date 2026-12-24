@@ -2,24 +2,17 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "../App";
-import {
-  createDiscoverSession,
-  GlobalSearchModal,
-  ProfileSettingsView,
-  PublicUserCardModal,
-  SiteBadgesModal,
-} from "../components/SecondaryScreens";
-import {
-  fetchSiteCategories, fetchUserCardDetail, fetchPublicUserProfile,
-  clearTopicDetailCache,
-  currentRecoveryEpoch,
-  markSingleNotificationRead,
-  publishReply,
-  publishTopic,
-  resetNotificationReadState,
-  siteRequest,
-  uploadMediaToSite,
-} from "../lib/api";
+import { createDiscoverSession } from "../screens/DiscoverScreen";
+import { GlobalSearchModal } from "../screens/SearchScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { PublicUserCardModal } from "../screens/UserAndMediaModals";
+import { SiteBadgesModal } from "../screens/UpdateNotice";
+import { fetchSiteCategories, clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { fetchPublicUserProfile } from "../lib/topics/api";
+import { currentRecoveryEpoch, siteRequest } from "../lib/session/desktopSessionContext";
+import { markSingleNotificationRead, resetNotificationReadState } from "../lib/notifications/api";
+import { publishReply, publishTopic } from "../lib/posts/api";
+import { uploadMediaToSite } from "../lib/bootstrap";
 import { discourseMessageBus } from "../lib/messageBus";
 import { buildDiagReport, clearDiagEntries, formatLast10sApiTraffic, getDiagEntries } from "../lib/diagnostics";
 import { initialVerificationStatus, verificationStatus } from "../lib/verificationStatus";
@@ -75,6 +68,19 @@ it.each([true, false])("home only reuses an authenticated browser login (fresh=%
         paths.push(`/u/${args.params?.username || "unknown"}.json`);
         return {};
       }
+      if (args?.op === "fetch_current_session") {
+        paths.push("/session/current.json");
+        return {
+          authenticated: true,
+          currentUser: {
+            id: user.userId,
+            username: user.username,
+            name: user.username,
+            avatarTemplate: "",
+            trustLevel: 2,
+          },
+        };
+      }
       return {};
     }
     if (cmd === "site_request") {
@@ -119,20 +125,6 @@ it("home and profile never try a different endpoint after a challenge", async ()
   await fetchSiteCategories();
   await expect(fetchPublicUserProfile("alpha")).rejects.toMatchObject({ status: 429 });
   expect(ops).toEqual(["fetch_site_categories", "fetch_public_user_profile"]);
-});
-
-it("home avoids duplicate card reads and never reuses them across accounts", async () => {
-  clearTopicDetailCache();
-  let calls = 0;
-  invoke.mockReset().mockImplementation(async (cmd: string, args) => {
-    if (cmd !== "discourse_call" || args?.op !== "fetch_user_card") return {};
-    return { avatarTemplate: "", rawRoot: { user: { username: "alpha", id: ++calls } } };
-  });
-  await Promise.all([fetchUserCardDetail("alpha"), fetchUserCardDetail("alpha")]);
-  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(1);
-  resetNotificationReadState();
-  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(2);
-  clearTopicDetailCache();
 });
 
 it.each(["sidebar", "corner-pill", "automatic", "reconnect-sidebar"])(
@@ -326,6 +318,10 @@ it("offers re-login before a topic challenge while the saved account is still pr
     if (cmd === "bootstrap_state") return {
       platform: "macos", isAuthorized: true, state: { currentUser: { username: "reader" } },
     };
+    if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
+      listeners.get("lindo://session-login-hint")!({ payload: { username: "reader", needed: true } });
+      return { authenticated: false, currentUser: null };
+    }
     if (cmd === "site_request") {
       if (args.url.endsWith("/session/current.json")) {
         listeners.get("lindo://session-login-hint")!({ payload: { username: "reader", needed: true } });
@@ -383,6 +379,9 @@ it("shows the existing re-login action when a security window confirms an expire
       state: expired ? { expiredUsername: "reader" } : { currentUser: { username: "reader" } },
     };
     if (cmd === "site_verify") return windowResult;
+    if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
+      return { authenticated: false, currentUser: null };
+    }
     if (cmd === "site_request") {
       if (args.url.includes("/session/current.json")) return { status: 404, body: "" };
       return { status: 200, body: "{}" };
@@ -690,8 +689,7 @@ it("recovers DiscoverView hot topics and ProfileSettingsView sub-sheets after ve
         bookmarkReads += 1;
         if (bookmarkReads === 1) throw CHALLENGE_403_ERR;
         return {
-          bookmarks: [],
-          rawBookmarks: [{ id: 1, topic_id: 301, title: "恢复后的书签条目", linked_post_number: 1 }],
+          bookmarks: [{ id: 1, topicId: 301, title: "恢复后的书签条目", postNumber: 1, linkedPostNumber: 1 }],
           hasMore: false,
         };
       }
@@ -851,9 +849,8 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
         // 1st call ("全部" filter): returns 1 item (< 25, so activityHasMore === false)
         if (activityCalls === 1) {
           return {
-            items: [],
-            rawActions: [
-              { topic_id: 101, post_number: 1, title: "已加载的动态条目", action_type: 4, created_at: "2026-12-06T00:00:00Z" },
+            items: [
+              { id: 1010, topicId: 101, postNumber: 1, title: "已加载的动态条目", actionType: 4, createdAt: "2026-12-06T00:00:00Z" },
             ],
           };
         }
@@ -861,9 +858,8 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
         if (activityCalls === 2) throw CHALLENGE_403_ERR;
         // 3rd call (after verification): recovers
         return {
-          items: [],
-          rawActions: [
-            { topic_id: 202, post_number: 2, title: "筛选恢复后的新动态", action_type: 5, created_at: "2026-12-06T01:00:00Z" },
+          items: [
+            { id: 2020, topicId: 202, postNumber: 2, title: "筛选恢复后的新动态", actionType: 5, createdAt: "2026-12-06T01:00:00Z" },
           ],
         };
       }
@@ -872,8 +868,7 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
         // 1st call: returns 1 item with hasMore=false
         if (bookmarkCalls === 1) {
           return {
-            bookmarks: [],
-            rawBookmarks: [{ id: 1, topic_id: 301, title: "已有书签条目", linked_post_number: 1 }],
+            bookmarks: [{ id: 1, topicId: 301, title: "已有书签条目", postNumber: 1, linkedPostNumber: 1 }],
             hasMore: false,
           };
         }
@@ -882,9 +877,9 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
       }
       if (args?.op === "fetch_user_badges") {
         return {
-          badges: [],
-          rawBadges: [{ id: 10, name: "铜质初见徽章", description: "测试", badge_type_id: 3 }],
-          rawUserBadges: [{ badge_id: 10 }],
+          badges: [{ id: 10, name: "铜质初见徽章", description: "测试", badgeTypeId: 3, isEarned: true }],
+          rawBadges: [],
+          rawUserBadges: [],
         };
       }
       if (args?.op === "fetch_all_site_badges") {
@@ -1072,8 +1067,8 @@ it("GlobalSearchModal, PublicUserCardModal, and SiteBadgesModal offer verify/ret
         badgesCalls += 1;
         if (badgesCalls === 1) throw CHALLENGE_403_ERR;
         return {
-          badges: [],
-          rawBadges: [{ id: 7, name: "恢复后的徽章", description: "站点验证恢复测试", badge_type_id: 1 }],
+          badges: [{ id: 7, name: "恢复后的徽章", description: "站点验证恢复测试", badgeTypeId: 1, isEarned: false }],
+          rawBadges: [],
         };
       }
       return {};

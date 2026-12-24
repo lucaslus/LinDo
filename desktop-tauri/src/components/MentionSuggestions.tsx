@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
 import type { MentionUserCandidate } from "../lib/types";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 
 interface MentionSuggestionsProps {
   editor: React.RefObject<HTMLTextAreaElement | null>;

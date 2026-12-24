@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,9 +13,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccountSummary
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.UserAccountPreferencesSnapshot
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities

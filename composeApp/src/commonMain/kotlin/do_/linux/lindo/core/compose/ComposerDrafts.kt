@@ -4,9 +4,9 @@ import do_.linux.lindo.core.copy.CloudDraftKind
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
-import do_.linux.lindo.core.network.CloudDraftItem
+import do_.linux.lindo.core.discourse.CloudDraftItem
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope

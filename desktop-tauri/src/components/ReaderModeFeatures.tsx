@@ -21,7 +21,7 @@ import type {
   TopicSummary,
 } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 
 export const READER_FONT_OPTIONS: ReadonlyArray<{
   key: ReaderFontFamily;

@@ -2,31 +2,11 @@ import echNative from 'liblindo_ech_napi.so';
 import { readBool } from '../model/LinuxDoModels';
 import {
   CoreSyncInvoker,
-  HarmonyChatChannelSnapshot,
-  HarmonyChatReadAckResult,
-  HarmonyChatReadCoordinator,
-  HarmonyChatReadPair,
-  HarmonyChatReadSnapshot,
-  HarmonyCoreMutationResult,
-  HarmonyNotificationAckResult,
-  HarmonyNotificationOverlayInput,
-  HarmonyNotificationOverlayResult,
-  HarmonyNotificationReadCoordinator,
   LindoCoreSyncDispatcher,
 } from './LindoCoreSyncDispatcher';
 
 export {
   CoreSyncInvoker,
-  HarmonyChatChannelSnapshot,
-  HarmonyChatReadAckResult,
-  HarmonyChatReadCoordinator,
-  HarmonyChatReadPair,
-  HarmonyChatReadSnapshot,
-  HarmonyCoreMutationResult,
-  HarmonyNotificationAckResult,
-  HarmonyNotificationOverlayInput,
-  HarmonyNotificationOverlayResult,
-  HarmonyNotificationReadCoordinator,
   LindoCoreSyncDispatcher,
 };
 

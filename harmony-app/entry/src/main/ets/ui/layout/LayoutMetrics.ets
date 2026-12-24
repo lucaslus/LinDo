@@ -6,6 +6,7 @@
 // Targeted test:  bash scripts/run_harmony_tests.sh --local
 
 import { APP_STORAGE_READER_DWELL_TICK, WebModalMode } from './ScrollPhysics';
+export * from './ScrollPhysics';
 
 export const DEFAULT_MOBILE_SPLIT_FRACTION: number = 0.5;
 export const MIN_SPLIT_PANE_FRACTION: number = 0.28;

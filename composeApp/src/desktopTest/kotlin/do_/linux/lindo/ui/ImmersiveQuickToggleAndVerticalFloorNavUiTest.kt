@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +26,7 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -37,22 +39,18 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
 
     private var savedCustomization = CommunityCustomization.preferences
     private var savedOnPersist = CommunityCustomization.onPersist
-    private var savedAndroidOverride: Boolean? = null
 
     @BeforeTest
     fun setUp() {
         savedCustomization = CommunityCustomization.preferences
         savedOnPersist = CommunityCustomization.onPersist
-        savedAndroidOverride = isAndroidRuntimeOverrideForTest
         CommunityCustomization.onPersist = null
         CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
         UserApiKeyAuthManager.uiEnableAnimations = false
-        isAndroidRuntimeOverrideForTest = true
     }
 
     @AfterTest
     fun tearDown() {
-        isAndroidRuntimeOverrideForTest = savedAndroidOverride
         CommunityCustomization.onPersist = null
         CommunityCustomization.update(savedCustomization)
         CommunityCustomization.onPersist = savedOnPersist

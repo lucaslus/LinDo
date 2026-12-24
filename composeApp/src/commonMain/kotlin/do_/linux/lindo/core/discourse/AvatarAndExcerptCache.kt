@@ -5,15 +5,12 @@
 // Log tag:        [cache.avatar_excerpt]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-// DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.discourse
 
+import do_.linux.lindo.core.network.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.LinuxDoRepository.DetachedSessionGenerationContext
-
 import do_.linux.lindo.core.network.LinuxDoRepository.UserVisualMeta
-
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.copy.DiscourseNotificationKind
 import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
@@ -22,7 +19,6 @@ import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
 import do_.linux.lindo.core.model.UserNotificationItem
 import do_.linux.lindo.core.model.decodeDiscourseHtmlSnippet
-import io.ktor.client.request.get
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -36,8 +32,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive

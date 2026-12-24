@@ -225,17 +225,26 @@ function verifySourceAndElfBinaries() {
     'entry/src/main/resources/rawfile/visible-forum-page.js',
     'entry/src/main/resources/rawfile/visible-login-session.js',
   ];
+  const coreAssetsDir = path.join(ROOT_DIR, 'crates/lindo-core/assets');
   const androidAssetsDir = path.join(ROOT_DIR, 'composeApp/src/androidMain/assets');
   for (const rel of requiredRawfiles) {
     const abs = path.join(HARMONY_APP_DIR, rel);
     assert(fs.existsSync(abs) && fs.statSync(abs).size > 0, `Missing or empty Harmony rawfile: ${rel}`);
     const base = path.basename(rel);
-    const androidSrc = path.join(androidAssetsDir, base);
-    assert(fs.existsSync(androidSrc), `Missing canonical Android asset for Harmony rawfile: ${base}`);
+    const coreSrc = path.join(coreAssetsDir, base);
+    const canonicalSrc = fs.existsSync(coreSrc) ? coreSrc : path.join(androidAssetsDir, base);
+    assert(fs.existsSync(canonicalSrc), `Missing canonical asset for Harmony rawfile: ${base}`);
     assert(
-      Buffer.compare(fs.readFileSync(androidSrc), fs.readFileSync(abs)) === 0,
-      `Stale Harmony rawfile ${rel}: out of sync with composeApp/src/androidMain/assets/${base} (run scripts/sync-harmony-assets.py)`
+      Buffer.compare(fs.readFileSync(canonicalSrc), fs.readFileSync(abs)) === 0,
+      `Stale Harmony rawfile ${rel}: out of sync with ${path.relative(ROOT_DIR, canonicalSrc)} (run scripts/sync-harmony-assets.py)`
     );
+    if (fs.existsSync(coreSrc)) {
+      const androidCopy = path.join(androidAssetsDir, base);
+      assert(
+        fs.existsSync(androidCopy) && Buffer.compare(fs.readFileSync(coreSrc), fs.readFileSync(androidCopy)) === 0,
+        `Stale Android asset composeApp/src/androidMain/assets/${base}: out of sync with crates/lindo-core/assets/${base}`
+      );
+    }
   }
 
   const elfTargets = [

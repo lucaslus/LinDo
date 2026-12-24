@@ -1,8 +1,6 @@
 import { diagLog, recordDiagBreadcrumb } from "./diagnostics";
 
 let windowFocused = true;
-const windowActiveListeners = new Set<(active: boolean) => void>();
-let lastNotifiedWindowActive = true;
 
 const modalMotionPauseSources = new Set<string>();
 const backgroundMotionListeners = new Set<(allowed: boolean) => void>();
@@ -42,21 +40,7 @@ function syncWindowActivityClassAndNotify(): void {
     document.documentElement.classList.toggle("lindo-page-hidden", hidden);
     document.documentElement.classList.toggle("lindo-window-inactive", !active);
   }
-  if (active !== lastNotifiedWindowActive) {
-    lastNotifiedWindowActive = active;
-    for (const cb of windowActiveListeners) {
-      try {
-        cb(active);
-      } catch {
-        // isolate subscriber errors
-      }
-    }
-  }
   syncBackgroundMotionClassAndNotify();
-}
-
-export function isWindowActive(): boolean {
-  return computeWindowActive();
 }
 
 export function setWindowFocusedState(focused: boolean): void {
@@ -64,22 +48,11 @@ export function setWindowFocusedState(focused: boolean): void {
   syncWindowActivityClassAndNotify();
 }
 
-export function subscribeWindowActive(cb: (active: boolean) => void): () => void {
-  windowActiveListeners.add(cb);
-  return () => {
-    windowActiveListeners.delete(cb);
-  };
-}
-
 export function setModalMotionPaused(paused: boolean, source = "default"): void {
   const key = source || "default";
   if (paused) modalMotionPauseSources.add(key);
   else modalMotionPauseSources.delete(key);
   syncBackgroundMotionClassAndNotify();
-}
-
-export function isModalMotionPaused(): boolean {
-  return modalMotionPauseSources.size > 0;
 }
 
 export function isBackgroundMotionAllowed(): boolean {
@@ -115,7 +88,6 @@ export function observeScrollActivity(): () => void {
     syncWindowActivityClassAndNotify();
   };
   windowFocused = true;
-  lastNotifiedWindowActive = computeWindowActive();
   syncWindowActivityClassAndNotify();
   window.addEventListener("scroll", onScroll, { capture: true, passive: true });
   window.addEventListener("blur", onBlur);
@@ -129,7 +101,6 @@ export function observeScrollActivity(): () => void {
     document.removeEventListener("visibilitychange", syncVisibility);
     clearTimeout(idleTimer);
     windowFocused = true;
-    lastNotifiedWindowActive = computeWindowActive();
     document.documentElement.classList.remove("lindo-scrolling");
     document.documentElement.classList.remove("lindo-page-hidden");
     document.documentElement.classList.remove("lindo-window-inactive");

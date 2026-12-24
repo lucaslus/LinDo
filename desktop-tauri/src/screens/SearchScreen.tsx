@@ -10,12 +10,8 @@ import {
 LinDoCategoryBadge,
 LinDoIcons
 } from "../components/LinDoIcons";
-import {
-fetchPostLocationById,
-searchCommunity,
-searchDirectoryUsers,
-type CommunitySearchHit
-} from "../lib/api";
+import { fetchPostLocationById } from "../lib/topics/api";
+import { searchCommunity, searchDirectoryUsers, type CommunitySearchHit } from "../lib/search/api";
 import {
 extractPastedLinuxDoTopicLink,
 type PastedLinuxDoLinkTarget

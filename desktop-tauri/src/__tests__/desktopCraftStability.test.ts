@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,14 +27,12 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (...args: any[]) => openUrlMock(...args),
 }));
 
-import { fetchTopicFeed } from "../lib/api";
+import { fetchTopicFeed } from "../lib/topics/api";
 import { SideRail } from "../components/SideRail";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { isReactionOrBoostNotification } from "../components/SecondaryScreens";
+import { isReactionOrBoostNotification } from "../screens/sharedUi";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-
-const SRC_ROOT = path.resolve(__dirname, "..");
 
 let activeRoot: Root | null = null;
 let activeContainer: HTMLDivElement | null = null;
@@ -63,20 +59,6 @@ function mountElement(node: React.ReactElement): HTMLDivElement {
     activeRoot!.render(node);
   });
   return activeContainer;
-}
-
-function walkComponentFiles(dir: string): string[] {
-  const results: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "__tests__" || entry.name === "node_modules") continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...walkComponentFiles(full));
-    } else if (/\.tsx$/.test(entry.name)) {
-      results.push(full);
-    }
-  }
-  return results;
 }
 
 function makeSummary(): TopicSummary {

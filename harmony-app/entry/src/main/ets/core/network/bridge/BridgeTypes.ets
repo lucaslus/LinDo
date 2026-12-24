@@ -5,9 +5,6 @@
 // Log tag:        [harmony.bridge.types]
 // Targeted test:  node scripts/test-harmony-parity-probes.cjs
 
-import { BridgeHttpResponse } from '../WebBridgeContract';
-
-
 export interface DispatchOptions {
   singleAttempt?: boolean;
   allowDispatch?: () => boolean;
@@ -67,15 +64,6 @@ export class SvgWebRasterOutcome {
 export type ChallengeLoopNetworkEnv = 'side_router_fake_ip' | 'local_vpn' | 'system_proxy' | 'direct';
 
 export const VERIFY_LOOP_GUIDE_URL: string = 'https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop';
-
-export interface PendingHttpCall {
-  resolve: (resp: BridgeHttpResponse) => void;
-  timerId: number;
-  isBackground: boolean;
-  isRead: boolean;
-  url: string;
-  createdAtMs: number;
-}
 
 export interface PendingBinaryCall {
   resolve: (b64: string) => void;

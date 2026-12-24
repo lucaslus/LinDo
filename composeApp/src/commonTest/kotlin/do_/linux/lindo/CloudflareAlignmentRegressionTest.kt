@@ -2,7 +2,7 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.ClientHints
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.DiscourseSessionPage
 import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.network.readDiscourseSessionPage

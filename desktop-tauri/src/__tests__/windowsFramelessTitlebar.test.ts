@@ -50,7 +50,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 import { WindowsWindowControls } from "../components/WindowsWindowControls";
-import { handleTitlebarMouseDown } from "../lib/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
 
 describe("Windows frameless integrated titlebar", () => {
   let host: HTMLDivElement;

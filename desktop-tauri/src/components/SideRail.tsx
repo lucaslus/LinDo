@@ -2,13 +2,13 @@ import { navigationOrder, type NavItem } from "../lib/customization";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary } from "../lib/types";
-import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/api";
+import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/bootstrap";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
 import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 
 export interface PinnedDrawerAnchorRect {
   left: number;

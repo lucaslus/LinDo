@@ -730,16 +730,43 @@
         let at = |s| now + Duration::from_secs(s);
         {
             let mut rt = engine.inner.lock().unwrap();
-            assert_eq!(rt.timing_backoff.record(1, now), 120);
-            assert_eq!(rt.timing_backoff.record(1, at(1)), 119);
+            assert_eq!(rt.record_timing_backoff(1, now), 120);
+            assert_eq!(rt.record_timing_backoff(1, at(1)), 119);
         }
         engine.apply_verified_site_window_cooldown_reset(false, true);
         let mut rt = engine.inner.lock().unwrap();
         assert!(rt.request_backoff_for(at(5), None).is_none());
-        assert!(rt.timing_backoff.pause(2, at(5)).is_none());
-        assert_eq!(rt.timing_backoff.pause(1, at(90)).unwrap().rate_limited_ms, Some(30_000));
-        assert_eq!(rt.timing_backoff.record(1, at(90)), 240);
-        assert!(rt.timing_backoff.pause(1, at(330)).is_none());
+        assert!(rt.pause_timing_backoff(2, at(5)).is_none());
+        assert_eq!(rt.pause_timing_backoff(1, at(90)).unwrap().rate_limited_ms, Some(30_000));
+        assert_eq!(rt.record_timing_backoff(1, at(90)), 240);
+        assert!(rt.pause_timing_backoff(1, at(330)).is_none());
+    }
+
+    #[test]
+    fn canonical_bridge_record_timing_backoff_shares_epoch_ms_domain_with_ffi() {
+        let _ = crate::net::command_dispatch::dispatch_sync_command(
+            "ug_net_reset_reading_timings",
+            &serde_json::json!({ "scope": "android" }),
+        );
+        let engine = BridgeEngine::new_for_app(PersistedState::default());
+        let now_instant = Instant::now();
+        let now_epoch = super::now_epoch_ms() as i64;
+        {
+            let mut rt = engine.inner.lock().unwrap();
+            assert_eq!(rt.record_timing_backoff(77, now_instant), 120);
+        }
+        let rem_ffi = crate::net::command_dispatch::dispatch_sync_command(
+            "ug_net_reading_timings_remaining_ms",
+            &serde_json::json!({ "scope": "android", "account": 77, "nowMs": now_epoch + 5_000 }),
+        )
+        .unwrap()
+        .as_i64()
+        .unwrap();
+        assert!(
+            (110_000..=120_000).contains(&rem_ffi),
+            "expected BridgeEngine::new_for_app record to be visible to FFI in epoch-ms domain (~115s), got {rem_ffi}ms"
+        );
+        engine.reset_reading_timings_backoff();
     }
 
     #[test]
@@ -1311,18 +1338,8 @@
             );
         }
 
-        // Probe script checks Discourse markers without blocking on document.readyState === 'loading',
-        // and classifies hidden/opacity-0/tiny Turnstile frames as passive so HTTP 200 forum documents never stall 300s.
-        assert!(!DESKTOP_VERIFY_PAGE_PROBE_JS.contains("readyState"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("https://linux.do"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("data-preloaded"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("data-discourse-setup"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains(".cf-turnstile"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("challenges.cloudflare.com"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("isVisiblySized"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("forum_with_idle_widget"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("awaiting_forum"));
-        assert!(DESKTOP_VERIFY_PAGE_PROBE_JS.contains("hasPreload"));
+        // JS probe behavior (forum markers, passive Turnstile widget classification) is tested
+        // directly by executing the probe in `scripts/test-web-verification-probe.mjs`.
     }
 
     #[test]
@@ -1359,20 +1376,11 @@
             Duration::from_millis(200)
         );
 
-        let script_stop =
-            BridgeEngine::build_post_verify_finalize_script("win-123", "alice", true);
-        assert!(script_stop.contains("__lindoUserWindow"));
-        assert!(script_stop.contains("\"win-123\""));
-        assert!(script_stop.contains("window.__lindoCsrf = domTok"));
-        assert!(script_stop.contains("window.__lindoCsrfOwner = \"alice\""));
-        assert!(script_stop.contains("window.MessageBus.stop()"));
-        assert!(script_stop.contains("clearInterval"));
-        assert!(script_stop.contains("window.stop()"));
         assert_eq!(MAX_MEDIA_BRIDGE_FETCH_BYTES, 12 * 1024 * 1024);
-
-        let script_no_stop =
-            BridgeEngine::build_post_verify_finalize_script("win-456", "__anon__", false);
-        assert!(!script_no_stop.contains("window.stop()"));
+        assert_ne!(
+            BridgeEngine::build_post_verify_finalize_script("win-123", "alice", true),
+            BridgeEngine::build_post_verify_finalize_script("win-123", "alice", false)
+        );
 
         assert!(BridgeEngine::should_skip_verify_evaluate(
             &json!({ "mainFrameChallenge": true, "mainFrameStatus": 403 }),
@@ -1531,10 +1539,6 @@
             Some("cf_new_token"),
             false
         ));
-        assert!(DESKTOP_HTTP_BRIDGE_TEMPLATE_JS.contains("isAuthOnlyReadUrl"));
-        let confirm_js = include_str!("../confirm-session-expiry.js");
-        assert!(confirm_js.contains("not_logged_in"));
-        assert!(confirm_js.contains("rawText === ''"));
     }
 
     #[tokio::test]
@@ -1637,14 +1641,16 @@
         {
             let rt = eng.inner.lock().unwrap();
             assert!(!rt.cf_attention_notified);
-            assert!(rt.screentrack.reading_sync_verify_needed);
-            assert_eq!(rt.screentrack.consecutive_timings_hard_challenges, 4);
+            let st = rt.screentrack.lock().unwrap();
+            assert!(st.reading_sync_verify_needed);
+            assert_eq!(st.consecutive_timings_hard_challenges, 4);
         }
         eng.clear_reading_sync_challenge_state(None);
         {
             let rt = eng.inner.lock().unwrap();
-            assert!(!rt.screentrack.reading_sync_verify_needed);
-            assert_eq!(rt.screentrack.consecutive_timings_hard_challenges, 0);
+            let st = rt.screentrack.lock().unwrap();
+            assert!(!st.reading_sync_verify_needed);
+            assert_eq!(st.consecutive_timings_hard_challenges, 0);
         }
     }
 

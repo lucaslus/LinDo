@@ -74,13 +74,13 @@ internal fun attachmentClient(readCookies: (String) -> String?): OkHttpClient =
                 builder.header("Sec-Fetch-Dest", "document")
                 builder.header("Sec-Fetch-Mode", "navigate")
                 builder.header("Sec-Fetch-Site", if (isLinuxDoHost) "same-origin" else "cross-site")
-                do_.linux.lindo.core.network.UserApiKeyAuthManager.customUserAgent
+                do_.linux.lindo.core.session.UserApiKeyAuthManager.customUserAgent
                     ?.takeIf { it.isNotBlank() }
                     ?.let { ua ->
                         builder.header("User-Agent", ua)
                         do_.linux.lindo.core.network.ClientHints.fromUserAgent(
                             ua,
-                            productBrandOverride = do_.linux.lindo.core.network.UserApiKeyAuthManager.androidWebViewClientHintsBrand
+                            productBrandOverride = do_.linux.lindo.core.session.UserApiKeyAuthManager.androidWebViewClientHintsBrand
                         ).forEach { (chKey, chVal) ->
                             builder.header(chKey, chVal)
                         }

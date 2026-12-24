@@ -750,8 +750,3 @@ enum class DiagnosticFilterTab(val category: DiagnosticCategory?, val labelCopy:
     CRASH(DiagnosticCategory.CRASH, LinDoMessagesCopy.DIAG_TAB_CRASH),
     SYSTEM(DiagnosticCategory.SYSTEM, LinDoMessagesCopy.DIAG_TAB_SYSTEM)
 }
-
-enum class FloorNavigatorMode {
-    SLIDER,
-    EXACT_INPUT
-}

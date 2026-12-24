@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.resolveFeature
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -63,7 +65,6 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -94,7 +95,7 @@ import do_.linux.lindo.core.copy.UnsupportedBlockKind
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -2906,7 +2907,7 @@ private fun ForumSpecialEmbedCard(
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable {
                 if (spec.kind == ForumSpecialEmbedKind.MINI_APP) {
-                    val owner = do_.linux.lindo.core.network.UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                    val owner = do_.linux.lindo.core.session.UserApiKeyAuthManager.currentUser?.username.orEmpty()
                     AppLibrary.record(owner, url, spec.title)
                 }
                 onOpenLink(url)

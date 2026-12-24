@@ -31,7 +31,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 import { clearForumMediaBlobCache } from "../lib/forumMedia";
 import { normalizeApiPathForDiag, redactDiagText } from "../lib/diagnostics";
 import { sanitizeForumExcerpt } from "../lib/cooked";
-import { PublicUserCardModal, SafeForumExcerptHtml } from "../components/SecondaryScreens";
+import { PublicUserCardModal } from "../screens/UserAndMediaModals";
+import { SafeForumExcerptHtml } from "../screens/sharedUi";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

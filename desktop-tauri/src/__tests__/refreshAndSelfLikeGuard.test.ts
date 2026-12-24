@@ -2,13 +2,10 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { SmoothRefreshIcon } from "../components/SecondaryScreens";
+import { SmoothRefreshIcon } from "../screens/sharedUi";
 import { HomeFeedPane } from "../components/HomeFeedPane";
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import {
-  isPostOwnedByCurrentUser,
-  isPostReactionBlocked,
-} from "../lib/api";
+import { isPostOwnedByCurrentUser, isPostReactionBlocked } from "../lib/posts/api";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
 
 function makeTopic(overrides: Partial<TopicSummary> = {}): TopicSummary {

@@ -5,11 +5,11 @@
 // Log tag:        [desktop.notifications]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/notificationUnreadSync.test.ts
 
-import { MAX_USER_AVATAR_MEMORY_CACHE, SHORT_LIST_CACHE_TTL_MS, setBoundedMapEntry, userAvatarMemoryCache } from "../cache/topicDetailCache";
+import { MAX_USER_AVATAR_MEMORY_CACHE, registerCacheInvalidator, SHORT_LIST_CACHE_TTL_MS, setBoundedMapEntry, userAvatarMemoryCache } from "../cache/topicDetailCache";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
 import { forumTotal, isPrivateNotice } from "../messageUnread";
-import { bumpRecoveryEpoch, forceNextRetryUntilMs, inflightGetRequests, rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
-import { cardReads, forum, publishForumBadges, resetForumUnread } from "../topics/api";
+import { bumpRecoveryEpoch, forceNextRetryUntilMs, inflightGetRequests, registerManualRetryListener, registerSessionResetListener, registerVerifySuccessListener, rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
+import { forum, publishForumBadges, resetForumUnread, setPendingMarkReadCountProvider } from "./forumBadges";
 import type {
 NotificationItem
 } from "../types";
@@ -66,7 +66,6 @@ export function resetNotificationReadState(): void {
   bumpRecoveryEpoch();
   inflightGetRequests.clear();
   LindoDiscourseClient.clearInflightReads();
-  cardReads.clear();
   notificationOwner = "";
   resetForumUnread();
   publishForumBadges("reset", false);
@@ -86,6 +85,14 @@ export function invalidateNotificationShortCache(): void {
     }
   }
 }
+
+setPendingMarkReadCountProvider(() => pendingMarkReadNotifIds.size);
+registerCacheInvalidator(invalidateNotificationShortCache);
+registerManualRetryListener(invalidateNotificationShortCache);
+registerVerifySuccessListener(() => {
+  invalidateNotificationShortCache();
+});
+registerSessionResetListener(resetNotificationReadState);
 
 export { resolveAuthoritativeUnreadCount } from "../messageUnread";
 
@@ -194,64 +201,6 @@ export function getShortCachedUnreadCount(): number | null {
   return shortNotifCache.items.filter((x) => !x.read && !isPrivateNotice(x)).length;
 }
 
-
-const CONSOLIDATED_COUNT_RE =
-  /^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$/i;
-
-const DOTTED_I18N_KEY_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+)+$/i;
-
-export function translateNotificationCustomMessage(rawMessage?: string | null): string {
-  const msg = String(rawMessage || "").trim();
-  if (!msg) return "";
-  if (!DOTTED_I18N_KEY_RE.test(msg)) return msg;
-  const lower = msg.toLowerCase();
-  if (lower.includes("solved") || lower.includes("accepted_notification")) {
-    return "采纳了你的回答为解决方案";
-  }
-  if (lower.includes("assign")) {
-    return "指派了话题给你";
-  }
-  if (lower.includes("follow")) {
-    return "关注了你";
-  }
-  if (lower.includes("vote")) {
-    return "投票额度已归还";
-  }
-  if (lower.includes("approval") || lower.includes("approved")) {
-    return "你的帖子已通过审核";
-  }
-  if (lower.includes("policy")) {
-    return "提醒你确认政策条款";
-  }
-  if (lower.includes("lottery") || lower.includes("raffle")) {
-    return "抽奖结果通知";
-  }
-  // Unknown raw dotted i18n key: omit rather than leaking bare English identifier into title/UI.
-  return "";
-}
-
-export function formatNotificationGroupSummary(
-  notificationType: number,
-  rawGroupName?: string | null,
-  count = 0
-): string {
-  const g = String(rawGroupName || "").trim();
-  if (!g) return "";
-  switch (notificationType) {
-    case 22:
-      return `已通过加入群组「${g}」的申请`;
-    case 23:
-      return count > 1
-        ? `收到 ${count} 条加入群组「${g}」的申请`
-        : `收到加入群组「${g}」的申请`;
-    case 15:
-      return `提及了群组 @${g}`;
-    case 16:
-      return count > 0 ? `群组「${g}」有 ${count} 条新消息` : `群组「${g}」新消息`;
-    default:
-      return count > 0 ? `群组「${g}」(${count} 条消息)` : `群组「${g}」`;
-  }
-}
 
 export interface NotificationPageResult {
   items: NotificationItem[];
@@ -406,14 +355,6 @@ export async function fetchNotificationsPage(
   if (!backgroundCheck) publishForumBadges(isFirstPage ? "list" : "older");
   if (pendingMarkReadNotifIds.size > 0) void drainPendingMarkReads();
   return page;
-}
-
-export async function fetchNotifications(
-  nextPageUrl: string | null = null,
-  forceRefresh = false
-): Promise<NotificationItem[]> {
-  const page = await fetchNotificationsPage(nextPageUrl, forceRefresh);
-  return page.items;
 }
 
 function isPermanentPerItemNotificationReadError(res: {

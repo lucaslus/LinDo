@@ -9,12 +9,12 @@ import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
-import do_.linux.lindo.core.network.BridgeCallDiagSink
+import do_.linux.lindo.core.policy.BridgeCallDiagSink
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.tagWebViewChallengeBody
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.EchRouteDecision
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
@@ -22,11 +22,10 @@ import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.PriorityGate
-import do_.linux.lindo.core.network.RequestPriority
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.policy.PriorityGate
+import do_.linux.lindo.core.policy.RequestPriority
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.decideEchGatewayRoute
-import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import do_.linux.lindo.core.network.isFakeOrTunIpv4String
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import kotlinx.coroutines.CoroutineStart
@@ -46,8 +45,6 @@ class EchRoutingAndVerifyFixTest {
     @BeforeTest
     fun reset() {
         EchRoutingPolicy.resetForTest()
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.enabled = false
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.verifying = false
         NetworkRecoveryPolicy.androidEnabled = false
         NetworkRecoveryPolicy.androidVerifying = false
         CookieSentinel.clearAll()
@@ -377,15 +374,6 @@ class EchRoutingAndVerifyFixTest {
     @Test
     fun smartAutoYieldsWhenUpstreamFakeIpDetected() {
         // 1. Fake-IP classification (RFC 2544 198.18.0.0/15 Clash/Mihomo/Sing-box TUN range)
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 1, 183.toByte())))
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 19, 255.toByte(), 254.toByte())))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 17, 0, 1)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 20, 0, 1)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(104, 18, 10, 118)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(10, 0, 2, 15)))
-        assertFalse(isFakeOrTunIpv4Bytes(null))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 1)))
-
         assertTrue(isFakeOrTunIpv4String("198.18.1.183"))
         assertTrue(isFakeOrTunIpv4String("198.19.0.1"))
         assertFalse(isFakeOrTunIpv4String("198.17.1.1"))
@@ -519,25 +507,25 @@ class EchRoutingAndVerifyFixTest {
             NetworkPolicyEngine.liveRuntimeMetaProvider = { Triple("Default", 1, "wifi|wlan0|192.168.0.2") }
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = false, upstreamFakeIpDetected = false))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.DIRECT,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.DIRECT,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = true, upstreamFakeIpDetected = true))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = true, upstreamFakeIpDetected = false))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.SYSTEM_PROXY,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.SYSTEM_PROXY,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             NetworkPolicyEngine.liveRuntimeMetaProvider = { Triple("Default", 1, "wifi,vpn|tun0|198.18.0.2") }
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.LOCAL_VPN,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.LOCAL_VPN,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
         } finally {
@@ -548,7 +536,7 @@ class EchRoutingAndVerifyFixTest {
 
     @Test
     fun challengeLoopDetectorReplaysDiagnosticTimelineAndRespectsPerNetworkDismiss() {
-        val detector = do_.linux.lindo.core.network.ChallengeLoopDetector()
+        val detector = do_.linux.lindo.core.policy.ChallengeLoopDetector()
         val t0 = 1_765_324_734_000L // 23:58:54
         // Verify #1 passed at 23:58:54
         detector.noteVerifyPassed(t0)
@@ -861,7 +849,7 @@ class EchRoutingAndVerifyFixTest {
 
     @Test
     fun challengeWidgetSplitTunnelAndSystemDefaultSmartEchRecoveryPolicies() {
-        val policy = do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+        val policy = do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
         assertTrue(
             policy.isCriticalChallengeWidgetSubresourceFailure(
                 host = "brunhild.challenges.cloudflare.com",

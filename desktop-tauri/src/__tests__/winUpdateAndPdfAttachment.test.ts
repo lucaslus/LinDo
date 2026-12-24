@@ -5,13 +5,8 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import {
-  SiteError,
-  downloadAndOpenSiteAttachment,
-  extractTauriErrorMessage,
-  isSiteAttachmentUrl,
-  normalizeSiteAttachmentUrl,
-} from "../lib/api";
+import { SiteError, extractTauriErrorMessage } from "../lib/session/desktopSessionContext";
+import { downloadAndOpenSiteAttachment, isSiteAttachmentUrl, normalizeSiteAttachmentUrl } from "../lib/bootstrap";
 import type { DesktopUpdateInfo, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

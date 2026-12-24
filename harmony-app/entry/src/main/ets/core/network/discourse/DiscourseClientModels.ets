@@ -16,7 +16,6 @@ import {
   TopicUser,
   TopPeriodKey
 } from '../../model/LinuxDoModels';
-import { LindoCoreSyncDispatcher } from '../LindoCoreBridge';
 import { LindoDiscourseClient } from '../LindoDiscourseClient';
 
 export interface TimingsSendResult {
@@ -127,29 +126,7 @@ export function buildCustomRangeTopSearchQuery(
   categorySlug: string = '',
   tag: string = ''
 ): string {
-  if (LindoCoreSyncDispatcher.hasInvoker()) {
-    return LindoDiscourseClient.buildCustomRangeQuery(afterDate, beforeDate, orderBy, categorySlug, tag);
-  }
-  const isoRe: RegExp = /^\d{4}-\d{2}-\d{2}$/;
-  const cleanAfter: string = afterDate.trim();
-  const cleanBefore: string = beforeDate.trim();
-  if (!isoRe.test(cleanAfter) || !isoRe.test(cleanBefore)) {
-    throw new Error('日期格式需为 YYYY-MM-DD');
-  }
-  const effectiveAfter: string = cleanAfter <= cleanBefore ? cleanAfter : cleanBefore;
-  const effectiveBefore: string = cleanAfter <= cleanBefore ? cleanBefore : cleanAfter;
-  const rawOrder: string = orderBy.trim().toLowerCase();
-  const cleanOrder: string = (rawOrder === 'views' || rawOrder === 'posts') ? rawOrder : 'likes';
-  let out: string = 'in:first after:' + effectiveAfter + ' before:' + effectiveBefore + ' order:' + cleanOrder;
-  const cat: string = categorySlug.trim().replace(/^\/+|\/+$/g, '');
-  if (cat.length > 0) {
-    out += ' category:' + cat;
-  }
-  const cleanTag: string = tag.trim().replace(/^#+/, '').trim();
-  if (cleanTag.length > 0) {
-    out += ' tags:' + cleanTag;
-  }
-  return out;
+  return LindoDiscourseClient.buildCustomRangeQuery(afterDate, beforeDate, orderBy, categorySlug, tag);
 }
 
 /**

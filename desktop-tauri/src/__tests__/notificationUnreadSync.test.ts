@@ -2,17 +2,11 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import {
-  fetchNotificationsPage,
-  getForumBadges,
-  invalidateNotificationShortCache,
-  markAllNotificationsRead,
-  parseSessionUnreadCount,
-  recordConfirmedTopicFloorForNotifications,
-  refreshCurrentUserSession,
-  resetNotificationReadState,
-} from "../lib/api";
-import { MessagesView } from "../components/SecondaryScreens";
+import { fetchNotificationsPage, invalidateNotificationShortCache, markAllNotificationsRead, recordConfirmedTopicFloorForNotifications, resetNotificationReadState } from "../lib/notifications/api";
+import { getForumBadges } from "../lib/notifications/forumBadges";
+import { refreshCurrentUserSession } from "../lib/topics/api";
+import { forumTotal, splitSessionUnread } from "../lib/messageUnread";
+import { MessagesView } from "../screens/MessagesScreen";
 import {
   App,
   DESKTOP_UNREAD_BACKOFF_BASE_MS,
@@ -43,39 +37,39 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     vi.unstubAllGlobals();
   });
 
-  it("parseSessionUnreadCount counts unread_high_priority_notifications and unread_private_messages even when unread_notifications is 0", () => {
+  it("splitSessionUnread + forumTotal counts unread_high_priority_notifications and unread_private_messages even when unread_notifications is 0", () => {
     // High-priority reply arrived while low-priority unread_notifications stays 0 and all_unread_notifications_count is absent
     expect(
-      parseSessionUnreadCount({
+      forumTotal(splitSessionUnread({
         unread_notifications: 0,
         unread_high_priority_notifications: 2,
-      })
+      }))
     ).toBe(2);
 
     // Combined regular + high-priority
     expect(
-      parseSessionUnreadCount({
+      forumTotal(splitSessionUnread({
         unread_notifications: 1,
         unread_high_priority_notifications: 3,
-      })
+      }))
     ).toBe(4);
 
     // Private message unread
     expect(
-      parseSessionUnreadCount({
+      forumTotal(splitSessionUnread({
         unread_notifications: 0,
         unread_high_priority_notifications: 0,
         unread_private_messages: 1,
-      })
+      }))
     ).toBe(1);
 
     // Authoritative all_unread_notifications_count takes max when higher
     expect(
-      parseSessionUnreadCount({
+      forumTotal(splitSessionUnread({
         all_unread_notifications_count: 7,
         unread_notifications: 2,
         unread_high_priority_notifications: 1,
-      })
+      }))
     ).toBe(7);
   });
 
@@ -139,24 +133,21 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           avatarWarmups: [],
         };
       }
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/session/current.json") {
+      if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            current_user: {
-              id: 42,
-              username: "jedilus",
-              name: "Jedilus",
-              avatar_template: "/u/jedilus/{size}.png",
-              trust_level: 3,
-              unread_notifications: 0,
-              unread_high_priority_notifications: serverHighPriorityUnread,
-            },
-          }),
+          authenticated: true,
+          currentUser: {
+            id: 42,
+            username: "jedilus",
+            name: "Jedilus",
+            avatarTemplate: "/u/jedilus/{size}.png",
+            trustLevel: 3,
+            unreadNotifications: 0,
+            unreadHighPriorityNotifications: serverHighPriorityUnread,
+          },
         };
       }
+      if (cmd !== "site_request") return {};
       return { status: 200, body: "{}" };
     });
 
@@ -206,13 +197,14 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           avatarWarmups: [],
         };
       }
-      if (cmd !== "site_request") return {};
-      if (args.url.endsWith("/session/current.json")) {
+      if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
         if (waitForList) await new Promise<void>(resolve => { finishSession = resolve; });
-        return { status: 200, body: JSON.stringify({
-          current_user: { id: 42, username: "reader", unread_notifications: 1 },
-        }) };
+        return {
+          authenticated: true,
+          currentUser: { id: 42, username: "reader", name: "reader", avatarTemplate: "", trustLevel: 2, unreadNotifications: 1 },
+        };
       }
+      if (cmd !== "site_request") return {};
       throw new Error("Unexpected request");
     });
     const poll = refreshCurrentUserSession();
@@ -283,7 +275,6 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     mockWindows("main");
     let highest = 2;
     const inboxRequests: boolean[] = [];
-    const ok = (data: unknown) => ({ status: 200, body: JSON.stringify(data) });
     mockIPC((cmd, args: any) => {
       if (cmd === "bootstrap_state") return { platform: "macos", isAuthorized: true,
         state: { currentUser: { userId: 42, username: "reader" }, unreadNotifications: 3 } };
@@ -341,16 +332,24 @@ describe("Foreground unread notification parsing and live badge sync", () => {
               perPage: 30,
               page: 0,
             };
+          case "fetch_current_session":
+            return {
+              authenticated: true,
+              currentUser: {
+                id: 42,
+                username: "reader",
+                name: "reader",
+                avatarTemplate: "",
+                trustLevel: 2,
+                allUnreadNotificationsCount: 3,
+                unreadPrivateMessages: 1,
+              },
+            };
           default:
             return {};
         }
       }
       if (cmd !== "site_request") return {};
-      switch (new URL(args.url).pathname) {
-        case "/session/current.json":
-          return ok({ current_user: { id: 42, username: "reader", all_unread_notifications_count: 3, unread_private_messages: 1 } });
-        default: return ok({});
-      }
     }, { shouldMockEvents: true });
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
@@ -418,40 +417,41 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
         }
         if (args?.op === "fetch_chat_channels") {
-          return { rawRoot: { direct_message_channels: [], public_channels: [] } };
+          return { directMessageChannels: [], publicChannels: [], channelTracking: {} };
+        }
+        if (args?.op === "fetch_current_session") {
+          sessionPollCount += 1;
+          if (nextSessionStatus !== 200) {
+            throw JSON.stringify({
+              code: nextSessionStatus === 429 ? "rate_limited" : "http_error",
+              messageZh: "rate limited",
+              status: nextSessionStatus,
+              retryable: true,
+              isChallenge: false,
+              isUnauthenticated: false,
+              rateLimitedMs: nextSessionRateLimitedMs,
+            });
+          }
+          return {
+            authenticated: true,
+            currentUser: {
+              id: 42,
+              username: "jedilus",
+              name: "Jedilus",
+              avatarTemplate: "/u/jedilus/{size}.png",
+              trustLevel: 3,
+              unreadNotifications: 0,
+              unreadHighPriorityNotifications: highPriorityUnread,
+            },
+          };
+        }
+        if (args?.op === "poll_message_bus") {
+          messageBusHits += 1;
+          throw JSON.stringify({ code: "not_found", messageZh: "Not Found", status: 404, retryable: false, isChallenge: false, isUnauthenticated: false });
         }
         return {};
       }
       if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/session/current.json") {
-        sessionPollCount += 1;
-        if (nextSessionStatus !== 200) {
-          return {
-            status: nextSessionStatus,
-            rateLimitedMs: nextSessionRateLimitedMs,
-            body: JSON.stringify({ errors: ["rate limited"] }),
-          };
-        }
-        return {
-          status: 200,
-          body: JSON.stringify({
-            current_user: {
-              id: 42,
-              username: "jedilus",
-              name: "Jedilus",
-              avatar_template: "/u/jedilus/{size}.png",
-              trust_level: 3,
-              unread_notifications: 0,
-              unread_high_priority_notifications: highPriorityUnread,
-            },
-          }),
-        };
-      }
-      if (url.pathname.includes("/message-bus/")) {
-        messageBusHits += 1;
-        return { status: 404, body: "Not Found" };
-      }
       return { status: 200, body: "{}" };
     }, { shouldMockEvents: true });
 
@@ -571,27 +571,24 @@ describe("Foreground unread notification parsing and live badge sync", () => {
           }
           return { topics: [], hasMore: false };
         }
-        return {};
-      }
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/session/current.json") {
-        sessionHits += 1;
-        return {
-          status: 200,
-          body: JSON.stringify({
-            current_user: {
+        if (args?.op === "fetch_current_session") {
+          sessionHits += 1;
+          return {
+            authenticated: true,
+            currentUser: {
               id: 42,
               username: "jedilus",
               name: "Jedilus",
-              avatar_template: "/u/jedilus/{size}.png",
-              trust_level: 3,
-              unread_notifications: 0,
-              unread_high_priority_notifications: 0,
+              avatarTemplate: "/u/jedilus/{size}.png",
+              trustLevel: 3,
+              unreadNotifications: 0,
+              unreadHighPriorityNotifications: 0,
             },
-          }),
-        };
+          };
+        }
+        return {};
       }
+      if (cmd !== "site_request") return {};
       return { status: 200, body: "{}" };
     }, { shouldMockEvents: true });
 

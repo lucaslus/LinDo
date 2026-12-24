@@ -532,6 +532,7 @@ pub(crate) fn parse_github_release_for_desktop_with_sums(
     )
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn parse_github_release_for_desktop_with_sums_and_kind(
     release: &serde_json::Value,
     manifest_override: Option<&serde_json::Value>,

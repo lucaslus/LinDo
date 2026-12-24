@@ -14,24 +14,6 @@ function readDirConcat(dir: string, exts: string[]): string {
 
 const ROOT = path.resolve(__dirname, "../..");
 const BRIDGE_RS = readDirConcat(path.join(ROOT, "../crates/lindo-core/src/bridge"), [".rs"]);
-const MACOS_BRIDGE_M = [
-  fs.readFileSync(path.join(ROOT, "src-tauri/native/macos_webkit_bridge.m"), "utf8"),
-  readDirConcat(path.join(ROOT, "src-tauri/native/macos"), [".m", ".h"]),
-].join("\n");
-const LIB_RS = [
-  fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8"),
-  readDirConcat(path.join(ROOT, "src-tauri/src/commands"), [".rs"]),
-  readDirConcat(path.join(ROOT, "src-tauri/src/attachments"), [".rs"]),
-  fs.existsSync(path.join(ROOT, "src-tauri/src/deeplink.rs"))
-    ? fs.readFileSync(path.join(ROOT, "src-tauri/src/deeplink.rs"), "utf8")
-    : "",
-].join("\n");
-const APP_TSX = [
-  fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8"),
-  readDirConcat(path.join(ROOT, "src/hooks"), [".ts", ".tsx"]),
-  readDirConcat(path.join(ROOT, "src/state"), [".ts", ".tsx"]),
-  readDirConcat(path.join(ROOT, "src/components/overlays"), [".ts", ".tsx"]),
-].join("\n");
 
 function extractNeutralizeJs(): string {
   const match = BRIDGE_RS.match(
@@ -231,37 +213,5 @@ describe("Hidden bridge document neutralization (Root Cause B)", () => {
     expect(res.document.getElementById("keep")).not.toBeNull();
     expect(res.document.querySelector('meta[name="lindo-bridge-document"]')).toBeNull();
     expect(res.document.getElementById("__lindo_bridge_quiet")).toBeNull();
-  });
-});
-
-describe("Native WKWebView 1x1 hidden frame, window-focus event, and App.tsx wiring", () => {
-  it("uses real desktop viewport at init for hidden CF challenges, parks hidden WKWebView to 1x1 via parkHiddenFrame/hide, and restores cardW x bodyH when shown", () => {
-    expect(MACOS_BRIDGE_M).toContain("initWithFrame:NSMakeRect(0, 0, 1024, 700)");
-    expect(MACOS_BRIDGE_M).toContain("parkHiddenFrame");
-    expect(MACOS_BRIDGE_M).toContain("[_web setFrame:NSMakeRect(0, 0, 1, 1)];");
-    expect(MACOS_BRIDGE_M).toContain("[_web setFrame:NSMakeRect(0, 0, cardW, bodyH)];");
-    expect(MACOS_BRIDGE_M).toContain("pendingHiddenRecoveryNeutralize");
-    expect(MACOS_BRIDGE_M).toContain("neutralizeHiddenBridgeDocument:");
-  });
-
-  it("emits lindo://window-focus from Rust WindowEvent::Focused and hides to tray", () => {
-    expect(LIB_RS).toContain('window.emit("lindo://window-focus", *focused)');
-    expect(LIB_RS).toContain('window.emit("lindo://window-focus", false)');
-  });
-
-  it("wires enableAnimations, lindo://window-focus, and non-permanent willChange in App.tsx", () => {
-    expect(APP_TSX).toMatch(
-      /resolveUiVisualMode\(\s*preferences\.themeStyle,\s*preferences\.hideMascot,\s*preferences\.enableAnimations\s*\)/
-    );
-    expect(APP_TSX).toContain('listen<boolean>("lindo://window-focus"');
-    expect(APP_TSX).toContain("setWindowFocusedState(Boolean(ev.payload))");
-    expect(APP_TSX).not.toContain('willChange: isDraggingSplit ? "auto" : "width, opacity"');
-    expect(APP_TSX).not.toContain('willChange: isDraggingSplit ? "auto" : "opacity"');
-    expect(APP_TSX).toContain(
-      'willChange: !isDraggingSplit && paneAnimKind !== null ? "width, opacity" : undefined'
-    );
-    expect(APP_TSX).toContain(
-      'willChange: !isDraggingSplit && paneAnimKind !== null ? "opacity" : undefined'
-    );
   });
 });

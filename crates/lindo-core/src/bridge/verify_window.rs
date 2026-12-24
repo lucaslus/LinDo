@@ -1335,7 +1335,7 @@ impl BridgeEngine {
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let make_login_check = |nonce: &str| -> String {
             let probe = if needs_user {
-                let login_probe = include_str!("../../../../composeApp/src/androidMain/assets/visible-login-session.js");
+                let login_probe = include_str!("../../assets/visible-login-session.js");
                 format!("JSON.parse(({})({}, {FORUM_DOCUMENT}))", login_probe.trim(), json!(nonce))
             } else {
                 let inspect_identity = if self.state.lock().unwrap().current_user.is_some() { FORUM_DOCUMENT } else { "null" };

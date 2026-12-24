@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { ProfileSettingsView } from "../components/SecondaryScreens";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 

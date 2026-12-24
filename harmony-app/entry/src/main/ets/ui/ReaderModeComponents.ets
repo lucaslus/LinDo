@@ -19,7 +19,7 @@ import { DiscourseClient } from '../core/network/DiscourseClient';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
 import { LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from './components/SmartAvatarAndBadges';
 
 export class ImmersiveOptionSpec {

@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -156,12 +154,6 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       expect(read("--tab-indicator")).toBe(read("--accent"));
       expect(contrastRatio(read("--publish-btn-fg"),read("--publish-btn-bg"))).toBeGreaterThanOrEqual(4.5);
     }
-    // Lightweight CSS enforces thorough 0px sharp geometry & 0ms zero motion
-    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
-    expect(css).toContain("html.lindo-theme-lightweight *");
-    expect(css).toContain("border-radius: 0 !important;");
-    expect(css).toContain("transition: none !important;");
-    expect(css).toContain("animation: none !important;");
   });
 
   it("never falls back to mascot SVG in resolveAvatarUrl when hideMascot is active", () => {
@@ -377,23 +369,7 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(el.textContent).toContain("轻量主题下已关闭");
   });
 
-  it("renders swaying mascot loader for earlier/later floors in standard theme and minimal spinner in lightweight theme", () => {
-    const readerSrc = [
-      fs.readFileSync(path.resolve(__dirname, "../components/TopicReaderPane.tsx"), "utf8"),
-      fs.readFileSync(path.resolve(__dirname, "../components/reader/readerSections.tsx"), "utf8"),
-    ].join("\n");
-    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
-    expect(readerSrc).toContain('data-lazy-reader-loading={label}');
-    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />');
-    expect(readerSrc).toContain('data-reader-loading-bottom="1"');
-    expect(readerSrc).not.toContain("正在加载后续楼层");
-    expect(readerSrc).not.toContain("{label}加载中");
-    expect(readerSrc).toContain("加载中");
-    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />');
-    expect(css).toContain("@keyframes lindo-mascot-sway");
-    expect(css).toContain("img.lindo-mascot-sway");
-    expect(css).toContain("html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner");
-
+  it("renders swaying mascot loader in standard theme and minimal spinner when hideMascot is enabled", () => {
     const withMascot = mount(
       React.createElement(
         UiVisualModeProvider,

@@ -2,7 +2,7 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { TopicDetail, TopicSummary } from '../core/model/LinuxDoModels';
 import { TopicBackStackEntry, TopicReaderBackStack } from '../core/site/TopicReaderBackStack';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { ExpandableSettingRow, SettingsToggleRow } from './SettingsControls';
 
 export { TopicBackStackEntry, TopicReaderBackStack };

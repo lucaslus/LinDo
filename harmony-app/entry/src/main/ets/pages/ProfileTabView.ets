@@ -51,7 +51,7 @@ import {
   HARMONY_LIST_CACHED_COUNT,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import {
   BookmarkEditorDialog,
   BookmarkEditorTarget,
@@ -89,7 +89,7 @@ import {
   SettingsThemeChoices,
   SettingsToggleRow
 } from '../ui/SettingsControls';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import {
   BadgeDetailBottomSheet,
   PostGrantedBadgeIcon,

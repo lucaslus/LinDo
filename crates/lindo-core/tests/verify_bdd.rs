@@ -566,3 +566,65 @@ fn bdd_stale_origin404_never_swallows_second_round_challenge_and_missing_handles
     assert_eq!(restored.as_deref(), Some("evicted_soft"));
     assert_eq!(soft_cf.updated_at_epoch_ms(), t_orig as i64);
 }
+
+#[test]
+fn bdd_canonical_verify_and_timeout_contracts_unify_desktop_and_mobile() {
+    use lindo_core::net_policy::{VerifyCoordinator, VerifyJoin, VerifyPresentation};
+    use std::time::{Duration, Instant};
+
+    // Given: Desktop 5-level VerifyCoordinator backed by canonical VerifyCoordinatorState
+    let mut desktop = VerifyCoordinator::default();
+    let t0 = Instant::now();
+    // User dismiss snoozes automatic verify on same network signature, clears on network change
+    assert_eq!(desktop.record_user_dismiss("wifi:a", t0), 180_000);
+    assert!(matches!(
+        desktop.join_or_start_with_context(VerifyPresentation::Blocking, t0 + Duration::from_secs(5), false, false, "wifi:a"),
+        VerifyJoin::BlockedByCooldown { ineffective: false, .. }
+    ));
+    let VerifyJoin::Leader { round, .. } = desktop.join_or_start_with_context(
+        VerifyPresentation::Blocking,
+        t0 + Duration::from_secs(6),
+        false,
+        false,
+        "wifi:b",
+    ) else {
+        panic!("Network signature change must lift user-dismiss snooze");
+    };
+    assert_eq!(round, 1);
+    let outcome = desktop.finish_flight(round, true, false, VerifyPresentation::Blocking, t0 + Duration::from_secs(7));
+    assert!(outcome.passed);
+
+    // When: write challenge is unresolved, GET 200 healthy response must NOT clear ineffective breaker
+    desktop.note_write_challenge();
+    assert!(desktop.record_ineffective_clearance(round, t0 + Duration::from_secs(8)) > 0);
+    desktop.note_healthy_response(false, false);
+    assert!(desktop.has_unresolved_write_challenge());
+    assert!(desktop.snapshot(t0 + Duration::from_secs(9)).cooldown_is_ineffective);
+    desktop.note_healthy_response(true, false);
+    assert!(!desktop.has_unresolved_write_challenge());
+    assert_eq!(desktop.snapshot(t0 + Duration::from_secs(10)).cooldown_remain_ms, 0);
+
+    // Canonical timeout matrix invariants across all lanes via FFI projection
+    for (is_read, is_bg) in [(true, true), (false, true), (true, false), (false, false)] {
+        let spec = dispatch_sync_command(
+            "ug_bridge_compute_timeouts",
+            &json!({ "isRead": is_read, "isBackground": is_bg }),
+        )
+        .unwrap();
+        let js_cap = spec["jsHardCapMs"].as_u64().unwrap();
+        let native_ms = spec["nativeTimeoutMs"].as_u64().unwrap();
+        let fetch_ms = spec["fetchTimeoutMs"].as_u64().unwrap();
+        let csrf_ms = spec["csrfTimeoutMs"].as_u64().unwrap();
+        let csrf_h = spec["csrfHeaderTimeoutMs"].as_u64().unwrap();
+        let csrf_b = spec["csrfBodyTimeoutMs"].as_u64().unwrap();
+        let header_ms = spec["headerTimeoutMs"].as_u64().unwrap();
+        let body_ms = spec["bodyTimeoutMs"].as_u64().unwrap();
+        assert!(js_cap >= fetch_ms + csrf_ms, "jsHardCapMs invariant failed for ({is_read},{is_bg})");
+        assert!(
+            js_cap >= csrf_h + csrf_b + header_ms + body_ms,
+            "mobile stage sum ({}) must not exceed jsHardCapMs ({js_cap}) for ({is_read},{is_bg})",
+            csrf_h + csrf_b + header_ms + body_ms
+        );
+        assert!(native_ms >= js_cap + 5_000, "nativeTimeoutMs invariant failed for ({is_read},{is_bg})");
+    }
+}

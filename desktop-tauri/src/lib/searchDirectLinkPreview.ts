@@ -1,5 +1,7 @@
-import { findCategoryMeta, siteRequest, type CommunitySearchHit } from "./api";
+import { findCategoryMeta } from "./cache/topicDetailCache";
 import type { PastedLinuxDoLinkTarget } from "./cooked";
+import { LindoDiscourseClient } from "./LindoDiscourseClient";
+import type { CommunitySearchHit } from "./search/api";
 
 const LAST_FLOOR_SENTINEL = 999_999;
 const MAX_CACHE_ENTRIES = 48;
@@ -35,20 +37,6 @@ export function formatSearchDirectLinkFallbackTitle(target: PastedLinuxDoLinkTar
   return `帖子 #${target.topicId}${floorSuffix}`;
 }
 
-function toPlainText(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&hellip;/g, "…")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function rememberPreview(key: string, hit: CommunitySearchHit) {
   previewCache.delete(key);
   previewCache.set(key, hit);
@@ -59,19 +47,9 @@ function rememberPreview(key: string, hit: CommunitySearchHit) {
   }
 }
 
-function likeCountOf(post: any): number {
-  const direct = Number(post?.like_count);
-  if (Number.isFinite(direct) && direct > 0) return direct;
-  const summary = Array.isArray(post?.actions_summary)
-    ? post.actions_summary.find((a: any) => Number(a?.id) === 2)
-    : undefined;
-  const fromSummary = Number(summary?.count);
-  return Number.isFinite(fromSummary) && fromSummary > 0 ? fromSummary : 0;
-}
-
 /**
- * 粘贴帖子链接的后台静默预览：仅以 `Discourse-Background: true` 读取 `/t/{id}.json`（不计浏览），
- * 遇到验证 / 限流 / 失败一律静默返回 null，绝不弹验证；同一链接只请求一次。
+ * 粘贴帖子链接的后台静默预览：通过 Rust `fetch_direct_link_preview`（`Discourse-Background: true`）
+ * 读取 `/t/{id}.json`（不计浏览），遇到验证 / 限流 / 失败一律静默返回 null，绝不弹验证；同一链接只请求一次。
  */
 export async function fetchSearchDirectLinkPreview(
   target: PastedLinuxDoLinkTarget,
@@ -85,43 +63,30 @@ export async function fetchSearchDirectLinkPreview(
     target.postNumber && target.postNumber > 1 && target.postNumber !== LAST_FLOOR_SENTINEL
       ? target.postNumber
       : undefined;
-  const url = floor
-    ? `https://linux.do/t/${target.topicId}/${floor}.json`
-    : `https://linux.do/t/${target.topicId}.json`;
   try {
-    const res = await siteRequest(url, "GET", undefined, { "Discourse-Background": "true" }, { silentDiag: true });
-    if (res.isChallenge || res.isUnauthenticated || res.status < 200 || res.status >= 300) return null;
-    let data: any;
-    try {
-      data = JSON.parse(res.body);
-    } catch {
-      return null;
-    }
-    const title = toPlainText(String(data?.title || data?.fancy_title || ""));
-    if (!title) return null;
-    const posts: any[] = Array.isArray(data?.post_stream?.posts) ? data.post_stream.posts : [];
-    const post =
-      (floor ? posts.find((p) => Number(p?.post_number) === floor) : undefined) ??
-      posts.find((p) => Number(p?.post_number) === 1) ??
-      posts[0];
-    const createdBy = data?.details?.created_by;
-    const catId = data?.category_id ? Number(data.category_id) : undefined;
+    const res = await LindoDiscourseClient.fetchDirectLinkPreview({
+      topicId: target.topicId,
+      postNumber: floor,
+    });
+    const p = res?.preview;
+    if (!p || !p.title) return null;
+    const catId = p.categoryId != null && p.categoryId > 0 ? Number(p.categoryId) : undefined;
     const catMeta = findCategoryMeta(catId);
     const hit: CommunitySearchHit = {
-      id: `direct_${target.topicId}_${post?.post_number ?? 1}`,
+      id: `direct_${target.topicId}_${p.postNumber || 1}`,
       topicId: target.topicId,
-      postNumber: Number(post?.post_number || 1),
-      visited: Number(data?.last_read_post_number ?? 0) > 0,
-      title,
-      blurb: toPlainText(String(post?.cooked || "")).slice(0, 220),
-      username: String(post?.username || createdBy?.username || ""),
-      avatarTemplate: String(post?.avatar_template || createdBy?.avatar_template || ""),
-      createdAt: String(post?.created_at || data?.created_at || ""),
+      postNumber: Number(p.postNumber || 1),
+      visited: Boolean(p.visited),
+      title: String(p.title),
+      blurb: String(p.blurb || ""),
+      username: String(p.username || ""),
+      avatarTemplate: String(p.avatarTemplate || ""),
+      createdAt: String(p.createdAt || ""),
       categoryId: catId,
-      categoryName: catMeta?.displayName,
-      categoryColorHex: catMeta?.colorHex,
-      likeCount: likeCountOf(post),
-      postsCount: Number(data?.posts_count || 1),
+      categoryName: p.categoryName || catMeta?.displayName,
+      categoryColorHex: p.categoryColorHex || catMeta?.colorHex,
+      likeCount: Number(p.likeCount || 0),
+      postsCount: Number(p.postsCount || 1),
     };
     rememberPreview(key, hit);
     return hit;

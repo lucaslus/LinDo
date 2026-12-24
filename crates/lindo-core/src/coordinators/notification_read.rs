@@ -8,7 +8,7 @@
 use super::bounded_collections::BoundedOrderedSet;
 use super::chat_read::clean_owner;
 use crate::sync::SafeMutex as Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 

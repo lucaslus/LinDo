@@ -16,15 +16,12 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import { ComposerModal } from "../components/ComposerModal";
-import {
-  DiscoverView,
-  MessagesView,
-  ProfileSettingsView,
-  classifyNotificationCategory,
-  notificationFallbackVerb,
-  resolveNotificationCornerIcon,
-} from "../components/SecondaryScreens";
-import { fetchCategoryAllowedTags, fetchPendingPosts } from "../lib/api";
+import { DiscoverView } from "../screens/DiscoverScreen";
+import { MessagesView } from "../screens/MessagesScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { classifyNotificationCategory, notificationFallbackVerb, resolveNotificationCornerIcon } from "../screens/sharedUi";
+import { fetchCategoryAllowedTags } from "../lib/search/api";
+import { fetchPendingPosts } from "../lib/topics/api";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 

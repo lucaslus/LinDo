@@ -3,7 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { App } from "../App";
-import { clearTopicDetailCache, resetNotificationReadState } from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { resetNotificationReadState } from "../lib/notifications/api";
 
 let host: HTMLDivElement;
 let root: Root;

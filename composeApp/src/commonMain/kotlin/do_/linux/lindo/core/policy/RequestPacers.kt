@@ -5,11 +5,9 @@
 // Log tag:        [policy.request_pacers]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import do_.linux.lindo.core.NativeLindoCoreBridge
+import do_.linux.lindo.core.network.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.serialization.json.buildJsonObject
@@ -20,14 +18,9 @@ import kotlin.coroutines.CoroutineContext
 
 
 class SlidingWindowPacer private constructor(
-    private val handleId: Long,
-    private val fallbackMaxPerWindow: Int = 6,
-    private val fallbackWindowMs: Long = 3_000L
-) {
-    private val fallbackLock = Any()
-    private val fallbackDepartures = ArrayDeque<Long>()
-    private var fallbackNextQueuedSlotMs: Long? = null
-
+    private val handleId: Long
+) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         maxPerWindow: Int = 6,
         windowMs: Long = 3_000L
@@ -38,51 +31,23 @@ class SlidingWindowPacer private constructor(
                 put("maxPerWindow", maxPerWindow)
                 put("windowMs", windowMs)
             }
-        ),
-        maxPerWindow,
-        windowMs
+        )
     )
 
     companion object {
         internal fun sharedSingleton(): SlidingWindowPacer = SlidingWindowPacer(handleId = 0L)
     }
 
-    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
-        if (!NativeLindoCoreBridge.loaded) {
-            return synchronized(fallbackLock) {
-                val cutoff = nowMs - fallbackWindowMs
-                while (fallbackDepartures.isNotEmpty() && fallbackDepartures.first() <= cutoff) {
-                    fallbackDepartures.removeFirst()
-                }
-                val available = if (fallbackDepartures.size >= fallbackMaxPerWindow) {
-                    fallbackDepartures.removeFirst() + fallbackWindowMs
-                } else {
-                    nowMs
-                }
-                val departure = maxOf(nowMs, available, fallbackNextQueuedSlotMs ?: nowMs)
-                fallbackNextQueuedSlotMs = if (departure > nowMs) departure + 100L else null
-                fallbackDepartures.addLast(departure)
-                (departure - nowMs).coerceAtLeast(0L)
-            }
+    fun reserveDelayMs(nowMs: Long = System.currentTimeMillis()): Long = safeJniLong(
+        "ug_pacer_reserve_delay_ms",
+        buildJsonObject {
+            put("scope", ANDROID_SCOPE)
+            put("handle", handleId)
+            put("nowMs", nowMs)
         }
-        return safeJniLong(
-            "ug_pacer_reserve_delay_ms",
-            buildJsonObject {
-                put("scope", ANDROID_SCOPE)
-                put("handle", handleId)
-                put("nowMs", nowMs)
-            }
-        )
-    }
+    )
 
     fun reset() {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                fallbackDepartures.clear()
-                fallbackNextQueuedSlotMs = null
-            }
-            return
-        }
         safeJniVoid(
             "ug_pacer_reset",
             buildJsonObject {
@@ -91,18 +56,18 @@ class SlidingWindowPacer private constructor(
             }
         )
     }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_pacer_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 class EchDirectMicroPacer private constructor(
-    private val handleId: Long,
-    private val fallbackFreeBurst: Int = 3,
-    private val fallbackWindowMs: Long = 6_000L,
-    private val fallbackStepSpacingMs: Long = 280L,
-    private val fallbackMaxWaitMs: Long = 1_400L
-) {
-    private val fallbackLock = Any()
-    private val fallbackRecent = ArrayDeque<Long>()
-
+    private val handleId: Long
+) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         freeBurst: Int = 3,
         windowMs: Long = 6_000L,
@@ -117,46 +82,24 @@ class EchDirectMicroPacer private constructor(
                 put("stepSpacingMs", stepSpacingMs)
                 put("maxWaitMs", maxWaitMs)
             }
-        ),
-        freeBurst,
-        windowMs,
-        stepSpacingMs,
-        maxWaitMs
+        )
     )
 
     companion object {
         internal fun sharedSingleton(): EchDirectMicroPacer = EchDirectMicroPacer(handleId = 0L)
     }
 
-    fun reserveDelayMs(echActive: Boolean, nowMs: Long = System.currentTimeMillis()): Long {
-        if (!NativeLindoCoreBridge.loaded) {
-            if (!echActive) return 0L
-            return synchronized(fallbackLock) {
-                val cutoff = nowMs - fallbackWindowMs
-                while (fallbackRecent.isNotEmpty() && fallbackRecent.first() <= cutoff) {
-                    fallbackRecent.removeFirst()
-                }
-                val overflow = (fallbackRecent.size + 1 - fallbackFreeBurst).coerceAtLeast(0)
-                fallbackRecent.addLast(nowMs)
-                if (overflow == 0) 0L else (overflow * fallbackStepSpacingMs).coerceAtMost(fallbackMaxWaitMs)
-            }
+    fun reserveDelayMs(echActive: Boolean, nowMs: Long = System.currentTimeMillis()): Long = safeJniLong(
+        "ug_ech_pacer_reserve_delay_ms",
+        buildJsonObject {
+            put("scope", ANDROID_SCOPE)
+            put("handle", handleId)
+            put("echActive", echActive)
+            put("nowMs", nowMs)
         }
-        return safeJniLong(
-            "ug_ech_pacer_reserve_delay_ms",
-            buildJsonObject {
-                put("scope", ANDROID_SCOPE)
-                put("handle", handleId)
-                put("echActive", echActive)
-                put("nowMs", nowMs)
-            }
-        )
-    }
+    )
 
     fun reset() {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) { fallbackRecent.clear() }
-            return
-        }
         safeJniVoid(
             "ug_ech_pacer_reset",
             buildJsonObject {
@@ -165,6 +108,12 @@ class EchDirectMicroPacer private constructor(
             }
         )
     }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_ech_pacer_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 /**
@@ -172,15 +121,9 @@ class EchDirectMicroPacer private constructor(
  * (`ug_bg_pacer_*`).
  */
 class BackgroundRequestPacer private constructor(
-    private val handleId: Long,
-    private val fallbackMinSpacingMs: Long = 1_500L,
-    private val fallbackPostForegroundHoldMs: Long = 2_000L,
-    private val fallbackMaxWaitMs: Long = 4_500L
-) {
-    private val fallbackLock = Any()
-    private var fallbackLastFgAtMs: Long = 0L
-    private var fallbackNextSlotMs: Long = 0L
-
+    private val handleId: Long
+) : AutoCloseable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     constructor(
         minSpacingMs: Long = 1_500L,
         postForegroundHoldMs: Long = 2_000L,
@@ -193,10 +136,7 @@ class BackgroundRequestPacer private constructor(
                 put("postForegroundHoldMs", postForegroundHoldMs)
                 put("maxWaitMs", maxWaitMs)
             }
-        ),
-        minSpacingMs,
-        postForegroundHoldMs,
-        maxWaitMs
+        )
     )
 
     companion object {
@@ -204,12 +144,6 @@ class BackgroundRequestPacer private constructor(
     }
 
     fun noteForegroundNavigation(nowMs: Long = System.currentTimeMillis()) {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                if (nowMs > fallbackLastFgAtMs) fallbackLastFgAtMs = nowMs
-            }
-            return
-        }
         safeJniVoid(
             "ug_bg_pacer_note_fg",
             buildJsonObject {
@@ -223,36 +157,17 @@ class BackgroundRequestPacer private constructor(
     fun reserveDelayMs(
         nowMs: Long = System.currentTimeMillis(),
         isExemptInteractiveBg: Boolean = false
-    ): Long {
-        if (!NativeLindoCoreBridge.loaded) {
-            if (isExemptInteractiveBg) return 0L
-            return synchronized(fallbackLock) {
-                val fgReady = if (fallbackLastFgAtMs > 0L) fallbackLastFgAtMs + fallbackPostForegroundHoldMs else 0L
-                val earliest = maxOf(nowMs, fgReady, fallbackNextSlotMs)
-                val waitMs = (earliest - nowMs).coerceAtLeast(0L).coerceAtMost(fallbackMaxWaitMs)
-                fallbackNextSlotMs = nowMs + waitMs + fallbackMinSpacingMs
-                waitMs
-            }
+    ): Long = safeJniLong(
+        "ug_bg_pacer_reserve_delay_ms",
+        buildJsonObject {
+            put("scope", ANDROID_SCOPE)
+            put("handle", handleId)
+            put("nowMs", nowMs)
+            put("isExemptInteractiveBg", isExemptInteractiveBg)
         }
-        return safeJniLong(
-            "ug_bg_pacer_reserve_delay_ms",
-            buildJsonObject {
-                put("scope", ANDROID_SCOPE)
-                put("handle", handleId)
-                put("nowMs", nowMs)
-                put("isExemptInteractiveBg", isExemptInteractiveBg)
-            }
-        )
-    }
+    )
 
     fun reset() {
-        if (!NativeLindoCoreBridge.loaded) {
-            synchronized(fallbackLock) {
-                fallbackLastFgAtMs = 0L
-                fallbackNextSlotMs = 0L
-            }
-            return
-        }
         safeJniVoid(
             "ug_bg_pacer_reset",
             buildJsonObject {
@@ -260,6 +175,12 @@ class BackgroundRequestPacer private constructor(
                 put("handle", handleId)
             }
         )
+    }
+
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_bg_pacer_destroy", buildJsonObject { put("handle", handleId) })
+        }
     }
 }
 

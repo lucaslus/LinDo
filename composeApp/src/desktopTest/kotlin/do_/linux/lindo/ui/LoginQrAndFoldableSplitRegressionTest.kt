@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
 import androidx.compose.ui.test.*
 import do_.linux.lindo.core.compose.LocalComposerDrafts
 import do_.linux.lindo.core.copy.LinDoAuthCopy
@@ -7,12 +10,12 @@ import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.net.URI
 import java.net.URLEncoder
 import java.security.KeyFactory
@@ -72,7 +75,6 @@ class LoginQrAndFoldableSplitRegressionTest {
         GuestStartup.persist = null
         GuestStartup.choice = GuestChoice.WELCOME
         GuestStartup.deferred = false
-        isAndroidRuntimeOverrideForTest = null
         PlatformQrScanner.scannerContent = null
         PlatformQrScanner.pickImageAndDecodeQr = null
         SavedAccounts.resetForTest()
@@ -178,7 +180,6 @@ class LoginQrAndFoldableSplitRegressionTest {
                 calls.add(url)
                 handleHttp(url, method, form)
             }
-            isAndroidRuntimeOverrideForTest = true
             val boot = androidx.compose.runtime.mutableIntStateOf(0)
             var stored = GuestChoice.WELCOME
             GuestStartup.persist = { stored = it }
@@ -230,7 +231,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun guestFloorReplyReturnsToEditorOnlyAfterSignIn() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             GuestStartup.choice = GuestChoice.BROWSE
             val requests = CopyOnWriteArrayList<String>()
             UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ ->
@@ -260,7 +260,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun allGenericGuestLoginEntriesOpenGuideSheetWhileQrShortcutOpensScanDirectly() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("使用 Linuxdo 登录")
             edt { onNodeWithText("先逛逛").performClick() }
@@ -389,7 +388,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun qrGenerationOffersInPlaceVerificationAndKeepsThePageOnCancelOrSuccess() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
@@ -442,7 +440,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun androidFoldableUsesOneHeaderToggleAndBackRestoresList() =
         runDesktopComposeUiTest(width = 760, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("先逛逛")
             edt { onNodeWithText("先逛逛").performClick() }
@@ -465,7 +462,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun androidReaderPencilOpensReplyComposerAndFloorCounterOpensNavigator() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
                 rawCookies = "_t=valid_session_cookie"
@@ -511,7 +507,6 @@ class LoginQrAndFoldableSplitRegressionTest {
 
     private fun checkSplitPins(width: Int, height: Int, fraction: Float) =
         runDesktopComposeUiTest(width = width, height = height) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.uiSplitFraction = fraction
             val pins = do_.linux.lindo.core.site.PinnedTopicsStore
             pins.resetForTest()
@@ -567,7 +562,6 @@ class LoginQrAndFoldableSplitRegressionTest {
 
     private fun verifyEndOfLists(width: Int, height: Int, split: Boolean) =
         runDesktopComposeUiTest(width = width, height = height) {
-            isAndroidRuntimeOverrideForTest = true
             fixtureLength = 17
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
@@ -636,7 +630,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun androidMainTabsVerifyAttentionPillFloatsAboveDockWithZeroHeaderShiftAndClearsOnHealthyRead() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
                 rawCookies = "_t=valid_session_cookie"
@@ -678,7 +671,6 @@ class LoginQrAndFoldableSplitRegressionTest {
         runDesktopComposeUiTest(width = 390, height = 840) {
             val prevAppearance = AppAppearance.appearance
             try {
-            isAndroidRuntimeOverrideForTest = true
             AppAppearance.selectAppearance("light")
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
@@ -862,7 +854,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     }
 
     @Test fun mobileReturnProfileAfterTabChange() = runDesktopComposeUiTest(width = 390, height = 840) {
-        isAndroidRuntimeOverrideForTest = true
         SavedAccounts.configure(null) {}
         UserApiKeyAuthManager.onSessionAuthenticated(
             AuthenticatedUserProfile(42, "lucas", "Lucas", trustLevel = 3), rawCookies = "_t=fixture"
@@ -905,7 +896,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     }
 
     private fun checkListReturn(screen: ReturnList) = runDesktopComposeUiTest(width = 390, height = 840) {
-        isAndroidRuntimeOverrideForTest = true
         SavedAccounts.configure(null) {}
         UserApiKeyAuthManager.onSessionAuthenticated(
             AuthenticatedUserProfile(42, "lucas", "Lucas", trustLevel = 3), rawCookies = "_t=fixture"
@@ -1074,7 +1064,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test fun mobileDeepAllReadBackCanJumpToTop() = checkMessageReturn(privateMail = false, allRead = true)
 
     private fun checkMessageReturn(privateMail: Boolean, unread: Boolean = false, allRead: Boolean = false) = runDesktopComposeUiTest(width = 390, height = 840) {
-        isAndroidRuntimeOverrideForTest = true
         SavedAccounts.configure(null) {}
         UserApiKeyAuthManager.onSessionAuthenticated(
             AuthenticatedUserProfile(42, "lucas", "Lucas", trustLevel = 3), rawCookies = "_t=fixture"
@@ -1235,7 +1224,6 @@ class LoginQrAndFoldableSplitRegressionTest {
 
     @Test fun mobileDeepBookmarksBackKeepsRowsButClosingSheetStartsFresh() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(42, "lucas", "Lucas", trustLevel = 3), rawCookies = "_t=fixture"
@@ -1285,7 +1273,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun mobileMessagesTopicBackNavigationPreservesOriginAndHidesResetSettings() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             val reads = CopyOnWriteArrayList<String>()
             val base = UserApiKeyAuthManager.webViewHttpExecutor!!
             UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, headers ->
@@ -1392,7 +1379,6 @@ class LoginQrAndFoldableSplitRegressionTest {
     @Test
     fun mobileMessagesTopicAutoReloadsAfterChallenge429VerificationAndRecentPass() =
         runDesktopComposeUiTest(width = 390, height = 840) {
-            isAndroidRuntimeOverrideForTest = true
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),

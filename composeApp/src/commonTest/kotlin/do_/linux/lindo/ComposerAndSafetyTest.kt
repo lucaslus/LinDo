@@ -1,5 +1,7 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.model.*
 import do_.linux.lindo.core.network.*
@@ -599,7 +601,7 @@ class ComposerAndSafetyTest {
     }
 
     @Test fun inlineMentionSupportsChinesePrefixFullWidthAtAndSkipsEmails() {
-        val (cjkReplaced, cjkCursor) = do_.linux.lindo.ui.insertSnippetAtCursorWithMentionBoundary(
+        val (cjkReplaced, cjkCursor) = do_.linux.lindo.ui.navigation.insertSnippetAtCursorWithMentionBoundary(
             text = "感谢@neo",
             selectionMin = 6,
             selectionMax = 6,
@@ -609,7 +611,7 @@ class ComposerAndSafetyTest {
         assertEquals("感谢@Neo ", cjkReplaced)
         assertEquals(7, cjkCursor)
 
-        val (fullWidthReplaced, _) = do_.linux.lindo.ui.insertSnippetAtCursorWithMentionBoundary(
+        val (fullWidthReplaced, _) = do_.linux.lindo.ui.navigation.insertSnippetAtCursorWithMentionBoundary(
             text = "测试＠john.d",
             selectionMin = 9,
             selectionMax = 9,
@@ -618,7 +620,7 @@ class ComposerAndSafetyTest {
         )
         assertEquals("测试@john.doe ", fullWidthReplaced)
 
-        val (emailUnchanged, _) = do_.linux.lindo.ui.insertSnippetAtCursorWithMentionBoundary(
+        val (emailUnchanged, _) = do_.linux.lindo.ui.navigation.insertSnippetAtCursorWithMentionBoundary(
             text = "test@gmail",
             selectionMin = 10,
             selectionMax = 10,

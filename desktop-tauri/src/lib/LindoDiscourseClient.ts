@@ -392,9 +392,65 @@ export class LindoDiscourseClient {
     source: string;
     canCreateTag: boolean | null;
     categories: Array<Record<string, unknown>>;
-    rawRoot: Record<string, unknown>;
   }> {
     return LindoDiscourseClient.call("fetch_site_categories", params);
+  }
+
+  static fetchCurrentSession(background = true): Promise<{
+    authenticated: boolean;
+    currentUser: {
+      id: number;
+      username: string;
+      name: string;
+      avatarTemplate: string;
+      animatedAvatar: string | null;
+      trustLevel: number;
+      canUseTemplates?: boolean | null;
+      title: string | null;
+      admin: boolean;
+      moderator: boolean;
+      unreadNotifications?: number | null;
+      unreadHighPriorityNotifications?: number | null;
+      unreadPrivateMessages?: number | null;
+      allUnreadNotificationsCount?: number | null;
+      seenNotificationId?: number | null;
+    } | null;
+  }> {
+    return LindoDiscourseClient.call("fetch_current_session", { background });
+  }
+
+  static fetchSiteEnabledReactions(): Promise<{ reactions: string[] | null }> {
+    return LindoDiscourseClient.call("fetch_site_enabled_reactions", {});
+  }
+
+  static pollMessageBus(params: {
+    clientId: string;
+    channels: Record<string, string | number>;
+  }): Promise<{ messages: Array<Record<string, unknown>> }> {
+    return LindoDiscourseClient.call("poll_message_bus", params);
+  }
+
+  static fetchDirectLinkPreview(params: {
+    topicId: number;
+    postNumber?: number;
+  }): Promise<{
+    preview: {
+      topicId: number;
+      postNumber: number;
+      visited: boolean;
+      title: string;
+      blurb: string;
+      username: string;
+      avatarTemplate: string;
+      createdAt: string;
+      categoryId?: number | null;
+      categoryName?: string | null;
+      categoryColorHex?: string | null;
+      likeCount: number;
+      postsCount: number;
+    } | null;
+  }> {
+    return LindoDiscourseClient.call("fetch_direct_link_preview", params);
   }
 
   static fetchForumTemplates(owner?: string): Promise<{
@@ -484,7 +540,29 @@ export class LindoDiscourseClient {
     topicId: number,
     page = 0,
     background = false
-  ): Promise<{ rawRoot: Record<string, unknown> }> {
+  ): Promise<{
+    kind: "nested" | "flat";
+    meta: {
+      title: string;
+      categoryId?: number | null;
+      categoryName?: string | null;
+      tags: string[];
+      postsCount: number;
+      highestPostNumber: number;
+      views?: number | null;
+      bookmarked: boolean;
+      bookmarkId?: number | null;
+      validReactions: string[];
+      opUsername?: string | null;
+      lastReadPostNumber?: number | null;
+    };
+    opPost: Record<string, unknown> | null;
+    roots: Array<Record<string, unknown>>;
+    posts: Array<Record<string, unknown>>;
+    streamIds: number[];
+    hasMoreRoots: boolean;
+    page: number;
+  }> {
     return LindoDiscourseClient.call("fetch_nested_topic_tree", { topicId, page, background });
   }
 
@@ -493,7 +571,11 @@ export class LindoDiscourseClient {
     postNumber: number,
     page = 0,
     background = false
-  ): Promise<{ rawRoot: Record<string, unknown> }> {
+  ): Promise<{
+    children: Array<Record<string, unknown>>;
+    hasMore: boolean;
+    page: number;
+  }> {
     return LindoDiscourseClient.call("fetch_nested_topic_children", {
       topicId,
       postNumber,
@@ -940,7 +1022,19 @@ export class LindoDiscourseClient {
   static fetchChatChannels(params: {
     background?: boolean;
     expectedSession?: Record<string, unknown>;
-  }): Promise<{ rawRoot: Record<string, unknown> }> {
+  }): Promise<{
+    directMessageChannels?: Array<Record<string, unknown>>;
+    publicChannels?: Array<Record<string, unknown>>;
+    channelTracking?: Record<string, { unreadCount: number; watchedThreadsUnreadCount: number }>;
+    messageBusLastIds?: {
+      newChannel: number;
+      userTrackingState: number;
+      bulkUserTrackingState: number;
+      userChannelMute: number;
+    };
+    hasDirectMessageChannels?: boolean;
+    hasChannelTracking?: boolean;
+  }> {
     return LindoDiscourseClient.call("fetch_chat_channels", params);
   }
 
@@ -950,7 +1044,9 @@ export class LindoDiscourseClient {
     pageSize?: number;
     background?: boolean;
     expectedSession?: Record<string, unknown>;
-  }): Promise<{ rawRoot: Record<string, unknown> }> {
+  }): Promise<{
+    messages?: Array<Record<string, unknown>>;
+  }> {
     return LindoDiscourseClient.call("fetch_chat_history", params);
   }
 
@@ -990,17 +1086,6 @@ export class LindoDiscourseClient {
     return LindoDiscourseClient.call("fetch_public_user_profile", params);
   }
 
-  static fetchUserCard(params: {
-    username: string;
-    fallbackToProfileOn404?: boolean;
-    background?: boolean;
-  }): Promise<{
-    avatarTemplate: string;
-    rawRoot: Record<string, unknown>;
-  }> {
-    return LindoDiscourseClient.call("fetch_user_card", params);
-  }
-
   static fetchUserActions(params: {
     username: string;
     filter?: string | null;
@@ -1008,7 +1093,6 @@ export class LindoDiscourseClient {
     background?: boolean;
   }): Promise<{
     items: Array<Record<string, unknown>>;
-    rawActions: Array<Record<string, unknown>>;
   }> {
     return LindoDiscourseClient.call("fetch_user_actions", params);
   }
@@ -1019,7 +1103,6 @@ export class LindoDiscourseClient {
     omitPageZero?: boolean;
   }): Promise<{
     bookmarks: Array<Record<string, unknown>>;
-    rawBookmarks: Array<Record<string, unknown>>;
     hasMore: boolean;
   }> {
     return LindoDiscourseClient.call("fetch_user_bookmarks", params);
@@ -1032,8 +1115,6 @@ export class LindoDiscourseClient {
     expectedSession?: Record<string, unknown>;
   }): Promise<{
     badges: Array<Record<string, unknown>>;
-    rawBadges: Array<Record<string, unknown>>;
-    rawUserBadges: Array<Record<string, unknown>>;
   }> {
     return LindoDiscourseClient.call("fetch_user_badges", params);
   }
@@ -1043,7 +1124,6 @@ export class LindoDiscourseClient {
     filterListableEnabled?: boolean;
   } = {}): Promise<{
     badges: Array<Record<string, unknown>>;
-    rawBadges: Array<Record<string, unknown>>;
   }> {
     return LindoDiscourseClient.call("fetch_all_site_badges", params);
   }

@@ -55,14 +55,15 @@ int32_t lindo_core_start(
 
 /**
  * Non-blocking asynchronous command dispatcher mirroring all Layer-1 `BridgeEngine` capabilities:
- * `bootstrap_state`, `site_request`, `site_upload`, `cancel_site_upload`, `site_fetch_media`,
- * `site_verify`, `start_browser_auth`, `handle_auth_redirect`, `update_current_user`,
- * `clear_expired_notice`, `switch_account`, `logout_account`, `remove_saved_account`,
- * `add_account_web_login`, `import_manual_credential`, `generate_qr_login`,
+ * `bootstrap_state`, `discourse_call`, `site_request`, `site_upload`, `cancel_site_upload`,
+ * `site_fetch_media`, `site_verify`, `start_browser_auth`, `handle_auth_redirect`,
+ * `update_current_user`, `clear_expired_notice`, `switch_account`, `logout_account`,
+ * `remove_saved_account`, `add_account_web_login`, `import_manual_credential`, `generate_qr_login`,
  * `open_in_app_forum_panel`, `save_preferences`, `get_ech_status`, `get_diag_runtime_snapshot`,
  * `clear_local_caches`, `clear_network_memory`, `dismiss_reading_sync_verify_hint`,
  * `record_read_floor`, `clear_read_history`, `save_local_draft`, `delete_local_draft`,
- * `save_pinned_topics`, `set_unread_badge`.
+ * `save_pinned_topics`, `set_unread_badge`, `sync_host_ech_snapshot`, `sync_host_session_auth`,
+ * `switch_site_window_to_force_direct`, `clear_pending_qr_deeplink`.
  *
  * Return codes and callback contract:
  * - `0`: accepted; `event_cb` is GUARANTEED to be invoked asynchronously exactly once with `call_id`
@@ -146,6 +147,35 @@ void lindo_core_complete_webview_command(
 
 /** Notifies `lindo-core` and `native-ech` of an OS connectivity / route snapshot update. */
 void lindo_core_notify_network_changed(const char *network_snapshot_json_utf8);
+
+/**
+ * Low-level BoringSSL ECH gateway C-ABI exports (re-exported from `native-ech` inside `liblindo_core`).
+ * Returned `char *` strings must be freed with `lindo_ech_free_string`.
+ */
+char *lindo_ech_generate_ca_json(void);
+int32_t lindo_ech_start_gateway(const char *cert_pem, const char *key_pem);
+int32_t lindo_ech_start_gateway_with_mode(
+    const char *cert_pem,
+    const char *key_pem,
+    uint64_t net_handle,
+    int32_t bypass_vpn,
+    int32_t route_mode,
+    const char *proxy_host,
+    int32_t proxy_port
+);
+int32_t lindo_ech_set_route_mode(int32_t route_mode, const char *proxy_host, int32_t proxy_port);
+void lindo_ech_update_network(uint64_t net_handle, int32_t bypass_vpn);
+int32_t lindo_ech_can_bind_network(uint64_t net_handle);
+void lindo_ech_set_browser_major_version(uint32_t major);
+void lindo_ech_notify_network_changed(void);
+char *lindo_ech_get_route_mode(void);
+void lindo_ech_stop_gateway(void);
+int32_t lindo_ech_verify_leaf_der(const uint8_t *der_ptr, uintptr_t der_len, const char *host);
+int32_t lindo_ech_should_mitm_host(const char *host);
+void lindo_ech_rotate_sticky_ip(void);
+void lindo_ech_rotate_sticky_ip_for_challenge(void);
+char *lindo_ech_get_status_json(void);
+void lindo_ech_free_string(char *ptr);
 
 #ifdef __cplusplus
 }

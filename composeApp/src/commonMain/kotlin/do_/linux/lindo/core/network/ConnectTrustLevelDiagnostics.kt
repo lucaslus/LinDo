@@ -5,26 +5,21 @@
 // Log tag:        [net.connect_report]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-// DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.LinuxDoRepository.ConnectRequest
-
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.connect.ConnectStatsParser
 import do_.linux.lindo.core.connect.ConnectTrustLevelReport
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import io.ktor.client.request.get
-import kotlinx.coroutines.CancellationException
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.intOrNull
 
 
 suspend fun LinuxDoRepository.fetchConnectTrustLevelReportImpl(

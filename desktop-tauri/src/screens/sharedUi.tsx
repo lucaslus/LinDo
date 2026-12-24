@@ -1,6 +1,6 @@
 // @contract
 // Owned state:    none (shared notification classifiers, icons, AvatarWithFlair, SafeForumExcerptHtml)
-// Inputs/Events:  imported by screens/*, components/*, and SecondaryScreens barrel
+// Inputs/Events:  imported directly by screens/* and components/*
 // Forbidden:      importing App.tsx or owning session state
 // Log tag:        [desktop.screens.shared]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/notificationClarity.test.ts

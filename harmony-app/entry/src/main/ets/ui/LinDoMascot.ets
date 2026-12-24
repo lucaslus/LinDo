@@ -1,6 +1,6 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 
 export type LinDoMascotState = 'loading' | 'refreshing' | 'empty' | 'error' | 'end' | 'success';

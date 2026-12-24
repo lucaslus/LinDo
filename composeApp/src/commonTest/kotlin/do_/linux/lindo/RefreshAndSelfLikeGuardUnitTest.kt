@@ -1,8 +1,8 @@
 package do_.linux.lindo
 
 import do_.linux.lindo.core.model.PostItemModel
-import do_.linux.lindo.ui.isPostOwnedByAccount
-import do_.linux.lindo.ui.isPostReactionBlocked
+import do_.linux.lindo.ui.reader.isPostOwnedByAccount
+import do_.linux.lindo.ui.reader.isPostReactionBlocked
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue

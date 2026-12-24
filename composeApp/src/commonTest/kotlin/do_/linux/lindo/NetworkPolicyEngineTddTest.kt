@@ -1,25 +1,25 @@
 package do_.linux.lindo
 
 import do_.linux.lindo.core.compose.toCloudItem
-import do_.linux.lindo.core.network.AdaptiveTokenBucket
-import do_.linux.lindo.core.network.ReadingTimingBackoff
-import do_.linux.lindo.core.network.bridgeConnectionFailurePhase
-import do_.linux.lindo.core.network.AttemptBudget
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
+import do_.linux.lindo.core.policy.AdaptiveTokenBucket
+import do_.linux.lindo.core.policy.ReadingTimingBackoff
+import do_.linux.lindo.core.policy.bridgeConnectionFailurePhase
+import do_.linux.lindo.core.policy.AttemptBudget
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.policy.Cf429AdaptiveClassifier
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.PlatformMediaPicker
-import do_.linux.lindo.core.network.PriorityGate
-import do_.linux.lindo.core.network.RequestPriority
-import do_.linux.lindo.core.network.TimeoutBlackholeDetector
-import do_.linux.lindo.core.network.VerifyCoordinator
-import do_.linux.lindo.core.network.VerifyJoin
-import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
+import do_.linux.lindo.core.policy.PriorityGate
+import do_.linux.lindo.core.policy.RequestPriority
+import do_.linux.lindo.core.policy.TimeoutBlackholeDetector
+import do_.linux.lindo.core.policy.VerifyCoordinator
+import do_.linux.lindo.core.policy.VerifyJoin
+import do_.linux.lindo.core.policy.VerifyPresentation
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -202,7 +202,7 @@ class NetworkPolicyEngineTddTest {
 
     @Test
     fun t5_p1_callDeadline_csrfCooldown_logoutExemption_and_nearExpiryRefresh() {
-        val dl = do_.linux.lindo.core.network.CallDeadline(budgetMs = 28_000L, startedAtMs = 1_000L)
+        val dl = do_.linux.lindo.core.policy.CallDeadline(budgetMs = 28_000L, startedAtMs = 1_000L)
         assertFalse(dl.isExpired(11_000L))
         assertEquals(18_000L, dl.remainingMs(11_000L))
 
@@ -358,7 +358,7 @@ class NetworkPolicyEngineTddTest {
         )
 
         // Background lane pacer spaces passive bursts by 1500ms, yields 2000ms after foreground nav, and exempts interactive previews
-        val bgPacer = do_.linux.lindo.core.network.BackgroundRequestPacer()
+        val bgPacer = do_.linux.lindo.core.policy.BackgroundRequestPacer()
         assertEquals(0L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
         assertEquals(1_500L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
         assertEquals(3_000L, bgPacer.reserveDelayMs(nowMs = 10_000L, isExemptInteractiveBg = false))
@@ -540,7 +540,7 @@ class NetworkPolicyEngineTddTest {
             assertFalse(firstReadHit.invalidateClearance, "Telemetry polls must never inflate readWaves to poison cf_clearance on 1st real read hit")
 
             // When cf_clearance is absent, repeated 90s telemetry polls must request prewarm at most ONCE per window (no 90s prewarm storm)
-            val trackerNoCf = do_.linux.lindo.core.network.BackgroundChallengeTracker()
+            val trackerNoCf = do_.linux.lindo.core.policy.BackgroundChallengeTracker()
             val firstNoCf = trackerNoCf.onBackgroundChallenge(isWrite = true, hasHealthyClearance = false, nowMs = 1_000L, isTelemetryPoll = true)
             val secondNoCf = trackerNoCf.onBackgroundChallenge(isWrite = true, hasHealthyClearance = false, nowMs = 91_000L, isTelemetryPoll = true)
             val thirdNoCf = trackerNoCf.onBackgroundChallenge(isWrite = true, hasHealthyClearance = false, nowMs = 181_000L, isTelemetryPoll = true)
@@ -579,7 +579,7 @@ class NetworkPolicyEngineTddTest {
 
     @Test
     fun simultaneousReservationsStaggerOnlyTheQueuedTail() {
-        val pacer = do_.linux.lindo.core.network.SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
+        val pacer = do_.linux.lindo.core.policy.SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
         val departures = (0 until 15).map { pacer.reserveDelayMs(1_000L) }
         assertEquals(List(6) { 0L }, departures.take(6))
         assertEquals(listOf(3000L, 3100L, 3200L), departures.drop(6).take(3))
@@ -596,7 +596,7 @@ class NetworkPolicyEngineTddTest {
     @Test
     fun t14_slidingWindowPacer_foregroundPacing_and_messageBus404Stop(): Unit = runBlocking {
         // 1. SlidingWindowPacer: first 6 requests in 3s wait 0ms; 7th & 8th stagger cleanly to enforce <= 6 req / 3s
-        val pacer = do_.linux.lindo.core.network.SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
+        val pacer = do_.linux.lindo.core.policy.SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
         repeat(6) { idx ->
             assertEquals(0L, pacer.reserveDelayMs(nowMs = 1_000L + idx * 100L), "Request #${idx + 1} within 6/3s budget must pass with 0ms delay")
         }
@@ -680,24 +680,6 @@ class NetworkPolicyEngineTddTest {
 
             CookieSentinel.clearAuthCookiesOnly()
             assertEquals(null, CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_rt"], "Logout must clear account-bound _rt")
-
-            // 4. AndroidWebViewBridgeContract: all API GET/HEAD reads must use cache: 'no-store'
-            val bridgeJs = do_.linux.lindo.core.network.AndroidWebViewBridgeContract.buildHttpBridgeScript(
-                do_.linux.lindo.core.network.AndroidHttpBridgeConfig(
-                    reqId = "r1",
-                    url = "https://linux.do/latest.json",
-                    method = "GET",
-                    headers = emptyMap(),
-                    formBodyEncoded = "",
-                    preferredReferer = "https://linux.do/",
-                    csrfOwnerTag = "o1",
-                    initialCachedCsrf = "",
-                    csrfInCooldown = false,
-                    csrfFallbackErrorMsg = "err",
-                    timeouts = do_.linux.lindo.core.network.AndroidWebViewBridgeContract.computeTimeouts(isRead = true, isBackground = false)
-                )
-            )
-            assertTrue(bridgeJs.contains("cache: isRead ? 'no-store' : 'default'"))
         } finally {
             NetworkPolicyEngine.resetForTesting()
             CfClearanceAuthority.reset()
@@ -713,33 +695,7 @@ class NetworkPolicyEngineTddTest {
         val prevExec = UserApiKeyAuthManager.webViewHttpExecutor
         val prevPlatformHandles = UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit
         try {
-            // 2. sanitizeJsHeaders strips all sec-* (including Sec-CH-UA*), proxy-*, and browser-managed headers
-            val sanitized = do_.linux.lindo.core.network.AndroidWebViewBridgeContract.sanitizeJsHeaders(
-                rawHeaders = mapOf(
-                    "Accept" to "application/json",
-                    "X-Requested-With" to "XMLHttpRequest",
-                    "Discourse-Present" to "true",
-                    "Discourse-Logged-In" to "true",
-                    "Origin" to "https://linux.do",
-                    "Referer" to "https://linux.do/t/123",
-                    "Sec-Fetch-Dest" to "empty",
-                    "Sec-Fetch-Mode" to "cors",
-                    "Sec-Fetch-Site" to "same-origin",
-                    "Sec-CH-UA" to "\"Android WebView\";v=\"135\"",
-                    "Sec-CH-UA-Mobile" to "?1",
-                    "Sec-CH-UA-Platform" to "\"Android\"",
-                    "Upgrade-Insecure-Requests" to "1",
-                    "Cookie" to "_t=x",
-                    "User-Agent" to "Mozilla/5.0"
-                ),
-                hasBrowserSessionCookie = true
-            )
-            assertEquals(
-                setOf("Accept", "X-Requested-With", "Discourse-Present", "Discourse-Logged-In"),
-                sanitized.keys
-            )
-
-            // 3. Lenient read GET 200 OK MUST NOT falsely mark unverified/stale cf_clearance healthy when bootstrap/writes are failing
+            // Lenient read GET 200 OK MUST NOT falsely mark unverified/stale cf_clearance healthy when bootstrap/writes are failing
             CfClearanceAuthority.reset()
             CookieSentinel.ingestRawCookieString("_t=tok_reply; cf_clearance=ip_stale_cf", domain = "linux.do")
             UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
@@ -1097,8 +1053,8 @@ class NetworkPolicyEngineTddTest {
         assertEquals(460f, do_.linux.lindo.ui.VERIFICATION_CARD_MAX_WIDTH_DP)
 
         // Unified modal surface color uses elevatedCardSurface for verification so dark card contrasts with dark canvas
-        val darkPalette = do_.linux.lindo.ui.buildLinDoPalette(isDark = true)
-        val lightPalette = do_.linux.lindo.ui.buildLinDoPalette(isDark = false)
+        val darkPalette = do_.linux.lindo.ui.theme.buildLinDoPalette(isDark = true)
+        val lightPalette = do_.linux.lindo.ui.theme.buildLinDoPalette(isDark = false)
         assertEquals(darkPalette.elevatedCardSurface, do_.linux.lindo.ui.verificationModalSurfaceColor(darkPalette, verification = true))
         assertNotEquals(darkPalette.canvas, do_.linux.lindo.ui.verificationModalSurfaceColor(darkPalette, verification = true))
         assertEquals(darkPalette.cardSurface, do_.linux.lindo.ui.verificationModalSurfaceColor(darkPalette, verification = false))
@@ -1162,7 +1118,7 @@ class NetworkPolicyEngineTddTest {
             // 3. uploadChatFile propagates ActiveUploadTypeContext("chat-composer")
             var observedUploadType: String? = null
             PlatformMediaPicker.webViewBinaryUploadExecutor = { _, _, _ ->
-                observedUploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.ActiveUploadTypeContext]?.uploadType
+                observedUploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.policy.ActiveUploadTypeContext]?.uploadType
                 200 to """{"id":88,"original_filename":"shot.png","short_path":"/uploads/short-url/xyz","width":100,"height":80}"""
             }
             val uploaded = LinuxDoRepository.uploadChatFile("alice", 7, "shot.png", "image/png", byteArrayOf(1, 2, 3))

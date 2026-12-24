@@ -3,10 +3,11 @@
 // Inputs/Events:  executeUploadViaRustBridgeEngine, executeUploadBase64ViaRustBridgeEngine, executeMultipartUploadViaWebViewBridge, uploadOnce
 // Forbidden:      changing lock/mutex acquisition order or lifecycle callback sequence
 // Log tag:        [webview.upload]
-// Targeted test:  node scripts/test-android-webview-bridge.mjs
+// Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo
 
+import do_.linux.lindo.webview.*
 import do_.linux.lindo.core.network.SavedAccounts
 
 import android.webkit.WebView
@@ -16,13 +17,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.ForegroundChallenge429Action
+import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.policy.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.policy.VerifyPresentation
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
@@ -52,7 +53,7 @@ internal suspend fun MainActivity.executeUploadBase64ViaRustBridgeEngine(
     mimeType: String,
     base64Bytes: String
 ): Pair<Int, String>? {
-    val uploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.ActiveUploadTypeContext]
+    val uploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.policy.ActiveUploadTypeContext]
         ?.uploadType?.takeIf { it.isNotBlank() } ?: "composer"
     val args = kotlinx.serialization.json.buildJsonObject {
         put("filename", kotlinx.serialization.json.JsonPrimitive(fileName))
@@ -110,11 +111,11 @@ internal suspend fun MainActivity.executeMultipartUploadViaWebViewBridge(
     rawBytes: ByteArray
 ): Pair<Int, String>? {
     val coordinator = do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator
-    val callerDeadline = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.ActiveCallDeadlineContext]?.deadline
+    val callerDeadline = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.policy.ActiveCallDeadlineContext]?.deadline
     if (coordinator.isActive()) {
         callerDeadline?.pause()
         try {
-            coordinator.awaitActiveFlightIfAny(upgradeTo = do_.linux.lindo.core.network.VerifyPresentation.BLOCKING)
+            coordinator.awaitActiveFlightIfAny(upgradeTo = do_.linux.lindo.core.policy.VerifyPresentation.BLOCKING)
         } finally {
             callerDeadline?.resume()
         }
@@ -163,7 +164,7 @@ internal suspend fun MainActivity.uploadOnce(fileName: String, mimeType: String,
         }
     }
 
-    val uploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.network.ActiveUploadTypeContext]
+    val uploadType = kotlin.coroutines.coroutineContext[do_.linux.lindo.core.policy.ActiveUploadTypeContext]
         ?.uploadType?.takeIf { it.isNotBlank() } ?: "composer"
     val uploadTypeQuoted = JSONObject.quote(uploadType)
     val reqId = UUID.randomUUID().toString()

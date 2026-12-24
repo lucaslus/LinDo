@@ -149,6 +149,10 @@ export class SessionStore {
   static saveBookmarkTagsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveBookmarkTagsRaw(ownerKey, jsonStr); }
   static loadLastViewedFloors(): string { return PreferencesStore.loadLastViewedFloors(); }
   static saveLastViewedFloors(encoded: string): void { PreferencesStore.saveLastViewedFloors(encoded); }
+  static loadChatReadLedger(): string { return PreferencesStore.loadChatReadLedger(); }
+  static saveChatReadLedger(encoded: string): void { PreferencesStore.saveChatReadLedger(encoded); }
+  static loadNotificationReadLedger(): string { return PreferencesStore.loadNotificationReadLedger(); }
+  static saveNotificationReadLedger(encoded: string): void { PreferencesStore.saveNotificationReadLedger(encoded); }
   static saveNavOrder(orderCsv: string): void { PreferencesStore.saveNavOrder(orderCsv); }
   static saveDiscoverSectionOrder(orderCsv: string): void { PreferencesStore.saveDiscoverSectionOrder(orderCsv); }
   static loadEnabledReactions(): string { return PreferencesStore.loadEnabledReactions(); }

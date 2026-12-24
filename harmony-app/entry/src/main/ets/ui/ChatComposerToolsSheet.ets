@@ -14,8 +14,8 @@ import {
   chatBottomInsetVp,
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
-} from '../state/AppState';
-import { LinDoIcon } from './components/LinDoIcons';
+} from './layout/LayoutMetrics';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 export type ChatToolMode = 'none' | 'menu' | 'date' | 'feature' | 'template';
 

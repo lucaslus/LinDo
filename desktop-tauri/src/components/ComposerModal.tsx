@@ -15,42 +15,20 @@ import {
 import type {
   CategoryMeta,
   CloudDraftItem,
-  ComposerLaunchRequest,
   CustomEmojiItem,
   LocalDraftRecord,
   MentionUserCandidate,
-  PostItemModel,
   TagChoiceOption,
   TagChoiceResult,
-  UserProfile,
 } from "../lib/types";
-import {
-  type CommunitySearchHit,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchCategoryAllowedTags,
-  fetchPostRawMarkdown,
-  recordForumTemplateUse,
-  fetchRecentTopicsForLinkPicker,
-  fetchSingleCloudDraft,
-  fetchSiteCustomEmojis,
-  fetchTopicDetail,
-  getCachedTopicDetail,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  lookupUploadShortUrls,
-  publishReply,
-  publishTopic,
-  saveCloudDraft,
-  saveLocalDraftInRust,
-  searchTopicsForLinkPicker,
-  searchUsersForMention,
-  SiteError,
-  updateExistingPost,
-  updateTopicMetadata,
-  uploadMediaToSite,
-  cancelSiteUploadInRust,
-} from "../lib/api";
+import { type CommunitySearchHit, fetchCategoryAllowedTags, recordForumTemplateUse, fetchRecentTopicsForLinkPicker, searchTopicsForLinkPicker, searchUsersForMention } from "../lib/search/api";
+import { deleteCloudDraft, fetchSingleCloudDraft, saveCloudDraft } from "../lib/drafts/api";
+import { deleteLocalDraftInRust, lookupUploadShortUrls, saveLocalDraftInRust, uploadMediaToSite, cancelSiteUploadInRust } from "../lib/bootstrap";
+import { fetchPostRawMarkdown, publishReply, publishTopic, updateExistingPost, updateTopicMetadata } from "../lib/posts/api";
+import { fetchSiteCustomEmojis, fetchTopicDetail } from "../lib/topics/api";
+import { getCachedTopicDetail } from "../lib/cache/topicDetailCache";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "../lib/mappers/discourseMappers";
+import { SiteError } from "../lib/session/desktopSessionContext";
 import { forumRecoveryAction } from "../lib/verificationStatus";
 import {
   buildUploadPlaceholder,
@@ -66,10 +44,11 @@ import {
 } from "../lib/composerMedia";
 import { optimizePanguSpacing, prepareCookedHtml } from "../lib/cooked";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import { getCachedUploadShortUrl, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
+import { getCachedUploadShortUrl, useForumImageSrc } from "../lib/forumMedia";
 import { formatCompactCount, resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
-import { AvatarWithFlair, ConfirmDialog, isValidSearchQuery } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
+import { ConfirmDialog } from "../screens/AuthModals";
+import { isValidSearchQuery } from "../screens/SearchScreen";
 import { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, COMPOSER_VIEW_MODE_STORAGE_KEY, ComposerFooter, ComposerHeader, ComposerMetaRow, type ComposerModalProps, type ComposerPickerKind, ComposerPreviewPane, ComposerReplyContext, ComposerToolbar, DEFAULT_SHEET_HEIGHT_RATIO, MAX_SHEET_HEIGHT_RATIO, MAX_TAGS, MIN_BODY_LEN, MIN_SHEET_HEIGHT_RATIO, MIN_TITLE_LEN, QUICK_EMOJIS, SHEET_HEIGHT_STORAGE_KEY, SITE_SHORTCODE_EMOJIS, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, loadRecentMentionCandidates, matchesCloudDraft, remainingTrimmedCodePoints, rememberRecentMentionCandidate } from "./composer/composerSections";
 export { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_PREVIEW_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, INLINE_TRIGGER_LOOKBACK_CHARS, type InlineTriggerMatch, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, reconcileCookedPreviewChildren, remainingTrimmedCodePoints, transferPreviewNodeSignature } from "./composer/composerSections";
 

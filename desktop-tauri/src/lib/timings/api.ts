@@ -7,6 +7,7 @@
 
 import { LindoDiscourseClient } from "../LindoDiscourseClient";
 import { recordConfirmedTopicFloorForNotifications } from "../notifications/api";
+import { registerAccountCleanupListener } from "../session/desktopSessionContext";
 import {
 ScreenTrackController,
 type TimingBatchPayload,
@@ -64,6 +65,10 @@ export const desktopScreenTrack = new ScreenTrackController({
   onConfirmed: (topicId, maxPostNum) => {
     recordConfirmedTopicFloorForNotifications(topicId, maxPostNum);
   },
+});
+
+registerAccountCleanupListener((username) => {
+  desktopScreenTrack.clearPersistedAccount(username ?? desktopScreenTrack.getAccountScope());
 });
 
 /**

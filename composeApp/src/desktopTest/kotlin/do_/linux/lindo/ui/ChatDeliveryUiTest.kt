@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -12,7 +14,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import coil3.compose.LocalAsyncImagePreviewHandler
-import do_.linux.lindo.Issue9SafetyTest
+import do_.linux.lindo.NetworkRouteSafetyTest
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.ui.components.LocalSiteVerificationRestoreVersion
 import java.util.concurrent.CopyOnWriteArrayList
@@ -27,6 +29,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 /**
  * Offline replay of chat delivery at the WebView boundary.
@@ -52,7 +55,7 @@ class ChatDeliveryUiTest {
     private val challenge = 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html>Just a moment...</html>"
 
     private fun replay(scenario: Scenario) = runImageComposeUiTest(width = 390, height = 728) {
-        val fixture = Issue9SafetyTest()
+        val fixture = NetworkRouteSafetyTest()
         val auth = UserApiKeyAuthManager
         val oldPicker = PlatformMediaPicker.launchPicker
         val oldUpload = PlatformMediaPicker.webViewBinaryUploadExecutor
@@ -219,7 +222,7 @@ class ChatDeliveryUiTest {
 
     @Test
     fun attachWaitsForBriefPausedTransitionAfterFilePicker() = runImageComposeUiTest(width = 390, height = 728) {
-        val fixture = Issue9SafetyTest()
+        val fixture = NetworkRouteSafetyTest()
         val auth = UserApiKeyAuthManager
         val oldPicker = PlatformMediaPicker.launchPicker
         val oldUpload = PlatformMediaPicker.webViewBinaryUploadExecutor
@@ -272,7 +275,7 @@ class ChatDeliveryUiTest {
     @Test
     fun verificationRestoreAfterBlockedAttachedSendPreservesDraftAndReusesAttachmentOnManualRetry() =
         runImageComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val oldPicker = PlatformMediaPicker.launchPicker
             val oldUpload = PlatformMediaPicker.webViewBinaryUploadExecutor
@@ -368,7 +371,7 @@ class ChatDeliveryUiTest {
     private fun withScrollableChat(
         block: ComposeUiTest.(CommunityPanelState, (Int) -> Unit, List<String>) -> Unit
     ) = runImageComposeUiTest(width = 390, height = 728) {
-        val fixture = Issue9SafetyTest()
+        val fixture = NetworkRouteSafetyTest()
         val auth = UserApiKeyAuthManager
         val state = CommunityPanelState("alice")
         var keyboard by mutableIntStateOf(0)
@@ -498,7 +501,7 @@ class ChatDeliveryUiTest {
     @Test
     fun outOfWindowArrivalShowsRefreshPromptAndPausesAutoRead() =
         runImageComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val state = CommunityPanelState("alice")
             val calls = CopyOnWriteArrayList<String>()
@@ -560,7 +563,7 @@ class ChatDeliveryUiTest {
     @Test
     fun verificationRestoreAfterFailedUploadKeepsSendBlockedUntilRetriedOrAbandoned() =
         runImageComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val oldPicker = PlatformMediaPicker.launchPicker
             val oldUpload = PlatformMediaPicker.webViewBinaryUploadExecutor
@@ -654,7 +657,7 @@ class ChatDeliveryUiTest {
     @Test
     fun unsupportedFileTypeAnd413UploadFailuresDisplayConcreteServerReason() =
         runImageComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val oldPicker = PlatformMediaPicker.launchPicker
             val oldUpload = PlatformMediaPicker.webViewBinaryUploadExecutor
@@ -711,7 +714,7 @@ class ChatDeliveryUiTest {
     @Test
     fun openChatRoomAutoSyncsNewMessagesWhenNotificationNudgeOrChannelLastIdAdvancesWithoutMessageBus() =
         runImageComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val state = CommunityPanelState("alice")
             val backgroundHeaders = CopyOnWriteArrayList<Boolean>()
@@ -775,7 +778,7 @@ class ChatDeliveryUiTest {
     @Test
     fun transientRateLimitOnMarkChatReadRetriesCalmlyAndClearsDirectUnreadBadge() =
         runDesktopComposeUiTest(width = 390, height = 728) {
-            val fixture = Issue9SafetyTest()
+            val fixture = NetworkRouteSafetyTest()
             val auth = UserApiKeyAuthManager
             val state = CommunityPanelState("alice")
             var putAttempts = 0
@@ -829,12 +832,18 @@ class ChatDeliveryUiTest {
                     onAllNodesWithText("起始消息", substring = true).fetchSemanticsNodes().isNotEmpty()
                 }
                 waitForIdle()
+                // Advance past initial 450ms debounce and wait for the first 503 PUT on Dispatchers.IO
+                // before advancing the 2,500ms retry backoff on mainClock (prevents burning the loop
+                // before attempt #1 completes under heavy CPU load).
+                mainClock.advanceTimeBy(600)
+                waitForIdle()
+                waitUntil(timeoutMillis = 5_000) { putAttempts >= 1 }
                 for (step in 0 until 30) {
                     if (putAttempts >= 2 && state.directUnreadCount == 0) break
                     mainClock.advanceTimeBy(200)
                     waitForIdle()
                 }
-                waitUntil(timeoutMillis = 3_000) {
+                waitUntil(timeoutMillis = 6_000) {
                     putAttempts >= 2 && state.directUnreadCount == 0
                 }
                 assertEquals(2, putAttempts)

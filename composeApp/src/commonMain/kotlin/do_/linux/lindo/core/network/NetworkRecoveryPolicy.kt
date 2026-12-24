@@ -20,8 +20,8 @@ object NetworkRecoveryPolicy {
     internal fun beginAndroidLogin(owner: Any) { loginOwner.set(owner) }
     internal fun endAndroidLogin(owner: Any) { loginOwner.compareAndSet(owner, null) }
 
-    val verifying: Boolean get() = androidVerifying || DesktopNetworkPolicy.verifying
-    val enabled: Boolean get() = androidEnabled || DesktopNetworkPolicy.enabled
+    val verifying: Boolean get() = androidVerifying
+    val enabled: Boolean get() = androidEnabled
     internal val reads = ConcurrentHashMap<String, CompletableDeferred<Pair<Int, String>?>>()
     internal suspend fun shareRead(key: String, send: suspend () -> Pair<Int, String>?): Pair<Int, String>? {
         var result: CompletableDeferred<Pair<Int, String>?>

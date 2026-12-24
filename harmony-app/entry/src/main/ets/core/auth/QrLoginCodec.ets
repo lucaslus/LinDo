@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
-import { LindoCoreSyncDispatcher } from '../network/LindoCoreSyncDispatcher';
+import { HarmonyRustSync, LindoCoreSyncDispatcher } from '../network/LindoCoreSyncDispatcher';
 
 /**
  * 1:1 对齐 Android `QrLoginManager.kt` + `UserApiKeyAuthManager` (LinDoNetworkStack.kt:1756-1885)：
@@ -82,17 +82,10 @@ export class QrLoginCodec {
   private static readonly base64Helper: util.Base64Helper = new util.Base64Helper();
 
   static isQrLoginUri(raw: string): boolean {
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const rec: Record<string, Object> | null = LindoCoreSyncDispatcher.callSyncRecord(
-        'is_qr_login_uri',
-        '{"uri":' + JSON.stringify(raw) + '}'
-      );
-      if (rec !== null && readBool(rec, 'ok', false)) {
-        return readBool(rec, 'value', false);
-      }
-    }
-    const trimmed: string = raw.trim().toLowerCase();
-    return trimmed.startsWith('lindo://qr-login');
+    return HarmonyRustSync.callBool(
+      'is_qr_login_uri',
+      '{"uri":' + HarmonyRustSync.encodeStr(raw) + '}'
+    );
   }
 
   static isBrowserOAuthRedirectUri(raw: string): boolean {
@@ -102,27 +95,11 @@ export class QrLoginCodec {
 
   static encodePayload(apiKey: string, otp: string, username: string, expiresAtEpochMs: number = 0): string {
     const exp: number = Math.max(0, Math.floor(expiresAtEpochMs));
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const argsJson: string = '{"apiKey":' + JSON.stringify(apiKey) +
-        ',"otp":' + JSON.stringify(otp) +
-        ',"username":' + JSON.stringify(username) +
-        ',"expiresAtEpochMs":' + exp.toString() + '}';
-      const rec: Record<string, Object> | null = LindoCoreSyncDispatcher.callSyncRecord(
-        'encode_qr_login_uri',
-        argsJson
-      );
-      if (rec !== null && readBool(rec, 'ok', false)) {
-        const encoded: string = readStr(rec, 'value', '');
-        if (encoded.length > 0) {
-          return encoded;
-        }
-      }
-    }
-    return 'lindo://qr-login?v=' + QrLoginCodec.CURRENT_VERSION.toString() +
-      '&k=' + encodeURIComponent(apiKey) +
-      '&o=' + encodeURIComponent(otp) +
-      '&u=' + encodeURIComponent(username) +
-      '&exp=' + exp.toString();
+    const argsJson: string = '{"apiKey":' + HarmonyRustSync.encodeStr(apiKey) +
+      ',"otp":' + HarmonyRustSync.encodeStr(otp) +
+      ',"username":' + HarmonyRustSync.encodeStr(username) +
+      ',"expiresAtEpochMs":' + exp.toString() + '}';
+    return HarmonyRustSync.callStr('encode_qr_login_uri', argsJson, '');
   }
 
   static parsePayload(raw: string, nowMs: number = Date.now()): QrParseResult {
@@ -133,81 +110,33 @@ export class QrLoginCodec {
     if (!QrLoginCodec.isQrLoginUri(trimmed)) {
       return new QrParseResult(false, null, '不是 Lindo 登录二维码或口令');
     }
-    if (LindoCoreSyncDispatcher.hasInvoker()) {
-      const safeNowMs: number = Math.max(0, Math.floor(nowMs));
-      const rec: Record<string, Object> | null = LindoCoreSyncDispatcher.callSyncRecord(
-        'parse_qr_login_uri',
-        '{"uri":' + JSON.stringify(trimmed) + ',"nowMs":' + safeNowMs.toString() + '}'
-      );
-      if (rec !== null) {
-        if (readBool(rec, 'ok', false)) {
-          const valRec: Record<string, Object> | null = asRecord(rec['value']);
-          if (valRec !== null) {
-            const payload: QrLoginPayload = new QrLoginPayload(
-              Math.floor(readNum(valRec, 'version', QrLoginCodec.CURRENT_VERSION)),
-              readStr(valRec, 'apiKey', ''),
-              readStr(valRec, 'otp', ''),
-              readStr(valRec, 'username', ''),
-              Math.floor(readNum(valRec, 'expiresAtEpochMs', 0))
-            );
-            return new QrParseResult(true, payload, '');
-          }
-        } else {
-          const coreErr: string = readStr(rec, 'error', '').trim();
-          if (coreErr.length > 0) {
-            const mappedErr: string = coreErr === '不是 Lindo 登录二维码'
-              ? '不是 Lindo 登录二维码或口令'
-              : coreErr;
-            return new QrParseResult(false, null, mappedErr);
-          }
-        }
-      }
+    const safeNowMs: number = Math.max(0, Math.floor(nowMs));
+    const rec: Record<string, Object> | null = LindoCoreSyncDispatcher.callSyncRecord(
+      'parse_qr_login_uri',
+      '{"uri":' + HarmonyRustSync.encodeStr(trimmed) + ',"nowMs":' + safeNowMs.toString() + '}'
+    );
+    if (rec === null) {
+      return new QrParseResult(false, null, '原生核心未就绪，请稍后重试');
     }
-    const qIdx: number = trimmed.indexOf('?');
-    if (qIdx < 0) {
+    if (readBool(rec, 'ok', false)) {
+      const valRec: Record<string, Object> | null = asRecord(rec['value']);
+      if (valRec !== null) {
+        const payload: QrLoginPayload = new QrLoginPayload(
+          Math.floor(readNum(valRec, 'version', QrLoginCodec.CURRENT_VERSION)),
+          readStr(valRec, 'apiKey', ''),
+          readStr(valRec, 'otp', ''),
+          readStr(valRec, 'username', ''),
+          Math.floor(readNum(valRec, 'expiresAtEpochMs', 0))
+        );
+        return new QrParseResult(true, payload, '');
+      }
       return new QrParseResult(false, null, '无效的登录二维码');
     }
-    const query: string = trimmed.slice(qIdx + 1);
-    const params: Map<string, string> = new Map<string, string>();
-    const pairs: string[] = query.split('&');
-    for (let i = 0; i < pairs.length; i++) {
-      const part: string = pairs[i];
-      const eq: number = part.indexOf('=');
-      if (eq <= 0) {
-        continue;
-      }
-      try {
-        const k: string = decodeURIComponent(part.slice(0, eq).split('+').join(' '));
-        const v: string = decodeURIComponent(part.slice(eq + 1).split('+').join(' '));
-        params.set(k, v);
-      } catch (_err) {
-        // ignore malformed param
-      }
-    }
-
-    const versionRaw: string = (params.get('v') ?? '').trim();
-    const version: number = Number(versionRaw);
-    if (!Number.isInteger(version)) {
-      return new QrParseResult(false, null, '无效的登录二维码');
-    }
-    if (version !== QrLoginCodec.CURRENT_VERSION) {
-      return new QrParseResult(false, null, '二维码版本不受支持，请升级客户端');
-    }
-
-    const apiKey: string = (params.get('k') ?? '').trim();
-    const otp: string = (params.get('o') ?? '').trim();
-    const username: string = (params.get('u') ?? '').trim();
-    const expRaw: string = (params.get('exp') ?? '0').trim();
-    const expMs: number = expRaw.length === 0 ? 0 : Number(expRaw);
-    if (apiKey.length === 0 || otp.length === 0 || !Number.isFinite(expMs) || expMs < 0) {
-      return new QrParseResult(false, null, '无效的登录二维码');
-    }
-
-    const payload: QrLoginPayload = new QrLoginPayload(version, apiKey, otp, username, expMs);
-    if (payload.isExpired(nowMs)) {
-      return new QrParseResult(false, null, '登录二维码已过期，请重新生成');
-    }
-    return new QrParseResult(true, payload, '');
+    const coreErr: string = readStr(rec, 'error', '').trim();
+    const mappedErr: string = coreErr === '不是 Lindo 登录二维码'
+      ? '不是 Lindo 登录二维码或口令'
+      : (coreErr.length > 0 ? coreErr : '无效的登录二维码');
+    return new QrParseResult(false, null, mappedErr);
   }
 
   /**

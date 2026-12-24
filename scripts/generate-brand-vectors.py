@@ -96,7 +96,7 @@ def launcher_vectors(resources, name, source):
 if __name__ == "__main__":
     sources = ROOT / "design/brand-v3"
     resources = ROOT / "composeApp/src/commonMain/composeResources/drawable"
-    for name, resource in (("lindo-mark", "lindo_brand_mark"), ("lingdu-welcome", "lindo_mascot_welcome"), ("lingdu-connecting", "lindo_mascot_connecting")):
+    for name, resource in (("lindo-mark", "lindo_brand_mark"),):
         (resources / f"{resource}.xml").write_text(build(sources / f"{name}.svg"))
     android = ROOT / "composeApp/src/androidMain/res"
     base = "ic_lindo_foreground"

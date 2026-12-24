@@ -5,10 +5,9 @@
 // Log tag:        [policy.jni_bridge]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.serialization.json.JsonObject
 
@@ -16,37 +15,24 @@ import kotlinx.serialization.json.JsonObject
 internal const val ANDROID_SCOPE = "android"
 
 internal fun safeJniVoid(cmd: String, args: JsonObject = JsonObject(emptyMap())) {
-    if (!NativeLindoCoreBridge.loaded) return
-    runCatching { NativeLindoCoreBridge.callSync(cmd, args) }
+    NativeLindoCoreBridge.callSync(cmd, args)
 }
 
-internal fun safeJniObject(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonObject {
-    if (!NativeLindoCoreBridge.loaded) return JsonObject(emptyMap())
-    return runCatching { NativeLindoCoreBridge.callSyncObject(cmd, args) }.getOrDefault(JsonObject(emptyMap()))
-}
+internal fun safeJniObject(cmd: String, args: JsonObject = JsonObject(emptyMap())): JsonObject =
+    NativeLindoCoreBridge.callSyncObject(cmd, args)
 
-internal fun safeJniBool(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Boolean = false): Boolean {
-    if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncBool(cmd, args, default) }.getOrDefault(default)
-}
+internal fun safeJniBool(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Boolean = false): Boolean =
+    NativeLindoCoreBridge.callSyncBool(cmd, args, default)
 
-internal fun safeJniInt(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Int = 0): Int {
-    if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncInt(cmd, args, default) }.getOrDefault(default)
-}
+internal fun safeJniInt(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Int = 0): Int =
+    NativeLindoCoreBridge.callSyncInt(cmd, args, default)
 
-internal fun safeJniLong(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Long = 0L): Long {
-    if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncLong(cmd, args, default) }.getOrDefault(default)
-}
+internal fun safeJniLong(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: Long = 0L): Long =
+    NativeLindoCoreBridge.callSyncLong(cmd, args, default)
 
-internal fun safeJniNullableLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long? {
-    if (!NativeLindoCoreBridge.loaded) return null
-    return runCatching { NativeLindoCoreBridge.callSyncNullableLong(cmd, args) }.getOrNull()
-}
+internal fun safeJniNullableLong(cmd: String, args: JsonObject = JsonObject(emptyMap())): Long? =
+    NativeLindoCoreBridge.callSyncNullableLong(cmd, args)
 
-internal fun safeJniString(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: String = ""): String {
-    if (!NativeLindoCoreBridge.loaded) return default
-    return runCatching { NativeLindoCoreBridge.callSyncNullableString(cmd, args) ?: default }.getOrDefault(default)
-}
+internal fun safeJniString(cmd: String, args: JsonObject = JsonObject(emptyMap()), default: String = ""): String =
+    NativeLindoCoreBridge.callSyncNullableString(cmd, args) ?: default
 

@@ -17,23 +17,19 @@ object AndroidDeepLinkPolicy {
      * (supporting mixed "title + URL" shares and trailing Chinese/ASCII punctuation).
      */
     fun extractFirstSharedInAppRouteUrl(sharedText: String?): String? {
-        if (sharedText.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return null
-        return runCatching {
-            NativeLindoCoreBridge.callSyncNullableString(
-                "extract_first_shared_in_app_route_url",
-                buildJsonObject { put("sharedText", JsonPrimitive(sharedText)) }
-            )
-        }.getOrNull()
+        if (sharedText.isNullOrBlank()) return null
+        return NativeLindoCoreBridge.callSyncNullableString(
+            "extract_first_shared_in_app_route_url",
+            buildJsonObject { put("sharedText", JsonPrimitive(sharedText)) }
+        )
     }
 
     fun extractInAppRouteUrl(rawUri: String?): String? {
-        if (rawUri.isNullOrBlank() || !NativeLindoCoreBridge.loaded) return null
-        return runCatching {
-            NativeLindoCoreBridge.callSyncNullableString(
-                "extract_in_app_route_url",
-                buildJsonObject { put("uri", JsonPrimitive(rawUri)) }
-            )
-        }.getOrNull()
+        if (rawUri.isNullOrBlank()) return null
+        return NativeLindoCoreBridge.callSyncNullableString(
+            "extract_in_app_route_url",
+            buildJsonObject { put("uri", JsonPrimitive(rawUri)) }
+        )
     }
 }
 

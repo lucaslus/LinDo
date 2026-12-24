@@ -6,8 +6,10 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 // DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.discourse
 
+import do_.linux.lindo.core.network.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.LinuxDoRepository.DetachedSessionGenerationContext
 
 import androidx.compose.runtime.getValue

@@ -1,23 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LinDoIcons } from "./LinDoIcons";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 import type {
   MentionUserCandidate,
   PostRevisionDetail,
   ReactionUserGroup,
   TopicPoster,
 } from "../lib/types";
-import {
-  deleteBookmarkById,
-  fetchPostReactionUsers,
-  fetchPostRevision,
-  inviteUserToPm,
-  removeTopicBookmarks,
-  removeUserFromPm,
-  saveBookmarkWithDetails,
-  searchUsersForMention,
-} from "../lib/api";
+import { deleteBookmarkById, fetchPostReactionUsers, fetchPostRevision, inviteUserToPm, removeTopicBookmarks, removeUserFromPm, saveBookmarkWithDetails } from "../lib/posts/api";
+import { searchUsersForMention } from "../lib/search/api";
 import {
   normalizeBookmarkTag,
   parseBookmarkName,

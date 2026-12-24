@@ -1,5 +1,5 @@
-import { HarmonyPreview } from '../main/ets/core/update/HarmonyPreview';
 import { describe, beforeEach, it, expect } from '@ohos/hypium';
+import { HarmonyPreview } from '../main/ets/core/update/HarmonyPreview';
 import {
   AdaptiveTokenBucket,
   BackgroundChallengeDecision,
@@ -9,7 +9,6 @@ import {
   ForegroundChallenge429Result,
   isPassiveBackgroundPollUrl,
   NetworkPolicyEngine,
-  ReadingTimingBackoff,
 } from '../main/ets/core/network/NetworkPolicyEngine';
 import {
   RouteDecision,
@@ -31,14 +30,15 @@ import {
   sha256Hex,
 } from '../main/ets/core/network/NetworkHistory';
 import {
-  BridgeHttpRequestConfig,
+  PostLoginSettlePolicy,
+  PostLoginSettleResult,
+} from '../main/ets/core/network/PostLoginSettlePolicy';
+import {
   BridgeHttpResponse,
-  BridgeTimeoutBudget,
   WebBridgeContract,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   describeChallengeWidgetSubresourceBlocked,
-  describeDirectFailedWithEchDisabled,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
   isVerificationChallengeLooping,
@@ -48,34 +48,6 @@ export default function networkPolicyAndBridgeTest(): void {
   describe('NetworkPolicyAndBridgeSuite', () => {
     beforeEach(() => {
       NetworkPolicyEngine.resetForTest();
-    });
-
-    it('foregroundPresence_expiresAtSixtySecondsAndNeverMarksBackground', 0, () => {
-      const active: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(active, true, false, true, 1000, 60999);
-      expect(active['Discourse-Logged-In']).assertEqual('true');
-      expect(active['Discourse-Present']).assertEqual('true');
-      expect(active['Discourse-Background'] === undefined).assertTrue();
-      const idle: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(idle, true, false, true, 1000, 61000);
-      expect(idle['Discourse-Present'] === undefined).assertTrue();
-      const silent: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(silent, true, true, true, 1000, 1100);
-      expect(silent['Discourse-Present'] === undefined).assertTrue();
-      expect(silent['Discourse-Background']).assertEqual('true');
-      const paused: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(paused, false, false, false, 1000, 1100);
-      expect(paused['Discourse-Present'] === undefined).assertTrue();
-      expect(paused['Discourse-Logged-In'] === undefined).assertTrue();
-    });
-
-    it('presence_requiresLoginAndAnInteractionSinceResume', 0, () => {
-      const guest: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(guest, false, false, true, 1000, 1100);
-      expect(guest['Discourse-Present'] === undefined).assertTrue();
-      const resumed: Record<string, string> = {};
-      WebBridgeContract.applyPresenceHeaders(resumed, true, false, true, 0, 1100);
-      expect(resumed['Discourse-Present'] === undefined).assertTrue();
     });
 
     it('parseRetryAfterMs_parsesAllFourSources', 0, () => {
@@ -104,11 +76,10 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(waitFromEnglishText).assertEqual(9_000);
     });
 
-    it('cf429Classifier_v1161_backsOff30sThen60sAndHonorsManualRetryAndVerify', 0, () => {
+    it('cf429Classifier_backsOff30sThen60sAndHonorsManualRetryAndVerify', 0, () => {
       const now: number = 1_700_000_100_000;
       const readKey: string = challengeReadKey(1, 'GET', 'https://linux.do/latest.json');
 
-      // First hit: 30s backoff + pauses auto reads for this target
       const first: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
         429,
         '<html><title>Just a moment...</title></html>',
@@ -122,7 +93,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(NetworkPolicyEngine.getCf429BackoffRemainingMs(now + 1_000) > 0).assertTrue();
       expect(NetworkPolicyEngine.isPausedChallengeRead(readKey, now + 1_000)).assertTrue();
 
-      // After first 30s backoff expires, repeated manual hit on same read escalates with 60s backoff
       const second: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
         429,
         '<html><title>Just a moment...</title></html>',
@@ -134,7 +104,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(second.kind).assertEqual('escalate_passive_attention');
       expect(second.cooldownMs).assertEqual(60_000);
 
-      // Verify pass clears CF 429 backoff cleanly
       NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
       expect(NetworkPolicyEngine.getCf429BackoffRemainingMs(now + 32_000)).assertEqual(0);
       expect(NetworkPolicyEngine.isPausedChallengeRead(readKey, now + 32_000)).assertFalse();
@@ -155,7 +124,6 @@ export default function networkPolicyAndBridgeTest(): void {
 
     it('rateLimitRecovery_preservesActiveRetryAfterOnManualRecoveryAndIsolatesBg', 0, () => {
       const now: number = 1_700_000_300_000;
-      // Background 429 blocks background reads and image resume, without setting global foreground Retry-After
       NetworkPolicyEngine.recordBackgroundRateLimit(20_000, now);
       expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 1_000)).assertTrue();
       expect(NetworkPolicyEngine.getServerRateLimitUntilMs(now + 1_000)).assertEqual(0);
@@ -163,7 +131,6 @@ export default function networkPolicyAndBridgeTest(): void {
 
       NetworkPolicyEngine.resetForTest();
 
-      // Long 30s server cooldown blocks background; manual recovery MUST NOT clear active Retry-After
       NetworkPolicyEngine.recordServerRateLimit(30_000, now);
       expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 1_000)).assertTrue();
 
@@ -173,7 +140,6 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('networkHistory_dnsClassificationHysteresisProxyAndPersistence', 0, () => {
-      // Strict RFC 2544 Fake-IP classification (198.18.0.0/15 only; 172.19.x.x is UNKNOWN, not FAKE_IP)
       expect(classifySystemDnsAddresses(['198.18.0.1'])).assertEqual('FAKE_IP');
       expect(classifySystemDnsAddresses(['198.19.255.254'])).assertEqual('FAKE_IP');
       expect(classifySystemDnsAddresses(['172.19.0.1'])).assertEqual('UNKNOWN');
@@ -181,7 +147,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(classifySystemDnsAddresses(['104.21.1.1'])).assertEqual('PUBLIC');
       expect(classifySystemDnsAddresses(['2606:4700::1'])).assertEqual('PUBLIC');
 
-      // Provisional hint cleared by 1 PUBLIC; live FAKE_IP requires 2 consecutive PUBLIC
       const fromHint: FakeIpProbeHistory = new FakeIpProbeHistory(true);
       expect(fromHint.detected).assertTrue();
       fromHint.observe('PUBLIC');
@@ -196,13 +161,11 @@ export default function networkPolicyAndBridgeTest(): void {
       live.observe('PUBLIC');
       expect(live.detected).assertFalse();
 
-      // Proxy exclusion matcher
       expect(ForumProxyMatcher.applies('linux.do', true, false, false, ['localhost', '127.0.0.1'])).assertTrue();
       expect(ForumProxyMatcher.applies('linux.do', true, false, false, ['*.linux.do'])).assertFalse();
       expect(ForumProxyMatcher.applies('linux.do', true, false, false, ['*'])).assertFalse();
       expect(ForumProxyMatcher.applies('linux.do', false, false, false, [])).assertFalse();
 
-      // Salted SHA-256 NetworkHistory persistence + TTL + clear
       expect(sha256Hex('abc')).assertEqual('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
       let savedRaw: string = '';
       const now: number = 1_700_000_500_000;
@@ -234,105 +197,29 @@ export default function networkPolicyAndBridgeTest(): void {
       }
     });
 
-    it('webBridgeContract_timeoutMatrixPreserves5sHeadroom', 0, () => {
-      const profiles: BridgeTimeoutBudget[] = [
-        WebBridgeContract.computeTimeouts(true, false),
-        WebBridgeContract.computeTimeouts(true, true),
-        WebBridgeContract.computeTimeouts(false, false),
-        WebBridgeContract.computeTimeouts(false, true),
-      ];
-      for (let i: number = 0; i < profiles.length; i++) {
-        const b: BridgeTimeoutBudget = profiles[i];
-        expect(b.jsHardCapMs > 0).assertTrue();
-        expect(b.nativeTimeoutMs >= b.jsHardCapMs + 5_000).assertTrue();
-      }
-    });
-
-    it('webBridgeContract_sanitizesForbiddenHeadersAndDetectsLocal502', 0, () => {
-      const raw: Map<string, string> = new Map<string, string>();
-      raw.set('Cookie', '_t=secret');
-      raw.set('User-Agent', 'spoof');
-      raw.set('X-CSRF-Token', 'csrf_123');
-      raw.set('Accept', 'application/json');
-      const cleaned: Record<string, string> = WebBridgeContract.sanitizeJsHeaders(raw, true);
-      expect(cleaned['Cookie'] === undefined).assertTrue();
-      expect(cleaned['User-Agent'] === undefined).assertTrue();
-      expect(cleaned['X-CSRF-Token']).assertEqual('csrf_123');
-      expect(cleaned['Accept']).assertEqual('application/json');
-
+    it('webBridgeContract_detectsLocal502ValidOriginAndCloudflareChallenge', 0, () => {
       expect(WebBridgeContract.isLocalGatewayTransportFailure502(502, 'upstream tls handshake timeout for linux.do')).assertTrue();
       expect(WebBridgeContract.requiresExternalStickyRotateForLocal502(502, 'pooled h2 send timeout')).assertTrue();
       expect(WebBridgeContract.isLocalGatewayTransportFailure502(502, '<html>Cloudflare 502</html>')).assertFalse();
       expect(WebBridgeContract.isValidLinuxDoDocumentUrl('https://linux.do/__lindo_bridge__')).assertTrue();
       expect(WebBridgeContract.isValidLinuxDoDocumentUrl('https://evil.example.com/')).assertFalse();
 
-      const cfg: BridgeHttpRequestConfig = new BridgeHttpRequestConfig(
-        'req_1',
-        'https://linux.do/latest.json',
-        'GET',
-        {},
+      const cfResp: BridgeHttpResponse = new BridgeHttpResponse(
+        403,
+        '<html><title>Just a moment...</title></html>',
+        'challenge',
         '',
-        'https://linux.do/',
-        'guest',
         '',
-        false,
+        'ray_cf',
+        'cloudflare',
+        '',
+        'target',
         true,
-        WebBridgeContract.computeTimeouts(true, true)
+        ''
       );
-      const script: string = WebBridgeContract.buildHttpBridgeScript(cfg);
-      expect(script).assertContain('Discourse-Background');
-    });
+      expect(cfResp.isCloudflareChallenge()).assertTrue();
 
-    it('v1163_bucketBurstAndRetryAfterFallbackPrecedence', 0, () => {
-      // 1. AdaptiveTokenBucket lowers rate and scales burst ceiling after 429
-      const bucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.0, 6.0);
-      expect(bucket.currentRate()).assertEqual(2.0);
-      expect(bucket.total429s()).assertEqual(0);
-      bucket.onTrue429(2000);
-      expect(bucket.currentRate() < 2.0).assertTrue();
-      expect(bucket.total429s()).assertEqual(1);
-      expect(bucket.reserveDelayMs(2000, 6.0) > 0).assertTrue();
-
-      // 2. zero/expired Retry-After must NOT mask X-RateLimit-Reset or body wait_seconds
-      const now: number = 1_900_000_000_000;
-      const waitBody: string = '{"extras":{"wait_seconds":12}}';
-      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '8', waitBody, now)).assertEqual(8_000);
-      expect(NetworkPolicyEngine.effectiveRetryAfter(429, '0', '1900000008', now)).assertEqual('8');
-      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '0', waitBody, now)).assertEqual(12_000);
-      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '', '', now)).assertEqual(0);
-    });
-
-    it('v1163_releaseCheckBackoff_scopesOriginForQuotaAndEndpointForPlain403', 0, () => {
-      const checks: ReleaseCheckBackoff = new ReleaseCheckBackoff();
-      const latest: string = 'https://api.github.com/repos/lucaslus/LinDo/releases/latest';
-      const beta: string = 'https://api.github.com/repos/lucaslus/LinDo/releases?per_page=20';
-      const now: number = 1_770_000_000_000;
-
-      const err1: ReleaseCheckRejectedError = checks.reject(beta, 403, '0', '0', '1770000008', now);
-      expect(err1.waitMs).assertEqual(8_000);
-      expect(err1.waitSource).assertEqual('quota-reset');
-      // Unrelated origin unaffected
-      checks.check('https://linux.do/latest.json', now);
-
-      let blockedLatest: boolean = false;
-      try {
-        checks.check(latest, now + 7_999);
-      } catch (_e) {
-        blockedLatest = true;
-      }
-      expect(blockedLatest).assertTrue();
-      // Unblocked once reset window elapses
-      checks.check(latest, now + 8_000);
-
-      // Plain 403 without quota exhaustion only blocks that specific endpoint
-      const plainErr: ReleaseCheckRejectedError = checks.reject(beta, 403, '', '42', '1770003600', now + 10_000);
-      expect(plainErr.waitMs).assertEqual(60_000);
-      checks.check(latest, now + 11_000);
-    });
-
-    it('v1163_sharedCsrfFailureAndRateLimitResetPropagation', 0, () => {
-      // BridgeHttpResponse carries rateLimitReset & JS bridge script extracts x-ratelimit-reset + coalesces failed CSRF
-      const resp: BridgeHttpResponse = new BridgeHttpResponse(
+      const rateLimitResp: BridgeHttpResponse = new BridgeHttpResponse(
         429,
         '{"extras":{"wait_seconds":15}}',
         '',
@@ -345,29 +232,55 @@ export default function networkPolicyAndBridgeTest(): void {
         false,
         '1800000015'
       );
-      expect(resp.rateLimitReset).assertEqual('1800000015');
-      expect(resp.csrfSource).assertEqual('shared');
-
-      const writeCfg: BridgeHttpRequestConfig = new BridgeHttpRequestConfig(
-        'req_post_1',
-        'https://linux.do/posts.json',
-        'POST',
-        {},
-        'raw=hello',
-        'https://linux.do/',
-        'uid:42',
-        '',
-        false,
-        false,
-        WebBridgeContract.computeTimeouts(false, false)
-      );
-      const writeScript: string = WebBridgeContract.buildHttpBridgeScript(writeCfg);
-      expect(writeScript).assertContain('x-ratelimit-reset');
-      expect(writeScript).assertContain('csrf_shared');
-      expect(writeScript).assertContain('sharedCsrfFailure');
+      expect(rateLimitResp.isCloudflareChallenge()).assertFalse();
+      expect(rateLimitResp.rateLimitReset).assertEqual('1800000015');
+      expect(rateLimitResp.csrfSource).assertEqual('shared');
     });
 
-    it('v1164_cf429SessionHits_accumulatesAcrossReadsAndGatesVerifyAttention', 0, () => {
+    it('tokenBucketAndRetryAfter_scalesBurstAndHonorsFallbackPrecedence', 0, () => {
+      const bucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.5, 4.0, 6.0);
+      expect(bucket.currentRate()).assertEqual(2.0);
+      expect(bucket.total429s()).assertEqual(0);
+      bucket.onTrue429(2000);
+      expect(bucket.currentRate() < 2.0).assertTrue();
+      expect(bucket.total429s()).assertEqual(1);
+      expect(bucket.reserveDelayMs(2000, 6.0) > 0).assertTrue();
+
+      const now: number = 1_900_000_000_000;
+      const waitBody: string = '{"extras":{"wait_seconds":12}}';
+      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '8', waitBody, now)).assertEqual(8_000);
+      expect(NetworkPolicyEngine.effectiveRetryAfter(429, '0', '1900000008', now)).assertEqual('8');
+      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '0', waitBody, now)).assertEqual(12_000);
+      expect(NetworkPolicyEngine.serverRetryAfterMs('0', '', '', now)).assertEqual(0);
+    });
+
+    it('releaseCheckBackoff_scopesOriginForQuotaAndEndpointForPlain403', 0, () => {
+      const checks: ReleaseCheckBackoff = new ReleaseCheckBackoff();
+      const latest: string = 'https://api.github.com/repos/lucaslus/LinDo/releases/latest';
+      const beta: string = 'https://api.github.com/repos/lucaslus/LinDo/releases?per_page=20';
+      const now: number = 1_770_000_000_000;
+
+      const err1: ReleaseCheckRejectedError = checks.reject(beta, 403, '0', '0', '1770000008', now);
+      expect(err1.waitMs).assertEqual(8_000);
+      expect(err1.waitSource).assertEqual('quota-reset');
+      checks.check('https://linux.do/latest.json', now);
+
+      let blockedLatest: boolean = false;
+      try {
+        checks.check(latest, now + 7_999);
+      } catch (_e) {
+        blockedLatest = true;
+      }
+      expect(blockedLatest).assertTrue();
+      checks.check(latest, now + 8_000);
+
+      const plainErr: ReleaseCheckRejectedError = checks.reject(beta, 403, '', '42', '1770003600', now + 10_000);
+      expect(plainErr.waitMs).assertEqual(60_000);
+      expect(plainErr.waitSource).assertEqual('local');
+      checks.check(latest, now + 11_000);
+    });
+
+    it('cf429SessionHits_accumulatesAcrossReadsAndGatesVerifyAttention', 0, () => {
       const now: number = 1_810_000_000_000;
       const keyA: string = challengeReadKey(1, 'GET', 'https://linux.do/latest.json');
       const keyB: string = challengeReadKey(1, 'GET', 'https://linux.do/top.json');
@@ -383,7 +296,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(hit1.sessionHits).assertEqual(1);
       expect(NetworkPolicyEngine.getCf429SessionHits()).assertEqual(1);
 
-      // Hit on a different route after first window still increments cumulative sessionHits
       const hit2: ForegroundChallenge429Result = NetworkPolicyEngine.handleForegroundChallenge429(
         429,
         '<html><title>Attention Required!</title></html>',
@@ -395,10 +307,8 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(hit2.sessionHits).assertEqual(2);
       expect(NetworkPolicyEngine.getCf429SessionHits()).assertEqual(2);
       expect(NetworkPolicyEngine.isVerifyAttentionNeeded()).assertTrue();
-      // Even after the short 429 cooldown expires, background traffic stays gated while verify attention is needed
       expect(NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(now + 120_000)).assertTrue();
 
-      // Confirmed 2xx clears attention gate; verify pass resets sessionHits to 0
       NetworkPolicyEngine.setVerifyAttentionNeeded(false);
       expect(NetworkPolicyEngine.isVerifyAttentionNeeded()).assertFalse();
       NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
@@ -462,7 +372,7 @@ export default function networkPolicyAndBridgeTest(): void {
       }
     });
 
-    it('v1164_appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
+    it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
       expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.1.77-beta.1');
       expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(232);
       expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1001232);
@@ -470,7 +380,6 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
 
-      // Semver prerelease ordering: 1.1.65 > 1.1.65-beta.1 > 1.1.64 > 1.1.64-beta.7 > 1.1.63
       expect(AppUpdateManager.compareSemver('1.1.65', '1.1.64') > 0).assertTrue();
       expect(AppUpdateManager.compareSemver('1.1.65-beta.1', '1.1.64') > 0).assertTrue();
       expect(AppUpdateManager.compareSemver('1.1.64', '1.1.64')).assertEqual(0);
@@ -524,8 +433,7 @@ export default function networkPolicyAndBridgeTest(): void {
       }
     });
 
-    it('v1164beta3_mediaCooldownPassiveQuietUrlsEchStickyRotateAndMicroPacer', 0, () => {
-      // 1. Media 429 & challenge cooldowns clamp properly, block image resume, and clear on verify reset
+    it('mediaCooldownPassiveUrlsLoopDetectorAndBgChallengeTracker', 0, () => {
       expect(NetworkPolicyEngine.isMediaInCooldown(1_000)).assertFalse();
       expect(NetworkPolicyEngine.noteMediaRateLimit(true, '', 1_000)).assertEqual(8_000);
       expect(NetworkPolicyEngine.isMediaInCooldown(8_999)).assertTrue();
@@ -540,14 +448,12 @@ export default function networkPolicyAndBridgeTest(): void {
       NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
       expect(NetworkPolicyEngine.isMediaInCooldown(81_000)).assertFalse();
 
-      // 2. Passive background poll URL classifier matches passive polls/timings and excludes explicit user writes
       expect(isPassiveBackgroundPollUrl('GET', 'https://linux.do/chat/api/me/channels')).assertTrue();
       expect(isPassiveBackgroundPollUrl('GET', 'https://linux.do/t/12345/posts.json?post_number=10')).assertTrue();
       expect(isPassiveBackgroundPollUrl('POST', 'https://linux.do/topics/timings')).assertTrue();
       expect(isPassiveBackgroundPollUrl('PUT', 'https://linux.do/notifications/mark-read.json')).assertFalse();
       expect(isPassiveBackgroundPollUrl('POST', 'https://linux.do/posts.json')).assertFalse();
 
-      // 3. ECH sticky IP rotation triggers within 5m post-pass (60s debounced) or on >=2 recent challenge-429 hits
       const det: ChallengeLoopDetector = new ChallengeLoopDetector();
       const t0: number = 500_000;
       det.noteVerifyPassed(t0);
@@ -555,25 +461,19 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(det.shouldRotateEchStickyIpOnChallenge429(false, false, t0 + 13_000)).assertFalse();
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, true, t0 + 13_000)).assertFalse();
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 13_000)).assertTrue();
-      // Debounced within 60s cooldown so a retry 2s later does not double-rotate
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 15_000)).assertFalse();
-      // Still allowed inside 5m post-pass window once 60s cooldown elapses (240s <= 300s)
       det.noteChallenge429(t0 + 240_000);
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 240_000)).assertTrue();
 
-      // Fresh detector without prior verify pass rotates on >=2 recent challenge-429 hits
       const det2: ChallengeLoopDetector = new ChallengeLoopDetector();
       det2.noteChallenge429(t0);
       expect(det2.shouldRotateEchStickyIpOnChallenge429(true, false, t0)).assertFalse();
       det2.noteChallenge429(t0 + 30_000);
       expect(det2.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 30_000)).assertTrue();
 
-      // Background sticky rotate also enforces 60s cooldown
       expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 31_000)).assertFalse();
       expect(det2.tryAcquireBackgroundStickyRotate(true, false, t0 + 91_000)).assertTrue();
 
-      // BackgroundChallengeTracker: telemetry challenges never poison clearance or rotate sticky IP;
-      // real non-telemetry writes and missing-clearance reads still prewarm/rotate per Rust canonical contract.
       const bg: BackgroundChallengeTracker = new BackgroundChallengeTracker();
       const bd1: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0, true);
       const bd2: BackgroundChallengeDecision = bg.onBackgroundChallenge(true, true, t0 + 90_000, true);
@@ -598,13 +498,12 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(nc2.requestPrewarm).assertTrue();
       expect(nc2.rotateEchStickyIp).assertTrue();
 
-      // 4. First soft challenge-429 cross-op guard caps at 6s when holding clearance; escalates on >=2 or cold miss
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, false)).assertEqual(6_000);
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 2, false)).assertEqual(30_000);
       expect(NetworkPolicyEngine.effectiveGlobalChallenge429CooldownMs(30_000, 1, true)).assertEqual(30_000);
     });
 
-    it('v1165_widgetSubresourceBlockAndSmartAutoRecoveryHelpers', 0, () => {
+    it('challengeWidgetBlockAndSmartAutoRecovery_classifiers', 0, () => {
       expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'ERR_CONNECTION_RESET', -101)).assertTrue();
       expect(isCriticalChallengeWidgetSubresourceFailure('static.challenges.cloudflare.com', 'ERR_BLOCKED', -20)).assertTrue();
       expect(isCriticalChallengeWidgetSubresourceFailure('challenges.cloudflare.com', 'net::ERR_ABORTED', -3)).assertFalse();
@@ -621,24 +520,20 @@ export default function networkPolicyAndBridgeTest(): void {
 
       expect(describeChallengeWidgetSubresourceBlocked(true, false)).assertContain('challenges.cloudflare.com');
       expect(describeChallengeWidgetSubresourceBlocked(false, true)).assertContain('智能推荐');
-      expect(describeDirectFailedWithEchDisabled()).assertContain('智能推荐');
     });
 
-    it('v1171_defaultForceDirectRoutingChromiumMajorAndTimingBackoff', 0, () => {
-      // 1. Default routing mode normalization & 3-way modes
+    it('echRoutingChromiumMajorLoopRescueAndReadingTimingBackoff', 0, () => {
       expect(normalizeEchRoutingMode('')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('ech_force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('smart_auto')).assertEqual('smart_auto');
       expect(normalizeEchRoutingMode('system_default')).assertEqual('system_default');
 
-      // 2. Chromium major version parser for HarmonyOS 5.0 (M114) vs HarmonyOS 6.0 (M132)
       expect(parseChromiumMajorVersion('Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile')).assertEqual(114);
       expect(parseChromiumMajorVersion('Mozilla/5.0 (Phone; OpenHarmony 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 ArkWeb/6.0.0.1 Mobile')).assertEqual(132);
       expect(parseChromiumMajorVersion('114.0.5735.196')).assertEqual(114);
       expect(parseChromiumMajorVersion('UnknownBrowser/1.0')).assertEqual(0);
 
-      // 3. decideHarmonyEchRoute: ech_force_direct bypasses VPN when physical NIC bind is permitted, yields cleanly on lockdown VPN
       const directNoVpn: RouteDecision = decideHarmonyEchRoute('ech_force_direct', false, true, false, false, true, false);
       expect(directNoVpn.wantEchDirect).assertTrue();
       expect(directNoVpn.bypassVpn).assertFalse();
@@ -661,7 +556,6 @@ export default function networkPolicyAndBridgeTest(): void {
       const proxyPriorityClean: RouteDecision = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, false);
       expect(proxyPriorityClean.wantEchDirect).assertTrue();
 
-      // 4. Verification challenge loop detection & one-click force-direct rescue eligibility
       expect(isVerificationChallengeLooping(2, 12_000)).assertFalse();
       expect(isVerificationChallengeLooping(3, 7_500)).assertFalse();
       expect(isVerificationChallengeLooping(3, 8_000)).assertTrue();
@@ -672,17 +566,37 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('smart_auto', true, false, true, true, '')).assertFalse();
 
-      // 5. ReadingTimingBackoff: 120s -> 240s -> 300s per sessionGen, resets on gen change
-      const tb: ReadingTimingBackoff = new ReadingTimingBackoff();
-      expect(tb.record(1, 10_000)).assertEqual(120_000);
-      // Deduped inside 4s window
-      expect(tb.record(1, 12_000)).assertEqual(118_000);
-      expect(tb.record(1, 20_000)).assertEqual(240_000);
-      expect(tb.record(1, 30_000)).assertEqual(300_000);
-      expect(tb.remainingMs(2, 35_000)).assertEqual(0);
-      expect(tb.record(2, 35_000)).assertEqual(120_000);
-      tb.reset();
-      expect(tb.remainingMs(2, 35_000)).assertEqual(0);
+      NetworkPolicyEngine.resetReadingSyncChallengeState();
+      expect(NetworkPolicyEngine.deferReadingTimings(1, 10_000)).assertEqual(120_000);
+      expect(NetworkPolicyEngine.deferReadingTimings(1, 12_000)).assertEqual(118_000);
+      expect(NetworkPolicyEngine.deferReadingTimings(1, 20_000)).assertEqual(240_000);
+      expect(NetworkPolicyEngine.deferReadingTimings(1, 30_000)).assertEqual(300_000);
+      expect(NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(2, 35_000)).assertEqual(0);
+      expect(NetworkPolicyEngine.deferReadingTimings(2, 35_000)).assertEqual(120_000);
+      NetworkPolicyEngine.resetReadingSyncChallengeState();
+      expect(NetworkPolicyEngine.getReadingTimingBackoffRemainingMs(2, 35_000)).assertEqual(0);
+    });
+
+    it('postLoginSettlePolicy_evaluatesRotationUnrotatedAndHardCap', 0, () => {
+      const aborted: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(1_000, 1_000, false, false);
+      expect(aborted.decision).assertEqual('abort_session_changed');
+
+      const pending: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(1_000, 1_000, false, true);
+      expect(pending.decision).assertEqual('continue');
+
+      const rotated: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(3_500, 3_000, true, true);
+      expect(rotated.decision).assertEqual('complete');
+
+      const unrotated: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(6_500, 6_500, false, true);
+      expect(unrotated.decision).assertEqual('complete');
+
+      const capped: PostLoginSettleResult = PostLoginSettlePolicy.evaluateSettleTick(
+        PostLoginSettlePolicy.HARD_MAX_PARK_MS,
+        null,
+        false,
+        true
+      );
+      expect(capped.decision).assertEqual('complete');
     });
   });
 }

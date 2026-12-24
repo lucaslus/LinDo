@@ -20,7 +20,8 @@ import {
   DirectChatSnapshot,
   DirectChatUnread,
   ForumChatTemplate,
-  parseChatMessages
+  parseChatMessages,
+  parseChatMessagesFromCoreDto
 } from './DirectChatUnread';
 import { LinuxDoEmojiCatalog, ServerEmojiEntry } from '../site/LinuxDoEmojiCatalog';
 import {
@@ -65,7 +66,7 @@ import {
 } from '../model/LinuxDoModels';
 import { ArkWebApiBridge } from './ArkWebApiBridge';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
-import { BridgeHttpResponse, WebBridgeContract } from './WebBridgeContract';
+import { BridgeHttpResponse } from './WebBridgeContract';
 
 import {
   ApiResult,
@@ -177,6 +178,22 @@ export class DiscourseClient {
     return AvatarCache.resolve(username, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
   }
 
+  static ensureNotificationOwner(username: string): void {
+    NotificationReadQueue.ensureOwner(username);
+  }
+
+  static setNotificationReadLedgerPersister(cb: ((encoded: string) => void) | null): void {
+    NotificationReadQueue.onPersist = cb;
+  }
+
+  static restoreNotificationReadLedger(encoded: string): boolean {
+    return NotificationReadQueue.restoreLedger(encoded);
+  }
+
+  static adjustExternalServerUnreadCount(serverReportedUnread: number): number {
+    return NotificationReadQueue.adjustExternalServerUnreadCount(serverReportedUnread);
+  }
+
   static acknowledgeLocalNotificationRead(notificationId: number): void {
     NotificationReadQueue.acknowledgeLocal(notificationId);
   }
@@ -229,32 +246,45 @@ export class DiscourseClient {
   }
 
   /**
-   * 手动测试当前网络与论坛连通性（对齐 Android v1.1.61 `testForumConnection`）。
+   * 手动测试当前网络与论坛连通性（经 Rust `fetch_community_about` 单通道）。
    */
   static async testForumConnection(): Promise<ApiResult<string>> {
-    const hdrs: Map<string, string> = new Map<string, string>([['Cache-Control', 'no-cache']]);
-    const timeoutPromise: Promise<BridgeHttpResponse | null> = new Promise<BridgeHttpResponse | null>(
-      (resolve: (v: BridgeHttpResponse | null) => void) => {
-        setTimeout(() => resolve(null), 15_000);
+    const params: Record<string, Object> = {};
+    params['background'] = false;
+    params['noCache'] = true;
+    let timerId: number = -1;
+    const timeoutPromise: Promise<DiscourseCallResult | null> = new Promise<DiscourseCallResult | null>(
+      (resolve: (v: DiscourseCallResult | null) => void) => {
+        timerId = setTimeout(() => {
+          timerId = -1;
+          resolve(null);
+        }, 15_000);
       }
     );
-    const reqPromise: Promise<BridgeHttpResponse | null> = ArkWebApiBridge.shared().executeHttp(
-      DiscourseClient.BASE_URL + '/about.json',
-      'GET',
-      hdrs,
-      '',
-      false
-    ).catch((): BridgeHttpResponse | null => null);
-    const resp: BridgeHttpResponse | null = await Promise.race([reqPromise, timeoutPromise]);
-    if (resp === null || resp.status <= 0) {
-      return new ApiResult<string>(false, '站点连接未完成，请检查当前网络', resp !== null ? resp.status : 0, '站点连接未完成，请检查当前网络');
+    const reqPromise: Promise<DiscourseCallResult | null> = DiscourseClient.callDiscourse(
+      'fetch_community_about',
+      params
+    ).catch((): DiscourseCallResult | null => null);
+    let res: DiscourseCallResult | null = null;
+    try {
+      res = await Promise.race([reqPromise, timeoutPromise]);
+    } finally {
+      if (timerId !== -1) {
+        clearTimeout(timerId);
+        timerId = -1;
+      }
     }
-    if (resp.status === 429 && (resp.body.includes('"localCooldown":true') || resp.isPausedChallengeRead)) {
+    if (res === null || (!res.ok && res.status <= 0 && !res.isChallenge)) {
+      return new ApiResult<string>(false, '站点连接未完成，请检查当前网络', res !== null ? res.status : 0, '站点连接未完成，请检查当前网络');
+    }
+    if (!res.ok && res.status === 429 && !res.isChallenge && (res.errorCode === 'rate_limited' || res.errorCode === 'local_cooldown')) {
       return new ApiResult<string>(false, '请求暂缓，请在冷却结束后再试', 429, '请求暂缓，请在冷却结束后再试');
     }
-    const challengeSuffix: string = resp.isCloudflareChallenge() ? ' · 当前请求需要验证' : '';
-    const msg: string = '站点已响应 · HTTP ' + resp.status.toString() + challengeSuffix;
-    return new ApiResult<string>(true, msg, resp.status, '', resp.isCloudflareChallenge(), false);
+    const statusCode: number = res.status > 0 ? res.status : (res.ok ? 200 : 0);
+    const statusLabel: string = statusCode > 0 ? ('HTTP ' + statusCode.toString()) : '状态未知';
+    const challengeSuffix: string = res.isChallenge ? ' · 当前请求需要验证' : '';
+    const msg: string = '站点已响应 · ' + statusLabel + challengeSuffix;
+    return new ApiResult<string>(true, msg, statusCode, '', res.isChallenge, false);
   }
 
   // ArkWebApiBridge owns scheduling, coalescing and rate accounting per physical response.
@@ -2890,14 +2920,27 @@ export class DiscourseClient {
       if (res.isChallenge) {
         return new ApiResult<DirectChatSnapshot>(false, null, res.status, '需要完成站点验证后重新加载', true, false);
       }
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401 || (res.status === 403 && res.isUnauthenticated)) {
         return new ApiResult<DirectChatSnapshot>(false, null, res.status, '登录状态已失效，请重新登录', false, true);
       }
       return DiscourseClient.discourseFailureToApiResult<DirectChatSnapshot>(res, '加载聊天频道列表失败');
     }
     const dataRec: Record<string, Object> | null = asRecord(res.data);
-    const root: Record<string, Object> | null = asRecord(dataRec !== null ? dataRec['rawRoot'] : null);
-    const snapshot: DirectChatSnapshot | null = DirectChatUnread.parseDirectChatSnapshot(root, userId);
+    let snapshot: DirectChatSnapshot | null = null;
+    if (
+      dataRec !== null &&
+      (
+        dataRec['directMessageChannels'] !== undefined ||
+        dataRec['channelTracking'] !== undefined ||
+        dataRec['hasDirectMessageChannels'] !== undefined ||
+        dataRec['hasChannelTracking'] !== undefined
+      )
+    ) {
+      snapshot = DirectChatUnread.parseDirectChatSnapshotFromCoreDto(dataRec, userId);
+    } else {
+      const root: Record<string, Object> | null = asRecord(dataRec !== null ? dataRec['rawRoot'] : null);
+      snapshot = DirectChatUnread.parseDirectChatSnapshot(root, userId);
+    }
     if (snapshot === null) {
       return new ApiResult<DirectChatSnapshot>(false, null, res.status, '聊天会话数据格式异常');
     }
@@ -2945,8 +2988,13 @@ export class DiscourseClient {
       return DiscourseClient.discourseFailureToApiResult<ChatMessage[]>(res, '加载聊天记录失败');
     }
     const dataRec: Record<string, Object> | null = asRecord(res.data);
-    const root: Record<string, Object> | null = asRecord(dataRec !== null ? dataRec['rawRoot'] : null);
-    const messages: ChatMessage[] | null = parseChatMessages(root, channelId);
+    let messages: ChatMessage[] | null = null;
+    if (dataRec !== null && Array.isArray(dataRec['messages'])) {
+      messages = parseChatMessagesFromCoreDto(dataRec);
+    } else {
+      const root: Record<string, Object> | null = asRecord(dataRec !== null ? dataRec['rawRoot'] : null);
+      messages = parseChatMessages(root, channelId);
+    }
     if (messages === null) {
       return new ApiResult<ChatMessage[]>(false, null, res.status, '无法解析聊天记录');
     }

@@ -2,11 +2,11 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { CurrentUserProfile } from '../core/model/LinuxDoModels';
 import { SavedAccountEntry, SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { BackNavigationBridge, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../state/AppState';
+import { BackNavigationBridge, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from './layout/LayoutMetrics';
 import { WelcomeView } from '../pages/WelcomeView';
 import { AppIconArtworkKey } from './LinDoAppIcon';
 import { SettingsActionRow } from './SettingsControls';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from './components/SmartAvatarAndBadges';
 
 /**

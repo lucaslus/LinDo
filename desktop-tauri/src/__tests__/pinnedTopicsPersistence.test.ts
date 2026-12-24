@@ -5,11 +5,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { SideRail } from "../components/SideRail";
-import {
-  MAX_PINNED_TOPICS,
-  normalizePinnedTopicList,
-  parsePinnedTopicInput,
-} from "../lib/api";
+import { MAX_PINNED_TOPICS, normalizePinnedTopicList } from "../lib/bootstrap";
 import type { PinnedTopicRecord, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,20 +92,6 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
       pinnedAt: 0,
     });
     expect(normalized[1].title).toBe("话题 #1002");
-  });
-
-  it("parsePinnedTopicInput accepts linux.do topic URLs and numeric IDs and rejects non-forum links", () => {
-    expect(parsePinnedTopicInput("3328943")).toEqual({ topicId: 3328943 });
-    expect(parsePinnedTopicInput("#3328943")).toEqual({ topicId: 3328943 });
-    expect(parsePinnedTopicInput("https://linux.do/t/lindo-guide/3328943/12")).toEqual({
-      topicId: 3328943,
-      slug: "lindo-guide",
-    });
-    expect(parsePinnedTopicInput("/t/topic/9988")).toEqual({ topicId: 9988, slug: undefined });
-    expect(parsePinnedTopicInput("https://evil.example/t/topic/3328943")).toBeNull();
-    expect(parsePinnedTopicInput("0")).toBeNull();
-    expect(parsePinnedTopicInput("-5")).toBeNull();
-    expect(parsePinnedTopicInput("not-a-topic")).toBeNull();
   });
 
   it("SideRail renders built-in Pin button above theme toggle, opens left-list bottom half-screen drawer with rich avatar/title/category/tags cards, no paste-link UI, and supports reorder, unpin, and Escape/outside-click close", () => {

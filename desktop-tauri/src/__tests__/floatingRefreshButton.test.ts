@@ -10,7 +10,7 @@ import {
   snapFloatingRefreshDrag,
 } from "../components/FloatingRefreshButton";
 import { App } from "../App";
-import { resetNotificationReadState } from "../lib/api";
+import { resetNotificationReadState } from "../lib/notifications/api";
 
 describe("FloatingRefreshButton geometry, dragging, and 佬友定制 integration", () => {
   let root: Root | null = null;

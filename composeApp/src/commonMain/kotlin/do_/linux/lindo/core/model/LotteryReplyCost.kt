@@ -1,12 +1,6 @@
 package do_.linux.lindo.core.model
 
-import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.network.LindoDiscourseClient
-
-private val LOTTERY_FALLBACK_COST_REGEX = Regex(
-    """(?:回复[^。\n]{0,20})?(?:自动)?(?:扣|扣除|消耗)\s*(\d{1,4})\s*社区(?:点数|积分)"""
-)
-private val HTML_TAG_STRIP_REGEX = Regex("<[^>]+>")
 
 fun isLotteryTopicTags(tags: List<String>): Boolean =
     tags.any { raw ->
@@ -21,17 +15,7 @@ fun isLotteryTopicTags(tags: List<String>): Boolean =
  */
 fun extractFallbackLotteryReplyCost(tags: List<String>, opPostCookedOrPlain: String?): Int {
     if (!isLotteryTopicTags(tags) || opPostCookedOrPlain.isNullOrBlank()) return 0
-    if (NativeLindoCoreBridge.loaded) {
-        return LindoDiscourseClient.resolveTopicReplyCost(null, tags, opPostCookedOrPlain)
-    }
-    val plain = opPostCookedOrPlain
-        .replace(HTML_TAG_STRIP_REGEX, " ")
-        .replace("&nbsp;", " ", ignoreCase = true)
-        .replace("&#160;", " ")
-        .replace("&#xA0;", " ", ignoreCase = true)
-        .replace('\u00A0', ' ')
-    val match = LOTTERY_FALLBACK_COST_REGEX.find(plain) ?: return 0
-    return match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+    return LindoDiscourseClient.resolveTopicReplyCost(null, tags, opPostCookedOrPlain)
 }
 
 fun resolveTopicReplyCost(

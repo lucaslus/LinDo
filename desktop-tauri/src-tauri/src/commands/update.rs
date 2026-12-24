@@ -735,7 +735,7 @@ pub async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
     if !parsed.has_update {
         if let (Ok(_idle), Some(home)) = (INSTALL_LOCK.try_lock(), dirs::home_dir().or_else(dirs::cache_dir)) {
             let updates_dir = home.join(".lindo").join("updates");
-            clean_stale_update_entries(&updates_dir);
+            clean_stale_update_entries_preserving(&updates_dir, None);
             let _ = std::fs::remove_dir(&updates_dir);
         }
     }
@@ -882,20 +882,6 @@ pub(crate) fn clean_stale_update_entries_preserving(base_dir: &Path, preserve_pr
             let _ = std::fs::remove_file(&path);
         }
     }
-}
-
-pub(crate) fn clean_stale_update_entries(base_dir: &Path) {
-    clean_stale_update_entries_preserving(base_dir, None);
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn prepare_update_cache_dir(base_dir: &Path) -> Result<(), String> {
-    if base_dir.is_file() {
-        let _ = std::fs::remove_file(base_dir);
-    } else if base_dir.is_dir() {
-        clean_stale_update_entries(base_dir);
-    }
-    std::fs::create_dir_all(base_dir).map_err(|e| format!("无法创建更新缓存目录: {e}"))
 }
 
 pub(crate) fn prepare_update_cache_dir_preserving(base_dir: &Path, preserve_prefix: &str) -> Result<(), String> {

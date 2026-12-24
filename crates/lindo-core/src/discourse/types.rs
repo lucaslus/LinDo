@@ -209,6 +209,21 @@ impl DiscourseError {
         }
     }
 
+    pub fn invalid_payload(msg: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_payload".to_string(),
+            message_zh: msg.into(),
+            status: 200,
+            retryable: false,
+            is_challenge: false,
+            is_challenge_429: false,
+            is_unauthenticated: false,
+            local_cooldown: false,
+            rate_limited_ms: None,
+            raw_error: None,
+        }
+    }
+
     pub fn from_http(
         status: u16,
         body: &str,

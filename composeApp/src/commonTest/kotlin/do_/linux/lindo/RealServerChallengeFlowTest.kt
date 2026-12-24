@@ -3,15 +3,14 @@ package do_.linux.lindo
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
-import do_.linux.lindo.core.network.DesktopNetworkPolicy
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.VerifyCoordinator
-import do_.linux.lindo.core.network.VerifyJoin
-import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
+import do_.linux.lindo.core.policy.VerifyCoordinator
+import do_.linux.lindo.core.policy.VerifyJoin
+import do_.linux.lindo.core.policy.VerifyPresentation
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -25,7 +24,6 @@ class RealServerChallengeFlowTest {
 
     @BeforeTest
     fun setUp() {
-        DesktopNetworkPolicy.enabled = false
         NetworkRecoveryPolicy.androidEnabled = true
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true

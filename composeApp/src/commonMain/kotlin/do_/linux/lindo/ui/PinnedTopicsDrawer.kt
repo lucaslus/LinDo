@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.overlays.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -76,7 +79,6 @@ internal fun PinnedTopicsSheet(
     onDismiss: () -> Unit,
     onSelectTopic: (PinnedTopicEntry) -> Unit,
     isWideLayout: Boolean = false,
-    macTitleBarInset: Dp = 0.dp,
     splitFraction: Float = 0.40f,
     isReaderPaneCollapsed: Boolean = false,
     knownTopics: List<TopicSummary> = emptyList(),
@@ -99,25 +101,18 @@ internal fun PinnedTopicsSheet(
         }
     }
 
-    // Match the split container, including landscape cutouts. Android has no desktop rail.
-    val mobileSplit = isWideLayout && isAndroidRuntime
-    val bounds = if (mobileSplit) {
+    // Match the split container, including landscape cutouts.
+    val bounds = if (isWideLayout) {
         Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
     } else Modifier
     BoxWithConstraints(modifier = Modifier.fillMaxSize().then(bounds)) {
-        val railOffset = when {
-            !isWideLayout || mobileSplit -> 0.dp
-            macTitleBarInset > 0.dp -> 76.dp
-            maxWidth < 760.dp -> 64.dp
-            else -> 72.dp
-        }
         val pane = if (isWideLayout) computeWidePaneLayoutTargets(
-            containerWidthDp = (maxWidth - railOffset).value,
+            containerWidthDp = maxWidth.value,
             splitFraction = splitFraction,
             isFeedCollapsed = false,
             isReaderCollapsed = isReaderPaneCollapsed
         ) else null
-        val drawerStartOffset = railOffset + (pane?.feedLeadingPadDp ?: 0f).dp
+        val drawerStartOffset = (pane?.feedLeadingPadDp ?: 0f).dp
         val drawerWidth = pane?.feedWidthDp?.dp ?: maxWidth
 
         // 点击遮罩或右侧区域空白处关闭抽屉

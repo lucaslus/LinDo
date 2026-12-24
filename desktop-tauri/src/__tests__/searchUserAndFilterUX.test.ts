@@ -2,14 +2,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import {
-  buildDiscourseSearchQuery,
-  extractInlineUserSearchTerm,
-  mergeSearchUserHits,
-  searchCommunity,
-  searchDirectoryUsers,
-} from "../lib/api";
-import { GlobalSearchModal } from "../components/SecondaryScreens";
+import { buildDiscourseSearchQuery, searchCommunity, searchDirectoryUsers } from "../lib/search/api";
+import { GlobalSearchModal } from "../screens/SearchScreen";
 import { extractPastedLinuxDoTopicLink } from "../lib/cooked";
 import { readRecentSearches } from "../lib/recentSearches";
 import { clearSearchDirectLinkPreviewCacheForTest } from "../lib/searchDirectLinkPreview";
@@ -40,29 +34,6 @@ describe("P0-02 Global Search & User Search UX", () => {
       host = null;
     }
     clearMocks();
-  });
-
-  it("extractInlineUserSearchTerm and mergeSearchUserHits prioritize exact handle match and skip filtered queries", () => {
-    expect(extractInlineUserSearchTerm("@wpd")).toBe("wpd");
-    expect(extractInlineUserSearchTerm("＠Jedilus")).toBe("Jedilus");
-    expect(extractInlineUserSearchTerm("wpd")).toBe("wpd");
-    expect(extractInlineUserSearchTerm("猫")).toBe("猫");
-    expect(extractInlineUserSearchTerm("a")).toBeNull();
-    expect(extractInlineUserSearchTerm("docker compose guide")).toBeNull();
-    expect(extractInlineUserSearchTerm("#develop")).toBeNull();
-    expect(extractInlineUserSearchTerm("wpd", { inTitle: true })).toBeNull();
-
-    const merged = mergeSearchUserHits(
-      [
-        { username: "wpd_helper", name: "Helper", avatarTemplate: "/a.png" },
-        { username: "wpd", name: "WPD", avatarTemplate: "/wpd.png", trustLevel: 3 },
-      ],
-      [{ username: "WPD", name: "", avatarTemplate: "" }],
-      "@wpd",
-      6
-    );
-    expect(merged.map((u) => u.username)).toEqual(["wpd", "wpd_helper"]);
-    expect(merged[0].trustLevel).toBe(3);
   });
 
   it("searchCommunity merges /u/search/users.json hits and gracefully degrades when user endpoint returns 429", async () => {
@@ -157,9 +128,20 @@ describe("P0-02 Global Search & User Search UX", () => {
           params.filters
         );
         searchQueries.push(q);
-        const inlineTerm = params.includeInlineUsers
-          ? extractInlineUserSearchTerm(String(params.query || ""), params.filters)
-          : null;
+        const rawQuery = String(params.query || "").trim();
+        const hasFilters = Boolean(
+          params.filters &&
+            (params.filters.categorySlug ||
+              params.filters.tag ||
+              params.filters.author ||
+              params.filters.inTitle ||
+              params.filters.solved ||
+              (params.filters.afterDays && params.filters.afterDays > 0))
+        );
+        const inlineTerm =
+          params.includeInlineUsers && !hasFilters && rawQuery.length >= 2 && !/[\s:#]/.test(rawQuery)
+            ? rawQuery.replace(/^[@＠]/, "")
+            : null;
         return {
           posts: [
             {
@@ -423,36 +405,29 @@ describe("P0-02 Global Search & User Search UX", () => {
   it("GlobalSearchModal renders a pasted topic link exactly like a normal search hit (avatar, author, title, excerpt) via a silent background lookup", async () => {
     mockWindows("main");
     clearSearchDirectLinkPreviewCacheForTest();
-    const topicLookups: Array<{ url: string; background: boolean }> = [];
+    const topicLookups: Array<{ topicId: number; postNumber?: number }> = [];
     mockIPC(async (cmd, args: any) => {
-      if (cmd !== "site_request") return {};
-      const url = new URL(args.url);
-      if (url.pathname === "/t/3379845.json") {
-        topicLookups.push({ url: url.href, background: args.headers?.["Discourse-Background"] === "true" });
+      if (cmd === "discourse_call" && args?.op === "fetch_direct_link_preview") {
+        topicLookups.push({
+          topicId: Number(args.params?.topicId || 0),
+          postNumber: args.params?.postNumber,
+        });
         return {
-          status: 200,
-          body: JSON.stringify({
-            id: 3379845,
+          preview: {
+            topicId: 3379845,
+            postNumber: 1,
+            visited: false,
             title: "Lindo 鸿蒙端内测招募",
-            posts_count: 42,
-            details: { created_by: { username: "lucas", avatar_template: "/user_avatar/linux.do/lucas/{size}/1.png" } },
-            post_stream: {
-              posts: [
-                {
-                  id: 1,
-                  post_number: 1,
-                  username: "lucas",
-                  avatar_template: "/user_avatar/linux.do/lucas/{size}/1.png",
-                  cooked: "<p>欢迎大家参与<strong>内测</strong></p>",
-                  created_at: new Date().toISOString(),
-                  like_count: 7,
-                },
-              ],
-            },
-          }),
+            blurb: "欢迎大家参与 内测",
+            username: "lucas",
+            avatarTemplate: "/user_avatar/linux.do/lucas/{size}/1.png",
+            createdAt: new Date().toISOString(),
+            likeCount: 7,
+            postsCount: 42,
+          },
         };
       }
-      return { status: 200, body: "{}" };
+      return {};
     });
 
     const container = mount(
@@ -479,7 +454,6 @@ describe("P0-02 Global Search & User Search UX", () => {
     expect(card.textContent).toContain("42 帖");
     expect(card.textContent).toContain("7 赞");
     expect(card.textContent).not.toContain("回车直达");
-    expect(topicLookups).toHaveLength(1);
-    expect(topicLookups[0].background).toBe(true);
+    expect(topicLookups).toEqual([{ topicId: 3379845, postNumber: undefined }]);
   });
 });

@@ -7,8 +7,8 @@
 // Targeted test:  cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked
 
 pub use lindo_core::{
-    bridge, crypto_rsa, ech_desktop, forum_recovery, host, legacy, net_policy, network_memory,
-    platform_bridge,
+    bridge, crypto_rsa, ech_desktop, forum_recovery, host, legacy, lindo_ech, net_policy,
+    network_memory, platform_bridge,
 };
 mod tauri_host;
 #[cfg(target_os = "linux")]
@@ -266,7 +266,7 @@ pub fn run() {
     record_startup("process started");
     let initial_state = load_or_migrate_state();
     record_startup("local state loaded");
-    let engine = BridgeEngine::new(initial_state);
+    let engine = BridgeEngine::new_for_app(initial_state);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())

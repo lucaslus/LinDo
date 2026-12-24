@@ -8,7 +8,7 @@ import {
   APP_STORAGE_LEFT_AVOID_VP,
   APP_STORAGE_RIGHT_AVOID_VP,
   BackNavigationBridge
-} from '../state/AppState';
+} from '../ui/layout/LayoutMetrics';
 import { EchImage } from './EchImage';
 import { LinDoIcon } from './LinDoIcon';
 import { LinDoWaveDots } from '../ui/LinDoMascot';

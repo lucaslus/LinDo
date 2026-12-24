@@ -8,11 +8,11 @@ import do_.linux.lindo.core.model.resolveLotteryReplyBannerText
 import do_.linux.lindo.core.model.resolveLotteryReplyButtonLabel
 import do_.linux.lindo.core.model.resolveTopicReplyCost
 import do_.linux.lindo.core.model.resolveViewerParticipated
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals

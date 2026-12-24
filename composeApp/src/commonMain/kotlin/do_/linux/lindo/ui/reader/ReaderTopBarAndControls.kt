@@ -1,19 +1,15 @@
 // @contract
 // Owned state:    none (stateless/local Compose top bars, bottom controls & PM invite dialog)
-// Inputs/Events:  TopicReaderDesktopTopBar, TopicReaderFloatingTopBar, TopicReaderFloatingBottomActions, TopicPmInviteDialog, collapse/close/pin buttons
+// Inputs/Events:  TopicReaderFloatingTopBar, TopicReaderFloatingBottomActions, TopicPmInviteDialog, collapse/close/pin buttons
 // Forbidden:      direct network policy engines or global mutable singletons
 // Log tag:        [android.ui.reader_bars]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-// @contract
-// Owned state:    UI-scoped Compose remember/state (CommunityTopicReaderPane, top/bottom bars, PM invite dialog, button primitives)
-// Inputs/Events:  same package do_.linux.lindo.ui
-// Forbidden:      adding business/network policy logic inside UI composables; keep <60KB bytecode per @Composable
-// Log tag:        [ui.topic_reader]
-// Targeted test:  scripts/fast-verify.sh --compose-only
+package do_.linux.lindo.ui.reader
 
-package do_.linux.lindo.ui
-
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -73,7 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.PostItemModel
-import do_.linux.lindo.core.network.MentionCandidate
+import do_.linux.lindo.core.discourse.MentionCandidate
 import do_.linux.lindo.core.compose.*
 import do_.linux.lindo.core.site.PinnedTopicEntry
 import do_.linux.lindo.core.site.PinnedTopicsStore
@@ -81,127 +77,6 @@ import do_.linux.lindo.core.model.TopicRepliesFilterMode
 import do_.linux.lindo.ui.components.LinDoIcons
 import lindo.composeapp.generated.resources.*
 import do_.linux.lindo.ui.components.SmartAvatar
-
-@Composable
-internal fun TopicReaderDesktopTopBar(
-    topicId: Int,
-    horizontalCenterInset: Dp,
-    showBackButton: Boolean,
-    isFeedPaneCollapsed: Boolean,
-    showCollapsedTitleInTopBar: Boolean,
-    expandTopBarTitle: Boolean,
-    resolvedTitle: String,
-    pinMetadata: PinnedTopicEntry,
-    filterMode: TopicRepliesFilterMode,
-    hasLoadedDetail: Boolean,
-    hasLoadError: Boolean,
-    isReaderRefreshing: Boolean,
-    readerLastRefreshFailed: Boolean,
-    isBookmarked: Boolean,
-    showTopMoreMenu: Boolean,
-    onBack: () -> Unit,
-    onToggleFeedPaneCollapse: (() -> Unit)?,
-    onToggleExpandTitle: () -> Unit,
-    onCloseTopic: (() -> Unit)?,
-    onRefreshClick: () -> Unit,
-    onBookmarkClick: () -> Unit,
-    onToggleMoreMenu: () -> Unit,
-    secondaryStrips: @Composable () -> Unit
-) {
-    val palette = LocalPalette.current
-    val collapsedModeLabel = when (filterMode) {
-        TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
-        TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
-        TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .background(palette.cardSurface)
-            .clipToBounds()
-            .padding(
-                start = 12.dp + horizontalCenterInset,
-                end = 12.dp + horizontalCenterInset,
-                top = if (onToggleFeedPaneCollapse == null) 6.dp else 0.dp,
-                bottom = if (onToggleFeedPaneCollapse == null) 6.dp else 0.dp
-            ),
-        contentAlignment = if (showCollapsedTitleInTopBar) Alignment.TopStart else Alignment.CenterStart
-    ) {
-        ExpandableDesktopReaderTopBarRow(
-            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
-            expandTopBarTitle = expandTopBarTitle,
-            resolvedTitle = resolvedTitle,
-            collapsedModeLabel = collapsedModeLabel,
-            leadingGap = if (showBackButton) 6.dp else 8.dp,
-            retreatExtraOffset = 16.dp + horizontalCenterInset,
-            onToggleExpandTitle = onToggleExpandTitle,
-            leadingButton = when {
-                showBackButton -> ({
-                    TonalCircleIconButton(
-                        icon = LinDoIcons.ArrowLeft,
-                        contentDescription = LinDoCommonCopy.BACK.text,
-                        tint = palette.inkPrimary,
-                        onClick = onBack
-                    )
-                })
-                onToggleFeedPaneCollapse != null -> ({
-                    FeedPaneCollapseHeaderButton(
-                        isFeedPaneCollapsed = isFeedPaneCollapsed,
-                        onClick = onToggleFeedPaneCollapse
-                    )
-                })
-                else -> null
-            },
-            trailingActions = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onCloseTopic != null) {
-                        ReaderCloseButton(size = 36.dp, onClick = onCloseTopic)
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("reader_refresh_btn")
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(enabled = !isReaderRefreshing, onClick = onRefreshClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LinDoRefreshActionIcon(
-                            isRefreshing = isReaderRefreshing,
-                            contentDescription = LinDoCommonCopy.REFRESH.text,
-                            size = 18.5.dp,
-                            tint = palette.inkSecondary,
-                            refreshingTint = palette.brandGold,
-                            failed = readerLastRefreshFailed || hasLoadError,
-                            resetKey = topicId
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(2.dp))
-                    ReaderPinTopicButton(
-                        metadata = pinMetadata,
-                        hasLoadedDetail = hasLoadedDetail
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    TonalCircleIconButton(
-                        icon = if (isBookmarked) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
-                        contentDescription = LinDoReaderCopy.BOOKMARK_ACTION.text,
-                        tint = if (isBookmarked) palette.brandGold else palette.inkSecondary,
-                        onClick = onBookmarkClick
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    TonalCircleIconButton(
-                        icon = LinDoIcons.MoreHoriz,
-                        contentDescription = LinDoReaderCopy.MORE_ACTIONS_DESC.text,
-                        tint = if (showTopMoreMenu) palette.brandGold else palette.inkSecondary,
-                        onClick = onToggleMoreMenu
-                    )
-                }
-            }
-        )
-    }
-    secondaryStrips()
-}
 
 @Composable
 internal fun TopicReaderFloatingTopBar(

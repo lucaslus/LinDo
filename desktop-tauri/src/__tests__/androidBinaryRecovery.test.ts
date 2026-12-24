@@ -64,7 +64,7 @@ it.each([
   vi.useFakeTimers();
   let calls = 0;
   start(
-    (url, opts) =>
+    (_url, opts) =>
       new Promise((resolve, reject) => {
         opts.signal.addEventListener("abort", () => reject(Error("timeout")));
         if (++calls === 1 && firstFailure) setTimeout(() => reject(Error("disconnect")), firstFailure);

@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.toAwtImage
@@ -12,6 +14,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 // Exercise the real post avatar at both thumbnail sizes without touching the CDN.
 @OptIn(coil3.annotation.ExperimentalCoilApi::class)

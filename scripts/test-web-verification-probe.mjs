@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const script = readFileSync(new URL('../composeApp/src/androidMain/assets/visible-forum-page.js', import.meta.url), 'utf8');
+const script = readFileSync(new URL('../crates/lindo-core/assets/visible-forum-page.js', import.meta.url), 'utf8');
 
 function observe({origin = 'https://linux.do', title = '', loading = false, challenge = false, forum = false, user} = {}) {
   const document = {

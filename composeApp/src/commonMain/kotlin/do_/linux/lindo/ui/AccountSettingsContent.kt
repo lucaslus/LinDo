@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,8 +20,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.LinDoAuthCopy
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.UserAccountPreferencesSnapshot
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.SmartAvatar
 

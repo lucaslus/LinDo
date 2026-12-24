@@ -10,10 +10,10 @@ import {
   TagVisualSpec,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from '../ui/components/LinDoIcons';
+import { LinDoIcon } from './LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { TieredFontScale, TypographyScalePolicy } from '../ui/TypographyScalePolicy';
-import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 
 @Component
 struct TopicTagBadge {

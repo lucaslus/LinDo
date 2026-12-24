@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.messages.*
+import do_.linux.lindo.ui.reader.*
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import do_.linux.lindo.core.model.PostItemModel
@@ -85,41 +89,35 @@ class NotificationJumpAndSessionExpiryTest {
     }
 
     @Test fun phoneShowsChatDotInNavigationAndMessagesEvenWithNoForumNotifications() {
-        val originalPlatform = isAndroidRuntimeOverrideForTest
-        try {
-            isAndroidRuntimeOverrideForTest = true
-            runDesktopComposeUiTest(width = 390, height = 800) {
-                UserApiKeyAuthManager.onSessionAuthenticated(
-                    AuthenticatedUserProfile(userId = 88, username = "jedilus", displayName = "Jedilus", trustLevel = 3),
-                    rawCookies = "_t=valid_test_session"
-                )
-                UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
-                    when (URI(url).path) {
-                        "/chat/api/me/channels" -> 200 to """{"direct_message_channels":[{"id":7}],"tracking":{"channel_tracking":{"7":{"unread_count":3}}}}"""
-                        "/notifications.json" -> 200 to """{"notifications":[]}"""
-                        "/session/current.json" -> 200 to """{"current_user":{"id":88,"username":"jedilus","unread_notifications":0}}"""
-                        else -> handleHttp(url)
-                    }
+        runDesktopComposeUiTest(width = 390, height = 800) {
+            UserApiKeyAuthManager.onSessionAuthenticated(
+                AuthenticatedUserProfile(userId = 88, username = "jedilus", displayName = "Jedilus", trustLevel = 3),
+                rawCookies = "_t=valid_test_session"
+            )
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                when (URI(url).path) {
+                    "/chat/api/me/channels" -> 200 to """{"direct_message_channels":[{"id":7}],"tracking":{"channel_tracking":{"7":{"unread_count":3}}}}"""
+                    "/notifications.json" -> 200 to """{"notifications":[]}"""
+                    "/session/current.json" -> 200 to """{"current_user":{"id":88,"username":"jedilus","unread_notifications":0}}"""
+                    else -> handleHttp(url)
                 }
-                setContent { LinDoApp(systemAnimationsEnabled = false) }
-                waitUntil(timeoutMillis = 10_000L) {
-                    edt { onAllNodesWithContentDescription("有未读聊天", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-                }
-                edt { onNodeWithText("消息").performClick() }
-                waitUntil(timeoutMillis = 10_000L) {
-                    edt { onAllNodesWithContentDescription("有未读聊天", useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
-                }
-                edt {
-                    onNode(
-                        hasContentDescription("有未读聊天") and
-                            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "3 条未读"),
-                        useUnmergedTree = true
-                    ).assertIsDisplayed()
-                }
-                captureVerificationScreenshot("phone-messages-chat-unread")
             }
-        } finally {
-            isAndroidRuntimeOverrideForTest = originalPlatform
+            setContent { LinDoApp(systemAnimationsEnabled = false) }
+            waitUntil(timeoutMillis = 10_000L) {
+                edt { onAllNodesWithContentDescription("有未读聊天", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithText("消息").performClick() }
+            waitUntil(timeoutMillis = 10_000L) {
+                edt { onAllNodesWithContentDescription("有未读聊天", useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
+            }
+            edt {
+                onNode(
+                    hasContentDescription("有未读聊天") and
+                        SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "3 条未读"),
+                    useUnmergedTree = true
+                ).assertIsDisplayed()
+            }
+            captureVerificationScreenshot("phone-messages-chat-unread")
         }
     }
 
@@ -193,9 +191,12 @@ class NotificationJumpAndSessionExpiryTest {
                     onDetailUpdated = { details.value = it }, onInspectBadge = {}, onInspectUser = {}, onRequestLogin = {})
             }
             edt { onNodeWithText("1 / 30001 楼").performClick() }
-            edt { onNodeWithContentDescription("输入楼号").performClick() }
-            edt { onNodeWithContentDescription("楼号").performTextReplacement("28124") }
-            edt { onNodeWithText("前往").performClick() }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("vertical_floor_nav_input").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("vertical_floor_nav_input").performClick() }
+            edt { onNodeWithTag("vertical_floor_nav_input").performTextReplacement("28124") }
+            edt { onNodeWithTag("vertical_floor_nav_go_btn").performClick() }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithText("远处的可见回复", substring = true).fetchSemanticsNodes().isNotEmpty() }
             }

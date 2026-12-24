@@ -5,19 +5,12 @@
 // Log tag:        [cf.verify_start]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.cf
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.network.*
+import do_.linux.lindo.core.policy.*
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import io.ktor.client.request.get
-import io.ktor.client.request.header
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonPrimitive
-
-/**
- * RFC 6265bis 4-元组 Cookie 实体 (`name`, `domain`, `path`, `hostOnly`)
- */
 
 internal object AndroidVerificationEnginePolicy {
     const val DEFAULT_FORUM_URL: String = "https://linux.do/"

@@ -1,6 +1,6 @@
 // @contract
 // Owned state:    none (scroll physics constants & AppStorage key definitions)
-// Inputs/Events:  imported by lists, reader, and state/AppState facade
+// Inputs/Events:  imported by lists, reader, and ui/layout/LayoutMetrics
 // Forbidden:      removing EntryAbility system AppStorage keys
 // Log tag:        [harmony.scroll_physics]
 // Targeted test:  bash scripts/run_harmony_tests.sh --local

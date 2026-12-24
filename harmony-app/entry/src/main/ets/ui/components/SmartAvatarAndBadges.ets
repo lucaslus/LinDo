@@ -3,7 +3,7 @@ import { formatRelativeTime, GrantedBadgeItem, stripHtmlToPlainText } from '../.
 import { LinuxDoSiteRules } from '../../core/site/LinuxDoSiteRules';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../../core/theme/LinDoPalette';
 import { EchImage } from '../../components/EchImage';
-import { LinDoIcon } from './LinDoIcons';
+import { LinDoIcon } from '../../components/LinDoIcon';
 
 export { SmartAvatar } from '../../components/SmartAvatar';
 

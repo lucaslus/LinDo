@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +16,7 @@ import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.model.PostItemModel
 import javax.swing.SwingUtilities
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 @OptIn(ExperimentalTestApi::class)
 class ComposerFormValidationTest {

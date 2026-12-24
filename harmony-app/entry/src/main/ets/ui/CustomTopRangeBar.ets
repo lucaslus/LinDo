@@ -5,7 +5,7 @@
  * - 仅在用户显式点击「应用」按钮时校验并触发 `onApply`。
  */
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 export type CustomTopOrderKey = 'likes' | 'views' | 'posts';
 

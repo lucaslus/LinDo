@@ -1777,3 +1777,331 @@ fn bdd_read_only_classification_bg_502_no_double_retry_timings_and_host_gen_serd
     assert!(!ai_err.retryable);
     assert!(ai_err.message_zh.contains("暂未确认"));
 }
+
+#[test]
+fn bdd_m2_typed_discourse_dtos_eliminate_raw_root_and_site_request_bypasses() {
+    use lindo_core::discourse::types::HttpResponseInput;
+
+    // 1. `fetch_current_session`: returns typed currentUser on 200 and authenticated=false on 404
+    let sess_ok = run_sans_io_script(
+        "bdd_m2",
+        "fetch_current_session",
+        json!({}),
+        |req| {
+            assert!(req.url.ends_with("/session/current.json"));
+            assert!(req.is_background);
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "current_user": {
+                        "id": 77,
+                        "username": "alice",
+                        "name": "Alice",
+                        "avatar_template": "/user_avatar/linux.do/alice/{size}/1.png",
+                        "trust_level": 3,
+                        "can_use_templates": true,
+                        "unread_notifications": 4,
+                        "unread_private_messages": 1
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(sess_ok["authenticated"], true);
+    assert_eq!(sess_ok["currentUser"]["username"], "alice");
+    assert_eq!(sess_ok["currentUser"]["unreadNotifications"], 4);
+
+    let sess_404 = run_sans_io_script("bdd_m2", "fetch_current_session", json!({}), |_| {
+        HttpResponseInput {
+            status: 404,
+            body: String::new(),
+            ..Default::default()
+        }
+    })
+    .unwrap();
+    assert_eq!(sess_404["authenticated"], false);
+    assert!(sess_404["currentUser"].is_null());
+
+    // Ambiguous non-2xx (403/408) or malformed 200 payload MUST return Error (never false logout!)
+    for bad_resp in [
+        HttpResponseInput { status: 403, body: "forbidden".to_string(), ..Default::default() },
+        HttpResponseInput { status: 408, body: String::new(), ..Default::default() },
+        HttpResponseInput { status: 200, body: "<html>proxy error</html>".to_string(), ..Default::default() },
+        HttpResponseInput { status: 200, body: json!({ "unexpected": true }).to_string(), ..Default::default() },
+        HttpResponseInput { status: 200, body: json!({ "current_user": "malformed_string" }).to_string(), ..Default::default() },
+    ] {
+        let err = run_sans_io_script("bdd_m2", "fetch_current_session", json!({}), |_| bad_resp.clone())
+            .expect_err("ambiguous session response must never emit authenticated=false");
+        assert!(!err.is_unauthenticated);
+    }
+    // Explicit Discourse guest JSON (`{"current_user": null}`) cleanly reports authenticated=false
+    let sess_guest = run_sans_io_script("bdd_m2", "fetch_current_session", json!({}), |_| {
+        HttpResponseInput {
+            status: 200,
+            body: json!({ "current_user": null }).to_string(),
+            ..Default::default()
+        }
+    })
+    .unwrap();
+    assert_eq!(sess_guest["authenticated"], false);
+    assert!(sess_guest["currentUser"].is_null());
+
+    // 2. `fetch_site_enabled_reactions`: parses preloaded HTML data-preloaded script & attribute
+    let html_attr = r#"<html><body><div id="data-preloaded" data-preloaded="{&quot;siteSettings&quot;:&quot;{\&quot;discourse_reactions_reaction_for_like\&quot;:\&quot;heart\&quot;,\&quot;discourse_reactions_enabled_reactions\&quot;:\&quot;+1|laughing|heart|tieba_087\&quot;}&quot;}"></div></body></html>"#;
+    let react_out = run_sans_io_script("bdd_m2", "fetch_site_enabled_reactions", json!({}), |_| {
+        HttpResponseInput {
+            status: 200,
+            body: html_attr.to_string(),
+            ..Default::default()
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        react_out["reactions"],
+        json!(["heart", "+1", "laughing", "tieba_087"])
+    );
+
+    // 3. `fetch_direct_link_preview`: parses background /t/{id}/{floor}.json into typed preview
+    let preview_out = run_sans_io_script(
+        "bdd_m2",
+        "fetch_direct_link_preview",
+        json!({ "topicId": 555, "postNumber": 3 }),
+        |req| {
+            assert!(req.url.ends_with("/t/555/3.json"));
+            assert!(req.is_background);
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "title": "Hello &amp; World",
+                    "posts_count": 9,
+                    "last_read_post_number": 2,
+                    "post_stream": {
+                        "posts": [
+                            { "post_number": 3, "username": "bob", "cooked": "<p>Floor <b>three</b></p>", "like_count": 5 }
+                        ]
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(preview_out["preview"]["title"], "Hello & World");
+    assert_eq!(preview_out["preview"]["postNumber"], 3);
+    assert_eq!(preview_out["preview"]["likeCount"], 5);
+    assert_eq!(preview_out["preview"]["visited"], true);
+
+    // 4. `poll_message_bus`: sends POST with X-Silence-Logger + channels form and returns messages array
+    // Must NEVER be classified as read-only (POST long-poll must not trigger read-only auto-retry)
+    assert!(!lindo_core::discourse::is_read_only_op("poll_message_bus", &json!({})));
+    let bus_out = run_sans_io_script(
+        "bdd_m2",
+        "poll_message_bus",
+        json!({ "clientId": "abc123", "channels": { "/topic/555": 10 } }),
+        |req| {
+            assert_eq!(req.method, "POST");
+            assert!(req.url.contains("/message-bus/abc123/poll?dlp=t"));
+            assert!(req.is_background);
+            assert_eq!(req.form.as_ref().unwrap().get("/topic/555").map(String::as_str), Some("10"));
+            HttpResponseInput {
+                status: 200,
+                body: json!([{ "channel": "/topic/555", "message_id": 11, "data": { "type": "created" } }]).to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(bus_out["messages"].as_array().unwrap().len(), 1);
+    let bus_bad = run_sans_io_script(
+        "bdd_m2",
+        "poll_message_bus",
+        json!({ "clientId": "abc123", "channels": { "/topic/555": 10 } }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: "<html>not-json</html>".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect_err("malformed 200 MessageBus body must return error instead of silent empty array");
+    assert_eq!(bus_bad.code, "invalid_payload");
+
+    // 5. `fetch_nested_topic_tree`: handles flat fallback with typed meta + posts (no rawRoot!)
+    let flat_tree = run_sans_io_script(
+        "bdd_m2",
+        "fetch_nested_topic_tree",
+        json!({ "topicId": 777 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "title": "Flat Topic",
+                "posts_count": 2,
+                "highest_post_number": 2,
+                "last_read_post_number": 1,
+                "valid_reactions": ["heart", "+1"],
+                "post_stream": {
+                    "stream": [101, 102],
+                    "posts": [
+                        { "id": 101, "post_number": 1, "username": "op", "cooked": "<p>OP</p>" },
+                        { "id": 102, "post_number": 2, "username": "replier", "cooked": "<p>Reply</p>" }
+                    ]
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(flat_tree["kind"], "flat");
+    assert!(flat_tree.get("rawRoot").is_none());
+    assert_eq!(flat_tree["meta"]["title"], "Flat Topic");
+    assert_eq!(flat_tree["meta"]["lastReadPostNumber"], 1);
+    assert_eq!(flat_tree["opPost"]["postNumber"], 1);
+    assert_eq!(flat_tree["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(flat_tree["streamIds"], json!([101, 102]));
+
+    // 6. `fetch_user_actions` & `fetch_user_bookmarks`: emit typed HTML/metadata fields without rawActions/rawBookmarks
+    let actions = run_sans_io_script(
+        "bdd_m2",
+        "fetch_user_actions",
+        json!({ "username": "alice", "filter": "5" }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user_actions": [{
+                    "topic_id": 12,
+                    "post_number": 3,
+                    "post_id": 345,
+                    "title": "Topic 12",
+                    "excerpt": "<p>Hello <b>world</b></p>",
+                    "action_type": 5
+                }]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(actions.get("rawActions").is_none());
+    assert_eq!(actions["items"][0]["excerptHtml"], "<p>Hello <b>world</b></p>");
+
+    let bookmarks = run_sans_io_script(
+        "bdd_m2",
+        "fetch_user_bookmarks",
+        json!({ "username": "alice" }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user_bookmark_list": {
+                    "bookmarks": [{
+                        "id": 9,
+                        "topic_id": 12,
+                        "bookmarkable_id": 345,
+                        "bookmarkable_type": "Post",
+                        "linked_post_number": 4,
+                        "title": "BM",
+                        "fancy_title": "BM Fancy",
+                        "updated_at": "2026-01-02T00:00:00Z",
+                        "excerpt": "<em>note</em>"
+                    }]
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(bookmarks.get("rawBookmarks").is_none());
+    assert_eq!(bookmarks["bookmarks"][0]["updatedAt"], "2026-01-02T00:00:00Z");
+    assert_eq!(bookmarks["bookmarks"][0]["linkedPostNumber"], 4);
+    assert_eq!(bookmarks["bookmarks"][0]["excerptHtml"], "<em>note</em>");
+
+    // 7. `fetch_chat_channels` & `fetch_chat_history`: emit typed DTOs cleanly
+    let ch = run_sans_io_script("bdd_m2", "fetch_chat_channels", json!({}), |_| {
+        HttpResponseInput {
+            status: 200,
+            body: json!({
+                "direct_message_channels": [{
+                    "id": 8,
+                    "title": "",
+                    "chatable": { "users": [{ "id": 1, "username": "me" }, { "id": 2, "username": "peer", "avatar_template": "/user_avatar/linux.do/peer/{size}/1.png" }] },
+                    "current_user_membership": { "muted": false, "last_read_message_id": 50 },
+                    "last_message": { "id": 55, "message": "hi there", "created_at": "2026-01-01T00:00:00Z" }
+                }],
+                "public_channels": [],
+                "tracking": { "channel_tracking": { "8": { "unread_count": 2, "watched_threads_unread_count": 0 } } }
+            })
+            .to_string(),
+            ..Default::default()
+        }
+    })
+    .unwrap();
+    assert_eq!(ch["directMessageChannels"][0]["id"], 8);
+    assert_eq!(ch["channelTracking"]["8"]["unreadCount"], 2);
+
+    let hist = run_sans_io_script(
+        "bdd_m2",
+        "fetch_chat_history",
+        json!({ "channelId": 8 }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "messages": [
+                    {
+                        "id": 10,
+                        "chat_channel_id": 8,
+                        "message": "hello",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "user": { "username": "peer" },
+                        "uploads": [
+                            { "id": 1, "url": "你好世界测试.png", "original_filename": "utf8.png" },
+                            { "id": 2, "url": "UPLOAD://abc123.png", "original_filename": "ok.png" }
+                        ]
+                    },
+                    { "id": 11, "chat_channel_id": 8, "message": "deleted", "deleted_at": "2026-01-01T00:01:00Z", "user": { "username": "peer" } }
+                ]
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(hist["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(hist["messages"][0]["author"], "peer");
+    assert_eq!(
+        hist["messages"][0]["attachments"][0]["url"],
+        "https://linux.do/uploads/short-url/abc123.png"
+    );
+
+    // 8. `fetch_posts_by_ids`: missing `post_stream.posts` MUST fail with `invalid_payload`
+    //    so callers never mistake malformed 200 JSON for deleted posts and drop valid stream IDs;
+    //    explicit empty `post_stream.posts: []` still succeeds with empty list.
+    let malformed_posts = run_sans_io_script(
+        "bdd_m2",
+        "fetch_posts_by_ids",
+        json!({ "topicId": 875, "postIds": [2, 3] }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: r#"{"post_stream":{}}"#.to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(malformed_posts.code, "invalid_payload");
+
+    let explicit_empty_posts = run_sans_io_script(
+        "bdd_m2",
+        "fetch_posts_by_ids",
+        json!({ "topicId": 875, "postIds": [2, 3] }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: r#"{"post_stream":{"posts":[]}}"#.to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit_empty_posts["posts"].as_array().unwrap().len(), 0);
+}

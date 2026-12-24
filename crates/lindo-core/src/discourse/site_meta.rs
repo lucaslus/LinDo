@@ -18,6 +18,9 @@ pub fn step_site_meta(
         "fetch_forum_templates" => step_fetch_forum_templates(http),
         "fetch_site_emojis" => step_fetch_site_emojis(params, http),
         "fetch_community_about" => step_fetch_community_about(params, http),
+        "fetch_current_session" => step_fetch_current_session(params, http),
+        "fetch_site_enabled_reactions" => step_fetch_site_enabled_reactions(http),
+        "poll_message_bus" => step_poll_message_bus(params, http),
         _ => DiscourseStepOutput::Error {
             error: DiscourseError::invalid_params(format!("unknown site_meta op: {op}")),
         },
@@ -577,5 +580,322 @@ fn step_fetch_community_about(
             "admins": admins,
             "moderators": moderators,
         }),
+    }
+}
+
+fn step_fetch_current_session(
+    params: &Value,
+    http: Option<&HttpResponseInput>,
+) -> DiscourseStepOutput {
+    let background = params
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let Some(resp) = http else {
+        return DiscourseStepOutput::Http {
+            request: HttpRequestSpec::get(
+                format!("{LINUX_DO_ORIGIN}/session/current.json"),
+                "fetch_current_session",
+            )
+            .with_background(background),
+            next_state: json!({ "stage": "done" }),
+        };
+    };
+    if resp.is_challenge || resp.status == 429 || resp.status >= 500 {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::from_http(
+                resp.status,
+                &resp.body,
+                resp.is_challenge,
+                false,
+                "会话检查暂缓",
+            ),
+        };
+    }
+    let unauth = resp.is_unauthenticated
+        || resp.status == 401
+        || resp.status == 404
+        || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
+    if unauth {
+        return DiscourseStepOutput::Done {
+            data: json!({
+                "authenticated": false,
+                "currentUser": Value::Null,
+            }),
+        };
+    }
+    if !(200..300).contains(&resp.status) {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::from_http(
+                resp.status,
+                &resp.body,
+                false,
+                false,
+                "会话状态响应异常",
+            ),
+        };
+    }
+    let Ok(root) = serde_json::from_str::<Value>(resp.body.trim()) else {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_payload("会话状态返回了非预期格式"),
+        };
+    };
+    let Some(root_obj) = root.as_object() else {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_payload("会话状态返回了非对象负载"),
+        };
+    };
+    let Some(cu_val) = root_obj.get("current_user") else {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_payload("会话状态缺少 current_user 字段"),
+        };
+    };
+    if cu_val.is_null() {
+        return DiscourseStepOutput::Done {
+            data: json!({
+                "authenticated": false,
+                "currentUser": Value::Null,
+            }),
+        };
+    }
+    let Some(cu) = cu_val.as_object() else {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_payload("会话状态 current_user 字段类型异常"),
+        };
+    };
+    let username = cu
+        .get("username")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if username.is_empty() {
+        return DiscourseStepOutput::Done {
+            data: json!({
+                "authenticated": false,
+                "currentUser": Value::Null,
+            }),
+        };
+    }
+    DiscourseStepOutput::Done {
+        data: json!({
+            "authenticated": true,
+            "currentUser": {
+                "id": cu.get("id").and_then(Value::as_i64).unwrap_or(0),
+                "username": username,
+                "name": cu.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(username),
+                "avatarTemplate": cu.get("avatar_template").and_then(Value::as_str).unwrap_or_default(),
+                "animatedAvatar": cu.get("animated_avatar").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
+                "trustLevel": cu.get("trust_level").and_then(Value::as_i64).unwrap_or(1),
+                "canUseTemplates": cu.get("can_use_templates").and_then(Value::as_bool),
+                "title": cu.get("title").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
+                "admin": cu.get("admin").and_then(Value::as_bool).unwrap_or(false),
+                "moderator": cu.get("moderator").and_then(Value::as_bool).unwrap_or(false),
+                "unreadNotifications": cu.get("unread_notifications").and_then(Value::as_i64),
+                "unreadHighPriorityNotifications": cu.get("unread_high_priority_notifications").and_then(Value::as_i64),
+                "unreadPrivateMessages": cu.get("unread_private_messages").and_then(Value::as_i64),
+                "allUnreadNotificationsCount": cu.get("all_unread_notifications_count").and_then(Value::as_i64),
+                "seenNotificationId": cu.get("seen_notification_id").and_then(Value::as_i64),
+            },
+        }),
+    }
+}
+
+fn decode_basic_html_entities(raw: &str) -> String {
+    raw.replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&#x22;", "\"")
+        .replace("&#X22;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#X27;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn parse_json_object_maybe_string(raw: Option<&Value>) -> Option<Value> {
+    match raw? {
+        Value::Object(_) => raw.cloned(),
+        Value::String(s) if !s.trim().is_empty() => {
+            serde_json::from_str::<Value>(s.trim()).ok().filter(Value::is_object)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_enabled_reactions_from_preloaded_html(html: &str) -> Option<Vec<String>> {
+    if !html.contains("data-preloaded") {
+        return None;
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut preloaded_raw: Option<String> = None;
+
+    // 1) `<script ... id="data-preloaded" ...>...</script>`
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find("<script") {
+        let tag_start = search_from + rel;
+        let Some(tag_end_rel) = lower[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + tag_end_rel;
+        let open_tag = &lower[tag_start..tag_end];
+        if open_tag.contains("id=\"data-preloaded\"") || open_tag.contains("id='data-preloaded'") {
+            if let Some(close_rel) = lower[tag_end + 1..].find("</script>") {
+                let inner = html[tag_end + 1..tag_end + 1 + close_rel].trim();
+                if !inner.is_empty() {
+                    preloaded_raw = Some(inner.to_string());
+                    break;
+                }
+            }
+        }
+        search_from = tag_end + 1;
+    }
+
+    // 2) `data-preloaded="..."` or `data-preloaded='...'` attribute
+    if preloaded_raw.is_none() {
+        let mut attr_from = 0usize;
+        while let Some(rel) = lower[attr_from..].find("data-preloaded=") {
+            let val_start = attr_from + rel + "data-preloaded=".len();
+            let bytes = html.as_bytes();
+            if val_start < bytes.len() && (bytes[val_start] == b'"' || bytes[val_start] == b'\'') {
+                let quote = bytes[val_start] as char;
+                if let Some(end_rel) = html[val_start + 1..].find(quote) {
+                    let encoded = &html[val_start + 1..val_start + 1 + end_rel];
+                    if !encoded.is_empty() {
+                        preloaded_raw = Some(decode_basic_html_entities(encoded));
+                        break;
+                    }
+                }
+            }
+            attr_from = val_start;
+        }
+    }
+
+    let raw_json = preloaded_raw?;
+    let preloaded = serde_json::from_str::<Value>(raw_json.trim()).ok()?;
+    let site_settings = parse_json_object_maybe_string(preloaded.get("siteSettings"))?;
+    let raw_enabled = site_settings
+        .get("discourse_reactions_enabled_reactions")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let raw_like = site_settings
+        .get("discourse_reactions_reaction_for_like")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_matches(':'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("heart");
+
+    let mut ordered: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |id: &str| {
+        let clean = id.trim().trim_matches(':');
+        if clean.is_empty() {
+            return;
+        }
+        let key = clean.to_ascii_lowercase();
+        if seen.insert(key) {
+            ordered.push(clean.to_string());
+        }
+    };
+    push(raw_like);
+    for part in raw_enabled.split('|') {
+        push(part);
+    }
+    (!ordered.is_empty()).then_some(ordered)
+}
+
+fn step_fetch_site_enabled_reactions(http: Option<&HttpResponseInput>) -> DiscourseStepOutput {
+    let Some(resp) = http else {
+        return DiscourseStepOutput::Http {
+            request: HttpRequestSpec::get(
+                format!("{LINUX_DO_ORIGIN}/"),
+                "fetch_site_enabled_reactions",
+            )
+            .with_background(true)
+            .with_header("Accept", "text/html,application/xhtml+xml"),
+            next_state: json!({ "stage": "done" }),
+        };
+    };
+    let unauth = resp.is_unauthenticated
+        || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
+    if resp.is_challenge || unauth || !(200..300).contains(&resp.status) {
+        return DiscourseStepOutput::Done {
+            data: json!({ "reactions": Value::Null }),
+        };
+    }
+    let reactions = parse_enabled_reactions_from_preloaded_html(&resp.body);
+    DiscourseStepOutput::Done {
+        data: json!({ "reactions": reactions }),
+    }
+}
+
+fn step_poll_message_bus(
+    params: &Value,
+    http: Option<&HttpResponseInput>,
+) -> DiscourseStepOutput {
+    let client_id = params
+        .get("clientId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if client_id.is_empty() {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::invalid_params("缺少 MessageBus clientId"),
+        };
+    }
+    let Some(resp) = http else {
+        let mut form: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(obj) = params.get("channels").and_then(Value::as_object) {
+            for (ch, cursor) in obj {
+                let val = match cursor {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                form.insert(ch.clone(), val);
+            }
+        }
+        let encoded_id = crate::bridge::percent_encode_component(client_id);
+        return DiscourseStepOutput::Http {
+            request: HttpRequestSpec::post_form(
+                format!("{LINUX_DO_ORIGIN}/message-bus/{encoded_id}/poll?dlp=t"),
+                form,
+                "poll_message_bus",
+            )
+            .with_background(true)
+            .with_header("X-Silence-Logger", "true"),
+            next_state: json!({ "stage": "done" }),
+        };
+    };
+    let unauth = resp.is_unauthenticated
+        || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
+    if resp.is_challenge || !(200..300).contains(&resp.status) {
+        return DiscourseStepOutput::Error {
+            error: DiscourseError::from_http(
+                resp.status,
+                &resp.body,
+                resp.is_challenge,
+                unauth,
+                "MessageBus 轮询失败",
+            ),
+        };
+    }
+    let trimmed_body = resp.body.trim();
+    let messages = if trimmed_body.is_empty() {
+        json!([])
+    } else {
+        match serde_json::from_str::<Value>(trimmed_body) {
+            Ok(v) if v.is_array() => v,
+            _ => {
+                return DiscourseStepOutput::Error {
+                    error: DiscourseError::invalid_payload("MessageBus 响应非有效数组"),
+                };
+            }
+        }
+    };
+    DiscourseStepOutput::Done {
+        data: json!({ "messages": messages }),
     }
 }

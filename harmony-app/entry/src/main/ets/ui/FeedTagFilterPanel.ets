@@ -4,7 +4,7 @@ import { SearchTagItem, TopicSummary } from '../core/model/LinuxDoModels';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient, TagChoices } from '../core/network/DiscourseClient';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, resolveOfficialTagVisual, TagVisualSpec, withHexAlpha } from '../core/theme/LinDoPalette';
-import { LinDoIcon } from './components/LinDoIcons';
+import { LinDoIcon } from '../components/LinDoIcon';
 
 const CURATED: string[] = ['人工智能', 'OpenAI', 'Claude', 'Docker', 'Linux', '开源项目',
   'Cursor', 'DeepSeek', 'VPS', '自建服务', '纯水', '福利', '抽奖'];

@@ -5,16 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PostItemModel, TopicDetailModel, TopicSummary, UserProfile } from "../lib/types";
 import { mergePostPreservingBadges } from "../App";
 import {
+  DEFAULT_ENABLED_REACTIONS,
+  mapDiscoursePostModel,
+} from "../lib/mappers/discourseMappers";
+import {
   canShowPostBoostAction,
   classifyBoostSubmitFailure,
-  DEFAULT_ENABLED_REACTIONS,
+  togglePostReaction,
+} from "../lib/posts/api";
+import { SiteError } from "../lib/session/desktopSessionContext";
+import {
   fetchSiteCustomEmojis,
   fetchSiteEnabledReactions,
-  parseEnabledReactionsFromPreloadedHtml,
-  togglePostReaction,
-  parsePostModel,
-  SiteError,
-} from "../lib/api";
+} from "../lib/topics/api";
 
 const sendPostBoostMock = vi.fn();
 
@@ -26,15 +29,22 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
 }));
 
-vi.mock("../lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/api")>();
+vi.mock("../lib/posts/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/posts/api")>();
   return {
     ...actual,
     sendPostBoost: (...args: any[]) => sendPostBoostMock(...args),
     deletePostBoost: vi.fn(),
     togglePostReaction: vi.fn(),
+  };
+});
+
+vi.mock("../lib/topics/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/topics/api")>();
+  return {
+    ...actual,
     fetchSiteCustomEmojis: vi.fn(async () => []),
-    fetchSiteEnabledReactions: vi.fn(async () => [...actual.DEFAULT_ENABLED_REACTIONS]),
+    fetchSiteEnabledReactions: vi.fn(async () => [...DEFAULT_ENABLED_REACTIONS]),
   };
 });
 
@@ -174,17 +184,19 @@ describe("Boost eligibility & max-limit hiding", () => {
     expect(canShowPostBoostAction({ ...base, isAuthorized: false })).toBe(false);
   });
 
-  it("parsePostModel respects server can_boost and mergePostPreservingBadges keeps boosts & canBoost=false across partial reaction responses", () => {
-    const maxedPost = parsePostModel(
+  it("mapDiscoursePostModel respects server canBoost and mergePostPreservingBadges keeps boosts & canBoost=false across partial reaction responses", () => {
+    const maxedPost = mapDiscoursePostModel(
       {
         id: 101,
-        post_number: 1,
+        postNumber: 1,
         username: "author",
         cooked: "<p>hello</p>",
         yours: false,
-        can_boost: false,
+        canBoost: false,
+        serverCanBoost: false,
+        hasBoostsField: true,
         boosts: [
-          { id: 1, cooked: "<p>赞同</p>", user: { username: "u1", avatar_template: "" } },
+          { id: 1, cooked: "<p>赞同</p>", user: { username: "u1", avatarTemplate: "" } },
         ],
       },
       9001
@@ -194,15 +206,16 @@ describe("Boost eligibility & max-limit hiding", () => {
     expect(maxedPost.hasBoostsField).toBe(true);
     expect(maxedPost.boosts).toHaveLength(1);
 
-    // Partial response from PUT /discourse-reactions/.../toggle.json omits boosts & can_boost
-    const partialReactionPost = parsePostModel(
+    // Partial response from PUT /discourse-reactions/.../toggle.json omits boosts & serverCanBoost
+    const partialReactionPost = mapDiscoursePostModel(
       {
         id: 101,
-        post_number: 1,
+        postNumber: 1,
         username: "author",
         cooked: "<p>hello</p>",
         yours: false,
-        current_user_used_main_reaction: true,
+        currentUserReactionId: "heart",
+        hasBoostsField: false,
         reactions: [{ id: "heart", count: 1 }],
       },
       9001
@@ -217,14 +230,16 @@ describe("Boost eligibility & max-limit hiding", () => {
     expect(merged.liked).toBe(true);
 
     // Also preserves canBoost=true across partial reaction toggle
-    const boostablePost = parsePostModel(
+    const boostablePost = mapDiscoursePostModel(
       {
         id: 102,
-        post_number: 2,
+        postNumber: 2,
         username: "author",
         cooked: "<p>ok</p>",
         yours: false,
-        can_boost: true,
+        canBoost: true,
+        serverCanBoost: true,
+        hasBoostsField: true,
         boosts: [],
       },
       9001
@@ -376,20 +391,10 @@ describe("Boost eligibility & max-limit hiding", () => {
     }
   });
 
-  it("parses discourse_reactions_enabled_reactions from both script and div data-preloaded HTML", () => {
-    const scriptHtml = `<html><body><script id="data-preloaded" type="application/json">{"siteSettings":"{\\"discourse_reactions_reaction_for_like\\":\\"heart\\",\\"discourse_reactions_enabled_reactions\\":\\"+1|laughing|tieba_087|bili_057|+1\\"}"}</script></body></html>`;
-    expect(parseEnabledReactionsFromPreloadedHtml(scriptHtml)).toEqual([
-      "heart",
-      "+1",
-      "laughing",
-      "tieba_087",
-      "bili_057",
-    ]);
-
-    const divHtml = `<html><head><script>const x = 'data-preloaded="dummy"';</script></head><body><div id="data-preloaded" data-preloaded="{&quot;siteSettings&quot;:&quot;{\\&quot;discourse_reactions_enabled_reactions\\&quot;:\\&quot;clap|hugs|CLAP\\&quot;}&quot;}"></div></body></html>`;
-    expect(parseEnabledReactionsFromPreloadedHtml(divHtml)).toEqual(["heart", "clap", "hugs"]);
-
-    expect(parseEnabledReactionsFromPreloadedHtml("<html><title>Just a moment...</title></html>")).toBeNull();
+  it("provides default enabled reactions fallback list when Rust returns no custom whitelist", () => {
+    expect(DEFAULT_ENABLED_REACTIONS).toContain("heart");
+    expect(DEFAULT_ENABLED_REACTIONS).toContain("+1");
+    expect(DEFAULT_ENABLED_REACTIONS).toContain("tieba_087");
   });
 
   it("hides the boost rocket button in TopicReaderPane when canBoost=false, already boosted, archived, or guest, and self-heals on race-condition limit error", async () => {

@@ -42,6 +42,8 @@ export class PreferencesStore {
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
   private static readonly KEY_BOOKMARK_TAGS_PREFIX: string = 'lindo_bookmark_tags_';
   private static readonly KEY_LAST_VIEWED_FLOORS: string = 'topic_last_viewed_floors';
+  private static readonly KEY_CHAT_READ_LEDGER: string = 'chat_read_ledger_v1';
+  private static readonly KEY_NOTIF_READ_LEDGER: string = 'notif_read_ledger_v1';
   private static readonly KEY_NAV_ORDER: string = 'nav_order_v1';
   private static readonly KEY_DISCOVER_SECTION_ORDER: string = 'discover_section_order_v1';
   private static readonly KEY_ENABLED_REACTIONS: string = 'enabled_reactions_v1';
@@ -321,6 +323,48 @@ export class PreferencesStore {
       PreferenceBackend.deleteSyncAndFlush(PreferencesStore.KEY_LAST_VIEWED_FLOORS);
     } else {
       PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_LAST_VIEWED_FLOORS, clean);
+    }
+  }
+
+  static loadChatReadLedger(): string {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return '';
+    }
+    try {
+      return (p.getSync(PreferencesStore.KEY_CHAT_READ_LEDGER, '') as string).trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  static saveChatReadLedger(encoded: string): void {
+    const clean: string = encoded.trim();
+    if (clean.length === 0) {
+      PreferenceBackend.deleteSyncAndFlush(PreferencesStore.KEY_CHAT_READ_LEDGER);
+    } else {
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_CHAT_READ_LEDGER, clean);
+    }
+  }
+
+  static loadNotificationReadLedger(): string {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return '';
+    }
+    try {
+      return (p.getSync(PreferencesStore.KEY_NOTIF_READ_LEDGER, '') as string).trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  static saveNotificationReadLedger(encoded: string): void {
+    const clean: string = encoded.trim();
+    if (clean.length === 0) {
+      PreferenceBackend.deleteSyncAndFlush(PreferencesStore.KEY_NOTIF_READ_LEDGER);
+    } else {
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_NOTIF_READ_LEDGER, clean);
     }
   }
 

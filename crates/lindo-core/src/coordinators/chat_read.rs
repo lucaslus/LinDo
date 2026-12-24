@@ -7,8 +7,7 @@
 
 use super::bounded_collections::BoundedOrderedMap;
 use crate::sync::SafeMutex as Mutex;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde::Deserialize;
 use std::sync::OnceLock;
 
 const CHAT_FORMAT_VERSION: &str = "v1";

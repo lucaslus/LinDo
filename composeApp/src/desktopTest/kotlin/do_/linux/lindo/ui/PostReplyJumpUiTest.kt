@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -14,11 +17,11 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.swing.SwingUtilities
@@ -85,8 +88,6 @@ class PostReplyJumpUiTest {
             LinuxDoRepository.clearChallengeCooldown()
             LinuxDoRepository.clearTransientRateLimit()
             do_.linux.lindo.core.network.NetworkPolicyEngine.resetForTesting()
-            do_.linux.lindo.core.network.DesktopNetworkPolicy.enabled = false
-            do_.linux.lindo.core.network.DesktopNetworkPolicy.verifying = false
             do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidEnabled = false
             do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying = false
             ScreenTrackEngine.resetSessionState()
@@ -399,12 +400,12 @@ class PostReplyJumpUiTest {
             }
 
             waitUntil(timeoutMillis = 5_000L) {
-                edt { onAllNodesWithText("回复话题").fetchSemanticsNodes().isNotEmpty() }
+                edt { onAllNodesWithContentDescription("回复话题").fetchSemanticsNodes().isNotEmpty() }
             }
             // Confirm #15 is currently off-screen at the bottom before replying
             edt { onAllNodesWithTag("post_floor_card_15").assertCountEquals(0) }
 
-            edt { onNodeWithText("回复话题").performClick() }
+            edt { onNodeWithContentDescription("回复话题").performClick() }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
             }
@@ -511,9 +512,9 @@ class PostReplyJumpUiTest {
             }
 
             waitUntil(timeoutMillis = 5_000L) {
-                edt { onAllNodesWithText("回复话题").fetchSemanticsNodes().isNotEmpty() }
+                edt { onAllNodesWithContentDescription("回复话题").fetchSemanticsNodes().isNotEmpty() }
             }
-            edt { onNodeWithText("回复话题").performClick() }
+            edt { onNodeWithContentDescription("回复话题").performClick() }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
             }
@@ -658,7 +659,7 @@ class PostReplyJumpUiTest {
             }
 
             // Publish a reply as non-OP user "jedilus" while in ONLY_OP filter mode
-            edt { onNodeWithText("回复话题").performClick() }
+            edt { onNodeWithContentDescription("回复话题").performClick() }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
             }
@@ -891,14 +892,10 @@ class PostReplyJumpUiTest {
             }
 
             waitUntil(timeoutMillis = 5_000L) {
-                edt { onAllNodesWithText("/ 272 楼", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                edt { onAllNodesWithContentDescription("直达末楼底部").fetchSemanticsNodes().isNotEmpty() }
             }
-            // Open floor navigator and click "末楼"
-            edt { onNodeWithText("/ 272 楼", substring = true).performClick() }
-            waitUntil(timeoutMillis = 5_000L) {
-                edt { onAllNodesWithText("末楼").fetchSemanticsNodes().isNotEmpty() }
-            }
-            edt { onNodeWithText("末楼").performClick() }
+            // Tap quick jump-to-bottom wing on the Android floating floor capsule
+            edt { onNodeWithContentDescription("直达末楼底部").performClick() }
 
             // Must land on floor #272 and stay there (highlighted, with ZERO middle-gap yank for #69..#88!)
             waitUntil(timeoutMillis = 6_000L) {

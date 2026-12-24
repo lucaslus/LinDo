@@ -42,24 +42,11 @@ object TopicTailRefresh {
         loadedPosts: List<PostItemModel>,
         candidatePostIds: List<Int>,
         batchLimit: Int = 20
-    ): List<Int> {
-        if (do_.linux.lindo.core.NativeLindoCoreBridge.loaded) {
-            return do_.linux.lindo.core.network.LindoDiscourseClient.extractNewTailIds(
-                loadedPostIds = loadedPosts.map { it.id },
-                candidatePostIds = candidatePostIds,
-                batchLimit = batchLimit
-            )
-        }
-        val loadedIds = loadedPosts.mapTo(HashSet()) { it.id }
-        val out = ArrayList<Int>()
-        val seen = HashSet<Int>()
-        for (id in candidatePostIds) {
-            if (id <= 0 || id in loadedIds || !seen.add(id)) continue
-            out.add(id)
-            if (out.size >= batchLimit) break
-        }
-        return out
-    }
+    ): List<Int> = do_.linux.lindo.core.network.LindoDiscourseClient.extractNewTailIds(
+        loadedPostIds = loadedPosts.map { it.id },
+        candidatePostIds = candidatePostIds,
+        batchLimit = batchLimit
+    )
 
     fun merge(
         prevDetail: TopicDetailModel,

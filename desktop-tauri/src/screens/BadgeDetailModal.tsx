@@ -10,11 +10,7 @@ import React,{ useEffect, useState } from "react";
 import {
 LinDoIcons
 } from "../components/LinDoIcons";
-import {
-fetchBadgeDetailById,
-refreshCurrentUserSession,
-updateUserProfileInfo
-} from "../lib/api";
+import { fetchBadgeDetailById, refreshCurrentUserSession, updateUserProfileInfo } from "../lib/topics/api";
 import {
 badgeTierMeta,
 formatCompactCount

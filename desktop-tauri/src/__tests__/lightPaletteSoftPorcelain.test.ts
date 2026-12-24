@@ -38,13 +38,9 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     expect(document.documentElement.style.colorScheme).toBe("light");
 
     expect(readVar("--canvas")).toBe("#F4F6F8");
-    expect(readVar("--grouped-canvas")).toBe("#F4F6F8");
     expect(readVar("--card-surface")).toBe("#F8F9FB");
     expect(readVar("--feed-surface")).toBe("#ECEEF2");
     expect(readVar("--selected-card-bg")).toBe("#FAFBFD");
-    expect(readVar("--selected-card-border")).toBe(
-      "color-mix(in srgb, #9A3412 22%, rgba(15, 23, 42, 0.08))"
-    );
     expect(readVar("--subtle-surface")).toBe("#E5E7EB");
     expect(readVar("--nav-bar-surface")).toBe("#E5E7EB");
     expect(readVar("--tonal-pill")).toBe("#DFE1E5");
@@ -74,7 +70,6 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
       "--selected-card-bg",
       "--card-surface",
       "--canvas",
-      "--grouped-canvas",
       "--feed-surface",
       "--subtle-surface",
       "--nav-bar-surface",
@@ -163,7 +158,6 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe("dark");
     expect(readVar("--canvas")).toBe("#161A23");
-    expect(readVar("--grouped-canvas")).toBe("#161A23");
     expect(readVar("--card-surface")).toBe("#161A23");
     expect(readVar("--feed-surface")).toBe("#11141B");
     expect(readVar("--selected-card-bg")).toBe("#1C212E");

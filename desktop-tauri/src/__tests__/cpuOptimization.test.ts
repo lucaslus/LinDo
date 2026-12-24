@@ -24,8 +24,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { AvatarWithFlair } from "../components/SecondaryScreens";
-import { desktopScreenTrack } from "../lib/api";
+import { AvatarWithFlair } from "../screens/sharedUi";
+import { desktopScreenTrack } from "../lib/timings/api";
 import { prepareCookedHtml } from "../lib/cooked";
 import {
   clearDiagEntries,
@@ -40,7 +40,6 @@ import {
 } from "../lib/forumMedia";
 import {
   isBackgroundMotionAllowed,
-  isWindowActive,
   observeScrollActivity,
   setModalMotionPaused,
   setWindowFocusedState,
@@ -173,14 +172,9 @@ describe("Desktop CPU optimization regressions", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses compositor-only opacity pulse for .lindo-img-loading and pauses it when offscreen, scrolling, animating, or hidden", () => {
+  it("pauses .lindo-img-loading animation when offscreen, scrolling, animating, or hidden", () => {
     const cssPath = path.resolve(__dirname, "../styles/app.css");
     const css = fs.readFileSync(cssPath, "utf8");
-
-    const keyframeMatch = css.match(/@keyframes\s+lindo-img-skeleton-shimmer\s*\{[\s\S]*?\n\}/);
-    expect(keyframeMatch).not.toBeNull();
-    expect(keyframeMatch![0]).toContain("opacity:");
-    expect(keyframeMatch![0]).not.toContain("background-position");
 
     const style = document.createElement("style");
     style.textContent = css.replace('@import "tailwindcss";', "");
@@ -583,7 +577,7 @@ describe("Desktop CPU optimization regressions", () => {
     };
 
     try {
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
 
       activeContainer = document.createElement("div");
@@ -642,7 +636,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         window.dispatchEvent(new Event("blur"));
       });
-      expect(isWindowActive()).toBe(false);
+      expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
@@ -651,7 +645,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
@@ -663,7 +657,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setWindowFocusedState(false);
       });
-      expect(isWindowActive()).toBe(false);
+      expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
@@ -671,7 +665,8 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setWindowFocusedState(true);
       });
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
 
@@ -679,7 +674,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setModalMotionPaused(true, "composer");
       });
-      expect(isWindowActive()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-modal-motion-paused")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);

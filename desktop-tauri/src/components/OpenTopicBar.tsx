@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { handleTitlebarMouseDown } from "../lib/api";
+import { handleTitlebarMouseDown } from "../lib/bootstrap";
 import { isImeComposingEvent, matchesShortcutKey } from "../lib/imeGuard";
 import type { TopicSummary } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";

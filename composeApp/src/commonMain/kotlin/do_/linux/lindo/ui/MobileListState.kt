@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
@@ -18,7 +19,7 @@ import do_.linux.lindo.core.model.PendingPostItem
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.UserActivityItem
 import do_.linux.lindo.core.model.UserFullProfileSummary
-import do_.linux.lindo.core.network.FollowUserEntry
+import do_.linux.lindo.core.discourse.FollowUserEntry
 import do_.linux.lindo.core.network.LinuxDoRepository
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource

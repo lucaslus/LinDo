@@ -5,10 +5,9 @@
 // Log tag:        [policy.verify_coordinator]
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
-package do_.linux.lindo.core.network
+package do_.linux.lindo.core.policy
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonNull
@@ -77,7 +76,7 @@ sealed interface VerifyJoin {
 /**
  * 权威单飞过盾协调器：状态机由 `crates/lindo-core` 托管，Kotlin 仅持有协程 `CompletableDeferred` 与升舱监听。
  */
-class VerifyCoordinator private constructor(private val handleId: Long) {
+class VerifyCoordinator private constructor(private val handleId: Long) : AutoCloseable {
     constructor() : this(safeJniLong("ug_verify_create"))
 
     companion object {
@@ -100,6 +99,7 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
     )
 
     private var active: ActiveFlight? = null
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun baseArgs(nowMs: Long = System.currentTimeMillis()): JsonObject = buildJsonObject {
         put("scope", ANDROID_SCOPE)
@@ -212,21 +212,30 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
             "recent_pass" -> VerifyJoin.RecentPass(
                 round = res["round"]?.jsonPrimitive?.longOrNull ?: 0L
             )
-            else -> {
+            "leader" -> {
+                val r = res["round"]?.jsonPrimitive?.longOrNull ?: 1L
                 val existing = active
-                if (!NativeLindoCoreBridge.loaded && existing != null) {
-                    if (requested.level > existing.presentation.get()) {
-                        existing.presentation.set(requested.level)
-                        existing.listeners.forEach { runCatching { it(requested) } }
+                if (existing != null) {
+                    if (existing.round == r) {
+                        return VerifyJoin.Follower(existing.round, existing.deferred)
                     }
-                    VerifyJoin.Follower(existing.round, existing.deferred)
+                    // Never strand waiters of a superseded flight if Rust rolled over rounds.
+                    existing.deferred.complete(VerifyOutcome(false, existing.round))
+                }
+                val pres = AtomicInteger(requested.level)
+                val deferred = CompletableDeferred<VerifyOutcome>()
+                val flight = ActiveFlight(r, pres, deferred)
+                active = flight
+                VerifyJoin.Leader(r, pres, flight.listeners)
+            }
+            else -> {
+                // Unknown/missing FFI response must NEVER overwrite an active in-flight leader
+                // (which would strand existing followers) or spawn duplicate verification modals.
+                val currentFlight = active
+                if (currentFlight != null) {
+                    VerifyJoin.Follower(currentFlight.round, currentFlight.deferred)
                 } else {
-                    val r = res["round"]?.jsonPrimitive?.longOrNull ?: 1L
-                    val pres = AtomicInteger(requested.level)
-                    val deferred = CompletableDeferred<VerifyOutcome>()
-                    val flight = ActiveFlight(r, pres, deferred)
-                    active = flight
-                    VerifyJoin.Leader(r, pres, flight.listeners)
+                    VerifyJoin.BlockedByCooldown(remainMs = 0L, ineffective = false)
                 }
             }
         }
@@ -359,6 +368,13 @@ class VerifyCoordinator private constructor(private val handleId: Long) {
                 lastPassedAgeSecs = s["lastPassedAgeSecs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull
             )
         }
+
+    @Synchronized
+    override fun close() {
+        if (handleId > 0L && closed.compareAndSet(false, true)) {
+            safeJniVoid("ug_verify_destroy", buildJsonObject { put("handle", handleId) })
+        }
+    }
 }
 
 sealed interface ForegroundChallenge429Action {

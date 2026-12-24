@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.discover.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
@@ -281,7 +285,6 @@ class CommunityCustomizationTest {
     @Test fun discoverSectionOrderCustomizesAndReordersPortraitAndWideDiscoverImmediately() {
         val original = CommunityCustomization.preferences
         val previousPersist = CommunityCustomization.onPersist
-        val previousAndroidOverride = isAndroidRuntimeOverrideForTest
         val writes = mutableListOf<CustomizationPreferences>()
         val sampleHotTopics = listOf(
             TopicSummary(
@@ -299,7 +302,6 @@ class CommunityCustomizationTest {
 
             // 1. Reorder in 「佬友定制」 via drag and verify live update on Portrait Discover (390x1400)
             runDesktopComposeUiTest(width = 390, height = 1400) {
-                isAndroidRuntimeOverrideForTest = true
                 var showDiscover by mutableStateOf(false)
                 setContent {
                     if (!showDiscover) {
@@ -394,7 +396,6 @@ class CommunityCustomizationTest {
             assertEquals(customWideOrder, CommunityCustomization.preferences.discoverSectionOrder)
 
             runDesktopComposeUiTest(width = 1280, height = 1400) {
-                isAndroidRuntimeOverrideForTest = false
                 setContent {
                     CommunityDiscoverScreen(
                         hotTopics = sampleHotTopics,
@@ -410,7 +411,6 @@ class CommunityCustomizationTest {
                 assertTrue(catTop < hotTop, "Wide Discover: CATEGORIES ($catTop) must render above HOT_TOPICS ($hotTop)")
             }
         } finally {
-            isAndroidRuntimeOverrideForTest = previousAndroidOverride
             CommunityCustomization.onPersist = null
             CommunityCustomization.update(original)
             CommunityCustomization.onPersist = previousPersist

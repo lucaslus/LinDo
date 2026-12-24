@@ -17,23 +17,21 @@ import java.net.InetAddress
 
 const val ECH_ROUTING_MODE_PREF_KEY_V3 = "ech_routing_mode_v3"
 
-private fun fallbackParseMode(raw: String?): EchRoutingMode = when (raw?.trim()?.lowercase()) {
-    "system_default", "off", "disabled" -> EchRoutingMode.SYSTEM_DEFAULT
-    "smart_auto", "auto", "proxy_first", "ech_priority", "direct_only", "smart_bypass" -> EchRoutingMode.SMART_AUTO
+private fun parseEchPrefValueFallback(raw: String?): EchRoutingMode = when (raw?.trim()) {
+    "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
+    "smart_auto" -> EchRoutingMode.SMART_AUTO
+    "ech_force_direct", "force_direct" -> EchRoutingMode.FORCE_DIRECT
     else -> EchRoutingMode.FORCE_DIRECT
 }
 
-internal fun resolveOrMigrateAndroidRoutingModeWith(
+fun resolveOrMigrateAndroidRoutingMode(
     storedV3Pref: String?,
-    persistV3Pref: (String) -> Unit,
-    syncCallObject: (String, kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject?
+    persistV3Pref: (String) -> Unit
 ): EchRoutingMode {
-    val res = runCatching {
-        syncCallObject(
-            "ug_ech_migrate_v71",
-            buildJsonObject { put("storedV3Pref", storedV3Pref?.let(::JsonPrimitive) ?: JsonNull) }
-        )
-    }.getOrNull()
+    val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+        "ug_ech_migrate_v71",
+        buildJsonObject { put("storedV3Pref", storedV3Pref?.let(::JsonPrimitive) ?: JsonNull) }
+    )
     val prefValue = res?.get("prefValue")?.jsonPrimitive?.contentOrNull
         ?: res?.get("mode")?.jsonPrimitive?.contentOrNull
     if (res == null || prefValue == null) {
@@ -42,7 +40,7 @@ internal fun resolveOrMigrateAndroidRoutingModeWith(
             persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
             return EchRoutingMode.FORCE_DIRECT
         }
-        return fallbackParseMode(clean)
+        return parseEchPrefValueFallback(clean)
     }
     val mode = when (prefValue) {
         "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
@@ -53,25 +51,6 @@ internal fun resolveOrMigrateAndroidRoutingModeWith(
         persistV3Pref(prefValue)
     }
     return mode
-}
-
-fun resolveOrMigrateAndroidRoutingMode(
-    storedV3Pref: String?,
-    persistV3Pref: (String) -> Unit
-): EchRoutingMode {
-    if (!NativeLindoCoreBridge.loaded) {
-        val clean = storedV3Pref?.trim().orEmpty()
-        if (clean.isEmpty()) {
-            persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
-            return EchRoutingMode.FORCE_DIRECT
-        }
-        return fallbackParseMode(clean)
-    }
-    return resolveOrMigrateAndroidRoutingModeWith(
-        storedV3Pref = storedV3Pref,
-        persistV3Pref = persistV3Pref,
-        syncCallObject = { cmd, args -> NativeLindoCoreBridge.callSyncObjectOrNull(cmd, args) }
-    )
 }
 
 enum class EchRoutingMode(
@@ -98,18 +77,14 @@ enum class EchRoutingMode(
     companion object {
         // Delegates mode normalization to crates/lindo-core (`ug_ech_parse_mode`).
         fun fromPref(raw: String?): EchRoutingMode {
-            if (!NativeLindoCoreBridge.loaded) return fallbackParseMode(raw)
-            val parsed = runCatching {
-                NativeLindoCoreBridge.callSyncNullableString(
-                    "ug_ech_parse_mode",
-                    buildJsonObject { put("rawMode", raw.orEmpty()) }
-                )
-            }.getOrNull()
+            val parsed = NativeLindoCoreBridge.callSyncNullableString(
+                "ug_ech_parse_mode",
+                buildJsonObject { put("rawMode", raw.orEmpty()) }
+            ) ?: return parseEchPrefValueFallback(raw)
             return when (parsed) {
                 "system_default" -> SYSTEM_DEFAULT
                 "smart_auto" -> SMART_AUTO
-                "ech_force_direct" -> FORCE_DIRECT
-                else -> fallbackParseMode(raw)
+                else -> FORCE_DIRECT
             }
         }
     }
@@ -119,139 +94,49 @@ internal enum class SystemDnsClassification {
     FAKE_IP, PUBLIC, UNKNOWN;
 
     companion object {
-        internal fun classifyFallback(addresses: List<InetAddress>): SystemDnsClassification {
+        fun classify(addresses: List<InetAddress>): SystemDnsClassification {
             if (addresses.isEmpty()) return UNKNOWN
-            if (addresses.any { addr ->
-                    val b = addr.address
-                    b.size == 4 && (b[0].toInt() and 0xFF) == 198 && (b[1].toInt() and 0xFF) in 18..19
-                }) return FAKE_IP
-            val allPublic = addresses.all { addr ->
-                val b = addr.address
-                if (b.size == 4) {
-                    val o0 = b[0].toInt() and 0xFF
-                    val o1 = b[1].toInt() and 0xFF
-                    !addr.isAnyLocalAddress &&
-                        !addr.isLoopbackAddress &&
-                        !addr.isLinkLocalAddress &&
-                        !addr.isSiteLocalAddress &&
-                        !addr.isMulticastAddress &&
-                        !isFakeOrTunIpv4Bytes(b) &&
-                        o0 in 1..223 &&
-                        !(o0 == 100 && o1 in 64..127)
-                } else if (b.size == 16) {
-                    val first = b[0].toInt() and 0xFF
-                    val second = b[1].toInt() and 0xFF
-                    val third = b[2].toInt() and 0xFF
-                    val fourth = b[3].toInt() and 0xFF
-                    first in 0x20..0x3f && !(first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8)
-                } else {
-                    false
+            val res = NativeLindoCoreBridge.callSyncStringOrNull(
+                "ug_classify_system_dns",
+                buildJsonObject {
+                    put("addresses", buildJsonArray {
+                        addresses.forEach { add(JsonPrimitive(it.hostAddress.orEmpty())) }
+                    })
                 }
-            }
-            return if (allPublic) PUBLIC else UNKNOWN
-        }
-
-        internal fun classifyWith(
-            addresses: List<InetAddress>,
-            syncCallString: (String, kotlinx.serialization.json.JsonObject) -> String?
-        ): SystemDnsClassification {
-            val res = runCatching {
-                syncCallString(
-                    "ug_classify_system_dns",
-                    buildJsonObject {
-                        put("addresses", buildJsonArray {
-                            addresses.forEach { add(JsonPrimitive(it.hostAddress.orEmpty())) }
-                        })
-                    }
-                )
-            }.getOrNull() ?: return classifyFallback(addresses)
+            )
             return when (res) {
                 "FAKE_IP" -> FAKE_IP
                 "PUBLIC" -> PUBLIC
-                "UNKNOWN" -> UNKNOWN
-                else -> classifyFallback(addresses)
+                else -> UNKNOWN
             }
-        }
-
-        fun classify(addresses: List<InetAddress>): SystemDnsClassification {
-            if (!NativeLindoCoreBridge.loaded) return classifyFallback(addresses)
-            return classifyWith(
-                addresses = addresses,
-                syncCallString = { cmd, args -> NativeLindoCoreBridge.callSyncStringOrNull(cmd, args) }
-            )
         }
     }
 }
 
-internal class FakeIpProbeHistory(provisional: Boolean = false) {
+internal class FakeIpProbeHistory(provisional: Boolean = false) : AutoCloseable {
     @Volatile private var handleId: Long = createNativeHandle(provisional)
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var cachedDetected: Boolean = provisional
     @Volatile private var cachedConfirmed: Boolean = !provisional
     @Volatile private var cachedAwaitingSecondPublic: Boolean = false
-    @Volatile private var fallbackConsecutivePublic: Int = 0
-    @Volatile private var closed: Boolean = false
 
-    private fun createNativeHandle(provisionalFlag: Boolean): Long {
-        if (!NativeLindoCoreBridge.loaded) return 0L
-        return runCatching {
-            NativeLindoCoreBridge.callSyncLong(
-                "ug_fakeip_create",
-                buildJsonObject { put("provisional", provisionalFlag) }
-            )
-        }.getOrDefault(0L)
-    }
+    private fun createNativeHandle(provisionalFlag: Boolean): Long =
+        NativeLindoCoreBridge.callSyncLong(
+            "ug_fakeip_create",
+            buildJsonObject { put("provisional", provisionalFlag) }
+        )
 
     private fun applySnapshot(snap: kotlinx.serialization.json.JsonObject) {
         if (snap.isEmpty()) return
         cachedDetected = snap["detected"]?.jsonPrimitive?.booleanOrNull ?: cachedDetected
         cachedConfirmed = snap["confirmed"]?.jsonPrimitive?.booleanOrNull ?: cachedConfirmed
         cachedAwaitingSecondPublic = snap["awaitingSecondPublic"]?.jsonPrimitive?.booleanOrNull ?: cachedAwaitingSecondPublic
-        fallbackConsecutivePublic = if (cachedAwaitingSecondPublic) 1 else 0
-    }
-
-    private fun applyDiscardFallback() {
-        if (!cachedConfirmed) {
-            cachedDetected = false
-            cachedConfirmed = true
-            cachedAwaitingSecondPublic = false
-            fallbackConsecutivePublic = 0
-        }
-    }
-
-    private fun applyObserveFallback(result: SystemDnsClassification) {
-        if (result != SystemDnsClassification.UNKNOWN) {
-            applyDiscardFallback()
-        }
-        when (result) {
-            SystemDnsClassification.FAKE_IP -> {
-                cachedDetected = true
-                fallbackConsecutivePublic = 0
-                cachedAwaitingSecondPublic = false
-            }
-            SystemDnsClassification.UNKNOWN -> {
-                fallbackConsecutivePublic = 0
-                cachedAwaitingSecondPublic = false
-            }
-            SystemDnsClassification.PUBLIC -> {
-                if (cachedDetected) {
-                    fallbackConsecutivePublic += 1
-                    if (fallbackConsecutivePublic >= 2) {
-                        cachedDetected = false
-                        fallbackConsecutivePublic = 0
-                        cachedAwaitingSecondPublic = false
-                    } else {
-                        cachedAwaitingSecondPublic = true
-                    }
-                }
-            }
-        }
     }
 
     private fun invokeNativeOrRehydrate(
         cmd: String,
         extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}
     ): kotlinx.serialization.json.JsonObject? {
-        if (!NativeLindoCoreBridge.loaded) return null
         if (handleId <= 0L) {
             handleId = createNativeHandle(!cachedConfirmed)
         }
@@ -269,12 +154,10 @@ internal class FakeIpProbeHistory(provisional: Boolean = false) {
         // Handle was evicted by the bounded 256-entry LRU pool (or transient error): destroy old handle before rehydrating.
         val prevHandle = handleId
         if (prevHandle > 0L) {
-            runCatching {
-                NativeLindoCoreBridge.callSync(
-                    "ug_fakeip_destroy",
-                    buildJsonObject { put("handle", prevHandle) }
-                )
-            }
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_destroy",
+                buildJsonObject { put("handle", prevHandle) }
+            )
         }
         val nextHandle = createNativeHandle(!cachedConfirmed)
         handleId = nextHandle
@@ -312,31 +195,26 @@ internal class FakeIpProbeHistory(provisional: Boolean = false) {
     val awaitingSecondPublic: Boolean get() = cachedAwaitingSecondPublic
 
     fun discardHint() {
-        if (closed) return
-        val snap = invokeNativeOrRehydrate("ug_fakeip_discard")
-        if (snap != null) applySnapshot(snap) else applyDiscardFallback()
+        if (closed.get()) return
+        invokeNativeOrRehydrate("ug_fakeip_discard")?.let(::applySnapshot)
     }
 
     fun observe(result: SystemDnsClassification) {
-        if (closed) return
-        val snap = invokeNativeOrRehydrate("ug_fakeip_observe") {
+        if (closed.get()) return
+        invokeNativeOrRehydrate("ug_fakeip_observe") {
             put("result", result.name)
-        }
-        if (snap != null) applySnapshot(snap) else applyObserveFallback(result)
+        }?.let(::applySnapshot)
     }
 
-    fun close() {
-        if (closed) return
-        closed = true
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         val h = handleId
         handleId = 0L
         if (h > 0L) {
-            runCatching {
-                NativeLindoCoreBridge.callSync(
-                    "ug_fakeip_destroy",
-                    buildJsonObject { put("handle", h) }
-                )
-            }
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_destroy",
+                buildJsonObject { put("handle", h) }
+            )
         }
     }
 }
@@ -373,69 +251,17 @@ data class EchRouteDecision(
  * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP & TUN ranges (`198.18.0.0/15` and `172.19.0.0/16`)
  * via `crates/lindo-core` (`ug_is_fake_or_tun_ipv4`).
  */
-fun isFakeOrTunIpv4Bytes(bytes: ByteArray?): Boolean {
-    if (bytes == null || bytes.size != 4) return false
-    val o0 = bytes[0].toInt() and 0xFF
-    val o1 = bytes[1].toInt() and 0xFF
-    return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
-}
+fun isFakeOrTunIpv4String(ip: String?): Boolean =
+    NativeLindoCoreBridge.callSyncBool(
+        "ug_is_fake_or_tun_ipv4",
+        buildJsonObject { put("ip", ip.orEmpty()) }
+    )
 
-private fun fallbackIsFakeOrTunIpv4String(ip: String?): Boolean {
-    val parts = ip?.trim()?.split('.') ?: return false
-    if (parts.size != 4) return false
-    val bytes = ByteArray(4)
-    for (i in 0 until 4) {
-        val v = parts[i].toIntOrNull() ?: return false
-        if (v !in 0..255) return false
-        bytes[i] = v.toByte()
-    }
-    return isFakeOrTunIpv4Bytes(bytes)
-}
-
-fun isFakeOrTunIpv4String(ip: String?): Boolean {
-    if (!NativeLindoCoreBridge.loaded) return fallbackIsFakeOrTunIpv4String(ip)
-    return runCatching {
-        NativeLindoCoreBridge.callSyncBoolOrNull(
-            "ug_is_fake_or_tun_ipv4",
-            buildJsonObject { put("ip", ip.orEmpty()) }
-        )
-    }.getOrNull() ?: fallbackIsFakeOrTunIpv4String(ip)
-}
-
-private fun fallbackParseChromiumMajorVersion(versionName: String?): Int {
-    val clean = versionName?.trim().orEmpty()
-    if (clean.isEmpty()) return 0
-    val leading = clean.substringBefore('.').takeWhile { it.isDigit() }
-    return leading.toIntOrNull() ?: 0
-}
-
-fun parseChromiumMajorVersion(versionName: String?): Int {
-    if (!NativeLindoCoreBridge.loaded) return fallbackParseChromiumMajorVersion(versionName)
-    return runCatching {
-        NativeLindoCoreBridge.callSyncIntOrNull(
-            "ug_parse_chromium_major_version",
-            buildJsonObject { put("versionName", versionName.orEmpty()) }
-        )
-    }.getOrNull() ?: fallbackParseChromiumMajorVersion(versionName)
-}
-
-private fun fallbackDecideEchGatewayRoute(
-    mode: EchRoutingMode,
-    vpnNow: Boolean,
-    hasSysProxy: Boolean,
-    upstreamFakeIpDetected: Boolean,
-    hasIpv4Route: Boolean,
-    canBindPhys: Boolean
-): EchRouteDecision = when {
-    mode == EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
-    !hasIpv4Route -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
-    mode == EchRoutingMode.SMART_AUTO -> {
-        val shouldRun = !vpnNow && !hasSysProxy && !upstreamFakeIpDetected
-        EchRouteDecision(shouldRun = shouldRun, bypassVpn = false, yielded = false)
-    }
-    vpnNow && !canBindPhys -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
-    else -> EchRouteDecision(shouldRun = true, bypassVpn = vpnNow && canBindPhys, yielded = false)
-}
+fun parseChromiumMajorVersion(versionName: String?): Int =
+    NativeLindoCoreBridge.callSyncInt(
+        "ug_parse_chromium_major_version",
+        buildJsonObject { put("versionName", versionName.orEmpty()) }
+    )
 
 /**
  * Pure routing decision for the native BoringSSL ECH gateway, delegated to `crates/lindo-core`
@@ -454,26 +280,19 @@ fun decideEchGatewayRoute(
     hasIpv4Route: Boolean = true,
     canBindPhys: Boolean = false
 ): EchRouteDecision {
-    if (!NativeLindoCoreBridge.loaded) {
-        return fallbackDecideEchGatewayRoute(mode, vpnNow, hasSysProxy, upstreamFakeIpDetected, hasIpv4Route, canBindPhys)
-    }
-    val res = runCatching {
-        NativeLindoCoreBridge.callSyncObjectOrNull(
-            "ug_decide_ech_gateway_route",
-            buildJsonObject {
-                put("mode", mode.prefValue)
-                put("vpnNow", vpnNow)
-                put("hasSysProxy", hasSysProxy)
-                put("upstreamFakeIpDetected", upstreamFakeIpDetected)
-                put("hasIpv4Route", hasIpv4Route)
-                put("canBindPhys", canBindPhys)
-            }
-        )
-    }.getOrNull()
-    val shouldRun = res?.get("shouldRun")?.jsonPrimitive?.booleanOrNull
-        ?: return fallbackDecideEchGatewayRoute(mode, vpnNow, hasSysProxy, upstreamFakeIpDetected, hasIpv4Route, canBindPhys)
+    val res = NativeLindoCoreBridge.callSyncObject(
+        "ug_decide_ech_gateway_route",
+        buildJsonObject {
+            put("mode", mode.prefValue)
+            put("vpnNow", vpnNow)
+            put("hasSysProxy", hasSysProxy)
+            put("upstreamFakeIpDetected", upstreamFakeIpDetected)
+            put("hasIpv4Route", hasIpv4Route)
+            put("canBindPhys", canBindPhys)
+        }
+    )
     return EchRouteDecision(
-        shouldRun = shouldRun,
+        shouldRun = res["shouldRun"]?.jsonPrimitive?.booleanOrNull ?: false,
         bypassVpn = res["bypassVpn"]?.jsonPrimitive?.booleanOrNull ?: false,
         yielded = res["yielded"]?.jsonPrimitive?.booleanOrNull ?: false
     )

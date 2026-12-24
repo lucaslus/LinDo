@@ -5,8 +5,12 @@
 // Log tag:        [ui.root_overlays]
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
-package do_.linux.lindo.ui
+package do_.linux.lindo.ui.overlays
 
+import do_.linux.lindo.ui.*
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
-import do_.linux.lindo.core.network.CloudDraftItem
+import do_.linux.lindo.core.discourse.CloudDraftItem
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.compose.*
 import lindo.composeapp.generated.resources.*
@@ -257,7 +261,7 @@ internal fun LinDoPendingEditDraftOverlay(
 
 internal const val DEFAULT_SPLIT_PANE_FRACTION = 0.42f
 /** 移动端宽屏默认对半，分隔线落在折叠屏铰链位置 */
-internal val defaultSplitFractionForPlatform: Float get() = if (isAndroidRuntime) 0.5f else DEFAULT_SPLIT_PANE_FRACTION
+internal const val defaultSplitFractionForPlatform: Float = 0.5f
 
 internal enum class WideLayoutMode(val split: Boolean, val label: String) {
     SPLIT(true, "左右分栏"),

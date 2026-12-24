@@ -75,8 +75,8 @@ pub fn is_write_op(op: &str) -> bool {
 }
 
 /// Returns true strictly for pure read-only Discourse operations.
-/// Excludes mutating/POST endpoints that carry a `fetch_` prefix
-/// (`fetch_upload_short_urls` and `fetch_topic_ai_summary` when generation is enabled).
+/// Excludes mutating/POST endpoints (`poll_message_bus`, `fetch_upload_short_urls`,
+/// and `fetch_topic_ai_summary` when generation is enabled).
 pub fn is_read_only_op(op: &str, params: &Value) -> bool {
     if !op.starts_with("fetch_") && !op.starts_with("search_") {
         return false;
@@ -139,7 +139,10 @@ pub fn step_discourse_op_with_batch(
         | "fetch_site_categories"
         | "fetch_forum_templates"
         | "fetch_site_emojis"
-        | "fetch_community_about" => site_meta::step_site_meta(op, params, step_state, http),
+        | "fetch_community_about"
+        | "fetch_current_session"
+        | "fetch_site_enabled_reactions"
+        | "poll_message_bus" => site_meta::step_site_meta(op, params, step_state, http),
         // Domain 2: Topic Feeds & Discovery
         "build_custom_range_query"
         | "fetch_read_history_topics"
@@ -162,6 +165,7 @@ pub fn step_discourse_op_with_batch(
         | "fetch_post_replies"
         | "fetch_nested_topic_tree"
         | "fetch_nested_topic_children"
+        | "fetch_direct_link_preview"
         | "fetch_post_revisions"
         | "fetch_reaction_users"
         | "fetch_poll_voters" => {

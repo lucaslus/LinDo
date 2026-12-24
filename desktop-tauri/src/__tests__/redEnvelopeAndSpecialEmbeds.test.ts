@@ -14,12 +14,18 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
 }));
 
-vi.mock("../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
+vi.mock("../lib/timings/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/timings/api")>();
   return {
     ...actual,
     flushTopicTimingsNow: vi.fn(),
-    recordTopicTimings: vi.fn(),
+  };
+});
+
+vi.mock("../lib/bootstrap", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/bootstrap")>();
+  return {
+    ...actual,
     recordReadFloorInRust: vi.fn().mockResolvedValue(undefined),
   };
 });

@@ -5,20 +5,20 @@
 // Log tag:        [desktop.topics]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/feedResume.test.ts
 
-import { setUnreadBadgeInRust } from "../bootstrap";
-import { CANONICAL_NAME_BY_ID, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, lastTopicTrackVisitAtMs, MAX_FOLLOW_FEED_CURSORS, MAX_SHORT_FEED_CACHE, MAX_USER_AVATAR_MEMORY_CACHE, putCachedTopicDetail, setBoundedMapEntry, setLastTopicTrackVisitAtMs, SHORT_LIST_CACHE_TTL_MS, shortFeedCache, userAvatarMemoryCache } from "../cache/topicDetailCache";
+import { CANONICAL_NAME_BY_ID, clearTopicDetailCache, findCategoryMeta, followFeedCursors, getCachedTopicDetail, lastTopicTrackVisitAtMs, MAX_FOLLOW_FEED_CURSORS, MAX_SHORT_FEED_CACHE, MAX_USER_AVATAR_MEMORY_CACHE, putCachedTopicDetail, registerLocalCacheCleaner, setBoundedMapEntry, setLastTopicTrackVisitAtMs, SHORT_LIST_CACHE_TTL_MS, shortFeedCache, userAvatarMemoryCache } from "../cache/topicDetailCache";
 import { fetchPrivateMessages } from "../chat/api";
 import { optionValues, type Options } from "../communityTools";
 import {
 recordDiagBreadcrumb
 } from "../diagnostics";
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { DEFAULT_ENABLED_REACTIONS, mapDiscourseBadge, mapDiscoursePostModel, mapRawUserActionItem, parseEnabledReactionsFromPreloadedHtml, parseGrantedBadgeObj, readBadgeDefinitionsAny } from "../mappers/discourseMappers";
+import { DEFAULT_ENABLED_REACTIONS, mapDiscourseBadge, mapDiscoursePostModel } from "../mappers/discourseMappers";
 import { registerCustomSiteEmojis } from "../markdownPreview";
-import { forumTotal, ForumUnread, splitSessionUnread } from "../messageUnread";
-import { ensureNotificationOwner, fetchNotificationsPage, invalidateNotificationShortCache, pendingMarkReadNotifIds, recordConfirmedTopicFloorForNotifications } from "../notifications/api";
+import { forumTotal, splitSessionUnread } from "../messageUnread";
+import { ensureNotificationOwner, fetchNotificationsPage, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "../notifications/api";
+import { forum, publishForumBadges } from "../notifications/forumBadges";
 import { resolveAvatarUrl } from "../palette";
-import { buildOwnerExpectedSession, forceNextRetryUntilMs, rethrowDiscourseAsSiteError, safeJson, serverRetryDeadline, SiteError, siteRequest, updateCurrentUserInRust } from "../session/desktopSessionContext";
+import { buildOwnerExpectedSession, forceNextRetryUntilMs, rethrowDiscourseAsSiteError, serverRetryDeadline, SiteError, updateCurrentUserInRust } from "../session/desktopSessionContext";
 import { siteEmojiGroup } from "../siteEmojiPacks";
 import type {
 CustomEmojiItem,
@@ -39,25 +39,6 @@ UserActivityItem,
 UserProfile
 } from "../types";
 
-export function parseSessionUnreadCount(cu: any): number {
-  return forumTotal(splitSessionUnread(cu));
-}
-
-const badgeListeners = new Set<() => void>();
-export let forum = new ForumUnread();
-export const getForumBadges = () => forum.badges;
-export function subscribeForumBadges(listener: () => void) {
-  badgeListeners.add(listener);
-  return () => { badgeListeners.delete(listener); };
-}
-
-export function publishForumBadges(source: string, persist = true) {
-  const { notifications, privateMessages } = forum.badges;
-  recordDiagBreadcrumb("Unread", `source=${source} notifications=${notifications} pm=${privateMessages} pending=${pendingMarkReadNotifIds.size}`);
-  for (const listener of badgeListeners) listener();
-  if (persist) void setUnreadBadgeInRust(notifications + privateMessages).catch(() => {});
-}
-
 export function seedForumBadges(username: string | null, total: number) {
   ensureNotificationOwner(username);
   if (!forum.pageVersion) {
@@ -70,21 +51,13 @@ export async function refreshCurrentUserSession(stillCurrent: () => boolean = ()
   const owner = forum;
   const pageAtDispatch = owner.pageVersion;
   const pmAtDispatch = owner.pmVersion;
-  const res = await siteRequest("https://linux.do/session/current.json", "GET", undefined, {
-    "Discourse-Background": "true",
-  });
-  if (res.isChallenge || res.status >= 500 || res.status === 429) {
-    throw new SiteError("Session check deferred", {
-      isVerification: res.isChallenge,
-      status: res.status,
-      retryAfterMs: res.rateLimitedMs ?? 0,
-    });
+  let res: Awaited<ReturnType<typeof LindoDiscourseClient.fetchCurrentSession>>;
+  try {
+    res = await LindoDiscourseClient.fetchCurrentSession(true);
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "Session check deferred");
   }
-  if (res.status === 404 || res.isUnauthenticated) {
-    return { profile: null, unread: 0 };
-  }
-  const data = safeJson(res.body);
-  const cu = data?.current_user;
+  const cu = res?.authenticated ? res.currentUser : null;
   if (owner !== forum || !stillCurrent() || !cu?.username) {
     return { profile: null, unread: 0 };
   }
@@ -92,10 +65,10 @@ export async function refreshCurrentUserSession(stillCurrent: () => boolean = ()
     userId: Number(cu.id || 0),
     username: String(cu.username),
     displayName: String(cu.name || cu.username),
-    avatarTemplate: String(cu.avatar_template || ""),
-    animatedAvatar: cu.animated_avatar ? String(cu.animated_avatar) : null,
-    trustLevel: Number(cu.trust_level ?? 1),
-    canUseTemplates: typeof cu.can_use_templates === "boolean" ? cu.can_use_templates : undefined,
+    avatarTemplate: String(cu.avatarTemplate || ""),
+    animatedAvatar: cu.animatedAvatar ? String(cu.animatedAvatar) : null,
+    trustLevel: Number(cu.trustLevel ?? 1),
+    canUseTemplates: typeof cu.canUseTemplates === "boolean" ? cu.canUseTemplates : undefined,
     userTitle: cu.title ? String(cu.title) : null,
     admin: Boolean(cu.admin),
     moderator: Boolean(cu.moderator),
@@ -109,7 +82,7 @@ export async function refreshCurrentUserSession(stillCurrent: () => boolean = ()
   const active = () => current === forum && stillCurrent();
   const newerPage = owner === current && pageAtDispatch !== current.pageVersion;
   const conflict = current.pageVersion > 0 && summary.notifications > current.badges.notifications;
-  const hasPm = cu.unread_private_messages != null;
+  const hasPm = cu.unreadPrivateMessages != null;
   const checkInbox = hasPm && current.pmVersion > 0 && summary.privateMessages !== current.badges.privateMessages;
   // A focus poll can finish after the user has opened Messages. Never let that
   // earlier summary overwrite a newer page or a read receipt. Later increases
@@ -719,8 +692,8 @@ export async function fetchPostReplies(
 }
 
 /**
- * 增强阅读：站内嵌套树接口（`/n/-/{topicId}.json`）。
- * 私信等不支持树形结构的话题会被站点重定向到标准话题 JSON，由调用方降级处理。
+ * 增强阅读：站内嵌套树接口（`/n/-/{topicId}.json`），直接消费 Rust 返回的类型化
+ * `kind`/`meta`/`opPost`/`roots`/`posts`/`streamIds` DTO。
  */
 export async function fetchNestedTopicTree(
   topicId: number,
@@ -728,32 +701,30 @@ export async function fetchNestedTopicTree(
   opts?: { background?: boolean }
 ): Promise<any> {
   try {
-    const res = await LindoDiscourseClient.fetchNestedTopicTree(
+    return await LindoDiscourseClient.fetchNestedTopicTree(
       topicId,
       page,
       Boolean(opts?.background)
     );
-    return res.rawRoot;
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载嵌套回复树失败");
   }
 }
 
-/** 读取指定楼层某一页的直接子回复（depth=1 只展开一层）。 */
+/** 读取指定楼层某一页的直接子回复（depth=1 只展开一层），直接消费 Rust 类型化 `children` DTO。 */
 export async function fetchNestedTopicChildren(
   topicId: number,
   postNumber: number,
   page = 0,
   opts?: { background?: boolean }
-): Promise<any> {
+): Promise<{ children: Array<Record<string, unknown>>; hasMore: boolean; page: number }> {
   try {
-    const res = await LindoDiscourseClient.fetchNestedTopicChildren(
+    return await LindoDiscourseClient.fetchNestedTopicChildren(
       topicId,
       postNumber,
       page,
       Boolean(opts?.background)
     );
-    return res.rawRoot;
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载子回复失败");
   }
@@ -764,9 +735,9 @@ export async function fetchAllNestedTopicChildren(
   topicId: number,
   postNumber: number,
   opts?: { background?: boolean }
-): Promise<any[]> {
-  // 按楼层 ID 去重并记录已取得页，循环分页直到 has_more 为 false。
-  const children: any[] = [];
+): Promise<Array<Record<string, unknown>>> {
+  // 按楼层 ID 去重并记录已取得页，循环分页直到 hasMore 为 false。
+  const children: Array<Record<string, unknown>> = [];
   const seen = new Set<number>();
   let page = 0;
   // guard 为安全上限，避免服务端分页标记异常时陷入死循环。
@@ -781,7 +752,7 @@ export async function fetchAllNestedTopicChildren(
       children.push(post);
       added++;
     }
-    if (!response?.has_more) return children;
+    if (!response?.hasMore) return children;
     // 分页没有新增任何楼层时直接报错，避免重复请求同一页。
     if (added === 0) throw new SiteError(`楼层 #${postNumber} 的子回复分页没有继续推进`);
     const responsePage = Number(response?.page);
@@ -808,25 +779,6 @@ export async function fetchTopicAiSummary(topicId: number): Promise<string> {
   }
 }
 
-
-export const cardReads = new Map<string, { expires: number; promise: Promise<any> }>();
-
-export function fetchUserCardDetail(username: string): Promise<any> {
-  const key = username.trim().replace(/^@/, "").toLowerCase();
-  const prior = cardReads.get(key);
-  if (prior && prior.expires > performance.now()) return prior.promise;
-  const promise: Promise<any> = LindoDiscourseClient.fetchUserCard({ username: key })
-    .then((res) => (res as any)?.rawRoot)
-    .catch((err) => rethrowDiscourseAsSiteError(err, "加载用户名片失败"));
-  const entry = { expires: Infinity, promise };
-  setBoundedMapEntry(cardReads, key, entry, 64);
-  const remove = () => { if (cardReads.get(key) === entry) cardReads.delete(key); };
-  promise.then(data => {
-    if (data?.user?.username?.toLowerCase() === key) entry.expires = performance.now() + 8000;
-    else remove();
-  }, remove);
-  return promise;
-}
 
 export async function fetchPublicUserProfile(username: string): Promise<PublicUserProfile> {
   const clean = username.trim().replace(/^@/, "");
@@ -912,10 +864,42 @@ export async function fetchUserActivityItems(
   filter?: string | null,
   offset = 0
 ): Promise<UserActivityItem[]> {
-  const rawList = await fetchUserActions(username, filter ?? "", offset);
-  return rawList
-    .map(mapRawUserActionItem)
-    .filter((x): x is UserActivityItem => Boolean(x));
+  try {
+    const res = await LindoDiscourseClient.fetchUserActions({
+      username,
+      filter: filter ?? "",
+      offset: Math.max(0, offset),
+    });
+    return (res?.items ?? [])
+      .map((item: Record<string, any>): UserActivityItem | null => {
+        const topicId = Number(item?.topicId || 0);
+        if (!topicId) return null;
+        const postNumber = Number(item?.postNumber || 1);
+        const categoryId = item?.categoryId != null ? Number(item.categoryId) : undefined;
+        const catMeta = categoryId ? findCategoryMeta(categoryId) : undefined;
+        return {
+          id: Number(item?.id || topicId * 1000 + postNumber),
+          topicId,
+          postNumber,
+          title: String(item?.title || `话题 #${topicId}`),
+          excerpt: String(item?.excerpt || ""),
+          actionType: Number(item?.actionType ?? 5),
+          createdAt: String(item?.createdAt || ""),
+          categoryId,
+          categoryName:
+            catMeta?.displayName ||
+            catMeta?.name ||
+            (typeof item?.categoryName === "string" && item.categoryName ? item.categoryName : undefined) ||
+            (categoryId ? CANONICAL_NAME_BY_ID.get(categoryId) : undefined),
+          categoryColorHex:
+            catMeta?.colorHex ||
+            (typeof item?.categoryColorHex === "string" && item.categoryColorHex ? item.categoryColorHex : undefined),
+        };
+      })
+      .filter((x): x is UserActivityItem => Boolean(x));
+  } catch (err) {
+    rethrowDiscourseAsSiteError(err, "加载用户动态失败");
+  }
 }
 
 
@@ -950,29 +934,12 @@ export async function fetchSiteEnabledReactions(forceRefresh = false): Promise<s
 
   const run = (async (): Promise<string[]> => {
     try {
-      const res = await siteRequest(
-        "https://linux.do/",
-        "GET",
-        undefined,
-        {
-          Accept: "text/html,application/xhtml+xml",
-          "Discourse-Background": "true",
-        },
-        { silentDiag: true }
-      );
-      if (
-        res.status >= 200 &&
-        res.status < 300 &&
-        !res.isChallenge &&
-        !res.isUnauthenticated &&
-        res.body
-      ) {
-        const parsed = parseEnabledReactionsFromPreloadedHtml(res.body);
-        if (parsed && parsed.length > 0) {
-          cachedEnabledReactions = parsed;
-          nextEnabledReactionsRetryAt = 0;
-          return [...parsed];
-        }
+      const res = await LindoDiscourseClient.fetchSiteEnabledReactions();
+      const parsed = Array.isArray(res?.reactions) ? res.reactions : null;
+      if (parsed && parsed.length > 0) {
+        cachedEnabledReactions = parsed;
+        nextEnabledReactionsRetryAt = 0;
+        return [...parsed];
       }
       nextEnabledReactionsRetryAt = Date.now() + 120_000;
     } catch {
@@ -1095,8 +1062,31 @@ export async function fetchUserBookmarksPage(
       page,
       omitPageZero: true,
     });
+    const bookmarks = (res?.bookmarks ?? []).map((bm: any) => ({
+      id: Number(bm.id || 0),
+      topic_id: Number(bm.topicId || 0),
+      bookmarkable_id: bm.bookmarkableId != null ? Number(bm.bookmarkableId) : Number(bm.topicId || 0),
+      bookmarkable_type: String(bm.bookmarkableType || "Topic"),
+      post_number: Number(bm.postNumber || 1),
+      linked_post_number: bm.linkedPostNumber != null ? Number(bm.linkedPostNumber) : Number(bm.postNumber || 1),
+      title: String(bm.title || ""),
+      fancy_title: bm.fancyTitle ? String(bm.fancyTitle) : undefined,
+      excerpt: String(bm.excerptHtml ?? bm.excerpt ?? ""),
+      created_at: String(bm.createdAt || ""),
+      updated_at: String(bm.updatedAt || bm.createdAt || ""),
+      category_id: bm.categoryId != null ? Number(bm.categoryId) : undefined,
+      category_name: bm.categoryName ? String(bm.categoryName) : undefined,
+      name: bm.name ? String(bm.name) : null,
+      reminder_at: bm.reminderAt ? String(bm.reminderAt) : null,
+      pinned: Boolean(bm.pinned),
+      tags: Array.isArray(bm.tags) ? bm.tags : [],
+      user: {
+        username: String(bm.username || ""),
+        avatar_template: String(bm.avatarTemplate || ""),
+      },
+    }));
     return {
-      bookmarks: res?.rawBookmarks ?? [],
+      bookmarks,
       hasMore: Boolean(res?.hasMore),
     };
   } catch (err) {
@@ -1113,10 +1103,7 @@ export async function fetchBadgeDetailById(badgeId: number): Promise<GrantedBadg
   if (!badgeId || badgeId <= 0) return null;
   try {
     const res = await LindoDiscourseClient.fetchBadgeDetail(badgeId);
-    if (res?.badge) {
-      return mapDiscourseBadge(res.badge as Record<string, any>);
-    }
-    return parseGrantedBadgeObj(res?.rawBadge, badgeId);
+    return res?.badge ? mapDiscourseBadge(res.badge as Record<string, any>) : null;
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载徽章详情失败");
   }
@@ -1129,7 +1116,23 @@ export async function fetchUserActions(username: string, filter = "1,4,5", offse
       filter,
       offset: Math.max(0, offset),
     });
-    return res?.rawActions ?? [];
+    return (res?.items ?? []).map((item: any) => ({
+      id: Number(item.id || 0),
+      post_id: Number(item.id || 0),
+      topic_id: Number(item.topicId || 0),
+      post_number: Number(item.postNumber || 1),
+      title: String(item.title || ""),
+      slug: String(item.slug || ""),
+      excerpt: String(item.excerptHtml ?? item.excerpt ?? ""),
+      action_type: Number(item.actionType || 5),
+      created_at: String(item.createdAt || ""),
+      category_id: item.categoryId != null ? Number(item.categoryId) : undefined,
+      username: String(item.username || username),
+      acting_username: item.actingUsername ? String(item.actingUsername) : String(item.username || username),
+      target_username: item.targetUsername ? String(item.targetUsername) : undefined,
+      avatar_template: String(item.avatarTemplate || ""),
+      acting_avatar_template: item.actingAvatarTemplate ? String(item.actingAvatarTemplate) : String(item.avatarTemplate || ""),
+    }));
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载用户动态失败");
   }
@@ -1155,7 +1158,7 @@ export async function fetchPendingPosts(username: string): Promise<PendingPostIt
   }
 }
 
-export async function fetchUserBadges(username: string, background = false): Promise<any[]> {
+export async function fetchUserBadges(username: string, background = false): Promise<GrantedBadge[]> {
   try {
     const res = await LindoDiscourseClient.fetchUserBadges({
       username,
@@ -1163,43 +1166,30 @@ export async function fetchUserBadges(username: string, background = false): Pro
       allowUnderscoreFallback: false,
       expectedSession: background ? buildOwnerExpectedSession(username) : undefined,
     });
-    readBadgeDefinitionsAny(res?.rawBadges);
-    const badgeDefs = new Map<number, any>();
-    for (const b of res?.rawBadges ?? []) {
-      badgeDefs.set(Number((b as any).id), b);
+    const seen = new Set<number>();
+    const out: GrantedBadge[] = [];
+    for (const raw of res?.badges ?? []) {
+      const mapped = mapDiscourseBadge(raw, false, true);
+      if (!mapped) continue;
+      if (mapped.id > 0 && seen.has(mapped.id)) continue;
+      if (mapped.id > 0) seen.add(mapped.id);
+      out.push(mapped);
     }
-    const userBadges: any[] = res?.rawUserBadges ?? [];
-    if (userBadges.length > 0 && badgeDefs.size > 0) {
-      const seen = new Set<number>();
-      const merged: any[] = [];
-      for (const ub of userBadges) {
-        const def = badgeDefs.get(Number(ub.badge_id));
-        if (def && !seen.has(Number(def.id))) {
-          seen.add(Number(def.id));
-          merged.push({
-            ...def,
-            granted_at: ub.granted_at,
-            count: ub.count || 1,
-            user_badge_id: ub.id,
-          });
-        }
-      }
-      if (merged.length > 0) return merged;
-    }
-    return (res?.rawBadges?.length ? res.rawBadges : userBadges) ?? [];
+    return out;
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载用户徽章失败");
   }
 }
 
-export async function fetchSiteBadges(): Promise<any[]> {
+export async function fetchSiteBadges(): Promise<GrantedBadge[]> {
   try {
     const res = await LindoDiscourseClient.fetchAllSiteBadges({
       background: false,
       filterListableEnabled: false,
     });
-    readBadgeDefinitionsAny(res?.rawBadges);
-    return res?.rawBadges ?? [];
+    return (res?.badges ?? [])
+      .map((b) => mapDiscourseBadge(b, false, false))
+      .filter((b): b is GrantedBadge => Boolean(b));
   } catch (err) {
     rethrowDiscourseAsSiteError(err, "加载社区徽章图鉴失败");
   }
@@ -1295,6 +1285,6 @@ export async function fetchReadHistoryTopics(
 }
 
 
-export function resetForumUnread(): void { forum = new ForumUnread(); }
-
-export function clearCachedSiteCustomEmojis(): void { cachedSiteCustomEmojis = null; }
+registerLocalCacheCleaner(() => {
+  cachedSiteCustomEmojis = null;
+});

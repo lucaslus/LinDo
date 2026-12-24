@@ -1,7 +1,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as api from "../lib/api";
+import * as topicsApi from "../lib/topics/api";
+import { SiteError } from "../lib/session/desktopSessionContext";
 import { discourseMessageBus } from "../lib/messageBus";
 import { resolveEffectiveViewedFloor } from "../lib/topicReadState";
 import { liveTailFloor } from "../lib/topicTailRefresh";
@@ -18,7 +19,7 @@ const subscribe = () => vi.spyOn(discourseMessageBus, "subscribe").mockImplement
   event = callback;
   return () => { event = undefined; };
 });
-const read = () => vi.spyOn(api, "fetchNewTopicReplies").mockResolvedValue([]);
+const read = () => vi.spyOn(topicsApi, "fetchNewTopicReplies").mockResolvedValue([]);
 const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 function Reader({ enabled, topicId }: { enabled: boolean; topicId: number }) {
   const { notice } = useLiveTopicReplies(topicId, 7, enabled, {
@@ -133,8 +134,8 @@ it("stops in a hidden or offline window and coalesces visibility and online reco
 });
 
 it("honors the server cooldown despite new events, then stops on verification", async () => {
-  const readPage = read().mockRejectedValueOnce(new api.SiteError("限流", { status: 429, retryAfterMs: 180_000 }))
-    .mockRejectedValueOnce(new api.SiteError("需要验证", { isVerification: true }));
+  const readPage = read().mockRejectedValueOnce(new SiteError("限流", { status: 429, retryAfterMs: 180_000 }))
+    .mockRejectedValueOnce(new SiteError("需要验证", { isVerification: true }));
   await render();
   event!({ type: "created" }, 1);
   await advance(4500);

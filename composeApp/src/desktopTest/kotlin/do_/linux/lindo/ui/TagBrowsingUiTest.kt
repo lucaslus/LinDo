@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -24,7 +27,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.BrowseTagOption
+import do_.linux.lindo.core.discourse.BrowseTagOption
 import do_.linux.lindo.core.network.LinuxDoRepository
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -38,16 +41,6 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class TagBrowsingUiTest {
-
-    @BeforeTest
-    fun setUp() {
-        isAndroidRuntimeOverrideForTest = false
-    }
-
-    @AfterTest
-    fun tearDown() {
-        isAndroidRuntimeOverrideForTest = null
-    }
 
     @Composable
     private fun TestTheme(

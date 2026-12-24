@@ -1,6 +1,6 @@
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
-import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../state/AppState';
+import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 import { EchImage } from './EchImage';
 import {
   DEFAULT_LIGHT_PALETTE,

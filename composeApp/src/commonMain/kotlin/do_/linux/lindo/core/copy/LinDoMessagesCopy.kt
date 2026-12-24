@@ -316,14 +316,8 @@ enum class LinDoMessagesCopy(override val text: String) : LinDoCopyEntry {
     NO_MATCHING_DIAGNOSTIC_LOGS("暂无匹配的诊断或崩溃日志"),
     TAP_TO_EXPAND_DETAIL("点击展开详情"),
 
-    // 桌面托盘与多端系统文件选择器
+    // 多端系统文件选择器与导出提示
     PICK_ATTACHMENT_DIALOG_TITLE("选择要上传的图片或附件"),
-    TRAY_OPEN_LINDO("打开 Lindo"),
-    TRAY_PUBLISH_NEW_TOPIC("发布新话题..."),
-    TRAY_QUIT_LINDO("退出 Lindo"),
-    TRAY_TOOLTIP_DEFAULT("Lindo — Linux.do 原生客户端"),
-    TRAY_UNREAD_SUFFIX("（{0} 条未读消息）"),
-    TRAY_MESSAGES_UNREAD_ITEM("消息通知（{0} 条未读）"),
     EXPORT_DIAG_DIALOG_TITLE("导出 Lindo 诊断日志"),
     EXPORT_SUCCESS_PATH("已导出至 {0}"),
     EXPORT_CANCELLED("已取消导出"),

@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.session.*
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -49,78 +50,31 @@ object QrLoginManager {
     private var pendingGrant: QrLoginPayload? = null
     private val revokeLock = Any()
 
-    private fun fallbackEncodePayload(
-        apiKey: String,
-        otp: String,
-        username: String,
-        expiresAtEpochMs: Long
-    ): String {
-        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
-        return "lindo://qr-login?v=$CURRENT_VERSION&k=${enc(apiKey)}&o=${enc(otp)}&u=${enc(username)}&exp=${expiresAtEpochMs.coerceAtLeast(0L)}"
-    }
-
-    private fun fallbackParsePayload(raw: String, nowMs: Long): QrParseResult {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("lindo://qr-login?", ignoreCase = true)) {
-            return QrParseResult.Invalid("无效的登录二维码")
-        }
-        val query = trimmed.substringAfter('?', "")
-        val params = LinkedHashMap<String, String>()
-        for (part in query.split('&')) {
-            val eq = part.indexOf('=')
-            if (eq <= 0) continue
-            val k = part.substring(0, eq).trim()
-            val v = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrDefault("")
-            params[k] = v
-        }
-        val ver = params["v"]?.toIntOrNull() ?: 0
-        if (ver != CURRENT_VERSION) return QrParseResult.Invalid("不支持的登录二维码版本")
-        val k = params["k"].orEmpty().trim()
-        val o = params["o"].orEmpty().trim()
-        val u = params["u"].orEmpty().trim()
-        val exp = params["exp"]?.toLongOrNull() ?: 0L
-        if (k.isEmpty() || o.isEmpty()) return QrParseResult.Invalid("登录二维码缺少必要凭证")
-        val payload = QrLoginPayload(ver, k, o, u, exp)
-        if (payload.isExpired(nowMs)) return QrParseResult.Invalid("登录二维码已过期，请重新生成")
-        return QrParseResult.Valid(payload)
-    }
-
     fun encodePayload(
         apiKey: String,
         otp: String,
         username: String,
         expiresAtEpochMs: Long = 0L
-    ): String {
-        if (!NativeLindoCoreBridge.loaded) {
-            return fallbackEncodePayload(apiKey, otp, username, expiresAtEpochMs)
+    ): String = NativeLindoCoreBridge.callSyncString(
+        "encode_qr_login_uri",
+        buildJsonObject {
+            put("apiKey", apiKey)
+            put("otp", otp)
+            put("username", username)
+            put("expiresAtEpochMs", expiresAtEpochMs.coerceAtLeast(0L))
         }
-        return NativeLindoCoreBridge.callSyncNullableString(
-            "encode_qr_login_uri",
-            buildJsonObject {
-                put("apiKey", apiKey)
-                put("otp", otp)
-                put("username", username)
-                put("expiresAtEpochMs", expiresAtEpochMs.coerceAtLeast(0L))
-            }
-        ) ?: fallbackEncodePayload(apiKey, otp, username, expiresAtEpochMs)
-    }
+    )
 
     fun isQrLoginUri(raw: String?): Boolean {
         val clean = raw?.trim().orEmpty()
-        if (!NativeLindoCoreBridge.loaded) {
-            return clean.startsWith("lindo://qr-login?", ignoreCase = true)
-        }
+        if (clean.isEmpty()) return false
         return NativeLindoCoreBridge.callSyncBool(
             "is_qr_login_uri",
-            buildJsonObject { put("uri", clean) },
-            default = clean.startsWith("lindo://qr-login?", ignoreCase = true)
+            buildJsonObject { put("uri", clean) }
         )
     }
 
     fun parsePayload(raw: String, nowMs: Long = System.currentTimeMillis()): QrParseResult {
-        if (!NativeLindoCoreBridge.loaded) {
-            return fallbackParsePayload(raw, nowMs)
-        }
         val result = NativeLindoCoreBridge.callSyncOrError(
             "parse_qr_login_uri",
             buildJsonObject {
@@ -130,7 +84,7 @@ object QrLoginManager {
         )
         return result.fold(
             onSuccess = { el ->
-                val obj = el as? kotlinx.serialization.json.JsonObject
+                val obj = el as? JsonObject
                     ?: return@fold QrParseResult.Invalid("无效的登录二维码")
                 QrParseResult.Valid(
                     QrLoginPayload(

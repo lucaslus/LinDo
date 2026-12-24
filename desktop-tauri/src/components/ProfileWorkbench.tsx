@@ -1,20 +1,10 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchCloudDrafts,
-  fetchPendingPosts,
-  fetchReadHistoryTopics,
-  fetchUserActions,
-  fetchUserBookmarksPage,
-  findCategoryMeta,
-  getLocalTopicHistory,
-  handleTitlebarMouseDown,
-  searchCommunity,
-} from "../lib/api";
+import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
+import { clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown } from "../lib/bootstrap";
+import { deleteBookmarkById } from "../lib/posts/api";
+import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
+import { fetchPendingPosts, fetchReadHistoryTopics, fetchUserActions, fetchUserBookmarksPage } from "../lib/topics/api";
+import { searchCommunity } from "../lib/search/api";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import {
   buildSeenHistorySearchQuery,
@@ -40,17 +30,10 @@ import type {
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
 import { MascotIllustration } from "./MascotIllustration";
 import { BookmarkReminderModal } from "./ReaderEnhancements";
-import {
-  AvatarWithFlair,
-  classifyVerifyRecoveryError,
-  ConfirmDialog,
-  historyCloudSearchCache,
-  PanelRightToggleIcon,
-  resolveVerifyRecoveryLabel,
-  SafeForumExcerptHtml,
-  SmoothRefreshIcon,
-  type SubLoadErrorState,
-} from "./SecondaryScreens";
+import { AvatarWithFlair, SafeForumExcerptHtml, SmoothRefreshIcon } from "../screens/sharedUi";
+import { classifyVerifyRecoveryError, PanelRightToggleIcon, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "../screens/screenSharedPrimitives";
+import { ConfirmDialog } from "../screens/AuthModals";
+import { historyCloudSearchCache } from "../screens/SearchScreen";
 
 export type ActivitySubFilter = "1,4,5" | "4" | "5" | "1" | "pending";
 

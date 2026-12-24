@@ -2,7 +2,7 @@ package do_.linux.lindo
 
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import do_.linux.lindo.ui.buildLinDoUiStateSnapshot
+import do_.linux.lindo.ui.profile.buildLinDoUiStateSnapshot
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test

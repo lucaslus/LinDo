@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import do_.linux.lindo.core.network.ChatChannel

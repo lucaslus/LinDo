@@ -5,18 +5,7 @@
 // Log tag:        [net.rate_pacer]
 // Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib unified_net_guard
 
-use crate::unified_net_guard::*;
-use super::*;
-use crate::stores::*;
-use chrono::{DateTime, NaiveDateTime};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::SafeMutex as Mutex;
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone)]
 pub struct AdaptiveTokenBucketState {
@@ -24,6 +13,8 @@ pub struct AdaptiveTokenBucketState {
     pub(super) min_rate: f64,
     pub(super) max_rate: f64,
     pub(super) max_burst: f64,
+    pub(super) max_wait_ms: i64,
+    pub(super) scale_burst: bool,
     pub(super) rate: f64,
     pub(super) tokens: f64,
     pub(super) last_refill_ms: i64,
@@ -32,6 +23,18 @@ pub struct AdaptiveTokenBucketState {
 
 impl AdaptiveTokenBucketState {
     pub fn new(initial_rate: f64, min_rate: f64, max_rate: f64, max_burst: f64, now_ms: i64) -> Self {
+        Self::with_options(initial_rate, min_rate, max_rate, max_burst, now_ms, 4_000, true)
+    }
+
+    pub fn with_options(
+        initial_rate: f64,
+        min_rate: f64,
+        max_rate: f64,
+        max_burst: f64,
+        now_ms: i64,
+        max_wait_ms: i64,
+        scale_burst: bool,
+    ) -> Self {
         let lo = min_rate.min(max_rate);
         let hi = max_rate.max(min_rate);
         Self {
@@ -39,6 +42,8 @@ impl AdaptiveTokenBucketState {
             min_rate: lo,
             max_rate: hi,
             max_burst,
+            max_wait_ms: max_wait_ms.max(0),
+            scale_burst,
             rate: initial_rate.clamp(lo, hi),
             tokens: max_burst,
             last_refill_ms: now_ms,
@@ -55,27 +60,40 @@ impl AdaptiveTokenBucketState {
     }
 
     pub fn effective_burst(&self) -> f64 {
-        if self.total_429_count == 0 || self.rate >= self.initial_rate {
+        if !self.scale_burst || self.total_429_count == 0 || self.rate >= self.initial_rate {
             return self.max_burst;
         }
         let scaled = self.max_burst * (self.rate / self.initial_rate.max(0.1));
         scaled.min(self.max_burst).max(2.0)
     }
 
-    pub fn reserve_delay_ms(&mut self, now_ms: i64, cost: f64) -> i64 {
+    pub fn refill_to_ms(&mut self, now_ms: i64) {
         let elapsed_sec = (now_ms - self.last_refill_ms).max(0) as f64 / 1000.0;
-        self.tokens = self.effective_burst().min(self.tokens + elapsed_sec * self.rate);
-        self.last_refill_ms = now_ms;
-        self.tokens -= cost;
-        if self.tokens >= 0.0 {
-            0
-        } else {
-            let wait_sec = (-self.tokens) / self.rate.max(0.2);
-            ((wait_sec * 1000.0) as i64).clamp(0, 4_000)
+        if elapsed_sec > 0.0 {
+            self.tokens = self.effective_burst().min(self.tokens + elapsed_sec * self.rate);
+            self.last_refill_ms = now_ms;
         }
     }
 
+    pub fn reserve_delay_ms(&mut self, now_ms: i64, cost: f64) -> i64 {
+        self.reserve_delay_with_floor_ms(now_ms, cost, 0.0)
+    }
+
+    pub fn reserve_delay_with_floor_ms(&mut self, now_ms: i64, cost: f64, min_floor: f64) -> i64 {
+        self.refill_to_ms(now_ms);
+        let needed_level = cost + min_floor;
+        let wait_ms = if self.tokens >= needed_level {
+            0
+        } else {
+            let wait_sec = (needed_level - self.tokens) / self.rate.max(0.2);
+            ((wait_sec * 1000.0) as i64).clamp(0, self.max_wait_ms)
+        };
+        self.tokens -= cost;
+        wait_ms
+    }
+
     pub fn on_true_429(&mut self, now_ms: i64) {
+        self.refill_to_ms(now_ms);
         self.total_429_count += 1;
         self.rate = (self.rate * 0.55).max(self.min_rate);
         self.tokens = self.tokens.min(0.0);
@@ -84,6 +102,11 @@ impl AdaptiveTokenBucketState {
 
     pub fn on_success_2xx(&mut self) {
         self.rate = (self.rate + 0.12).min(self.max_rate);
+    }
+
+    pub fn on_success_2xx_at(&mut self, now_ms: i64) {
+        self.refill_to_ms(now_ms);
+        self.on_success_2xx();
     }
 
     pub fn reset(&mut self, now_ms: i64) {

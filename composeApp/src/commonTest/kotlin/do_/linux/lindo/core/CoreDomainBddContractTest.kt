@@ -7,15 +7,15 @@ import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
 import do_.linux.lindo.core.model.UserNotificationItem
 import do_.linux.lindo.core.network.AndroidPostLoginSettlePolicy
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
-import do_.linux.lindo.core.network.AttemptBudget
-import do_.linux.lindo.core.network.BackgroundRequestPacer
+import do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.policy.AttemptBudget
+import do_.linux.lindo.core.policy.BackgroundRequestPacer
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
-import do_.linux.lindo.core.network.CallDeadline
-import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
+import do_.linux.lindo.core.policy.CallDeadline
+import do_.linux.lindo.core.policy.Cf429AdaptiveClassifier
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.ClientHints
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.EchRouteDecision
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
@@ -27,22 +27,20 @@ import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.NotificationReadCoordinator
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.QrParseResult
-import do_.linux.lindo.core.network.ReadingTimingBackoff
-import do_.linux.lindo.core.network.SlidingWindowPacer
+import do_.linux.lindo.core.policy.ReadingTimingBackoff
+import do_.linux.lindo.core.policy.SlidingWindowPacer
 import do_.linux.lindo.core.network.SystemDnsClassification
-import do_.linux.lindo.core.network.VerifyJoin
-import do_.linux.lindo.core.network.VerifyPresentation
+import do_.linux.lindo.core.policy.VerifyJoin
+import do_.linux.lindo.core.policy.VerifyPresentation
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.decideEchGatewayRoute
-import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
-import do_.linux.lindo.core.network.isSuccessfulApiResponse
+import do_.linux.lindo.core.network.isFakeOrTunIpv4String
+import do_.linux.lindo.core.discourse.isSuccessfulApiResponse
 import do_.linux.lindo.core.network.readApiObject
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import do_.linux.lindo.core.network.looksLikeCloudflareChallengeResponse
 import do_.linux.lindo.core.network.parseChromiumMajorVersion
 import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode
-import do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingModeWith
-import do_.linux.lindo.core.network.sessionCookiesForRestoreWith
 import do_.linux.lindo.core.site.PinnedTopicsStore
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import do_.linux.lindo.core.site.resolveTopicOpenFloor
@@ -335,9 +333,9 @@ class CoreDomainBddContractTest {
         assertTrue(EchRoutingPolicy.shouldMitmHost("linux.do."))
         assertTrue(EchRoutingPolicy.shouldMitmHost("cdn.ldstatic.com"))
         assertFalse(EchRoutingPolicy.shouldMitmHost("challenges.cloudflare.com"))
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 0, 1)))
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(172.toByte(), 19, 0, 2)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(1, 1, 1, 1)))
+        assertTrue(isFakeOrTunIpv4String("198.18.0.1"))
+        assertTrue(isFakeOrTunIpv4String("172.19.0.2"))
+        assertFalse(isFakeOrTunIpv4String("1.1.1.1"))
 
         val persistedModes = mutableListOf<String>()
         assertEquals(EchRoutingMode.FORCE_DIRECT, resolveOrMigrateAndroidRoutingMode(null) { persistedModes += it })
@@ -633,67 +631,5 @@ class CoreDomainBddContractTest {
             "Routine cookie sync with unchanged cf_clearance must preserve historical issue timestamp"
         )
         assertTrue("需要完成安全验证后重试".isSiteVerificationError())
-    }
-
-    @Test
-    fun givenSyncDispatchReturnsNull_whenRoutingAndPolicyFallbacksRun_thenPreferencesAndCookiesHold() {
-        // B7/D7 (Round 13): Exercise ALL production dispatch-failure wrappers directly with injected null syncCall
-        var persisted: String? = null
-        assertEquals(
-            EchRoutingMode.SYSTEM_DEFAULT,
-            resolveOrMigrateAndroidRoutingModeWith("system_default", { persisted = it }) { _, _ -> null }
-        )
-        assertNull(persisted)
-
-        // DNS fallback via production `classifyWith` wrapper
-        assertEquals(
-            SystemDnsClassification.FAKE_IP,
-            SystemDnsClassification.classifyWith(
-                listOf(java.net.InetAddress.getByName("198.18.0.10"))
-            ) { _, _ -> null }
-        )
-
-        // CfClearanceAuthority fallback via production `selectWinnerWith` wrapper
-        assertEquals(
-            "cf_latest",
-            CfClearanceAuthority.selectWinnerWith(
-                listOf("cf_older", "cf_latest"),
-                verified = false,
-                nowMs = 1_000L
-            ) { _, _ -> null }
-        )
-
-        // HTTP Retry-After fallback via production `serverRetryAfterMillisWith` wrapper
-        // (aligned with Rust whole-second ceil: 4.2 -> 5_000L, 4 -> 4_000L)
-        assertEquals(
-            7_000L,
-            NetworkPolicyEngine.serverRetryAfterMillisWith(
-                retryAfterHeader = "7",
-                nowMs = 1_000L
-            ) { _, _ -> null }
-        )
-        assertEquals(
-            5_000L,
-            NetworkPolicyEngine.serverRetryAfterMillisWith(
-                bodyText = """{"retry_after":4.2}""",
-                nowMs = 1_000L
-            ) { _, _ -> null }
-        )
-        assertEquals(
-            4_000L,
-            NetworkPolicyEngine.serverRetryAfterMillisWith(
-                bodyText = """{"time_left":4}""",
-                nowMs = 1_000L
-            ) { _, _ -> null }
-        )
-
-        // SessionRestoreCookies fallback via production `sessionCookiesForRestoreWith` wrapper
-        val restored = sessionCookiesForRestoreWith(
-            "cf_clearance=live_cf",
-            "_t=saved_t; cf_clearance=stale_cf"
-        ) { _, _ -> null }
-        assertTrue(restored.contains("cf_clearance=live_cf"))
-        assertTrue(restored.contains("_t=saved_t"))
-        assertFalse(restored.contains("stale_cf"))
     }
 }

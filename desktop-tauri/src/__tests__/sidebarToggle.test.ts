@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { App } from "../App";
 import { SideRail } from "../components/SideRail";
-
-const SRC_ROOT = path.resolve(__dirname, "..");
 
 const mountedRoots: Array<{ unmount: () => void; container: HTMLElement }> = [];
 

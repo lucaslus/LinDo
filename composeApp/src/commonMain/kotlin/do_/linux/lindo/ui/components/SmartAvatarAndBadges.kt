@@ -49,7 +49,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import do_.linux.lindo.ui.LocalLinDoAnimations
-import do_.linux.lindo.ui.LocalPalette
+import do_.linux.lindo.ui.theme.LocalPalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow

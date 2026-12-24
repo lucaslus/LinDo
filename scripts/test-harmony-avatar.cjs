@@ -3,30 +3,31 @@
 // Times end at binding the image source. This does not simulate the display or frame rate.
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const devEco = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
-const ts = require(path.join(devEco, 'tools/hvigor/hvigor/node_modules/typescript'))
 const fs = require('fs'), crypto = require('crypto')
+const { loadArkTsModule } = require('./harmony-ets-loader.cjs')
 const root = path.resolve(process.argv[2] || path.join(__dirname,'../harmony-app/entry/src/main/ets')) + '/'
 const legacy = !fs.existsSync(root+'core/network/ImageDownloadQueue.ets')
-const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
 const defaultMocks = new Proxy({}, {get:()=>noop})
 const lib = {
   SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}},
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
-  NotificationItem:class {}, sha256Hex:s=>crypto.createHash('sha256').update(s).digest('hex'),
+  NotificationItem:class {},
   asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
 }
 const singletonModules = new Set(['core/network/LindoCoreSyncDispatcher'])
 const singletonModuleCache = new Map()
-function load(name, src=read(name)) {
+function load(name) {
   if (singletonModules.has(name) && singletonModuleCache.has(name)) {
     return singletonModuleCache.get(name)
   }
-  const code=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText
-  let exports={}
-  new Function("exports","require","AppStorage",code)(exports,()=>lib,{get:()=>true})
-  Object.assign(lib,exports)
+  const exports = loadArkTsModule({
+    rootDir: root,
+    relPath: name,
+    lib,
+    appStorage: { get: () => true, setOrCreate: noop, set: noop },
+  })
+  Object.assign(lib, exports)
   if (singletonModules.has(name)) {
     singletonModuleCache.set(name, exports)
   }
@@ -42,8 +43,10 @@ if (!legacy && fs.existsSync(root + 'core/network/LindoCoreSyncDispatcher.ets'))
   })
 }
 load('core/site/LinuxDoEmojiCatalog')
+load('core/site/LinuxDoSiteRules')
 load('core/model/LinuxDoModels')
 for (const dep of [
+  'core/theme/LinDoPalette',
   'ui/layout/ScrollPhysics',
   'ui/layout/LayoutMetrics',
   'core/storage/SessionModels',
@@ -57,7 +60,7 @@ for (const dep of [
   'core/network/discourse/NotificationService',
   'core/network/discourse/SearchService',
   'core/network/discourse/AuthExchangeService',
-  'core/network/policy/PolicyFallbackAdapters',
+  'core/network/DirectChatUnread',
   'core/network/bridge/CookieJarGateway',
   'core/network/bridge/ChallengeLoopHint',
 ]) {
@@ -67,14 +70,9 @@ load('core/network/WebBridgeContract')
 const {NetworkPolicyEngine:N}=load('core/network/NetworkPolicyEngine')
 const {ArkWebApiBridge:B}=load('core/network/ArkWebApiBridge')
 const {DiscourseClient:C}=load('core/network/DiscourseClient')
-const state=load('state/AppState')
-const part = (src,start,end) => {
-  const a=src.indexOf(start), b=src.indexOf(end,a+start.length)
-  assert.ok(a>=0 && b>a, start)
-  return src.slice(a,b)
-}
+const state=load('ui/layout/LayoutMetrics')
 const tick=()=>new Promise(res=>setImmediate(res))
-const {resolveAvatarUrl}=load('core/theme/LinDoPalette')
+const {resolveAvatarUrl}=lib
 let store=new Map(), storeBytes=new Map(), log=[], hook=[], counts={}, start=1700000000000, now=start, seq=0, tasks=new Map(), shortWrite=false,failDecode=false,delay=100,peak=0,active=0,peakHost=0,hosts=new Map()
 const data=Buffer.alloc(1200,1)
 const fakePng=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(128,7)])
@@ -137,13 +135,8 @@ if(!legacy){
   if(fs.existsSync(root+'core/render/SvgRasterNormalizer.ets'))load('core/render/SvgRasterNormalizer')
 }
 const {EchImageCache:K}=load('core/network/EchImageCache')
-const ui=read('components/EchImage')
-const {Cell}=load('ui','import {ArkWebApiBridge,EchImageCache,fileUri,AvatarTiming,DiagnosticLogger} from "native"; export class Cell {'+
-  part(ui,'  aboutToDisappear()', '  private onForegroundChanged(')+
-  (legacy?'':part(ui,'  private onMediaRecoveryEpochChanged()', '  private cancelRequest('))+
-  part(ui,legacy?'  private trySyncCachedUri(':'  private cancelRequest(', '  private revealDecodedImage(')+'}')
-const {Avatar}=load('avatar','import {resolveAvatarUrl,normalizeAbsoluteLinuxDoUrl,DiscourseClient} from "mock"; export class Avatar {'+
-  part(read('components/SmartAvatar'),'  private avatarUrl()', '  private showingMotion(')+'}')
+const {EchImage:Cell}=load('components/EchImage')
+const {SmartAvatar:Avatar}=load('components/SmartAvatar')
 const b=B.shared()
 b.originReady=true
 b.controller={runJavaScript:async script=>{
@@ -248,20 +241,8 @@ async function mixed(){
   console.log('mixed motion',JSON.stringify({ready,requests:log.length}))
 }
 async function checkInline() {
-  const chat=read('components/ChatPanelOverlay'), post=read('components/PostRichContent')
-  const visible=source=>'changeVisibility(visible:boolean){'+part(source,'.onVisibleAreaChange([0], (visible: boolean) => {','\n    })').split('=> {')[1]+'}'
-  const {Chat,Post}=load('inline',`
-    import {EchImageCache} from "native"
-    export class Chat {
-      ${part(chat,'  private cancelEmojiRequests(): void {','  private generation:')}
-      ${part(chat,'  private loadEmojis(): void {','  build() {')}
-      ${visible(chat)}
-    }
-    export class Post {
-      ${part(post,'  private cancelEmojiRequests(): void {','  aboutToDisappear(): void {')}
-      ${part(post,'  private prefetchEmojisFromCurrentBlocks(): void {','  private toggleKeyInList')}
-      ${visible(post)}
-    }`)
+  const {ChatMessageText:Chat}=load('components/ChatPanelOverlay')
+  const {PostRichContent:Post}=load('components/PostRichContent')
   const [a,b,c]=urls('emoji',3)
   const chatRow=Object.assign(new Chat(),{emojiRequests:new Set(),spans:[a,a,b].map(emojiUrl=>({emojiUrl})),images:new Map()})
   const block=url=>({spans:[{kind:'emoji',url}],listItems:[],tableHeaderRich:[],tableRowsRich:[],innerBlocks:[]})
@@ -273,14 +254,14 @@ async function checkInline() {
   postRow.scanBlockListForEmojis([block(c)])
   assert.equal(K.inFlight.size,3)
   assert.equal(chatRow.emojiRequests.size,2)
-  chatRow.changeVisibility(false)
-  postRow.changeVisibility(false)
+  chatRow.handleEmojiVisibilityChanged(false)
+  postRow.handleEmojiVisibilityChanged(false)
   assert.equal(K.inFlight.size,0)
   await drain()
   settled()
   assert.equal(log.length,0)
-  chatRow.changeVisibility(true)
-  postRow.changeVisibility(true)
+  chatRow.handleEmojiVisibilityChanged(true)
+  postRow.handleEmojiVisibilityChanged(true)
   assert.equal(K.inFlight.size,3)
   await drain()
   settled()

@@ -1,10 +1,10 @@
 package do_.linux.lindo
 
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import do_.linux.lindo.core.site.TopicOpenFloorPlan
 import do_.linux.lindo.core.site.VisibleFloorSlice

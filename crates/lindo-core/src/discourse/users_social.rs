@@ -1387,9 +1387,11 @@ fn step_fetch_user_actions(
                 .map(decode_html_snippet)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("话题 #{tid}"));
-            let excerpt = decode_html_snippet(
-                obj.get("excerpt").and_then(Value::as_str).unwrap_or_default(),
-            );
+            let raw_excerpt = obj
+                .get("excerpt")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let excerpt = decode_html_snippet(raw_excerpt);
             let cat_id = obj.get("category_id").and_then(Value::as_i64).filter(|&v| v > 0);
             let (cat_name, cat_color, _) = resolve_optional_category_meta_fields(scope, cat_id);
             let actor = obj
@@ -1409,21 +1411,25 @@ fn step_fetch_user_actions(
                 "topicId": tid,
                 "postNumber": post_num,
                 "title": title,
+                "slug": obj.get("slug").and_then(Value::as_str).unwrap_or_default(),
                 "excerpt": excerpt,
+                "excerptHtml": raw_excerpt,
                 "actionType": obj.get("action_type").and_then(Value::as_i64).unwrap_or(5),
                 "createdAt": obj.get("created_at").and_then(Value::as_str).unwrap_or_default(),
                 "categoryId": cat_id,
                 "categoryName": cat_name,
                 "categoryColorHex": cat_color,
                 "username": actor,
+                "actingUsername": obj.get("acting_username").and_then(Value::as_str),
+                "targetUsername": obj.get("target_username").and_then(Value::as_str),
                 "avatarTemplate": avatar_tpl,
+                "actingAvatarTemplate": obj.get("acting_avatar_template").and_then(Value::as_str),
             }))
         })
         .collect();
     DiscourseStepOutput::Done {
         data: json!({
             "items": items,
-            "rawActions": arr,
         }),
     }
 }
@@ -1557,9 +1563,11 @@ fn step_fetch_user_bookmarks(
                         .filter(|s| !s.is_empty())
                 })
                 .unwrap_or_else(|| if tid > 0 { format!("话题 #{tid}") } else { String::new() });
-            let excerpt = decode_html_snippet(
-                obj.get("excerpt").and_then(Value::as_str).unwrap_or_default(),
-            );
+            let raw_excerpt = obj
+                .get("excerpt")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let excerpt = decode_html_snippet(raw_excerpt);
             let cat_id = obj.get("category_id").and_then(Value::as_i64).filter(|&v| v > 0);
             let (cat_name, _, _) = resolve_optional_category_meta_fields(scope, cat_id);
             let u = obj.get("user");
@@ -1567,13 +1575,19 @@ fn step_fetch_user_bookmarks(
                 "id": id,
                 "topicId": tid,
                 "postNumber": post_num,
+                "linkedPostNumber": obj.get("linked_post_number").and_then(Value::as_i64),
                 "title": title,
+                "fancyTitle": obj.get("fancy_title").and_then(Value::as_str),
                 "excerpt": excerpt,
+                "excerptHtml": raw_excerpt,
                 "createdAt": obj.get("created_at").and_then(Value::as_str).unwrap_or_default(),
+                "updatedAt": obj.get("updated_at").and_then(Value::as_str).unwrap_or_default(),
                 "categoryId": cat_id,
                 "categoryName": cat_name,
                 "name": obj.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "reminderAt": obj.get("reminder_at").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+                "pinned": obj.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                "tags": crate::discourse::feed::parse_tags_array(obj.get("tags")),
                 "bookmarkableId": b_id,
                 "bookmarkableType": b_type,
                 "username": u.and_then(|o| o.get("username")).and_then(Value::as_str).unwrap_or_default(),
@@ -1584,7 +1598,6 @@ fn step_fetch_user_bookmarks(
     DiscourseStepOutput::Done {
         data: json!({
             "bookmarks": items,
-            "rawBookmarks": raw_arr,
             "hasMore": has_more,
         }),
     }

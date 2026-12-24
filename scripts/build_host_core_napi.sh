@@ -5,8 +5,11 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 NODE_BIN="${1:-node}"
-if ! command -v "$NODE_BIN" >/dev/null 2>&1 && [ ! -x "$NODE_BIN" ]; then
-  echo "ERROR: node binary not found: $NODE_BIN" >&2
+if [ ! -x "$NODE_BIN" ]; then
+  NODE_BIN="$(command -v "$NODE_BIN" 2>/dev/null || true)"
+fi
+if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
+  echo "ERROR: node binary not found: ${1:-node}" >&2
   exit 1
 fi
 

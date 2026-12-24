@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -22,11 +25,11 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.AuthenticatedUserProfile
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
@@ -177,7 +180,7 @@ class LotteryReplyCostUiTest {
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithText("回复参与 (-24 点)").fetchSemanticsNodes().isNotEmpty() }
             }
-            edt { onNodeWithTag("reader_bottom_reply_pill").performClick() }
+            edt { onNodeWithTag("reader_lottery_reply_pill").performClick() }
 
             // 2. Reply Composer displays one-line lottery cost banner
             waitUntil(timeoutMillis = 5_000L) {

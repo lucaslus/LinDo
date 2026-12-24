@@ -24,12 +24,13 @@ from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 _env_main_root = os.environ.get("LINDO_MAIN_ROOT", "").strip()
-MAIN_LINDO_ROOT = Path(_env_main_root).expanduser().resolve() if _env_main_root else (ROOT.parent / "lindo")
+MAIN_LINDO_ROOT = Path(_env_main_root).expanduser().resolve() if _env_main_root else ROOT
 MAIN_LINDO_DRAWABLES = MAIN_LINDO_ROOT / "composeApp/src/commonMain/composeResources/drawable"
 COMPOSE_DRAWABLES = ROOT / "composeApp/src/commonMain/composeResources/drawable"
-ICONS_JSON = MAIN_LINDO_ROOT / "shared/icons/lindo-icons.json" if (MAIN_LINDO_ROOT / "shared/icons/lindo-icons.json").exists() else (ROOT / "shared/icons/lindo-icons.json")
-BRAND_DIR = MAIN_LINDO_ROOT / "design/brand-v3" if (MAIN_LINDO_ROOT / "design/brand-v3").exists() else (ROOT / "design/brand-v3")
-ANDROID_ASSETS = MAIN_LINDO_ROOT / "composeApp/src/androidMain/assets" if (MAIN_LINDO_ROOT / "composeApp/src/androidMain/assets").exists() else (ROOT / "composeApp/src/androidMain/assets")
+ICONS_JSON = MAIN_LINDO_ROOT / "shared/icons/lindo-icons.json"
+BRAND_DIR = MAIN_LINDO_ROOT / "design/brand-v3"
+CORE_ASSETS = MAIN_LINDO_ROOT / "crates/lindo-core/assets"
+ANDROID_ASSETS = MAIN_LINDO_ROOT / "composeApp/src/androidMain/assets"
 
 EXTRA_ICONS: dict[str, dict] = {
     "Wrench": {
@@ -494,9 +495,13 @@ def main() -> int:
         shutil.copyfile(src_file, ENTRY_MEDIA / name)
         mascot_synced += 1
 
-    # 4. Sync rawfile WebView probe scripts (1:1 shared with Android)
+    # 4. Sync rawfile WebView probe scripts from canonical crates/lindo-core/assets (and Android login-frame-layout.js)
     for script_name in ("visible-forum-page.js", "visible-login-session.js", "login-frame-layout.js"):
-        shutil.copyfile(ANDROID_ASSETS / script_name, ENTRY_RAWFILE / script_name)
+        core_src = CORE_ASSETS / script_name
+        src = core_src if core_src.exists() else (ANDROID_ASSETS / script_name)
+        shutil.copyfile(src, ENTRY_RAWFILE / script_name)
+        if core_src.exists() and ANDROID_ASSETS.is_dir():
+            shutil.copyfile(core_src, ANDROID_ASSETS / script_name)
 
     # 5. Generate the launcher and start-window resources.
     generate_launcher_icons()

@@ -5,7 +5,7 @@
 // Log tag:        [harmony.discourse_client]
 // Targeted test:  node scripts/test-harmony-static-gates.mjs
 
-import { LindoCoreBridge, LindoCoreSyncDispatcher } from './LindoCoreBridge';
+import { LindoCoreBridge } from './LindoCoreBridge';
 import { asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
 
 /**
@@ -77,7 +77,7 @@ export class LindoDiscourseClient {
   private static pendingAsync: Map<number, PendingAsyncInvoker> = new Map();
 
   static defaultTimeoutForCommand(cmd: string): number {
-    if (cmd === 'site_verify' || cmd === 'add_account_web_login') {
+    if (cmd === 'site_verify') {
       return LindoDiscourseClient.VERIFY_INVOKE_TIMEOUT_MS;
     }
     if (cmd === 'site_upload') {
@@ -141,7 +141,7 @@ export class LindoDiscourseClient {
   static cancelAllPending(reason: string): number {
     const cancelIds: number[] = [];
     LindoDiscourseClient.pendingAsync.forEach((entry: PendingAsyncInvoker, id: number) => {
-      if (entry.cmd !== 'site_verify' && entry.cmd !== 'add_account_web_login') {
+      if (entry.cmd !== 'site_verify') {
         cancelIds.push(id);
       }
     });
@@ -187,7 +187,7 @@ export class LindoDiscourseClient {
   static cancelPendingBackgroundReads(_reason: string): number {
     const cancelIds: number[] = [];
     LindoDiscourseClient.pendingAsync.forEach((entry: PendingAsyncInvoker, id: number) => {
-      if (entry.isBackground && entry.isRead && entry.cmd !== 'site_verify' && entry.cmd !== 'add_account_web_login') {
+      if (entry.isBackground && entry.isRead && entry.cmd !== 'site_verify') {
         cancelIds.push(id);
       }
     });
@@ -223,7 +223,7 @@ export class LindoDiscourseClient {
     const nowMs: number = Date.now();
     const staleIds: number[] = [];
     LindoDiscourseClient.pendingAsync.forEach((entry: PendingAsyncInvoker, id: number) => {
-      if (entry.cmd === 'site_verify' || entry.cmd === 'add_account_web_login') {
+      if (entry.cmd === 'site_verify') {
         return;
       }
       const ageMs: number = nowMs - entry.createdAtMs;
@@ -312,7 +312,15 @@ export class LindoDiscourseClient {
   }
 
   static callPure(op: string, params: Record<string, Object>): DiscourseCallResult {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
+    const purePayload: Record<string, Object> = {};
+    purePayload['scope'] = LindoDiscourseClient.SCOPE;
+    purePayload['op'] = op;
+    purePayload['params'] = params;
+    const raw: string = LindoCoreBridge.callSync(
+      'ug_discourse_step',
+      JSON.stringify(purePayload)
+    );
+    if (raw.trim().length === 0) {
       return {
         ok: false,
         data: null,
@@ -324,14 +332,6 @@ export class LindoDiscourseClient {
         isUnauthenticated: false,
       };
     }
-    const purePayload: Record<string, Object> = {};
-    purePayload['scope'] = LindoDiscourseClient.SCOPE;
-    purePayload['op'] = op;
-    purePayload['params'] = params;
-    const raw: string = LindoCoreBridge.callSync(
-      'ug_discourse_step',
-      JSON.stringify(purePayload)
-    );
     return LindoDiscourseClient.decodeSyncStepDone(raw);
   }
 
@@ -342,18 +342,6 @@ export class LindoDiscourseClient {
   ): Promise<DiscourseCallResult> {
     if (LindoDiscourseClient.asyncCoreReady) {
       return LindoDiscourseClient.invokeRustAsync(op, params);
-    }
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return {
-        ok: false,
-        data: null,
-        errorCode: 'native_unavailable',
-        errorMessageZh: '原生核心库未加载，请重启应用后重试',
-        status: 0,
-        retryable: false,
-        isChallenge: false,
-        isUnauthenticated: false,
-      };
     }
     let stepState: Object | null = null;
     let lastReply: DiscourseHttpReply | null = null;
@@ -373,6 +361,18 @@ export class LindoDiscourseClient {
         payload['httpResponses'] = lastBatchReplies as Object;
       }
       const raw: string = LindoCoreBridge.callSync('ug_discourse_step', JSON.stringify(payload));
+      if (raw.trim().length === 0) {
+        return {
+          ok: false,
+          data: null,
+          errorCode: 'native_unavailable',
+          errorMessageZh: '原生核心库未加载，请重启应用后重试',
+          status: 0,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        };
+      }
       const outer: Record<string, Object> | null = LindoDiscourseClient.parseJsonRecord(raw);
       if (outer === null || !readBool(outer, 'ok', false)) {
         return {
@@ -481,9 +481,6 @@ export class LindoDiscourseClient {
   }
 
   static clearCache(all: boolean = false): void {
-    if (!LindoCoreSyncDispatcher.hasInvoker()) {
-      return;
-    }
     const clearPayload: Record<string, Object> = {};
     clearPayload['scope'] = LindoDiscourseClient.SCOPE;
     clearPayload['all'] = all;
@@ -660,7 +657,8 @@ export class LindoDiscourseClient {
     args: Record<string, Object>,
     timeoutMs?: number,
     isBackground: boolean = false,
-    isRead: boolean = false
+    isRead: boolean = false,
+    onRegisterCancel?: (cancelFn: () => void) => void
   ): Promise<DiscourseCallResult> {
     const callId: number = LindoDiscourseClient.nextCallId++;
     const effectiveTimeoutMs: number = (timeoutMs !== undefined && timeoutMs > 0)
@@ -695,6 +693,28 @@ export class LindoDiscourseClient {
         resolve,
         timerId,
       });
+      if (onRegisterCancel !== undefined) {
+        onRegisterCancel(() => {
+          const cancelled: PendingAsyncInvoker | undefined = LindoDiscourseClient.pendingAsync.get(callId);
+          if (cancelled !== undefined) {
+            LindoDiscourseClient.pendingAsync.delete(callId);
+            if (cancelled.timerId >= 0) {
+              clearTimeout(cancelled.timerId);
+            }
+            LindoCoreBridge.cancelCore(callId);
+            cancelled.resolve({
+              ok: false,
+              data: null,
+              errorCode: 'aborted',
+              errorMessageZh: '请求已取消',
+              status: 0,
+              retryable: false,
+              isChallenge: false,
+              isUnauthenticated: false,
+            });
+          }
+        });
+      }
       const rc: number = LindoCoreBridge.invokeCore(
         callId,
         cmd,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkAppUpdateInRust } from "./api";
+import { checkAppUpdateInRust } from "./bootstrap";
 import { diagLog } from "./diagnostics";
 import type { DesktopUpdateInfo } from "./types";
 

@@ -1,5 +1,7 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.ui.communityMembershipDays
 import kotlinx.coroutines.test.runTest
@@ -19,7 +21,6 @@ class CommunityDataTest {
         LinuxDoRepository.clearChallengeCooldown()
         LinuxDoRepository.clearTransientRateLimit()
         NetworkRecoveryPolicy.androidEnabled = false
-        DesktopNetworkPolicy.enabled = false
     }
     @AfterTest fun cleanup() = reset()
 

@@ -1,6 +1,10 @@
 // DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.discourse.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -80,7 +84,6 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -91,19 +94,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-
-/**
- * RFC 6265bis 4-元组 Cookie 实体 (`name`, `domain`, `path`, `hostOnly`)
- */
 
 // DO NOT ADD LOGIC to facade wrappers: cohesive domain repositories live in core/discourse/* and core/network/ConnectTrustLevelDiagnostics.kt.
 object LinuxDoRepository {
@@ -2305,10 +2295,7 @@ object LinuxDoRepository {
 
     internal fun shouldPauseForSiteVerification(url: String): Boolean {
         if (!NetworkRecoveryPolicy.enabled) return false
-        // The desktop native adapter uses this endpoint for its one explicit recovery probe.
-        val desktopProbe = DesktopNetworkPolicy.enabled && DesktopNetworkPolicy.verifying &&
-            runCatching { java.net.URI(url).path == "/session/current.json" }.getOrDefault(false)
-        return !desktopProbe && (NetworkRecoveryPolicy.verifying || isChallengeCooldownActive())
+        return NetworkRecoveryPolicy.verifying || isChallengeCooldownActive()
     }
 
     internal fun isLocalPausedVerificationResponse(body: String?): Boolean {
@@ -3381,9 +3368,7 @@ object LinuxDoRepository {
                             } else if (!NetworkRecoveryPolicy.enabled) {
                                 rateLimitedUntilMs.set(0L)
                             }
-                            if (!DesktopNetworkPolicy.enabled) {
-                                challengeBlockedUntilMs.set(0L)
-                            }
+                            challengeBlockedUntilMs.set(0L)
                             UserPresenceService.recordSuccessfulForegroundRequest()
                         }
                         return@withContext status to text
@@ -3422,7 +3407,7 @@ object LinuxDoRepository {
                     if (looksLikeCloudflareChallenge(text) || status in listOf(404, 410) || (status == 403 && !isHtmlChallenge403)) {
                         break
                     }
-                    if (!DesktopNetworkPolicy.enabled && status in 500..599 && attempt < maxReadAttempts - 1) {
+                    if (status in 500..599 && attempt < maxReadAttempts - 1) {
                         evictHttpConnectionPools()
                     }
                 } catch (cancelled: CancellationException) {
@@ -5934,8 +5919,8 @@ object LinuxDoRepository {
         )
         val obj = res.getOrElse { throw discourseFailureToApiReadException(it, isBackground = background) } as? JsonObject
             ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        val rawRoot = obj["rawRoot"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
-        parseChatMessages(rawRoot, channel)
+        val payload = if ("messages" in obj) obj else (obj["rawRoot"] as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload))
+        parseChatMessages(payload, channel)
     }
 
     internal fun diagnosticSender(): String? = UserApiKeyAuthManager.currentUser?.username?.takeIf {
@@ -6123,7 +6108,7 @@ object LinuxDoRepository {
             buildJsonObject { put("background", !interactive) }
         ).getOrNull() as? JsonObject ?: return@withContext null
         if (!sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
-        val data = obj["rawRoot"] as? JsonObject ?: return@withContext null
+        val data = if ("directMessageChannels" in obj || "channelTracking" in obj) obj else (obj["rawRoot"] as? JsonObject ?: return@withContext null)
         parseDirectChatSnapshot(data, userId)?.also { snap ->
             if (!notePrivateRead(read)) return@withContext null
             ChatReadCoordinator.reconcileChannelSnapshot(username, snap.channels)
