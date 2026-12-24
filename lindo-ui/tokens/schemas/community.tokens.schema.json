@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/community.tokens.schema.json",
+  "title": "Lindo UI Community Tokens",
+  "type": "object",
+  "required": ["version", "categories", "defaultCategory", "restrictedCategoryKeywords", "tags", "defaultTagIcon", "siteIdentity", "boost"],
+  "additionalProperties": false,
+  "$defs": {
+    "hex6": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "badgeTier": {
+      "type": "object",
+      "required": ["id", "color", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "number", "minimum": 1 },
+        "color": { "$ref": "#/$defs/hex6" },
+        "label": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "description": { "type": "string" },
+    "categories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "iconKey", "iconName", "color", "keywords", "restricted"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "iconKey": { "type": "string", "minLength": 1 },
+          "iconName": { "type": "string", "minLength": 1 },
+          "color": { "$ref": "#/$defs/hex6" },
+          "keywords": { "type": "array", "items": { "type": "string" } },
+          "restricted": { "type": "boolean" }
+        }
+      }
+    },
+    "defaultCategory": {
+      "type": "object",
+      "required": ["iconName", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "iconName": { "type": "string", "minLength": 1 },
+        "color": { "$ref": "#/$defs/hex6" }
+      }
+    },
+    "restrictedCategoryKeywords": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "tags": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "iconName", "color", "exact", "contains", "exactLower"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "iconName": { "type": "string", "minLength": 1 },
+          "color": { "$ref": "#/$defs/hex6" },
+          "exact": { "type": "array", "items": { "type": "string" } },
+          "contains": { "type": "array", "items": { "type": "string" } },
+          "exactLower": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "defaultTagIcon": { "type": "string", "minLength": 1 },
+    "siteIdentity": {
+      "type": "object",
+      "required": ["squareAvatarUsers", "blueGlowUsers", "goldGlowGroups", "glowColors", "holographicTitles", "holographicGradientDark", "holographicGradientLight", "badgeTiers"],
+      "additionalProperties": false,
+      "properties": {
+        "squareAvatarUsers": { "type": "array", "items": { "type": "string" } },
+        "blueGlowUsers": { "type": "array", "items": { "type": "string" } },
+        "goldGlowGroups": { "type": "array", "items": { "type": "string" } },
+        "glowColors": {
+          "type": "object",
+          "required": ["blue", "gold"],
+          "additionalProperties": false,
+          "properties": {
+            "blue": { "$ref": "#/$defs/hex6" },
+            "gold": { "$ref": "#/$defs/hex6" }
+          }
+        },
+        "holographicTitles": { "type": "array", "items": { "type": "string" } },
+        "holographicGradientDark": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/hex6" } },
+        "holographicGradientLight": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/hex6" } },
+        "badgeTiers": {
+          "type": "object",
+          "required": ["gold", "silver", "bronze"],
+          "additionalProperties": false,
+          "properties": {
+            "gold": { "$ref": "#/$defs/badgeTier" },
+            "silver": { "$ref": "#/$defs/badgeTier" },
+            "bronze": { "$ref": "#/$defs/badgeTier" }
+          }
+        }
+      }
+    },
+    "boost": {
+      "type": "object",
+      "required": ["maxVisibleLength", "maxEmojiCount", "quickEmojis", "quickPhrases"],
+      "additionalProperties": false,
+      "properties": {
+        "maxVisibleLength": { "type": "number", "minimum": 1 },
+        "maxEmojiCount": { "type": "number", "minimum": 1 },
+        "quickEmojis": { "type": "array", "items": { "type": "string" } },
+        "quickPhrases": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

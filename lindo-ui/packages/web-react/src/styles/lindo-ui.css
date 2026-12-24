@@ -1,0 +1,198 @@
+@import "../tokens/tokens.css";
+
+/* Lindo UI — Base Utilities, Interaction Layer & Silky Theme Transitions */
+
+.lindo-root {
+  font-family: var(--lindo-font-sans);
+  color: var(--lindo-ink-primary);
+  background-color: var(--lindo-canvas);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.lindo-hairline {
+  border-color: var(--lindo-hairline);
+}
+
+.lindo-interactive {
+  transition: background-color var(--lindo-motion-fast) var(--lindo-ease),
+    color var(--lindo-motion-fast) var(--lindo-ease),
+    border-color var(--lindo-motion-fast) var(--lindo-ease);
+}
+
+.lindo-interactive:hover:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--lindo-hover-overlay);
+}
+
+.lindo-interactive:active:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--lindo-press-overlay);
+}
+
+.lindo-focus-ring:focus-visible {
+  outline: 1.5px solid var(--lindo-accent);
+  outline-offset: 1px;
+}
+
+/* =========================================================================
+ * Silky Theme Transitions (Zero permanent overhead while scrolling/idle!)
+ * 1. Native View Transitions API: atomic crossfade or circular ripple reveal
+ * 2. Scoped fallback class: only attached for ~240ms when VT API is absent
+ * ========================================================================= */
+@keyframes lindo-vt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lindo-vt-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes lindo-vt-ripple-in {
+  from {
+    clip-path: circle(0px at var(--lindo-vt-x, 50%) var(--lindo-vt-y, 24px));
+  }
+  to {
+    clip-path: circle(var(--lindo-vt-r, 1600px) at var(--lindo-vt-x, 50%) var(--lindo-vt-y, 24px));
+  }
+}
+
+html[data-lindo-vt-mode="crossfade"]::view-transition-old(root) {
+  animation: lindo-vt-fade-out var(--lindo-vt-duration, 260ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-lindo-vt-mode="crossfade"]::view-transition-new(root) {
+  animation: lindo-vt-fade-in var(--lindo-vt-duration, 260ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-lindo-vt-mode="ripple"]::view-transition-old(root) {
+  animation: none;
+  z-index: 1;
+}
+
+html[data-lindo-vt-mode="ripple"]::view-transition-new(root) {
+  animation: lindo-vt-ripple-in var(--lindo-vt-duration, 400ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  z-index: 2;
+}
+
+html[data-lindo-theme-transitioning="true"] .lindo-root,
+html[data-lindo-theme-transitioning="true"] .lindo-root header,
+html[data-lindo-theme-transitioning="true"] .lindo-root footer,
+html[data-lindo-theme-transitioning="true"] .lindo-root main,
+html[data-lindo-theme-transitioning="true"] .lindo-root nav,
+html[data-lindo-theme-transitioning="true"] .lindo-root section,
+html[data-lindo-theme-transitioning="true"] .lindo-root aside,
+html[data-lindo-theme-transitioning="true"] .lindo-root button,
+html[data-lindo-theme-transitioning="true"] .lindo-root a,
+html[data-lindo-theme-transitioning="true"] .lindo-root input,
+html[data-lindo-theme-transitioning="true"] .lindo-root textarea,
+html[data-lindo-theme-transitioning="true"] .lindo-root select,
+html[data-lindo-theme-transitioning="true"] [role="dialog"] {
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Strictly whitelisted floating glass surface — ONLY for LindoFloatingGlassBar */
+.lindo-glass-bar {
+  background-color: color-mix(in srgb, var(--lindo-elevated-surface) 84%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  border: var(--lindo-hairline-width) solid var(--lindo-hairline);
+  box-shadow: var(--lindo-shadow-popover);
+}
+
+[data-lindo-density="lightweight"] .lindo-glass-bar,
+[data-lindo-reduce-motion="true"] .lindo-glass-bar {
+  background-color: var(--lindo-elevated-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@keyframes lindo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.lindo-spin {
+  animation: lindo-spin 720ms linear infinite;
+}
+
+[data-lindo-reduce-motion="true"] .lindo-spin,
+[data-lindo-reduce-motion="true"] .lindo-interactive {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* OS-level reduced-motion fallback even when consumer omits `reduceMotion` prop */
+@media (prefers-reduced-motion: reduce) {
+  .lindo-spin,
+  .lindo-interactive {
+    animation: none !important;
+    transition: none !important;
+  }
+  .lindo-glass-bar {
+    background-color: var(--lindo-elevated-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 1ms !important;
+  }
+}
+
+/* Touch / coarse-pointer WCAG/HIG 44px hit-target floor */
+@media (pointer: coarse) {
+  .lindo-touch-target {
+    min-height: var(--lindo-hit-mobile, 44px) !important;
+    min-width: var(--lindo-hit-mobile, 44px) !important;
+  }
+}
+
+/* Tiered typography scale helpers */
+.lindo-text-display {
+  font-size: calc(22px * var(--lindo-font-scale-reading));
+  line-height: calc(28px * var(--lindo-font-scale-reading));
+  font-weight: 700;
+}
+.lindo-text-title {
+  font-size: calc(17px * var(--lindo-font-scale-reading));
+  line-height: calc(24px * var(--lindo-font-scale-reading));
+  font-weight: 600;
+}
+.lindo-text-heading {
+  font-size: calc(16px * var(--lindo-font-scale-reading));
+  line-height: calc(23px * var(--lindo-font-scale-reading));
+  font-weight: 600;
+}
+.lindo-text-body {
+  font-size: calc(15px * var(--lindo-font-scale-reading));
+  line-height: calc(24px * var(--lindo-font-scale-reading));
+  font-weight: 400;
+}
+.lindo-text-sub {
+  font-size: calc(14px * var(--lindo-font-scale-reading));
+  line-height: calc(20px * var(--lindo-font-scale-reading));
+  font-weight: 400;
+}
+.lindo-text-meta {
+  font-size: calc(12.5px * var(--lindo-font-scale-meta));
+  line-height: calc(18px * var(--lindo-font-scale-meta));
+  font-weight: 400;
+}
+.lindo-text-caption {
+  font-size: calc(12px * var(--lindo-font-scale-meta));
+  line-height: calc(16px * var(--lindo-font-scale-meta));
+  font-weight: 500;
+}

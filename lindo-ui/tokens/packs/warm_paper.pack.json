@@ -1,0 +1,55 @@
+{
+  "$schema": "../schemas/theme-pack.schema.json",
+  "id": "warm_paper",
+  "label": "护眼暖纸",
+  "description": "柔和书页暖纸浅色与低蓝光深焙暗色，专为长文深度阅读打造。",
+  "kind": "preset",
+  "surface": {
+    "light": {
+      "canvas": "#F7F3EA",
+      "groupedCanvas": "#F2ECE0",
+      "cardSurface": "#FAF7F0",
+      "elevatedSurface": "#FFFDF8",
+      "feedSurface": "#EFE9DC",
+      "selectedRowBg": "#FFFDF8",
+      "subtleSurface": "#E9E1D1",
+      "navBarSurface": "#ECE5D6",
+      "tonalPill": "#E3DAC8",
+      "onTonalPill": "#231E18",
+      "inkPrimary": "#231E18",
+      "inkBody": "#332C24",
+      "inkSecondary": "#63594D",
+      "inkTertiary": "#6B6053",
+      "hairline": "rgba(56, 44, 28, 0.11)",
+      "hairlineSoft": "rgba(56, 44, 28, 0.07)",
+      "codeBg": "#ECE5D6",
+      "hoverOverlay": "rgba(56, 44, 28, 0.045)",
+      "pressOverlay": "rgba(56, 44, 28, 0.08)"
+    },
+    "dark": {
+      "canvas": "#1B1815",
+      "groupedCanvas": "#181512",
+      "cardSurface": "#201C18",
+      "elevatedSurface": "#27221D",
+      "feedSurface": "#161310",
+      "selectedRowBg": "#2A241E",
+      "subtleSurface": "#241F1A",
+      "navBarSurface": "#13100E",
+      "tonalPill": "#2F2821",
+      "onTonalPill": "#E5DDD2",
+      "inkPrimary": "#E5DDD2",
+      "inkBody": "#D4CBBF",
+      "inkSecondary": "#A89E90",
+      "inkTertiary": "#94897B",
+      "hairline": "rgba(245, 232, 212, 0.08)",
+      "hairlineSoft": "rgba(245, 232, 212, 0.05)",
+      "codeBg": "#161310",
+      "hoverOverlay": "rgba(245, 232, 212, 0.05)",
+      "pressOverlay": "rgba(245, 232, 212, 0.09)"
+    }
+  },
+  "extensions": {
+    "atmosphereTint": "rgba(217, 148, 48, 0.04)",
+    "surfaceTag": "PAPER"
+  }
+}

@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/foundation.tokens.schema.json",
+  "title": "Lindo UI Foundation Tokens",
+  "type": "object",
+  "required": ["version", "radius", "typography", "spacing", "hitTarget", "layoutWidth", "elevation", "motion", "zIndex"],
+  "additionalProperties": false,
+  "$defs": {
+    "radiusScale": {
+      "type": "object",
+      "required": ["none", "xs", "sm", "md", "pill"],
+      "additionalProperties": false,
+      "properties": {
+        "none": { "type": "number", "minimum": 0 },
+        "xs": { "type": "number", "minimum": 0 },
+        "sm": { "type": "number", "minimum": 0 },
+        "md": { "type": "number", "minimum": 0 },
+        "pill": { "type": "number", "minimum": 99 }
+      }
+    },
+    "typeRole": {
+      "type": "object",
+      "required": ["size", "lineHeight", "weight", "tier"],
+      "additionalProperties": false,
+      "properties": {
+        "size": { "type": "number", "minimum": 10, "maximum": 64 },
+        "lineHeight": { "type": "number", "minimum": 12, "maximum": 96 },
+        "weight": { "type": "number", "minimum": 100, "maximum": 900 },
+        "tier": { "type": "string", "enum": ["reading", "meta", "chrome"] }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "radius": {
+      "type": "object",
+      "required": ["standard", "lightweight"],
+      "additionalProperties": false,
+      "properties": {
+        "standard": { "$ref": "#/$defs/radiusScale" },
+        "lightweight": { "$ref": "#/$defs/radiusScale" }
+      }
+    },
+    "typography": {
+      "type": "object",
+      "required": ["fontFamily", "fontScalePresets", "tieredScaling", "roles"],
+      "additionalProperties": false,
+      "properties": {
+        "fontFamily": {
+          "type": "object",
+          "required": ["desktop", "desktopLinux", "android", "harmonyos", "ios", "mono"],
+          "additionalProperties": false,
+          "properties": {
+            "desktop": { "type": "string", "minLength": 1 },
+            "desktopLinux": { "type": "string", "minLength": 1 },
+            "android": { "type": "string", "minLength": 1 },
+            "harmonyos": { "type": "string", "minLength": 1 },
+            "ios": { "type": "string", "minLength": 1 },
+            "mono": { "type": "string", "minLength": 1 }
+          }
+        },
+        "fontScalePresets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "scale"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]+$" },
+              "label": { "type": "string", "minLength": 1 },
+              "scale": { "type": "number", "minimum": 0.5, "maximum": 2.0 }
+            }
+          }
+        },
+        "tieredScaling": {
+          "type": "object",
+          "required": ["readingClamp", "metaFactor", "metaClamp", "chromeFactor", "chromeClamp"],
+          "additionalProperties": false,
+          "properties": {
+            "readingClamp": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+            "metaFactor": { "type": "number", "minimum": 0, "maximum": 1 },
+            "metaClamp": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+            "chromeFactor": { "type": "number", "minimum": 0, "maximum": 1 },
+            "chromeClamp": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+          }
+        },
+        "roles": {
+          "type": "object",
+          "required": ["display", "title", "heading", "body", "sub", "meta", "caption"],
+          "additionalProperties": false,
+          "properties": {
+            "display": { "$ref": "#/$defs/typeRole" },
+            "title": { "$ref": "#/$defs/typeRole" },
+            "heading": { "$ref": "#/$defs/typeRole" },
+            "body": { "$ref": "#/$defs/typeRole" },
+            "sub": { "$ref": "#/$defs/typeRole" },
+            "meta": { "$ref": "#/$defs/typeRole" },
+            "caption": { "$ref": "#/$defs/typeRole" }
+          }
+        }
+      }
+    },
+    "spacing": {
+      "type": "object",
+      "required": ["unit", "xs", "sm", "md", "lg", "xl", "xxl", "xxxl", "hairline", "pageHorizontal", "rowOuterInset", "rowEffectiveAxis", "settingIconAxis", "settingRowMinHeight"],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "type": "number", "minimum": 1 },
+        "xs": { "type": "number", "minimum": 0 },
+        "sm": { "type": "number", "minimum": 0 },
+        "md": { "type": "number", "minimum": 0 },
+        "lg": { "type": "number", "minimum": 0 },
+        "xl": { "type": "number", "minimum": 0 },
+        "xxl": { "type": "number", "minimum": 0 },
+        "xxxl": { "type": "number", "minimum": 0 },
+        "hairline": { "type": "number", "minimum": 0.25 },
+        "pageHorizontal": { "type": "number", "minimum": 0 },
+        "rowOuterInset": { "type": "number", "minimum": 0 },
+        "rowEffectiveAxis": { "type": "number", "minimum": 0 },
+        "settingIconAxis": { "type": "number", "minimum": 0 },
+        "settingRowMinHeight": { "type": "number", "minimum": 32 }
+      }
+    },
+    "hitTarget": {
+      "type": "object",
+      "required": ["desktopMin", "mobileMin", "mobilePreferred"],
+      "additionalProperties": false,
+      "properties": {
+        "desktopMin": { "type": "number", "minimum": 24 },
+        "mobileMin": { "type": "number", "minimum": 44 },
+        "mobilePreferred": { "type": "number", "minimum": 44 }
+      }
+    },
+    "layoutWidth": {
+      "type": "object",
+      "required": ["modalCompact", "modalStandard", "modalSearch", "settingsAndForm", "discoverAndMessages", "topicReader"],
+      "additionalProperties": false,
+      "properties": {
+        "modalCompact": { "type": "number", "minimum": 240 },
+        "modalStandard": { "type": "number", "minimum": 280 },
+        "modalSearch": { "type": "number", "minimum": 320 },
+        "settingsAndForm": { "type": "number", "minimum": 320 },
+        "discoverAndMessages": { "type": "number", "minimum": 360 },
+        "topicReader": { "type": "number", "minimum": 400 }
+      }
+    },
+    "elevation": {
+      "type": "object",
+      "required": ["shadowPopoverLight", "shadowPopoverDark", "shadowModalLight", "shadowModalDark", "glassAllowlist", "glassDenylist"],
+      "additionalProperties": false,
+      "properties": {
+        "shadowPopoverLight": { "type": "string", "minLength": 1 },
+        "shadowPopoverDark": { "type": "string", "minLength": 1 },
+        "shadowModalLight": { "type": "string", "minLength": 1 },
+        "shadowModalDark": { "type": "string", "minLength": 1 },
+        "glassAllowlist": { "type": "array", "items": { "type": "string" } },
+        "glassDenylist": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "required": ["fastMs", "normalMs", "sheetMs", "easing", "easingPoints"],
+      "additionalProperties": false,
+      "properties": {
+        "fastMs": { "type": "number", "minimum": 0 },
+        "normalMs": { "type": "number", "minimum": 0 },
+        "sheetMs": { "type": "number", "minimum": 0 },
+        "easing": { "type": "string", "minLength": 1 },
+        "easingPoints": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } }
+      }
+    },
+    "zIndex": {
+      "type": "object",
+      "required": ["base", "sticky", "floatingBar", "popover", "sheet", "modal", "toast", "lightbox"],
+      "additionalProperties": false,
+      "properties": {
+        "base": { "type": "number" },
+        "sticky": { "type": "number" },
+        "floatingBar": { "type": "number" },
+        "popover": { "type": "number" },
+        "sheet": { "type": "number" },
+        "modal": { "type": "number" },
+        "toast": { "type": "number" },
+        "lightbox": { "type": "number" }
+      }
+    }
+  }
+}

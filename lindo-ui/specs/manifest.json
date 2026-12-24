@@ -1,0 +1,76 @@
+{
+  "$schema": "./manifest.schema.json",
+  "schemaVersion": "1.0.0",
+  "project": "lindo-ui",
+  "version": "0.1.0",
+  "generatedAt": "2026-12-24T22:07:00+08:00",
+  "git": {
+    "branch": "release/v1.1.77-beta.4",
+    "headCommitSha": "94fd8e763923fcfb8b5881df098db5b964f988c2",
+    "headCommitShort": "94fd8e7",
+    "isDirty": false
+  },
+  "inventory": {
+    "components": 61,
+    "canonicalIcons": 157,
+    "builtinThemePacks": 3,
+    "tokenSchemas": 7,
+    "manifestSchemas": 1,
+    "validatedJsonFiles": 10,
+    "platforms": [
+      "webReact",
+      "compose",
+      "harmonyArkui",
+      "iosSwiftui"
+    ]
+  },
+  "acceptanceBaselines": {
+    "wcagContrastTextMin": 4.5,
+    "wcagContrastLargeTextMin": 3.0,
+    "mobileMinHitTargetDpPtVp": 44,
+    "composeMaxMethodCodeBytes": 62500,
+    "composeMaxMethodLocals": 200,
+    "webSingleIconBundleMaxBytes": 2048,
+    "webPlaygroundBundleMaxKb": 550,
+    "harmonyHarMaxKb": 600,
+    "iosSwiftMaxStaticLibKb": 1500,
+    "iosSwiftBinaryBudgetNote": "SwiftPM static library links only referenced symbols (budget <= 1,500 KB linked); LindoSVGPathParser bounded to 512 LRU entries",
+    "swiftSvgPathCacheMaxEntries": 512,
+    "themeTransitionDurationMs": 220
+  },
+  "verificationSignOff": {
+    "ssotCheck": {
+      "command": "node tooling/validate-schema.mjs && npm run verify:ssot && npm run test:ssot && node tooling/check-design-guard.mjs --json",
+      "status": "passed",
+      "schemasValidated": "10/10 JSON files passed (7 token schemas + 1 manifest schema)",
+      "ssotUnitTests": "9/9 passed (incl. decoupled verifyTint & verifyBg, subtleSurface WCAG AA >= 4.5:1, 4-platform verify CTA tonal guard & registry sync check)",
+      "guardViolations": 0
+    },
+    "webReact": {
+      "command": "npm run typecheck:react && npm run test:react && npm run build:playground",
+      "status": "passed",
+      "vitestTests": "29/29 passed (2 files, incl. real 4th-arg overrides & 3rd-arg pack verifyTint/verifyBg block)",
+      "playgroundBundleJs": "467.65 kB (gzip 134.02 kB)",
+      "playgroundBundleCss": "40.67 kB (gzip 8.11 kB)"
+    },
+    "androidCompose": {
+      "command": "JAVA_HOME=\"$(/usr/libexec/java_home -v 21)\" ../gradlew -p packages/compose compileReleaseKotlinAndroid desktopTest",
+      "status": "passed",
+      "junitTests": "13/13 passed (LindoCommonTokensTest 2/2 + LindoComposeUiTest 11/11 incl. 44x44.dp LindoAvatar & LindoChip/LindoTagChip width assertions, 0 warnings)",
+      "jvmBytecodeMaxBytes": 8127,
+      "jvmBytecodeMaxLocals": 183
+    },
+    "harmonyArkui": {
+      "command": "npm run test:harmony && npm run build:harmony-har",
+      "status": "passed",
+      "nodeTests": "9/9 passed (including P0-2 ohosTest import resolution & strict TS transpile)",
+      "harArtifactBytes": 506968
+    },
+    "iosSwiftui": {
+      "command": "swift test && xcodebuild -scheme LindoUI -destination 'generic/platform=macOS,variant=Mac Catalyst' build",
+      "status": "passed",
+      "xcTests": "8/8 passed (full 7-brand matrix, isAttachedToThemeRoot, NaN fontScale safety, 0 empty accessibilityIdentifier, 0 force-unwraps)",
+      "macCatalystBuild": "succeeded"
+    }
+  }
+}

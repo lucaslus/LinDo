@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.build/
+.gradle/
+.hvigor/
+.swiftpm/
+.review_packages/
+.review_work/
+*.log
+.DS_Store

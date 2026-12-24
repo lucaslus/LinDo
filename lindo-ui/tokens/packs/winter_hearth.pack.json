@@ -1,0 +1,70 @@
+{
+  "$schema": "../schemas/theme-pack.schema.json",
+  "id": "winter_hearth",
+  "label": "冬夜暖炉",
+  "description": "克制节日拓展主题示例：以松烟墨与暖炉琥珀做极淡氛围层，保持正文阅读零干扰。",
+  "kind": "seasonal",
+  "surface": {
+    "dark": {
+      "canvas": "#14181C",
+      "groupedCanvas": "#121619",
+      "cardSurface": "#181D22",
+      "elevatedSurface": "#1E252B",
+      "feedSurface": "#101417",
+      "selectedRowBg": "#212830",
+      "subtleSurface": "#1B2127",
+      "navBarSurface": "#0C1013",
+      "tonalPill": "#232B33",
+      "onTonalPill": "#E2E6EA",
+      "inkPrimary": "#E4E8EC",
+      "inkBody": "#CFD5DC",
+      "inkSecondary": "#9BA5B0",
+      "inkTertiary": "#86919E",
+      "hairline": "rgba(255, 240, 218, 0.075)",
+      "hairlineSoft": "rgba(255, 240, 218, 0.048)",
+      "codeBg": "#111519"
+    },
+    "light": {
+      "canvas": "#F7F6F3",
+      "groupedCanvas": "#F2F0EC",
+      "cardSurface": "#FBFAF8",
+      "elevatedSurface": "#FFFFFF",
+      "feedSurface": "#EFEDE8",
+      "selectedRowBg": "#FFFFFF",
+      "subtleSurface": "#EAE6DF",
+      "navBarSurface": "#ECE9E2",
+      "tonalPill": "#E3DED5",
+      "onTonalPill": "#1D2228",
+      "inkPrimary": "#1D2228",
+      "inkBody": "#2B3139",
+      "inkSecondary": "#5A626D",
+      "inkTertiary": "#616873",
+      "hairline": "rgba(30, 41, 59, 0.09)",
+      "hairlineSoft": "rgba(30, 41, 59, 0.058)",
+      "codeBg": "#ECE9E2"
+    }
+  },
+  "brand": {
+    "swatch": "#D97757",
+    "logoDo": "#D97757",
+    "dark": {
+      "accent": "#F3B67A",
+      "chipBg": "#3B281B",
+      "chipFg": "#F3B67A",
+      "publishBg": "#F3B67A",
+      "publishFg": "#161310"
+    },
+    "light": {
+      "accent": "#9E472A",
+      "chipBg": "#FAEAE3",
+      "chipFg": "#9E472A",
+      "publishBg": "#9E472A",
+      "publishFg": "#FFFFFF"
+    }
+  },
+  "extensions": {
+    "atmosphereTint": "rgba(243, 182, 122, 0.05)",
+    "snowAccent": "rgba(255, 255, 255, 0.52)",
+    "surfaceTag": "SEASONAL"
+  }
+}

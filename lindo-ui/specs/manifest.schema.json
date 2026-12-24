@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/manifest.schema.json",
+  "title": "Lindo UI Machine-Readable Release & Verification Manifest",
+  "type": "object",
+  "required": ["schemaVersion", "project", "version", "git", "inventory", "acceptanceBaselines", "verificationSignOff"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "project": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$" },
+    "generatedAt": { "type": "string", "minLength": 10 },
+    "git": {
+      "type": "object",
+      "required": ["branch", "headCommitSha", "headCommitShort", "isDirty"],
+      "additionalProperties": false,
+      "properties": {
+        "branch": { "type": "string", "minLength": 1 },
+        "headCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "headCommitShort": { "type": "string", "pattern": "^[0-9a-f]{7,12}$" },
+        "isDirty": { "type": "boolean" }
+      }
+    },
+    "inventory": {
+      "type": "object",
+      "required": ["components", "canonicalIcons", "builtinThemePacks", "tokenSchemas", "manifestSchemas", "validatedJsonFiles", "platforms"],
+      "additionalProperties": false,
+      "properties": {
+        "components": { "type": "number", "minimum": 1 },
+        "canonicalIcons": { "type": "number", "minimum": 1 },
+        "builtinThemePacks": { "type": "number", "minimum": 1 },
+        "tokenSchemas": { "type": "number", "minimum": 1 },
+        "manifestSchemas": { "type": "number", "minimum": 1 },
+        "validatedJsonFiles": { "type": "number", "minimum": 1 },
+        "platforms": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 4
+        }
+      }
+    },
+    "acceptanceBaselines": {
+      "type": "object",
+      "required": [
+        "wcagContrastTextMin",
+        "wcagContrastLargeTextMin",
+        "mobileMinHitTargetDpPtVp",
+        "composeMaxMethodCodeBytes",
+        "composeMaxMethodLocals",
+        "webSingleIconBundleMaxBytes",
+        "webPlaygroundBundleMaxKb",
+        "harmonyHarMaxKb",
+        "iosSwiftMaxStaticLibKb",
+        "iosSwiftBinaryBudgetNote",
+        "swiftSvgPathCacheMaxEntries",
+        "themeTransitionDurationMs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "wcagContrastTextMin": { "type": "number", "minimum": 4.5 },
+        "wcagContrastLargeTextMin": { "type": "number", "minimum": 3.0 },
+        "mobileMinHitTargetDpPtVp": { "type": "number", "minimum": 44 },
+        "composeMaxMethodCodeBytes": { "type": "number", "minimum": 10000, "maximum": 62500 },
+        "composeMaxMethodLocals": { "type": "number", "minimum": 64, "maximum": 200 },
+        "webSingleIconBundleMaxBytes": { "type": "number", "minimum": 512 },
+        "webPlaygroundBundleMaxKb": { "type": "number", "minimum": 100 },
+        "harmonyHarMaxKb": { "type": "number", "minimum": 100 },
+        "iosSwiftMaxStaticLibKb": { "type": "number", "minimum": 100 },
+        "iosSwiftBinaryBudgetNote": { "type": "string", "minLength": 1 },
+        "swiftSvgPathCacheMaxEntries": { "type": "number", "minimum": 64 },
+        "themeTransitionDurationMs": { "type": "number", "minimum": 100 }
+      }
+    },
+    "verificationSignOff": {
+      "type": "object",
+      "required": ["ssotCheck", "webReact", "androidCompose", "harmonyArkui", "iosSwiftui"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["command", "status"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["passed", "failed", "pending"] }
+        }
+      }
+    }
+  }
+}

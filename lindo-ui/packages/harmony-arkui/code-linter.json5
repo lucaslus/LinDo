@@ -1,0 +1,19 @@
+{
+  "files": [
+    "src/main/ets/**/*.ets",
+    "src/ohosTest/ets/**/*.ets",
+    "Index.ets"
+  ],
+  "ignore": [
+    "src/main/ets/tokens/**"
+  ],
+  "ruleSet": [
+    "plugin:@performance/recommended",
+    "plugin:@typescript-eslint/recommended"
+  ],
+  "rules": {
+    "@typescript-eslint/no-explicit-any": "error",
+    "@performance/foreach-args-check": "error",
+    "@performance/no-high-loaded-frame-rate-range": "warn"
+  }
+}

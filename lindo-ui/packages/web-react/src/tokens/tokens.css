@@ -1,0 +1,501 @@
+/* GENERATED FILE — DO NOT EDIT DIRECTLY. Edit lindo-ui/tokens/*.json and run `npm run tokens:build`. */
+
+:root {
+  --lindo-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --lindo-font-mono: 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+  --lindo-font-scale: 1;
+  --lindo-font-scale-reading: 1;
+  --lindo-font-scale-meta: 1;
+  --lindo-font-scale-chrome: 1;
+  --lindo-hairline-width: 0.5px;
+  --lindo-motion-fast: 120ms;
+  --lindo-motion-normal: 200ms;
+  --lindo-motion-sheet: 260ms;
+  --lindo-ease: cubic-bezier(0.2, 0, 0, 1);
+  --lindo-hit-desktop: 32px;
+  --lindo-hit-mobile: 44px;
+  --lindo-radius-none: 0px;
+  --lindo-radius-xs: 6px;
+  --lindo-radius-sm: 10px;
+  --lindo-radius-md: 14px;
+  --lindo-radius-pill: 9999px;
+  --lindo-z-sticky: 20;
+  --lindo-z-floating: 100;
+  --lindo-z-popover: 1000;
+  --lindo-z-sheet: 1100;
+  --lindo-z-modal: 1200;
+  --lindo-z-toast: 1300;
+  --lindo-z-lightbox: 1400;
+}
+
+[data-lindo-density="lightweight"] {
+  --lindo-radius-xs: 0px;
+  --lindo-radius-sm: 0px;
+  --lindo-radius-md: 6px;
+}
+
+:root, [data-lindo-mode="dark"][data-lindo-preset="lindo_default"] {
+  color-scheme: dark;
+  --lindo-canvas: #161A23;
+  --lindo-grouped-canvas: #161A23;
+  --lindo-card-surface: #161A23;
+  --lindo-elevated-surface: #1B202B;
+  --lindo-feed-surface: #11141B;
+  --lindo-selected-row-bg: #1C212E;
+  --lindo-subtle-surface: #1B202B;
+  --lindo-nav-bar-surface: #0C0E13;
+  --lindo-tonal-pill: #212735;
+  --lindo-on-tonal-pill: #DADBDF;
+  --lindo-ink-primary: #DADBDF;
+  --lindo-ink-body: #C9CBCF;
+  --lindo-ink-secondary: #9297A3;
+  --lindo-ink-tertiary: #838A98;
+  --lindo-hairline: rgba(255, 255, 255, 0.058);
+  --lindo-hairline-soft: rgba(255, 255, 255, 0.042);
+  --lindo-code-bg: #1B202B;
+  --lindo-hover-overlay: rgba(218, 219, 223, 0.05);
+  --lindo-press-overlay: rgba(218, 219, 223, 0.088);
+  --lindo-danger: #F87171;
+  --lindo-danger-bg: rgba(248, 113, 113, 0.11);
+  --lindo-danger-border: rgba(248, 113, 113, 0.42);
+  --lindo-on-danger: #111214;
+  --lindo-warning: #FBBF24;
+  --lindo-warning-bg: rgba(251, 191, 36, 0.11);
+  --lindo-warning-border: rgba(251, 191, 36, 0.36);
+  --lindo-success: #34D399;
+  --lindo-success-bg: rgba(52, 211, 153, 0.13);
+  --lindo-success-rail: rgba(52, 211, 153, 0.62);
+  --lindo-info: #60A5FA;
+  --lindo-info-bg: rgba(96, 165, 250, 0.12);
+  --lindo-verify-tint: #FCD34D;
+  --lindo-verify-bg: #1B202B;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 8%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #111827;
+  --lindo-unread-dot: #EF4444;
+  --lindo-like-fg: #FB7185;
+  --lindo-scrim-modal: rgba(0, 0, 0, 0.56);
+  --lindo-scrim-sheet: rgba(0, 0, 0, 0.52);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --lindo-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.52);
+}
+
+[data-lindo-mode="dark"][data-lindo-preset="linuxdo_web"] {
+  color-scheme: dark;
+  --lindo-canvas: #222222;
+  --lindo-grouped-canvas: #1E1E1E;
+  --lindo-card-surface: #2A2A2A;
+  --lindo-elevated-surface: #2F2F2F;
+  --lindo-feed-surface: #222222;
+  --lindo-selected-row-bg: #313131;
+  --lindo-subtle-surface: #1C1C1C;
+  --lindo-nav-bar-surface: #1C1C1C;
+  --lindo-tonal-pill: #363636;
+  --lindo-on-tonal-pill: #DDDDDD;
+  --lindo-ink-primary: #DDDDDD;
+  --lindo-ink-body: #D2D2D2;
+  --lindo-ink-secondary: #ADADAD;
+  --lindo-ink-tertiary: #969696;
+  --lindo-hairline: #383838;
+  --lindo-hairline-soft: #2F2F2F;
+  --lindo-code-bg: #1B1B1B;
+  --lindo-hover-overlay: rgba(255, 255, 255, 0.05);
+  --lindo-press-overlay: rgba(255, 255, 255, 0.085);
+  --lindo-danger: #F87171;
+  --lindo-danger-bg: rgba(248, 113, 113, 0.11);
+  --lindo-danger-border: rgba(248, 113, 113, 0.42);
+  --lindo-on-danger: #111214;
+  --lindo-warning: #FBBF24;
+  --lindo-warning-bg: rgba(251, 191, 36, 0.11);
+  --lindo-warning-border: rgba(251, 191, 36, 0.36);
+  --lindo-success: #34D399;
+  --lindo-success-bg: rgba(52, 211, 153, 0.13);
+  --lindo-success-rail: rgba(52, 211, 153, 0.62);
+  --lindo-info: #60A5FA;
+  --lindo-info-bg: rgba(96, 165, 250, 0.12);
+  --lindo-verify-tint: #FCD34D;
+  --lindo-verify-bg: #1B202B;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 8%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #111827;
+  --lindo-unread-dot: #EF4444;
+  --lindo-like-fg: #FB7185;
+  --lindo-scrim-modal: rgba(0, 0, 0, 0.56);
+  --lindo-scrim-sheet: rgba(0, 0, 0, 0.52);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --lindo-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.52);
+}
+
+[data-lindo-mode="dark"][data-lindo-preset="soft_charcoal"] {
+  color-scheme: dark;
+  --lindo-canvas: #1C2128;
+  --lindo-grouped-canvas: #191E24;
+  --lindo-card-surface: #22272E;
+  --lindo-elevated-surface: #272D36;
+  --lindo-feed-surface: #1C2128;
+  --lindo-selected-row-bg: #292F38;
+  --lindo-subtle-surface: #272D36;
+  --lindo-nav-bar-surface: #171B21;
+  --lindo-tonal-pill: #2D333B;
+  --lindo-on-tonal-pill: #DCE3EA;
+  --lindo-ink-primary: #DCE3EA;
+  --lindo-ink-body: #CDD5DF;
+  --lindo-ink-secondary: #9CAAB8;
+  --lindo-ink-tertiary: #8B98A6;
+  --lindo-hairline: #373E47;
+  --lindo-hairline-soft: #2D333B;
+  --lindo-code-bg: #191E24;
+  --lindo-hover-overlay: rgba(220, 227, 234, 0.05);
+  --lindo-press-overlay: rgba(220, 227, 234, 0.085);
+  --lindo-danger: #F87171;
+  --lindo-danger-bg: rgba(248, 113, 113, 0.11);
+  --lindo-danger-border: rgba(248, 113, 113, 0.42);
+  --lindo-on-danger: #111214;
+  --lindo-warning: #FBBF24;
+  --lindo-warning-bg: rgba(251, 191, 36, 0.11);
+  --lindo-warning-border: rgba(251, 191, 36, 0.36);
+  --lindo-success: #34D399;
+  --lindo-success-bg: rgba(52, 211, 153, 0.13);
+  --lindo-success-rail: rgba(52, 211, 153, 0.62);
+  --lindo-info: #60A5FA;
+  --lindo-info-bg: rgba(96, 165, 250, 0.12);
+  --lindo-verify-tint: #FCD34D;
+  --lindo-verify-bg: #1B202B;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 8%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #111827;
+  --lindo-unread-dot: #EF4444;
+  --lindo-like-fg: #FB7185;
+  --lindo-scrim-modal: rgba(0, 0, 0, 0.56);
+  --lindo-scrim-sheet: rgba(0, 0, 0, 0.52);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --lindo-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.52);
+}
+
+[data-lindo-mode="dark"][data-lindo-density="lightweight"] {
+  --lindo-canvas: #111214;
+  --lindo-grouped-canvas: #111214;
+  --lindo-card-surface: #111214;
+  --lindo-elevated-surface: #17191E;
+  --lindo-feed-surface: #141619;
+  --lindo-selected-row-bg: #1C1F24;
+  --lindo-subtle-surface: #1A1D22;
+  --lindo-nav-bar-surface: #141619;
+  --lindo-tonal-pill: #22252C;
+  --lindo-on-tonal-pill: #ECEEF2;
+  --lindo-ink-primary: #ECEEF2;
+  --lindo-ink-body: #D4D7DD;
+  --lindo-ink-secondary: #949BA8;
+  --lindo-ink-tertiary: #7D8492;
+  --lindo-hairline: #23262E;
+  --lindo-hairline-soft: #1C1F26;
+  --lindo-code-bg: #1A1D22;
+  --lindo-hover-overlay: rgba(236, 238, 242, 0.045);
+  --lindo-press-overlay: rgba(236, 238, 242, 0.08);
+}
+
+[data-lindo-mode="light"][data-lindo-preset="lindo_default"] {
+  color-scheme: light;
+  --lindo-canvas: #F4F6F8;
+  --lindo-grouped-canvas: #F4F6F8;
+  --lindo-card-surface: #F8F9FB;
+  --lindo-elevated-surface: #FFFFFF;
+  --lindo-feed-surface: #ECEEF2;
+  --lindo-selected-row-bg: #FAFBFD;
+  --lindo-subtle-surface: #E5E7EB;
+  --lindo-nav-bar-surface: #E5E7EB;
+  --lindo-tonal-pill: #DFE1E5;
+  --lindo-on-tonal-pill: #161A22;
+  --lindo-ink-primary: #161A22;
+  --lindo-ink-body: #242933;
+  --lindo-ink-secondary: #4F5665;
+  --lindo-ink-tertiary: #5F6776;
+  --lindo-hairline: rgba(15, 23, 42, 0.088);
+  --lindo-hairline-soft: rgba(15, 23, 42, 0.062);
+  --lindo-code-bg: #E5E7EB;
+  --lindo-hover-overlay: rgba(15, 23, 42, 0.044);
+  --lindo-press-overlay: rgba(15, 23, 42, 0.078);
+  --lindo-danger: #B91C1C;
+  --lindo-danger-bg: rgba(220, 38, 38, 0.09);
+  --lindo-danger-border: rgba(220, 38, 38, 0.36);
+  --lindo-on-danger: #FFFFFF;
+  --lindo-warning: #92400E;
+  --lindo-warning-bg: rgba(217, 119, 6, 0.09);
+  --lindo-warning-border: rgba(217, 119, 6, 0.34);
+  --lindo-success: #065F46;
+  --lindo-success-bg: rgba(5, 150, 105, 0.10);
+  --lindo-success-rail: rgba(5, 150, 105, 0.55);
+  --lindo-info: #1D4ED8;
+  --lindo-info-bg: rgba(37, 99, 235, 0.09);
+  --lindo-verify-tint: #92400E;
+  --lindo-verify-bg: #E5E7EB;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 6%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #FFFFFF;
+  --lindo-unread-dot: #D92D3F;
+  --lindo-like-fg: #E11D48;
+  --lindo-scrim-modal: rgba(15, 23, 42, 0.42);
+  --lindo-scrim-sheet: rgba(15, 23, 42, 0.36);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --lindo-shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.18);
+}
+
+[data-lindo-mode="light"][data-lindo-preset="linuxdo_web"] {
+  color-scheme: light;
+  --lindo-canvas: #FFFFFF;
+  --lindo-grouped-canvas: #F5F6F7;
+  --lindo-card-surface: #FFFFFF;
+  --lindo-elevated-surface: #FFFFFF;
+  --lindo-feed-surface: #F5F6F7;
+  --lindo-selected-row-bg: #F0F4F8;
+  --lindo-subtle-surface: #F5F6F7;
+  --lindo-nav-bar-surface: #FFFFFF;
+  --lindo-tonal-pill: #EAECEF;
+  --lindo-on-tonal-pill: #222222;
+  --lindo-ink-primary: #222222;
+  --lindo-ink-body: #222222;
+  --lindo-ink-secondary: #646464;
+  --lindo-ink-tertiary: #6B6B6B;
+  --lindo-hairline: #E5E7EB;
+  --lindo-hairline-soft: #EEF0F3;
+  --lindo-code-bg: #F5F6F7;
+  --lindo-hover-overlay: rgba(15, 23, 42, 0.04);
+  --lindo-press-overlay: rgba(15, 23, 42, 0.07);
+  --lindo-danger: #B91C1C;
+  --lindo-danger-bg: rgba(220, 38, 38, 0.09);
+  --lindo-danger-border: rgba(220, 38, 38, 0.36);
+  --lindo-on-danger: #FFFFFF;
+  --lindo-warning: #92400E;
+  --lindo-warning-bg: rgba(217, 119, 6, 0.09);
+  --lindo-warning-border: rgba(217, 119, 6, 0.34);
+  --lindo-success: #065F46;
+  --lindo-success-bg: rgba(5, 150, 105, 0.10);
+  --lindo-success-rail: rgba(5, 150, 105, 0.55);
+  --lindo-info: #1D4ED8;
+  --lindo-info-bg: rgba(37, 99, 235, 0.09);
+  --lindo-verify-tint: #92400E;
+  --lindo-verify-bg: #E5E7EB;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 6%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #FFFFFF;
+  --lindo-unread-dot: #D92D3F;
+  --lindo-like-fg: #E11D48;
+  --lindo-scrim-modal: rgba(15, 23, 42, 0.42);
+  --lindo-scrim-sheet: rgba(15, 23, 42, 0.36);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --lindo-shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.18);
+}
+
+[data-lindo-mode="light"][data-lindo-preset="soft_charcoal"] {
+  color-scheme: light;
+  --lindo-canvas: #F2F4F7;
+  --lindo-grouped-canvas: #EAECEF;
+  --lindo-card-surface: #F7F8FA;
+  --lindo-elevated-surface: #FFFFFF;
+  --lindo-feed-surface: #EAECEF;
+  --lindo-selected-row-bg: #FFFFFF;
+  --lindo-subtle-surface: #E4E7EC;
+  --lindo-nav-bar-surface: #E9ECF1;
+  --lindo-tonal-pill: #DCE0E6;
+  --lindo-on-tonal-pill: #1D242E;
+  --lindo-ink-primary: #1D242E;
+  --lindo-ink-body: #2A323F;
+  --lindo-ink-secondary: #545E6D;
+  --lindo-ink-tertiary: #5E6776;
+  --lindo-hairline: #D5DAE2;
+  --lindo-hairline-soft: #E1E5EC;
+  --lindo-code-bg: #EAECEF;
+  --lindo-hover-overlay: rgba(15, 23, 42, 0.04);
+  --lindo-press-overlay: rgba(15, 23, 42, 0.075);
+  --lindo-danger: #B91C1C;
+  --lindo-danger-bg: rgba(220, 38, 38, 0.09);
+  --lindo-danger-border: rgba(220, 38, 38, 0.36);
+  --lindo-on-danger: #FFFFFF;
+  --lindo-warning: #92400E;
+  --lindo-warning-bg: rgba(217, 119, 6, 0.09);
+  --lindo-warning-border: rgba(217, 119, 6, 0.34);
+  --lindo-success: #065F46;
+  --lindo-success-bg: rgba(5, 150, 105, 0.10);
+  --lindo-success-rail: rgba(5, 150, 105, 0.55);
+  --lindo-info: #1D4ED8;
+  --lindo-info-bg: rgba(37, 99, 235, 0.09);
+  --lindo-verify-tint: #92400E;
+  --lindo-verify-bg: #E5E7EB;
+  --lindo-unread-row-bg: color-mix(in srgb, var(--lindo-accent) 6%, var(--lindo-feed-surface));
+  --lindo-unread-badge-bg: var(--lindo-accent);
+  --lindo-unread-badge-fg: #FFFFFF;
+  --lindo-unread-dot: #D92D3F;
+  --lindo-like-fg: #E11D48;
+  --lindo-scrim-modal: rgba(15, 23, 42, 0.42);
+  --lindo-scrim-sheet: rgba(15, 23, 42, 0.36);
+  --lindo-scrim-lightbox: rgba(0, 0, 0, 0.88);
+  --lindo-shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --lindo-shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.18);
+}
+
+[data-lindo-mode="light"][data-lindo-density="lightweight"] {
+  --lindo-canvas: #FFFFFF;
+  --lindo-grouped-canvas: #FAFAFB;
+  --lindo-card-surface: #FFFFFF;
+  --lindo-elevated-surface: #FFFFFF;
+  --lindo-feed-surface: #FAFAFB;
+  --lindo-selected-row-bg: #F2F4F7;
+  --lindo-subtle-surface: #F3F4F6;
+  --lindo-nav-bar-surface: #F7F8FA;
+  --lindo-tonal-pill: #EEF0F4;
+  --lindo-on-tonal-pill: #111827;
+  --lindo-ink-primary: #111827;
+  --lindo-ink-body: #1F2937;
+  --lindo-ink-secondary: #525866;
+  --lindo-ink-tertiary: #687080;
+  --lindo-hairline: #E9ECF0;
+  --lindo-hairline-soft: #F0F2F5;
+  --lindo-code-bg: #F3F4F6;
+  --lindo-hover-overlay: rgba(15, 23, 42, 0.036);
+  --lindo-press-overlay: rgba(15, 23, 42, 0.068);
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="WARM_ORANGE"] {
+  --lindo-accent: #FDBA74;
+  --lindo-swatch: #F97316;
+  --lindo-logo-do: #F97316;
+  --lindo-active-chip-bg: #482913;
+  --lindo-active-chip-fg: #FDBA74;
+  --lindo-publish-bg: #FDBA74;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="WARM_ORANGE"] {
+  --lindo-accent: #9A3412;
+  --lindo-swatch: #F97316;
+  --lindo-logo-do: #F97316;
+  --lindo-active-chip-bg: #FFEDD5;
+  --lindo-active-chip-fg: #9A3412;
+  --lindo-publish-bg: #9A3412;
+  --lindo-publish-fg: #FFFFFF;
+}
+
+:root, [data-lindo-mode="dark"][data-lindo-accent="OFFICIAL_GOLD"] {
+  --lindo-accent: #FCD34D;
+  --lindo-swatch: #F59E0B;
+  --lindo-logo-do: #F59E0B;
+  --lindo-active-chip-bg: #3F2E05;
+  --lindo-active-chip-fg: #FCD34D;
+  --lindo-publish-bg: #FCD34D;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="OFFICIAL_GOLD"] {
+  --lindo-accent: #B45309;
+  --lindo-swatch: #F59E0B;
+  --lindo-logo-do: #F59E0B;
+  --lindo-active-chip-bg: #FEF3C7;
+  --lindo-active-chip-fg: #B45309;
+  --lindo-publish-bg: #F59E0B;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="GEEK_BLUE"] {
+  --lindo-accent: #60A5FA;
+  --lindo-swatch: #2563EB;
+  --lindo-logo-do: #2563EB;
+  --lindo-active-chip-bg: #172554;
+  --lindo-active-chip-fg: #60A5FA;
+  --lindo-publish-bg: #60A5FA;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="GEEK_BLUE"] {
+  --lindo-accent: #1D4ED8;
+  --lindo-swatch: #2563EB;
+  --lindo-logo-do: #2563EB;
+  --lindo-active-chip-bg: #EFF6FF;
+  --lindo-active-chip-fg: #1D4ED8;
+  --lindo-publish-bg: #1D4ED8;
+  --lindo-publish-fg: #FFFFFF;
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="BAMBOO_GREEN"] {
+  --lindo-accent: #34D399;
+  --lindo-swatch: #059669;
+  --lindo-logo-do: #059669;
+  --lindo-active-chip-bg: #064E3B;
+  --lindo-active-chip-fg: #34D399;
+  --lindo-publish-bg: #34D399;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="BAMBOO_GREEN"] {
+  --lindo-accent: #047857;
+  --lindo-swatch: #059669;
+  --lindo-logo-do: #059669;
+  --lindo-active-chip-bg: #ECFDF5;
+  --lindo-active-chip-fg: #047857;
+  --lindo-publish-bg: #047857;
+  --lindo-publish-fg: #FFFFFF;
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="IDEAL_RED"] {
+  --lindo-accent: #F87171;
+  --lindo-swatch: #E03E3E;
+  --lindo-logo-do: #E03E3E;
+  --lindo-active-chip-bg: #3F1515;
+  --lindo-active-chip-fg: #F87171;
+  --lindo-publish-bg: #F87171;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="IDEAL_RED"] {
+  --lindo-accent: #B91C1C;
+  --lindo-swatch: #E03E3E;
+  --lindo-logo-do: #E03E3E;
+  --lindo-active-chip-bg: #FDF2F2;
+  --lindo-active-chip-fg: #B91C1C;
+  --lindo-publish-bg: #B91C1C;
+  --lindo-publish-fg: #FFFFFF;
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="SOFT_PURPLE"] {
+  --lindo-accent: #C4B5FD;
+  --lindo-swatch: #8B5CF6;
+  --lindo-logo-do: #8B5CF6;
+  --lindo-active-chip-bg: #30204B;
+  --lindo-active-chip-fg: #C4B5FD;
+  --lindo-publish-bg: #C4B5FD;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="SOFT_PURPLE"] {
+  --lindo-accent: #6D28D9;
+  --lindo-swatch: #8B5CF6;
+  --lindo-logo-do: #8B5CF6;
+  --lindo-active-chip-bg: #F3E8FF;
+  --lindo-active-chip-fg: #6D28D9;
+  --lindo-publish-bg: #6D28D9;
+  --lindo-publish-fg: #FFFFFF;
+}
+
+[data-lindo-mode="dark"][data-lindo-accent="CLEAR_TEAL"] {
+  --lindo-accent: #67E8F9;
+  --lindo-swatch: #0891B2;
+  --lindo-logo-do: #0891B2;
+  --lindo-active-chip-bg: #153C46;
+  --lindo-active-chip-fg: #67E8F9;
+  --lindo-publish-bg: #67E8F9;
+  --lindo-publish-fg: #111827;
+}
+
+[data-lindo-mode="light"][data-lindo-accent="CLEAR_TEAL"] {
+  --lindo-accent: #0E7490;
+  --lindo-swatch: #0891B2;
+  --lindo-logo-do: #0891B2;
+  --lindo-active-chip-bg: #CFFAFE;
+  --lindo-active-chip-fg: #0E7490;
+  --lindo-publish-bg: #0E7490;
+  --lindo-publish-fg: #FFFFFF;
+}

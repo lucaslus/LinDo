@@ -1,0 +1,446 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { compileAllTokenOutputs, parseColor as parseTokenColor, resolveSemanticExpr } from "../build-tokens.mjs";
+import { compileThemePacks, parseColor as parsePackColor } from "../build-theme-packs.mjs";
+import { assertHex6, compileCommunityTokens } from "../build-community.mjs";
+import { isRedColor } from "../color-utils.mjs";
+import {
+  checkVerifyNeverRed,
+  runGuard,
+  scanArkSource,
+  scanComposeSource,
+  scanSwiftSource,
+  scanWebSource,
+} from "../check-design-guard.mjs";
+import { extractTsPropsFromSource } from "../enrich-registry.mjs";
+import { validateAllSsotSchemas, validateDataWithSchema, validateJsonFileWithSchema } from "../validate-schema.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "../..");
+
+test("SSOT semantic $ref and literal mutations penetrate all 4 platform outputs", () => {
+  const palette = validateJsonFileWithSchema(path.join(ROOT, "tokens/palette.tokens.json"));
+  const semantic = validateJsonFileWithSchema(path.join(ROOT, "tokens/semantic.tokens.json"));
+  const foundation = validateJsonFileWithSchema(path.join(ROOT, "tokens/foundation.tokens.json"));
+
+  const mutated = structuredClone(semantic);
+  mutated.dark.verifyTint = "#22C55E";
+  mutated.dark.verifyBg = "$cardSurface";
+  mutated.light.unreadBadgeBg = "$publishBg";
+
+  const outputs = compileAllTokenOutputs(palette, mutated, foundation);
+  const byRel = Object.fromEntries(outputs.map((o) => [o.rel, o.content]));
+
+  // 1. Web CSS
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-verify-tint:\s*#22C55E;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-verify-bg:\s*var\(--lindo-card-surface\);/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-unread-badge-bg:\s*var\(--lindo-publish-bg\);/);
+
+  // 2. Web TS
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /verifyTint:\s*"#22C55E"/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /verifyBg:\s*surface\.cardSurface/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /unreadBadgeBg:\s*brandTone\.publishBg/);
+
+  // 3. Android Compose Kotlin
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /verifyTint = Color\(0xFF22C55E\)/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /verifyBg = surface\.cardSurface/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /unreadBadgeBg = publishBg/);
+
+  // 4. Harmony ArkTS
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /'#22C55E'/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /surface\.cardSurface/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /publishBg/);
+
+  // 5. iOS SwiftUI
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /verifyTint: Color\(lindoHex: 0x22C55E\)/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /verifyBg: surface\.cardSurface/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /unreadBadgeBg: publishBg/);
+});
+
+test("B-2: SSOT color parsers and semantic $ref resolver fail closed including prototype chain keys", () => {
+  for (const protoKey of ["$constructor", "$toString", "$valueOf", "$__proto__", "$hasOwnProperty", "$unknownSurface"]) {
+    assert.throws(() => resolveSemanticExpr(protoKey, "css"), /Unresolvable semantic \$ref/, `Expected ${protoKey} to fail closed`);
+    assert.throws(() => resolveSemanticExpr(protoKey, "ts"), /Unresolvable semantic \$ref/);
+    assert.throws(() => resolveSemanticExpr(protoKey, "kt"), /Unresolvable semantic \$ref/);
+    assert.throws(() => resolveSemanticExpr(protoKey, "ark"), /Unresolvable semantic \$ref/);
+    assert.throws(() => resolveSemanticExpr(protoKey, "swift"), /Unresolvable semantic \$ref/);
+  }
+  assert.throws(() => parseTokenColor("not-a-color"), /Unsupported color literal/);
+  assert.throws(() => parseTokenColor("rgba(300, 0, 0, 1)"), /Out-of-range/);
+  assert.throws(() => parsePackColor("red"), /Unsupported color literal/);
+  assert.throws(() => parsePackColor("#123"), /Unsupported color literal/);
+  assert.throws(() => assertHex6("#GGGGGG"), /Invalid #RRGGBB/);
+  assert.throws(() => assertHex6("rgba(0,0,0,1)"), /Invalid #RRGGBB/);
+});
+
+test("P0-1 & B-3: Verify-Never-Red RGBA guard scans all 7 brands (incl. IDEAL_RED), rgba, 8-digit hex & ThemePacks", () => {
+  const palette = validateJsonFileWithSchema(path.join(ROOT, "tokens/palette.tokens.json"));
+  const semantic = validateJsonFileWithSchema(path.join(ROOT, "tokens/semantic.tokens.json"));
+
+  // Current SSOT semantic verifyTint must NOT be bound to $accent (otherwise IDEAL_RED turns verify banners red!)
+  assert.notEqual(semantic.light.verifyTint, "$accent");
+  assert.notEqual(semantic.dark.verifyTint, "$accent");
+  assert.equal(checkVerifyNeverRed(semantic, palette, []).length, 0);
+
+  // Re-binding verifyTint back to $accent MUST fail closed because of built-in IDEAL_RED!
+  const mutAccent = structuredClone(semantic);
+  mutAccent.dark.verifyTint = "$accent";
+  const accentFailures = checkVerifyNeverRed(mutAccent, palette, []);
+  assert.ok(
+    accentFailures.some((f) => f.includes("IDEAL_RED")),
+    "Binding verifyTint to $accent must fail Verify-Never-Red on IDEAL_RED"
+  );
+
+  // Direct RGBA & 8-digit hex (#AARRGGBB) red detection
+  assert.equal(isRedColor("#EF4444"), true);
+  assert.equal(isRedColor("#CCEF4444"), true);
+  assert.equal(isRedColor("rgba(239, 68, 68, 0.85)"), true);
+  assert.equal(isRedColor("rgba(220, 38, 38, 0.09)"), true);
+  assert.equal(isRedColor("#F59E0B"), false); // warm gold
+  assert.equal(isRedColor("#92400E"), false); // light verify amber (>= 5.45:1 WCAG AA across all light surfaces)
+  assert.equal(isRedColor("#FCD34D"), false); // dark verify gold
+  assert.equal(isRedColor("#9E472A"), false); // terracotta winter_hearth
+
+  // 1. rgba(...) bypass attempt
+  const mutRgba = structuredClone(semantic);
+  mutRgba.dark.verifyTint = "rgba(239, 68, 68, 0.9)";
+  assert.ok(checkVerifyNeverRed(mutRgba, palette, []).length > 0);
+
+  // 2. 8-digit hex bypass attempt
+  const mutHex8 = structuredClone(semantic);
+  mutHex8.light.verifyBg = "#33DC2626";
+  assert.ok(checkVerifyNeverRed(mutHex8, palette, []).length > 0);
+
+  // 3. ThemePack explicit red verifyTint override fails closed
+  const redVerifyPack = {
+    id: "evil_red_pack",
+    label: "Evil Red",
+    semantic: { dark: { verifyTint: "#EF4444" } },
+  };
+  assert.ok(
+    checkVerifyNeverRed(semantic, palette, [redVerifyPack]).some((f) => f.includes("evil_red_pack")),
+    "ThemePack red verifyTint must trigger Verify-Never-Red violation"
+  );
+});
+
+test("B-1: Brace-balanced TS props extractor handles nested types & all 61 registered components have non-empty props", () => {
+  const sample = `
+    export interface SampleProps<T extends string> {
+      /** Trigger render prop with nested object type */
+      trigger: (props: {
+        ref: React.RefObject<HTMLButtonElement | null>;
+        onClick: () => void;
+      }) => React.ReactNode;
+      items: readonly T[];
+      align?: "start" | "end";
+      className?: string;
+    }
+  `;
+  assert.deepEqual(extractTsPropsFromSource(sample, "Sample"), ["trigger", "items", "align?"]);
+
+  const registry = JSON.parse(fs.readFileSync(path.join(ROOT, "specs/component-registry.json"), "utf8"));
+  assert.equal(registry.components.length, 61);
+  for (const c of registry.components) {
+    assert.ok(Array.isArray(c.props) && c.props.length > 0, `Component ${c.id} has empty props[]`);
+    for (const p of ["webReact", "compose", "harmonyArkui", "iosSwiftui"]) {
+      assert.ok(c.platforms[p].sourcePath, `Component ${c.id} missing sourcePath for ${p}`);
+      assert.ok(fs.existsSync(path.join(ROOT, c.platforms[p].sourcePath)), `Missing file ${c.platforms[p].sourcePath}`);
+    }
+  }
+});
+
+test("JSON Schemas reject malformed payloads, unknown keywords, and enforce sibling constraints with $ref", () => {
+  const validated = validateAllSsotSchemas(ROOT);
+  assert.ok(validated.length >= 10, `Expected >= 10 validated SSOT JSON files, got ${validated.length}`);
+
+  const semSchema = JSON.parse(fs.readFileSync(path.join(ROOT, "tokens/schemas/semantic.tokens.schema.json"), "utf8"));
+  assert.throws(() => validateDataWithSchema({ version: "1.0.0" }, semSchema), /missing required property "light"/);
+
+  // Unknown keyword fail-closed (even inside unvisited $defs branch!)
+  assert.throws(
+    () => validateDataWithSchema("abc", { type: "string", bogusKeyword: true }),
+    /unsupported schema keyword "bogusKeyword"/
+  );
+  assert.throws(
+    () =>
+      validateDataWithSchema("abc", {
+        type: "string",
+        $defs: { unusedBranch: { type: "number", hiddenUnsupported: 42 } },
+      }),
+    /unsupported schema keyword "hiddenUnsupported"/
+  );
+
+  // Circular $ref must fail closed without stack overflow
+  const cyclicSchema = {
+    $defs: {
+      loopA: { $ref: "#/$defs/loopB" },
+      loopB: { $ref: "#/$defs/loopA" },
+    },
+    $ref: "#/$defs/loopA",
+  };
+  assert.throws(() => validateDataWithSchema("x", cyclicSchema), /circular schema \$ref/);
+
+  // Sibling keyword alongside $ref must still be enforced
+  const refWithSibling = {
+    $defs: { base: { type: "string" } },
+    $ref: "#/$defs/base",
+    minLength: 5,
+  };
+  assert.throws(() => validateDataWithSchema("abc", refWithSibling), /minLength 5/);
+  assert.equal(validateDataWithSchema("abcdef", refWithSibling), true);
+});
+
+test("build-theme-packs preserves brand.swatch, brand.logoDo, semantic, radius, extensions on all 4 platforms", () => {
+  const samplePack = {
+    id: "test_pack",
+    label: "测试主题包",
+    kind: "custom",
+    brand: {
+      swatch: "#11AA22",
+      logoDo: "#334455",
+      dark: { accent: "#66CCFF" },
+    },
+    semantic: {
+      dark: { danger: "#FF5566", likeFg: "#FF7788" },
+    },
+    radius: { xs: 4, md: 12 },
+    extensions: { atmosphereTint: "rgba(10, 20, 30, 0.1)" },
+  };
+  const outputs = compileThemePacks([samplePack]);
+  const byRel = Object.fromEntries(outputs.map((o) => [o.rel, o.content]));
+
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoThemePacks.kt"], /brandSwatch = Color\(0xFF11AA22\)/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoThemePacks.kt"], /brandLogoDo = Color\(0xFF334455\)/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoThemePacks.kt"], /danger = Color\(0xFFFF5566\)/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoThemePacks.kt"], /md = 12\.dp/);
+
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoThemePacks.ets"], /brandSwatch: "#11AA22"/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoThemePacks.ets"], /brandLogoDo: "#334455"/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoThemePacks.ets"], /danger: "#FF5566"/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoThemePacks.ets"], /md: 12/);
+
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoThemePacks.swift"], /brandSwatch: Color\(lindoHex: 0x11AA22\)/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoThemePacks.swift"], /brandLogoDo: Color\(lindoHex: 0x334455\)/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoThemePacks.swift"], /danger: Color\(lindoHex: 0xFF5566\)/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoThemePacks.swift"], /md: 12/);
+});
+
+test("build-community emits all 8 ArkTS constants, lowercase holographicTitles, and Web resetLindoCustomRules", () => {
+  const src = validateJsonFileWithSchema(path.join(ROOT, "tokens/community.tokens.json"));
+  const outputs = compileCommunityTokens(src);
+  const byRel = Object.fromEntries(outputs.map((o) => [o.rel, o.content]));
+
+  const ark = byRel["packages/harmony-arkui/src/main/ets/tokens/LindoCommunityTokens.ets"];
+  for (const name of [
+    "LINDO_DEFAULT_CATEGORY_ICON_NAME",
+    "LINDO_DEFAULT_CATEGORY_COLOR",
+    "LINDO_DEFAULT_TAG_ICON_NAME",
+    "LINDO_HOLOGRAPHIC_GRADIENT_DARK",
+    "LINDO_HOLOGRAPHIC_GRADIENT_LIGHT",
+    "LINDO_BADGE_GOLD_COLOR",
+    "LINDO_BADGE_SILVER_COLOR",
+    "LINDO_BADGE_BRONZE_COLOR",
+  ]) {
+    assert.ok(ark.includes(`export const ${name}`), `Missing ArkTS constant ${name}`);
+  }
+  assert.match(byRel["packages/web-react/src/tokens/community.ts"], /export function resetLindoCustomRules\(\)/);
+});
+
+test("B-4: Web @lindo/ui-react/icons AND main-entry fixed-icon components truly tree-shake without bundling LINDO_ICONS", async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "packages/web-react/package.json"), "utf8"));
+  assert.equal(pkg.sideEffects, false, 'packages/web-react/package.json must declare "sideEffects": false');
+
+  // Real bundler tree-shake check using Vite from workspace package
+  const viteEntry = [
+    path.join(ROOT, "packages/web-react/node_modules/vite/dist/node/index.js"),
+    path.join(ROOT, "playground/node_modules/vite/dist/node/index.js"),
+    path.join(ROOT, "node_modules/vite/dist/node/index.js"),
+  ].find((p) => fs.existsSync(p));
+  assert.ok(viteEntry, "vite must be installed in workspace to verify tree-shaking");
+  const { build } = await import(viteEntry);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lindo-ui-treeshake-"));
+  const iconEntryPath = path.join(tmpDir, "icon-entry.ts");
+  const mainEntryPath = path.join(tmpDir, "main-entry.ts");
+  fs.writeFileSync(
+    iconEntryPath,
+    `import { LindoIconSvg, HomeIcon } from ${JSON.stringify(path.join(ROOT, "packages/web-react/src/tokens/iconSpecs.ts"))};\nexport const Demo = () => LindoIconSvg({ spec: HomeIcon, size: 16 });\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    mainEntryPath,
+    `import {
+      LindoSwitch,
+      LindoCheckbox,
+      LindoBottomSheet,
+      LindoSelect,
+      LindoImageLightbox,
+      LindoToastHost,
+      LindoSelectionQuoteBar,
+      LindoPageTopBar,
+      LindoAppIconTile,
+      LindoRefreshButton,
+      LindoRadioGroup,
+      LindoThemeSwatchPicker,
+      LindoFloorActionBar,
+      LindoLoadStateFooter,
+      LindoLoadFailure,
+      LindoButtonBase,
+      LindoIconSvgButton,
+    } from ${JSON.stringify(path.join(ROOT, "packages/web-react/src/index.ts"))};
+    export {
+      LindoSwitch,
+      LindoCheckbox,
+      LindoBottomSheet,
+      LindoSelect,
+      LindoImageLightbox,
+      LindoToastHost,
+      LindoSelectionQuoteBar,
+      LindoPageTopBar,
+      LindoAppIconTile,
+      LindoRefreshButton,
+      LindoRadioGroup,
+      LindoThemeSwatchPicker,
+      LindoFloorActionBar,
+      LindoLoadStateFooter,
+      LindoLoadFailure,
+      LindoButtonBase,
+      LindoIconSvgButton,
+    };\n`,
+    "utf8"
+  );
+  try {
+    // 1. Isolated @lindo/ui-react/icons entry < 2 KB
+    const iconOutput = await build({
+      root: path.join(ROOT, "packages/web-react"),
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        write: false,
+        minify: true,
+        lib: { entry: iconEntryPath, formats: ["es"], fileName: "icon-bundle" },
+        rollupOptions: { external: ["react", "react-dom", "react/jsx-runtime"] },
+      },
+    });
+    const iconChunk = (Array.isArray(iconOutput) ? iconOutput[0] : iconOutput).output[0];
+    const iconBytes = Buffer.byteLength(iconChunk.code, "utf8");
+    assert.ok(iconBytes < 2048, `Single-icon tree-shaken bundle should be < 2 KB, got ${iconBytes} bytes`);
+    assert.ok(!iconChunk.code.includes("LINDO_ICONS"), "Tree-shaken bundle must not contain full LINDO_ICONS table");
+    assert.ok(!iconChunk.code.includes("BoostRocket"), "Tree-shaken bundle must not contain unreferenced icons");
+
+    // 2. Main @lindo/ui-react entry importing 17 fixed-icon components MUST NOT bundle LINDO_ICONS (68.6 KB)
+    const mainOutput = await build({
+      root: path.join(ROOT, "packages/web-react"),
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        write: false,
+        minify: true,
+        lib: { entry: mainEntryPath, formats: ["es"], fileName: "main-bundle" },
+        rollupOptions: { external: ["react", "react-dom", "react/jsx-runtime"] },
+      },
+    });
+    const mainChunk = (Array.isArray(mainOutput) ? mainOutput[0] : mainOutput).output[0];
+    assert.ok(!mainChunk.code.includes("LINDO_ICONS"), "Main-entry fixed-icon components must not bundle full LINDO_ICONS");
+    assert.ok(!mainChunk.code.includes("FaPiggyBank"), "Main-entry fixed-icon components must not bundle unrelated FontAwesome icons");
+    assert.ok(!mainChunk.code.includes("AppleLogo"), "Main-entry fixed-icon components must not bundle unrelated platform icons");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-design-guard catches redlines across all 4 platforms, handles multi-line JSX with =>, and passes repo cleanly", () => {
+  // Multi-line JSX with `=>` inside attributes must NOT prematurely end tag scanning
+  const multiLineSafeToggle = [
+    "<input",
+    '  type="checkbox"',
+    "  onChange={(e) => handle(e.target.checked)}",
+    '  className="sr-only"',
+    "/>",
+  ].join("\n");
+  assert.equal(scanWebSource("packages/web-react/src/forms/LindoToggle.tsx", multiLineSafeToggle).length, 0);
+
+  const bypassAttempt = [
+    'const x = <span className="sr-only">label</span>;',
+    'const bad = <input type="checkbox" onChange={(e) => toggle(e)} checked />;',
+  ].join("\n");
+  const webViolations = scanWebSource("packages/web-react/src/forms/Fake.tsx", bypassAttempt);
+  assert.equal(webViolations.length, 1);
+  assert.equal(webViolations[0].code, "RAW_CHECKBOX_INPUT");
+  assert.equal(webViolations[0].line, 2);
+
+  const webGlassAndColor = [
+    'const a = "ok";',
+    'const b = <div className="backdrop-blur-md bg-red-500 animate-bounce h-[34px]" style={{ color: "var(--on-accent)" }} />;',
+  ].join("\n");
+  const v2 = scanWebSource("packages/web-react/src/overlays/LindoModalShell.tsx", webGlassAndColor);
+  const codes = new Set(v2.map((v) => v.code));
+  assert.ok(codes.has("GLASS_BLUR_OUTSIDE_ALLOWLIST"));
+  assert.ok(codes.has("BANNED_TW_RED_BG"));
+  assert.ok(codes.has("BANNED_ANIMATE_BOUNCE"));
+  assert.ok(codes.has("FIXED_HEIGHT_BLACK_HOLE"));
+  assert.ok(codes.has("ILLEGAL_CSS_VAR_ON_ACCENT"));
+  assert.ok(v2.every((v) => v.line === 2));
+
+  const composeV = scanComposeSource(
+    "packages/compose/src/commonMain/overlays/LindoStatusFeedback.kt",
+    "val x = 1\nval cp = java.lang.Character.codePointAt(s, 0)\nAlertDialog()\nLindoStatusKind.VERIFY -> palette.semantic.danger\nModifier.blur(8.dp)"
+  );
+  assert.ok(composeV.some((v) => v.code === "COMPOSE_COMMONMAIN_JVM_ONLY" && v.line === 2));
+  assert.ok(composeV.some((v) => v.code === "COMPOSE_RAW_MATERIAL_OVERLAY" && v.line === 3));
+  assert.ok(composeV.some((v) => v.code === "COMPOSE_VERIFY_RED_FORBIDDEN" && v.line === 4));
+  assert.ok(composeV.some((v) => v.code === "COMPOSE_BLUR_OUTSIDE_ALLOWLIST" && v.line === 5));
+
+  const arkV = scanArkSource(
+    "packages/harmony-arkui/src/main/ets/overlays/Fake.ets",
+    "const x: any = 1;\n.backgroundBlurStyle(BlurStyle.Thin)\n.height(620)\nAlertDialog.show({ message: 'x' })\n.backdropBlur(12)"
+  );
+  assert.ok(arkV.some((v) => v.code === "ARKTS_FORBIDDEN_ANY" && v.line === 1));
+  assert.ok(arkV.some((v) => v.code === "ARKUI_BLUR_OUTSIDE_ALLOWLIST" && v.line === 2));
+  assert.ok(arkV.some((v) => v.code === "ARKUI_FIXED_HEIGHT_BLACK_HOLE" && v.line === 3));
+  assert.ok(arkV.some((v) => v.code === "ARKUI_RAW_SYSTEM_DIALOG" && v.line === 4));
+  assert.ok(arkV.some((v) => v.code === "ARKUI_BLUR_OUTSIDE_ALLOWLIST" && v.line === 5));
+
+  // R4-01: Verify banner CTA button MUST NOT use brand-accent primary on any platform
+  assert.ok(
+    scanWebSource(
+      "packages/web-react/src/overlays/LindoStatusFeedback.tsx",
+      'const btn = <LindoButtonBase variant={kind === "verify" ? "primary" : "tonal"} />;'
+    ).some((v) => v.code === "WEB_VERIFY_CTA_PRIMARY_FORBIDDEN")
+  );
+  assert.ok(
+    scanComposeSource(
+      "packages/compose/src/commonMain/overlays/LindoStatusFeedback.kt",
+      "variant = if (kind == LindoStatusKind.VERIFY) LindoButtonVariant.PRIMARY else LindoButtonVariant.TONAL"
+    ).some((v) => v.code === "COMPOSE_VERIFY_CTA_PRIMARY_FORBIDDEN")
+  );
+  assert.ok(
+    scanArkSource(
+      "packages/harmony-arkui/src/main/ets/overlays/LindoStatusFeedback.ets",
+      "variant: this.kind === 'verify' ? 'primary' : 'tonal'"
+    ).some((v) => v.code === "ARKUI_VERIFY_CTA_PRIMARY_FORBIDDEN")
+  );
+  assert.ok(
+    scanSwiftSource(
+      "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoStatusFeedback.swift",
+      "variant: kind == .verify ? .primary : .tonal"
+    ).some((v) => v.code === "SWIFTUI_VERIFY_CTA_PRIMARY_FORBIDDEN")
+  );
+
+  const swiftV = scanSwiftSource(
+    "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoStatusFeedback.swift",
+    "let c = Color(lindoHex: 0x0EA5E9)\n.background(.ultraThinMaterial)\ncase .verify: return p.semantic.danger\n.alert(\"x\", isPresented: $b) {}\nToggle(\"x\", isOn: $b)"
+  );
+  assert.ok(swiftV.some((v) => v.code === "BANNED_HEX_0EA5E9" && v.line === 1));
+  assert.ok(swiftV.some((v) => v.code === "SWIFTUI_MATERIAL_OUTSIDE_ALLOWLIST" && v.line === 2));
+  assert.ok(swiftV.some((v) => v.code === "SWIFTUI_VERIFY_RED_FORBIDDEN" && v.line === 3));
+  assert.ok(swiftV.some((v) => v.code === "SWIFTUI_RAW_SYSTEM_DIALOG" && v.line === 4));
+  assert.ok(swiftV.some((v) => v.code === "SWIFTUI_RAW_TOGGLE" && v.line === 5));
+
+  const fullGuard = runGuard(ROOT);
+  assert.equal(fullGuard.ok, true, `Full repo guard failed: ${JSON.stringify(fullGuard.violations)}`);
+});

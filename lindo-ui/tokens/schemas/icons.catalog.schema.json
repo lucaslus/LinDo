@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/icons.catalog.schema.json",
+  "title": "Lindo UI Canonical Vector Icon Catalog",
+  "type": "object",
+  "$defs": {
+    "iconPath": {
+      "type": "object",
+      "required": ["d"],
+      "additionalProperties": false,
+      "properties": {
+        "d": { "type": "string", "minLength": 1 },
+        "fill": { "type": "string" },
+        "fillOpacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "fillRule": { "type": "string", "enum": ["evenodd", "nonzero"] },
+        "clipRule": { "type": "string", "enum": ["evenodd", "nonzero"] },
+        "stroke": { "type": "string" },
+        "strokeWidth": { "type": "number", "minimum": 0 },
+        "strokeLinecap": { "type": "string", "enum": ["round", "butt", "square"] },
+        "strokeLinejoin": { "type": "string", "enum": ["round", "miter", "bevel"] },
+        "transform": { "type": "string" }
+      }
+    },
+    "iconSpec": {
+      "type": "object",
+      "required": ["viewBox", "category", "paths"],
+      "additionalProperties": false,
+      "properties": {
+        "viewBox": { "type": "string", "pattern": "^\\d+\\s+\\d+\\s+\\d+(\\.\\d+)?\\s+\\d+(\\.\\d+)?$" },
+        "category": { "type": "string", "minLength": 1 },
+        "paths": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/iconPath" },
+          "minItems": 1
+        }
+      }
+    }
+  },
+  "additionalProperties": { "$ref": "#/$defs/iconSpec" }
+}

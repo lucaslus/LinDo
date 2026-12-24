@@ -1,0 +1,20 @@
+{
+  "$schema": "./schemas/icons.source.schema.json",
+  "version": "1.0.0",
+  "upstreamCatalog": "../../shared/icons/lindo-icons.json",
+  "upstreamBrandAssets": "../../design/brand-v4/",
+  "grid": 24,
+  "strokeWidth": 1.8,
+  "strokeLinecap": "round",
+  "strokeLinejoin": "round",
+  "rules": {
+    "forbidUnicodePseudoIcons": ["›", "‹", "✓", "✗", "×", "▶", "▼", "▲", "→"],
+    "homeTabMustBeLinear": "Home navigation tab uses linear Home/HomeSelected icons; brand mark lives solely in the top brand slot.",
+    "mascotRestraint": "Mascot illustrations are restricted to Brand/Welcome, Login, About, and selected spacious empty states. Never inside buttons, spinners, or error banners."
+  },
+  "coreGroups": {
+    "navigation": ["Home", "HomeSelected", "Compass", "CompassSelected", "Plus", "Bell", "BellSelected", "User", "UserSelected", "Search", "ChevronLeft", "ChevronRight", "ChevronUp", "ChevronDown", "Close", "AppsGrid"],
+    "actions": ["Check", "Copy", "Share", "Bookmark", "Pin", "Trash", "Edit", "Refresh", "Download", "ExternalLink", "MoreHoriz", "Sliders", "Calendar", "HistoryClock"],
+    "community": ["Heart", "MessageCircle", "Eye", "Reply", "Quote", "Code", "Image", "Sparkles", "Flame", "AwardBadge", "Lock", "ShieldCheck", "AlertTriangle", "InfoCircle"]
+  }
+}

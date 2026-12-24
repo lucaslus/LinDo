@@ -1,0 +1,11 @@
+{
+  "module": {
+    "name": "lindo_ui_arkui",
+    "type": "har",
+    "deviceTypes": [
+      "phone",
+      "tablet",
+      "2in1"
+    ]
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/semantic.tokens.schema.json",
+  "title": "Lindo UI Semantic Tokens",
+  "type": "object",
+  "required": ["version", "light", "dark"],
+  "additionalProperties": false,
+  "$defs": {
+    "colorOrRef": {
+      "type": "string",
+      "pattern": "^(\\$[a-zA-Z][a-zA-Z0-9_.]*|#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?|rgba?\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+(\\s*,\\s*(0|1|0?\\.\\d+))?\\s*\\))$"
+    },
+    "semanticMode": {
+      "type": "object",
+      "required": [
+        "danger",
+        "dangerBg",
+        "dangerBorder",
+        "onDanger",
+        "warning",
+        "warningBg",
+        "warningBorder",
+        "success",
+        "successBg",
+        "successRail",
+        "info",
+        "infoBg",
+        "verifyTint",
+        "verifyBg",
+        "unreadRowTintAlpha",
+        "unreadBadgeBg",
+        "unreadBadgeFg",
+        "unreadDot",
+        "likeFg",
+        "scrimModal",
+        "scrimSheet",
+        "scrimLightbox"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "danger": { "$ref": "#/$defs/colorOrRef" },
+        "dangerBg": { "$ref": "#/$defs/colorOrRef" },
+        "dangerBorder": { "$ref": "#/$defs/colorOrRef" },
+        "onDanger": { "$ref": "#/$defs/colorOrRef" },
+        "warning": { "$ref": "#/$defs/colorOrRef" },
+        "warningBg": { "$ref": "#/$defs/colorOrRef" },
+        "warningBorder": { "$ref": "#/$defs/colorOrRef" },
+        "success": { "$ref": "#/$defs/colorOrRef" },
+        "successBg": { "$ref": "#/$defs/colorOrRef" },
+        "successRail": { "$ref": "#/$defs/colorOrRef" },
+        "info": { "$ref": "#/$defs/colorOrRef" },
+        "infoBg": { "$ref": "#/$defs/colorOrRef" },
+        "verifyTint": { "$ref": "#/$defs/colorOrRef" },
+        "verifyBg": { "$ref": "#/$defs/colorOrRef" },
+        "unreadRowTintAlpha": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unreadBadgeBg": { "$ref": "#/$defs/colorOrRef" },
+        "unreadBadgeFg": { "$ref": "#/$defs/colorOrRef" },
+        "unreadDot": { "$ref": "#/$defs/colorOrRef" },
+        "likeFg": { "$ref": "#/$defs/colorOrRef" },
+        "scrimModal": { "$ref": "#/$defs/colorOrRef" },
+        "scrimSheet": { "$ref": "#/$defs/colorOrRef" },
+        "scrimLightbox": { "$ref": "#/$defs/colorOrRef" }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "light": { "$ref": "#/$defs/semanticMode" },
+    "dark": { "$ref": "#/$defs/semanticMode" },
+    "rules": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

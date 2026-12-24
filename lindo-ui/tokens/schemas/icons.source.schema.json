@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/icons.source.schema.json",
+  "title": "Lindo UI Canonical Icons Source Metadata",
+  "type": "object",
+  "required": ["version", "grid", "strokeWidth", "strokeLinecap", "strokeLinejoin", "coreGroups"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "upstreamCatalog": { "type": "string", "minLength": 1 },
+    "upstreamBrandAssets": { "type": "string", "minLength": 1 },
+    "grid": { "type": "number", "minimum": 16, "maximum": 48 },
+    "strokeWidth": { "type": "number", "minimum": 0.5, "maximum": 4 },
+    "strokeLinecap": { "type": "string", "enum": ["round", "butt", "square"] },
+    "strokeLinejoin": { "type": "string", "enum": ["round", "miter", "bevel"] },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forbidUnicodePseudoIcons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        },
+        "homeTabMustBeLinear": { "type": "string", "minLength": 1 },
+        "mascotRestraint": { "type": "string", "minLength": 1 }
+      }
+    },
+    "coreGroups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+        "minItems": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "$schema": "./schemas/foundation.tokens.schema.json",
+  "version": "1.0.0",
+  "radius": {
+    "standard": {
+      "none": 0,
+      "xs": 6,
+      "sm": 10,
+      "md": 14,
+      "pill": 9999
+    },
+    "lightweight": {
+      "none": 0,
+      "xs": 0,
+      "sm": 0,
+      "md": 6,
+      "pill": 9999
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "desktop": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif",
+      "desktopLinux": "'Inter', 'Noto Sans CJK SC', 'Source Han Sans SC', 'PingFang SC', system-ui, sans-serif",
+      "android": "Roboto, Noto Sans CJK SC, sans-serif",
+      "harmonyos": "HarmonyOS Sans SC, sans-serif",
+      "ios": "SF Pro Text, PingFang SC, sans-serif",
+      "mono": "'SF Mono', 'Cascadia Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace"
+    },
+    "fontScalePresets": [
+      { "key": "MINIMUM", "label": "最小", "scale": 0.88 },
+      { "key": "SMALL", "label": "小", "scale": 0.94 },
+      { "key": "STANDARD", "label": "标准", "scale": 1.0 },
+      { "key": "LARGE", "label": "大", "scale": 1.12 },
+      { "key": "MAXIMUM", "label": "最大", "scale": 1.28 }
+    ],
+    "tieredScaling": {
+      "readingClamp": [0.85, 1.35],
+      "metaFactor": 0.5,
+      "metaClamp": [0.94, 1.14],
+      "chromeFactor": 0.25,
+      "chromeClamp": [0.96, 1.08]
+    },
+    "roles": {
+      "display": { "size": 22, "lineHeight": 28, "weight": 700, "tier": "reading" },
+      "title": { "size": 17, "lineHeight": 24, "weight": 600, "tier": "reading" },
+      "heading": { "size": 16, "lineHeight": 23, "weight": 600, "tier": "reading" },
+      "body": { "size": 15, "lineHeight": 24, "weight": 400, "tier": "reading" },
+      "sub": { "size": 14, "lineHeight": 20, "weight": 400, "tier": "reading" },
+      "meta": { "size": 12.5, "lineHeight": 18, "weight": 400, "tier": "meta" },
+      "caption": { "size": 12, "lineHeight": 16, "weight": 500, "tier": "meta" }
+    }
+  },
+  "spacing": {
+    "unit": 4,
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 20,
+    "xxl": 24,
+    "xxxl": 32,
+    "hairline": 0.5,
+    "pageHorizontal": 16,
+    "rowOuterInset": 4,
+    "rowEffectiveAxis": 20,
+    "settingIconAxis": 52,
+    "settingRowMinHeight": 48
+  },
+  "hitTarget": {
+    "desktopMin": 32,
+    "mobileMin": 44,
+    "mobilePreferred": 48
+  },
+  "layoutWidth": {
+    "modalCompact": 420,
+    "modalStandard": 460,
+    "modalSearch": 640,
+    "settingsAndForm": 600,
+    "discoverAndMessages": 840,
+    "topicReader": 900
+  },
+  "elevation": {
+    "shadowPopoverLight": "0 8px 24px rgba(15, 23, 42, 0.12)",
+    "shadowPopoverDark": "0 10px 28px rgba(0, 0, 0, 0.36)",
+    "shadowModalLight": "0 20px 48px rgba(15, 23, 42, 0.18)",
+    "shadowModalDark": "0 24px 56px rgba(0, 0, 0, 0.52)",
+    "glassAllowlist": [
+      "FloatingGlassBar (mobile bottom navigation capsule)",
+      "FloatingGlassBar (reader quick-nav / floor scrubber capsule)",
+      "FloatingGlassBar (scroll-to-top / refresh ball)"
+    ],
+    "glassDenylist": [
+      "ModalShell",
+      "BottomSheet",
+      "StatusBanner",
+      "ListRow",
+      "ExpandableSettingRow",
+      "Button"
+    ]
+  },
+  "motion": {
+    "fastMs": 120,
+    "normalMs": 200,
+    "sheetMs": 260,
+    "easing": "cubic-bezier(0.2, 0, 0, 1)",
+    "easingPoints": [0.2, 0.0, 0.0, 1.0]
+  },
+  "zIndex": {
+    "base": 0,
+    "sticky": 20,
+    "floatingBar": 100,
+    "popover": 1000,
+    "sheet": 1100,
+    "modal": 1200,
+    "toast": 1300,
+    "lightbox": 1400
+  }
+}

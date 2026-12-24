@@ -1,0 +1,32 @@
+{
+  "$schema": "../schemas/theme-pack.schema.json",
+  "id": "oled_midnight",
+  "label": "纯黑 OLED",
+  "description": "面向 OLED 屏幕的零发光纯黑阅读主题，极低眩光且保留清晰 0.5px 细分隔层级。",
+  "kind": "preset",
+  "surface": {
+    "dark": {
+      "canvas": "#000000",
+      "groupedCanvas": "#000000",
+      "cardSurface": "#06070A",
+      "elevatedSurface": "#0D1016",
+      "feedSurface": "#000000",
+      "selectedRowBg": "#121620",
+      "subtleSurface": "#0D1016",
+      "navBarSurface": "#000000",
+      "tonalPill": "#161B24",
+      "onTonalPill": "#E2E4E9",
+      "inkPrimary": "#E4E6EB",
+      "inkBody": "#CECFD4",
+      "inkSecondary": "#949BA8",
+      "inkTertiary": "#7C8492",
+      "hairline": "rgba(255, 255, 255, 0.085)",
+      "hairlineSoft": "rgba(255, 255, 255, 0.055)",
+      "codeBg": "#0A0D12"
+    }
+  },
+  "extensions": {
+    "atmosphereTint": "transparent",
+    "surfaceTag": "OLED"
+  }
+}

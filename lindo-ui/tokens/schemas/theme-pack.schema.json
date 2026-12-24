@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lindo-ui.linux.do/schemas/theme-pack.schema.json",
+  "title": "Lindo UI Extensible Theme Pack",
+  "type": "object",
+  "required": ["id", "label"],
+  "additionalProperties": false,
+  "$defs": {
+    "colorString": {
+      "type": "string",
+      "pattern": "^(#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?|rgba?\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+(\\s*,\\s*(0|1|0?\\.\\d+))?\\s*\\))$"
+    },
+    "partialSurface": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "canvas": { "$ref": "#/$defs/colorString" },
+        "groupedCanvas": { "$ref": "#/$defs/colorString" },
+        "cardSurface": { "$ref": "#/$defs/colorString" },
+        "elevatedSurface": { "$ref": "#/$defs/colorString" },
+        "feedSurface": { "$ref": "#/$defs/colorString" },
+        "selectedRowBg": { "$ref": "#/$defs/colorString" },
+        "subtleSurface": { "$ref": "#/$defs/colorString" },
+        "navBarSurface": { "$ref": "#/$defs/colorString" },
+        "tonalPill": { "$ref": "#/$defs/colorString" },
+        "onTonalPill": { "$ref": "#/$defs/colorString" },
+        "inkPrimary": { "$ref": "#/$defs/colorString" },
+        "inkBody": { "$ref": "#/$defs/colorString" },
+        "inkSecondary": { "$ref": "#/$defs/colorString" },
+        "inkTertiary": { "$ref": "#/$defs/colorString" },
+        "hairline": { "$ref": "#/$defs/colorString" },
+        "hairlineSoft": { "$ref": "#/$defs/colorString" },
+        "codeBg": { "$ref": "#/$defs/colorString" },
+        "hoverOverlay": { "$ref": "#/$defs/colorString" },
+        "pressOverlay": { "$ref": "#/$defs/colorString" }
+      }
+    },
+    "partialBrandTone": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accent": { "$ref": "#/$defs/colorString" },
+        "chipBg": { "$ref": "#/$defs/colorString" },
+        "chipFg": { "$ref": "#/$defs/colorString" },
+        "publishBg": { "$ref": "#/$defs/colorString" },
+        "publishFg": { "$ref": "#/$defs/colorString" }
+      }
+    },
+    "partialSemantic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "danger": { "$ref": "#/$defs/colorString" },
+        "dangerBg": { "$ref": "#/$defs/colorString" },
+        "dangerBorder": { "$ref": "#/$defs/colorString" },
+        "warning": { "$ref": "#/$defs/colorString" },
+        "warningBg": { "$ref": "#/$defs/colorString" },
+        "warningBorder": { "$ref": "#/$defs/colorString" },
+        "success": { "$ref": "#/$defs/colorString" },
+        "successBg": { "$ref": "#/$defs/colorString" },
+        "successRail": { "$ref": "#/$defs/colorString" },
+        "info": { "$ref": "#/$defs/colorString" },
+        "infoBg": { "$ref": "#/$defs/colorString" },
+        "likeFg": { "$ref": "#/$defs/colorString" }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]+$" },
+    "label": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "kind": { "type": "string", "enum": ["preset", "seasonal", "custom"] },
+    "surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "light": { "$ref": "#/$defs/partialSurface" },
+        "dark": { "$ref": "#/$defs/partialSurface" }
+      }
+    },
+    "brand": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "swatch": { "$ref": "#/$defs/colorString" },
+        "logoDo": { "$ref": "#/$defs/colorString" },
+        "light": { "$ref": "#/$defs/partialBrandTone" },
+        "dark": { "$ref": "#/$defs/partialBrandTone" }
+      }
+    },
+    "semantic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "light": { "$ref": "#/$defs/partialSemantic" },
+        "dark": { "$ref": "#/$defs/partialSemantic" }
+      }
+    },
+    "radius": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "none": { "type": "number", "minimum": 0 },
+        "xs": { "type": "number", "minimum": 0 },
+        "sm": { "type": "number", "minimum": 0 },
+        "md": { "type": "number", "minimum": 0 },
+        "pill": { "type": "number", "minimum": 99 }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

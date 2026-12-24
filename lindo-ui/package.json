@@ -1,0 +1,24 @@
+{
+  "name": "lindo-ui",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "description": "Lindo Design System & Multi-Platform Native Component Libraries (React/Tailwind, KMP Compose, HarmonyOS ArkUI, iOS SwiftUI)",
+  "type": "module",
+  "scripts": {
+    "tokens:build": "node tooling/build-tokens.mjs && node tooling/build-community.mjs && node tooling/build-theme-packs.mjs",
+    "tokens:check": "node tooling/build-tokens.mjs --check && node tooling/build-community.mjs --check && node tooling/build-theme-packs.mjs --check",
+    "icons:build": "node tooling/build-icons.mjs",
+    "icons:check": "node tooling/build-icons.mjs --check",
+    "guard:check": "node tooling/check-design-guard.mjs",
+    "test:ssot": "node --test tooling/tests/ssot.test.mjs",
+    "verify:ssot": "node tooling/build-tokens.mjs --check && node tooling/build-community.mjs --check && node tooling/build-theme-packs.mjs --check && node tooling/build-icons.mjs --check && node tooling/enrich-registry.mjs --check && node tooling/check-design-guard.mjs",
+    "test:react": "pnpm --filter @lindo/ui-react test",
+    "typecheck:react": "pnpm --filter @lindo/ui-react typecheck",
+    "test:harmony": "node --test packages/harmony-arkui/tests/harmony-arkui.test.mjs",
+    "build:harmony-har": "bash tooling/verify-harmony-har.sh",
+    "test:swift": "swift test --package-path packages/ios-swiftui",
+    "dev:playground": "pnpm --filter @lindo/ui-playground dev",
+    "build:playground": "pnpm --filter @lindo/ui-playground build"
+  }
+}
