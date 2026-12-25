@@ -1394,6 +1394,33 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
     });
 }
 
+// Called only by the foreground main window on the AppKit thread. Retain the
+// change counter only, never the pasteboard text or a pointer into it.
+__attribute__((visibility("default"))) ptrdiff_t lindo_macos_clipboard_topic_candidate(
+    bool changesOnly, uint8_t * _Nullable out, size_t capacity
+) {
+    static NSInteger lastChange = -1;
+    if (![NSThread isMainThread] || !NSApp.isActive || !out) return -1;
+    @autoreleasepool {
+        @try {
+            NSPasteboard *pb = NSPasteboard.generalPasteboard;
+            NSInteger change = pb.changeCount;
+            if (changesOnly && change == lastChange) return -1;
+            lastChange = change;
+            if ([pb.types containsObject:@"org.nspasteboard.ConcealedType"] ||
+                [pb.types containsObject:@"org.nspasteboard.TransientType"]) return 0;
+            NSString *text = [pb stringForType:NSPasteboardTypeString] ?: [pb stringForType:NSPasteboardTypeURL];
+            if (!text.length || text.length > capacity) return 0;
+            NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (!data.length || data.length > capacity) return 0;
+            [data getBytes:out length:data.length];
+            return (ptrdiff_t)data.length;
+        } @catch (NSException *exception) {
+            return -1;
+        }
+    }
+}
+
 typedef void (*LindoSavePanelCallback)(void *ctx, const char *path);
 
 __attribute__((visibility("default"))) void lindo_macos_pick_save_path(

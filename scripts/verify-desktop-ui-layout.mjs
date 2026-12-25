@@ -183,7 +183,11 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
       created_at: "2026-12-20T05:45:00.000Z",
     },
   ];
-  const preferences = { appearance: "light", autoOpenFirstTopic: false, enableAnimations: false };
+  const preferences = {
+    appearance: "light", autoOpenFirstTopic: false, enableAnimations: false,
+    enhanceReading: location.search === "?enhanced",
+  };
+  if (preferences.enhanceReading) topics[0].title += " · Windows、macOS 和 Linux 小窗口的长标题与悬停提示";
   let callbackId = 0;
 
   function mockResponse(url) {
@@ -269,6 +273,9 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
     unregisterCallback() {},
     convertFileSrc: (p) => p,
     async invoke(cmd, args) {
+      if (cmd === "read_clipboard_topic_url") {
+        return location.search === "?clipboard" ? "https://linux.do/t/3426279" : null;
+      }
       if (cmd === "bootstrap_state") {
         return {
           platform: "windows",
@@ -379,6 +386,20 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
         if (op === "fetch_topic_feed" || op === "fetch_custom_range_top_topics" || op === "fetch_read_history_topics") {
           return { topics: camelTopics, hasMore: false, nextCursor: null };
         }
+        if (op === "fetch_nested_topic_tree") {
+          const id = Number(params.topicId);
+          const meta = camelTopics.find((item) => item.id === id) || { ...camelTopics[0], id, title: "话题 #" + id };
+          const cooked = id === 711
+            ? "<h2>布局</h2>" + camelPosts[0].cooked + "<h2>视口尺寸</h2><p>宽屏和窄屏均需检查。</p>" +
+              "<p><a href='/t/712'>查看积分入口</a> · <a href='/t/711/2'>查看回复</a></p>" +
+              "<h2>操作按钮</h2><p>右上角可以切换阅读模式。</p>" + camelPosts[0].cooked.repeat(6)
+            : "<p>已打开目标话题。</p>";
+          return {
+            kind: "nested", meta,
+            opPost: { ...camelPosts[0], topicId: id, cooked },
+            roots: id === 711 ? [{ ...camelPosts[1], topicId: id, children: [] }] : [], hasMoreRoots: false, page: 0,
+          };
+        }
         if (op === "fetch_topic_detail") {
           const tid = Number(params.topicId || 711);
           const t = camelTopics.find((item) => item.id === tid) || camelTopics[0];
@@ -394,6 +415,7 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
             categoryId: t.categoryId,
             tags: t.tags,
             canCreatePost: true,
+            summarizable: preferences.enhanceReading,
             createdBy: t.originalPoster,
             stream: detailPosts.map((p) => p.id),
             posts: detailPosts,
@@ -1274,6 +1296,92 @@ async function runSurfaceMatrix(send, port) {
     );
     await sleep(180);
   }
+
+  // Exercise the largest enhanced toolbar (TOC + summary + Aa) and its overlays.
+  await send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?enhanced` });
+  await waitForSelector(send, `document.querySelector('[data-topic-id="711"]')`, "enhanced home feed");
+  await evalJs(send, `document.querySelector('[data-topic-id="711"]').click()`);
+  const reader = 'document.querySelector("[data-enhanced-reading-dialog]")';
+  const toolbar = `${reader}?.querySelector('[role="toolbar"]')`;
+  await waitForSelector(send, `${toolbar}?.querySelector('[title="固定到侧边栏"]')`, "enhanced toolbar");
+  await evalJs(send, `${toolbar}.querySelector('[aria-label="沉浸阅读"]').click()`);
+  await evalJs(send, `${toolbar}.querySelector('[title="更多操作"]').click()`);
+  await waitForSelector(send, `${reader}.innerText.includes("浏览器打开")`, "enhanced link actions");
+  for (const [w, h] of viewports) {
+    await setViewport(send, w, h);
+    allIssues.push(...(await runAuditStep(send, "enhanced-toolbar", w, h)));
+    const clipped = await evalJs(send, `(() => {
+      const bar = ${toolbar};
+      const close = ${reader}.querySelector('[aria-label="关闭增强阅读"]');
+      const bounds = bar.getBoundingClientRect();
+      return bar.scrollWidth > bar.clientWidth + 1 || bounds.left < 0 || bounds.right > close.getBoundingClientRect().left;
+    })()`);
+    if (clipped) throw new Error(`Enhanced toolbar clipped at ${w}x${h}`);
+    if (w === 1280 || w === 420) await savePng(send, `desktop-enhanced-toolbar-${w}.png`);
+    await evalJs(send, `${toolbar}.querySelector('[aria-label="沉浸阅读排版设置"]').click()`);
+    await waitForSelector(send, `document.querySelector('[data-testid="immersive-typography-popover"]')`, "typography");
+    const inside = await evalJs(send, `(() => {
+      const r = document.querySelector('[data-testid="immersive-typography-popover"]').getBoundingClientRect();
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    })()`);
+    if (!inside) throw new Error(`Enhanced typography clipped at ${w}x${h}`);
+    await evalJs(send, `document.querySelector('[aria-label="关闭排版设置"]').click()`);
+    await evalJs(send, `${toolbar}.querySelector('[aria-label="帖内查找"]').click()`);
+    await waitForSelector(send, `${reader}.querySelector('[data-in-topic-find] input')`, "enhanced find");
+    allIssues.push(...(await runAuditStep(send, "enhanced-find", w, h)));
+    await evalJs(send, `${toolbar}.querySelector('[title="更多操作"]').click()`);
+  }
+
+  // Check the smaller non-immersive title, including a short window with the wide layout.
+  await evalJs(send, `${toolbar}.querySelector('[title="更多操作"]').click()`);
+  await evalJs(send, `${toolbar}.querySelector('[aria-label="沉浸阅读"]').click()`);
+  const info = `${reader}.querySelector('.lindo-enhanced-info')`;
+  const toggle = `${reader}.querySelector('.lindo-enhanced-info-toggle')`;
+  const scroll = `${reader}.querySelector('[data-enhanced-reading-scroll]')`;
+  for (const [w, h, compact] of [[900, 780, false], [900, 600, true], [420, 780, true], [420, 560, true]]) {
+    await setViewport(send, w, h);
+    const visible = await evalJs(send, `[${info}.offsetHeight > 0, ${toggle}.offsetHeight > 0]`);
+    if (visible[0] === compact || visible[1] !== compact) throw new Error(`Unexpected topic header at ${w}x${h}`);
+    if (!compact) continue;
+    const titleFits = await evalJs(send, `(() => {
+      const title = ${reader}.querySelector('header h2');
+      const style = getComputedStyle(title);
+      return title.clientWidth > 0 && title.scrollWidth > title.clientWidth &&
+        Math.abs(title.clientHeight - parseFloat(style.lineHeight)) < 1 &&
+        style.overflowX === "hidden" && style.textOverflow === "ellipsis" && title.title === title.textContent;
+    })()`);
+    if (!titleFits) throw new Error(`Expected a single ellipsized title with full hover text at ${w}x${h}`);
+    const before = await evalJs(send, `${scroll}.clientHeight`);
+    await evalJs(send, `${toggle}.click()`);
+    await waitForSelector(send, `${info}.offsetHeight && ${info}.innerText.includes('楼主 @') && ${info}.innerText.includes('#')`, "expanded topic metadata");
+    const saved = before - await evalJs(send, `${scroll}.clientHeight`);
+    if (saved <= 0) throw new Error("Collapsing the topic header did not free reading space");
+    console.log(`[ui-layout] PASS compact header @ ${w}x${h} (+${saved}px)`);
+    await evalJs(send, `${toggle}.click()`);
+    await waitForSelector(send, `!${info}.offsetHeight`, "collapsed topic metadata");
+  }
+  await savePng(send, "desktop-enhanced-compact.png");
+
+  // Return from both a topic and a floor link to the same paragraph of a long first post.
+  for (const [path, back] of [["712", "返回上一话题"], ["711/2", "返回上一位置"]]) {
+    await evalJs(send, `${scroll}.scrollTop = 100`);
+    await waitForSelector(send, `${scroll}.scrollTop === 100`, "source paragraph");
+    await evalJs(send, `${reader}.querySelector('a[href$="/t/${path}"]').click()`);
+    const button = `${reader}.querySelector('[aria-label="${back}"]')`;
+    await waitForSelector(send, `${button}?.offsetWidth > 0`, back);
+    if (path === "712") {
+      await waitForSelector(send, `${reader}.innerText.includes('已打开目标话题')`, "linked topic");
+      await savePng(send, "desktop-enhanced-back.png");
+    } else await waitForSelector(send, `${scroll}.scrollTop > 150`, "linked floor");
+    await evalJs(send, `${button}.click()`);
+    await waitForSelector(send, `!${button} && Math.abs(${scroll}.scrollTop - 100) < 2`, "return to source paragraph");
+  }
+  // The production clipboard reader requires an active window. Headless Chrome can start unfocused.
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?clipboard` });
+  await waitForSelector(send, "document.hasFocus() && !document.hidden", "foreground window");
+  await waitForSelector(send, `${reader}?.querySelector('#enhanced-reading-title-3426279') && ${reader}.innerText.includes('已打开目标话题')`, "clipboard topic with enhanced reading disabled");
+  console.log("[ui-layout] PASS enhanced link history and clipboard navigation");
 
   // Dedicated Lv.1 profile check across 1280 & 420 to prove "Connect 进度" never overflows
   await openProfileFresh(send, port, 1, 1280, 820);

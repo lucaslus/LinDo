@@ -16,6 +16,7 @@
 import React,{ useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { extractTauriErrorMessage } from "../../lib/session/desktopSessionContext";
 import { fetchPostByNumber, fetchPostLocationById } from "../../lib/topics/api";
+import { copyTextSafely } from "../../lib/clipboard";
 import { removePollVote, voteInPoll } from "../../lib/posts/api";
 import {
 isDirectImageAssetHref,
@@ -38,7 +39,8 @@ CategoryMeta,
 PostItemModel,
 PostPollModel,
 TopicDetailModel,
-UserProfile
+UserProfile,
+UserPreferences
 } from "../../lib/types";
 
 
@@ -490,6 +492,7 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
   onOpenInAppUrl,
   onOpenTopic,
   onJumpToFloor,
+  onJumpToAnchor,
   onToast,
 }: {
   rawHtml: string;
@@ -501,6 +504,7 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
   onOpenInAppUrl: (url: string) => void;
   onOpenTopic?: (topicId: number, title: string, postNumber?: number | null) => void;
   onJumpToFloor: (floor: number) => void;
+  onJumpToAnchor: (target: HTMLElement) => void;
   onToast: (message: string, kind?: "success" | "error") => void;
 }) {
   // 正文容器引用，以及图片懒加载/富内容装饰器返回的清理函数。
@@ -568,7 +572,9 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
       return true;
     }
     if (parsed.kind === "post") {
+      const source = bodyRef.current;
       void fetchPostLocationById(parsed.postId).then((location) => {
+        if (!source?.isConnected || bodyRef.current !== source) return;
         if (!location) {
           onOpenInAppUrl(`https://linux.do/p/${parsed.postId}`);
           return;
@@ -702,20 +708,14 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
       e.stopPropagation();
       const codeText = copyBtn.parentElement?.querySelector("code")?.textContent || "";
       const originalLabel = copyBtn.textContent || "复制";
-      const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-      if (!clipboard?.writeText) {
-        onToast("复制失败，请手动选择代码", "error");
-        return;
-      }
-      void clipboard
-        .writeText(codeText)
-        .then(() => {
+      void copyTextSafely(codeText).then((copied) => {
+        if (copied) {
           copyBtn.textContent = "已复制";
           window.setTimeout(() => {
             if (copyBtn.isConnected) copyBtn.textContent = originalLabel;
           }, 1500);
-        })
-        .catch(() => onToast("复制失败，请手动选择代码", "error"));
+        } else onToast("复制失败，请手动选择代码", "error");
+      });
       return;
     }
 
@@ -850,7 +850,17 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
         return;
       }
       if (rawHref.startsWith("#")) {
-        const anchorId = decodeURIComponent(rawHref.slice(1));
+        let anchorId: string;
+        try {
+          anchorId = decodeURIComponent(rawHref.slice(1));
+        } catch {
+          return;
+        }
+        const floor = Number(/^post_(\d+)$/i.exec(anchorId)?.[1]);
+        if (Number.isSafeInteger(floor) && floor > 0) {
+          onJumpToFloor(floor);
+          return;
+        }
         const root = scrollRootRef.current;
         if (anchorId && root) {
           const escaped =
@@ -860,7 +870,7 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
           const localTarget = root.querySelector<HTMLElement>(
             `#${escaped}, [name="${escaped}"]`
           );
-          localTarget?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+          if (localTarget) onJumpToAnchor(localTarget);
         }
         return;
       }
@@ -888,7 +898,7 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
       const href = genericOnebox.getAttribute("data-onebox-href") || "";
       if (href) {
         e.preventDefault();
-        onOpenInAppUrl(href);
+        if (!navigateInternalTarget(href, null)) onOpenInAppUrl(href);
       }
     }
   };
@@ -905,8 +915,45 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
   );
 });
 
+export type ReaderTypography = Pick<UserPreferences,
+  "readerFontFamily" | "readerFontStep" | "readerWidthMode" | "readerPaperMode"
+>;
+
+/** 记录楼层相对视口的位置，在长主楼中也能返回到点击链接前的段落。 */
+export interface EnhancedReadingPosition {
+  floor: number;
+  top?: number;
+}
+
+/** 只为当前弹窗保留轻量的返回信息，不持有已卸载话题的 DOM 或整棵回复树。 */
+export interface EnhancedReadingSnapshot {
+  topicId: number;
+  title: string;
+  position: EnhancedReadingPosition;
+  links: EnhancedReadingPosition[];
+  immersive: boolean;
+  infoExpanded: boolean;
+  replyDrafts: Record<number, string>;
+  replyTarget: number | null;
+  boostDraft: string;
+  boostTarget: number | null;
+}
+
+export interface EnhancedReadingHandle {
+  capture: () => EnhancedReadingSnapshot;
+  followFloorLink: (floor: number) => void;
+}
+
 /** 增强阅读弹窗对外暴露的属性和回调集合。 */
-export interface EnhancedReadingModalProps {
+export interface EnhancedReadingModalProps extends ReaderTypography {
+  readerRef?: React.Ref<EnhancedReadingHandle>;
+  restore?: EnhancedReadingSnapshot;
+  onBack?: () => void;
+  defaultImmersiveReader?: boolean;
+  quickSilentBookmark?: boolean;
+  onUpdateReaderTypography?: (patch: ReaderTypography) => void;
+  isPinned?: boolean;
+  onTogglePin?: (meta: EnhancedTopicMeta, op: PostItemModel) => void;
   /** 要阅读的话题 ID。 */
   topicId: number;
   /** 初始定位楼层：null 从头打开，0 表示按未读进度定位，正数表示指定楼层。 */
@@ -962,7 +1009,8 @@ export function scrollElementIntoView(el: HTMLElement | null | undefined, block:
 export function alignEnhancedFloorElement(
   container: HTMLElement,
   el: HTMLElement,
-  behavior: ScrollBehavior = "instant" as ScrollBehavior
+  behavior: ScrollBehavior = "instant" as ScrollBehavior,
+  viewportTop = ENHANCED_FLOOR_TOP_PADDING
 ): boolean {
   const containerRect = container.getBoundingClientRect();
   const floorRect = el.getBoundingClientRect();
@@ -976,7 +1024,7 @@ export function alignEnhancedFloorElement(
     return true;
   }
   const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
-  const nextTop = Math.max(0, floorTopInContent - ENHANCED_FLOOR_TOP_PADDING);
+  const nextTop = Math.max(0, floorTopInContent - viewportTop);
   const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
   const targetTop = Math.min(nextTop, maxScroll);
   const willMove = Math.abs(container.scrollTop - targetTop) > 1;

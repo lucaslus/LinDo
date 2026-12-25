@@ -465,6 +465,7 @@ pub fn run() {
             commands::discourse::site_upload,
             commands::discourse::cancel_site_upload,
             commands::discourse::read_clipboard_media,
+            commands::clipboard_topic::read_clipboard_topic_url,
             commands::discourse::read_dropped_files,
             commands::discourse::site_fetch_media,
             commands::account::site_verify,

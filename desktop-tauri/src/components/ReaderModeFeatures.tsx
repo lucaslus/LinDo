@@ -593,7 +593,9 @@ export const ImmersiveReaderTypographyPopover: React.FC<{
         className="fixed z-50 w-[308px] max-w-[calc(100vw-24px)] rounded-2xl p-3.5 shadow-2xl select-none"
         style={{
           top: `${topPx}px`,
-          right: `${rightPx}px`,
+          right: `min(${rightPx}px, max(12px, 100vw - 320px))`,
+          maxHeight: `calc(100vh - ${topPx + 12}px)`,
+          overflowY: "auto",
           height: "auto",
           backgroundColor: "var(--card-surface)",
           border: "0.5px solid var(--hairline)",
