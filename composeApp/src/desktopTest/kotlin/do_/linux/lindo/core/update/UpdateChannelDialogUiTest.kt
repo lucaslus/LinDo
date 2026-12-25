@@ -184,6 +184,12 @@ class UpdateChannelDialogUiTest {
                 waitForIdle()
                 edt {
                     val list = onAllNodes(hasScrollToNodeAction()).onFirst()
+                    list.performScrollToNode(hasTestTag("settings_group_network"))
+                    onNodeWithTag("settings_group_network").performClick()
+                }
+                waitForIdle()
+                edt {
+                    val list = onAllNodes(hasScrollToNodeAction()).onFirst()
                     list.performScrollToNode(hasText("关于 Lindo"))
                 }
                 waitForIdle()
@@ -335,6 +341,12 @@ class UpdateChannelDialogUiTest {
                     }
                 }
 
+                waitForIdle()
+                edt {
+                    val list = onAllNodes(hasScrollToNodeAction()).onFirst()
+                    list.performScrollToNode(hasTestTag("settings_group_network"))
+                    onNodeWithTag("settings_group_network").performClick()
+                }
                 waitForIdle()
                 edt {
                     val list = onAllNodes(hasScrollToNodeAction()).onFirst()

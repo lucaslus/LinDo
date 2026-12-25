@@ -21,13 +21,14 @@ export class TopicLastViewedFloorStore {
   static readonly MAX_ENTRIES: number = 500;
   static onPersist: ((encoded: string) => void) | null = null;
 
-  static record(topicId: number, floor: number): boolean {
+  static record(topicId: number, floor: number, explicit: boolean = true): boolean {
     return HarmonyRustSync.callBool(
       'ug_floor_record',
       HarmonyRustSync.scopedPrefix() +
         ',"topicId":' + HarmonyRustSync.encodeInt(topicId) +
         ',"floor":' + HarmonyRustSync.encodeInt(floor) +
-        ',"touchOnSame":true}'
+        ',"touchOnSame":true' +
+        ',"explicit":' + (explicit ? 'true' : 'false') + '}'
     );
   }
 

@@ -23,6 +23,7 @@ pub(crate) struct BootstrapState {
     pub(crate) saved_accounts: Vec<AccountSummary>,
     pub(crate) preferences: UserPreferences,
     pub(crate) read_floors: HashMap<String, i32>,
+    pub(crate) last_viewed_floors_by_owner: HashMap<String, String>,
     pub(crate) drafts: HashMap<String, LocalDraftRecord>,
     pub(crate) pinned_topics: Vec<PinnedTopicRecord>,
 }
@@ -39,6 +40,7 @@ impl From<&PersistedState> for BootstrapState {
             }).collect(),
             preferences: state.preferences.clone(),
             read_floors: state.read_floors.clone(),
+            last_viewed_floors_by_owner: state.last_viewed_floors_by_owner.clone(),
             drafts: state.drafts.clone(),
             pinned_topics: state.pinned_topics.clone(),
         }

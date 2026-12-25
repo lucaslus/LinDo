@@ -69,6 +69,8 @@ export { type EnhancedReadingModalProps } from "./enhancedReading/enhancedReadin
 export function EnhancedReadingModal({
   topicId,
   initialPostNumber,
+  rememberedFloor,
+  onViewportFloor,
   fallbackTitle,
   currentUser,
   isAuthorized,
@@ -358,6 +360,9 @@ export function EnhancedReadingModal({
   }, []);
 
   /** 统一更新当前楼层：同步 ref、React 状态以及滑轨滑块位置。 */
+  const hasUserScrolledRef = useRef(false);
+  const onViewportFloorRef = useRef(onViewportFloor);
+  onViewportFloorRef.current = onViewportFloor;
   const applyCurrentFloor = useCallback(
     (floor: number) => {
       const max = Math.max(1, highestFloorRef.current);
@@ -367,8 +372,11 @@ export function EnhancedReadingModal({
         setCurrentFloor(clamped);
       }
       updateFloorScrubberThumb(clamped);
+      if (clamped > 1 || hasUserScrolledRef.current) {
+        onViewportFloorRef.current?.(topicId, clamped, true, clamped <= 1 && hasUserScrolledRef.current);
+      }
     },
-    [updateFloorScrubberThumb]
+    [topicId, updateFloorScrubberThumb]
   );
 
   /**
@@ -422,8 +430,12 @@ export function EnhancedReadingModal({
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
-    const onUserScrollIntent = () => invalidateJump();
+    const onUserScrollIntent = () => {
+      hasUserScrolledRef.current = true;
+      invalidateJump();
+    };
     const onWheelIntent = (event: WheelEvent) => {
+      hasUserScrolledRef.current = true;
       if (!event.ctrlKey) {
         if (event.deltaY < 0) scrollDirectionRef.current = "up";
         else if (event.deltaY > 0) scrollDirectionRef.current = "down";
@@ -2005,13 +2017,15 @@ export function EnhancedReadingModal({
       setLoadingChildren(new Set());
       autoLoadFailedRef.current.clear();
 
-      // initialPostNumber 为 0 表示「按未读进度打开」，需要先拉取话题详情计算下一未读楼层。
+      // initialPostNumber 为 0 或 null 时，优先恢复统一 floor_store 的上次阅读楼层，其次回落到服务端未读进度。
       let resolvedTarget: number | null =
         initialPostNumber == null ? null : Number(initialPostNumber);
       if (!Number.isFinite(resolvedTarget)) resolvedTarget = null;
       let unreadDetail: TopicDetailModel | null = null;
 
-      if (resolvedTarget === 0) {
+      if ((resolvedTarget === null || resolvedTarget === 0) && rememberedFloor != null && rememberedFloor > 1) {
+        resolvedTarget = rememberedFloor;
+      } else if (resolvedTarget === 0) {
         resolvedTarget = null;
         try {
           unreadDetail = await fetchTopicDetail(topicId, {

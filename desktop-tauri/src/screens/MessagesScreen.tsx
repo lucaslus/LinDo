@@ -53,6 +53,8 @@ import {
 PanelRightToggleIcon
 } from "./screenSharedPrimitives";
 import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, resolveNotificationCornerIcon, SmoothRefreshIcon } from "./sharedUi";
+import { InPlaceNetworkSwitchBar } from "../components/InPlaceNetworkSwitchBar";
+import type { EchRoutingModePref, UserPreferences } from "../lib/types";
 export { PanelRightToggleIcon };
 
 /* ==================== 2. 消息中心 (CommunityMessagesScreen 1:1 对齐) ==================== */
@@ -90,6 +92,8 @@ export const MessagesView: React.FC<{
   onOpenChat: (id?: number) => void;
   chat?: { list: React.ReactNode; loading?: boolean; failed?: boolean; onRefresh?: () => void; onWeb: () => void; onLeave: () => void };
   onTriggerVerify?: () => void;
+  echRoutingMode?: UserPreferences["echRoutingMode"];
+  onSwitchNetworkMode?: (nextMode: EchRoutingModePref) => Promise<void> | void;
   cfAttentionNeeded?: boolean;
   lastVerifiedAtMs?: number | null;
   readerCollapsed?: boolean;
@@ -121,6 +125,8 @@ export const MessagesView: React.FC<{
   onOpenChat,
   chat,
   onTriggerVerify,
+  echRoutingMode,
+  onSwitchNetworkMode,
   lastVerifiedAtMs = null,
   readerCollapsed = false,
   winCaptionInset = false,
@@ -1743,6 +1749,23 @@ export const MessagesView: React.FC<{
                 >
                   {messageRecoveryAction ?? "重试"}
                 </button>
+              )}
+              {onSwitchNetworkMode && (
+                <div className="mt-4 w-full max-w-[360px]">
+                  <InPlaceNetworkSwitchBar
+                    errorMessage={loadError}
+                    httpStatus={msgWait.seconds > 0 ? 429 : 0}
+                    retryAfterSecs={msgWait.seconds}
+                    isChallenge={Boolean((showMessageVerifyEscape || messageRecoveryAction === "去验证") && onTriggerVerify)}
+                    currentMode={echRoutingMode}
+                    onSwitchModeAndRetry={async (nextMode) => {
+                      await onSwitchNetworkMode(nextMode);
+                      markManualRetryIntent();
+                      if (subTab === "PM") void loadPms(pmBox);
+                      else void loadNotifications(true);
+                    }}
+                  />
+                </div>
               )}
             </div>
           ) : subTab === "PM" ? (

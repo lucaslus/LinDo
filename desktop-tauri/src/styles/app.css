@@ -391,14 +391,13 @@ html.lindo-reduce-motion .lindo-reader-header-track {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--tonal-pill) 78%, transparent) 50%,
-    transparent 100%
+    105deg,
+    transparent 12%,
+    color-mix(in srgb, var(--ink-primary) 11%, transparent) 50%,
+    transparent 88%
   );
   will-change: transform;
-  /* Cap infinite skeleton shimmer to ~29fps so 120/144Hz monitors reserve GPU bandwidth for scrolling/pointer */
-  animation: lindo-shimmer-sweep 1.65s steps(48, end) infinite;
+  animation: lindo-shimmer-sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Linux.do exclusive site visual rules (@neo square avatar, blue/gold breathing glow, official text-clipped holographic title) */
@@ -460,27 +459,20 @@ html.lindo-scrolling .lindo-avatar-halo,
 html.lindo-pane-animating .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-shimmer::after,
-html.lindo-page-hidden .lindo-spin-concentric {
+html.lindo-page-hidden .lindo-spin-concentric,
+html.lindo-page-hidden .lindo-std-spinner,
+html.lindo-page-hidden .lindo-mascot-sway {
   animation-play-state: paused;
 }
+/* Pause decorative background animations when composer/modal is open or window unfocused,
+   while keeping active functional loading feedback (.lindo-shimmer, .lindo-std-spinner,
+   .lindo-spin-concentric, .lindo-mascot-sway) alive so modal/split-view loading never appears frozen. */
 html.lindo-composer-open .lindo-avatar-halo,
-html.lindo-composer-open .lindo-shimmer::after,
 html.lindo-composer-open .lindo-cooked img.lindo-img-loading,
-html.lindo-composer-open .lindo-spin-concentric,
-html.lindo-composer-open .lindo-std-spinner,
-html.lindo-composer-open .lindo-mascot-sway,
 html.lindo-modal-motion-paused .lindo-avatar-halo,
-html.lindo-modal-motion-paused .lindo-shimmer::after,
 html.lindo-modal-motion-paused .lindo-cooked img.lindo-img-loading,
-html.lindo-modal-motion-paused .lindo-spin-concentric,
-html.lindo-modal-motion-paused .lindo-std-spinner,
-html.lindo-modal-motion-paused .lindo-mascot-sway,
 html.lindo-window-inactive .lindo-avatar-halo,
-html.lindo-window-inactive .lindo-shimmer::after,
-html.lindo-window-inactive .lindo-cooked img.lindo-img-loading,
-html.lindo-window-inactive .lindo-spin-concentric,
-html.lindo-window-inactive .lindo-std-spinner,
-html.lindo-window-inactive .lindo-mascot-sway {
+html.lindo-window-inactive .lindo-cooked img.lindo-img-loading {
   animation: none !important;
 }
 html.lindo-reduce-motion .lindo-avatar-halo {
@@ -2592,10 +2584,20 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 }
 @keyframes lindo-mascot-sway {
   0% {
-    transform: rotate(-10deg) translateY(0);
+    transform: translate3d(0, 0, 0) rotate(-3.5deg);
   }
   100% {
-    transform: rotate(10deg) translateY(-1.5px);
+    transform: translate3d(0, -3px, 0) rotate(3.5deg);
+  }
+}
+@keyframes lindo-office-icon-pulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.84;
+  }
+  100% {
+    transform: scale(1.04);
+    opacity: 1;
   }
 }
 .lindo-std-spinner {
@@ -2603,22 +2605,30 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 }
 img.lindo-mascot-sway {
   transform-origin: 50% 85%;
-  /* Cap mascot idle sway to ~30fps to reduce decorative compositor churn on 120/144Hz panels */
-  animation: lindo-mascot-sway 0.52s steps(16, end) infinite alternate;
+  will-change: transform;
+  animation: lindo-mascot-sway 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+[data-office-mascot].lindo-mascot-sway {
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  animation: lindo-office-icon-pulse 1.35s ease-in-out infinite alternate;
 }
 html.lindo-reduce-motion .lindo-std-spinner,
 html.lindo-page-hidden .lindo-std-spinner,
 html.lindo-reduce-motion img.lindo-mascot-sway,
-html.lindo-page-hidden img.lindo-mascot-sway {
+html.lindo-page-hidden img.lindo-mascot-sway,
+html.lindo-reduce-motion [data-office-mascot].lindo-mascot-sway,
+html.lindo-page-hidden [data-office-mascot].lindo-mascot-sway {
   animation: none;
 }
-/* Keep functional minimal spinner alive in Lightweight Theme while foreground & active (still obeys OS reduced-motion) */
-html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner {
+/* Keep functional minimal spinner alive in Lightweight Theme while visible (still obeys OS reduced-motion) */
+html.lindo-theme-lightweight:not(.lindo-page-hidden) .lindo-std-spinner {
   animation: lindo-std-spin 0.9s linear infinite !important;
 }
 @media (prefers-reduced-motion: reduce) {
   html.lindo-theme-lightweight .lindo-std-spinner,
-  img.lindo-mascot-sway {
+  img.lindo-mascot-sway,
+  [data-office-mascot].lindo-mascot-sway {
     animation: none !important;
   }
 }

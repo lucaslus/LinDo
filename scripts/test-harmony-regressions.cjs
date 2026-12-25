@@ -1411,6 +1411,11 @@ async function repro(){
     lib.SessionStore.recordSearchQuery=prevRecord
   }
   Report('pm_and_tags',{memberActions:2,browseCache:true,accountIsolated:true,categoryRules:true})
+  const {LocalDraftStore:RealLocalDraftStore}=load('core/storage/LocalDraftStore')
+  lib.SessionStore.markCloudDraftDiscarded=(...args)=>RealLocalDraftStore.markCloudDraftDiscarded(...args)
+  lib.SessionStore.clearCloudDraftDiscarded=(...args)=>RealLocalDraftStore.clearCloudDraftDiscarded(...args)
+  lib.SessionStore.clearAllCloudDraftTombstones=()=>RealLocalDraftStore.clearAllCloudDraftTombstones()
+  lib.SessionStore.isCloudDraftSuppressedByDiscard=(...args)=>RealLocalDraftStore.isCloudDraftSuppressedByDiscard(...args)
   const {ComposerOverlay:Editor}=load('components/ComposerOverlay')
   const editor=Object.assign(new Editor(),{disposed:false,mode:'reply',draftOwner:'B',editorGeneration:b.sessionGen,
     cloudConflict:null,activeDraftKey:'topic_5',topicId:5,replyToPostNumber:3,rawText:'draft',cloudRevision:2,
@@ -1424,6 +1429,8 @@ async function repro(){
   await editor.syncCloudDraft()
   assert.deepEqual(saves,[])
   assert.equal(editor.cloudConflict.raw,'remote')
+  // Non-blocking conflict bar: canSubmit() stays true even while light conflict banner is visible!
+  assert.equal(editor.canSubmit(),true)
   editor.resolveCloudConflict(false)
   await editor.syncCloudDraft()
   assert.deepEqual(saves,[['topic_5',9]])
@@ -1432,7 +1439,22 @@ async function repro(){
   b.sessionGen++
   await editor.syncCloudDraft()
   assert.equal(saves.length,1)
-  Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0})
+  // Strict local continuation auto-merges silently with zero conflict banner
+  const contEditor=Object.assign(new Editor(),{disposed:false,mode:'reply',draftOwner:'B',editorGeneration:b.sessionGen,
+    cloudConflict:null,activeDraftKey:'topic_6',topicId:6,replyToPostNumber:2,rawText:'prefix text continued',
+    cloudRevision:2,cloudSequence:-1,cloudDirty:true,draftTimerId:-1,cloudTimer:-1})
+  contEditor.scheduleCloudSync=()=>{}
+  contEditor.writeDraftNow=()=>{}
+  C.fetchCloudDraft=async()=>({ok:true,data:{sequence:4,item:{replyToPostNumber:2,raw:'prefix text'}}})
+  await contEditor.syncCloudDraft()
+  assert.equal(contEditor.cloudConflict,null)
+  assert.equal(contEditor.cloudSequence,5)
+  // Discard tombstone suppresses resurrection on reopen and lifts on newer revision
+  lib.SessionStore.clearAllCloudDraftTombstones()
+  lib.SessionStore.markCloudDraftDiscarded('B','topic_7',8,2)
+  assert.equal(lib.SessionStore.isCloudDraftSuppressedByDiscard('B','topic_7',8,2),true)
+  assert.equal(lib.SessionStore.isCloudDraftSuppressedByDiscard('B','topic_7',9,2),false)
+  Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0,continuationAutoMerged:true,tombstoneGuarded:true})
   const {Index:Startup}=load('pages/Index')
   {
     const prevFeedTimeout=lib.FEED_REQUEST_TIMEOUT_MS
@@ -3303,6 +3325,83 @@ async function verifySessionStabilityAndCoreGovernance() {
       } finally {
         B.shared = prevShared
         lib.SessionStore.loadLastUsername = prevLoadLast
+      }
+
+      // Single-track Core telemetry URL + background challenge decision via Harmony BackgroundChallengeTracker
+      const { BackgroundChallengeTracker: HarmonyBgTracker } = load('core/network/NetworkPolicyEngine')
+      const tracker = new HarmonyBgTracker(false)
+      const tTel = 1_800_000_900_000
+      const telDecision = tracker.onBackgroundChallenge(true, true, tTel, false, 'https://linux.do/message-bus/xyz/poll')
+      assert.equal(telDecision.isTelemetryPoll, true)
+      assert.equal(telDecision.rotateEchStickyIp, false)
+      assert.equal(telDecision.cooldownMs, 0)
+      const qDecision = tracker.onBackgroundChallenge(false, true, tTel + 1000, false, 'https://linux.do/search.json?q=/message-bus/')
+      assert.equal(qDecision.isTelemetryPoll, false)
+      assert.equal(qDecision.cooldownMs, 30_000)
+
+      // LD-186 + LD-187 + LD-201 HarmonyOS acceptance regressions via single-track Rust Core
+      const wbc = load('core/network/WebBridgeContract')
+      // 1. LD-186: background & daily quota (>120s) suppressed; foreground burst 429 & VPN conflict shown
+      const bgSw = wbc.decideInPlaceNetworkSwitch(true, false, 502, 0, false, '连接失败', true, 'ech_force_direct', true, false)
+      assert.equal(bgSw.show, false)
+      assert.equal(bgSw.suppressReason, 'background')
+      const quotaSw = wbc.decideInPlaceNetworkSwitch(false, false, 429, 60998, false, '请 16 小时后再试', true, 'ech_force_direct', false, false)
+      assert.equal(quotaSw.show, false)
+      assert.equal(quotaSw.suppressReason, 'daily_quota_limit')
+      const vpnSw = wbc.decideInPlaceNetworkSwitch(false, false, 0, 0, false, '站点连接超时', true, 'ech_force_direct', true, false)
+      assert.equal(vpnSw.show, true)
+      assert.equal(vpnSw.recommendedMode, 'smart_auto')
+      assert.equal(vpnSw.title.includes('429'), false)
+      const burstSw = wbc.decideInPlaceNetworkSwitch(false, false, 429, 12, false, '请求较频繁', true, 'smart_auto', true, false)
+      assert.equal(burstSw.show, true)
+      assert.equal(burstSw.recommendedMode, 'ech_force_direct')
+
+      // 2. LD-187: dual-egress expiry attribution
+      const attr = wbc.classifySessionExpiryAttribution('ech_force_direct', true, false, 0, 0, 0)
+      assert.equal(attr.attribution, 'dual_egress_force_direct_under_vpn')
+      assert.equal(attr.recommendedMode, 'smart_auto')
+
+      // 3. LD-201 Acceptance Scenario A: fresh login immunity protects against transient guest/404 bursts
+      const ld201Scope = 'test_harmony_ld201_acceptance'
+      const loginAt = 1_800_100_000_000
+      wbc.noteSessionLoginCommitted(loginAt, ld201Scope)
+      assert.equal(wbc.evaluateSessionExpiryWithCore(true, false, true, 200, false, true, loginAt + 600, ld201Scope), false)
+      assert.equal(wbc.evaluateSessionExpiryWithCore(true, false, true, 200, false, true, loginAt + 2500, ld201Scope), false)
+      wbc.noteSessionAuthenticatedEvidence(ld201Scope)
+      assert.equal(wbc.evaluateSessionExpiryWithCore(true, false, true, 200, false, true, loginAt + 20_000, ld201Scope), true)
+
+      // 4. LD-201 Acceptance Scenario B: long_resume_recycle (>= 300s) arms recycle without losing saved cookies
+      const { HarmonyRustSync } = load('core/network/LindoCoreSyncDispatcher')
+      const shouldArmLongResume = HarmonyRustSync.callBool(
+        'ug_recycle_should_arm_long_resume',
+        JSON.stringify({ pausedAtMs: loginAt, pausedMs: 360_000, lastRebuildAtMs: loginAt - 60_000, nowMs: loginAt + 360_000 })
+      )
+      assert.equal(shouldArmLongResume, true, 'LD-201: >=300s background resume must arm WebView recycle cleanly')
+
+      // 5. LD-201 Acceptance Scenario C: cross-day cold start transient 404 recovers alive on 2nd confirmation
+      const coldBridge = new B()
+      coldBridge.setCsrfOwner('jedilus', true)
+      const coldGen = coldBridge.getSessionGen()
+      let coldConfirmCalls = 0
+      coldBridge.executeHttp = async (url) => {
+        coldConfirmCalls += 1
+        if (url.endsWith('/session/current.json')) {
+          return new lib.BridgeHttpResponse(
+            200,
+            JSON.stringify({ current_user: { id: 160733, username: 'jedilus', name: 'Jedilus', trust_level: 3 } })
+          )
+        }
+        return new lib.BridgeHttpResponse(200, '<html><body>logged in</body></html>')
+      }
+      coldBridge.persistAuthCookiesToStore = async () => {}
+      const origSetTimeout = global.setTimeout
+      try {
+        global.setTimeout = (fn) => { fn(); return 1 }
+        const coldVerdict = await coldBridge.confirmColdStartExpiryOrRecover(coldGen, 'jedilus')
+        assert.equal(coldVerdict, 'alive', 'LD-201: transient cold-start 404 must recover alive on confirmation')
+        assert.equal(coldConfirmCalls, 1)
+      } finally {
+        global.setTimeout = origSetTimeout
       }
     }
 

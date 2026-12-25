@@ -84,6 +84,7 @@ export class FeedPageResult {
   topics: TopicSummary[] = [];
   hasMore: boolean = false;
   nextPage: number = 0;
+  mutedCategoryNewFallback: boolean = false;
 }
 
 export class NotificationPageResult {

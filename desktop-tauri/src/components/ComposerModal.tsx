@@ -22,7 +22,15 @@ import type {
   TagChoiceResult,
 } from "../lib/types";
 import { type CommunitySearchHit, fetchCategoryAllowedTags, recordForumTemplateUse, fetchRecentTopicsForLinkPicker, searchTopicsForLinkPicker, searchUsersForMention } from "../lib/search/api";
-import { deleteCloudDraft, fetchSingleCloudDraft, saveCloudDraft } from "../lib/drafts/api";
+import {
+  clearCloudDraftDiscardTombstone,
+  deleteCloudDraft,
+  fetchSingleCloudDraft,
+  isCloudDraftSuppressedByDiscard,
+  markCloudDraftDiscarded,
+  saveCloudDraft,
+  updateCloudDraftDiscardedSeq,
+} from "../lib/drafts/api";
 import { deleteLocalDraftInRust, lookupUploadShortUrls, saveLocalDraftInRust, uploadMediaToSite, cancelSiteUploadInRust } from "../lib/bootstrap";
 import { fetchPostRawMarkdown, publishReply, publishTopic, updateExistingPost, updateTopicMetadata } from "../lib/posts/api";
 import { fetchSiteCustomEmojis, fetchTopicDetail } from "../lib/topics/api";
@@ -233,6 +241,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   // Submit-time validation state
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const publishInFlight = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -271,14 +280,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   cloudSavedContentRef.current = cloudSavedContent;
   const [cloudReady, setCloudReady] = useState(false);
   const cloudSave = useRef<Promise<void>>(Promise.resolve());
-  const cloudLookup = useRef<Promise<void>>(Promise.resolve());
+  const cloudLookup = useRef<Promise<{ draft: CloudDraftItem | null; sequence: number } | null>>(Promise.resolve(null));
   const checkedCloudAtOpen = useRef(false);
   const knownCloudSequence = useRef<number | null>(null);
   const localWrite = useRef<Promise<void>>(Promise.resolve());
   const localCopies = useRef(new Set(savedDraft ? [draftKey] : []));
   const closingDraft = useRef(false);
   const mounted = useRef(true);
-  const [clearFailure, setClearFailure] = useState<"local" | "cloud" | null>(null);
   const [cloudSequence, setCloudSequence] = useState(savedDraft?.sequence ?? 0);
   const [submitNeedsVerification, setSubmitNeedsVerification] = useState(false);
   const [rawRetry, setRawRetry] = useState(0);
@@ -364,7 +372,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     if (
       request.action === "EDIT" ||
       submitting ||
-      clearFailure ||
       closingDraft.current ||
       isBodyComposingRef.current ||
       !editedText.current ||
@@ -376,7 +383,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     const seq = cloudDraftSeqRef.current;
     if (lastSavedLocalRef.current?.snap === snap && lastSavedLocalRef.current?.seq === seq) return;
     void saveCurrentLocal().catch(() => {});
-  }, [request.action, submitting, clearFailure, saveCurrentLocal]);
+  }, [request.action, submitting, saveCurrentLocal]);
 
   // Pause background backdrop-filter blurs & infinite avatar animations on macOS WebKit
   // while the composer is open, and revoke locally created preview blob URLs on close.
@@ -745,7 +752,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     knownCloudSequence.current = null;
     if (!cloudDraftKey || request.action === "EDIT") return;
     let alive = true;
-    cloudLookup.current = fetchSingleCloudDraft(cloudDraftKey)
+    const lookupPromise = fetchSingleCloudDraft(cloudDraftKey);
+    cloudLookup.current = lookupPromise.catch(() => null);
+    void lookupPromise
       .then(({ draft: remote, sequence }) => {
         if (!alive) return;
         checkedCloudAtOpen.current = true;
@@ -756,6 +765,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         }
         if (remote.action !== request.action) return;
         if (request.action === "REPLY" && (remote.replyToPostNumber ?? null) !== (request.replyToPostNumber ?? null)) return;
+        const ownerTag = currentUser?.username ?? "";
+        if (
+          isCloudDraftSuppressedByDiscard(
+            ownerTag,
+            cloudDraftKey,
+            sequence,
+            remote.replyToPostNumber ?? null
+          )
+        ) {
+          setCloudReady(true);
+          void deleteCloudDraft(cloudDraftKey, sequence, true)
+            .then(() => {
+              clearCloudDraftDiscardTombstone(ownerTag, cloudDraftKey);
+            })
+            .catch(() => {});
+          return;
+        }
         setCloudReady(true);
         const curRaw = rawRef.current.trim();
         const curTitle = liveMeta.current.title.trim();
@@ -788,10 +814,19 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           setCloudSequence(cloudDraftSeqRef.current);
         } else if (!matchesOpening) {
           const localBaseSeq = savedDraft?.sequence ?? 0;
-          if (savedDraft && localBaseSeq > 0 && sequence <= localBaseSeq) {
-            // Cloud draft has NOT advanced on another device (`remote.sequence <= savedDraft.sequence`):
-            // local draft is simply a newer unsynced continuation from this device, so keep it silently
-            // and let auto-sync push the newer revision without a false conflict banner!
+          const normCurRaw = curRaw.replace(/\r\n?/g, "\n");
+          const normRemoteRaw = remoteRaw.replace(/\r\n?/g, "\n");
+          const normCurTitle = curTitle.replace(/\r\n?/g, "\n");
+          const normRemoteTitle = remoteTitle.replace(/\r\n?/g, "\n");
+          const isStrictContinuation =
+            Boolean(normRemoteRaw) &&
+            normCurRaw.length > normRemoteRaw.length &&
+            normCurRaw.startsWith(normRemoteRaw) &&
+            (!isNewTopic || !normRemoteTitle || normCurTitle === normRemoteTitle || normCurTitle.startsWith(normRemoteTitle));
+          if ((savedDraft && localBaseSeq > 0 && sequence <= localBaseSeq) || isStrictContinuation) {
+            // Cloud draft has NOT advanced on another device (`remote.sequence <= savedDraft.sequence`)
+            // OR local content is strictly a continuation of remote: keep local silently and let
+            // background auto-sync push the newer revision without a false conflict banner!
             knownCloudSequence.current = sequence;
             cloudDraftSeqRef.current = Math.max(localBaseSeq, sequence);
             setCloudSequence(cloudDraftSeqRef.current);
@@ -810,7 +845,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   // Persist local draft quietly on edit (preserving real server sequence, paused during IME composition!)
   useEffect(() => {
-    if (request.action === "EDIT" || submitting || clearFailure || closingDraft.current) return;
+    if (request.action === "EDIT" || submitting || closingDraft.current) return;
     if (!hasDraftContent) {
       lastSavedLocalRef.current = null;
       if (localCopies.current.has(draftKey)) void writeLocal(null).catch(() => {});
@@ -819,6 +854,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       return;
     }
     hadDraftContent.current = true;
+    if (cloudDraftKey) {
+      clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
+    }
     if (isBodyComposing) return;
     if (
       lastSavedLocalRef.current?.snap === draftContent &&
@@ -837,7 +875,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       void saveCurrentLocal().catch(() => {});
     }, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [request.action, hasDraftContent, draftContent, isBodyComposing, saveCurrentLocal, writeLocal, submitting, clearFailure, cloudSequence, draftKey]);
+  }, [request.action, hasDraftContent, draftContent, isBodyComposing, saveCurrentLocal, writeLocal, submitting, cloudSequence, draftKey]);
 
   const buildCloudDraftPayload = useCallback(
     (snap: { raw: string; title: string; categoryId: number; tags: string[] }) =>
@@ -866,7 +904,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   // Best-effort bidirectional Discourse cloud draft sync (debounced 2.8s, strictly non-blocking)
   useEffect(() => {
     if (request.action === "EDIT") return;
-    if (!hasDraftContent || clearFailure || closingDraft.current) return;
+    if (!hasDraftContent || closingDraft.current) return;
     if (!cloudDraftKey || !cloudReady || cloudDraftConflict || submitting || cloudSavedContent === draftContent) return;
     let active = true;
     const timer = setTimeout(() => {
@@ -874,6 +912,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       cloudSave.current = cloudSave.current.then(async () => {
         if (!active || closingDraft.current) return;
         const nextSeq = await saveCloudDraft({ draftKey: cloudDraftKey, sequence: cloudDraftSeqRef.current, data: payload });
+        clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
         if (currentFloor.current === request.replyToPostNumber) {
           cloudDraftSeqRef.current = nextSeq;
           knownCloudSequence.current = nextSeq;
@@ -885,7 +924,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       }).catch(() => {});
     }, 2800);
     return () => { active = false; clearTimeout(timer); };
-  }, [cloudDraftKey, cloudReady, cloudDraftConflict, request, categoryId, title, raw, tags, submitting, hasDraftContent, clearFailure, draftContent, cloudSavedContent, buildCloudDraftPayload]);
+  }, [cloudDraftKey, cloudReady, cloudDraftConflict, request, categoryId, title, raw, tags, submitting, hasDraftContent, draftContent, cloudSavedContent, buildCloudDraftPayload]);
 
   // Local instant mention candidates (current topic participants + recently mentioned users)
   const localMentionCandidates = useMemo(() => {
@@ -1083,39 +1122,68 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const discardAndClose = useCallback(async () => {
     if (closingDraft.current) return;
     closingDraft.current = true;
-    setSubmitting(true);
-    setClearFailure(null);
+    // Never toggle `submitting` while discarding/closing — the Send button must ONLY spin
+    // when the user is actually publishing a post/reply.
+    setDiscarding(true);
     setShowExitConfirm(false);
-    let step: "local" | "cloud" = "local";
+    setShowDiscardConfirm(false);
     try {
-      await writeLocal(null);
-      step = "cloud";
+      await writeLocal(null).catch(() => {});
       if (cloudDraftKey && request.action !== "EDIT") {
-        // A restored draft can be cleared before its cloud lookup or its last write finishes.
+        const ownerTag = currentUser?.username ?? "";
+        const targetKey = cloudDraftKey;
         const opened = openingDraft.current;
-        const openedWithContent = opened.floor === request.replyToPostNumber &&
+        const openedWithContent =
+          opened.floor === request.replyToPostNumber &&
           Boolean(opened.raw.trim() || (isNewTopic && opened.title.trim()));
-        if (openedWithContent) await cloudLookup.current;
-        await cloudSave.current;
-        if (!mounted.current) return;
-        if (openedWithContent && !checkedCloudAtOpen.current && knownCloudSequence.current === null) {
-          const lookup = await fetchSingleCloudDraft(cloudDraftKey);
-          if (lookup.draft && matchesCloudDraft(lookup.draft, request, opened)) knownCloudSequence.current = lookup.sequence;
-          checkedCloudAtOpen.current = true;
-        }
-        if (mounted.current && knownCloudSequence.current !== null) {
-          await deleteCloudDraft(cloudDraftKey, knownCloudSequence.current, true);
-          knownCloudSequence.current = null;
-        }
+        const replyFloor = request.action === "REPLY" ? (request.replyToPostNumber ?? null) : null;
+        const pendingLookup = openedWithContent ? cloudLookup.current : Promise.resolve(null);
+        const pendingSave = cloudSave.current;
+        const alreadyChecked = checkedCloudAtOpen.current;
+        const seqRef = knownCloudSequence;
+        const reqSnapshot = request;
+
+        // Immediately record an in-memory tombstone so closing can happen at 0ms while the
+        // cloud DELETE runs detached in the background; reopening before DELETE finishes (or
+        // after an offline error) will never resurrect the discarded draft.
+        const discardToken = markCloudDraftDiscarded(ownerTag, targetKey, seqRef.current, replyFloor);
+
+        void (async () => {
+          try {
+            const lookupResult = await pendingLookup.catch(() => null);
+            await pendingSave.catch(() => {});
+            let targetSeq = seqRef.current;
+            if (targetSeq === null && openedWithContent) {
+              if (lookupResult?.draft && matchesCloudDraft(lookupResult.draft, reqSnapshot, opened)) {
+                targetSeq = lookupResult.sequence;
+                seqRef.current = targetSeq;
+              } else if (lookupResult === null && !alreadyChecked) {
+                const retryLookup = await fetchSingleCloudDraft(targetKey);
+                if (retryLookup.draft && matchesCloudDraft(retryLookup.draft, reqSnapshot, opened)) {
+                  targetSeq = retryLookup.sequence;
+                  seqRef.current = targetSeq;
+                }
+              }
+            }
+            if (targetSeq !== null) {
+              updateCloudDraftDiscardedSeq(ownerTag, targetKey, discardToken, targetSeq);
+              await deleteCloudDraft(targetKey, targetSeq, true);
+              seqRef.current = null;
+              clearCloudDraftDiscardTombstone(ownerTag, targetKey, discardToken);
+            } else {
+              clearCloudDraftDiscardTombstone(ownerTag, targetKey, discardToken);
+            }
+          } catch {
+            // Keep tombstone active so reopen suppresses the stale remote copy & retries silently.
+          }
+        })();
       }
       if (mounted.current) finishExit();
-    } catch {
-      setClearFailure(step);
     } finally {
       closingDraft.current = false;
-      setSubmitting(false);
+      if (mounted.current) setDiscarding(false);
     }
-  }, [cloudDraftKey, request, isNewTopic, writeLocal, finishExit]);
+  }, [cloudDraftKey, currentUser?.username, request, isNewTopic, writeLocal, finishExit]);
 
   const saveDraftAndCloseSilently = useCallback(async () => {
     if (closingDraft.current) return;
@@ -1131,6 +1199,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       const currentSnap = draftContentRef.current;
       const snapshot = { ...currentSnap };
       const baseSeq = cloudDraftSeqRef.current;
+      if (cloudDraftKey) {
+        clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
+      }
       await saveCurrentLocal();
       // Flush pending cloud sync in the background so closing within 2.8s never desyncs cloud vs local!
       if (
@@ -1174,7 +1245,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   const requestClose = useCallback(
     (afterProceed?: () => void, confirmedAttachmentLoss = false, confirmedActiveUploadAbort = false) => {
-      if (submitting || closingDraft.current || clearFailure) return;
+      if (submitting || closingDraft.current) return;
       if (!afterProceed && activePicker !== "NONE") {
         setActivePicker("NONE");
         return;
@@ -1215,7 +1286,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       discardAndClose,
       saveDraftAndCloseSilently,
       finishExit,
-      clearFailure,
       request.action,
       loadingRawEdit,
       restoringEdit,
@@ -2101,7 +2171,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       setSubmitError("附件仍在上传，请等待完成或取消上传后再发送");
       return;
     }
-    if (cloudDraftConflict || submitting || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit) return;
+    if (submitting || discarding || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit) return;
+    if (cloudDraftConflict) {
+      const nextSeq = Math.max(cloudDraftSeqRef.current, cloudDraftConflict.sequence);
+      cloudDraftSeqRef.current = nextSeq;
+      knownCloudSequence.current = cloudDraftConflict.sequence;
+      setCloudSequence(nextSeq);
+      setCloudDraftConflict(null);
+    }
     if (validateTags && tagsLoading) {
       tagsLoadingHintShownRef.current = true;
       setSubmitError("正在核验当前版块标签规则，请稍候再点发布");
@@ -2310,15 +2387,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   );
   const footerStatusText = uploading
     ? uploadProgressLabel || "正在上传..."
-    : cloudSavedContent === draftContent && localSavedContent === draftContent && request.action !== "EDIT"
-      ? "草稿已同步至云端与本地 · 关闭自动保留"
-      : localSavedContent === draftContent && request.action !== "EDIT"
-        ? "草稿已自动保存 · 关闭自动保留"
-        : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件";
+    : (localSavedContent === draftContent || cloudSavedContent === draftContent) && request.action !== "EDIT"
+      ? "草稿已自动保存"
+      : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件";
   const showDiscardButton =
     request.action !== "EDIT" &&
     (hasDraftContent || localCopies.current.has(draftKey) || knownCloudSequence.current !== null || Boolean(cloudDraftConflict));
-  const publishDisabled = Boolean(cloudDraftConflict) || submitting || uploading || hasUnfinishedPlaceholder || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit;
+  const publishDisabled = submitting || discarding || uploading || hasUnfinishedPlaceholder || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit;
   const publishTitle = submitting
     ? "提交中"
     : uploading || hasUnfinishedPlaceholder
@@ -3890,7 +3965,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           }}
         >
           <span style={{ color: "var(--ink-primary)" }}>
-            检测到云端草稿与本地内容不同（其他设备有较新改动），请选择要保留的版本
+            其他设备有更新的草稿版本
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -3929,7 +4004,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 color: "var(--publish-btn-fg)",
               }}
             >
-              使用云端草稿
+              恢复该版本
             </button>
             <button
               type="button"
@@ -3950,7 +4025,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 color: "var(--ink-secondary)",
               }}
             >
-              保留本地草稿
+              忽略
             </button>
           </div>
         </div>
@@ -4483,7 +4558,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       <ComposerFooter
         statusText={footerStatusText}
         showDiscard={showDiscardButton}
-        discardDisabled={submitting || uploading}
+        discardDisabled={submitting || discarding || uploading}
         charCount={footerCharCount}
         submitShortcutLabel={submitShortcutLabel}
         actionLabel={actionLabel}
@@ -4587,14 +4662,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           }}
         />
       )}
-      {clearFailure && <ConfirmDialog
-        title={clearFailure === "cloud" ? "云端草稿未清除" : "本机草稿未清除"}
-        detail="可以重试，也可以保留副本并退出。"
-        confirmLabel="重试" alternateLabel="直接退出"
-        onConfirm={() => void discardAndClose()}
-        onAlternate={finishExit}
-        onCancel={() => { pendingProceedRef.current = null; setClearFailure(null); }}
-      />}
     </>
   );
 
@@ -4618,7 +4685,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/52"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) {
+        if (e.target === e.currentTarget && !submitting && !discarding) {
           requestClose();
         }
       }}

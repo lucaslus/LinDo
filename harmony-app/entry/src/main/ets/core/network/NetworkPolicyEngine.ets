@@ -37,19 +37,25 @@ export class BackgroundChallengeDecision {
   readonly streak: number;
   readonly writeStreak: number;
   readonly rotateEchStickyIp: boolean;
+  readonly isTelemetryPoll: boolean;
+  readonly cooldownMs: number;
 
   constructor(
     invalidateClearance: boolean,
     requestPrewarm: boolean,
     streak: number,
     writeStreak: number,
-    rotateEchStickyIp: boolean = false
+    rotateEchStickyIp: boolean = false,
+    isTelemetryPoll: boolean = false,
+    cooldownMs: number = 30_000
   ) {
     this.invalidateClearance = invalidateClearance;
     this.requestPrewarm = requestPrewarm;
     this.streak = streak;
     this.writeStreak = writeStreak;
     this.rotateEchStickyIp = rotateEchStickyIp;
+    this.isTelemetryPoll = isTelemetryPoll;
+    this.cooldownMs = cooldownMs;
   }
 }
 
@@ -83,10 +89,11 @@ export class BackgroundChallengeTracker {
     isWrite: boolean,
     hasHealthyClearance: boolean,
     nowMs: number = Date.now(),
-    isTelemetryPoll: boolean = false
+    isTelemetryPoll: boolean = false,
+    url: string = ''
   ): BackgroundChallengeDecision {
     if (!this.useScopeSingleton && this.ensureHandle() <= 0) {
-      return new BackgroundChallengeDecision(false, false, 0, 0, false);
+      return new BackgroundChallengeDecision(false, false, 0, 0, false, isTelemetryPoll, isTelemetryPoll ? 0 : 30_000);
     }
     let args: string = HarmonyRustSync.scopedPrefix();
     if (!this.useScopeSingleton) {
@@ -95,17 +102,23 @@ export class BackgroundChallengeTracker {
     args += ',"isWrite":' + (isWrite ? 'true' : 'false') +
       ',"hasHealthyClearance":' + (hasHealthyClearance ? 'true' : 'false') +
       ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
-      ',"isTelemetryPoll":' + (isTelemetryPoll ? 'true' : 'false') + '}';
+      ',"isTelemetryPoll":' + (isTelemetryPoll ? 'true' : 'false');
+    if (url.length > 0) {
+      args += ',"url":' + HarmonyRustSync.encodeStr(url);
+    }
+    args += '}';
     const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_bg_tracker_on_challenge', args);
     if (res === null) {
-      return new BackgroundChallengeDecision(false, false, 0, 0, false);
+      return new BackgroundChallengeDecision(false, false, 0, 0, false, isTelemetryPoll, isTelemetryPoll ? 0 : 30_000);
     }
     return new BackgroundChallengeDecision(
       readBool(res, 'invalidateClearance', false),
       readBool(res, 'requestPrewarm', false),
       Math.floor(readNum(res, 'streak', 0)),
       Math.floor(readNum(res, 'writeStreak', 0)),
-      readBool(res, 'rotateEchStickyIp', false)
+      readBool(res, 'rotateEchStickyIp', false),
+      readBool(res, 'isTelemetryPoll', isTelemetryPoll),
+      Math.floor(readNum(res, 'cooldownMs', isTelemetryPoll ? 0 : 30_000))
     );
   }
 

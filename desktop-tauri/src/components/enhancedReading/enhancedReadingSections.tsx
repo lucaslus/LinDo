@@ -911,6 +911,10 @@ export interface EnhancedReadingModalProps {
   topicId: number;
   /** 初始定位楼层：null 从头打开，0 表示按未读进度定位，正数表示指定楼层。 */
   initialPostNumber?: number | null;
+  /** LD-225：来自统一 Rust floor_store 的上次阅读楼层记忆。 */
+  rememberedFloor?: number | null;
+  /** LD-225：滚动楼层回写到统一 Rust floor_store。 */
+  onViewportFloor?: (topicId: number, floor: number, regular: boolean, explicit?: boolean) => void;
   /** 话题标题兜底（接口尚未返回或缺少标题时使用）。 */
   fallbackTitle?: string;
   /** 当前登录用户信息（用于判断本人楼层、Boost 权限等）。 */

@@ -322,6 +322,20 @@ impl SiteHttpResponse {
         }
     }
 
+    /// Returned when a passive background poll is locally deferred because the hidden bridge
+    /// is still lazy-uninitialized (cold guest) or idle-evicted on `about:blank`.
+    /// MUST NEVER impersonate server HTTP 429 ("请求较频繁，请稍后再试").
+    pub(super) fn idle_bridge_deferred() -> Self {
+        Self {
+            status: 503,
+            body: r#"{"errors":["后台连接休眠中，已延后本次后台刷新"],"localDeferred":true}"#.into(),
+            is_challenge: false,
+            is_unauthenticated: false,
+            rate_limited_ms: None,
+            diag: Some(SiteHttpDiag { local_cooldown: true, ..Default::default() }),
+        }
+    }
+
     pub(super) fn challenge_backoff() -> Self {
         Self {
             status: 429,
@@ -1027,9 +1041,9 @@ impl BridgeEngine {
         let req_url_no_query = url.split(['?', '#']).next().unwrap_or(url);
         let is_timings_req = method_upper == "POST"
             && req_url_no_query == "https://linux.do/topics/timings";
-        let is_message_bus_req = req_url_no_query.to_ascii_lowercase().contains("/message-bus/");
-        let is_telemetry_poll = is_timings_req || is_message_bus_req;
-        if is_timings_req || is_message_bus_req {
+        let is_telemetry_poll =
+            is_timings_req || crate::net::challenge_classify::is_telemetry_poll_url(url);
+        if is_telemetry_poll {
             is_background = true;
         }
         let is_write = method_upper != "GET" && method_upper != "HEAD";
@@ -1064,7 +1078,7 @@ impl BridgeEngine {
                     is_logged_in,
                     rt.bridge_evicted_idle,
                 ) {
-                    return Ok(SiteHttpResponse::cooldown(15_000));
+                    return Ok(SiteHttpResponse::idle_bridge_deferred());
                 }
                 if rt.verifying {
                     if is_background || is_timings_req {

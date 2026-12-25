@@ -151,9 +151,12 @@ describe("Cross-device QR login", () => {
     try {
       await act(async () => root.render(React.createElement(App)));
       await act(async () => button("我的")!.click());
+      const accountGroupToggle = container.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!;
+      expect(accountGroupToggle).toBeTruthy();
+      await act(async () => accountGroupToggle.click());
       const qr = button("登录二维码")!;
       expect(button("账号管理")!.compareDocumentPosition(qr) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(qr.compareDocumentPosition(button("外观")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(qr.compareDocumentPosition(button("网络与系统")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(grant).not.toHaveBeenCalled();
       await act(async () => qr.click());
       expect(grant).toHaveBeenCalledTimes(1);

@@ -6,6 +6,7 @@
 // Targeted test:  node scripts/test-harmony-regressions.cjs
 
 import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
+import { asArray, readBool, readStr } from '../model/LinuxDoModels';
 
 export class BridgeHttpResponse {
   status: number;
@@ -144,6 +145,193 @@ export function describeChallengeWidgetSubresourceBlocked(
     return '安全验证组件（challenges.cloudflare.com）连接被中断。当前内置智能直连已关闭，可一键开启「智能推荐」后重试。';
   }
   return '安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。';
+}
+
+export class ColdStartSessionRescueDecision {
+  readonly shouldAttempt: boolean;
+  readonly preferredOwner: string;
+  readonly failedTokenForRescue: string;
+  readonly reason: string;
+
+  constructor(
+    shouldAttempt: boolean,
+    preferredOwner: string,
+    failedTokenForRescue: string,
+    reason: string
+  ) {
+    this.shouldAttempt = shouldAttempt;
+    this.preferredOwner = preferredOwner;
+    this.failedTokenForRescue = failedTokenForRescue;
+    this.reason = reason;
+  }
+}
+
+export function evaluateColdStartSessionRescue(
+  authRequired: boolean,
+  signingIn: boolean,
+  generationMatches: boolean,
+  initialToken: string,
+  lastPersistedRuntimeToken: string,
+  activeOwner: string,
+  lastUsername: string,
+  hasFallbackCandidate: boolean
+): ColdStartSessionRescueDecision {
+  const args: string =
+    '{"authRequired":' + (authRequired ? 'true' : 'false') +
+    ',"signingIn":' + (signingIn ? 'true' : 'false') +
+    ',"generationMatches":' + (generationMatches ? 'true' : 'false') +
+    ',"initialToken":' + HarmonyRustSync.encodeStr(initialToken) +
+    ',"lastPersistedRuntimeToken":' + HarmonyRustSync.encodeStr(lastPersistedRuntimeToken) +
+    ',"activeOwner":' + HarmonyRustSync.encodeStr(activeOwner) +
+    ',"lastUsername":' + HarmonyRustSync.encodeStr(lastUsername) +
+    ',"hasFallbackCandidate":' + (hasFallbackCandidate ? 'true' : 'false') + '}';
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_evaluate_cold_start_session_rescue', args);
+  if (res === null) {
+    return new ColdStartSessionRescueDecision(false, '', '', 'core_unavailable');
+  }
+  return new ColdStartSessionRescueDecision(
+    readBool(res, 'shouldAttempt', false),
+    readStr(res, 'preferredOwner', ''),
+    readStr(res, 'failedTokenForRescue', ''),
+    readStr(res, 'reason', '')
+  );
+}
+
+export class InPlaceNetworkSwitchDecision {
+  show: boolean = false;
+  reason: string = 'none';
+  currentMode: string = 'ech_force_direct';
+  recommendedMode: string = '';
+  title: string = '';
+  subtitle: string = '';
+  primaryActionLabel: string = '';
+  availableModes: string[] = [];
+  suppressReason: string = '';
+}
+
+export function decideInPlaceNetworkSwitch(
+  isBackground: boolean,
+  isOffline: boolean,
+  httpStatus: number,
+  retryAfterSecs: number,
+  isCfChallenge: boolean,
+  errorText: string,
+  echSupported: boolean,
+  echMode: string,
+  proxyOrVpnActive: boolean,
+  vpnYielded: boolean
+): InPlaceNetworkSwitchDecision {
+  const out: InPlaceNetworkSwitchDecision = new InPlaceNetworkSwitchDecision();
+  const args: string =
+    '{"isBackground":' + (isBackground ? 'true' : 'false') +
+    ',"isOffline":' + (isOffline ? 'true' : 'false') +
+    ',"httpStatus":' + HarmonyRustSync.encodeInt(httpStatus) +
+    ',"retryAfterSecs":' + HarmonyRustSync.encodeInt(retryAfterSecs) +
+    ',"isCfChallenge":' + (isCfChallenge ? 'true' : 'false') +
+    ',"errorText":' + HarmonyRustSync.encodeStr(errorText) +
+    ',"echSupported":' + (echSupported ? 'true' : 'false') +
+    ',"echMode":' + HarmonyRustSync.encodeStr(echMode) +
+    ',"proxyOrVpnActive":' + (proxyOrVpnActive ? 'true' : 'false') +
+    ',"vpnYielded":' + (vpnYielded ? 'true' : 'false') + '}';
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_decide_in_place_network_switch', args);
+  if (res === null) {
+    return out;
+  }
+  out.show = readBool(res, 'show', false);
+  out.reason = readStr(res, 'reason', 'none');
+  out.currentMode = readStr(res, 'currentMode', echMode);
+  out.recommendedMode = readStr(res, 'recommendedMode', '');
+  out.title = readStr(res, 'title', '');
+  out.subtitle = readStr(res, 'subtitle', '');
+  out.primaryActionLabel = readStr(res, 'primaryActionLabel', '');
+  out.suppressReason = readStr(res, 'suppressReason', '');
+  const rawModes: Object[] = asArray(res['availableModes']);
+  const parsedModes: string[] = [];
+  for (let i = 0; i < rawModes.length; i++) {
+    if (typeof rawModes[i] === 'string') {
+      parsedModes.push(rawModes[i] as string);
+    }
+  }
+  out.availableModes = parsedModes.length > 0 ? parsedModes : ['ech_force_direct', 'smart_auto', 'system_default'];
+  return out;
+}
+
+export class SessionExpiryAttribution {
+  attribution: string = 'server_revoked_or_expired';
+  echMode: string = 'ech_force_direct';
+  proxyOrVpnActive: boolean = false;
+  vpnYielded: boolean = false;
+  recommendedMode: string = '';
+  summary: string = '';
+}
+
+export function classifySessionExpiryAttribution(
+  echMode: string,
+  proxyOrVpnActive: boolean,
+  vpnYielded: boolean,
+  recent429Count: number = 0,
+  recentConnectFailures: number = 0,
+  recentPopHops: number = 0
+): SessionExpiryAttribution {
+  const out: SessionExpiryAttribution = new SessionExpiryAttribution();
+  const args: string =
+    '{"echMode":' + HarmonyRustSync.encodeStr(echMode) +
+    ',"proxyOrVpnActive":' + (proxyOrVpnActive ? 'true' : 'false') +
+    ',"vpnYielded":' + (vpnYielded ? 'true' : 'false') +
+    ',"recent429Count":' + HarmonyRustSync.encodeInt(recent429Count) +
+    ',"recentConnectFailures":' + HarmonyRustSync.encodeInt(recentConnectFailures) +
+    ',"recentPopHops":' + HarmonyRustSync.encodeInt(recentPopHops) + '}';
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_classify_session_expiry_attribution', args);
+  if (res === null) {
+    return out;
+  }
+  out.attribution = readStr(res, 'attribution', 'server_revoked_or_expired');
+  out.echMode = readStr(res, 'echMode', echMode);
+  out.proxyOrVpnActive = readBool(res, 'proxyOrVpnActive', proxyOrVpnActive);
+  out.vpnYielded = readBool(res, 'vpnYielded', vpnYielded);
+  out.recommendedMode = readStr(res, 'recommendedMode', '');
+  out.summary = readStr(res, 'summary', '');
+  return out;
+}
+
+export function noteSessionLoginCommitted(nowMs: number = Date.now(), scope: string = 'harmony'): void {
+  HarmonyRustSync.callBool(
+    'ug_session_auth_note_login',
+    '{"scope":' + HarmonyRustSync.encodeStr(scope) + ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+  );
+}
+
+export function noteSessionAuthenticatedEvidence(scope: string = 'harmony'): void {
+  HarmonyRustSync.callBool(
+    'ug_session_auth_note_authenticated',
+    '{"scope":' + HarmonyRustSync.encodeStr(scope) + '}'
+  );
+}
+
+export function evaluateSessionExpiryWithCore(
+  hasCurrentUser: boolean,
+  accountChangePending: boolean,
+  tokenVerifiedSeeded: boolean,
+  httpStatus: number,
+  isCfChallenge: boolean,
+  confirmedGuestPayload: boolean,
+  nowMs: number = Date.now(),
+  scope: string = 'harmony'
+): boolean {
+  const args: string =
+    '{"scope":' + HarmonyRustSync.encodeStr(scope) +
+    ',"hasCurrentUser":' + (hasCurrentUser ? 'true' : 'false') +
+    ',"accountChangePending":' + (accountChangePending ? 'true' : 'false') +
+    ',"tokenVerifiedSeeded":' + (tokenVerifiedSeeded ? 'true' : 'false') +
+    ',"httpStatus":' + HarmonyRustSync.encodeInt(httpStatus) +
+    ',"isCfChallenge":' + (isCfChallenge ? 'true' : 'false') +
+    ',"confirmedGuestPayload":' + (confirmedGuestPayload ? 'true' : 'false') +
+    ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}';
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_session_auth_evaluate_expiry', args);
+  if (res === null) {
+    return confirmedGuestPayload && httpStatus === 200 && !isCfChallenge && hasCurrentUser && !accountChangePending;
+  }
+  return readBool(res, 'confirmExpired', false);
 }
 
 export class WebBridgeContract {

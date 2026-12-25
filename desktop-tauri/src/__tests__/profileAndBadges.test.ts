@@ -286,6 +286,9 @@ describe("P0-2: Real clear_local_caches command & ProfileSettingsView UI wiring"
       })
     );
 
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
+    });
     const rowBtn = findButtonByText(el, "清理本地缓存");
     expect(rowBtn).toBeTruthy();
     act(() => {
@@ -729,6 +732,16 @@ describe("我的页面", () => {
     expect(el.querySelector('[title="Lv.3 活跃用户"]')?.textContent).toBe("Lv.3");
     expect(findButtonByText(el, "账号与偏好")).toBeUndefined();
     expect(findButtonByText(el, "网络加速")).toBeUndefined();
+    // LD-193: All 5 canonical top-level groups start collapsed with trailing summaries
+    for (const key of ["appearance", "reading", "navigation", "account", "network"]) {
+      const toggle = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
+      expect(toggle).toBeTruthy();
+      expect(toggle!.getAttribute("aria-expanded")).toBe("false");
+    }
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
+    });
     expect(findButtonByText(el, "账号管理")).toBeDefined();
     const shortcuts = el.querySelector('[role="group"][aria-label="快捷入口"]');
     expect(Array.from(shortcuts!.querySelectorAll("button"), b => b.textContent))

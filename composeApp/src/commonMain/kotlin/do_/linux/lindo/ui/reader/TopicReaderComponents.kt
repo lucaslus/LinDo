@@ -124,6 +124,9 @@ import do_.linux.lindo.core.render.postQuoteMarkup
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.core.site.PinnedTopicEntry
+import do_.linux.lindo.core.site.TopicLastViewedFloorStore
+import do_.linux.lindo.core.site.VisibleFloorSlice
+import do_.linux.lindo.core.site.resolveAnchorVisibleFloor
 import do_.linux.lindo.core.model.TopicFilterTransition
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
 import do_.linux.lindo.ui.components.LinDoIcons
@@ -388,6 +391,13 @@ internal fun CommunityTopicReaderPane(
         posts.filter { it.replyToPostNumber != null }.groupBy { it.replyToPostNumber }
     }
     val inlineRepliesExpandedByPostId = remember(summary.id) { mutableStateMapOf<Int, Boolean>() }
+    LaunchedEffect(
+        summary.id,
+        CommunityCustomization.preferences.flatPostStreamLayout,
+        CommunityCustomization.preferences.expandFloorRepliesByDefault
+    ) {
+        inlineRepliesExpandedByPostId.clear()
+    }
     val effectiveOpUsername = remember(posts, op.username, detail?.originalPosterUsername) {
         detail?.originalPosterUsername ?: posts.firstOrNull { it.postNumber == 1 }?.username?.takeIf { it.isNotBlank() } ?: op.username
     }
@@ -566,6 +576,10 @@ internal fun CommunityTopicReaderPane(
     var failedFilterTargetMode by remember(summary.id) { mutableStateOf<TopicRepliesFilterMode?>(null) }
     val replyJumpState = remember(summary.id) { PostReplyJumpState() }
     fun jumpToFloor(number: Int, returnTo: Int? = null, exact: Boolean = false, isManualRetry: Boolean = false) {
+        if (number <= 1 && filterMode == TopicRepliesFilterMode.ALL) {
+            TopicLastViewedFloorStore.record(summary.id, 1, explicit = true)
+            TopicLastViewedFloorStore.flushPendingPersist()
+        }
         launchTopicFloorJump(
             number = number,
             returnTo = returnTo,
@@ -614,17 +628,32 @@ internal fun CommunityTopicReaderPane(
         pageAnchor.applyIfReady(readerListState, posts, isLoading, detail?.loadError != null)
     }
     val floorByPostId = remember(posts) { posts.associate { it.id to it.postNumber } }
-    val visibleFloorState = remember(readerListState, floorByPostId) {
+    val visibleFloorState = remember(readerListState, floorByPostId, posts) {
         derivedStateOf {
-            if (readerListState.firstVisibleItemIndex == 0) {
-                readerListState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull {
-                    floorByPostId[it.key as? Int]
-                } ?: 1
-            } else {
-                readerListState.layoutInfo.visibleItemsInfo.asReversed().firstNotNullOfOrNull {
+            val layout = readerListState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf 1
+            // LD-200: Use top reading baseline anchor floor (matching jump alignment) so jumping
+            // to #251 reports #251 instead of the viewport's bottom-most short reply (#255).
+            // Only snap to the tail floor when scrolled all the way to the bottom of the topic.
+            val atBottomOfList = !readerListState.canScrollForward &&
+                (readerListState.firstVisibleItemIndex > 0 || readerListState.firstVisibleItemScrollOffset > 0)
+            if (atBottomOfList) {
+                return@derivedStateOf visible.asReversed().firstNotNullOfOrNull {
                     floorByPostId[it.key as? Int]
                 } ?: 1
             }
+            val slices = visible.mapNotNull { info ->
+                val floorNum = floorByPostId[info.key as? Int] ?: return@mapNotNull null
+                VisibleFloorSlice(floor = floorNum, offsetPx = info.offset, sizePx = info.size)
+            }
+            resolveAnchorVisibleFloor(
+                firstVisibleItemIndex = readerListState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = readerListState.firstVisibleItemScrollOffset,
+                firstLoadedFloor = posts.firstOrNull()?.postNumber,
+                visiblePostSlices = slices,
+                viewportStartOffset = 0
+            ) ?: visible.firstNotNullOfOrNull { floorByPostId[it.key as? Int] } ?: 1
         }
     }
     if (openTabs != null && detail?.id == summary.id && !changingReaderFilter) {
@@ -2058,6 +2087,8 @@ internal fun CommunityTopicReaderPane(
                 }
             }
 
+            val defaultExpandInline = CommunityCustomization.preferences.expandFloorRepliesByDefault &&
+                !CommunityCustomization.preferences.flatPostStreamLayout
             itemsIndexed(
                 posts, key = { _, it -> it.id },
                 contentType = { _, post -> if (post.postNumber == 1) "original-post" else "reply" }
@@ -2077,68 +2108,8 @@ internal fun CommunityTopicReaderPane(
                     !prevHasGap
                 val isFloorUnread = rememberFloorUnread(summary.id, post, isAuthorized)
                 val isReplyFloorDimmed = changingReaderFilter && post.postNumber > 1
-                val defaultExpandInline = CommunityCustomization.preferences.expandFloorRepliesByDefault &&
-                    !CommunityCustomization.preferences.flatPostStreamLayout
-                val expandedParentIds = remember(
-                    posts,
-                    inlineRepliesExpandedByPostId.toMap(),
-                    defaultExpandInline,
-                    replyJumpState.forceExpandInlineParentId
-                ) {
-                    buildSet {
-                        posts.forEach { p ->
-                            val forced = replyJumpState.forceExpandInlineParentId == p.id &&
-                                !CommunityCustomization.preferences.flatPostStreamLayout
-                            val open = forced || (inlineRepliesExpandedByPostId[p.id] ?: defaultExpandInline)
-                            if (open) add(p.id)
-                        }
-                    }
-                }
-                val renderedInlineIdsByParent = remember(posts, repliesByParent, inlineReplyCache.toMap()) {
-                    posts.associate { p ->
-                        val localIds = repliesByParent[p.postNumber].orEmpty().map { it.id }
-                        val remoteIds = inlineReplyCache[p.id]?.posts.orEmpty().map { it.id }
-                        p.id to (localIds + remoteIds).toSet()
-                    }
-                }
-                val activeJumpFloors = remember(floorJumpState.highlightedFloor, floorJumpState.pendingJumpFloor) {
-                    buildSet {
-                        floorJumpState.highlightedFloor?.let { add(it) }
-                        floorJumpState.pendingJumpFloor?.let { add(it) }
-                    }
-                }
-                val localChildCountByFloor = remember(repliesByParent) {
-                    repliesByParent.mapNotNull { (k, v) -> k?.let { it to v.size } }.toMap()
-                }
-                // LD-215: Once a leaf reply floor is already rendered in the top-level stream,
-                // keep it pinned visible so async `inlineReplyCache` hydration on a parent floor
-                // never yanks the post the user is currently reading out of the LazyColumn.
-                val renderedTopLevelLeafIds = remember(
-                    summary.id,
-                    filterMode,
-                    CommunityCustomization.preferences.flatPostStreamLayout
-                ) {
-                    mutableStateMapOf<Int, Boolean>()
-                }
-                val hideAsInlinedChild = do_.linux.lindo.core.model.shouldHideInlinedChildFloor(
-                    post = post,
-                    flatPostStreamLayout = CommunityCustomization.preferences.flatPostStreamLayout,
-                    filtered = filterMode != TopicRepliesFilterMode.ALL || changingReaderFilter,
-                    expandedParentIds = expandedParentIds,
-                    parentPostByFloor = postsByNumber,
-                    localChildCountByFloor = localChildCountByFloor,
-                    renderedInlineReplyIdsByParent = renderedInlineIdsByParent,
-                    activeJumpFloors = activeJumpFloors,
-                    pinnedVisibleLeafIds = renderedTopLevelLeafIds.keys
-                )
-                if (!hideAsInlinedChild) {
-                if ((post.replyToPostNumber ?: 0) > 1 && post.replyCount == 0 && !post.isSmallAction) {
-                    SideEffect {
-                        if (renderedTopLevelLeafIds[post.id] != true) {
-                            renderedTopLevelLeafIds[post.id] = true
-                        }
-                    }
-                }
+                // LD-215 + LD-226: Always keep every top-level floor visible in the main stream
+                // (never hide/remove leaf replies on async parent reply hydration).
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2214,7 +2185,6 @@ internal fun CommunityTopicReaderPane(
                     forceExpandInlineReplies = replyJumpState.forceExpandInlineParentId == post.id &&
                         !CommunityCustomization.preferences.flatPostStreamLayout
                 )
-                }
                 }
 
                 if (post.postNumber == 1) {
@@ -2526,7 +2496,7 @@ internal fun CommunityTopicReaderPane(
         VerticalFloorScrubber(
             enabled = CommunityCustomization.preferences.verticalFloorScrubber &&
                 !showFloorNavigator &&
-                !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter && !floorJumpState.fetchingJumpWindow,
+                !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter,
             currentFloor = visibleFloorState.value,
             totalFloors = totalFloorCount,
             onJump = { target -> jumpToFloor(target, exact = target <= 1) },

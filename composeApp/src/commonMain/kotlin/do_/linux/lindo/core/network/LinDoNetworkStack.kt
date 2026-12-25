@@ -2113,8 +2113,6 @@ object LinuxDoRepository {
     ) {
         val now = System.currentTimeMillis()
         val isWrite = method.uppercase() !in setOf("GET", "HEAD", "OPTIONS")
-        val isTelemetryPoll = url.contains("/message-bus/", ignoreCase = true) ||
-            url.contains("/topics/timings", ignoreCase = true)
         val winCookies = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")
         val carriedCf = winCookies["cf_clearance"]?.value
         val hasHealthyCf = !carriedCf.isNullOrBlank() && !CfClearanceAuthority.isChallenged(carriedCf)
@@ -2122,22 +2120,17 @@ object LinuxDoRepository {
             isWrite = isWrite,
             hasHealthyClearance = hasHealthyCf,
             nowMs = now,
-            isTelemetryPoll = isTelemetryPoll
+            url = url
         )
-        // Passive reading-time telemetry (`POST /topics/timings`) suspends `ScreenTrackEngine` itself for 90s;
-        // do NOT arm the global 30s `backgroundChallengeUntilMs` that starves normal background GETs.
-        if (!url.contains("/topics/timings", ignoreCase = true)) {
-            noteBackgroundChallengeCooldown(
-                isWrite = isWrite,
-                writeStreak = decision.writeStreak,
-                escalated = decision.invalidateClearance || decision.requestPrewarm,
-                nowMs = now
-            )
+        // Single-track Core decision: telemetry polls (`/topics/timings`, `/message-bus/*`)
+        // return `cooldownMs = 0` and `rotateEchStickyIp = false` inside Rust Core.
+        if (decision.cooldownMs > 0L) {
+            backgroundChallengeUntilMs.updateAndGet { maxOf(it, now + decision.cooldownMs) }
         }
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
         }
-        if (decision.rotateEchStickyIp && !isTelemetryPoll && !url.contains("/topics/timings", ignoreCase = true)) {
+        if (decision.rotateEchStickyIp) {
             val echSnap = EchRoutingPolicy.snapshot
             if (NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
                     echActive = echSnap.active,

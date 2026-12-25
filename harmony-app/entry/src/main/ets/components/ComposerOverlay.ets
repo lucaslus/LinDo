@@ -181,7 +181,7 @@ export struct ComposerOverlay {
   @State private showEmojiSheet: boolean = false;
   @State private showCodeLangSheet: boolean = false;
   @State private showToolsSheet: boolean = false;
-  @State private showSaveDraftDialog: boolean = false;
+  @State private showDiscardDraftDialog: boolean = false;
   @State private showDiscardEditDialog: boolean = false;
   @State private showUploadAbortDialog: boolean = false;
   @State private showLotteryCostDialog: boolean = false;
@@ -222,7 +222,6 @@ export struct ComposerOverlay {
   private draftOwner: string = '';
   private cloudRevision: number = 0;
   @State private cloudConflict: CloudDraftItem | null = null;
-  @State private cloudStatus: string = '';
   private selectionStart: number = -1;
   private selectionEnd: number = -1;
   private uploadController: MarkdownUploadController = new MarkdownUploadController();
@@ -664,13 +663,18 @@ export struct ComposerOverlay {
       this.writeDraftNow();
       this.cloudDirty = false;
       this.cloudMatches = true;
-      this.cloudStatus = '已恢复云草稿';
     } else {
       this.writeDraftNow();
       this.cloudDirty = true;
-      this.cloudStatus = '待同步';
       this.scheduleCloudSync();
     }
+  }
+
+  private normalizeDraftText(text: string | undefined | null): string {
+    if (text === undefined || text === null || text.length === 0) {
+      return '';
+    }
+    return text.replace(/\r\n?/g, '\n').trim();
   }
 
   private async syncCloudDraft(): Promise<void> {
@@ -691,7 +695,6 @@ export struct ComposerOverlay {
           return;
         }
         if (!remote.ok || remote.data === null) {
-          this.cloudStatus = this.cloudDirty ? '仅本地暂存' : '';
           if (this.cloudDirty) {
             this.scheduleCloudSync(60000);
           }
@@ -701,16 +704,54 @@ export struct ComposerOverlay {
         const item: CloudDraftItem | null = remote.data.item;
         if (item !== null) {
           const sameTarget: boolean = this.mode !== 'reply' || item.replyToPostNumber === this.replyToPostNumber;
-          const sameMeta: boolean = this.mode === 'reply' || (item.title === this.titleText &&
-            item.categoryId === this.selectedCategoryId && item.recipients === this.recipientsText &&
-            JSON.stringify(item.tags) === JSON.stringify(this.selectedTags));
-          if (!sameTarget || item.raw !== this.rawText || !sameMeta) {
-            this.cloudConflict = item;
-            this.cloudStatus = '';
+          if (!sameTarget) {
+            // Preserve another floor's cloud draft silently without interrupting the user.
+            this.cloudLocalOnly = true;
             return;
           }
-          this.cloudMatches = true;
-          this.cloudDirty = false;
+          if (SessionStore.isCloudDraftSuppressedByDiscard(this.draftOwner, key, remote.data.sequence, item.replyToPostNumber)) {
+            const ownerForClear: string = this.draftOwner;
+            DiscourseClient.deleteCloudDraft(key, remote.data.sequence, true).then((delRes: ApiResult<boolean>) => {
+              if (delRes.ok) {
+                SessionStore.clearCloudDraftDiscarded(ownerForClear, key);
+              }
+            }).catch(() => {});
+            return;
+          }
+          const normCurRaw: string = this.normalizeDraftText(this.rawText);
+          const normRemoteRaw: string = this.normalizeDraftText(item.raw);
+          const normCurTitle: string = this.normalizeDraftText(this.titleText);
+          const normRemoteTitle: string = this.normalizeDraftText(item.title);
+          if (normCurRaw.length === 0 && (this.mode === 'reply' || normCurTitle.length === 0)) {
+            this.rawText = item.raw;
+            if (this.mode !== 'reply') {
+              this.titleText = item.title;
+              this.selectedTags = item.tags.slice();
+              this.selectedCategoryId = item.categoryId;
+              this.recipientsText = item.recipients;
+            }
+            this.cloudMatches = true;
+            this.cloudDirty = false;
+            return;
+          }
+          const sameMeta: boolean = this.mode === 'reply' || (normRemoteTitle === normCurTitle &&
+            item.categoryId === this.selectedCategoryId && item.recipients === this.recipientsText &&
+            JSON.stringify(item.tags) === JSON.stringify(this.selectedTags));
+          const isStrictContinuation: boolean = normRemoteRaw.length > 0 &&
+            normCurRaw.length > normRemoteRaw.length &&
+            normCurRaw.startsWith(normRemoteRaw) &&
+            (this.mode === 'reply' || normRemoteTitle.length === 0 || normCurTitle === normRemoteTitle ||
+              normCurTitle.startsWith(normRemoteTitle));
+          if (isStrictContinuation) {
+            this.cloudMatches = true;
+            this.cloudDirty = true;
+          } else if (normRemoteRaw !== normCurRaw || !sameMeta) {
+            this.cloudConflict = item;
+            return;
+          } else {
+            this.cloudMatches = true;
+            this.cloudDirty = false;
+          }
         }
       }
       if (!this.cloudDirty || revision !== this.cloudRevision || this.draftTimerId >= 0 ||
@@ -727,20 +768,18 @@ export struct ComposerOverlay {
         return;
       }
       if (saved.ok && saved.data !== null) {
+        SessionStore.clearCloudDraftDiscarded(this.draftOwner, key);
         this.cloudSequence = saved.data;
         this.cloudMatches = true;
         this.cloudDirty = revision !== this.cloudRevision;
-        this.cloudStatus = this.cloudDirty ? '待同步' : '已同步';
       } else {
         this.cloudSequence = -1;
         this.cloudMatches = false;
-        this.cloudStatus = '仅本地暂存';
         this.scheduleCloudSync(saved.status === 409 ? 1000 : 60000);
       }
     } catch (_) {
       this.cloudSequence = -1;
       this.cloudMatches = false;
-      this.cloudStatus = '云同步暂不可用';
       this.scheduleCloudSync(60000);
     } finally {
       this.cloudSaveInFlight = null;
@@ -751,13 +790,102 @@ export struct ComposerOverlay {
     }
   }
 
-  private finishSubmittedDraft(): void {
+  private discardCurrentDraftDetached(): void {
     this.cancelCloudTimer();
-    if (this.canSyncDraft() && this.cloudMatches && this.cloudSequence >= 0 && this.cloudConflict === null) {
-      DiscourseClient.deleteCloudDraft(this.cloudKey(), this.cloudSequence, true);
-    }
+    const targetOwner: string = this.draftOwner;
+    const targetKey: string = this.cloudKey();
+    const targetFloor: number = this.mode === 'reply' ? this.replyToPostNumber : 0;
+    const knownSeq: number = this.cloudSequence;
+    const shouldDeleteCloud: boolean = this.canSyncDraft() && this.cloudConflict === null &&
+      (this.cloudMatches || this.cloudSaveInFlight !== null || knownSeq >= 0);
+    const pendingSave: Promise<ApiResult<number>> | null = this.cloudSaveInFlight;
+    const token: number = SessionStore.markCloudDraftDiscarded(targetOwner, targetKey, knownSeq, targetFloor);
     this.cancelPendingDraftWrite(true);
     this.deleteActiveDrafts();
+    this.cloudMatches = false;
+    this.cloudDirty = false;
+    if (shouldDeleteCloud) {
+      const runDelete = async (): Promise<void> => {
+        let seqToDelete: number = knownSeq;
+        if (pendingSave !== null) {
+          const savedRes = await pendingSave.catch(() => null);
+          if (savedRes !== null && savedRes.ok && savedRes.data !== null) {
+            seqToDelete = savedRes.data;
+          }
+        }
+        if (seqToDelete >= 0) {
+          SessionStore.markCloudDraftDiscarded(targetOwner, targetKey, seqToDelete, targetFloor);
+          const delRes: ApiResult<boolean> = await DiscourseClient.deleteCloudDraft(targetKey, seqToDelete, true);
+          if (delRes.ok) {
+            SessionStore.clearCloudDraftDiscarded(targetOwner, targetKey, token);
+          }
+        } else {
+          SessionStore.clearCloudDraftDiscarded(targetOwner, targetKey, token);
+        }
+      };
+      runDelete().catch(() => {});
+    } else {
+      SessionStore.clearCloudDraftDiscarded(targetOwner, targetKey, token);
+    }
+  }
+
+  private flushCloudDraftOnClose(): void {
+    if (!this.canSyncDraft() || this.cloudConflict !== null || !this.cloudDirty) {
+      return;
+    }
+    const trimmedRaw: string = stripUnfinishedUploadPlaceholders(this.rawText).trim();
+    if (trimmedRaw.length === 0 || hasUnfinishedUploadPlaceholder(this.rawText)) {
+      return;
+    }
+    const targetOwner: string = this.draftOwner;
+    const key: string = this.cloudKey();
+    const action: string = this.mode === 'new_pm' ? 'privateMessage' : (this.mode === 'new_topic' ? 'createTopic' : 'reply');
+    const titleSnap: string = this.mode === 'reply' ? '' : this.titleText;
+    const catSnap: number = this.selectedCategoryId;
+    const tagsSnap: string[] = this.selectedTags.slice();
+    const topicSnap: number = this.topicId;
+    const floorSnap: number = this.replyToPostNumber;
+    const recipSnap: string = this.recipientsText;
+    const seqSnap: number = this.cloudSequence;
+    const pendingSave: Promise<ApiResult<number>> | null = this.cloudSaveInFlight;
+    const expectedGen: number = this.editorGeneration;
+    this.cancelCloudTimer();
+    const runFlush = async (): Promise<void> => {
+      let useSeq: number = seqSnap;
+      if (pendingSave !== null) {
+        const prev = await pendingSave.catch(() => null);
+        if (prev !== null && prev.ok && prev.data !== null) {
+          useSeq = prev.data;
+        }
+      }
+      if (expectedGen !== ArkWebApiBridge.shared().getSessionGen()) {
+        return;
+      }
+      if (useSeq < 0) {
+        const lookup: ApiResult<DraftLookup> = await DiscourseClient.fetchCloudDraft(key);
+        if (!lookup.ok || lookup.data === null || expectedGen !== ArkWebApiBridge.shared().getSessionGen()) {
+          return;
+        }
+        if (lookup.data.item !== null) {
+          const sameTarget: boolean = action !== 'reply' || lookup.data.item.replyToPostNumber === floorSnap;
+          if (!sameTarget) {
+            return;
+          }
+        }
+        useSeq = lookup.data.sequence;
+      }
+      const res: ApiResult<number> = await DiscourseClient.saveCloudDraft(
+        key, useSeq, trimmedRaw, action, titleSnap, catSnap, tagsSnap, topicSnap, floorSnap, recipSnap
+      );
+      if (res.ok) {
+        SessionStore.clearCloudDraftDiscarded(targetOwner, key);
+      }
+    };
+    runFlush().catch(() => {});
+  }
+
+  private finishSubmittedDraft(): void {
+    this.discardCurrentDraftDetached();
   }
 
   private writeDraftNow(): void {
@@ -785,8 +913,7 @@ export struct ComposerOverlay {
     entry.recipients = this.recipientsText;
     entry.updatedAtMs = Date.now();
     if (!SessionStore.saveDraft(entry)) {
-      this.cloudStatus = '本地保存失败';
-      this.errorBanner = '本地草稿暂时无法安全保存，请在离开前复制内容';
+      this.errorBanner = '草稿暂时无法安全保存，请在离开前复制内容';
     }
     this.cloudRevision += 1;
     this.cloudDirty = true;
@@ -843,8 +970,8 @@ export struct ComposerOverlay {
       this.showDiscardEditDialog = false;
       return true;
     }
-    if (this.showSaveDraftDialog) {
-      this.showSaveDraftDialog = false;
+    if (this.showDiscardDraftDialog) {
+      this.showDiscardDraftDialog = false;
       return true;
     }
     if (this.showTemplates) {
@@ -923,10 +1050,16 @@ export struct ComposerOverlay {
     if (this.hasUnsavedEdits()) {
       if (this.mode === 'edit') {
         this.showDiscardEditDialog = true;
-      } else {
-        this.showSaveDraftDialog = true;
+        return;
       }
+      // Seamless auto-save on close (0ms, zero modal dialog) + detached background cloud flush
+      this.writeDraftNow();
+      this.flushCloudDraftOnClose();
+      this.closeComposerRespectingPartialEdit();
       return;
+    }
+    if (this.mode !== 'edit' && (this.cloudMatches || this.cloudSaveInFlight !== null)) {
+      this.discardCurrentDraftDetached();
     }
     this.closeComposerRespectingPartialEdit();
   }
@@ -1062,7 +1195,7 @@ export struct ComposerOverlay {
   }
 
   private canSubmit(): boolean {
-    if (this.cloudConflict !== null || this.submitting || this.loadingInitial || this.uploadingImage || hasUnfinishedUploadPlaceholder(this.rawText)) {
+    if (this.submitting || this.loadingInitial || this.uploadingImage || hasUnfinishedUploadPlaceholder(this.rawText)) {
       return false;
     }
     if (this.mode === 'edit') {
@@ -1533,7 +1666,7 @@ export struct ComposerOverlay {
     if (!this.hasUnsavedEdits()) {
       return '';
     }
-    return this.mode === 'edit' ? '有未保存修改' : (this.cloudStatus || '草稿已暂存');
+    return this.mode === 'edit' ? '有未保存修改' : '已自动保存';
   }
 
   private requestSubmitComposer(): void {
@@ -1612,8 +1745,13 @@ export struct ComposerOverlay {
       this.errorBanner = '账号已切换，请回到原账号继续编辑';
       return;
     }
-    if (this.submitting || this.cloudConflict !== null) {
+    if (this.submitting) {
       return;
+    }
+    if (this.cloudConflict !== null) {
+      this.cloudSequence = Math.max(this.cloudSequence, this.cloudConflict.sequence);
+      this.cloudMatches = this.mode !== 'reply' || this.cloudConflict.replyToPostNumber === this.replyToPostNumber;
+      this.cloudConflict = null;
     }
     this.dismissKeyboard();
     this.errorBanner = '';
@@ -1643,7 +1781,7 @@ export struct ComposerOverlay {
       const tags = this.selectedTags.slice();
       const choices = await DiscourseClient.searchTags('', category, tags);
       if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
-        this.cloudConflict !== null || this.selectedCategoryId !== category ||
+        this.selectedCategoryId !== category ||
         JSON.stringify(tags) !== JSON.stringify(this.selectedTags) || this.rawText.trim() !== trimmedRaw ||
         this.titleText.trim() !== trimmedTitle) {
         this.submitting = false;
@@ -1843,6 +1981,19 @@ export struct ComposerOverlay {
               .fontColor(this.palette.inkTertiary)
               .margin({ right: 2 })
           }
+
+          if (this.mode !== 'edit' && (this.hasUnsavedEdits() || this.cloudMatches || this.cloudConflict !== null)) {
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'Trash', sizeVp: 16, color: this.palette.inkTertiary })
+            }
+            .width(34)
+            .height(34)
+            .enabled(!this.submitting)
+            .onClick(() => {
+              this.dismissKeyboard();
+              this.showDiscardDraftDialog = true;
+            })
+          }
         }
         .width('100%')
         .height(50 + this.topAvoidVp)
@@ -1853,23 +2004,36 @@ export struct ComposerOverlay {
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
         if (this.cloudConflict !== null) {
-          Column({ space: 6 }) {
-            Text('云端有不同版本 · ' + (this.cloudConflict.title || this.cloudConflict.raw))
-              .fontColor(this.palette.inkPrimary).fontSize(13).maxLines(2)
-            Row({ space: 12 }) {
-              if (this.mode !== 'reply' || this.cloudConflict.replyToPostNumber === this.replyToPostNumber) {
-                Button('使用云端版本').fontSize(13).onClick(() => this.resolveCloudConflict(true))
-                Button('保留本地并同步').fontSize(13).onClick(() => this.resolveCloudConflict(false))
-              } else {
-                Button('保留其他楼层的云草稿，本次仅存本地').fontSize(13).onClick(() => {
-                  this.cloudLocalOnly = true;
-                  this.cloudConflict = null;
-                  this.cloudStatus = '本次仅存本地';
-                  this.writeDraftNow();
-                })
-              }
-            }
-          }.padding(8).width('100%')
+          Row({ space: 8 }) {
+            Text('其他设备有更新的草稿版本')
+              .layoutWeight(1)
+              .fontColor(this.palette.inkPrimary)
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Button('恢复该版本')
+              .type(ButtonType.Capsule)
+              .height(28)
+              .fontSize(12)
+              .fontWeight(600)
+              .backgroundColor(this.palette.publishBtnBg)
+              .fontColor(this.palette.publishBtnContent)
+              .onClick(() => this.resolveCloudConflict(true))
+            Button('忽略')
+              .type(ButtonType.Capsule)
+              .height(28)
+              .fontSize(12)
+              .backgroundColor(this.palette.cardSurface)
+              .fontColor(this.palette.inkSecondary)
+              .border({ width: 0.5, color: this.palette.hairline })
+              .onClick(() => this.resolveCloudConflict(false))
+          }
+          .width('100%')
+          .padding({ left: 16, right: 14, top: 7, bottom: 7 })
+          .backgroundColor(this.palette.subtleSurface)
+          .alignItems(VerticalAlign.Center)
+          Divider().color(this.palette.hairline).strokeWidth(0.5)
         }
         if (this.errorBanner.length > 0) {
           Row({ space: 8 }) {
@@ -3052,7 +3216,7 @@ export struct ComposerOverlay {
         .transition(this.scrimTransition())
       }
 
-      if (this.showSaveDraftDialog) {
+      if (this.showDiscardDraftDialog) {
         Stack({ alignContent: Alignment.Center }) {
           Column()
             .width('100%')
@@ -3060,37 +3224,22 @@ export struct ComposerOverlay {
             .backgroundColor('#66000000')
             .transition(this.scrimTransition())
             .onClick(() => {
-              this.showSaveDraftDialog = false;
+              this.showDiscardDraftDialog = false;
             })
 
           Column({ space: 12 }) {
-            Text(LinDoCopy.DRAFT_SAVE_DIALOG_TITLE)
+            Text('放弃当前草稿？')
               .fontSize(17)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.inkPrimary)
               .width('100%')
-            Text('当前内容尚未发布，是否保存为本地草稿以便下次继续编辑？')
+            Text('放弃后将清除当前未发布草稿，此操作不可撤销。')
               .fontSize(13.5)
               .lineHeight(19)
               .fontColor(this.palette.inkSecondary)
               .width('100%')
 
-            Row({ space: 8 }) {
-              Button(LinDoCopy.DONT_SAVE)
-                .type(ButtonType.Capsule)
-                .layoutWeight(1)
-                .height(40)
-                .backgroundColor(this.palette.dangerBg)
-                .fontColor(this.palette.dangerText)
-                .fontSize(13.5)
-                .onClick(() => {
-                  this.showSaveDraftDialog = false;
-                  this.cancelPendingDraftWrite(true);
-                  this.deleteActiveDrafts();
-                  this.dismissKeyboard();
-                  this.onClose();
-                })
-
+            Row({ space: 10 }) {
               Button(LinDoCopy.CANCEL)
                 .type(ButtonType.Capsule)
                 .layoutWeight(1)
@@ -3099,29 +3248,28 @@ export struct ComposerOverlay {
                 .fontColor(this.palette.inkPrimary)
                 .fontSize(13.5)
                 .onClick(() => {
-                  this.showSaveDraftDialog = false;
+                  this.showDiscardDraftDialog = false;
                 })
 
-              Button('保存')
+              Button('放弃草稿')
                 .type(ButtonType.Capsule)
                 .layoutWeight(1)
                 .height(40)
-                .backgroundColor(this.palette.publishBtnBg)
-                .fontColor(this.palette.publishBtnContent)
+                .backgroundColor(this.palette.dangerBg)
+                .fontColor(this.palette.dangerText)
                 .fontSize(13.5)
                 .fontWeight(600)
                 .onClick(() => {
-                  this.showSaveDraftDialog = false;
-                  this.writeDraftNow();
-                  this.onToast('已保存到本地草稿');
+                  this.showDiscardDraftDialog = false;
+                  this.discardCurrentDraftDetached();
                   this.dismissKeyboard();
                   this.onClose();
                 })
             }
             .width('100%')
           }
-          .width('88%')
-          .constraintSize({ maxWidth: 380 })
+          .width('84%')
+          .constraintSize({ maxWidth: 360 })
           .padding(18)
           .borderRadius(20)
           .backgroundColor(this.palette.elevatedCardSurface)

@@ -69,6 +69,62 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 }),
             }
         }
+        "ug_decide_in_place_network_switch" => {
+            let decision = crate::domains::verify_routing::decide_in_place_network_switch(
+                arg_bool(args, "isBackground", false),
+                arg_bool(args, "isOffline", false),
+                arg_i32(args, "httpStatus", 0),
+                arg_i64(args, "retryAfterSecs", 0),
+                arg_bool(args, "isCfChallenge", false),
+                arg_str(args, "errorText").unwrap_or(""),
+                arg_bool(args, "echSupported", true),
+                arg_str(args, "echMode").unwrap_or("ech_force_direct"),
+                arg_bool(args, "proxyOrVpnActive", false),
+                arg_bool(args, "vpnYielded", false),
+            );
+            serde_json::to_value(decision).unwrap_or(Value::Null)
+        }
+        "ug_classify_session_expiry_attribution" => {
+            let attr = crate::domains::session_auth::SessionAuthStateMachine::classify_session_expiry_attribution(
+                arg_str(args, "echMode").unwrap_or("ech_force_direct"),
+                arg_bool(args, "proxyOrVpnActive", false),
+                arg_bool(args, "vpnYielded", false),
+                arg_i64(args, "recent429Count", 0).max(0) as u32,
+                arg_i64(args, "recentConnectFailures", 0).max(0) as u32,
+                arg_i64(args, "recentPopHops", 0).max(0) as u32,
+            );
+            serde_json::to_value(attr).unwrap_or(Value::Null)
+        }
+        "ug_session_auth_note_login" => {
+            let scope = reg.scope(args);
+            scope.session_auth.lock().unwrap().note_login_committed(now_arg(args));
+            json!(true)
+        }
+        "ug_session_auth_note_authenticated" => {
+            let scope = reg.scope(args);
+            scope.session_auth.lock().unwrap().note_authenticated_evidence();
+            json!(true)
+        }
+        "ug_session_auth_clear_login_settle" => {
+            let scope = reg.scope(args);
+            scope.session_auth.lock().unwrap().clear_login_settle();
+            json!(true)
+        }
+        "ug_session_auth_evaluate_expiry" => {
+            let scope = reg.scope(args);
+            let decision = scope.session_auth.lock().unwrap().evaluate_server_expiry_evidence(
+                arg_bool(args, "hasCurrentUser", true),
+                arg_bool(args, "accountChangePending", false),
+                arg_bool(args, "tokenVerifiedSeeded", true),
+                arg_i32(args, "httpStatus", 200).clamp(0, u16::MAX as i32) as u16,
+                arg_bool(args, "isCfChallenge", false),
+                arg_bool(args, "confirmedGuestPayload", false),
+                now_arg(args),
+            );
+            json!({
+                "confirmExpired": decision == crate::domains::session_auth::ServerSessionExpiryDecision::ConfirmServerExpired
+            })
+        }
         "ug_is_bridge_cf_challenge" => json!(is_bridge_cloudflare_challenge(
             arg_i32(args, "status", 0),
             arg_str(args, "body").unwrap_or(""),
@@ -182,6 +238,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_str(args, "rawSig").unwrap_or("")
         )),
         "ug_is_fake_or_tun_ipv4" => json!(is_fake_or_tun_ipv4(arg_str(args, "ip").unwrap_or(""))),
+        "ug_classify_direct_ip" => classify_direct_ip_json(arg_str(args, "ip").unwrap_or("")),
         "ug_classify_system_dns" => {
             let addrs = arg_str_vec(args, "addresses");
             json!(classify_system_dns_addresses(&addrs))
@@ -218,6 +275,21 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_bool(args, "rtRotatedWhileParked", false),
                 arg_bool(args, "sessionStillMatches", true),
             )
+        }
+        "ug_evaluate_cold_start_session_rescue" => {
+            serde_json::to_value(
+                crate::domains::session_auth::SessionAuthStateMachine::evaluate_cold_start_session_rescue(
+                    arg_bool(args, "authRequired", false),
+                    arg_bool(args, "signingIn", false),
+                    arg_bool(args, "generationMatches", true),
+                    arg_str(args, "initialToken").unwrap_or(""),
+                    arg_str(args, "lastPersistedRuntimeToken").unwrap_or(""),
+                    arg_str(args, "activeOwner").unwrap_or(""),
+                    arg_str(args, "lastUsername").unwrap_or(""),
+                    arg_bool(args, "hasFallbackCandidate", false),
+                ),
+            )
+            .unwrap_or(Value::Null)
         }
         "ug_client_hints_from_ua" => client_hints_from_ua(
             arg_str(args, "userAgent"),
@@ -1230,7 +1302,8 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let is_write = arg_bool(args, "isWrite", false);
             let has_healthy = arg_bool(args, "hasHealthyClearance", false);
             let now = now_arg(args);
-            let is_tel = arg_bool(args, "isTelemetryPoll", false);
+            let is_tel = arg_bool(args, "isTelemetryPoll", false)
+                || arg_str(args, "url").is_some_and(is_telemetry_poll_url);
             if let Some(h) = arg_handle(args) {
                 reg.bg_trackers
                     .lock()
@@ -2309,10 +2382,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         // --- TopicLastViewedFloorStore ---
         "ug_floor_record" => {
             let mut store = reg.floor_store.lock().unwrap();
-            json!(store.record(
+            json!(store.record_with_explicit(
                 arg_i32(args, "topicId", 0),
                 arg_i32(args, "floor", 0),
-                arg_bool(args, "touchOnSame", false)
+                arg_bool(args, "touchOnSame", false),
+                arg_bool(args, "explicit", true),
             ))
         }
         "ug_floor_get" => {

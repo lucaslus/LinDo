@@ -385,27 +385,36 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     );
     await flush(2);
 
-    expect(el.textContent).toContain("快捷沉浸阅读");
-    expect(el.textContent).toContain("默认沉浸阅读");
-    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="switch"]'));
-    const rowSwitch = (label: string) =>
-      buttons.find((b) => b.closest("div.flex")?.textContent?.includes(label)) ??
-      buttons.find((b) => b.getAttribute("aria-label")?.includes(label));
+    const readingToggle = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-reading"]')!;
+    expect(readingToggle).toBeTruthy();
+    await act(async () => readingToggle.click());
+    expect(el.textContent).toContain("沉浸阅读模式");
+    const immersiveRow = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.textContent?.includes("沉浸阅读模式")
+    )!;
+    expect(immersiveRow).toBeDefined();
+    await act(async () => immersiveRow.click());
 
-    const quickSw = rowSwitch("快捷沉浸阅读");
-    const defaultSw = rowSwitch("默认沉浸阅读");
-    expect(quickSw).toBeDefined();
-    expect(defaultSw).toBeDefined();
-    expect(quickSw!.getAttribute("aria-checked")).toBe("true");
-    expect(defaultSw!.getAttribute("aria-checked")).toBe("false");
+    const radio = (label: string) =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')).find(
+        (b) => b.textContent?.trim() === label
+      );
+    const menuOnlyRadio = radio("菜单开启");
+    const quickRadio = radio("快捷按钮");
+    const defaultOnRadio = radio("默认开启");
+    expect(menuOnlyRadio).toBeDefined();
+    expect(quickRadio).toBeDefined();
+    expect(defaultOnRadio).toBeDefined();
+    expect(quickRadio!.getAttribute("aria-checked")).toBe("true");
+    expect(defaultOnRadio!.getAttribute("aria-checked")).toBe("false");
 
-    await act(async () => quickSw!.click());
+    await act(async () => menuOnlyRadio!.click());
     expect(onUpdatePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ quickImmersiveReader: false })
+      expect.objectContaining({ quickImmersiveReader: false, defaultImmersiveReader: false })
     );
-    await act(async () => defaultSw!.click());
+    await act(async () => defaultOnRadio!.click());
     expect(onUpdatePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ defaultImmersiveReader: true })
+      expect.objectContaining({ quickImmersiveReader: true, defaultImmersiveReader: true })
     );
   });
 

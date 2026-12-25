@@ -216,6 +216,10 @@ describe("FloatingRefreshButton geometry, dragging, and 佬友定制 integration
       findRailBtn("我的").click();
       await new Promise((r) => setTimeout(r, 40));
     });
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
 
     const floatingSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="悬浮刷新按钮"]')
       ?? Array.from(host.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).find((btn) =>

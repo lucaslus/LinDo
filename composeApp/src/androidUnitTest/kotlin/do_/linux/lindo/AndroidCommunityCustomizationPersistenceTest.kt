@@ -177,7 +177,6 @@ class AndroidCommunityCustomizationPersistenceTest {
         assertEquals(
             persistedInput.copy(
                 keepOpenTopics = false,
-                rememberReadingFloor = true,
                 compactAdjacentReplyQuote = true
             ),
             CommunityCustomization.preferences

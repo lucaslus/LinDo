@@ -518,7 +518,7 @@ export struct PostFloorCard {
   @Prop localChildReplies: PostItem[] = [];
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
-  @Prop flatPostStreamLayout: boolean = false;
+  @Prop @Watch('onDisplayModeChanged') flatPostStreamLayout: boolean = false;
   @Prop @Watch('onExpandDefaultChanged') expandFloorRepliesByDefault: boolean = false;
   @Prop showPostSignatures: boolean = true;
   @Prop playAnimatedSignatures: boolean = true;
@@ -625,7 +625,19 @@ export struct PostFloorCard {
     }
   }
 
+  private onDisplayModeChanged(): void {
+    if (this.flatPostStreamLayout) {
+      this.childRepliesExpanded = false;
+      return;
+    }
+    this.applyDefaultExpandIfNeeded();
+  }
+
   private onExpandDefaultChanged(): void {
+    if (!this.expandFloorRepliesByDefault) {
+      this.childRepliesExpanded = false;
+      return;
+    }
     this.applyDefaultExpandIfNeeded();
   }
 

@@ -1,8 +1,9 @@
 import { expect, it, afterEach } from "vitest";
 import { createTopicPositions, chooseResumeFloor, clearTopicPositions } from "../lib/topicResume";
 
-afterEach(clearTopicPositions);
-it("tracks the last actually viewed floor, independently from the highest read floor", () => {
+afterEach(() => clearTopicPositions());
+
+it("tracks the last actually viewed floor, ignores passive #1, and respects explicit back-to-top #1", () => {
   const positions = createTopicPositions(42);
   positions.record(123, 40);
   positions.record(123, 17);
@@ -10,25 +11,40 @@ it("tracks the last actually viewed floor, independently from the highest read f
   expect(createTopicPositions(42).get(123)).toBe(17);
   expect(createTopicPositions(43).get(123)).toBeUndefined();
   expect(createTopicPositions(0).get(123)).toBeUndefined();
-  positions.record(123, 1);
+  // LD-225: passive #1 (explicit=false) must NEVER wipe an existing >1 floor
+  positions.record(123, 1, false);
   positions.flush();
-  expect(createTopicPositions(42).get(123)).toBeUndefined();
+  expect(createTopicPositions(42).get(123)).toBe(17);
+  // Explicit back-to-top #1 (explicit=true) records 1 and resolves to null (stay at #1)
+  positions.record(123, 1, true);
+  expect(positions.get(123)).toBe(1);
+  expect(chooseResumeFloor(undefined, undefined, positions.get(123), 88, 100)).toBeNull();
 });
-it("explicit floor, footer, filters and refresh never pick an unrelated saved floor", () => {
+
+it("resumes across all entry points with serverLastRead fallback and honors rememberReadingFloor=false", () => {
   const options = { resumeTab: true };
   expect(chooseResumeFloor(options, 20, 17)).toBe(20);
   expect(chooseResumeFloor(options, undefined, 17)).toBe(17);
+  expect(chooseResumeFloor(undefined, undefined, 17)).toBe(17);
+  expect(chooseResumeFloor(undefined, undefined, undefined, 88, 100)).toBe(88);
+  expect(chooseResumeFloor({ rememberReadingFloor: false }, undefined, 17, 88, 100)).toBeNull();
   expect(chooseResumeFloor({ ...options, floor: 1 }, 20, 17)).toBe(1);
   expect(chooseResumeFloor({ ...options, floor: 9 }, 20, 17)).toBe(9);
   expect(chooseResumeFloor({ ...options, focusFooter: true }, 20, 17)).toBe(1);
-  for(const key of ["forceRefresh","filterSwitch","inPlace","summary","onlyOp"]) {
-    expect(chooseResumeFloor({ ...options, [key]:true }, 20, 17)).toBeNull();
+  for (const key of ["forceRefresh", "filterSwitch", "inPlace", "summary", "onlyOp"]) {
+    expect(chooseResumeFloor({ ...options, [key]: true }, 20, 17, 88, 100)).toBeNull();
   }
-  expect(chooseResumeFloor(undefined, undefined, 17)).toBeNull();
 });
-it("rejects invalid values and clears pending writes with local history", () => {
+
+it("rejects invalid values, supports guest owner, and clears pending writes with local history", () => {
+  const guest = createTopicPositions("guest", "");
+  guest.record(77, 1, false);
+  expect(guest.get(77)).toBeUndefined();
+  guest.record(77, 12);
+  expect(guest.get(77)).toBe(12);
+
   const positions = createTopicPositions(42);
-  for(const invalid of [-1,NaN,Infinity,3.5,1e12]) positions.record(123, invalid);
+  for (const invalid of [-1, NaN, Infinity, 3.5, 1e12]) positions.record(123, invalid);
   expect(positions.get(123)).toBeUndefined();
   positions.record(5, 9);
   positions.flush();

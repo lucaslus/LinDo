@@ -1484,10 +1484,30 @@ internal fun CommunityHomeFeedPane(
                                 NetworkRoutingSetting()
                             }
                         } else {
+                            val isMutedCategoryNewOrUnread = !loadMoreError &&
+                                !hasMoreTopics &&
+                                selectedCategoryId != null &&
+                                (currentSort == FeedSortFilter.NEW || currentSort == FeedSortFilter.UNREAD)
                             LinDoEmptyState(
-                                message = if (loadMoreError) loadMoreErrorMessage else LinDoFeedCopy.EMPTY_TOPICS.text,
-                                actionLabel = if (loadMoreError) LinDoCommonCopy.RETRY.text else "继续加载",
-                                onAction = if (hasMoreTopics && !isLoadingMore) onLoadMore else null
+                                message = when {
+                                    loadMoreError -> loadMoreErrorMessage
+                                    isMutedCategoryNewOrUnread ->
+                                        "该版块可能未纳入「${if (currentSort == FeedSortFilter.NEW) "新帖" else "未读"}」提醒，暂无符合条件的话题"
+                                    else -> LinDoFeedCopy.EMPTY_TOPICS.text
+                                },
+                                actionLabel = when {
+                                    loadMoreError -> LinDoCommonCopy.RETRY.text
+                                    isMutedCategoryNewOrUnread -> "按最新发布查看该版块"
+                                    else -> "继续加载"
+                                },
+                                onAction = when {
+                                    isMutedCategoryNewOrUnread -> ({
+                                        onSelectSort(FeedSortFilter.LATEST)
+                                        onSelectLatestSubFilter(LatestFeedSubFilter.CREATED)
+                                    })
+                                    hasMoreTopics && !isLoadingMore -> onLoadMore
+                                    else -> null
+                                }
                             )
                         }
                     }

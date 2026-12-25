@@ -191,6 +191,12 @@ describe("Desktop opt-in Beta update flow", () => {
       );
     });
 
+    const networkGroupBtn = activeContainer.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]');
+    expect(networkGroupBtn).not.toBeNull();
+    act(() => {
+      networkGroupBtn!.click();
+    });
+
     const buttons = Array.from(activeContainer.querySelectorAll("button"));
     const checkBtn = findButton(activeContainer, "检查更新");
     const betaBtn = findButton(activeContainer, "Beta 版本");
@@ -345,9 +351,12 @@ describe("Desktop opt-in Beta update flow", () => {
       "check_beta_app_update","download_and_install_update"].includes(call.cmd))).toEqual([]);
     post.remove();
 
-    // Navigate to 我的 -> Beta 版本 -> 检查 Beta 版本
+    // Navigate to 我的 -> 网络与系统 -> Beta 版本 -> 检查 Beta 版本
     await act(async () => {
       findExactButton(activeContainer!, "我的")!.click();
+    });
+    await act(async () => {
+      activeContainer!.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
     });
     await act(async () => {
       findButton(activeContainer!, "Beta 版本")!.click();

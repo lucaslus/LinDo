@@ -33,6 +33,7 @@ import {
   CloudDraftItem,
   CurrentUserProfile,
   FeedSortKey,
+  LatestFeedSubFilter,
   FollowFeedRow,
   GrantedBadgeItem,
   NotificationItem,
@@ -66,7 +67,11 @@ import {
 } from '../model/LinuxDoModels';
 import { ArkWebApiBridge } from './ArkWebApiBridge';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
-import { BridgeHttpResponse } from './WebBridgeContract';
+import {
+  BridgeHttpResponse,
+  ColdStartSessionRescueDecision,
+  evaluateColdStartSessionRescue
+} from './WebBridgeContract';
 
 import {
   ApiResult,
@@ -410,25 +415,29 @@ export class DiscourseClient {
     let resp = await bridge.executeHttp(DiscourseClient.BASE_URL + '/session/current.json', 'GET');
     let result = DiscourseClient.parseCurrentUser(resp);
 
-    // 冷启动未刷盘旧 SQLite `_t` 或刚轮换前驱 `_t` 遇到 401/404 时，尝试从独立持久化的 SessionStore/AssetStore 单次自愈救援。
-    // 关键修复：若首拍公开读（如 `GET /latest.json`）已因旧 `_t` 收到 `Set-Cookie: _t=; Max-Age=0` 将浏览器 `_t` 清空，
-    // `initialToken` 此时为空串，但 `coldStartFallbackCookiePair` / `SavedAccounts` 仍持有新票据，严禁被 `initialToken.length > 0` 短路跳过！
-    const preferredOwner: string = bridge.accountOwner() !== 'guest'
-      ? bridge.accountOwner()
-      : SessionStore.loadLastUsername();
-    if (
-      result.authRequired &&
-      (initialToken.length > 0 || bridge.hasFallbackRecoveryCandidate(preferredOwner)) &&
-      generation === bridge.getSessionGen() &&
-      !bridge.isSigningIn()
-    ) {
-      const failedTokenForRescue: string = initialToken.length > 0
-        ? initialToken
-        : bridge.peekLastPersistedRuntimeT();
+    // Single-track Core decision (`crates/lindo-core/src/domains/session_auth.rs`):
+    // 冷启动未刷盘旧 SQLite `_t`（含首拍公开读已触发 `Set-Cookie: _t=; Max-Age=0` 清空浏览器 `_t`
+    // 导致 `initialToken === ""` 的场景）统一交由 Core 判定是否执行单次独立持久化备份救援。
+    const activeOwner: string = bridge.accountOwner();
+    const lastUsername: string = SessionStore.loadLastUsername();
+    const ownerHint: string = activeOwner !== 'guest' && activeOwner.trim().length > 0
+      ? activeOwner
+      : lastUsername;
+    const rescueDecision: ColdStartSessionRescueDecision = evaluateColdStartSessionRescue(
+      result.authRequired,
+      bridge.isSigningIn(),
+      generation === bridge.getSessionGen(),
+      initialToken,
+      bridge.peekLastPersistedRuntimeT(),
+      activeOwner,
+      lastUsername,
+      bridge.hasFallbackRecoveryCandidate(ownerHint)
+    );
+    if (rescueDecision.shouldAttempt) {
       const rescued: boolean = await bridge.tryRecoverSessionWithFallbackCookie(
         generation,
-        failedTokenForRescue,
-        preferredOwner
+        rescueDecision.failedTokenForRescue,
+        rescueDecision.preferredOwner
       );
       if (rescued && !bridge.isSigningIn()) {
         const retryGen: number = bridge.getSessionGen();
@@ -518,7 +527,8 @@ export class DiscourseClient {
     tag: string = '',
     username: string = '',
     isBackground: boolean = false,
-    singleAttempt: boolean = false
+    singleAttempt: boolean = false,
+    latestSubFilter: LatestFeedSubFilter = 'activity'
   ): Promise<ApiResult<FeedPageResult>> {
     const cleanTag: string = tag.trim();
     const cleanPage: number = Math.max(0, page);
@@ -626,6 +636,11 @@ export class DiscourseClient {
     }
     if (sort === 'top') {
       params['topPeriod'] = period;
+    } else if (sort === 'latest' && latestSubFilter !== 'activity') {
+      params['order'] = 'created';
+      if (latestSubFilter === 'unanswered') {
+        params['maxPosts'] = 1;
+      }
     }
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_topic_feed', params);
     if (!res.ok) {
@@ -636,6 +651,7 @@ export class DiscourseClient {
     const pageRes: FeedPageResult = new FeedPageResult();
     pageRes.hasMore = readBool(root, 'hasMore', false);
     pageRes.nextPage = cleanPage + 1;
+    pageRes.mutedCategoryNewFallback = readBool(root, 'mutedCategoryNewFallback', false);
     for (let i = 0; i < rawTopics.length; i++) {
       const rec: Record<string, Object> | null = asRecord(rawTopics[i]);
       if (rec !== null) {
@@ -2754,7 +2770,7 @@ export class DiscourseClient {
     }
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_cloud_drafts', params);
     if (!res.ok) {
-      return DiscourseClient.discourseFailureToApiResult<CloudDraftItem[]>(res, '加载云端草稿失败');
+      return DiscourseClient.discourseFailureToApiResult<CloudDraftItem[]>(res, '草稿加载失败');
     }
     const root: Record<string, Object> | null = asRecord(res.data);
     const arr: Object[] = asArray(root !== null ? root['drafts'] : null);
@@ -2856,7 +2872,7 @@ export class DiscourseClient {
       return new ApiResult<boolean>(false, null, 0, '账号已切换，删除未确认');
     }
     if (!res.ok) {
-      return DiscourseClient.discourseFailureToApiResult<boolean>(res, '删除云端草稿失败');
+      return DiscourseClient.discourseFailureToApiResult<boolean>(res, '删除草稿失败');
     }
     const rec: Record<string, Object> | null = asRecord(res.data);
     if (!readBool(rec, 'deleted', false)) {

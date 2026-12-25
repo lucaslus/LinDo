@@ -443,7 +443,12 @@ class PinnedTopicsAndFeedbackUiTest {
                 }
             }
 
-            // 「固定帖子」已从「我的 -> 社区与账号」移除（桌面走侧栏，移动端走首页顶栏）
+            // LD-193: expand 账号与社区 & 网络与系统 accordions; confirm 「固定帖子」与「我的发帖」未重复放入账号与社区
+            waitForTag("settings_group_account")
+            edt {
+                onNodeWithTag("settings_group_account").performClick()
+                onNodeWithTag("settings_group_network").performClick()
+            }
             waitForTag("profile_feedback_row")
             edt {
                 assertTrue(onAllNodesWithTag("profile_pinned_topics_row").fetchSemanticsNodes().isEmpty())

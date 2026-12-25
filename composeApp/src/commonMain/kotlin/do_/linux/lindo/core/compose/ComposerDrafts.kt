@@ -66,10 +66,19 @@ data class RemoteDraftHydration(
 
 /** Account-scoped local recovery. Android persists this encrypted, outside the backup scope. */
 object LocalComposerDrafts {
+    private data class DiscardedCloudDraftTombstone(
+        val token: Long,
+        @Volatile var knownSeq: Int?,
+        val replyToPostNumber: Int?,
+        val discardedAtMs: Long
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
     private val drafts = java.util.concurrent.ConcurrentHashMap<String, ComposerDraft>()
     private val queues = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>>>()
     private val sequences = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val discardTombstoneSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val discardTombstones = java.util.concurrent.ConcurrentHashMap<String, DiscardedCloudDraftTombstone>()
     private val persistErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + persistErrorHandler)
     // Separate lightweight scheduling lock from IO/crypto write lock so typing on the UI thread
@@ -94,8 +103,70 @@ object LocalComposerDrafts {
     fun all(owner: String): List<ComposerDraft> = drafts.values.filter { it.owner.equals(owner, true) }.sortedByDescending { it.updatedAt }
     fun save(draft: ComposerDraft) {
         if (draft.owner.isBlank()) return
+        if (draft.hasContent) {
+            clearCloudDiscarded(draft.owner, draft.key)
+        }
         drafts.compute(id(draft.owner, draft.key)) { _, existing -> if (existing != null && existing.updatedAt > draft.updatedAt) existing else draft }
         schedulePersist(immediate = false)
+    }
+    fun markCloudDiscarded(
+        owner: String,
+        key: String,
+        knownSeq: Int?,
+        replyToPostNumber: Int? = null
+    ): Long {
+        if (owner.isBlank() || key.isBlank()) return 0L
+        val compositeKey = id(owner, key)
+        val token = discardTombstoneSeq.incrementAndGet()
+        discardTombstones.compute(compositeKey) { _, existing ->
+            val mergedSeq = when {
+                knownSeq != null && existing?.knownSeq != null -> maxOf(existing.knownSeq!!, knownSeq)
+                else -> knownSeq ?: existing?.knownSeq
+            }
+            DiscardedCloudDraftTombstone(
+                token = token,
+                knownSeq = mergedSeq,
+                replyToPostNumber = replyToPostNumber,
+                discardedAtMs = System.currentTimeMillis()
+            )
+        }
+        return token
+    }
+    fun updateCloudDiscardedSeq(owner: String, key: String, expectedToken: Long, knownSeq: Int) {
+        if (owner.isBlank() || key.isBlank() || expectedToken <= 0L) return
+        val existing = discardTombstones[id(owner, key)] ?: return
+        if (existing.token != expectedToken) return
+        existing.knownSeq = existing.knownSeq?.let { maxOf(it, knownSeq) } ?: knownSeq
+    }
+    fun clearCloudDiscarded(owner: String, key: String, expectedToken: Long? = null) {
+        if (owner.isBlank() || key.isBlank()) return
+        val compositeKey = id(owner, key)
+        if (expectedToken == null) {
+            discardTombstones.remove(compositeKey)
+        } else {
+            discardTombstones.computeIfPresent(compositeKey) { _, existing ->
+                if (existing.token == expectedToken) null else existing
+            }
+        }
+    }
+    fun isCloudDraftSuppressedByDiscard(
+        owner: String,
+        key: String,
+        remoteSeq: Int,
+        remoteFloor: Int? = null
+    ): Boolean {
+        if (owner.isBlank() || key.isBlank()) return false
+        val compositeKey = id(owner, key)
+        val entry = discardTombstones[compositeKey] ?: return false
+        if (entry.replyToPostNumber != null && remoteFloor != null && entry.replyToPostNumber != remoteFloor) {
+            return false
+        }
+        val known = entry.knownSeq
+        if (known != null && remoteSeq > known) {
+            discardTombstones.remove(compositeKey, entry)
+            return false
+        }
+        return true
     }
     internal fun queue(owner: String, key: String) = queues.computeIfAbsent(id(owner, key)) { java.util.concurrent.atomic.AtomicReference(CompletableDeferred(Unit)) }
     internal fun sequence(owner: String, key: String): Int? = sequences[id(owner, key)]
@@ -114,6 +185,7 @@ object LocalComposerDrafts {
             drafts.clear()
             sequences.clear()
             queues.clear()
+            discardTombstones.clear()
             val cleared = runCatching { onPersist?.invoke(null) }.isSuccess
             if (cleared) {
                 persistedGeneration = maxOf(persistedGeneration, clearedGen)
@@ -312,6 +384,39 @@ class ComposerDraftSession(
             current.hasContent
         }
         val differentReplyTarget = current.action == ComposerAction.REPLY && current.replyToPostNumber != remoteDraft.replyToPostNumber
+        if (
+            !differentReplyTarget &&
+            LocalComposerDrafts.isCloudDraftSuppressedByDiscard(
+                current.owner,
+                current.key,
+                remote.sequence,
+                remoteDraft.replyToPostNumber
+            )
+        ) {
+            existsOnServer = false
+            knownCloudSequence = null
+            knownEmptyServerSequence = remote.sequence
+            savedSequence = null
+            val targetOwner = current.owner
+            val targetKey = current.key
+            val seqToDelete = remote.sequence
+            LinuxDoRepository.launchDetachedDraftOp(expectedSessionGen = accountGeneration) {
+                if (accountGeneration == UserApiKeyAuthManager.sessionGeneration) {
+                    val deleted = runCatching {
+                        LinuxDoRepository.deleteCloudDraft(
+                            targetKey,
+                            seqToDelete,
+                            background = true,
+                            preserveNewerVersion = true
+                        )
+                    }.getOrDefault(false)
+                    if (deleted) {
+                        LocalComposerDrafts.clearCloudDiscarded(targetOwner, targetKey)
+                    }
+                }
+            }
+            return null
+        }
         if (!hasLocalEdits && !differentReplyTarget) {
             applyRemoteItem(remoteDraft.copy(sequence = remote.sequence, sequenceKnown = true))
             return null
@@ -325,10 +430,22 @@ class ComposerDraftSession(
                 if (!keepLocalDraft) return null
             }
             val localBaseSeq = current.sequence
-            if (!differentReplyTarget && localBaseSeq != null && localBaseSeq > 0 && remote.sequence <= localBaseSeq) {
-                // Cloud draft did NOT advance on another device (`remote.sequence <= localBaseSeq`):
-                // local copy is a newer unsynced continuation from this device, so keep it silently without a false conflict.
-                savedSequence = maxOf(localBaseSeq, remote.sequence)
+            val normCurRaw = normalizeDraftText(current.raw)
+            val normRemoteRaw = normalizeDraftText(remoteDraft.raw)
+            val normCurTitle = normalizeDraftText(current.title)
+            val normRemoteTitle = normalizeDraftText(stripGeneratedDraftTitle(remoteDraft.title))
+            val isStrictContinuation = !differentReplyTarget &&
+                normRemoteRaw.isNotEmpty() &&
+                normCurRaw.length > normRemoteRaw.length &&
+                normCurRaw.startsWith(normRemoteRaw) &&
+                (current.action != ComposerAction.NEW_TOPIC ||
+                    normRemoteTitle.isEmpty() ||
+                    normCurTitle == normRemoteTitle ||
+                    normCurTitle.startsWith(normRemoteTitle))
+            if ((!differentReplyTarget && localBaseSeq != null && localBaseSeq > 0 && remote.sequence <= localBaseSeq) || isStrictContinuation) {
+                // Cloud draft did NOT advance on another device (`remote.sequence <= localBaseSeq`)
+                // OR local content is strictly a continuation of remote: keep local silently without a false conflict.
+                savedSequence = maxOf(localBaseSeq ?: 0, remote.sequence)
                 rememberCloudVersion(remote.sequence, openingDraft)
                 return null
             }
@@ -389,14 +506,16 @@ class ComposerDraftSession(
             postId = snapshot.postId,
             recipients = snapshot.recipients
         ) ?: return@serialWrite false
-        existsOnServer = true
         savedSequence = next
         knownEmptyServerSequence = null
         rememberCloudVersion(next, snapshot)
-        LocalComposerDrafts.recordSequence(snapshot.owner, snapshot.key, next)
-        current = current.copy(sequence = next)
-        if (keepLocalDraft) LocalComposerDrafts.save(current)
-        synced = snapshot
+        if (!completed) {
+            existsOnServer = true
+            LocalComposerDrafts.recordSequence(snapshot.owner, snapshot.key, next)
+            current = current.copy(sequence = next)
+            if (keepLocalDraft) LocalComposerDrafts.save(current)
+            synced = snapshot
+        }
         true
     }
 
@@ -417,6 +536,126 @@ class ComposerDraftSession(
             LocalComposerDrafts.remove(current.owner, current.key)
             LocalComposerDrafts.forgetSequence(current.owner, current.key)
             completed = true
+        }
+    }
+
+    /**
+     * Non-blocking counterpart to [closeClearedDraft]: clears local draft and records a discard
+     * tombstone immediately so the composer sheet dismisses at 0ms without spinning the Send button,
+     * while cloud DELETE runs detached on [LinuxDoRepository.launchDetachedDraftOp].
+     */
+    fun closeClearedDraftDetached() {
+        if (completed) return
+        val targetOwner = current.owner
+        val targetKey = current.key
+        val targetAction = current.action
+        val targetFloor = current.replyToPostNumber
+        val replyFloor = if (targetAction == ComposerAction.REPLY) targetFloor else null
+        completed = true
+        keepLocalDraft = false
+        LocalComposerDrafts.remove(targetOwner, targetKey)
+        LocalComposerDrafts.forgetSequence(targetOwner, targetKey)
+        val initialKnownSeq = knownCloudSequence?.takeIf {
+            targetAction != ComposerAction.REPLY || knownCloudFloor == targetFloor
+        }
+        val discardToken = LocalComposerDrafts.markCloudDiscarded(targetOwner, targetKey, initialKnownSeq, replyFloor)
+        val lookupJob = if (restoredDraft) openingLookup else null
+        val shouldRecheckOpened = restoredDraft && openingDraft.hasContent
+        val cleanupDone = CompletableDeferred<Unit>()
+        val previous = pending.getAndSet(cleanupDone)
+        LinuxDoRepository.launchDetachedDraftOp(expectedSessionGen = accountGeneration) {
+            try {
+                withContext(NonCancellable) {
+                    lookupJob?.await()
+                    previous.await()
+                    if (accountGeneration != UserApiKeyAuthManager.sessionGeneration) return@withContext
+                    if (shouldRecheckOpened && !checkedCloudAtOpen && knownCloudSequence == null) {
+                        val lookup = runCatching { LinuxDoRepository.fetchCloudDraftByKey(targetKey) }.getOrNull()
+                        if (lookup != null) {
+                            if (lookup.draft?.let { matchesRemote(openingDraft, it) } == true) {
+                                rememberCloudVersion(lookup.sequence, openingDraft)
+                            }
+                            checkedCloudAtOpen = true
+                        }
+                    }
+                    if (accountGeneration != UserApiKeyAuthManager.sessionGeneration) return@withContext
+                    val seqToDelete = knownCloudSequence?.takeIf {
+                        targetAction != ComposerAction.REPLY || knownCloudFloor == targetFloor
+                    }
+                    if (seqToDelete != null) {
+                        LocalComposerDrafts.updateCloudDiscardedSeq(targetOwner, targetKey, discardToken, seqToDelete)
+                        val deleted = runCatching {
+                            LinuxDoRepository.deleteCloudDraft(
+                                targetKey,
+                                seqToDelete,
+                                background = true,
+                                preserveNewerVersion = true
+                            )
+                        }.getOrDefault(false)
+                        if (deleted) {
+                            LocalComposerDrafts.clearCloudDiscarded(targetOwner, targetKey, expectedToken = discardToken)
+                        }
+                    } else {
+                        LocalComposerDrafts.clearCloudDiscarded(targetOwner, targetKey, expectedToken = discardToken)
+                    }
+                }
+            } finally {
+                cleanupDone.complete(Unit)
+            }
+        }
+    }
+
+    /**
+     * Non-blocking counterpart to [discard]: drops local state and records a discard tombstone so
+     * "不保存" closes immediately without spinning the Send button or blocking on network DELETE.
+     */
+    fun discardDetached() {
+        if (completed) return
+        val targetOwner = current.owner
+        val targetKey = current.key
+        val targetAction = current.action
+        val targetFloor = current.replyToPostNumber
+        val replyFloor = if (targetAction == ComposerAction.REPLY) targetFloor else null
+        val knownBefore = LocalComposerDrafts.sequence(targetOwner, targetKey) ?: savedSequence ?: knownCloudSequence
+        val hadServerOrSynced = existsOnServer || synced != null || knownBefore != null
+        completed = true
+        keepLocalDraft = false
+        existsOnServer = false
+        LocalComposerDrafts.remove(targetOwner, targetKey)
+        LocalComposerDrafts.forgetSequence(targetOwner, targetKey)
+        val discardToken = LocalComposerDrafts.markCloudDiscarded(targetOwner, targetKey, knownBefore, replyFloor)
+        val cleanupDone = CompletableDeferred<Unit>()
+        val previous = pending.getAndSet(cleanupDone)
+        LinuxDoRepository.launchDetachedDraftOp(expectedSessionGen = accountGeneration) {
+            try {
+                withContext(NonCancellable) {
+                    previous.await()
+                    if (accountGeneration != UserApiKeyAuthManager.sessionGeneration) return@withContext
+                    val seqToDelete = knownCloudSequence ?: savedSequence ?: knownBefore ?: if (hadServerOrSynced) {
+                        runCatching { LinuxDoRepository.fetchDraftSequence(targetKey) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (seqToDelete != null) {
+                        LocalComposerDrafts.updateCloudDiscardedSeq(targetOwner, targetKey, discardToken, seqToDelete)
+                        val deleted = runCatching {
+                            LinuxDoRepository.deleteCloudDraft(
+                                targetKey,
+                                seqToDelete,
+                                background = true,
+                                preserveNewerVersion = true
+                            )
+                        }.getOrDefault(false)
+                        if (deleted) {
+                            LocalComposerDrafts.clearCloudDiscarded(targetOwner, targetKey, expectedToken = discardToken)
+                        }
+                    } else {
+                        LocalComposerDrafts.clearCloudDiscarded(targetOwner, targetKey, expectedToken = discardToken)
+                    }
+                }
+            } finally {
+                cleanupDone.complete(Unit)
+            }
         }
     }
 

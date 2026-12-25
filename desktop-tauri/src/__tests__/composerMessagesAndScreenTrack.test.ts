@@ -920,8 +920,8 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
     );
     await flushPromises();
 
-    // Cloud draft conflict bar appears with both options
-    expect(el.textContent).toContain("检测到云端草稿与本地内容不同");
+    // Light non-blocking version bar appears with both options
+    expect(el.textContent).toContain("其他设备有更新的草稿版本");
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
       expect(invokeMock.mock.calls.some(([cmd, args]) =>
@@ -930,7 +930,7 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
       vi.useRealTimers();
     }
     act(() => {
-      findButtonByText(el, "使用云端草稿")!.click();
+      findButtonByText(el, "恢复该版本")!.click();
     });
     const ta = el.querySelector("textarea") as HTMLTextAreaElement;
     expect(ta.value).toContain("这是来自云端的新正文");
@@ -1014,7 +1014,7 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
       })
     );
     await flushPromises();
-    expect(editEl.textContent).not.toContain("检测到云端草稿与本地内容不同");
+    expect(editEl.textContent).not.toContain("其他设备有更新的草稿版本");
     expect((editEl.querySelector("textarea") as HTMLTextAreaElement).value).toBe("原帖正文内容");
   });
 });
@@ -1521,13 +1521,14 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     await flushPromises();
     expect(el.textContent).toContain("第二页书签");
 
-    // 2) Drafts deduplication + PM kind + Clear All (`P1-4`)
+    // 2) Drafts deduplication + semantic kind badges (no "本地 + 云端" storage jargon!) + Clear All (`P1-4`)
     await act(async () => {
       findButtonByText(el, "草稿")!.click();
       await Promise.resolve();
     });
     await flushPromises();
-    expect(el.textContent).toContain("本地 + 云端");
+    expect(el.textContent).not.toContain("本地 + 云端");
+    expect(el.textContent).toContain("回复");
     expect(el.textContent).toContain("私信");
     act(() => {
       findButtonByText(el, "清空全部草稿")!.click();
@@ -1542,6 +1543,10 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     expect(deletedCloudKeys.length).toBeGreaterThanOrEqual(2);
 
     // 3) Profile Badges tier filter pills (`P1-9`)
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click();
+      await Promise.resolve();
+    });
     await act(async () => {
       findButtonByText(el, "社区徽章墙")!.click();
       await Promise.resolve();

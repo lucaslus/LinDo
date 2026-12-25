@@ -658,3 +658,237 @@ fn bdd_fakeip_blocks_surge_and_singbox_ipv6_offline_doh_502_never_rotates_and_bi
     assert_eq!(offline_route["wantEchDirect"], false);
     assert_eq!(offline_route["wantTlsBridge"], false);
 }
+
+#[test]
+fn bdd_direct_ip_classifier_and_telemetry_url_challenge_policy_single_track() {
+    // 1. Canonical direct-IP / FakeIP classification via `ug_classify_direct_ip`
+    for (ip, expect_fake, expect_poisoned) in [
+        ("198.18.0.12", true, true),
+        ("198.51.100.2", true, true),
+        ("fdfe:dcba:9876::2", true, true),
+        ("192.0.2.1", false, true),
+        ("203.0.113.9", false, true),
+        ("2001:db8::1", false, true),
+        ("fd12:3456:789a::1", false, true),
+        ("127.0.0.1", false, true),
+        ("0.0.0.0", false, true),
+        ("104.21.32.10", false, false),
+        ("2606:4700:4700::1111", false, false),
+    ] {
+        let out = dispatch_sync_command("ug_classify_direct_ip", &json!({ "ip": ip })).unwrap();
+        assert_eq!(out["isFakeIp"], expect_fake, "isFakeIp mismatch for {ip}");
+        assert_eq!(out["isPoisonedDirect"], expect_poisoned, "isPoisonedDirect mismatch for {ip}");
+    }
+
+    // 2. Canonical telemetry URL + background challenge decision via `ug_bg_tracker_on_challenge`
+    let handle = dispatch_sync_command(
+        "ug_bg_tracker_create",
+        &json!({ "staleResetWindowMs": 1_800_000, "readWaveWindowMs": 5_000, "writeBypassesHealthyClearance": false }),
+    )
+    .unwrap();
+    let now = 1_798_200_000_000i64;
+
+    // Repeated /message-bus/ & /topics/timings hits NEVER rotate sticky IP and NEVER arm global cooldown
+    for i in 0..3 {
+        let url = if i % 2 == 0 {
+            "https://linux.do/message-bus/abc123/poll"
+        } else {
+            "https://linux.do/topics/timings"
+        };
+        let d = dispatch_sync_command(
+            "ug_bg_tracker_on_challenge",
+            &json!({
+                "handle": handle,
+                "isWrite": true,
+                "hasHealthyClearance": true,
+                "nowMs": now + i * 1_000,
+                "url": url
+            }),
+        )
+        .unwrap();
+        assert_eq!(d["isTelemetryPoll"], true);
+        assert_eq!(d["rotateEchStickyIp"], false);
+        assert_eq!(d["cooldownMs"], 0);
+        assert_eq!(d["invalidateClearance"], false);
+    }
+
+    // Query string containing `/message-bus/` MUST NOT misclassify a real search/read as telemetry
+    let search_q = dispatch_sync_command(
+        "ug_bg_tracker_on_challenge",
+        &json!({
+            "handle": handle,
+            "isWrite": false,
+            "hasHealthyClearance": true,
+            "nowMs": now + 10_000,
+            "url": "https://linux.do/search.json?q=/message-bus/"
+        }),
+    )
+    .unwrap();
+    assert_eq!(search_q["isTelemetryPoll"], false);
+    assert_eq!(search_q["cooldownMs"], 30_000);
+
+    // Real background write streak 1 -> 10s cooldown; streak 2 -> escalates & authorizes sticky rotate
+    let w1 = dispatch_sync_command(
+        "ug_bg_tracker_on_challenge",
+        &json!({
+            "handle": handle,
+            "isWrite": true,
+            "hasHealthyClearance": true,
+            "nowMs": now + 12_000,
+            "url": "https://linux.do/posts.json"
+        }),
+    )
+    .unwrap();
+    assert_eq!(w1["isTelemetryPoll"], false);
+    assert_eq!(w1["cooldownMs"], 10_000);
+    assert_eq!(w1["rotateEchStickyIp"], false);
+
+    let w2 = dispatch_sync_command(
+        "ug_bg_tracker_on_challenge",
+        &json!({
+            "handle": handle,
+            "isWrite": true,
+            "hasHealthyClearance": true,
+            "nowMs": now + 15_000,
+            "url": "https://linux.do/posts.json"
+        }),
+    )
+    .unwrap();
+    assert_eq!(w2["isTelemetryPoll"], false);
+    assert_eq!(w2["cooldownMs"], 30_000);
+    assert_eq!(w2["rotateEchStickyIp"], true);
+}
+
+#[test]
+fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_while_guiding_bidirectional_recovery() {
+    // 1. Background poll MUST NEVER surface an in-place switcher
+    let bg = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": true,
+            "isOffline": false,
+            "httpStatus": 502,
+            "retryAfterSecs": 0,
+            "isCfChallenge": false,
+            "errorText": "连接失败",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": true,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(bg["show"], false);
+    assert_eq!(bg["suppressReason"], "background");
+
+    // 2. Daily/long community quota 429 (retryAfter > 120s, e.g. LD-206 60998s) MUST NEVER show switcher
+    let daily_quota = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": false,
+            "httpStatus": 429,
+            "retryAfterSecs": 60998,
+            "isCfChallenge": false,
+            "errorText": "请 16 小时后再试",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": false,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(daily_quota["show"], false);
+    assert_eq!(daily_quota["suppressReason"], "daily_quota_limit");
+
+    // 3. Auth / permission / 404 error MUST NEVER show switcher
+    let auth_err = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": false,
+            "httpStatus": 403,
+            "retryAfterSecs": 0,
+            "isCfChallenge": false,
+            "errorText": "信任等级不足",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": false,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(auth_err["show"], false);
+    assert_eq!(auth_err["suppressReason"], "auth_or_business_error");
+
+    // 4. Foreground transport failure on `ech_force_direct` with active VPN -> recommends `smart_auto`, zero jargon
+    let vpn_conflict = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": false,
+            "httpStatus": 0,
+            "retryAfterSecs": 0,
+            "isCfChallenge": false,
+            "errorText": "站点连接超时，请重试",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": true,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(vpn_conflict["show"], true);
+    assert_eq!(vpn_conflict["reason"], "vpn_conflict");
+    assert_eq!(vpn_conflict["recommendedMode"], "smart_auto");
+    assert_eq!(vpn_conflict["primaryActionLabel"], "切至代理优先并重试");
+    for forbidden in ["429", "Cookie", "Token", "ECH"] {
+        assert!(!vpn_conflict["title"].as_str().unwrap().contains(forbidden));
+        assert!(!vpn_conflict["subtitle"].as_str().unwrap().contains(forbidden));
+    }
+
+    // 5. Short burst 429 (retryAfter <= 120s) on `smart_auto` -> recommends `ech_force_direct`, zero jargon
+    let burst_429 = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": false,
+            "httpStatus": 429,
+            "retryAfterSecs": 15,
+            "isCfChallenge": false,
+            "errorText": "请求较频繁，请稍后再试",
+            "echSupported": true,
+            "echMode": "smart_auto",
+            "proxyOrVpnActive": true,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(burst_429["show"], true);
+    assert_eq!(burst_429["reason"], "burst_rate_limit");
+    assert_eq!(burst_429["recommendedMode"], "ech_force_direct");
+    assert_eq!(burst_429["primaryActionLabel"], "切至内置直连并重试");
+    assert!(!burst_429["title"].as_str().unwrap().contains("429"));
+    assert!(!burst_429["subtitle"].as_str().unwrap().contains("429"));
+
+    // 6. Offline foreground state -> shows offline copy + reverse mode switch
+    let offline = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": true,
+            "httpStatus": 0,
+            "retryAfterSecs": 0,
+            "isCfChallenge": false,
+            "errorText": "",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": false,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(offline["show"], true);
+    assert_eq!(offline["reason"], "offline");
+    assert_eq!(offline["recommendedMode"], "system_default");
+}

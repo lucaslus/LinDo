@@ -82,12 +82,39 @@ it("applies customization immediately, drops background tabs on disable, and rel
     expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
     await read(711);
     expect(bar()).toBeNull();
+    const expandGroup = async (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
+      const btn = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
+      expect(btn).toBeTruthy();
+      if (btn!.getAttribute("aria-expanded") !== "true") {
+        await click(btn!);
+      }
+    };
+    const selectMultiTabOption = async (label: "关闭" | "新标签打开" | "当前页切换") => {
+      await expandGroup("navigation");
+      const rowBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.includes("多标签页阅读")
+      )!;
+      expect(rowBtn).toBeTruthy();
+      if (rowBtn.getAttribute("aria-expanded") !== "true") {
+        await click(rowBtn);
+      }
+      const radio = Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')).find(
+        (b) => b.textContent?.trim() === label
+      )!;
+      expect(radio).toBeTruthy();
+      await click(radio);
+    };
     await settings();
     const settingsText = el.textContent ?? "";
-    expect(settingsText.indexOf("外观与动效")).toBeGreaterThan(-1);
-    expect(settingsText.indexOf("外观与动效")).toBeLessThan(settingsText.indexOf("阅读与排版"));
+    expect(settingsText.indexOf("外观与主题")).toBeGreaterThan(-1);
+    expect(settingsText.indexOf("外观与主题")).toBeLessThan(settingsText.indexOf("阅读与排版"));
     expect(settingsText.indexOf("阅读与排版")).toBeLessThan(settingsText.indexOf("导航与交互"));
-    expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("网络与系统"));
+    expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("账号与社区"));
+    expect(settingsText.indexOf("账号与社区")).toBeLessThan(settingsText.indexOf("网络与系统"));
+    for (const key of ["appearance", "reading", "navigation", "account", "network"] as const) {
+      expect(el.querySelector(`[data-testid="settings-group-toggle-${key}"]`)?.getAttribute("aria-expanded")).toBe("false");
+    }
+    await expandGroup("appearance");
     // Clicking info icon expands explanation without toggling switch
     const mottoInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
       .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))!;
@@ -95,9 +122,8 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await click(mottoInfoBtn);
     expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("真诚 · 友善 · 团结 · 专业");
     expect(button("首页顶部标语").getAttribute("aria-checked")).toBe("false");
-    expect(button("多标签页阅读").getAttribute("aria-checked")).toBe("false");
     await click(button("首页顶部标语"));
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("新标签打开");
     expect(el.querySelector("[data-nav-item]")).toBeNull();
     const editOrder = el.querySelector<HTMLButtonElement>('button[aria-label="主导航栏排序"]')!;
     expect(editOrder.getAttribute("aria-expanded")).toBe("false");
@@ -142,12 +168,12 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
     expect(topicReads).toBe(beforeSwitch);
     await settings();
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("关闭");
     await click(button("首页"));
     expect(bar()).toBeNull();
     expect(el.querySelector('[data-selected="true"]')?.getAttribute("data-topic-id")).toBe("711");
     await settings();
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("新标签打开");
     await click(button("首页"));
     expect(bar()?.textContent).toBe("话题甲");
     const closeTopic = (name: string) => click(bar()!.querySelector<HTMLButtonElement>(`[aria-label="关闭帖子：${name}"]`)!);
@@ -278,6 +304,10 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   const close = () => click(select('[aria-label="关闭当前帖子"]'));
   const toggle = async () => {
     await click(button("我的"));
+    const navGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]');
+    if (navGroupBtn && navGroupBtn.getAttribute("aria-expanded") !== "true") {
+      await click(navGroupBtn);
+    }
     await click(button("启动后自动打开首帖"));
     await click(button("首页"));
   };
@@ -417,6 +447,9 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
     expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeTruthy();
     await click(Array.from(el.querySelectorAll<HTMLButtonElement>("aside button")).find(b => b.textContent === "我的")!);
     expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeNull();
+    const navGroupToggle = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    expect(navGroupToggle).toBeTruthy();
+    await click(navGroupToggle);
     const orderToggle = el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!;
     expect(orderToggle).toBeTruthy();
     expect(orderToggle.getAttribute("aria-expanded")).toBe("false");
@@ -464,6 +497,10 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
 
     // 7. Reset back to default order via 恢复默认顺序
     await click(button("我的"));
+    const navToggleReset = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    if (navToggleReset.getAttribute("aria-expanded") !== "true") {
+      await click(navToggleReset);
+    }
     await click(el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!);
     await click(button("恢复默认顺序"));
     expect(saved?.discoverSectionOrder).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);

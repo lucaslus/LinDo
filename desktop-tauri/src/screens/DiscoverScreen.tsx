@@ -60,11 +60,25 @@ export function createDiscoverSession() {
       const previous = rankings[period];
       if (previous?.loading) return;
       const verifiedSinceFailure = previous?.error?.needsVerify && verifiedAt && verifiedAt !== previous.verifiedAt;
-      if (previous && !manual && !verifiedSinceFailure) return;
+      const retryEmptyTransientError =
+        (previous?.topics?.length ?? 0) === 0 &&
+        Boolean(previous?.error) &&
+        !previous?.error?.needsVerify &&
+        !previous?.error?.isRateLimited;
+      if (previous && !manual && !verifiedSinceFailure && !retryEmptyTransientError) return;
       const topics = previous?.topics ?? [];
       publish(period, { topics, loading: true, error: null, verifiedAt });
       try {
-        const res = await fetchTopicFeed({ sort: "top", topPeriod: period, background: true });
+        // Opening the visible Discover tab (or tapping Retry) is an active foreground user view
+        // and MUST NOT pass `background: true`, otherwise an idle-evicted hidden bridge defers it
+        // instead of waking up immediately. DiscoverSession owns its own per-period ranking cache,
+        // so bypass the global shortFeedCache whenever a fetch is actually dispatched.
+        const res = await fetchTopicFeed({
+          sort: "top",
+          topPeriod: period,
+          background: false,
+          bypassShortCache: true,
+        });
         publish(period, { topics: res.topics.filter(t => !t.pinned).slice(0, 10), loading: false, error: null, verifiedAt });
       } catch (err) {
         publish(period, { topics, loading: false, error: classifyVerifyRecoveryError(err, "热门话题加载失败，请重试"), verifiedAt });

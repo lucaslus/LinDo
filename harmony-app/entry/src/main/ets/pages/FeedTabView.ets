@@ -5,7 +5,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { FeedToolbar } from '../ui/FeedToolbar';
 import { FeedTagFilterPanel } from '../ui/FeedTagFilterPanel';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { CategoryMeta, CurrentUserProfile, FeedSortKey, TopicSummary, TopPeriodKey } from '../core/model/LinuxDoModels';
+import { CategoryMeta, CurrentUserProfile, FeedSortKey, LatestFeedSubFilter, TopicSummary, TopPeriodKey } from '../core/model/LinuxDoModels';
 import {
   DEFAULT_LIGHT_PALETTE,
   formatCompactNumber,
@@ -31,6 +31,7 @@ import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
 import {
+  InPlaceNetworkSwitchStrip,
   LinearPulseLoadingFooter,
   LinDoEmptyState,
   LinDoLoadFailure,
@@ -61,6 +62,22 @@ const TOP_PERIODS: PeriodSpec[] = [
   new PeriodSpec('yearly', LinDoCopy.PERIOD_YEARLY),
   new PeriodSpec('all', LinDoCopy.PERIOD_ALL),
   new PeriodSpec('custom', LinDoCopy.PERIOD_CUSTOM)
+];
+
+class LatestSubFilterSpec {
+  key: LatestFeedSubFilter;
+  label: string;
+
+  constructor(key: LatestFeedSubFilter, label: string) {
+    this.key = key;
+    this.label = label;
+  }
+}
+
+const LATEST_SUB_FILTERS: LatestSubFilterSpec[] = [
+  new LatestSubFilterSpec('activity', '最近活跃'),
+  new LatestSubFilterSpec('created', '最新发布'),
+  new LatestSubFilterSpec('unanswered', '待回复')
 ];
 
 class FeedBodyRowEntry implements KeyedListEntry {
@@ -94,6 +111,8 @@ export struct FeedTabView {
   @Prop isLoggedIn: boolean = false;
   @Prop currentUser: CurrentUserProfile | null = null;
   @Prop @Watch('onFeedFilterChanged') sortKey: FeedSortKey = 'latest';
+  @Prop @Watch('onFeedFilterChanged') latestSubFilter: LatestFeedSubFilter = 'activity';
+  @Prop mutedCategoryNewFallback: boolean = false;
   @Prop @Watch('onFeedFilterChanged') topPeriod: TopPeriodKey = 'daily';
   @Prop categories: CategoryMeta[] = [];
   @Prop @Watch('onFeedFilterChanged') selectedCategory: CategoryMeta | null = null;
@@ -134,6 +153,8 @@ export struct FeedTabView {
   @Prop pinnedTopicCount: number = 0;
 
   onSelectSort: (key: FeedSortKey) => void = () => {};
+  onSelectLatestSubFilter: (sub: LatestFeedSubFilter) => void = () => {};
+  onSwitchCategoryToLatestCreated: () => void = () => {};
   onSelectPeriod: (period: TopPeriodKey) => void = () => {};
   onApplyCustomTopRange: (config: CustomTopRangeConfig) => void = () => {};
   @Prop tagBarExpanded: boolean = false;
@@ -160,6 +181,7 @@ export struct FeedTabView {
   onInspectUser: (username: string) => void = () => {};
   onToggleReaderPaneCollapse: () => void = () => {};
   onEchRoutingModeChange: (mode: string) => void = () => {};
+  onSwitchNetworkModeAndRetry: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
   onOpenPinnedTopics: () => void = () => {};
 
@@ -482,7 +504,17 @@ export struct FeedTabView {
   }
 
   private hasActiveFilterStrip(): boolean {
-    return this.selectedCategory !== null || this.selectedTag.trim().length > 0 || this.sortKey === 'top';
+    return this.selectedCategory !== null ||
+      this.selectedTag.trim().length > 0 ||
+      this.sortKey === 'top' ||
+      this.sortKey === 'latest';
+  }
+
+  private isMutedCategoryEmptyHint(): boolean {
+    return !this.loadMoreError &&
+      !this.hasMore &&
+      this.selectedCategory !== null &&
+      (this.sortKey === 'new' || this.sortKey === 'unread');
   }
 
   private categoryVisualColor(cat: CategoryMeta): string {
@@ -1138,57 +1170,27 @@ export struct FeedTabView {
               } else if (
                 !this.challengeRequired &&
                 !this.isGuestLoginRequiredError() &&
-                !this.isTrustLevelRestrictedError() &&
-                this.rateLimitRemainSecs <= 0
+                !this.isTrustLevelRestrictedError()
               ) {
                 Column({ space: 8 }) {
-                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
-                    Text('内部默认')
-                      .fontSize(12)
-                      .fontWeight(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? 600 : FontWeight.Normal)
-                      .fontColor(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? this.palette.activeChipText : this.palette.inkSecondary)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .margin({ right: 6, bottom: 6 })
-                      .borderRadius(999)
-                      .backgroundColor(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? this.palette.activeChipBg : this.palette.subtleSurface)
-                      .onClick(() => {
-                        if (this.echRoutingMode !== 'ech_force_direct') {
-                          this.onEchRoutingModeChange('ech_force_direct');
-                        }
-                      })
-                    Text('代理优先')
-                      .fontSize(12)
-                      .fontWeight(this.echRoutingMode === 'smart_auto' ? 600 : FontWeight.Normal)
-                      .fontColor(this.echRoutingMode === 'smart_auto' ? this.palette.activeChipText : this.palette.inkSecondary)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .margin({ right: 6, bottom: 6 })
-                      .borderRadius(999)
-                      .backgroundColor(this.echRoutingMode === 'smart_auto' ? this.palette.activeChipBg : this.palette.subtleSurface)
-                      .onClick(() => {
-                        if (this.echRoutingMode !== 'smart_auto') {
-                          this.onEchRoutingModeChange('smart_auto');
-                        }
-                      })
-                    Text('跟随系统网络')
-                      .fontSize(12)
-                      .fontWeight(this.echRoutingMode === 'system_default' ? 600 : FontWeight.Normal)
-                      .fontColor(this.echRoutingMode === 'system_default' ? this.palette.activeChipText : this.palette.inkSecondary)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .margin({ right: 6, bottom: 6 })
-                      .borderRadius(999)
-                      .backgroundColor(this.echRoutingMode === 'system_default' ? this.palette.activeChipBg : this.palette.subtleSurface)
-                      .onClick(() => {
-                        if (this.echRoutingMode !== 'system_default') {
-                          this.onEchRoutingModeChange('system_default');
-                        }
-                      })
+                  InPlaceNetworkSwitchStrip({
+                    errorMessage: this.errorMessage,
+                    rateLimitRemainSecs: this.rateLimitRemainSecs,
+                    challengeRequired: this.challengeRequired,
+                    echRoutingMode: this.echRoutingMode,
+                    compact: false,
+                    palette: this.palette,
+                    onSwitchModeAndRetry: (nextMode: string) => {
+                      this.onSwitchNetworkModeAndRetry(nextMode);
+                    }
+                  })
+                  Row({ space: 8 }) {
                     Text(this.networkTestRunning ? '测试中…' : '测试连接')
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.brandGold)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .margin({ bottom: 6 })
-                      .borderRadius(999)
+                      .borderRadius(6)
                       .backgroundColor(withHexAlpha(this.palette.brandGold, '18'))
                       .onClick(() => {
                         if (!this.networkTestRunning) {
@@ -1196,7 +1198,6 @@ export struct FeedTabView {
                         }
                       })
                   }
-
                   if (this.networkTestResult.trim().length > 0) {
                     Text(this.networkTestResult.trim())
                       .fontSize(11.5)
@@ -1247,15 +1248,23 @@ export struct FeedTabView {
                   ? this.loadMoreErrorMessage
                   : (this.sortKey === 'top' && this.topPeriod === 'custom' && this.customTopRangeConfig === null
                     ? '选择上方日期区间并点击「应用」查询热榜'
-                    : LinDoCopy.EMPTY_TOPICS),
+                    : (this.isMutedCategoryEmptyHint()
+                      ? ('该版块可能未纳入「' + (this.sortKey === 'new' ? '新帖' : '未读') + '」提醒，暂无符合条件的话题')
+                      : LinDoCopy.EMPTY_TOPICS)),
                 actionLabel: this.loadMoreError
                   ? LinDoCopy.RETRY
-                  : (this.hasMore ? '继续加载' : (this.sortKey === 'top' && this.topPeriod === 'custom' && this.customTopRangeConfig === null ? '' : LinDoCopy.REFRESH)),
+                  : (this.hasMore
+                    ? '继续加载'
+                    : (this.isMutedCategoryEmptyHint()
+                      ? '按最新发布查看该版块'
+                      : (this.sortKey === 'top' && this.topPeriod === 'custom' && this.customTopRangeConfig === null ? '' : LinDoCopy.REFRESH))),
                 palette: this.palette,
                 enableAnimations: this.enableAnimations,
                 onAction: () => {
                   if (this.loadMoreError || this.hasMore) {
                     this.onLoadMore();
+                  } else if (this.isMutedCategoryEmptyHint()) {
+                    this.onSwitchCategoryToLatestCreated();
                   } else if (!(this.sortKey === 'top' && this.topPeriod === 'custom' && this.customTopRangeConfig === null)) {
                     this.onRefresh();
                   }
@@ -1329,11 +1338,17 @@ export struct FeedTabView {
                         compact: true,
                         challengeRequired: false,
                         isGuestLogin: this.isGuestLoginRequiredError(),
+                        echRoutingMode: this.echRoutingMode,
+                        rateLimitRemainSecs: this.rateLimitRemainSecs,
+                        enableNetworkSwitch: true,
                         onRetry: () => {
                           this.onRefresh();
                         },
                         onRequireLogin: () => {
                           this.onRequireLogin();
+                        },
+                        onSwitchModeAndRetry: (nextMode: string) => {
+                          this.onSwitchNetworkModeAndRetry(nextMode);
                         }
                       })
                     }
@@ -1350,6 +1365,25 @@ export struct FeedTabView {
             if (this.rateLimitRemainSecs > 0) {
               ListItem() {
                 this.renderRateLimitBanner()
+              }
+            }
+
+            if (this.mutedCategoryNewFallback && this.sortKey === 'new' && this.selectedCategory !== null) {
+              ListItem() {
+                Row({ space: 6 }) {
+                  LinDoIcon({ name: 'InfoCircle', sizeVp: 13, color: this.palette.inkTertiary })
+                  Text('该版块可能未纳入新帖提醒，已为你按最新发布展示')
+                    .fontSize(12)
+                    .fontColor(this.palette.inkSecondary)
+                    .layoutWeight(1)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                .backgroundColor(this.palette.subtleSurface)
+                .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+                .alignItems(VerticalAlign.Center)
               }
             }
 
@@ -1833,6 +1867,23 @@ export struct FeedTabView {
                     .borderRadius(this.palette.isLightweight ? 0 : 6)
                     .border({ width: 0.5, color: this.palette.hairline })
                     .backgroundColor(withHexAlpha(this.palette.subtleSurface, this.palette.isDark ? '8C' : 'B8'))
+                  }
+
+                  if (this.sortKey === 'latest') {
+                    if (this.selectedCategory !== null || this.selectedTag.trim().length > 0) {
+                      Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
+                    }
+                    ForEach(LATEST_SUB_FILTERS, (sub: LatestSubFilterSpec) => {
+                      Text(sub.label)
+                        .fontSize(12)
+                        .fontWeight(this.latestSubFilter === sub.key ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.latestSubFilter === sub.key ? this.palette.activeChipText : this.palette.inkTertiary)
+                        .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .onClick(() => {
+                          this.onSelectLatestSubFilter(sub.key);
+                        })
+                    }, (sub: LatestSubFilterSpec) => sub.key)
                   }
 
                   if (this.sortKey === 'top') {

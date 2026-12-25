@@ -121,6 +121,23 @@ describe("GitHub #29 optional right-side vertical floor scrubber", () => {
     const target = onJump.mock.calls[0][0];
     expect(target).toBeGreaterThanOrEqual(25);
     expect(target).toBeLessThanOrEqual(26);
+    // LD-200: Immediately after release (while currentFloor is still stale #1), scrubber holds target
+    // instead of flashing back to #1.
+    expect(scrubber!.getAttribute("aria-valuenow")).toBe(String(target));
+    expect(el.querySelector('[data-testid="vertical-floor-scrubber-bubble"]')).not.toBeNull();
+
+    // Once reader settles onto target floor, pending lock clears and bubble hides.
+    act(() => {
+      root.render(
+        React.createElement(VerticalFloorScrubber, {
+          enabled: true,
+          currentFloor: target,
+          totalFloors: 50,
+          onJump,
+        })
+      );
+    });
     expect(el.querySelector('[data-testid="vertical-floor-scrubber-bubble"]')).toBeNull();
+    expect(scrubber!.getAttribute("aria-valuenow")).toBe(String(target));
   });
 });

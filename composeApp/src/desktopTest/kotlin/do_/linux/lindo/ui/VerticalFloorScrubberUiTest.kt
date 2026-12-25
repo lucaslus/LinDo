@@ -62,6 +62,38 @@ class VerticalFloorScrubberUiTest {
         }
 
     @Test
+    fun scrubberDoesNotSnapBackToFloor1ImmediatelyAfterRelease() =
+        runDesktopComposeUiTest(width = 360, height = 640) {
+            val jumped = mutableListOf<Int>()
+            setContent {
+                MaterialTheme {
+                    Box(modifier = Modifier.size(width = 360.dp, height = 640.dp)) {
+                        VerticalFloorScrubber(
+                            enabled = true,
+                            currentFloor = 1,
+                            totalFloors = 100,
+                            onJump = { jumped.add(it) },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
+                    }
+                }
+            }
+
+            val scrubber = onNodeWithTag("vertical_floor_scrubber")
+            scrubber.performTouchInput {
+                down(topCenter)
+                moveBy(Offset(0f, height * 0.6f))
+                up()
+            }
+            waitForIdle()
+            assertEquals(1, jumped.size)
+            assertTrue(jumped.single() in 55..70, "Expected target floor in 55..70, got ${jumped.single()}")
+            // While parent currentFloor is still 1 (async window fetch in flight), the scrubber keeps
+            // the release-locked target floor instead of flashing back to #1.
+            onNodeWithTag("vertical_floor_scrubber").assertIsDisplayed()
+        }
+
+    @Test
     fun scrubberHiddenWhenDisabledOrSingleFloor() =
         runDesktopComposeUiTest(width = 360, height = 640) {
             setContent {

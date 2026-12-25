@@ -199,7 +199,7 @@ LindoDiscourseClient.setObserver({
     if (localCooldown) {
       return;
     }
-    if (isUnauthenticated || isChallenge || status === 429) {
+    if (op !== "send_topic_timings" && (isUnauthenticated || isChallenge || status === 429)) {
       recoveryEpoch++;
     }
     recordApiTraffic(

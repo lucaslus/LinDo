@@ -155,6 +155,7 @@ export interface BootstrapState {
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
+  lastViewedFloorsByOwner?: Record<string, string>;
   drafts: Record<string, LocalDraftRecord>;
   pinnedTopics?: PinnedTopicRecord[];
 }
@@ -255,6 +256,18 @@ export interface NetworkModeRecommendation {
   elapsedMs?: number;
   directEch?: NetworkPathProbeSummary;
   systemRoute?: NetworkPathProbeSummary;
+}
+
+export interface InPlaceNetworkSwitchDecision {
+  show: boolean;
+  reason: string;
+  currentMode: string;
+  recommendedMode: string;
+  title: string;
+  subtitle: string;
+  primaryActionLabel: string;
+  availableModes: string[];
+  suppressReason: string;
 }
 
 export interface VpnClientEntry {

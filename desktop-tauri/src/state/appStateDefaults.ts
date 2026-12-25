@@ -46,6 +46,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   rememberReadingFloor: true,
   hideMascot: false,
   expandFloorRepliesByDefault: false,
+  flatPostStreamLayout: false,
   showExactPostTime: false,
   compactAdjacentReplyQuote: true,
   floatingRefreshButton: false,
@@ -110,7 +111,8 @@ export function normalizeUserPreferences(raw?: Partial<UserPreferences> | null):
   if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
     merged.fontScale = DEFAULT_PREFS.fontScale;
   }
-  merged.rememberReadingFloor = true;
+  merged.rememberReadingFloor = merged.rememberReadingFloor !== false;
+  merged.flatPostStreamLayout = Boolean(merged.flatPostStreamLayout);
   merged.compactAdjacentReplyQuote = true;
   merged.verticalFloorScrubber = Boolean(merged.verticalFloorScrubber);
   merged.quickImmersiveReader = merged.quickImmersiveReader !== false;

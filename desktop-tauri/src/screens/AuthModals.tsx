@@ -28,11 +28,12 @@ parseQrLoginPayload,
 } from "../lib/qrLogin";
 import type {
 SavedAccountEntry,
+UserPreferences,
 UserProfile
 } from "../lib/types";
 
 import { AvatarWithFlair, SmoothRefreshIcon } from "./sharedUi";
-import { WelcomeLoginScreen } from "./WelcomeLoginScreen";
+import { DualEgressOAuthBanner, WelcomeLoginScreen } from "./WelcomeLoginScreen";
 
 export const AuthModal: React.FC<{
   isAuthorized: boolean;
@@ -41,9 +42,11 @@ export const AuthModal: React.FC<{
   savedAccounts: SavedAccountEntry[];
   statusHint?: string | null;
   initialAdding?: boolean;
+  echRoutingMode?: UserPreferences["echRoutingMode"];
   onWebLogin: () => void;
   onAddAccountWebLogin: () => void;
   onBrowserOneClick: () => void;
+  onSwitchToSmartAutoAndBrowserAuth?: () => void;
   onOpenQrLogin?: () => void;
   onOpenQrGenerate?: () => void;
   onRequestGuestLogin?: (title?: string, subtitle?: string) => void;
@@ -58,9 +61,11 @@ export const AuthModal: React.FC<{
   savedAccounts,
   statusHint,
   initialAdding,
+  echRoutingMode,
   onWebLogin,
   onAddAccountWebLogin,
   onBrowserOneClick,
+  onSwitchToSmartAutoAndBrowserAuth,
   onOpenQrLogin,
   onOpenQrGenerate,
   onRequestGuestLogin,
@@ -165,6 +170,7 @@ export const AuthModal: React.FC<{
                 isDark={isDark}
                 showHeader={false}
                 statusMessage={statusHint}
+                echRoutingMode={echRoutingMode}
                 onPrimaryWebLogin={() => {
                   onClose();
                   if (adding && isAuthorized) onAddAccountWebLogin();
@@ -173,6 +179,7 @@ export const AuthModal: React.FC<{
                 onBrowserOneClickAuth={() => {
                   onBrowserOneClick();
                 }}
+                onSwitchToSmartAutoAndBrowserAuth={onSwitchToSmartAutoAndBrowserAuth}
                 onOpenQrLogin={
                   onOpenQrLogin
                     ? () => {
@@ -1122,8 +1129,10 @@ export const GuestLoginGuideModal: React.FC<{
   subtitle: string;
   dismissLabel?: string;
   hasSavedAccounts?: boolean;
+  echRoutingMode?: UserPreferences["echRoutingMode"];
   onPrimaryWebLogin: () => void;
   onBrowserOneClickAuth: () => void;
+  onSwitchToSmartAutoAndBrowserAuth?: () => void;
   onOpenQrLogin: () => void;
   onOpenSavedAccounts?: () => void;
   onDismiss: () => void;
@@ -1132,8 +1141,10 @@ export const GuestLoginGuideModal: React.FC<{
   subtitle,
   dismissLabel = "继续以游客浏览",
   hasSavedAccounts = false,
+  echRoutingMode,
   onPrimaryWebLogin,
   onBrowserOneClickAuth,
+  onSwitchToSmartAutoAndBrowserAuth,
   onOpenQrLogin,
   onOpenSavedAccounts,
   onDismiss,
@@ -1178,6 +1189,11 @@ export const GuestLoginGuideModal: React.FC<{
         >
           使用 Linuxdo 登录
         </button>
+
+        <DualEgressOAuthBanner
+          echRoutingMode={echRoutingMode}
+          onSwitchToSmartAutoAndContinue={onSwitchToSmartAutoAndBrowserAuth}
+        />
 
         <button
           type="button"

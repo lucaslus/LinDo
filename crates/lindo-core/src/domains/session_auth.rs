@@ -48,7 +48,162 @@ pub enum PostLoginSettleDecision {
     Complete(&'static str),
 }
 
+/// Canonical single-track decision for cold-start fallback cookie rescue when
+/// `GET /session/current.json` returns `authRequired` (401/404).
+///
+/// Key invariant (H5 P0): If an earlier public read (such as `GET /latest.json`) carried an
+/// unflushed stale SQLite `_t` and Discourse replied `Set-Cookie: _t=; Max-Age=0`, the browser
+/// jar's `initial_token` is now empty `""` — rescue MUST STILL run whenever a persisted fallback
+/// candidate exists for `preferred_owner` (using `last_persisted_runtime_token` as the failed token
+/// exclusion key so we never re-inject the same dead token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColdStartRescueDecision {
+    pub should_attempt: bool,
+    pub preferred_owner: String,
+    pub failed_token_for_rescue: String,
+    pub reason: String,
+}
+
+/// LD-187: Structured root-cause attribution recorded whenever a confirmed session expiry fires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionExpiryAttribution {
+    pub attribution: String,
+    pub ech_mode: String,
+    pub proxy_or_vpn_active: bool,
+    pub vpn_yielded: bool,
+    pub recommended_mode: Option<String>,
+    pub summary: String,
+}
+
 impl SessionAuthStateMachine {
+    pub fn classify_session_expiry_attribution(
+        ech_mode: &str,
+        proxy_or_vpn_active: bool,
+        vpn_yielded: bool,
+        recent_429_count: u32,
+        recent_connect_failures: u32,
+        recent_pop_hops: u32,
+    ) -> SessionExpiryAttribution {
+        let mode_clean = if ech_mode.eq_ignore_ascii_case("smart_auto") {
+            "smart_auto"
+        } else if ech_mode.eq_ignore_ascii_case("system_default") {
+            "system_default"
+        } else {
+            "ech_force_direct"
+        };
+        if mode_clean == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
+            return SessionExpiryAttribution {
+                attribution: "dual_egress_force_direct_under_vpn".to_string(),
+                ech_mode: mode_clean.to_string(),
+                proxy_or_vpn_active,
+                vpn_yielded,
+                recommended_mode: Some("smart_auto".to_string()),
+                summary: "force_direct + active proxy/VPN dual-egress conflict; recommend smart_auto"
+                    .to_string(),
+            };
+        }
+        if recent_pop_hops >= 2 {
+            return SessionExpiryAttribution {
+                attribution: "pop_drift_or_egress_churn".to_string(),
+                ech_mode: mode_clean.to_string(),
+                proxy_or_vpn_active,
+                vpn_yielded,
+                recommended_mode: None,
+                summary: format!(
+                    "multiple Cloudflare PoP/egress switches observed (hops={recent_pop_hops})"
+                ),
+            };
+        }
+        if recent_429_count >= 5 || (recent_429_count >= 2 && recent_connect_failures >= 2) {
+            return SessionExpiryAttribution {
+                attribution: "burst_rate_limit_risk_control".to_string(),
+                ech_mode: mode_clean.to_string(),
+                proxy_or_vpn_active,
+                vpn_yielded,
+                recommended_mode: None,
+                summary: format!(
+                    "elevated 429/connect churn before expiry (r429={recent_429_count}, connFail={recent_connect_failures})"
+                ),
+            };
+        }
+        SessionExpiryAttribution {
+            attribution: "server_revoked_or_expired".to_string(),
+            ech_mode: mode_clean.to_string(),
+            proxy_or_vpn_active,
+            vpn_yielded,
+            recommended_mode: None,
+            summary: "server confirmed guest session without local egress mismatch".to_string(),
+        }
+    }
+
+    pub fn evaluate_cold_start_session_rescue(
+        auth_required: bool,
+        signing_in: bool,
+        generation_matches: bool,
+        initial_token: &str,
+        last_persisted_runtime_token: &str,
+        active_owner: &str,
+        last_username: &str,
+        has_fallback_candidate: bool,
+    ) -> ColdStartRescueDecision {
+        let active_clean = active_owner.trim();
+        let preferred_owner = if !active_clean.is_empty() && !active_clean.eq_ignore_ascii_case("guest") {
+            active_clean.to_string()
+        } else {
+            last_username.trim().to_string()
+        };
+        if !auth_required {
+            return ColdStartRescueDecision {
+                should_attempt: false,
+                preferred_owner,
+                failed_token_for_rescue: String::new(),
+                reason: "not_auth_required".to_string(),
+            };
+        }
+        if signing_in {
+            return ColdStartRescueDecision {
+                should_attempt: false,
+                preferred_owner,
+                failed_token_for_rescue: String::new(),
+                reason: "signing_in".to_string(),
+            };
+        }
+        if !generation_matches {
+            return ColdStartRescueDecision {
+                should_attempt: false,
+                preferred_owner,
+                failed_token_for_rescue: String::new(),
+                reason: "session_generation_changed".to_string(),
+            };
+        }
+        let init_clean = initial_token.trim();
+        if init_clean.is_empty() && !has_fallback_candidate {
+            return ColdStartRescueDecision {
+                should_attempt: false,
+                preferred_owner,
+                failed_token_for_rescue: String::new(),
+                reason: "no_token_or_fallback_candidate".to_string(),
+            };
+        }
+        let failed_token_for_rescue = if !init_clean.is_empty() {
+            init_clean.to_string()
+        } else {
+            last_persisted_runtime_token.trim().to_string()
+        };
+        let reason = if init_clean.is_empty() {
+            "empty_browser_t_with_fallback_candidate"
+        } else {
+            "stale_browser_t_rescue"
+        };
+        ColdStartRescueDecision {
+            should_attempt: true,
+            preferred_owner,
+            failed_token_for_rescue,
+            reason: reason.to_string(),
+        }
+    }
     pub const POST_LOGIN_HARD_IMMUNITY_MS: i64 = 750;
     pub const POST_LOGIN_MIN_STRIKE_SPACING_MS: i64 = 1_500;
     pub const POST_LOGIN_TRANSIENT_TOLERANCE_MS: i64 = 3_000;

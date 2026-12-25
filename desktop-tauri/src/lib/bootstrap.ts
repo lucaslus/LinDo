@@ -31,6 +31,7 @@ ClearLocalCachesResult,
 DesktopUpdateInfo,
 EchDesktopSnapshot,
 EchRoutingModePref,
+InPlaceNetworkSwitchDecision,
 LocalDraftRecord,
 NetworkModeRecommendation,
 PinnedTopicRecord,
@@ -308,6 +309,30 @@ export async function probeAndRecommendNetwork(force = true): Promise<NetworkMod
   return invoke<NetworkModeRecommendation>("probe_and_recommend_network", { force });
 }
 
+export async function decideInPlaceNetworkSwitch(args: {
+  isBackground?: boolean;
+  isOffline?: boolean;
+  httpStatus?: number;
+  retryAfterSecs?: number;
+  isCfChallenge?: boolean;
+  errorText?: string;
+  echMode?: EchRoutingModePref;
+}): Promise<InPlaceNetworkSwitchDecision | null> {
+  try {
+    return await invoke<InPlaceNetworkSwitchDecision>("decide_in_place_network_switch", {
+      isBackground: args.isBackground ?? false,
+      isOffline: args.isOffline ?? false,
+      httpStatus: args.httpStatus ?? 0,
+      retryAfterSecs: args.retryAfterSecs ?? 0,
+      isCfChallenge: args.isCfChallenge ?? false,
+      errorText: args.errorText ?? "",
+      echMode: args.echMode,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function scanVpnBypassClients(): Promise<VpnBypassScanReport> {
   return invoke<VpnBypassScanReport>("scan_vpn_bypass_clients");
 }
@@ -324,6 +349,38 @@ export async function switchNetworkModeAndRetrySiteWindow(
 
 export async function recordReadFloorInRust(topicId: number, floor: number): Promise<void> {
   return invoke("record_read_floor", { topicId, floor });
+}
+
+export async function recordViewedFloorInRust(
+  owner: string,
+  topicId: number,
+  floor: number,
+  explicit = false
+): Promise<boolean> {
+  try {
+    return await invoke<boolean>("record_viewed_floor", { owner, topicId, floor, explicit });
+  } catch {
+    return false;
+  }
+}
+
+export async function migrateViewedFloorsInRust(
+  owner: string,
+  encoded: string
+): Promise<string> {
+  try {
+    return await invoke<string>("migrate_viewed_floors", { owner, encoded });
+  } catch {
+    return encoded;
+  }
+}
+
+export async function clearViewedFloorsInRust(owner?: string): Promise<void> {
+  try {
+    await invoke("clear_viewed_floors", { owner: owner ?? null });
+  } catch {
+    // non-fatal outside Tauri runtime
+  }
 }
 
 export async function clearReadHistoryInRust(): Promise<void> {

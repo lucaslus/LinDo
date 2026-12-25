@@ -175,6 +175,28 @@ mod tests {
             resolve_topic_open_floor(None, false, false, None, true, Some(1), Some(88), 100),
             (None, false)
         );
+        // LD-225: passive floor #1 must NOT overwrite an existing >1 floor or write a passive 1
+        // that would block server_last_read_floor fallback; explicit back-to-top #1 DOES record 1.
+        let mut passive_guard = TopicLastViewedFloorStoreState::default();
+        assert!(!passive_guard.record_with_explicit(77, 1, true, false));
+        assert_eq!(passive_guard.get(77), None);
+        assert_eq!(
+            resolve_topic_open_floor(None, false, false, None, true, passive_guard.get(77), Some(88), 100),
+            (Some(88), true)
+        );
+        assert!(passive_guard.record_with_explicit(77, 45, true, false));
+        assert!(!passive_guard.record_with_explicit(77, 1, true, false));
+        assert_eq!(passive_guard.get(77), Some(45));
+        assert!(passive_guard.record_with_explicit(77, 1, true, true));
+        assert_eq!(passive_guard.get(77), Some(1));
+        assert_eq!(
+            resolve_topic_open_floor(None, false, false, None, true, passive_guard.get(77), Some(88), 100),
+            (None, false)
+        );
+        assert!(passive_guard.merge_legacy_encoded(Some("77:9,88:34,99:1")));
+        assert_eq!(passive_guard.get(77), Some(1)); // existing Rust entry preserved as newer
+        assert_eq!(passive_guard.get(88), Some(34)); // legacy >1 floor migrated
+        assert_eq!(passive_guard.get(99), None); // legacy 1 ignored during migration
 
         let mut pins = PinnedTopicsStoreState::default();
         let (added, _) = pins.toggle(

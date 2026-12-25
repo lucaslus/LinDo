@@ -2,7 +2,13 @@ import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, u
 import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
 import { clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown } from "../lib/bootstrap";
 import { deleteBookmarkById } from "../lib/posts/api";
-import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
+import {
+  clearCloudDraftDiscardTombstone,
+  deleteCloudDraft,
+  fetchCloudDrafts,
+  isCloudDraftSuppressedByDiscard,
+  markCloudDraftDiscarded,
+} from "../lib/drafts/api";
 import { fetchPendingPosts, fetchReadHistoryTopics, fetchUserActions, fetchUserBookmarksPage } from "../lib/topics/api";
 import { searchCommunity } from "../lib/search/api";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
@@ -265,7 +271,7 @@ export const ProfileDraftPreviewPane: React.FC<{
       {confirmDelete && (
         <ConfirmDialog
           title="删除这篇草稿？"
-          detail="将永久删除该草稿的本地与云端记录，此操作不可撤销。"
+          detail="将永久删除该草稿，此操作不可撤销。"
           confirmLabel="删除草稿"
           destructive
           onCancel={() => setConfirmDelete(false)}
@@ -652,7 +658,7 @@ export const ProfileWorkbenchPane: React.FC<{
       })
       .catch((err: any) => {
         if (cancelled) return;
-        setDraftsError(classifyVerifyRecoveryError(err, "云端草稿加载失败，请重试"));
+        setDraftsError(classifyVerifyRecoveryError(err, "草稿加载失败，请重试"));
       })
       .finally(() => {
         if (!cancelled) setDraftsLoading(false);
@@ -1753,7 +1759,11 @@ export const ProfileWorkbenchPane: React.FC<{
                 const rowKey = mergedMap.has(ck) ? `local:${ld.key}` : ck;
                 mergedMap.set(rowKey, { canonicalKey: rowKey, local: ld });
               }
+              const ownerTag = currentUser?.username ?? "";
               for (const cd of cloudDrafts) {
+                if (isCloudDraftSuppressedByDiscard(ownerTag, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null)) {
+                  continue;
+                }
                 const ck = matchKey(cd, cd.draftKey);
                 const prev = mergedMap.get(ck);
                 if (prev) prev.cloud = cd;
@@ -1819,8 +1829,13 @@ export const ProfileWorkbenchPane: React.FC<{
                           ? `回复话题 #${draftTopicId}`
                           : "未命名新话题");
                     const primaryRaw = src?.raw || csrc?.raw || "";
-                    const badgeText =
-                      src && csrc ? "本地 + 云端" : src ? "本地" : "云端";
+                    const badgeText = isPm
+                      ? "私信"
+                      : action === "EDIT"
+                        ? "编辑"
+                        : action === "REPLY"
+                          ? "回复"
+                          : "新话题";
                     const selected =
                       (selectedDraftKey && selectedDraftKey === row.canonicalKey) ||
                       (draftTopicId && selectedTopicId === draftTopicId);
@@ -1896,32 +1911,13 @@ export const ProfileWorkbenchPane: React.FC<{
                           <div className="flex items-center gap-1.5">
                             <span
                               className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                              style={
-                                csrc
-                                  ? {
-                                      backgroundColor: "var(--active-chip-bg)",
-                                      color: "var(--brand-gold)",
-                                    }
-                                  : {
-                                      backgroundColor: "var(--tonal-pill)",
-                                      color: "var(--ink-secondary)",
-                                    }
-                              }
+                              style={{
+                                backgroundColor: "var(--tonal-pill)",
+                                color: "var(--ink-secondary)",
+                              }}
                             >
                               {badgeText}
                             </span>
-                            {isPm && (
-                              <span
-                                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                                style={{
-                                  backgroundColor: "var(--subtle-surface)",
-                                  color: "var(--ink-secondary)",
-                                  border: "0.5px solid var(--hairline)",
-                                }}
-                              >
-                                私信
-                              </span>
-                            )}
                             <span
                               className="truncate text-[13.5px] font-semibold"
                               style={{ color: "var(--ink-primary)" }}
@@ -1957,22 +1953,29 @@ export const ProfileWorkbenchPane: React.FC<{
                             title="删除草稿"
                             aria-label="删除草稿"
                             onClick={async () => {
-                              try {
-                                if (src) {
-                                  await deleteLocalDraftInRust(src.key).catch(() => {});
-                                  onDraftsChanged();
-                                }
-                                if (csrc) {
-                                  await deleteCloudDraft(csrc.draftKey, csrc.sequence);
-                                  setCloudDrafts((prev) =>
-                                    prev.filter((x) => x.draftKey !== csrc.draftKey)
-                                  );
-                                }
-                                if (selectedDraftKey === row.canonicalKey) {
-                                  onSelectStandaloneDraft(null);
-                                }
-                              } catch {
-                                setToast("删除云端草稿失败");
+                              const delOwner = currentUser?.username ?? "";
+                              if (csrc) {
+                                markCloudDraftDiscarded(
+                                  delOwner,
+                                  csrc.draftKey,
+                                  csrc.sequence,
+                                  csrc.replyToPostNumber ?? null
+                                );
+                                setCloudDrafts((prev) =>
+                                  prev.filter((x) => x.draftKey !== csrc.draftKey)
+                                );
+                              }
+                              if (src) {
+                                await deleteLocalDraftInRust(src.key).catch(() => {});
+                                onDraftsChanged();
+                              }
+                              if (selectedDraftKey === row.canonicalKey) {
+                                onSelectStandaloneDraft(null);
+                              }
+                              if (csrc) {
+                                void deleteCloudDraft(csrc.draftKey, csrc.sequence)
+                                  .then(() => clearCloudDraftDiscardTombstone(delOwner, csrc.draftKey))
+                                  .catch(() => {});
                               }
                             }}
                             className="lindo-interactive rounded-full p-1.5"
@@ -2338,20 +2341,27 @@ export const ProfileWorkbenchPane: React.FC<{
       {showClearAllDraftsConfirm && (
         <ConfirmDialog
           title="清空全部草稿？"
-          detail="将永久删除所有本地与云端未发送草稿，此操作不可撤销。"
+          detail="将永久删除所有未发送草稿，此操作不可撤销。"
           confirmLabel="全部清空"
           destructive
           onCancel={() => setShowClearAllDraftsConfirm(false)}
           onConfirm={async () => {
             setShowClearAllDraftsConfirm(false);
-            await Promise.all([
-              ...localDraftList.map((d) => deleteLocalDraftInRust(d.key).catch(() => {})),
-              ...cloudDrafts.map((cd) =>
-                deleteCloudDraft(cd.draftKey, cd.sequence).catch(() => {})
-              ),
-            ]);
+            const delOwner = currentUser?.username ?? "";
+            const cloudSnapshot = cloudDrafts.slice();
+            for (const cd of cloudSnapshot) {
+              markCloudDraftDiscarded(delOwner, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null);
+            }
             setCloudDrafts([]);
             onSelectStandaloneDraft(null);
+            await Promise.all([
+              ...localDraftList.map((d) => deleteLocalDraftInRust(d.key).catch(() => {})),
+              ...cloudSnapshot.map((cd) =>
+                deleteCloudDraft(cd.draftKey, cd.sequence)
+                  .then(() => clearCloudDraftDiscardTombstone(delOwner, cd.draftKey))
+                  .catch(() => {})
+              ),
+            ]);
             onDraftsChanged();
             setToast("已清空全部草稿");
           }}

@@ -1,8 +1,8 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { CloudDraftItem, formatRelativeTime } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
-import { LocalDraftEntry } from '../core/storage/SessionStore';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
+import { LocalDraftEntry, SessionStore } from '../core/storage/SessionStore';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
 import {
   BackNavigationBridge,
   HARMONY_LIST_CACHED_COUNT,
@@ -10,14 +10,27 @@ import {
   HARMONY_LIST_FRICTION
 } from './layout/LayoutMetrics';
 import { LinDoIcon } from '../components/LinDoIcon';
-import { LinDoEmptyState, LinDoLoadFailure, LinDoLoadingIndicator } from './LinDoMascot';
+import { LinDoEmptyState, LinDoLoadingIndicator } from './LinDoMascot';
+
+class UnifiedDraftRow {
+  canonicalKey: string = '';
+  local: LocalDraftEntry | null = null;
+  cloud: CloudDraftItem | null = null;
+  kindLabel: string = '回复';
+  title: string = '';
+  recipients: string = '';
+  raw: string = '';
+  updatedTimeIso: string = '';
+  sortTimestampMs: number = 0;
+}
 
 /**
- * 1:1 复刻 Android `DraftsSheet`（草稿箱弹层：本地草稿 + 云端草稿 `/drafts.json`、类型标签徽章、收件人提示、单条删除确认、一键清空全部确认）。
+ * 统一草稿箱弹层（自动合并去重、隐藏本地/云端技术术语，支持单条与一键清空）。
  */
 @Component
 export struct DraftsSheet {
   @Prop drafts: LocalDraftEntry[] = [];
+  @Prop owner: string = '';
   @Prop isLoggedIn: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop topAvoidVp: number = 0;
@@ -29,13 +42,11 @@ export struct DraftsSheet {
   onClose: () => void = () => {};
   onToast: (msg: string) => void = () => {};
 
-  @State private pendingDeleteDraft: LocalDraftEntry | null = null;
-  @State private pendingDeleteCloudDraft: CloudDraftItem | null = null;
+  @State private pendingDeleteRow: UnifiedDraftRow | null = null;
   @State private showClearAllConfirm: boolean = false;
   @State private cloudDrafts: CloudDraftItem[] = [];
   @State private cloudLoading: boolean = false;
   @State private cloudError: string = '';
-  @State private cloudDeletingKey: string = '';
   private backInterceptorId: number = 0;
   private disposed: boolean = false;
   private listScroller: ListScroller = new ListScroller();
@@ -61,12 +72,8 @@ export struct DraftsSheet {
       this.showClearAllConfirm = false;
       return true;
     }
-    if (this.pendingDeleteCloudDraft !== null) {
-      this.pendingDeleteCloudDraft = null;
-      return true;
-    }
-    if (this.pendingDeleteDraft !== null) {
-      this.pendingDeleteDraft = null;
+    if (this.pendingDeleteRow !== null) {
+      this.pendingDeleteRow = null;
       return true;
     }
     return false;
@@ -90,35 +97,110 @@ export struct DraftsSheet {
     }
   }
 
-  private async confirmDeleteCloudDraft(item: CloudDraftItem): Promise<void> {
-    this.cloudDeletingKey = item.draftKey;
-    const res: ApiResult<boolean> = await DiscourseClient.deleteCloudDraft(item.draftKey, item.sequence);
-    if (this.disposed) {
-      return;
+  private canonicalDraftKey(rawKey: string): string {
+    const clean: string = rawKey.trim();
+    return clean === 'new_pm' ? 'new_private_message' : clean;
+  }
+
+  private buildUnifiedRows(): UnifiedDraftRow[] {
+    const map: Map<string, UnifiedDraftRow> = new Map<string, UnifiedDraftRow>();
+    const order: string[] = [];
+
+    for (let i = 0; i < this.drafts.length; i++) {
+      const ld: LocalDraftEntry = this.drafts[i];
+      const ck: string = this.canonicalDraftKey(ld.draftKey);
+      const row: UnifiedDraftRow = new UnifiedDraftRow();
+      row.canonicalKey = ck;
+      row.local = ld;
+      row.kindLabel = this.resolveKindLabel(ld);
+      row.title = this.resolveDraftTitle(ld);
+      row.recipients = ld.recipients.trim();
+      row.raw = ld.raw.trim();
+      row.sortTimestampMs = ld.updatedAtMs > 0 ? ld.updatedAtMs : 0;
+      row.updatedTimeIso = ld.updatedAtMs > 0 ? new Date(ld.updatedAtMs).toISOString() : '';
+      map.set(ck, row);
+      order.push(ck);
     }
-    this.cloudDeletingKey = '';
-    if (res.ok) {
+
+    for (let i = 0; i < this.cloudDrafts.length; i++) {
+      const cd: CloudDraftItem = this.cloudDrafts[i];
+      if (SessionStore.isCloudDraftSuppressedByDiscard(this.owner, cd.draftKey, cd.sequence, cd.replyToPostNumber)) {
+        continue;
+      }
+      const ck: string = this.canonicalDraftKey(cd.draftKey);
+      const existing: UnifiedDraftRow | undefined = map.get(ck);
+      if (existing !== undefined) {
+        existing.cloud = cd;
+      } else {
+        const row: UnifiedDraftRow = new UnifiedDraftRow();
+        row.canonicalKey = ck;
+        row.cloud = cd;
+        row.kindLabel = this.resolveCloudKindLabel(cd);
+        row.title = this.resolveCloudDraftTitle(cd);
+        row.recipients = cd.recipients.trim();
+        row.raw = cd.raw.trim();
+        const parsedMs: number = cd.createdAtIso.length > 0 ? Date.parse(cd.createdAtIso) : 0;
+        row.sortTimestampMs = (!Number.isNaN(parsedMs) && parsedMs > 0) ? parsedMs : 0;
+        row.updatedTimeIso = cd.createdAtIso;
+        map.set(ck, row);
+        order.push(ck);
+      }
+    }
+
+    const out: UnifiedDraftRow[] = [];
+    for (let i = 0; i < order.length; i++) {
+      const row: UnifiedDraftRow | undefined = map.get(order[i]);
+      if (row !== undefined) {
+        out.push(row);
+      }
+    }
+    out.sort((a: UnifiedDraftRow, b: UnifiedDraftRow) => b.sortTimestampMs - a.sortTimestampMs);
+    return out;
+  }
+
+  private confirmDeleteRow(row: UnifiedDraftRow): void {
+    const cloudItem: CloudDraftItem | null = row.cloud;
+    const localItem: LocalDraftEntry | null = row.local;
+    if (cloudItem !== null) {
+      const token: number = SessionStore.markCloudDraftDiscarded(
+        this.owner,
+        cloudItem.draftKey,
+        cloudItem.sequence,
+        cloudItem.replyToPostNumber
+      );
       const next: CloudDraftItem[] = [];
       for (let i = 0; i < this.cloudDrafts.length; i++) {
-        if (this.cloudDrafts[i].draftKey !== item.draftKey) {
+        if (this.cloudDrafts[i].draftKey !== cloudItem.draftKey) {
           next.push(this.cloudDrafts[i]);
         }
       }
       this.cloudDrafts = next;
-    } else {
-      if (res.status === 409) {
-        this.loadCloudDrafts();
-      }
-      const errMsg: string = res.errorMessage.length > 0 ? res.errorMessage : '删除云端草稿失败';
-      if (this.cloudDrafts.length === 0) {
-        this.cloudError = errMsg;
-      }
-      this.onToast(errMsg);
+      const ownerSnap: string = this.owner;
+      DiscourseClient.deleteCloudDraft(cloudItem.draftKey, cloudItem.sequence, true).then((res: ApiResult<boolean>) => {
+        if (res.ok) {
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cloudItem.draftKey, token);
+        }
+      }).catch(() => {});
+    }
+    if (localItem !== null) {
+      this.onDeleteDraft(localItem.draftKey);
     }
   }
 
-  private totalDraftCount(): number {
-    return this.drafts.length + this.cloudDrafts.length;
+  private confirmClearAllUnified(): void {
+    const cloudSnap: CloudDraftItem[] = this.cloudDrafts.slice();
+    const ownerSnap: string = this.owner;
+    this.cloudDrafts = [];
+    for (let i = 0; i < cloudSnap.length; i++) {
+      const cd: CloudDraftItem = cloudSnap[i];
+      const token: number = SessionStore.markCloudDraftDiscarded(ownerSnap, cd.draftKey, cd.sequence, cd.replyToPostNumber);
+      DiscourseClient.deleteCloudDraft(cd.draftKey, cd.sequence, true).then((res: ApiResult<boolean>) => {
+        if (res.ok) {
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cd.draftKey, token);
+        }
+      }).catch(() => {});
+    }
+    this.onClearAllDrafts();
   }
 
   private scrimTransition(): TransitionEffect {
@@ -192,7 +274,7 @@ export struct DraftsSheet {
     if (item.topicId > 0) {
       return '回复话题 #' + item.topicId.toString();
     }
-    return '未命名云端草稿';
+    return '未命名话题草稿';
   }
 
   private toLocalDraftEntry(item: CloudDraftItem): LocalDraftEntry {
@@ -225,117 +307,105 @@ export struct DraftsSheet {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
         Column() {
-        Row({ space: 6 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
-          }
-          .width(42)
-          .height(42)
-          .onClick(() => {
-            this.onClose();
-          })
-
-          Text(this.totalDraftCount() > 0 ? ('草稿箱 (' + this.totalDraftCount().toString() + ')') : '草稿箱')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.inkPrimary)
-            .layoutWeight(1)
-            .margin({ left: 2 })
-
-          if (this.isLoggedIn) {
+          Row({ space: 6 }) {
             Stack({ alignContent: Alignment.Center }) {
-              if (this.cloudLoading) {
-                LoadingProgress().width(16).height(16).color(this.palette.inkSecondary)
-              } else {
-                LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
-              }
+              LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
             }
-            .width(34)
-            .height(34)
+            .width(42)
+            .height(42)
             .onClick(() => {
-              this.loadCloudDrafts();
+              this.onClose();
             })
-          }
 
-          if (this.drafts.length > 0) {
-            Text('清空本地')
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.dangerText)
-              .padding({ left: 8, right: 6, top: 8, bottom: 8 })
-              .onClick(() => {
-                this.showClearAllConfirm = true;
-              })
-          }
-        }
-        .width('100%')
-        .height(52)
-        .padding({ left: 6, right: 12 })
-        .backgroundColor(this.palette.cardSurface)
-        .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
-        .alignItems(VerticalAlign.Center)
+            Text(this.buildUnifiedRows().length > 0 ? ('草稿箱 (' + this.buildUnifiedRows().length.toString() + ')') : '草稿箱')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+              .margin({ left: 2 })
 
-        if (this.drafts.length === 0 && this.cloudDrafts.length === 0 && this.cloudLoading) {
-          Column() {
-            LinDoLoadingIndicator({
-              label: LinDoCopy.LOADING,
-              palette: this.palette,
-              enableAnimations: this.enableAnimations
-            })
-          }
-          .layoutWeight(1)
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-        } else if (this.drafts.length === 0 && this.cloudDrafts.length === 0 && !this.cloudLoading) {
-          Column({ space: 10 }) {
-            LinDoEmptyState({
-              message: '暂无保存的草稿',
-              actionLabel: this.cloudError.length > 0 ? '重试加载云端草稿' : '',
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onAction: () => {
-                this.loadCloudDrafts();
-              }
-            })
-            if (this.cloudError.length > 0) {
-              Text(this.cloudError)
-                .fontSize(12)
-                .fontColor(this.palette.inkTertiary)
-                .textAlign(TextAlign.Center)
-                .padding({ left: 24, right: 24 })
-            }
-          }
-          .layoutWeight(1)
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-        } else {
-          List({ scroller: this.listScroller }) {
-            if (this.drafts.length > 0) {
-              if (this.isLoggedIn) {
-                ListItem() {
-                  Text('本地草稿 (' + this.drafts.length.toString() + ')')
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkTertiary)
-                    .width('100%')
-                    .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+            if (this.isLoggedIn) {
+              Stack({ alignContent: Alignment.Center }) {
+                if (this.cloudLoading) {
+                  LoadingProgress().width(16).height(16).color(this.palette.inkSecondary)
+                } else {
+                  LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
                 }
               }
+              .width(34)
+              .height(34)
+              .onClick(() => {
+                this.loadCloudDrafts();
+              })
+            }
 
-              ForEach(this.drafts, (d: LocalDraftEntry, idx: number) => {
+            if (this.buildUnifiedRows().length > 0) {
+              Text('清空全部')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.dangerText)
+                .padding({ left: 8, right: 6, top: 8, bottom: 8 })
+                .onClick(() => {
+                  this.showClearAllConfirm = true;
+                })
+            }
+          }
+          .width('100%')
+          .height(52)
+          .padding({ left: 6, right: 12 })
+          .backgroundColor(this.palette.cardSurface)
+          .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.buildUnifiedRows().length === 0 && this.cloudLoading) {
+            Column() {
+              LinDoLoadingIndicator({
+                label: LinDoCopy.LOADING,
+                palette: this.palette,
+                enableAnimations: this.enableAnimations
+              })
+            }
+            .layoutWeight(1)
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+          } else if (this.buildUnifiedRows().length === 0 && !this.cloudLoading) {
+            Column({ space: 10 }) {
+              LinDoEmptyState({
+                message: '暂无草稿',
+                actionLabel: this.cloudError.length > 0 ? '重试' : '',
+                palette: this.palette,
+                enableAnimations: this.enableAnimations,
+                onAction: () => {
+                  this.loadCloudDrafts();
+                }
+              })
+              if (this.cloudError.length > 0) {
+                Text(this.cloudError)
+                  .fontSize(12)
+                  .fontColor(this.palette.inkTertiary)
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 24, right: 24 })
+              }
+            }
+            .layoutWeight(1)
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+          } else {
+            List({ scroller: this.listScroller }) {
+              ForEach(this.buildUnifiedRows(), (row: UnifiedDraftRow, idx: number) => {
                 ListItem() {
                   Column() {
                     Row({ space: 10 }) {
                       Column({ space: 3 }) {
                         Row({ space: 6 }) {
-                          Text(this.resolveKindLabel(d))
+                          Text(row.kindLabel)
                             .fontSize(11)
                             .fontWeight(600)
                             .fontColor(this.palette.activeChipText)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(4)
                             .backgroundColor(this.palette.subtleSurface)
-                          Text(this.resolveDraftTitle(d))
+                          Text(row.title)
                             .fontSize(14.5)
                             .fontWeight(600)
                             .fontColor(this.palette.inkPrimary)
@@ -346,25 +416,27 @@ export struct DraftsSheet {
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
 
-                        if (d.recipients.trim().length > 0) {
-                          Text('收件人：' + d.recipients.trim())
+                        if (row.recipients.length > 0) {
+                          Text('收件人：' + row.recipients)
                             .fontSize(12)
                             .fontColor(this.palette.inkSecondary)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
 
-                        if (d.raw.trim().length > 0) {
-                          Text(d.raw.trim())
+                        if (row.raw.length > 0) {
+                          Text(row.raw)
                             .fontSize(13)
                             .fontColor(this.palette.inkSecondary)
                             .maxLines(2)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
 
-                        Text('更新于 ' + formatRelativeTime(new Date(d.updatedAtMs).toISOString()))
-                          .fontSize(11.5)
-                          .fontColor(this.palette.inkTertiary)
+                        if (row.updatedTimeIso.length > 0) {
+                          Text('更新于 ' + formatRelativeTime(row.updatedTimeIso))
+                            .fontSize(11.5)
+                            .fontColor(this.palette.inkTertiary)
+                        }
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)
@@ -375,151 +447,38 @@ export struct DraftsSheet {
                       .width(36)
                       .height(36)
                       .onClick(() => {
-                        this.pendingDeleteDraft = d;
+                        this.pendingDeleteRow = row;
                       })
                     }
                     .width('100%')
                     .padding({ left: 16, right: 12, top: 12, bottom: 12 })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
-                      this.onOpenDraft(d);
+                      if (row.local !== null) {
+                        this.onOpenDraft(row.local);
+                      } else if (row.cloud !== null) {
+                        this.onOpenDraft(this.toLocalDraftEntry(row.cloud));
+                      }
                     })
 
-                    if (idx < this.drafts.length - 1) {
+                    if (idx < this.buildUnifiedRows().length - 1) {
                       Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16 })
                     }
                   }
                 }
-              }, (d: LocalDraftEntry, idx: number) => d.draftKey + '_' + d.updatedAtMs.toString() + '_' + (idx === this.drafts.length - 1 ? 'l' : 'm'))
-            }
+              }, (row: UnifiedDraftRow, idx: number) => row.canonicalKey + '_' + row.sortTimestampMs.toString() + '_' + idx.toString())
 
-            if (this.isLoggedIn && (this.cloudLoading || this.cloudDrafts.length > 0 || this.cloudError.length > 0)) {
               ListItem() {
-                Row({ space: 6 }) {
-                  LinDoIcon({ name: 'Globe', sizeVp: 13, color: this.palette.inkTertiary })
-                  Text('云端草稿' + (this.cloudDrafts.length > 0 ? (' (' + this.cloudDrafts.length.toString() + ')') : ''))
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkTertiary)
-                    .layoutWeight(1)
-                  if (this.cloudLoading) {
-                    LoadingProgress().width(14).height(14).color(this.palette.inkTertiary)
-                  }
-                }
-                .width('100%')
-                .padding({ left: 16, right: 16, top: this.drafts.length > 0 ? 16 : 12, bottom: 6 })
-                .alignItems(VerticalAlign.Center)
+                Column().height(20 + this.bottomAvoidVp)
               }
-
-              if (this.cloudError.length > 0 && this.cloudDrafts.length === 0) {
-                ListItem() {
-                  LinDoLoadFailure({
-                    message: this.cloudError,
-                    palette: this.palette,
-                    onRetry: () => {
-                      this.loadCloudDrafts();
-                    }
-                  })
-                }
-              }
-
-              ForEach(this.cloudDrafts, (cd: CloudDraftItem, cIdx: number) => {
-                ListItem() {
-                  Column() {
-                    Row({ space: 10 }) {
-                      Column({ space: 3 }) {
-                        Row({ space: 6 }) {
-                          Text('云端')
-                            .fontSize(10.5)
-                            .fontWeight(600)
-                            .fontColor(this.palette.brandGold)
-                            .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                            .borderRadius(4)
-                            .backgroundColor(withHexAlpha(this.palette.brandGold, '1C'))
-                          Text(this.resolveCloudKindLabel(cd))
-                            .fontSize(11)
-                            .fontWeight(600)
-                            .fontColor(this.palette.activeChipText)
-                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                            .borderRadius(4)
-                            .backgroundColor(this.palette.subtleSurface)
-                          Text(this.resolveCloudDraftTitle(cd))
-                            .fontSize(14.5)
-                            .fontWeight(600)
-                            .fontColor(this.palette.inkPrimary)
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .layoutWeight(1)
-                        }
-                        .width('100%')
-                        .alignItems(VerticalAlign.Center)
-
-                        if (cd.recipients.trim().length > 0) {
-                          Text('收件人：' + cd.recipients.trim())
-                            .fontSize(12)
-                            .fontColor(this.palette.inkSecondary)
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        }
-
-                        if (cd.raw.trim().length > 0) {
-                          Text(cd.raw.trim())
-                            .fontSize(13)
-                            .fontColor(this.palette.inkSecondary)
-                            .maxLines(2)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        }
-
-                        if (cd.createdAtIso.length > 0) {
-                          Text('云端保存于 ' + formatRelativeTime(cd.createdAtIso))
-                            .fontSize(11.5)
-                            .fontColor(this.palette.inkTertiary)
-                        }
-                      }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
-
-                      Stack({ alignContent: Alignment.Center }) {
-                        if (this.cloudDeletingKey === cd.draftKey) {
-                          LoadingProgress().width(16).height(16).color(this.palette.inkSecondary)
-                        } else {
-                          LinDoIcon({ name: 'Trash', sizeVp: 18, color: this.palette.inkSecondary })
-                        }
-                      }
-                      .width(36)
-                      .height(36)
-                      .onClick(() => {
-                        if (this.cloudDeletingKey.length === 0) {
-                          this.pendingDeleteCloudDraft = cd;
-                        }
-                      })
-                    }
-                    .width('100%')
-                    .padding({ left: 16, right: 12, top: 12, bottom: 12 })
-                    .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      this.onOpenDraft(this.toLocalDraftEntry(cd));
-                    })
-
-                    if (cIdx < this.cloudDrafts.length - 1) {
-                      Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 16, right: 16 })
-                    }
-                  }
-                }
-              }, (cd: CloudDraftItem, cIdx: number) => 'cloud_' + cd.draftKey + '_' + cd.sequence.toString() + '_' + (cIdx === this.cloudDrafts.length - 1 ? 'l' : 'm'))
             }
-
-            ListItem() {
-              Column().height(20 + this.bottomAvoidVp)
-            }
+            .layoutWeight(1)
+            .width('100%')
+            .friction(HARMONY_LIST_FRICTION)
+            .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+            .cachedCount(HARMONY_LIST_CACHED_COUNT)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
           }
-          .layoutWeight(1)
-          .width('100%')
-          .friction(HARMONY_LIST_FRICTION)
-          .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-          .cachedCount(HARMONY_LIST_CACHED_COUNT)
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-        }
         }
         .width('100%')
         .constraintSize({ maxWidth: 768 })
@@ -531,13 +490,12 @@ export struct DraftsSheet {
       .padding({ top: this.topAvoidVp })
       .backgroundColor(this.palette.cardSurface)
 
-      // 单条本地草稿删除确认弹窗
-      if (this.pendingDeleteDraft !== null) {
+      if (this.pendingDeleteRow !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Column().width('100%').height('100%').backgroundColor('#66000000')
             .transition(this.scrimTransition())
             .onClick(() => {
-              this.pendingDeleteDraft = null;
+              this.pendingDeleteRow = null;
             })
 
           Column({ space: 12 }) {
@@ -546,7 +504,7 @@ export struct DraftsSheet {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.inkPrimary)
               .width('100%')
-            Text('删除后无法恢复，将同时从本地草稿箱中移除。')
+            Text('删除后无法恢复。')
               .fontSize(13.5)
               .lineHeight(19)
               .fontColor(this.palette.inkSecondary)
@@ -561,7 +519,7 @@ export struct DraftsSheet {
                 .fontColor(this.palette.inkPrimary)
                 .fontSize(13.5)
                 .onClick(() => {
-                  this.pendingDeleteDraft = null;
+                  this.pendingDeleteRow = null;
                 })
               Button('删除')
                 .type(ButtonType.Capsule)
@@ -572,9 +530,9 @@ export struct DraftsSheet {
                 .fontSize(13.5)
                 .fontWeight(600)
                 .onClick(() => {
-                  const targetKey: string = (this.pendingDeleteDraft as LocalDraftEntry).draftKey;
-                  this.pendingDeleteDraft = null;
-                  this.onDeleteDraft(targetKey);
+                  const target: UnifiedDraftRow = this.pendingDeleteRow as UnifiedDraftRow;
+                  this.pendingDeleteRow = null;
+                  this.confirmDeleteRow(target);
                 })
             }
             .width('100%')
@@ -591,67 +549,6 @@ export struct DraftsSheet {
         .transition(this.scrimTransition())
       }
 
-      // 单条云端草稿删除确认弹窗
-      if (this.pendingDeleteCloudDraft !== null) {
-        Stack({ alignContent: Alignment.Center }) {
-          Column().width('100%').height('100%').backgroundColor('#66000000')
-            .transition(this.scrimTransition())
-            .onClick(() => {
-              this.pendingDeleteCloudDraft = null;
-            })
-
-          Column({ space: 12 }) {
-            Text('删除这条云端草稿？')
-              .fontSize(17)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.inkPrimary)
-              .width('100%')
-            Text('将同步删除服务器上的该条草稿记录，删除后无法恢复。')
-              .fontSize(13.5)
-              .lineHeight(19)
-              .fontColor(this.palette.inkSecondary)
-              .width('100%')
-
-            Row({ space: 10 }) {
-              Button(LinDoCopy.CANCEL)
-                .type(ButtonType.Capsule)
-                .layoutWeight(1)
-                .height(40)
-                .backgroundColor(this.palette.subtleSurface)
-                .fontColor(this.palette.inkPrimary)
-                .fontSize(13.5)
-                .onClick(() => {
-                  this.pendingDeleteCloudDraft = null;
-                })
-              Button('删除')
-                .type(ButtonType.Capsule)
-                .layoutWeight(1)
-                .height(40)
-                .backgroundColor(this.palette.dangerBg)
-                .fontColor(this.palette.dangerText)
-                .fontSize(13.5)
-                .fontWeight(600)
-                .onClick(() => {
-                  const target: CloudDraftItem = this.pendingDeleteCloudDraft as CloudDraftItem;
-                  this.pendingDeleteCloudDraft = null;
-                  this.confirmDeleteCloudDraft(target);
-                })
-            }
-            .width('100%')
-          }
-          .width('84%')
-          .constraintSize({ maxWidth: 360 })
-          .padding(18)
-          .borderRadius(20)
-          .backgroundColor(this.palette.elevatedCardSurface)
-          .transition(this.dialogCardTransition())
-        }
-        .width('100%')
-        .height('100%')
-        .transition(this.scrimTransition())
-      }
-
-      // 清空全部本地草稿确认弹窗
       if (this.showClearAllConfirm) {
         Stack({ alignContent: Alignment.Center }) {
           Column().width('100%').height('100%').backgroundColor('#66000000')
@@ -661,12 +558,12 @@ export struct DraftsSheet {
             })
 
           Column({ space: 12 }) {
-            Text('清空全部 ' + this.drafts.length.toString() + ' 条本地草稿？')
+            Text('清空全部 ' + this.buildUnifiedRows().length.toString() + ' 条草稿？')
               .fontSize(17)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.inkPrimary)
               .width('100%')
-            Text('将永久移除当前账号下的所有本地草稿，此操作不可撤销。')
+            Text('清空后所有未发布草稿均不可恢复。')
               .fontSize(13.5)
               .lineHeight(19)
               .fontColor(this.palette.inkSecondary)
@@ -693,7 +590,7 @@ export struct DraftsSheet {
                 .fontWeight(600)
                 .onClick(() => {
                   this.showClearAllConfirm = false;
-                  this.onClearAllDrafts();
+                  this.confirmClearAllUnified();
                 })
             }
             .width('100%')

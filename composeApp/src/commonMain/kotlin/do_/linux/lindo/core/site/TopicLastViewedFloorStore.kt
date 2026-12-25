@@ -36,7 +36,7 @@ object TopicLastViewedFloorStore {
         persistGate.persistIfLatest(epoch, encoded, onPersist)
     }
 
-    fun record(topicId: Int, floor: Int): Boolean {
+    fun record(topicId: Int, floor: Int, explicit: Boolean = true): Boolean {
         if (topicId <= 0 || floor <= 0) return false
         return synchronized(lock) {
             // Do NOT bump `persistGate` here: `record()` only marks dirty in memory until
@@ -50,6 +50,7 @@ object TopicLastViewedFloorStore {
                     // Match v1.1.76 LinkedHashMap(accessOrder = true): promote to MRU on same
                     // floor without dirtying disk state.
                     put("touchOnSame", true)
+                    put("explicit", explicit)
                 }
             )
         }

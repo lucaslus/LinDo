@@ -776,7 +776,10 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
     );
     await flushMicrotasks();
 
-    // Open 导出诊断日志 (single-step export modal does not render raw log stream or poll snapshot IPC on bursts)
+    // Open 网络与系统 -> 导出诊断日志 (single-step export modal does not render raw log stream or poll snapshot IPC on bursts)
+    const networkGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!;
+    expect(networkGroupBtn).toBeTruthy();
+    act(() => networkGroupBtn.click());
     const diagBtn = Array.from(el.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("导出诊断日志")
     )!;

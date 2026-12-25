@@ -356,6 +356,7 @@ private class ComposerSheetState(
     var prepareError by mutableStateOf<String?>(null)
     var prepareRetry by mutableIntStateOf(0)
     var submitting by mutableStateOf(false)
+    var discarding by mutableStateOf(false)
     var uploading by mutableStateOf(false)
     var draftSyncFailed by mutableStateOf(false)
     var draftSyncErrorMsg by mutableStateOf<String?>(null)
@@ -365,11 +366,11 @@ private class ComposerSheetState(
     var unconfirmedDraft by mutableStateOf<ComposerDraft?>(null)
     var confirmResubmit by mutableStateOf(false)
     var showExit by mutableStateOf(false)
+    var showDiscardConfirm by mutableStateOf(false)
     var showUploadAbortConfirm by mutableStateOf(false)
     val uploadController = MarkdownUploadController()
     var pendingAfterExit by mutableStateOf<(() -> Unit)?>(null)
     var discardError by mutableStateOf<String?>(null)
-    var clearDraftFailed by mutableStateOf(false)
     var showCost by mutableStateOf(false)
     var syncRetry by mutableIntStateOf(0)
     var appliedTemplate by mutableStateOf<String?>(null)
@@ -382,7 +383,7 @@ private class ComposerSheetState(
     var lastAppliedReplySeed by mutableStateOf(initialConfig.replyToPostNumber to initialConfig.initialRaw)
 
     val busy: Boolean
-        get() = submitting || uploading || pendingReview
+        get() = submitting || discarding || uploading || pendingReview
 
     val isEditingTopicOp: Boolean
         get() = config.action == ComposerAction.EDIT &&
@@ -785,25 +786,22 @@ private fun ComposerSheetImpl(
             keyboard?.hide()
             state.pendingAfterExit = after
             if (state.hasDraftChanges(state.snapshotDraft())) {
-                state.showExit = true
+                if (config.action == ComposerAction.EDIT) {
+                    state.showExit = true
+                } else {
+                    if (state.conflictRemoteDraft == null) {
+                        state.session?.update(state.snapshotDraft())
+                        state.session?.syncInBackground()
+                    }
+                    finishExit()
+                }
             } else {
                 val active = state.session
                 if (active == null || (!active.userModifiedInSession && !(config.action == ComposerAction.EDIT && active.existsOnServer))) {
                     finishExit()
                 } else {
-                    state.submitting = true
-                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                        try {
-                            active.closeClearedDraft()
-                            finishExit()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            state.clearDraftFailed = true
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
+                    active.closeClearedDraftDetached()
+                    finishExit()
                 }
             }
         }
@@ -841,7 +839,7 @@ private fun ComposerSheetImpl(
     val needsVerification = state.submitError.isSiteVerificationError()
     val hasChanges by state.hasChangesState
     val hasUnfinishedUploadInRaw = hasUnfinishedUploadPlaceholder(state.bodyRawState.value)
-    val canClickSubmit = state.prepared && state.conflictRemoteDraft == null && !state.busy &&
+    val canClickSubmit = state.prepared && !state.busy &&
         !hasUnfinishedUploadInRaw &&
         !needsVerification && !PlatformSessionRecovery.verifying &&
         !(validateTags && tagState.tagsLoading) &&
@@ -860,6 +858,10 @@ private fun ComposerSheetImpl(
             ) {
                 state.confirmResubmit = true
             } else {
+                state.conflictRemoteDraft?.let { remote ->
+                    state.session?.keepLocalOverRemote(remote.sequence)
+                    state.conflictRemoteDraft = null
+                }
                 state.submitting = true
                 state.submitError = null
                 scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
@@ -1403,23 +1405,7 @@ private fun ComposerSheetHeader(
             modifier = Modifier.weight(1f)
         )
         if (state.prepared && state.prepareError == null) {
-            if (state.draftSyncFailed && !state.draftSyncBlockedByVerification) {
-                Text(
-                    text = "草稿同步重试",
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
-                        .clickable(enabled = !state.busy) {
-                            state.draftSyncFailed = false
-                            state.draftSyncErrorMsg = null
-                            state.syncRetry++
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            } else if (hasChanges) {
+            if (hasChanges) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1431,10 +1417,30 @@ private fun ComposerSheetHeader(
                             .background(palette.brandGold)
                     )
                     Text(
-                        text = if (action == ComposerAction.EDIT) "有未保存修改" else "草稿已暂存",
+                        text = if (action == ComposerAction.EDIT) {
+                            LinDoComposerCopy.UNSAVED_EDIT_CHANGES.text
+                        } else {
+                            LinDoComposerCopy.DRAFT_AUTO_SAVED.text
+                        },
                         color = palette.inkTertiary,
                         fontSize = 11.5.sp,
                         maxLines = 1
+                    )
+                }
+            }
+            if (action != ComposerAction.EDIT &&
+                (hasChanges || state.session?.existsOnServer == true || state.conflictRemoteDraft != null)
+            ) {
+                IconButton(
+                    enabled = !state.busy,
+                    onClick = { state.showDiscardConfirm = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.Trash,
+                        contentDescription = LinDoComposerCopy.DISCARD_DRAFT_ACTION.text,
+                        tint = palette.inkTertiary,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -1806,7 +1812,7 @@ private fun ComposerCloudConflictBanner(
     ) {
         Text(
             text = if (state.config.action == ComposerAction.REPLY && state.draftMeta.replyToPostNumber != remote.replyToPostNumber) {
-                remote.replyToPostNumber?.let { "云端草稿回复第 ${it} 楼" } ?: "云端草稿回复整个话题"
+                remote.replyToPostNumber?.let { "其他设备有第 ${it} 楼的草稿" } ?: "其他设备有话题回复草稿"
             } else LinDoComposerCopy.CLOUD_CONFLICT_DETECTED.text,
             modifier = Modifier.weight(1f),
             color = palette.inkPrimary,
@@ -2142,87 +2148,53 @@ private fun ComposerSheetDialogs(
                 if (active == null || (!active.userModifiedInSession && !(state.config.action == ComposerAction.EDIT && active.existsOnServer))) {
                     onFinishExit()
                 } else {
-                    state.submitting = true
-                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                        try {
-                            active.closeClearedDraft()
-                            onFinishExit()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            state.clearDraftFailed = true
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
+                    active.closeClearedDraftDetached()
+                    onFinishExit()
                 }
             }
         }
     )
     if (state.showExit) LinDoConfirmDialog(
-        title = LinDoComposerCopy.SAVE_DRAFT_PROMPT.text,
-        confirmLabel = LinDoCommonCopy.SAVE.text,
-        dismissLabel = LinDoCommonCopy.CANCEL.text,
-        busy = state.submitting,
-        error = state.discardError,
-        alternateAction = {
-            TextButton(
-                onClick = {
-                    if (state.submitting) return@TextButton
-                    state.discardError = null
-                    state.submitting = true
-                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                        try {
-                            if (state.session?.discard() == true) {
-                                val after = state.pendingAfterExit
-                                state.pendingAfterExit = null
-                                onHideKeyboard()
-                                state.showExit = false
-                                onDismiss()
-                                after?.invoke()
-                            } else {
-                                state.discardError = LinDoComposerCopy.DRAFT_UPDATED_REOPEN_CHECK.text
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            state.discardError = error.message ?: LinDoComposerCopy.DISCARD_DRAFT_FAILED.text
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
-                }
-            ) {
-                Text(LinDoCommonCopy.DONT_SAVE.text, color = MaterialTheme.colorScheme.error)
-            }
-        },
+        title = LinDoComposerCopy.DISCARD_EDIT_TITLE.text,
+        confirmLabel = LinDoComposerCopy.DISCARD_EDIT_ACTION.text,
+        dismissLabel = LinDoComposerCopy.CONTINUE_EDIT_ACTION.text,
+        destructive = true,
+        busy = state.submitting || state.discarding,
         onDismiss = {
-            if (!state.submitting) {
+            if (!state.submitting && !state.discarding) {
                 state.showExit = false
-                state.discardError = null
                 state.pendingAfterExit = null
             }
         },
         onConfirm = {
+            if (state.submitting || state.discarding) return@LinDoConfirmDialog
+            state.session?.discardDetached()
             val after = state.pendingAfterExit
             state.pendingAfterExit = null
             onHideKeyboard()
-            state.session?.update(state.snapshotDraft())
-            state.session?.syncInBackground()
             state.showExit = false
             onDismiss()
             after?.invoke()
         }
     )
-    if (state.clearDraftFailed) LinDoConfirmDialog(
-        title = "云端草稿未清除",
-        detail = "可以重试，也可以保留云端副本并退出。",
-        confirmLabel = "重试",
-        alternateAction = {
-            TextButton(onClick = { state.clearDraftFailed = false; onFinishExit() }) { Text("直接退出") }
+    if (state.showDiscardConfirm) LinDoConfirmDialog(
+        title = LinDoComposerCopy.DISCARD_DRAFT_TITLE.text,
+        confirmLabel = LinDoComposerCopy.DISCARD_DRAFT_ACTION.text,
+        dismissLabel = LinDoCommonCopy.CANCEL.text,
+        destructive = true,
+        busy = state.submitting || state.discarding,
+        onDismiss = {
+            if (!state.submitting && !state.discarding) {
+                state.showDiscardConfirm = false
+            }
         },
-        onDismiss = { state.clearDraftFailed = false; state.pendingAfterExit = null },
-        onConfirm = { state.clearDraftFailed = false; onExitEditor(state.pendingAfterExit) }
+        onConfirm = {
+            if (state.submitting || state.discarding) return@LinDoConfirmDialog
+            state.showDiscardConfirm = false
+            state.session?.discardDetached()
+            onHideKeyboard()
+            onFinishExit()
+        }
     )
     if (state.showCost) {
         val replyCost = state.config.topicDetail?.replyCost ?: 0

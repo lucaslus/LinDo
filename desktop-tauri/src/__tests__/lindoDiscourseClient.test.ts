@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { LindoDiscourseClient } from "../lib/LindoDiscourseClient";
+import {
+  clearDiagEntries,
+  formatLast10sApiTraffic,
+  getDiagBreadcrumbs,
+  getDiagEntries,
+} from "../lib/diagnostics";
 import { SiteError, currentRecoveryEpoch, markManualRetryIntent } from "../lib/session/desktopSessionContext";
 import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
 import { fetchPostRawMarkdown } from "../lib/posts/api";
@@ -191,5 +197,63 @@ describe("LindoDiscourseClient unified facade & Desktop api.ts regression contra
     const drafts = await fetchCloudDrafts();
     expect(drafts).toHaveLength(1);
     expect(drafts[0].recipients).toBe("alice,bob");
+  });
+
+  it("reports truthful send_topic_timings challenges in diagnostics without bumping recoveryEpoch or logging locallyDeferred as 200", async () => {
+    clearDiagEntries();
+    const epochBefore = currentRecoveryEpoch();
+
+    // 1. Real 403 CF challenge returned inside resolved TopicTimingsOutcome:
+    //    must log HTTP 403 (CF) truthfully while keeping recoveryEpoch untouched (ScreenTrack isolation).
+    mockedInvoke.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      isChallenge: true,
+      isRateLimited: false,
+      isUnauthenticated: false,
+      localCooldown: false,
+      locallyDeferred: false,
+      transientError: false,
+    });
+    const challengeOutcome = await LindoDiscourseClient.sendTopicTimings({
+      topicId: 12345,
+      topicTimeMs: 4000,
+      timings: { "1": 4000 },
+    });
+    expect(challengeOutcome.status).toBe(403);
+    expect(challengeOutcome.isChallenge).toBe(true);
+    expect(currentRecoveryEpoch()).toBe(epochBefore);
+
+    const trafficAfterChallenge = formatLast10sApiTraffic() ?? "";
+    expect(trafficAfterChallenge).toContain("/discourse/send_topic_timings->403");
+    expect(trafficAfterChallenge).toContain("chl");
+    const crumbsAfterChallenge = getDiagBreadcrumbs();
+    expect(crumbsAfterChallenge.some((b) => b.action.includes("send_topic_timings -> 403") && b.action.includes("[cf]"))).toBe(true);
+    const diagAfterChallenge = getDiagEntries("NETWORK");
+    expect(diagAfterChallenge.some((e) => e.level === "WARN" && e.summary.includes("send_topic_timings HTTP 403 (CF)"))).toBe(true);
+
+    // 2. Locally deferred timing flush (e.g. cooldown/paused/idle):
+    //    must be suppressed silently (never reported as fake HTTP 200 or ERROR HTTP 0).
+    clearDiagEntries();
+    mockedInvoke.mockResolvedValueOnce({
+      ok: false,
+      status: 0,
+      isChallenge: false,
+      isRateLimited: false,
+      isUnauthenticated: false,
+      localCooldown: false,
+      locallyDeferred: true,
+      transientError: false,
+    });
+    const deferredOutcome = await LindoDiscourseClient.sendTopicTimings({
+      topicId: 12345,
+      topicTimeMs: 1000,
+      timings: { "2": 1000 },
+    });
+    expect(deferredOutcome.locallyDeferred).toBe(true);
+    expect(currentRecoveryEpoch()).toBe(epochBefore);
+    expect(formatLast10sApiTraffic()).toBeNull();
+    expect(getDiagBreadcrumbs()).toHaveLength(0);
+    expect(getDiagEntries("NETWORK")).toHaveLength(0);
   });
 });

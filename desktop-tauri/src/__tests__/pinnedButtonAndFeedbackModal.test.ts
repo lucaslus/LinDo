@@ -311,7 +311,8 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
       "活动",
     ]);
 
-    // 1. Open modal and click 社区主贴与更新日志 -> opens topic 3328943 in-app
+    // 1. Expand 网络与系统 accordion, open modal and click 社区主贴与更新日志 -> opens topic 3328943 in-app
+    act(() => el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click());
     act(() => findButton(el, "问题与建议反馈").click());
     const dialog = el.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).toBeTruthy();
@@ -352,13 +353,14 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
 
   it("falls back to onInspectUser('jedilus') when onStartPm is omitted", () => {
     const { el, props } = mountProfile({ onStartPm: undefined });
+    act(() => el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click());
     act(() => findButton(el, "问题与建议反馈").click());
     const dialog = el.querySelector<HTMLElement>('[role="dialog"]')!;
     act(() => findButton(dialog, "私信作者 @jedilus").click());
     expect(props.onInspectUser).toHaveBeenCalledExactlyOnceWith("jedilus");
   });
 
-  it("does NOT duplicate 固定帖子 row inside Profile -> 社区与账号 (managed solely via always-visible SideRail)", () => {
+  it("does NOT duplicate 固定帖子 row inside Profile -> 账号与社区 (managed solely via always-visible SideRail)", () => {
     const { el } = mountProfile({
       pinnedTopics: [
         { topicId: 1001, title: "常看技术周报", categoryName: "开发调优", pinnedAt: 100 },
@@ -366,7 +368,8 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
       ],
     });
 
-    expect(el.textContent).toContain("社区与账号");
+    expect(el.textContent).toContain("账号与社区");
+    act(() => el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click());
     expect(el.textContent).toContain("社区徽章墙");
     expect(
       Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.includes("固定帖子"))

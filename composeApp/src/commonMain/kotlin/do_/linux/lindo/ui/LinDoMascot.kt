@@ -43,9 +43,14 @@ import do_.linux.lindo.core.copy.isAuthOrPermissionError
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
 import do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
+import do_.linux.lindo.core.network.decideInPlaceNetworkSwitchFromCore
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.ui.components.LocalRequestGuestLogin
@@ -591,6 +596,182 @@ fun LinDoStatePanel(
             emphasizeSecondaryAction = false,
             onSecondaryAction = effectiveSecondaryAction
         )
+        if (state == LinDoMascotState.NetworkError && onRetry != null && !isPermissionOrAuth && !isSiteVerify) {
+            InPlaceNetworkSwitchStrip(
+                errorMessage = displayMessage,
+                isCfChallenge = offerDualVerifyAndRetry,
+                compact = false,
+                onRetry = onRetry,
+                modifier = Modifier.padding(top = 10.dp)
+            )
+        }
+    }
+}
+
+/**
+ * LD-186: Reusable in-place quick network mode switcher (lindo-ui StatusBanner neutral amber spec)
+ * backed 100% by Rust Core `ug_decide_in_place_network_switch`.
+ */
+@Composable
+fun InPlaceNetworkSwitchStrip(
+    errorMessage: String,
+    isCfChallenge: Boolean = false,
+    compact: Boolean = false,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val snap = EchRoutingPolicy.snapshot
+    if (!snap.supported) return
+    val currentMode = EchRoutingPolicy.mode
+    val rateLimitDeadline by LinuxDoRepository.serverRateLimitUntilMs.collectAsState()
+    val remainSecs = ((rateLimitDeadline - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L
+    val decision = remember(errorMessage, isCfChallenge, currentMode, snap.vpnActive, snap.upstreamFakeIpDetected, snap.vpnLockdownYielded, remainSecs) {
+        decideInPlaceNetworkSwitchFromCore(
+            isBackground = false,
+            isOffline = false,
+            httpStatus = if (remainSecs > 0L) 429 else 0,
+            retryAfterSecs = remainSecs,
+            isCfChallenge = isCfChallenge,
+            errorText = errorMessage,
+            echSupported = snap.supported,
+            echMode = currentMode,
+            proxyOrVpnActive = snap.vpnActive || snap.upstreamFakeIpDetected,
+            vpnYielded = snap.vpnLockdownYielded
+        )
+    }
+    if (!decision.show) return
+    val palette = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var switching by remember { mutableStateOf(false) }
+    val amberAccent = Color(0xFFD97706)
+    val bannerBg = palette.subtleSurface
+    val bannerBorder = amberAccent.copy(alpha = 0.36f)
+    val tonalBg = amberAccent.copy(alpha = 0.14f)
+    val shortLabel: (EchRoutingMode) -> String = { m ->
+        when (m) {
+            EchRoutingMode.FORCE_DIRECT -> "内置直连"
+            EchRoutingMode.SMART_AUTO -> "代理优先"
+            EchRoutingMode.SYSTEM_DEFAULT -> "跟随系统"
+        }
+    }
+    fun switchAndRetry(target: EchRoutingMode) {
+        if (switching) return
+        switching = true
+        scope.launch {
+            try {
+                if (EchRoutingPolicy.mode != target) {
+                    EchRoutingPolicy.selectMode(target)
+                    delay(220L)
+                }
+                onRetry()
+            } finally {
+                switching = false
+            }
+        }
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 400.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bannerBg)
+            .border(0.5.dp, bannerBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp)
+            .testTag("in_place_network_switch_strip"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(
+                imageVector = LinDoIcons.WifiSpeed,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp).padding(top = 1.dp),
+                tint = amberAccent
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = decision.title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary
+                )
+                if (decision.subtitle.isNotBlank()) {
+                    Text(
+                        text = decision.subtitle,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.inkSecondary
+                    )
+                }
+            }
+        }
+        val rec = decision.recommendedMode
+        if (rec != null && rec != currentMode) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                Surface(
+                    onClick = { switchAndRetry(rec) },
+                    enabled = !switching,
+                    shape = RoundedCornerShape(6.dp),
+                    color = tonalBg,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, amberAccent.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = palette.inkPrimary
+                        )
+                        Text(
+                            text = if (switching) "正在切换并重试…" else decision.primaryActionLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkPrimary
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(palette.cardSurface.copy(alpha = 0.65f))
+                .border(0.5.dp, palette.hairline, RoundedCornerShape(6.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            decision.availableModes.forEach { modeOption ->
+                val active = modeOption == currentMode
+                Surface(
+                    onClick = { switchAndRetry(modeOption) },
+                    enabled = !switching,
+                    shape = RoundedCornerShape(5.dp),
+                    color = if (active) palette.cardSurface else Color.Transparent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = shortLabel(modeOption),
+                            fontSize = 11.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) palette.inkPrimary else palette.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -779,6 +960,7 @@ fun LinDoLoadFailure(
         (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || (!isAuthorized && message.isAuthOrPermissionError()))
     val highlightAction = isSiteVerify || isGuestLogin
     val actionColor = if (highlightAction) palette.activeChipText else secondaryText
+    Column(modifier = Modifier.fillMaxWidth()) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -846,5 +1028,15 @@ fun LinDoLoadFailure(
                 softWrap = false
             )
         }
+    }
+    if (!isGuestLogin && !isSiteVerify) {
+        InPlaceNetworkSwitchStrip(
+            errorMessage = message,
+            isCfChallenge = offerDualVerifyAndRetry,
+            compact = true,
+            onRetry = onRetry,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
     }
 }

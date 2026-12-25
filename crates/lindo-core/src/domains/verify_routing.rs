@@ -164,6 +164,243 @@ pub fn decide_rescue_banner_with_proxy(
     }
 }
 
+/// LD-186: Canonical single-track arbiter for in-place quick network mode switching on
+/// foreground offline / connection failure / short-burst 429 states across Desktop, Android,
+/// HarmonyOS, and iOS.
+///
+/// Key invariants:
+/// - Background polls NEVER surface an in-place switcher (`suppress_reason = "background"`).
+/// - Long/daily community quota limits (`http_status == 429 && retry_after_secs > 120`) NEVER
+///   suggest changing network mode (`suppress_reason = "daily_quota_limit"`).
+/// - Auth / permission / 404 errors NEVER suggest changing network mode.
+/// - All user-facing copy avoids raw technical jargon (`429`, `Cookie`, `Token`, `ECH`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InPlaceNetworkSwitchDecision {
+    pub show: bool,
+    pub reason: String,
+    pub current_mode: String,
+    pub recommended_mode: String,
+    pub title: String,
+    pub subtitle: String,
+    pub primary_action_label: String,
+    pub available_modes: Vec<String>,
+    pub suppress_reason: String,
+}
+
+fn normalize_routing_mode_key(raw: &str) -> &'static str {
+    if raw.eq_ignore_ascii_case("smart_auto") {
+        "smart_auto"
+    } else if raw.eq_ignore_ascii_case("system_default") {
+        "system_default"
+    } else {
+        "ech_force_direct"
+    }
+}
+
+fn mode_switch_action_label(mode: &str) -> &'static str {
+    match mode {
+        "smart_auto" => "切至代理优先并重试",
+        "system_default" => "切至跟随系统并重试",
+        _ => "切至内置直连并重试",
+    }
+}
+
+fn looks_like_daily_quota_text(lower: &str, raw: &str) -> bool {
+    raw.contains("今日")
+        || raw.contains("每日")
+        || raw.contains("次数已达上限")
+        || raw.contains("小时后再")
+        || raw.contains("小时后重试")
+        || lower.contains("daily limit")
+        || lower.contains("too many requests today")
+}
+
+fn looks_like_auth_or_missing_text(lower: &str, raw: &str) -> bool {
+    raw.contains("请先登录")
+        || raw.contains("需要登录")
+        || raw.contains("登录后")
+        || raw.contains("权限不足")
+        || raw.contains("无权")
+        || raw.contains("信任等级")
+        || raw.contains("不存在")
+        || raw.contains("已删除")
+        || lower.contains("unauthorized")
+        || lower.contains("not found")
+}
+
+fn looks_like_burst_rate_limit_text(lower: &str, raw: &str) -> bool {
+    raw.contains("频繁")
+        || raw.contains("稍后再试")
+        || raw.contains("请求较忙")
+        || raw.contains("请求受限")
+        || raw.contains("限流")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || lower.contains("429")
+}
+
+fn looks_like_transport_failure_text(lower: &str, raw: &str) -> bool {
+    raw.contains("连接")
+        || raw.contains("网络")
+        || raw.contains("超时")
+        || raw.contains("无法访问")
+        || raw.contains("中断")
+        || raw.contains("失败")
+        || raw.contains("重试")
+        || raw.contains("离线")
+        || raw.contains("断开")
+        || raw.contains("代理")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("connect")
+        || lower.contains("reset")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("dns")
+        || lower.contains("offline")
+        || lower.contains("unreachable")
+        || lower.contains("err_")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decide_in_place_network_switch(
+    is_background: bool,
+    is_offline: bool,
+    http_status: i32,
+    retry_after_secs: i64,
+    is_cf_challenge: bool,
+    error_text: &str,
+    ech_supported: bool,
+    ech_mode: &str,
+    proxy_or_vpn_active: bool,
+    vpn_yielded: bool,
+) -> InPlaceNetworkSwitchDecision {
+    let current_mode = normalize_routing_mode_key(ech_mode).to_string();
+    let available_modes: Vec<String> = if ech_supported {
+        vec![
+            "ech_force_direct".to_string(),
+            "smart_auto".to_string(),
+            "system_default".to_string(),
+        ]
+    } else {
+        vec!["smart_auto".to_string(), "system_default".to_string()]
+    };
+
+    let suppress = |suppress_reason: &str| InPlaceNetworkSwitchDecision {
+        show: false,
+        reason: "none".to_string(),
+        current_mode: current_mode.clone(),
+        recommended_mode: String::new(),
+        title: String::new(),
+        subtitle: String::new(),
+        primary_action_label: String::new(),
+        available_modes: available_modes.clone(),
+        suppress_reason: suppress_reason.to_string(),
+    };
+
+    if is_background {
+        return suppress("background");
+    }
+
+    let raw = error_text.trim();
+    let lower = raw.to_ascii_lowercase();
+
+    if retry_after_secs > 120 || looks_like_daily_quota_text(&lower, raw) {
+        return suppress("daily_quota_limit");
+    }
+
+    if !is_offline
+        && (matches!(http_status, 401 | 404 | 422)
+            || (http_status == 403 && !is_cf_challenge)
+            || (http_status == 0 && looks_like_auth_or_missing_text(&lower, raw)))
+    {
+        return suppress("auth_or_business_error");
+    }
+
+    let is_burst_429 = (http_status == 429 && retry_after_secs <= 120)
+        || (http_status == 0 && looks_like_burst_rate_limit_text(&lower, raw));
+    let is_gateway_or_transport = matches!(http_status, 502 | 503 | 504)
+        || (http_status == 0 && !raw.is_empty() && looks_like_transport_failure_text(&lower, raw));
+
+    if is_cf_challenge && !is_offline && !is_burst_429 && !is_gateway_or_transport {
+        return suppress("cf_verify_primary");
+    }
+
+    if !is_offline && !is_burst_429 && !is_gateway_or_transport {
+        return suppress("not_network_error");
+    }
+
+    let recommended_mode = match current_mode.as_str() {
+        "ech_force_direct" => {
+            if proxy_or_vpn_active || vpn_yielded {
+                "smart_auto"
+            } else {
+                "system_default"
+            }
+        }
+        "smart_auto" => {
+            if ech_supported && !vpn_yielded {
+                "ech_force_direct"
+            } else {
+                "system_default"
+            }
+        }
+        _ => {
+            if ech_supported && !vpn_yielded && !proxy_or_vpn_active {
+                "ech_force_direct"
+            } else if proxy_or_vpn_active || vpn_yielded {
+                "smart_auto"
+            } else if ech_supported {
+                "ech_force_direct"
+            } else {
+                "smart_auto"
+            }
+        }
+    };
+
+    let (reason, title, subtitle) = if is_offline {
+        (
+            "offline",
+            "当前网络已断开",
+            "检查网络连接后重试，或切换接入方式重新连接",
+        )
+    } else if current_mode == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
+        (
+            "vpn_conflict",
+            "当前代理或 VPN 可能影响了内置直连",
+            "切换到代理优先后通常可以立即恢复连接",
+        )
+    } else if is_burst_429 {
+        (
+            "burst_rate_limit",
+            "当前线路访问较拥挤",
+            "切换接入方式后重新连接，或稍后再试",
+        )
+    } else {
+        (
+            "transport_failure",
+            "站点连接暂不可用",
+            "可就地切换接入方式并立即重试",
+        )
+    };
+
+    InPlaceNetworkSwitchDecision {
+        show: true,
+        reason: reason.to_string(),
+        current_mode,
+        recommended_mode: recommended_mode.to_string(),
+        title: title.to_string(),
+        subtitle: subtitle.to_string(),
+        primary_action_label: mode_switch_action_label(recommended_mode).to_string(),
+        available_modes,
+        suppress_reason: String::new(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerifyMainFrameAction {
     /// `saw_challenge == true` and `/challenge` reached Discourse origin non-challenge 404:

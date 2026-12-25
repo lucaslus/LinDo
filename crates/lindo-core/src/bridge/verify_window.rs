@@ -219,6 +219,35 @@ impl VerificationTransport {
         age >= Duration::from_millis(3_200)
             && (status["mainFrameChallenge"] == true || saw_challenge)
     }
+
+    /// Detects slow Turnstile stalls (>= 8s without tunnel data exchange or interactive widget)
+    /// when running `ech_force_direct` while an active proxy/VPN is present (e.g. corporate
+    /// multi-WAN NAT causing slow cross-continent Turnstile handshakes), allowing Core's single-track
+    /// bidirectional rescue arbiter to offer a one-click switch to `smart_auto`.
+    pub(super) fn slow_direct_under_vpn_stall(
+        &mut self,
+        status: &Value,
+        tunnel: Option<(Duration, &str)>,
+        age: Duration,
+        saw_challenge: bool,
+        is_force_direct: bool,
+        proxy_or_vpn_active: bool,
+    ) -> bool {
+        self.interaction |= status["interactiveRequired"] == true;
+        if !is_force_direct
+            || !proxy_or_vpn_active
+            || self.interaction
+            || status["cancelled"] == true
+            || status["userReloading"] == true
+        {
+            return false;
+        }
+        if tunnel.is_some_and(|(_, stage)| stage == "exchanged") {
+            return false;
+        }
+        age >= Duration::from_secs(8)
+            && (status["mainFrameChallenge"] == true || saw_challenge)
+    }
 }
 pub(super) struct SiteWindowRescueGuard<'a> {
     pub(super) app: &'a CoreHostHandle,
@@ -505,6 +534,43 @@ impl BridgeEngine {
             rt.origin_ready = true;
             rt.bootstrap_challenged = false;
             return OriginRecovery::Ready;
+        }
+
+        // 0-RTT post-verify fast path: after `/challenge` reached origin 404 and fresh clearance
+        // has ALREADY been verified & persisted (`preserve_verified_origin_on_block == true`), the
+        // hidden WebView is already committed on real `https://linux.do` origin (non-challenged).
+        // Neutralize the hidden 404 document in-place and rename pathname to `/__lindo_bridge__`
+        // via same-origin `history.replaceState`, eliminating a 2–3s synchronous `/about` reload
+        // while `verify_lock` + `nav_lock` are held. Close-time salvage (`false`) still runs `/about`.
+        if preserve_verified_origin_on_block {
+            let settled_non_challenge_origin = native_call(
+                "evaluate",
+                json!({
+                    "isolated": true,
+                    "script": format!(
+                        "(() => {{ if (location.origin !== 'https://linux.do' || !document.documentElement) return false; if (/^\\/(?:login|session\\/otp)(?:\\/|$)/i.test(location.pathname || '')) return false; const page = ({FORUM_DOCUMENT})(document); return !page.challenge; }})()"
+                    )
+                }),
+                3,
+            )
+            .await
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+            if settled_non_challenge_origin {
+                let preserve_js = format!(
+                    "(() => {{ try {{ window.stop(); }} catch (_) {{}} {quiet_bus} try {{ history.replaceState(null, '', '/__lindo_bridge__'); }} catch (_) {{}} try {{ if (document && document.documentElement) {{ document.documentElement.innerHTML = '<head><meta name=\"lindo-bridge-document\" content=\"1\"><style id=\"__lindo_bridge_quiet\">*{{animation:none!important;transition:none!important;}}</style><title>LinDo Bridge</title></head><body></body>'; }} }} catch (_) {{}} const fb = {fb_json}; if (fb) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = fb; }} window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; return true; }})()",
+                    fb_json = json!(fallback_csrf),
+                    owner_json = json!(csrf_owner),
+                    quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
+                );
+                let _ = native_call("evaluate", json!({ "script": preserve_js }), 3).await;
+                Self::park_hidden_bridge_frame().await;
+                let mut rt = self.inner.lock().unwrap();
+                rt.origin_ready = true;
+                rt.bootstrap_challenged = false;
+                return OriginRecovery::Ready;
+            }
         }
 
         let nonce = self.next_nav_nonce();
@@ -983,6 +1049,20 @@ impl BridgeEngine {
         needs_user || interactive || age >= Duration::from_millis(if challenge { 1200 } else { 6000 })
     }
 
+    /// Shows an explicit `force_refresh` (`/challenge`) verification sheet immediately once the
+    /// main-frame Cloudflare challenge arrives (0ms extra wait instead of 1.2s–1.55s dead wait),
+    /// while preserving the 1.2s silent-pass grace window for reactive/passive checks so clean
+    /// forum checks never flash a modal.
+    pub(super) fn present_site_window_with_force(
+        needs_user: bool,
+        interactive: bool,
+        challenge: bool,
+        force_refresh: bool,
+        age: Duration,
+    ) -> bool {
+        (force_refresh && challenge) || Self::present_site_window(needs_user, interactive, challenge, age)
+    }
+
     pub(super) fn verify_poll_interval(loading: bool, origin_committed: bool, needs_user: bool) -> Duration {
         Self::verify_poll_interval_for_state(loading, origin_committed, needs_user, false)
     }
@@ -1223,6 +1303,9 @@ impl BridgeEngine {
         preferred_url: Option<&str>,
     ) -> Result<SiteWindowResult, String> {
         let started = Instant::now();
+        // Pre-warm `challenges.cloudflare.com` asynchronously in EchDirect mode while `/challenge`
+        // or the forum page is loading so Turnstile's first CONNECT hits a warm TLS-verified IP.
+        lindo_ech::prewarm_challenge_host();
         #[cfg(windows)]
         if matches!(window, SiteWindow::Login | SiteWindow::Otp(_) | SiteWindow::Verification) {
             self.sync_windows_navigation_route();
@@ -1691,11 +1774,22 @@ impl BridgeEngine {
             let opened_at = opened_instant();
             let cur_tunnel = lindo_ech::proxy::challenge_tunnel_since(opened_at);
             let route_stable = initial_route.load(Ordering::Acquire) == self.bootstrap_route_generation.load(Ordering::Acquire);
+            let ech_snap_for_rescue = crate::ech_desktop::current_snapshot();
+            let is_force_direct_mode = ech_snap_for_rescue.mode.eq_ignore_ascii_case("ech_force_direct")
+                || ech_snap_for_rescue.mode.eq_ignore_ascii_case("FORCE_DIRECT");
             let rescue_trigger = if !closed
                 && !rescue_emitted
                 && !widget_blocked_handled
                 && route_stable
-                && transport.broken_tunnel_fast(&status, cur_tunnel, opened_at.elapsed(), verify_sm.saw_challenge)
+                && (transport.broken_tunnel_fast(&status, cur_tunnel, opened_at.elapsed(), verify_sm.saw_challenge)
+                    || transport.slow_direct_under_vpn_stall(
+                        &status,
+                        cur_tunnel,
+                        opened_at.elapsed(),
+                        verify_sm.saw_challenge,
+                        is_force_direct_mode,
+                        ech_snap_for_rescue.proxy_or_vpn_active,
+                    ))
             {
                 Some(crate::domains::verify_routing::RescueReason::WidgetBlocked)
             } else if !closed
@@ -1827,8 +1921,13 @@ impl BridgeEngine {
                 report_observation("transport_stalled", &status, &Value::Null);
                 return Ok(SiteWindowResult::TransportStalled);
             }
-            if !closed && !shown && Self::present_site_window(false, status["interactiveRequired"] == true,
-                status["mainFrameChallenge"] == true || verify_sm.challenge_active, opened_at.elapsed()) {
+            if !closed && !shown && Self::present_site_window_with_force(
+                false,
+                status["interactiveRequired"] == true,
+                status["mainFrameChallenge"] == true || verify_sm.challenge_active,
+                effective_force_refresh,
+                opened_at.elapsed(),
+            ) {
                 show().await?;
                 shown = true;
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
@@ -1842,10 +1941,16 @@ impl BridgeEngine {
                 report_observation(if pending { "awaiting_document" } else { "main_frame_blocked" }, &status, &Value::Null);
                 verify_sm.challenge_active = !pending;
                 next_poll_delay = Self::verify_poll_interval_for_state(loading || pending, origin_committed, needs_user, !pending);
+                if !shown && !needs_user {
+                    next_poll_delay = next_poll_delay.min(Duration::from_millis(150));
+                }
                 if closed { return Ok(SiteWindowResult::Closed); }
                 continue;
             }
             next_poll_delay = Self::verify_poll_interval_for_state(loading, origin_committed, needs_user, verify_sm.challenge_active);
+            if !shown && !needs_user {
+                next_poll_delay = next_poll_delay.min(Duration::from_millis(150));
+            }
             let page = match native_call("evaluate", json!({ "isolated": true, "script": check }), 5).await {
                 Ok(page) => {
                     consecutive_eval_errors = 0;

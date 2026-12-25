@@ -58,8 +58,29 @@ internal fun VerticalFloorScrubber(
     val thumbHeight = 22.dp
     var trackHeightPx by remember { mutableStateOf(with(density) { trackHeight.toPx() }) }
     var scrubFloor by remember(totalFloors) { mutableStateOf<Int?>(null) }
+    // LD-200: Hold thumb & bubble at target floor after drag release until jump settles
+    // (or safety timeout elapses) so releasing never flashes back to #1.
+    var pendingJumpFloor by remember(totalFloors) { mutableStateOf<Int?>(null) }
+    var jumpOriginFloor by remember(totalFloors) { mutableStateOf(currentFloor) }
 
-    val displayFloor = scrubFloor ?: currentFloor.coerceIn(1, totalFloors)
+    androidx.compose.runtime.LaunchedEffect(currentFloor, pendingJumpFloor, totalFloors) {
+        val target = pendingJumpFloor ?: return@LaunchedEffect
+        val clampedCurrent = currentFloor.coerceIn(1, totalFloors)
+        if (kotlin.math.abs(clampedCurrent - target) <= 1 ||
+            (clampedCurrent != jumpOriginFloor &&
+                kotlin.math.abs(clampedCurrent - target) < kotlin.math.abs(jumpOriginFloor - target))
+        ) {
+            pendingJumpFloor = null
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(3_500L)
+        if (pendingJumpFloor == target) {
+            pendingJumpFloor = null
+        }
+    }
+
+    val activeFloor = scrubFloor ?: pendingJumpFloor
+    val displayFloor = activeFloor ?: currentFloor.coerceIn(1, totalFloors)
     val activeFraction = verticalScrubberFractionForFloor(displayFloor, totalFloors)
     val thumbHeightPx = with(density) { thumbHeight.toPx() }
     val usableRangePx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
@@ -70,7 +91,7 @@ internal fun VerticalFloorScrubber(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val preview = scrubFloor
+        val preview = activeFloor
         if (preview != null) {
             Box(
                 modifier = Modifier
@@ -100,24 +121,31 @@ internal fun VerticalFloorScrubber(
                 .onSizeChanged { size ->
                     if (size.height > 0) trackHeightPx = size.height.toFloat()
                 }
-                .pointerInput(totalFloors) {
+                .pointerInput(totalFloors, thumbHeightPx) {
                     detectVerticalDragGestures(
                         onDragStart = { startOffset ->
-                            val height = size.height.coerceAtLeast(1).toFloat()
-                            scrubFloor = floorForVerticalScrubberFraction(startOffset.y / height, totalFloors)
+                            pendingJumpFloor = null
+                            val usable = (size.height.toFloat() - thumbHeightPx).coerceAtLeast(1f)
+                            val frac = (startOffset.y - thumbHeightPx / 2f) / usable
+                            scrubFloor = floorForVerticalScrubberFraction(frac, totalFloors)
                         },
                         onDragEnd = {
                             val target = scrubFloor
                             scrubFloor = null
-                            if (target != null) onJump(target)
+                            if (target != null) {
+                                jumpOriginFloor = currentFloor.coerceIn(1, totalFloors)
+                                pendingJumpFloor = target
+                                onJump(target)
+                            }
                         },
                         onDragCancel = {
                             scrubFloor = null
                         },
                         onVerticalDrag = { change, _ ->
                             change.consume()
-                            val height = size.height.coerceAtLeast(1).toFloat()
-                            scrubFloor = floorForVerticalScrubberFraction(change.position.y / height, totalFloors)
+                            val usable = (size.height.toFloat() - thumbHeightPx).coerceAtLeast(1f)
+                            val frac = (change.position.y - thumbHeightPx / 2f) / usable
+                            scrubFloor = floorForVerticalScrubberFraction(frac, totalFloors)
                         }
                     )
                 },
@@ -128,7 +156,7 @@ internal fun VerticalFloorScrubber(
                     .width(4.dp)
                     .height(trackHeight)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(palette.inkTertiary.copy(alpha = if (scrubFloor != null) 0.28f else 0.16f))
+                    .background(palette.inkTertiary.copy(alpha = if (activeFloor != null) 0.28f else 0.16f))
             )
             Box(
                 modifier = Modifier
@@ -137,7 +165,7 @@ internal fun VerticalFloorScrubber(
                     .height(thumbHeight)
                     .clip(RoundedCornerShape(999.dp))
                     .background(
-                        if (scrubFloor != null) palette.brandGold
+                        if (activeFloor != null) palette.brandGold
                         else palette.inkSecondary.copy(alpha = 0.62f)
                     )
                     .border(

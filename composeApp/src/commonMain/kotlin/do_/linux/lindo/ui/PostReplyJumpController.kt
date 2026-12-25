@@ -986,10 +986,22 @@ internal fun TopicReaderTargetAndHistoryEffects(
         !changingReaderFilter &&
         posts.isNotEmpty() &&
         (targetPostNumber == null || (targetPostNumber <= 1 && !targetPostFooter) || jumpedToTargetFloor)
-    val pendingFloorSlot = remember(topicId) { IntArray(1) }
+    // LD-225: Track whether the user genuinely scrolled or moved away from floor #1 in this
+    // topic visit so passive floor #1 on initial render/quick exit NEVER overwrites a saved
+    // floor >1 or poisons serverLastRead, while explicit scroll/jump back to #1 is always saved.
+    val userScrolledRef = remember(topicId) { BooleanArray(1) }
+    val sawFloorAboveOneRef = remember(topicId) { BooleanArray(1) }
+    LaunchedEffect(topicId, readerListState) {
+        snapshotFlow { readerListState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling) userScrolledRef[0] = true
+            }
+    }
+    val pendingFloorSlot = remember(topicId) { IntArray(2) } // [floor, explicit(0/1)]
     LaunchedEffect(topicId, canPersistReadingFloor, readerListState, floorByPostId, posts.firstOrNull()?.postNumber) {
         if (!canPersistReadingFloor) {
             pendingFloorSlot[0] = 0
+            pendingFloorSlot[1] = 0
             return@LaunchedEffect
         }
         val firstLoadedFloor = posts.firstOrNull()?.postNumber
@@ -1012,11 +1024,22 @@ internal fun TopicReaderTargetAndHistoryEffects(
             )
         }.collectLatest { anchorFloor ->
             if (anchorFloor != null && anchorFloor > 0) {
+                if (anchorFloor > 1) {
+                    sawFloorAboveOneRef[0] = true
+                }
+                val explicitTop = anchorFloor <= 1 && (userScrolledRef[0] || sawFloorAboveOneRef[0])
+                if (anchorFloor <= 1 && !explicitTop) {
+                    pendingFloorSlot[0] = 0
+                    pendingFloorSlot[1] = 0
+                    return@collectLatest
+                }
                 pendingFloorSlot[0] = anchorFloor
+                pendingFloorSlot[1] = if (explicitTop) 1 else 0
                 // Debounce BEFORE synchronous JNI `TopicLastViewedFloorStore.record` during inertial flinging.
                 delay(450L)
-                TopicLastViewedFloorStore.record(topicId, anchorFloor)
+                TopicLastViewedFloorStore.record(topicId, anchorFloor, explicit = explicitTop)
                 pendingFloorSlot[0] = 0
+                pendingFloorSlot[1] = 0
                 TopicLastViewedFloorStore.flushPendingPersist()
             }
         }
@@ -1024,9 +1047,11 @@ internal fun TopicReaderTargetAndHistoryEffects(
     DisposableEffect(topicId) {
         onDispose {
             val pending = pendingFloorSlot[0]
-            if (pending > 0) {
+            val explicitTop = pendingFloorSlot[1] == 1
+            if (pending > 0 && (pending > 1 || explicitTop)) {
                 pendingFloorSlot[0] = 0
-                TopicLastViewedFloorStore.record(topicId, pending)
+                pendingFloorSlot[1] = 0
+                TopicLastViewedFloorStore.record(topicId, pending, explicit = explicitTop)
             }
             TopicLastViewedFloorStore.flushPendingPersist()
         }

@@ -79,7 +79,9 @@ class ReleaseManifestAndFloorScrubberUnitTest {
             replyCount = replyCount
         )
         val leaf = sample(3, 3, replyTo = 2, replyCount = 0)
-        assertTrue(
+        // LD-215 + LD-226: Pure v1 classic nested replies keep every top-level floor intact
+        // in the main stream so leaf replies never vanish after async parent reply hydration.
+        assertFalse(
             shouldHideInlinedChildFloor(
                 post = leaf,
                 flatPostStreamLayout = false,

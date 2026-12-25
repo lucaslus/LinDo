@@ -15,7 +15,26 @@ pub struct TopicLastViewedFloorStoreState {
 
 impl TopicLastViewedFloorStoreState {
     pub fn record(&mut self, topic_id: i32, floor: i32, touch_on_same: bool) -> bool {
+        self.record_with_explicit(topic_id, floor, touch_on_same, true)
+    }
+
+    /// Records a viewed floor into the 500-entry LRU.
+    ///
+    /// LD-225 invariant: passive floor `#1` observations (`floor == 1 && !explicit_top`)
+    /// MUST NEVER overwrite an existing `floor > 1` entry or write a passive `1` that
+    /// would short-circuit `server_last_read_floor` fallback on next open. Only an explicit
+    /// back-to-top user action (`explicit_top == true`) may record floor `1`.
+    pub fn record_with_explicit(
+        &mut self,
+        topic_id: i32,
+        floor: i32,
+        touch_on_same: bool,
+        explicit_top: bool,
+    ) -> bool {
         if topic_id <= 0 || floor <= 0 {
+            return false;
+        }
+        if floor <= 1 && !explicit_top {
             return false;
         }
         if let Some(pos) = self.entries.iter().position(|&(tid, _)| tid == topic_id) {
@@ -37,6 +56,38 @@ impl TopicLastViewedFloorStoreState {
         }
         self.dirty = true;
         true
+    }
+
+    /// One-time lossless migration from legacy external storage (e.g. Desktop localStorage).
+    /// Existing Rust entries are treated as newer and preserved over legacy values.
+    pub fn merge_legacy_encoded(&mut self, legacy_encoded: Option<&str>) -> bool {
+        let raw = legacy_encoded.unwrap_or("").trim();
+        if raw.is_empty() {
+            return false;
+        }
+        let mut legacy = TopicLastViewedFloorStoreState::default();
+        legacy.restore(Some(raw));
+        if legacy.entries.is_empty() {
+            return false;
+        }
+        let existing = std::mem::take(&mut self.entries);
+        let mut added = false;
+        for (tid, floor) in legacy.entries {
+            if floor > 1 && !existing.iter().any(|&(etid, _)| etid == tid) {
+                self.entries.push((tid, floor));
+                added = true;
+            }
+        }
+        for pair in existing {
+            self.entries.push(pair);
+        }
+        while self.entries.len() > FLOOR_STORE_MAX_ENTRIES {
+            self.entries.remove(0);
+        }
+        if added {
+            self.dirty = true;
+        }
+        added
     }
 
     pub fn get(&mut self, topic_id: i32) -> Option<i32> {

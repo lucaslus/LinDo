@@ -972,8 +972,9 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
     expect(buttonContaining("去验证")).toBeDefined();
     expect(buttonContaining("重试")).toBeDefined();
 
-    // Close 收藏 and open 关注 -> loads 1 following user, switch to 我的粉丝 -> fails with 403 and exposes verify/retry
+    // Close 收藏, expand 账号与社区 accordion, and open 关注 -> loads 1 following user, switch to 我的粉丝 -> fails with 403 and exposes verify/retry
     await act(async () => closeSubSheetBtn()!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click());
     await act(async () => buttonContaining("关注")!.click());
     expect(node.textContent).toContain("已关注好友");
     const followersTabBtn = [...node.querySelectorAll("button")].find(
@@ -1405,6 +1406,48 @@ it("retains a successful ranking on 429 and does not retry on remount or unrelat
   await session.load("daily", 1000, true);
   expect(invoke).toHaveBeenCalledTimes(3);
   expect(session.read("daily")?.error).toBeNull();
+});
+
+it("loads DiscoverView hot topics as foreground (waking idle-evicted bridge) and auto-retries an empty transient failure on re-entry", async () => {
+  const session = createDiscoverSession();
+  const seenParams: Array<Record<string, unknown>> = [];
+  let attempt = 0;
+  invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_topic_feed") {
+      seenParams.push((args?.params ?? {}) as Record<string, unknown>);
+      attempt += 1;
+      if (attempt === 1) {
+        throw JSON.stringify({
+          code: "transient",
+          messageZh: "网络连接波动，请稍后重试",
+          status: 503,
+          retryable: true,
+          isChallenge: false,
+          isUnauthenticated: false,
+          rawError: "transient_503",
+        });
+      }
+      return {
+        topics: [{ id: 901, title: "唤醒后恢复的热门话题", postsCount: 3, views: 42 }],
+        hasMore: false,
+      };
+    }
+    return {};
+  });
+
+  // First open hits transient 503 with empty topics; MUST dispatch as foreground (`background: false`)
+  await session.load("daily", null);
+  expect(seenParams.length).toBe(1);
+  expect(seenParams[0]?.background).toBe(false);
+  expect(session.read("daily")?.topics).toEqual([]);
+  expect(session.read("daily")?.error?.isRateLimited).toBe(false);
+
+  // Returning to Discover tab with empty topics & non-429 transient error auto-retries without stranding user
+  await session.load("daily", null);
+  expect(seenParams.length).toBe(2);
+  expect(seenParams[1]?.background).toBe(false);
+  expect(session.read("daily")?.error).toBeNull();
+  expect(session.read("daily")?.topics[0]?.id).toBe(901);
 });
 
 it("rejects an HTTP 200 error envelope without losing a ranking and accepts an empty list", async () => {

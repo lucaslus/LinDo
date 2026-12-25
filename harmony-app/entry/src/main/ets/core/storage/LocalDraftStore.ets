@@ -11,8 +11,98 @@ import { asArray, asRecord, readNum, readStr } from '../model/LinuxDoModels';
 import { LocalDraftEntry } from './SessionModels';
 import { PreferenceBackend } from './PreferenceBackend';
 
+class DiscardedCloudDraftTombstone {
+  token: number = 0;
+  knownSeq: number = -1;
+  replyToPostNumber: number = 0;
+  discardedAtMs: number = 0;
+}
+
 export class LocalDraftStore {
   private static draftReadFailed: boolean = false;
+  private static discardTombstoneSeq: number = 0;
+  private static discardTombstones: Map<string, DiscardedCloudDraftTombstone> = new Map<string, DiscardedCloudDraftTombstone>();
+
+  private static normalizeDraftKey(draftKey: string): string {
+    const clean: string = draftKey.trim();
+    return clean === 'new_pm' ? 'new_private_message' : clean;
+  }
+
+  private static tombstoneKey(owner: string, draftKey: string): string {
+    return owner.trim().toLowerCase() + ':' + LocalDraftStore.normalizeDraftKey(draftKey);
+  }
+
+  static markCloudDraftDiscarded(
+    owner: string,
+    draftKey: string,
+    knownSeq: number = -1,
+    replyToPostNumber: number = 0
+  ): number {
+    const cleanKey: string = LocalDraftStore.normalizeDraftKey(draftKey);
+    if (cleanKey.length === 0) {
+      return 0;
+    }
+    const mapKey: string = LocalDraftStore.tombstoneKey(owner, cleanKey);
+    const existing: DiscardedCloudDraftTombstone | undefined = LocalDraftStore.discardTombstones.get(mapKey);
+    const token: number = ++LocalDraftStore.discardTombstoneSeq;
+    const entry: DiscardedCloudDraftTombstone = new DiscardedCloudDraftTombstone();
+    entry.token = token;
+    if (knownSeq >= 0 && existing !== undefined && existing.knownSeq >= 0) {
+      entry.knownSeq = Math.max(existing.knownSeq, knownSeq);
+    } else if (knownSeq >= 0) {
+      entry.knownSeq = knownSeq;
+    } else if (existing !== undefined) {
+      entry.knownSeq = existing.knownSeq;
+    }
+    entry.replyToPostNumber = replyToPostNumber > 0 ? replyToPostNumber : 0;
+    entry.discardedAtMs = Date.now();
+    LocalDraftStore.discardTombstones.set(mapKey, entry);
+    return token;
+  }
+
+  static clearCloudDraftDiscarded(owner: string, draftKey: string, expectedToken: number = 0): void {
+    const cleanKey: string = LocalDraftStore.normalizeDraftKey(draftKey);
+    if (cleanKey.length === 0) {
+      return;
+    }
+    const mapKey: string = LocalDraftStore.tombstoneKey(owner, cleanKey);
+    if (expectedToken > 0) {
+      const existing: DiscardedCloudDraftTombstone | undefined = LocalDraftStore.discardTombstones.get(mapKey);
+      if (existing === undefined || existing.token !== expectedToken) {
+        return;
+      }
+    }
+    LocalDraftStore.discardTombstones.delete(mapKey);
+  }
+
+  static clearAllCloudDraftTombstones(): void {
+    LocalDraftStore.discardTombstones.clear();
+  }
+
+  static isCloudDraftSuppressedByDiscard(
+    owner: string,
+    draftKey: string,
+    remoteSeq: number,
+    remoteFloor: number = 0
+  ): boolean {
+    const cleanKey: string = LocalDraftStore.normalizeDraftKey(draftKey);
+    if (cleanKey.length === 0) {
+      return false;
+    }
+    const mapKey: string = LocalDraftStore.tombstoneKey(owner, cleanKey);
+    const entry: DiscardedCloudDraftTombstone | undefined = LocalDraftStore.discardTombstones.get(mapKey);
+    if (entry === undefined) {
+      return false;
+    }
+    if (entry.replyToPostNumber > 0 && remoteFloor > 0 && entry.replyToPostNumber !== remoteFloor) {
+      return false;
+    }
+    if (entry.knownSeq >= 0 && remoteSeq > entry.knownSeq) {
+      LocalDraftStore.discardTombstones.delete(mapKey);
+      return false;
+    }
+    return true;
+  }
 
   private static loadAllDraftsInternal(): LocalDraftEntry[] {
     const p: preferences.Preferences | null = PreferenceBackend.pref;
@@ -97,6 +187,7 @@ export class LocalDraftStore {
     if (ownerNorm.length === 0) {
       return false;
     }
+    LocalDraftStore.clearCloudDraftDiscarded(draft.owner, draft.draftKey);
     const all: LocalDraftEntry[] = LocalDraftStore.loadAllDraftsInternal();
     const next: LocalDraftEntry[] = [draft];
     for (let i = 0; i < all.length; i++) {

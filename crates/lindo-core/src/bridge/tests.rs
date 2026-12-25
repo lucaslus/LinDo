@@ -777,6 +777,102 @@
         assert!(!BridgeEngine::present_site_window(false, false, false, Duration::from_millis(5500)));
         assert!(BridgeEngine::present_site_window(false, false, false, Duration::from_secs(6)));
         assert!(BridgeEngine::present_site_window(false, false, true, Duration::from_millis(1200)));
+
+        // Explicit `/challenge` (`force_refresh=true`) opens immediately once the main-frame challenge arrives,
+        // without flashing a blank window before challenge status is observed, while reactive checks keep 1.2s grace.
+        assert!(BridgeEngine::present_site_window_with_force(false, false, true, true, Duration::ZERO));
+        assert!(!BridgeEngine::present_site_window_with_force(false, false, false, true, Duration::ZERO));
+        assert!(!BridgeEngine::present_site_window_with_force(false, false, true, false, Duration::from_millis(500)));
+        assert!(BridgeEngine::present_site_window_with_force(false, false, true, false, Duration::from_millis(1200)));
+    }
+
+    #[test]
+    fn slow_direct_under_vpn_stall_triggers_only_after_8s_on_unexchanged_force_direct_with_vpn() {
+        let mut transport = VerificationTransport::default();
+        let challenged_status = json!({
+            "mainFrameChallenge": true,
+            "interactiveRequired": false,
+            "cancelled": false,
+            "userReloading": false
+        });
+        // Under 8s: never triggers
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(1), "connecting")),
+            Duration::from_secs(7),
+            true,
+            true,
+            true,
+        ));
+        // Wrong mode or no VPN/proxy: never triggers
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            None,
+            Duration::from_secs(10),
+            true,
+            false,
+            true,
+        ));
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            None,
+            Duration::from_secs(10),
+            true,
+            true,
+            false,
+        ));
+        // Tunnel already exchanged bytes (Turnstile widget is loading normally): never triggers
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "exchanged")),
+            Duration::from_secs(10),
+            true,
+            true,
+            true,
+        ));
+        // User clicked reload or closed modal: never triggers
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &json!({ "mainFrameChallenge": true, "userReloading": true }),
+            None,
+            Duration::from_secs(10),
+            true,
+            true,
+            true,
+        ));
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &json!({ "mainFrameChallenge": true, "cancelled": true }),
+            None,
+            Duration::from_secs(10),
+            true,
+            true,
+            true,
+        ));
+        // >=8s on force_direct + active proxy/VPN without tunnel exchange -> triggers bidirectional rescue
+        assert!(transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "established")),
+            Duration::from_secs(8),
+            true,
+            true,
+            true,
+        ));
+        // Once interactive Turnstile checkbox is visible, latches interaction and never interrupts
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &json!({ "mainFrameChallenge": true, "interactiveRequired": true }),
+            None,
+            Duration::from_secs(12),
+            true,
+            true,
+            true,
+        ));
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            None,
+            Duration::from_secs(15),
+            true,
+            true,
+            true,
+        ));
     }
 
     #[test]
@@ -2499,6 +2595,24 @@
         assert!(should_defer_passive_poll_for_lazy_or_evicted_bridge(true, false, false, false, false));
         assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, true, true, true));
         assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, false, false, false));
+
+        // 4. Idle-evicted passive deferral MUST NEVER impersonate server HTTP 429 ("请求较频繁"):
+        let deferred = SiteHttpResponse::idle_bridge_deferred();
+        assert_ne!(deferred.status, 429, "idle bridge deferral must never fake HTTP 429");
+        assert_eq!(deferred.status, 503);
+        assert!(deferred.rate_limited_ms.is_none());
+        assert!(!deferred.is_challenge);
+        assert!(deferred.diag.as_ref().is_some_and(|d| d.local_cooldown));
+        assert!(!deferred.body.contains("请求较频繁"));
+        let err = crate::discourse::types::DiscourseError::from_http(
+            deferred.status,
+            &deferred.body,
+            deferred.is_challenge,
+            deferred.is_unauthenticated,
+            "加载失败",
+        );
+        assert_ne!(err.code, "rate_limited");
+        assert_eq!(err.code, "transient");
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -2740,6 +2854,92 @@
         assert_eq!(
             s_calls[0]["allowSyntheticBootstrap"], false,
             "close-time salvage MUST disable synthetic bootstrap to verify clearance over network"
+        );
+    }
+
+    #[test]
+    fn restore_about_origin_context_reuses_settled_challenge_404_origin_with_zero_navigations() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = BridgeEngine::new(PersistedState::default());
+
+        // Case 1: post-verify (`preserve_verified_origin_on_block == true`) when `/challenge`
+        // just settled on real non-challenged `https://linux.do` origin:
+        // first isolated eval (`already_clean_origin`) -> false (pathname is `/challenge`),
+        // second isolated eval (`settled_non_challenge_origin`) -> true -> neutralizes in-place with ZERO navigations!
+        let nav_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let isolated_eval_count = Arc::new(AtomicUsize::new(0));
+        let non_isolated_eval_count = Arc::new(AtomicUsize::new(0));
+        let nav_ref = Arc::clone(&nav_calls);
+        let iso_ref = Arc::clone(&isolated_eval_count);
+        let non_iso_ref = Arc::clone(&non_isolated_eval_count);
+        let hook_zero_rtt: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    nav_ref.lock().unwrap().push(params.clone());
+                    Ok(json!(true))
+                }
+                "evaluate" => {
+                    let isolated = params.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+                    if isolated {
+                        let idx = iso_ref.fetch_add(1, Ordering::SeqCst);
+                        // 0: already_clean_origin -> false (`/challenge` path); 1: settled_non_challenge_origin -> true
+                        Ok(json!(idx >= 1))
+                    } else {
+                        non_iso_ref.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!(true))
+                    }
+                }
+                _ => Ok(json!(true)),
+            });
+
+        let rec = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_zero_rtt, async {
+            engine.restore_about_origin_context_after_verify(true).await
+        }));
+        assert_eq!(rec, OriginRecovery::Ready);
+        assert!(
+            nav_calls.lock().unwrap().is_empty(),
+            "post-verify settled /challenge 404 origin must neutralize in-place without an /about reload"
+        );
+        assert_eq!(non_isolated_eval_count.load(Ordering::SeqCst), 1);
+        {
+            let inner = engine.inner.lock().unwrap();
+            assert!(inner.origin_ready);
+            assert!(!inner.bootstrap_challenged);
+        }
+
+        // Case 2: close-time salvage (`preserve_verified_origin_on_block == false`) MUST NEVER take the
+        // 0-RTT in-place shortcut; it must still execute a real network `/about` navigation.
+        let salvage_nav_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let salvage_nav_ref = Arc::clone(&salvage_nav_calls);
+        let hook_salvage: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    salvage_nav_ref.lock().unwrap().push(params.clone());
+                    Ok(json!(true))
+                }
+                "evaluate" => {
+                    let isolated = params.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+                    if !isolated {
+                        Ok(json!(true))
+                    } else if salvage_nav_ref.lock().unwrap().is_empty() {
+                        Ok(json!(false))
+                    } else {
+                        Ok(json!({ "state": "ready" }))
+                    }
+                }
+                _ => Ok(json!(true)),
+            });
+        let rec_salvage = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_salvage, async {
+            engine.restore_about_origin_context_after_verify(false).await
+        }));
+        assert_eq!(rec_salvage, OriginRecovery::Ready);
+        assert_eq!(
+            salvage_nav_calls.lock().unwrap().len(),
+            1,
+            "close-time salvage must still perform real network /about navigation"
         );
     }
 

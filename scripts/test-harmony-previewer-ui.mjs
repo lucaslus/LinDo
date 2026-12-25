@@ -1078,8 +1078,8 @@ async function runPhoneProfile(buildPaths, captures, results) {
     // Bottom Navigation Tabs: visit PROFILE first (before DISCOVER & MESSAGES mount) so inspector stays well below Previewer's 256 KB LocalSocket cap when expanding LD-135.
     const hasProfileTopContent = (t) => Boolean(
       nodeByText(t, '未登录游客') ||
-      nodeByText(t, '社区徽章墙') ||
-      nodeByText(t, 'Connect 保级与成长') ||
+      nodeByText(t, '外观与主题') ||
+      nodeByText(t, '阅读与排版') ||
       nodeByText(t, '切换深色模式')
     );
     const isProfileReady = (t) => dockSlotLabelColor(t, 'bottom_nav_PROFILE') === activeDockColor && hasProfileTopContent(t);
@@ -1097,8 +1097,13 @@ async function runPhoneProfile(buildPaths, captures, results) {
     const c8 = session.captureScreenshot('08-phone-profile.jpg');
     captures.push({ ...c8, screenName: c8.file, width: profile.width, height: profile.height, sd: profile.sd });
 
-    // LD-135: scroll gently in ProfileTabView so "配色方案" sits cleanly above bottom dock, then expand without ArkUI crash
-    let colorSchemeRow = nodeByText(tree, '配色方案');
+    // LD-193 + LD-135: expand default-collapsed "外观与主题" accordion first, then scroll gently so "配色预设" sits cleanly above bottom dock
+    let appearanceGroup = nodeById(tree, 'settings_group_appearance') || nodeByText(tree, '外观与主题');
+    assert(appearanceGroup, '[phone] ProfileTabView missing "外观与主题" accordion group (LD-193)');
+    tree = await session.tapRect(appearanceGroup.rect, 2500);
+    tree = await session.waitForTree((t) => Boolean(nodeByText(t, '配色预设') || nodeByText(t, '外观')), 2500);
+
+    let colorSchemeRow = nodeByText(tree, '配色预设');
     for (let s = 0; s < 4 && (!colorSchemeRow || colorSchemeRow.rect.bottom > profile.height - 520); s++) {
       tree = await session.swipeVertical(
         Math.round(profile.width * 0.5),
@@ -1107,20 +1112,22 @@ async function runPhoneProfile(buildPaths, captures, results) {
         8,
         2200
       );
-      colorSchemeRow = nodeByText(tree, '配色方案');
+      colorSchemeRow = nodeByText(tree, '配色预设');
     }
-    assert(colorSchemeRow, '[phone] ProfileTabView missing "配色方案" row (LD-135)');
+    assert(colorSchemeRow, '[phone] ProfileTabView missing "配色预设" row (LD-135/LD-193)');
     tree = await session.tapRect(colorSchemeRow.rect, 3000);
     tree = await session.waitForTree((t) => Boolean(nodeByText(t, '官方网页版') && nodeByText(t, '柔和深灰')), 3000);
     assert(
       Boolean(nodeByText(tree, '官方网页版') && nodeByText(tree, '柔和深灰')),
-      '[phone] ProfileTabView "配色方案" failed to expand cleanly (LD-135)'
+      '[phone] ProfileTabView "配色预设" failed to expand cleanly (LD-135)'
     );
     const c8b = session.captureScreenshot('08b-phone-profile-color-scheme-expanded.jpg');
     captures.push({ ...c8b, screenName: c8b.file, width: profile.width, height: profile.height, sd: profile.sd });
     steps.push('08b-phone-profile-color-scheme-expanded');
-    // Collapse 配色方案 back so ProfileTabView stays compact for subsequent tabs
-    tree = await session.tapNode((t) => nodeByText(t, '配色方案'), 'collapse 配色方案');
+    // Collapse 配色预设 & 外观与主题 back so ProfileTabView stays compact for subsequent tabs
+    tree = await session.tapNode((t) => nodeByText(t, '配色预设'), 'collapse 配色预设');
+    await sleep(180);
+    tree = await session.tapNode((t) => nodeById(t, 'settings_group_appearance') || nodeByText(t, '外观与主题'), 'collapse 外观与主题');
     await sleep(220);
 
     await session.tapNode((t) => nodeById(t, 'bottom_nav_DISCOVER'), 'bottom_nav_DISCOVER');

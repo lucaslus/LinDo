@@ -155,7 +155,7 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         keepTopics = prefs.getBoolean("ui_keep_open_topics", false),
         order = prefs.getString("ui_nav_order", null),
         autoOpenFirstTopic = prefs.getBoolean("ui_auto_open_first_topic", false),
-        rememberReadingFloor = true,
+        rememberReadingFloor = prefs.getBoolean("ui_remember_reading_floor", true),
         discoverSectionOrder = prefs.getString("ui_discover_section_order", null),
         hideMascot = prefs.getBoolean("ui_hide_mascot", false),
         floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),

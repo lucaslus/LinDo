@@ -305,11 +305,11 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     );
 
     await flush(8);
-    expect(el.textContent).not.toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).not.toContain("其他设备有更新的草稿版本");
     expect(el.querySelector("textarea")!.value).toBe("本地刚刚粘贴完三张图的最新正文");
   });
 
-  it("flushes both local and cloud draft silently on close and advances sequence when choosing 保留本地草稿", async () => {
+  it("flushes both local and cloud draft silently on close and advances sequence when choosing 忽略", async () => {
     let savedCloudPayloads: any[] = [];
     const savedLocalCalls: any[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
@@ -364,15 +364,15 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     );
 
     await flush(8);
-    expect(el.textContent).toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).toContain("其他设备有更新的草稿版本");
 
-    // Pick 保留本地草稿 -> sequence advances to 9, then closing immediately flushes cloud with sequence=9!
+    // Pick 忽略 -> sequence advances to 9, then closing immediately flushes cloud with sequence=9!
     const keepLocalBtn = Array.from(el.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("保留本地草稿")
+      b.textContent?.trim() === "忽略"
     )!;
     act(() => keepLocalBtn.click());
     await flush(4);
-    expect(el.textContent).not.toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).not.toContain("其他设备有更新的草稿版本");
 
     act(() => {
       el.querySelector<HTMLButtonElement>('button[title="关闭"]')!.click();

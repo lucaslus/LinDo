@@ -25,7 +25,9 @@ data class BackgroundChallengeDecision(
     val requestPrewarm: Boolean,
     val streak: Int,
     val writeStreak: Int,
-    val rotateEchStickyIp: Boolean = false
+    val rotateEchStickyIp: Boolean = false,
+    val isTelemetryPoll: Boolean = false,
+    val cooldownMs: Long = 30_000L
 )
 
 class BackgroundChallengeTracker private constructor(private val handleId: Long) : AutoCloseable {
@@ -52,7 +54,8 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
         isWrite: Boolean,
         hasHealthyClearance: Boolean,
         nowMs: Long = System.currentTimeMillis(),
-        isTelemetryPoll: Boolean = false
+        isTelemetryPoll: Boolean = false,
+        url: String = ""
     ): BackgroundChallengeDecision {
         val obj = safeJniObject(
             "ug_bg_tracker_on_challenge",
@@ -63,6 +66,7 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
                 put("hasHealthyClearance", hasHealthyClearance)
                 put("nowMs", nowMs)
                 put("isTelemetryPoll", isTelemetryPoll)
+                if (url.isNotEmpty()) put("url", url)
             }
         )
         return BackgroundChallengeDecision(
@@ -70,7 +74,9 @@ class BackgroundChallengeTracker private constructor(private val handleId: Long)
             requestPrewarm = obj["requestPrewarm"]?.jsonPrimitive?.booleanOrNull ?: false,
             streak = obj["streak"]?.jsonPrimitive?.intOrNull ?: 0,
             writeStreak = obj["writeStreak"]?.jsonPrimitive?.intOrNull ?: 0,
-            rotateEchStickyIp = obj["rotateEchStickyIp"]?.jsonPrimitive?.booleanOrNull ?: false
+            rotateEchStickyIp = obj["rotateEchStickyIp"]?.jsonPrimitive?.booleanOrNull ?: false,
+            isTelemetryPoll = obj["isTelemetryPoll"]?.jsonPrimitive?.booleanOrNull ?: isTelemetryPoll,
+            cooldownMs = obj["cooldownMs"]?.jsonPrimitive?.longOrNull ?: 30_000L
         )
     }
 

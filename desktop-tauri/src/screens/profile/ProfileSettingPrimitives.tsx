@@ -17,6 +17,59 @@ export const GroupHeader: React.FC<{ title: string }> = ({ title }) => (
   </div>
 );
 
+/**
+ * LD-193: Top-level collapsible settings accordion group following lindo-ui `LD-ACCORDION` spec.
+ * Default collapsed with trailing summary value, flat hairline boundary, zero nested bordered cards.
+ */
+export const SettingsAccordionGroup: React.FC<{
+  groupKey: string;
+  icon: React.ReactNode;
+  title: string;
+  summary: string;
+  expanded: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}> = ({ groupKey, icon, title, summary, expanded, onToggle, children }) => (
+  <section className="lindo-hairline-b" data-settings-group={groupKey}>
+    <button
+      type="button"
+      data-testid={`settings-group-toggle-${groupKey}`}
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className="lindo-interactive flex min-h-[52px] w-full items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer"
+    >
+      <span
+        className="flex min-w-0 items-center gap-3.5 text-[15px] font-semibold"
+        style={{ color: "var(--ink-primary)" }}
+      >
+        <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
+          {icon}
+        </span>
+        <span className="truncate">{title}</span>
+      </span>
+
+      <span className="flex shrink-0 items-center gap-2 text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+        {!expanded && summary && (
+          <span className="max-w-[180px] truncate">{summary}</span>
+        )}
+        {expanded ? <LinDoIcons.ChevronUp size={14.5} /> : <LinDoIcons.ChevronDown size={14.5} />}
+      </span>
+    </button>
+
+    {expanded && (
+      <div
+        className="pb-1"
+        style={{
+          borderTop: "0.5px solid var(--hairline-soft)",
+          backgroundColor: "color-mix(in srgb, var(--subtle-surface) 24%, transparent)",
+        }}
+      >
+        {children}
+      </div>
+    )}
+  </section>
+);
+
 export function hexLuminance(hexColor: string): number {
   const clean = hexColor.replace("#", "").trim();
   if (clean.length !== 6) return 0.5;

@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.luminance
 import do_.linux.lindo.ui.components.LinDoIcons
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,82 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.ReaderFontScalePreset
 import kotlin.math.roundToInt
+
+/**
+ * LD-193: Top-level collapsible settings accordion group following lindo-ui `LD-ACCORDION` spec.
+ * Default collapsed with trailing summary value, flat 0.5dp hairline boundary, zero nested bordered cards.
+ */
+@Composable
+internal fun SettingsAccordionGroup(
+    groupKey: String,
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalPalette.current
+    val animations = LocalLinDoAnimations.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.cardSurface)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .testTag("settings_group_$groupKey")
+                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .pointerHoverIcon(PointerIcon.Hand)
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { onToggle() }
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkPrimary
+            )
+            if (!expanded && summary.isNotBlank()) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = summary,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                    fontSize = 12.5.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+                contentDescription = null,
+                modifier = Modifier.size(14.5.dp),
+                tint = palette.inkTertiary
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
+            exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(palette.subtleSurface.copy(alpha = 0.24f)),
+                content = content
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+    }
+}
 
 /** Inline choices start collapsed; presentation and motion are shared by every platform. */
 @Composable

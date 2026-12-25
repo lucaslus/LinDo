@@ -1275,6 +1275,78 @@ pub fn is_fake_or_tun_ipv4(ip: &str) -> bool {
         || (o0 == 172 && o1 == 19)
 }
 
+/// Canonical FakeIP pool detector shared across Rust Core and all platform adapters
+/// (`SmartDohDns`, `EchRoutingPolicy`, HarmonyOS):
+/// - RFC 2544 `198.18.0.0/15` (Clash / Mihomo / sing-box)
+/// - RFC 5737 TEST-NET-2 `198.51.100.0/24` (Surge / Loon / Shadowrocket)
+/// - sing-box IPv6 FakeIP ULA `fdfe:dcba:9876::/48`
+pub fn is_fake_ip_address(ip: &str) -> bool {
+    if let Some(v4) = parse_ipv4_str(ip) {
+        let [a, b, c, _] = v4.octets();
+        return (a == 198 && (b == 18 || b == 19)) || (a == 198 && b == 51 && c == 100);
+    }
+    if let Some(v6) = parse_ipv6_str(ip) {
+        let o = v6.octets();
+        return o[0] == 0xfd
+            && o[1] == 0xfe
+            && o[2] == 0xdc
+            && o[3] == 0xba
+            && o[4] == 0x98
+            && o[5] == 0x76;
+    }
+    false
+}
+
+/// Canonical poisoned / bogon / FakeIP filter for direct public DNS resolution (e.g. `SmartDohDns`).
+pub fn is_poisoned_direct_ip(ip: &str) -> bool {
+    if let Some(v4) = parse_ipv4_str(ip) {
+        if v4.is_unspecified()
+            || v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_multicast()
+            || v4.is_broadcast()
+        {
+            return true;
+        }
+        if is_fake_ip_address(ip) {
+            return true;
+        }
+        let [a, b, c, _] = v4.octets();
+        // RFC 5737 TEST-NET-1 / TEST-NET-3 & reserved 0.x / 240+ bogons
+        if (a == 192 && b == 0 && c == 2) || (a == 203 && b == 0 && c == 113) {
+            return true;
+        }
+        return a == 0 || a >= 240;
+    }
+    if let Some(v6) = parse_ipv6_str(ip) {
+        if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
+            return true;
+        }
+        let o = v6.octets();
+        // Link-local `fe80::/10`
+        if o[0] == 0xfe && (o[1] & 0xc0) == 0x80 {
+            return true;
+        }
+        // Unique Local Address `fc00::/7` (includes sing-box `fdfe:dcba:9876::2`)
+        if (o[0] & 0xfe) == 0xfc {
+            return true;
+        }
+        // Documentation `2001:db8::/32`
+        if o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8 {
+            return true;
+        }
+        return false;
+    }
+    true
+}
+
+pub fn classify_direct_ip_json(ip: &str) -> serde_json::Value {
+    serde_json::json!({
+        "isFakeIp": is_fake_ip_address(ip),
+        "isPoisonedDirect": is_poisoned_direct_ip(ip),
+    })
+}
+
 pub(super) fn parse_ipv4_str(raw: &str) -> Option<Ipv4Addr> {
     raw.trim()
         .trim_start_matches('[')
@@ -1305,15 +1377,11 @@ pub fn classify_system_dns_addresses(addresses: &[String]) -> &'static str {
             all_public = false;
             continue;
         }
+        if is_fake_ip_address(trimmed) {
+            return "FAKE_IP";
+        }
         if let Some(v4) = parse_ipv4_str(trimmed) {
             let [a, b, c, _] = v4.octets();
-            // RFC 2544 `198.18.0.0/15` (Clash/Mihomo/sing-box) and RFC 5737 TEST-NET-2
-            // `198.51.100.0/24` (Surge/Loon/Shadowrocket) are unambiguous FakeIP pools
-            // (corporate/campus/Docker `172.19.0.0/16` stays UNKNOWN in DNS classification;
-            // local TUN interface helpers still detect `172.19.0.0/16`).
-            if (a == 198 && (b == 18 || b == 19)) || (a == 198 && b == 51 && c == 100) {
-                return "FAKE_IP";
-            }
             let public_v4 = (1..=223).contains(&a)
                 && a != 10
                 && a != 127
@@ -1334,16 +1402,6 @@ pub fn classify_system_dns_addresses(addresses: &[String]) -> &'static str {
             let second = octets[1];
             let third = octets[2];
             let fourth = octets[3];
-            // Sing-box default IPv6 FakeIP / TUN ULA prefix (`fdfe:dcba:9876::/48`)
-            if first == 0xfd
-                && second == 0xfe
-                && third == 0xdc
-                && fourth == 0xba
-                && octets[4] == 0x98
-                && octets[5] == 0x76
-            {
-                return "FAKE_IP";
-            }
             let global_unicast = (0x20..=0x3f).contains(&first)
                 && !(first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8);
             if !global_unicast {

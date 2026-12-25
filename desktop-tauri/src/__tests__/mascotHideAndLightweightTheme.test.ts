@@ -318,7 +318,13 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       profileBtn!.click();
     });
 
-    // Toggle 隐藏看板娘形象 directly from 我的 -> 外观与动效
+    // Expand 外观与主题 accordion group, then toggle 隐藏看板娘形象
+    const appearanceGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-appearance"]');
+    expect(appearanceGroupBtn).toBeTruthy();
+    await act(async () => {
+      appearanceGroupBtn!.click();
+    });
+
     const hideMascotSwitch = el.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="隐藏看板娘形象"]'
     );
@@ -399,5 +405,6 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     const fallbackSpan = withMascot.querySelector('[data-standard-mascot-fallback="waiting"]');
     expect(fallbackSpan).not.toBeNull();
     expect(fallbackSpan!.classList.contains("lindo-mascot-sway")).toBe(false);
+    expect(fallbackSpan!.querySelector(".lindo-std-spinner")).not.toBeNull();
   });
 });

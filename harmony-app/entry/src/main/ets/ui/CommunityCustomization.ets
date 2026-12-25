@@ -552,6 +552,7 @@ export struct CustomizationSetting {
   @Prop isWideSplit: boolean = false;
   @Prop enableAnimations: boolean = false;
   @Prop showDivider: boolean = false;
+  @Prop orderOnly: boolean = false;
 
   onToggleShowHomeMotto: (val: boolean) => void = () => {};
   onToggleAutoOpenFirstTopic: (val: boolean) => void = () => {};
@@ -762,6 +763,7 @@ export struct CustomizationSetting {
   @Builder
   private customizationBody() {
     Column({ space: 0 }) {
+      if (!this.orderOnly) {
       SettingsToggleRow({
         iconName: '',
         title: '显示首页标语',
@@ -882,6 +884,7 @@ export struct CustomizationSetting {
           this.onToggleLockPhonePortrait(v);
         }
       })
+      }
 
       // 导航顺序触发行
       Row({ space: 8 }) {
@@ -1132,21 +1135,25 @@ export struct CustomizationSetting {
       }
     }
     .width('100%')
-    .padding({ left: 34 })
+    .padding(this.orderOnly ? { left: 16, right: 16 } : { left: 34 })
   }
 
   build() {
-    ExpandableSettingRow({
-      iconName: 'Wrench',
-      title: LinDoCopy.PROFILE_CUSTOMIZATION,
-      valueText: '',
-      fullWidth: true,
-      showDivider: this.showDivider,
-      palette: this.palette,
-      enableAnimations: this.enableAnimations,
-      contentBuilder: () => {
-        this.customizationBody()
-      }
-    })
+    if (this.orderOnly) {
+      this.customizationBody()
+    } else {
+      ExpandableSettingRow({
+        iconName: 'Wrench',
+        title: LinDoCopy.PROFILE_CUSTOMIZATION,
+        valueText: '',
+        fullWidth: true,
+        showDivider: this.showDivider,
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        contentBuilder: () => {
+          this.customizationBody()
+        }
+      })
+    }
   }
 }

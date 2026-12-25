@@ -298,6 +298,133 @@ fun decideEchGatewayRoute(
     )
 }
 
+data class RescueBannerCoreDecision(
+    val emit: Boolean,
+    val canForceDirect: Boolean,
+    val recommendedMode: EchRoutingMode?,
+    val showNativeButton: Boolean,
+    val vpnYielded: Boolean
+)
+
+fun decideRescueBannerFromCore(
+    reason: String,
+    echSupported: Boolean,
+    echActive: Boolean,
+    echMode: EchRoutingMode,
+    vpnYielded: Boolean,
+    proxyOrVpnActive: Boolean
+): RescueBannerCoreDecision {
+    if (!NativeLindoCoreBridge.loaded) {
+        val canForce = echSupported && !echActive && !vpnYielded && echMode != EchRoutingMode.FORCE_DIRECT
+        val target = when {
+            !echSupported -> null
+            canForce -> EchRoutingMode.FORCE_DIRECT
+            vpnYielded || proxyOrVpnActive -> EchRoutingMode.SMART_AUTO
+            echMode == EchRoutingMode.FORCE_DIRECT || echActive -> EchRoutingMode.SYSTEM_DEFAULT
+            else -> null
+        }
+        return RescueBannerCoreDecision(
+            emit = true,
+            canForceDirect = canForce,
+            recommendedMode = target,
+            showNativeButton = target != null,
+            vpnYielded = vpnYielded
+        )
+    }
+    val res = runCatching {
+        NativeLindoCoreBridge.callSyncObject(
+            "ug_decide_rescue_banner",
+            buildJsonObject {
+                put("reason", reason)
+                put("echSupported", echSupported)
+                put("echActive", echActive)
+                put("echMode", echMode.prefValue)
+                put("vpnYielded", vpnYielded)
+                put("proxyOrVpnActive", proxyOrVpnActive)
+            }
+        )
+    }.getOrNull() ?: return RescueBannerCoreDecision(
+        emit = true,
+        canForceDirect = false,
+        recommendedMode = null,
+        showNativeButton = false,
+        vpnYielded = vpnYielded
+    )
+    val recPref = (res["recommendedMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
+    return RescueBannerCoreDecision(
+        emit = (res["emit"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: true,
+        canForceDirect = (res["canForceDirect"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false,
+        recommendedMode = recPref?.let { EchRoutingMode.fromPref(it) },
+        showNativeButton = (res["showNativeButton"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false,
+        vpnYielded = (res["vpnYielded"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: vpnYielded
+    )
+}
+
+data class InPlaceNetworkSwitchDecision(
+    val show: Boolean = false,
+    val reason: String = "none",
+    val currentMode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
+    val recommendedMode: EchRoutingMode? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val primaryActionLabel: String = "",
+    val availableModes: List<EchRoutingMode> = emptyList(),
+    val suppressReason: String = ""
+)
+
+fun decideInPlaceNetworkSwitchFromCore(
+    isBackground: Boolean = false,
+    isOffline: Boolean = false,
+    httpStatus: Int = 0,
+    retryAfterSecs: Long = 0L,
+    isCfChallenge: Boolean = false,
+    errorText: String = "",
+    echSupported: Boolean = EchRoutingPolicy.snapshot.supported,
+    echMode: EchRoutingMode = EchRoutingPolicy.mode,
+    proxyOrVpnActive: Boolean = EchRoutingPolicy.snapshot.vpnActive || EchRoutingPolicy.snapshot.upstreamFakeIpDetected,
+    vpnYielded: Boolean = EchRoutingPolicy.snapshot.vpnLockdownYielded
+): InPlaceNetworkSwitchDecision {
+    if (!NativeLindoCoreBridge.loaded) return InPlaceNetworkSwitchDecision()
+    val res = runCatching {
+        NativeLindoCoreBridge.callSyncObject(
+            "ug_decide_in_place_network_switch",
+            buildJsonObject {
+                put("isBackground", isBackground)
+                put("isOffline", isOffline)
+                put("httpStatus", httpStatus)
+                put("retryAfterSecs", retryAfterSecs)
+                put("isCfChallenge", isCfChallenge)
+                put("errorText", errorText)
+                put("echSupported", echSupported)
+                put("echMode", echMode.prefValue)
+                put("proxyOrVpnActive", proxyOrVpnActive)
+                put("vpnYielded", vpnYielded)
+            }
+        )
+    }.getOrNull() ?: return InPlaceNetworkSwitchDecision()
+    val show = (res["show"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false
+    if (!show) {
+        return InPlaceNetworkSwitchDecision(
+            show = false,
+            suppressReason = (res["suppressReason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        )
+    }
+    val recPref = (res["recommendedMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+    val avail = (res["availableModes"] as? kotlinx.serialization.json.JsonArray)
+        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.let(EchRoutingMode::fromPref) }
+        .orEmpty()
+    return InPlaceNetworkSwitchDecision(
+        show = true,
+        reason = (res["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        currentMode = EchRoutingMode.fromPref((res["currentMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content),
+        recommendedMode = recPref.takeIf { it.isNotBlank() }?.let(EchRoutingMode::fromPref),
+        title = (res["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        subtitle = (res["subtitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        primaryActionLabel = (res["primaryActionLabel"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        availableModes = avail.ifEmpty { listOf(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT) }
+    )
+}
+
 object EchRoutingPolicy {
     var mode by mutableStateOf(EchRoutingMode.FORCE_DIRECT)
         private set

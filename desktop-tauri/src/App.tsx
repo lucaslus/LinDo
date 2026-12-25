@@ -67,6 +67,7 @@ import type {
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
+  EchRoutingModePref,
   LatestFeedSubFilter,
   MainTab,
   PinnedTopicRecord,
@@ -309,7 +310,9 @@ export const App: React.FC = () => {
   ]);
   const [homeResumeTop, setHomeResumeTop] = useState<number>();
   const [messageResumeTop, setMessageResumeTop] = useState<number>();
+  const homeFeedScrollTopRef = useRef<number>(0);
   const liveScrollTopByTopicRef = useRef(new Map<number, number>());
+  const liveFloorByTopicRef = useRef(new Map<number, number>());
   const rememberTabScroll = useCallback((id: number, top: number) => {
     liveScrollTopByTopicRef.current.set(id, top);
     const view = tabViews.get(id);
@@ -326,8 +329,25 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const positionOwner = isAuthorized && preferences.rememberReadingFloor !== false ? currentUser?.userId ?? 0 : 0;
-  const positions = useMemo(() => createTopicPositions(positionOwner), [positionOwner]);
+  const [lastViewedFloorsByOwner, setLastViewedFloorsByOwner] = useState<Record<string, string>>({});
+  const positionOwnerKey =
+    preferences.rememberReadingFloor === false
+      ? ""
+      : isAuthorized && currentUser?.username
+        ? currentUser.username.trim().toLowerCase()
+        : "guest";
+  const initialRustFloorsEncoded = positionOwnerKey
+    ? (lastViewedFloorsByOwner[positionOwnerKey] ?? "")
+    : undefined;
+  const positions = useMemo(
+    () =>
+      createTopicPositions(
+        positionOwnerKey,
+        initialRustFloorsEncoded,
+        isAuthorized ? currentUser?.userId : undefined
+      ),
+    [positionOwnerKey, initialRustFloorsEncoded, isAuthorized, currentUser?.userId]
+  );
   useEffect(() => {
     window.addEventListener("pagehide", positions.flush);
     return () => {
@@ -335,9 +355,10 @@ export const App: React.FC = () => {
       positions.flush();
     };
   }, [positions]);
-  const rememberOpenFloor = useCallback((id: number, floor: number, regular: boolean) => {
+  const rememberOpenFloor = useCallback((id: number, floor: number, regular: boolean, explicit = false) => {
+    liveFloorByTopicRef.current.set(id, floor);
     if (preferences.keepOpenTopics) openFloors.current.set(id, floor);
-    if (regular) positions.record(id, floor);
+    if (regular) positions.record(id, floor, explicit);
   }, [positions, preferences.keepOpenTopics]);
   const [activeDetail, setActiveDetail] = useState<TopicDetailModel | null>(null);
   const activeDetailRef = useRef<TopicDetailModel | null>(null);
@@ -1025,6 +1046,7 @@ export const App: React.FC = () => {
     }
     setHasBootstrapped(true);
     setReadFloors(boot.state.readFloors ?? {});
+    setLastViewedFloorsByOwner(boot.state.lastViewedFloorsByOwner ?? {});
     setDrafts(boot.state.drafts ?? {});
     const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
     pinnedTopicsRef.current = normalizedPins;
@@ -1404,9 +1426,14 @@ export const App: React.FC = () => {
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
-      const desiredFloor = chooseResumeFloor(opts,
+      const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
+      const desiredFloor = chooseResumeFloor(
+        { ...opts, rememberReadingFloor: preferences.rememberReadingFloor !== false },
         preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined,
-        topic.highestPostNumber && remembered && remembered > topic.highestPostNumber ? undefined : remembered);
+        remembered,
+        serverLastRead > 1 ? serverLastRead : null,
+        topic.highestPostNumber
+      );
       const curDetail = activeDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -1762,9 +1789,14 @@ export const App: React.FC = () => {
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
-      const desiredFloor = chooseResumeFloor(opts,
+      const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
+      const desiredFloor = chooseResumeFloor(
+        { ...opts, rememberReadingFloor: preferences.rememberReadingFloor !== false },
         preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined,
-        topic.highestPostNumber && remembered && remembered > topic.highestPostNumber ? undefined : remembered);
+        remembered,
+        serverLastRead > 1 ? serverLastRead : null,
+        topic.highestPostNumber
+      );
       const curMsgDetail = msgDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -1978,6 +2010,7 @@ export const App: React.FC = () => {
         highlightFloor: Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter)),
         forceRefresh,
         focusFooter,
+        resumeTab: effectiveFloor == null && !forceRefresh,
         newTab: openOpts?.newTab,
       });
     },
@@ -1989,7 +2022,7 @@ export const App: React.FC = () => {
       topicId: number,
       fallbackTitle: string,
       postNumber?: number,
-      forceRefresh = true,
+      forceRefresh = false,
       focusFooter = false
     ) => {
       const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
@@ -2001,6 +2034,7 @@ export const App: React.FC = () => {
           highlightFloor: shouldFlash,
           forceRefresh,
           focusFooter,
+          resumeTab: effectiveFloor == null && !forceRefresh,
         });
       } else {
         openMessageTopic(summary, {
@@ -2008,6 +2042,7 @@ export const App: React.FC = () => {
           highlightFloor: shouldFlash,
           forceRefresh,
           focusFooter,
+          resumeTab: effectiveFloor == null && !forceRefresh,
         });
       }
     },
@@ -3798,6 +3833,20 @@ export const App: React.FC = () => {
     [preferences, systemPrefersDark]
   );
 
+  const handleSwitchNetworkMode = useCallback(
+    async (echRoutingMode: EchRoutingModePref) => {
+      updatePreferences({ ...preferencesRef.current, echRoutingMode });
+      markManualRetryIntent();
+    },
+    [updatePreferences]
+  );
+
+  const handleSwitchToSmartAutoAndBrowserAuth = useCallback(async () => {
+    updatePreferences({ ...preferencesRef.current, echRoutingMode: "smart_auto" });
+    setGlobalNotice("已切换至代理优先，正在打开浏览器授权…");
+    await handleBrowserOneClickAuth();
+  }, [updatePreferences, handleBrowserOneClickAuth]);
+
   const handleSelectAppIcon = useCallback(
     async (nextIconKey: string) => {
       const normalized = normalizeDesktopAppIcon(nextIconKey);
@@ -4512,8 +4561,10 @@ export const App: React.FC = () => {
           isMacos={platform === "macos"}
           statusMessage={authStatusHint}
           hasSavedAccounts={savedAccounts.length > 0}
+          echRoutingMode={preferences.echRoutingMode}
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
+          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenSavedAccounts={openAccountManagement}
           onGuestBrowse={(saved) => {
@@ -4643,18 +4694,41 @@ export const App: React.FC = () => {
               if (tab === "DISCOVER") setFeedCollapsed(false);
               if (tab === "MESSAGES" && !msgSummary) setFeedCollapsed(false);
               if (tab === "HOME" && !activeSummary) setFeedCollapsed(false);
-              if (preferences.keepOpenTopics && visibleTopic) {
-                const floor = openFloors.current.get(visibleTopic.id);
-                if (floor) {
-                  if (currentTab === "MESSAGES" && isWideLayout) {
-                    setMessageResumeTop(tabViews.get(visibleTopic.id)?.scrollTop);
+              // LD-177: Preserve active reader scrollTop & anchor floor unconditionally on tab switch
+              // (regardless of `keepOpenTopics`), so leaving HOME for PROFILE/DISCOVER/MESSAGES and returning
+              // restores both the Home feed list scrollTop and the active topic reading viewport with zero jump.
+              if (visibleTopic) {
+                const floor =
+                  liveFloorByTopicRef.current.get(visibleTopic.id) ??
+                  openFloors.current.get(visibleTopic.id);
+                const savedTop =
+                  liveScrollTopByTopicRef.current.get(visibleTopic.id) ??
+                  tabViews.get(visibleTopic.id)?.scrollTop;
+                if (currentTab === "MESSAGES" && isWideLayout) {
+                  if (savedTop !== undefined) setMessageResumeTop(savedTop);
+                  if (floor) {
                     setMsgTargetFloor(floor);
                     setMsgTargetFloorHighlight(false);
-                  } else {
-                    setHomeResumeTop(tabViews.get(visibleTopic.id)?.scrollTop);
+                  }
+                } else {
+                  if (savedTop !== undefined) setHomeResumeTop(savedTop);
+                  if (floor) {
                     setTargetFloor(floor);
                     setTargetFloorHighlight(false);
                   }
+                }
+              }
+              if (tab === "HOME" && activeSummary) {
+                const homeSavedTop =
+                  liveScrollTopByTopicRef.current.get(activeSummary.id) ??
+                  tabViews.get(activeSummary.id)?.scrollTop;
+                const homeFloor =
+                  liveFloorByTopicRef.current.get(activeSummary.id) ??
+                  openFloors.current.get(activeSummary.id);
+                if (homeSavedTop !== undefined) setHomeResumeTop(homeSavedTop);
+                if (homeFloor) {
+                  setTargetFloor(homeFloor);
+                  setTargetFloorHighlight(false);
                 }
               }
               setCurrentTab(tab);
@@ -4738,7 +4812,7 @@ export const App: React.FC = () => {
                     return;
                   }
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, floor, true, false, { newTab: opts?.newTab });
+                  openTopicById(tid, title, floor, Boolean(floor && floor > 0), false, { newTab: opts?.newTab });
                 }}
                 onOpenWorkbench={(section, opts) => {
                   setProfileWorkbench(section);
@@ -4893,6 +4967,8 @@ export const App: React.FC = () => {
                   ) : currentTab === "MESSAGES" ? (
                     <MessagesView
                       key={currentUser?.username ?? "guest"}
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
                       isAuthorized={isAuthorized}
                       isDark={isDark}
                       currentUser={currentUser}
@@ -4920,7 +4996,7 @@ export const App: React.FC = () => {
                           return;
                         }
                         setMsgReaderHistory([]);
-                        openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
+                        openMessageTopicById(tid, title, postNum, Boolean(postNum && postNum > 0), Boolean(opts?.focusFooter));
                       }}
                       onInspectUser={(uname) => setInspectedUsername(uname)}
                       onInspectBadge={(b) => setInspectedBadge(b)}
@@ -5006,7 +5082,10 @@ export const App: React.FC = () => {
                     <HomeFeedPane
                       networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                         onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
                       scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
+                      savedScrollTopRef={homeFeedScrollTopRef}
                       showHomeMotto={preferences.showHomeMotto}
                       topics={topics}
                       categories={categories}
@@ -5184,6 +5263,8 @@ export const App: React.FC = () => {
                       <>
                     {renderOpenTopics(activeRightSummary?.id, true)}
                     <TopicReaderPane
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
                       winCaptionInset={winReaderNeedsInset}
                       isWideReader={isWideLayout}
                       readerFontFamily={preferences.readerFontFamily}
@@ -5205,7 +5286,7 @@ export const App: React.FC = () => {
                         preferences.themeStyle !== "lightweight"
                       }
                       compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
-                      onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
+                      onViewportFloor={rememberOpenFloor}
                       onViewportScroll={rememberTabScroll}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
                       pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
@@ -5350,6 +5431,8 @@ export const App: React.FC = () => {
             ) : currentTab === "MESSAGES" ? (
               <MessagesView
                 key={currentUser?.username ?? "guest"}
+                echRoutingMode={preferences.echRoutingMode}
+                onSwitchNetworkMode={handleSwitchNetworkMode}
                 isAuthorized={isAuthorized}
                 isDark={isDark}
                 currentUser={currentUser}
@@ -5377,7 +5460,7 @@ export const App: React.FC = () => {
                     return;
                   }
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
+                  openTopicById(tid, title, postNum, Boolean(postNum && postNum > 0), Boolean(opts?.focusFooter));
                 }}
                 onInspectUser={(uname) => setInspectedUsername(uname)}
                 onInspectBadge={(b) => setInspectedBadge(b)}
@@ -5452,6 +5535,7 @@ export const App: React.FC = () => {
             ) : (
               <HomeFeedPane
                 scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
+                savedScrollTopRef={homeFeedScrollTopRef}
                 openTopicBar={renderOpenTopics()}
                 showHomeMotto={preferences.showHomeMotto}
                 topics={topics}
@@ -5473,6 +5557,8 @@ export const App: React.FC = () => {
                 errorMessage={feedError}
                 networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                   onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
+                echRoutingMode={preferences.echRoutingMode}
+                onSwitchNetworkMode={handleSwitchNetworkMode}
                 errorIsChallenge429={feedErrorIsChallenge429}
                 retryAt={feedRetryAt}
                 loadMoreError={loadMoreError}
@@ -5538,6 +5624,8 @@ export const App: React.FC = () => {
               >
                 {renderOpenTopics(activeSummary.id, true)}
                 <TopicReaderPane
+                  echRoutingMode={preferences.echRoutingMode}
+                  onSwitchNetworkMode={handleSwitchNetworkMode}
                   winCaptionInset={!hasOpenTopicBar}
                   isWideReader={false}
                   readerFontFamily={preferences.readerFontFamily}
@@ -5559,7 +5647,7 @@ export const App: React.FC = () => {
                     preferences.themeStyle !== "lightweight"
                   }
                   compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
-                  onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
+                  onViewportFloor={rememberOpenFloor}
                   onViewportScroll={rememberTabScroll}
                   resumeScrollTop={homeResumeTop}
                   pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
@@ -5830,8 +5918,10 @@ export const App: React.FC = () => {
           subtitle={guestPrompt.subtitle}
           dismissLabel={isAuthorized ? "稍后再说" : undefined}
           hasSavedAccounts={savedAccounts.length > 0}
+          echRoutingMode={preferences.echRoutingMode}
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
+          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenSavedAccounts={savedAccounts.length > 0 ? openAccountManagement : undefined}
           onDismiss={() => {guestTarget.current=undefined; setGuestPrompt(null);}}
@@ -5847,9 +5937,11 @@ export const App: React.FC = () => {
           savedAccounts={savedAccounts}
           statusHint={authStatusHint}
           initialAdding={authModalStartAdding}
+          echRoutingMode={preferences.echRoutingMode}
           onWebLogin={handlePrimaryWebLogin}
           onAddAccountWebLogin={handleAddAccountWebLogin}
           onBrowserOneClick={handleBrowserOneClickAuth}
+          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenQrGenerate={
             isAuthorized
@@ -6139,6 +6231,12 @@ export const App: React.FC = () => {
           key={`${enhancedTopic.topicId}:${enhancedTopic.nonce}`}
           topicId={enhancedTopic.topicId}
           initialPostNumber={enhancedTopic.targetPostNumber ?? null}
+          rememberedFloor={
+            preferences.rememberReadingFloor !== false
+              ? (positions.get(enhancedTopic.topicId) ?? null)
+              : null
+          }
+          onViewportFloor={rememberOpenFloor}
           fallbackTitle={enhancedTopic.title}
           currentUser={currentUser}
           isAuthorized={isAuthorized}
@@ -6175,7 +6273,7 @@ export const App: React.FC = () => {
           className="fixed inset-0 z-50 flex flex-col items-center justify-center"
           style={{ backgroundColor: "color-mix(in srgb, var(--canvas) 92%, transparent)" }}
         >
-          <MascotIllustration pose="waiting" sizePx={64} className="mb-3" />
+          <MascotIllustration pose="waiting" sizePx={64} className="mb-3 lindo-mascot-sway" />
           <span className="text-[13.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
             {switchingBusy ? "切换中" : "登录中"}
           </span>

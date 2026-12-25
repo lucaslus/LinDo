@@ -2,7 +2,12 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerModal } from "../components/ComposerModal";
-import { deleteCloudDraft, fetchSingleCloudDraft, saveCloudDraft } from "../lib/drafts/api";
+import {
+  clearAllCloudDraftDiscardTombstones,
+  deleteCloudDraft,
+  fetchSingleCloudDraft,
+  saveCloudDraft,
+} from "../lib/drafts/api";
 import { deleteLocalDraftInRust, saveLocalDraftInRust } from "../lib/bootstrap";
 import { publishReply } from "../lib/posts/api";
 import { searchUsersForMention } from "../lib/search/api";
@@ -43,6 +48,7 @@ function serverReply(raw: string, floor = 2): CloudDraftItem {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
+  clearAllCloudDraftDiscardTombstones();
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   local = undefined; remote = null; sequence = 4;
   vi.mocked(fetchSingleCloudDraft).mockImplementation(async () => ({ draft: remote, sequence }));
@@ -106,17 +112,17 @@ it("inserts the selected mention at the active token and discards a dismissed se
   }
 });
 
-it("keeps the submitted text locally and only confirms cloud sync for the current edit", async () => {
+it("keeps the submitted text locally and shows seamless status copy without exposing storage internals", async () => {
   await open();
   await typeField(body(), "已经同步过的第一份回复内容。");
   await tick(3000);
-  expect(host.textContent).toContain("草稿已同步至云端与本地");
+  expect(host.textContent).toContain("草稿已自动保存");
+  expect(host.textContent).not.toContain("草稿已同步至云端与本地");
 
   const updated = "这一份更新后的回复需要保留，收不到回执也不能自动重发。";
   vi.mocked(saveCloudDraft).mockRejectedValueOnce(new Error("HTTP 429"));
   vi.mocked(publishReply).mockRejectedValueOnce(new Error("未收到完整的回复回执，请先查看话题，确认后再决定是否重发"));
   await typeField(body(), updated);
-  expect(host.textContent).not.toContain("草稿已同步至云端与本地");
   const send = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!;
   await act(async () => { send.click(); send.click(); });
   expect(publishReply).toHaveBeenCalledTimes(1);
@@ -128,6 +134,28 @@ it("keeps the submitted text locally and only confirms cloud sync for the curren
   expect(host.textContent).toContain("草稿已自动保存");
   expect(host.textContent).not.toContain("草稿已同步至云端与本地");
   expect(deleteLocalDraftInRust).not.toHaveBeenCalled();
+  expect(publishReply).toHaveBeenCalledTimes(1);
+});
+
+it("auto-merges strict local continuation silently and keeps the remote-version banner non-blocking for publish", async () => {
+  // 1) Local is a strict continuation of remote -> zero conflict bar
+  remote = serverReply("这是前缀草稿");
+  local = { key: "reply_42", action: "REPLY", raw: "这是前缀草稿，我又继续补充了两句", title: "", tags: [], sequence: 0, updatedAt: 5, replyToPostNumber: 2 };
+  await open();
+  expect(host.textContent).not.toContain("其他设备有更新的草稿版本");
+  expect(body().value).toBe("这是前缀草稿，我又继续补充了两句");
+  await act(async () => root.render(null));
+
+  // 2) Truly diverged remote revision shows light non-blocking banner; clicking Send still publishes directly!
+  sequence = 9;
+  remote = serverReply("另一台设备写的不同内容");
+  local = { key: "reply_42", action: "REPLY", raw: "本机正在写的新回复内容", title: "", tags: [], sequence: 3, updatedAt: 5, replyToPostNumber: 2 };
+  vi.mocked(publishReply).mockResolvedValueOnce({ id: 501, postNumber: 6 } as any);
+  await open();
+  expect(host.textContent).toContain("其他设备有更新的草稿版本");
+  const send = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!;
+  expect(send.disabled).toBe(false);
+  await act(async () => { send.click(); });
   expect(publishReply).toHaveBeenCalledTimes(1);
 });
 
@@ -175,7 +203,7 @@ it.each([100, 500, 3000])("clears a reply after %i ms without asking to save it,
   expect(body().value).toBe("");
 });
 
-it("waits for the revision of an in-flight save before navigation and deletion", async () => {
+it("closes immediately without spinning Send while detached cleanup waits for an in-flight save and deletes it", async () => {
   let release!: () => void;
   vi.mocked(saveCloudDraft).mockImplementationOnce(async ({ data }) => {
     await new Promise<void>(resolve => { release = resolve; });
@@ -185,21 +213,55 @@ it("waits for the revision of an in-flight save before navigation and deletion",
   await typeField(body(), "");
   const navigate = vi.fn();
   await act(async () => exitGuard.current!(navigate));
-  expect(navigate).not.toHaveBeenCalled();
-  await act(async () => release());
+  // Plan A: instant close (0ms) and Send button must NEVER show "提交中" while closing/discarding!
+  expect(host.querySelector('button[aria-label="提交中"]')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(navigate).toHaveBeenCalledTimes(1);
+  expect(local).toBeUndefined();
+  // Unmount composer just like App does on close, then release the in-flight cloud save.
+  await act(async () => root.render(null));
+  await act(async () => { release(); await Promise.resolve(); await Promise.resolve(); });
   expect(deleteCloudDraft).toHaveBeenCalledExactlyOnceWith("topic_42", 5, true);
-  expect(navigate).toHaveBeenCalledTimes(1); expect(local).toBeUndefined(); expect(remote).toBeNull();
+  expect(remote).toBeNull();
 });
 
-it("a late lookup cannot reinsert old text after clearing a restored draft", async () => {
+it("closes immediately on slow cloud delete without spinning Send button", async () => {
+  let releaseDelete!: () => void;
+  remote = serverReply("之前同步过的草稿");
+  vi.mocked(deleteCloudDraft).mockImplementationOnce(async (_, version) => {
+    await new Promise<void>(resolve => { releaseDelete = resolve; });
+    if (version === sequence) remote = null;
+  });
+  await open();
+  expect(body().value).toBe("之前同步过的草稿");
+  await typeField(body(), "");
+  await close();
+  expect(host.querySelector('button[aria-label="提交中"]')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(local).toBeUndefined();
+  expect(deleteCloudDraft).toHaveBeenCalledExactlyOnceWith("topic_42", sequence, true);
+  // Even if user reopens before the slow cloud DELETE finishes, tombstone prevents resurrecting stale text.
+  await act(async () => root.render(null));
+  await open();
+  expect(body().value).toBe("");
+  await act(async () => { releaseDelete(); await Promise.resolve(); });
+  expect(remote).toBeNull();
+});
+
+it("a late lookup cannot block close or reinsert old text after clearing a restored draft", async () => {
   let resolve!: (item: {draft: CloudDraftItem | null; sequence: number}) => void;
   vi.mocked(fetchSingleCloudDraft).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   remote = serverReply("上次保存的草稿");
   local = { key: "reply_42_2", action: "REPLY", raw: remote.raw, title: "", tags: [], sequence, updatedAt: 1, replyToPostNumber: 2 };
   await open(); await typeField(body(), ""); await close();
-  expect(onClose).not.toHaveBeenCalled();
-  await act(async () => resolve({ draft: remote, sequence }));
-  expect(onClose).toHaveBeenCalledTimes(1); expect(local).toBeUndefined(); expect(remote).toBeNull();
+  expect(host.querySelector('button[aria-label="提交中"]')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(local).toBeUndefined();
+  await act(async () => root.render(null));
+  await act(async () => { resolve({ draft: remote, sequence }); await Promise.resolve(); await Promise.resolve(); });
+  expect(fetchSingleCloudDraft).toHaveBeenCalledTimes(1);
+  expect(deleteCloudDraft).toHaveBeenCalledExactlyOnceWith("topic_42", sequence, true);
+  expect(remote).toBeNull();
 });
 
 it("preserves another floor's cloud draft and silently saves a new topic with only a title on close", async () => {
@@ -215,29 +277,49 @@ it("preserves another floor's cloud draft and silently saves a new topic with on
   expect(local?.title).toBe("保留这个标题"); expect(local?.raw).toBe("");
 });
 
-it("shows a retry only when the known cloud draft cannot be cleared", async () => {
+it("closes immediately when cloud deletion fails offline, suppresses resurrection on reopen, and retries cleanup silently", async () => {
   remote = serverReply("已经同步的草稿");
   vi.mocked(deleteCloudDraft).mockRejectedValueOnce(new Error("offline"));
   await open(); expect(body().value).toBe(remote.raw);
   await typeField(body(), ""); await close();
-  expect(onClose).not.toHaveBeenCalled();
-  const failure = document.querySelector<HTMLDialogElement>('dialog[aria-label="云端草稿未清除"]')!;
-  expect(failure.textContent).toContain("云端草稿未清除");
-  await act(async () => [...failure.querySelectorAll("button")].find(b => b.textContent === "重试")!.click());
-  expect(onClose).toHaveBeenCalledTimes(1); expect(remote).toBeNull();
+  expect(host.querySelector('button[aria-label="提交中"]')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('dialog[aria-label="云端草稿未清除"]')).toBeNull();
+  // Cloud draft still exists because initial DELETE failed offline
+  expect(remote?.raw).toBe("已经同步的草稿");
+  // Reopen: tombstone suppresses old cloud copy and silently retries DELETE in background
+  await act(async () => root.render(null));
+  await open();
+  expect(body().value).toBe("");
+  expect(deleteCloudDraft).toHaveBeenCalledTimes(2);
+  expect(remote).toBeNull();
 });
 
-it("matches the restored draft again if the opening lookup failed", async () => {
+it("lifts the discard tombstone when another device saves a genuinely newer cloud revision", async () => {
+  remote = serverReply("旧设备放弃的草稿");
+  vi.mocked(deleteCloudDraft).mockRejectedValueOnce(new Error("offline"));
+  await open();
+  await typeField(body(), ""); await close();
+  await act(async () => root.render(null));
+  // Simulate another device advancing the cloud draft to sequence + 1
+  sequence += 1;
+  remote = serverReply("另一台设备新写的回复");
+  await open();
+  expect(body().value).toBe("另一台设备新写的回复");
+});
+
+it("matches the restored draft again in the background if the opening lookup failed", async () => {
   remote = serverReply("已保存的回复");
   local = { key: "reply_42", action: "REPLY", raw: remote.raw, title: "", tags: [], sequence, updatedAt: 5, replyToPostNumber: 2 };
   vi.mocked(fetchSingleCloudDraft).mockRejectedValueOnce(new Error("offline"));
   await open(); await typeField(body(), ""); await close();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(fetchSingleCloudDraft).toHaveBeenCalledTimes(2);
   expect(deleteCloudDraft).toHaveBeenCalledExactlyOnceWith("topic_42", sequence, true);
   expect(onClose).toHaveBeenCalledTimes(1); expect(local).toBeUndefined(); expect(remote).toBeNull();
 });
 
-it("does not autosave discarded text while a failed cloud deletion awaits a choice", async () => {
+it("explicit discard closes immediately without spinning Send or autosaving discarded text", async () => {
   remote = serverReply("已同步的草稿");
   vi.mocked(deleteCloudDraft).mockRejectedValueOnce(new Error("offline"));
   await open(); await typeField(body(), "已经放弃的修改"); await tick(500);
@@ -246,12 +328,13 @@ it("does not autosave discarded text while a failed cloud deletion awaits a choi
   expect(discard.textContent).toContain("放弃当前草稿？");
   const confirmDiscard = [...discard.querySelectorAll("button")].filter(b => b.textContent?.trim() === "放弃草稿").pop()!;
   await act(async () => confirmDiscard.click());
-  const failure = document.querySelector<HTMLDialogElement>('dialog[aria-label="云端草稿未清除"]')!;
-  expect(failure.textContent).toContain("云端草稿未清除");
+  expect(host.querySelector('button[aria-label="提交中"]')).toBeNull();
+  expect(document.querySelector('dialog[aria-label="云端草稿未清除"]')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(local).toBeUndefined();
+  await act(async () => root.render(null));
   await tick(3000);
   expect(local).toBeUndefined(); expect(saveCloudDraft).not.toHaveBeenCalled();
-  await act(async () => [...failure.querySelectorAll("button")].find(b => b.textContent === "直接退出")!.click());
-  expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 it("just opening and closing a blank composer leaves local and remote storage untouched", async () => {

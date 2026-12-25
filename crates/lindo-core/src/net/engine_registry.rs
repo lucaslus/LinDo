@@ -276,6 +276,7 @@ pub(crate) struct ScopeEngines {
     pub(super) api_bucket: Mutex<AdaptiveTokenBucketState>,
     pub(super) media_bucket: Mutex<AdaptiveTokenBucketState>,
     pub(crate) forum_unread: Mutex<ForumUnreadState>,
+    pub(super) session_auth: Mutex<crate::domains::session_auth::SessionAuthStateMachine>,
     pub(super) net: Mutex<UnifiedNetEngineState>,
 }
 
@@ -330,6 +331,7 @@ impl ScopeEngines {
             api_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.5, 2.0, 6.0, now_ms)),
             media_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.8, 2.5, 3.0, now_ms)),
             forum_unread: Mutex::new(ForumUnreadState::default()),
+            session_auth: Mutex::new(crate::domains::session_auth::SessionAuthStateMachine::default()),
             net: Mutex::new(if canonical {
                 UnifiedNetEngineState::with_screentrack(canonical_screentrack())
             } else {

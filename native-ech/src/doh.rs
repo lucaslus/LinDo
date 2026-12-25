@@ -42,6 +42,14 @@ pub const ECH_CACHE_MAX_STALE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Minimum spacing between background ECH bootstrap refresh attempts, so a DoH outage while
 /// serving stale data does not turn every forum request into a fresh DoH fan-out.
 const ECH_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
+/// Minimum fresh cache TTL for TLS-verified Cloudflare-zone tunnel hosts (e.g.
+/// `challenges.cloudflare.com`, whose authoritative DNS TTL is often ~60s). Failed tunnels
+/// still rotate/evict immediately via `rotate_host_cache_ip`, and `network_gen` bumps flush it.
+const HOST_CACHE_CF_MIN_TTL_SECS: u32 = 300;
+/// Stale-while-revalidate window for TLS-verified Cloudflare-zone tunnel hosts on the same
+/// `network_gen` so opening verification after an idle gap serves in 0ms while refreshing async.
+const HOST_CACHE_MAX_STALE: Duration = Duration::from_secs(30 * 60);
+const HOST_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
 /// Cache lifetime for a Cloudflare-zone tunnel answer whose plain-SNI TLS probes all failed.
 /// Re-probing every 15 s fired six non-browser ClientHellos at the very endpoint the WebView's
 /// Turnstile was trying to reach; failed tunnels still rotate/evict via `rotate_host_cache_ip`.
@@ -123,6 +131,27 @@ struct HostCacheEntry {
     ips: Vec<Ipv4Addr>,
     network_gen: u64,
     expires_at: Instant,
+    stale_until: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostCacheUse {
+    Fresh,
+    Stale,
+    Unusable,
+}
+
+fn classify_host_cache(entry: &HostCacheEntry, cur_gen: u64, now: Instant) -> HostCacheUse {
+    if entry.network_gen != cur_gen {
+        return HostCacheUse::Unusable;
+    }
+    if now < entry.expires_at {
+        HostCacheUse::Fresh
+    } else if !entry.ips.is_empty() && now < entry.stale_until {
+        HostCacheUse::Stale
+    } else {
+        HostCacheUse::Unusable
+    }
 }
 
 struct BootstrapFailure {
@@ -148,6 +177,8 @@ pub struct DohResolver {
     degraded_ips: Mutex<HashMap<Ipv4Addr, Instant>>,
     /// Single-flight guard + throttle for stale-while-revalidate refreshes of `ech_cache`.
     background_refresh: Mutex<BackgroundRefreshState>,
+    /// Per-host single-flight guard + throttle for SWR refreshes of `host_cache`.
+    host_bg_refresh: Mutex<HashMap<String, BackgroundRefreshState>>,
 }
 
 #[derive(Default)]
@@ -209,6 +240,7 @@ impl DohResolver {
             avoid_sticky_ip: Mutex::new(None),
             degraded_ips: Mutex::new(HashMap::new()),
             background_refresh: Mutex::new(BackgroundRefreshState::default()),
+            host_bg_refresh: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -707,10 +739,10 @@ impl DohResolver {
         }
     }
 
-    /// Clean DoH `A` + `HTTPS ipv4hint` resolution with per-host single-flight coalescing and
-    /// concurrent fast-TLS/TCP candidate ordering for transparent pass-through hosts
-    /// (such as `challenges.cloudflare.com`, never MITM'd).
-    pub async fn resolve_clean_a(&self, host: &str) -> Result<Vec<Ipv4Addr>, String> {
+    /// Clean DoH `A` + `HTTPS ipv4hint` resolution with per-host single-flight coalescing,
+    /// stale-while-revalidate for verified Cloudflare-zone hosts, and concurrent fast-TLS/TCP
+    /// candidate ordering for transparent pass-through hosts (such as `challenges.cloudflare.com`).
+    pub async fn resolve_clean_a(self: &Arc<Self>, host: &str) -> Result<Vec<Ipv4Addr>, String> {
         let clean = crate::ca::normalize_host(host);
         if clean.is_empty() {
             return Err("empty host".to_string());
@@ -724,16 +756,26 @@ impl DohResolver {
             return Ok(vec![ip]);
         }
         let cur_gen = net_bind::network_gen();
-        {
+        let stale_hit = {
+            let now = Instant::now();
             let guard = self.host_cache.lock();
-            if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen && Instant::now() < entry.expires_at {
-                    if !entry.ips.is_empty() {
-                        return Ok(entry.ips.clone());
+            match guard.get(&clean) {
+                Some(entry) => match classify_host_cache(entry, cur_gen, now) {
+                    HostCacheUse::Fresh => {
+                        if !entry.ips.is_empty() {
+                            return Ok(entry.ips.clone());
+                        }
+                        return Err(format!("dns_nxdomain (cached): {clean}"));
                     }
-                    return Err(format!("dns_nxdomain (cached): {clean}"));
-                }
+                    HostCacheUse::Stale => Some(entry.ips.clone()),
+                    HostCacheUse::Unusable => None,
+                },
+                None => None,
             }
+        };
+        if let Some(ips) = stale_hit {
+            self.spawn_host_background_refresh(clean, cur_gen);
+            return Ok(ips);
         }
 
         // Single-flight coalescing prevents Turnstile opening 2–6 simultaneous CONNECT tunnels
@@ -744,9 +786,10 @@ impl DohResolver {
             return Err("network changed while waiting for address resolution".into());
         }
         {
+            let now = Instant::now();
             let guard = self.host_cache.lock();
             if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen && Instant::now() < entry.expires_at {
+                if classify_host_cache(entry, cur_gen, now) != HostCacheUse::Unusable {
                     if !entry.ips.is_empty() {
                         return Ok(entry.ips.clone());
                     }
@@ -754,11 +797,70 @@ impl DohResolver {
                 }
             }
         }
+        self.resolve_clean_a_uncached(&clean, cur_gen).await
+    }
 
-        let cf_zone = is_cloudflare_zone_host(&clean);
+    fn spawn_host_background_refresh(self: &Arc<Self>, clean_host: String, cur_gen: u64) {
+        {
+            let mut map = self.host_bg_refresh.lock();
+            if map.len() > 32 {
+                map.retain(|_, s| {
+                    s.in_flight
+                        || s.last_started
+                            .is_some_and(|at| at.elapsed() < HOST_BACKGROUND_REFRESH_MIN_INTERVAL)
+                });
+            }
+            let state = map.entry(clean_host.clone()).or_default();
+            if state.in_flight
+                || state
+                    .last_started
+                    .is_some_and(|at| at.elapsed() < HOST_BACKGROUND_REFRESH_MIN_INTERVAL)
+            {
+                return;
+            }
+            state.in_flight = true;
+            state.last_started = Some(Instant::now());
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            if let Some(s) = self.host_bg_refresh.lock().get_mut(&clean_host) {
+                s.in_flight = false;
+            }
+            return;
+        };
+        let this = Arc::clone(self);
+        rt.spawn(async move {
+            struct HostRefreshReset(Arc<DohResolver>, String);
+            impl Drop for HostRefreshReset {
+                fn drop(&mut self) {
+                    if let Some(s) = self.0.host_bg_refresh.lock().get_mut(&self.1) {
+                        s.in_flight = false;
+                    }
+                }
+            }
+            let _reset = HostRefreshReset(Arc::clone(&this), clean_host.clone());
+            let flight_lock = this.host_flight_lock(&clean_host);
+            let _flight_guard = flight_lock.lock().await;
+            if net_bind::network_gen() != cur_gen {
+                return;
+            }
+            let still_stale = this.host_cache.lock().get(&clean_host).is_some_and(|entry| {
+                classify_host_cache(entry, cur_gen, Instant::now()) == HostCacheUse::Stale
+            });
+            if still_stale {
+                let _ = this.resolve_clean_a_uncached(&clean_host, cur_gen).await;
+            }
+        });
+    }
+
+    async fn resolve_clean_a_uncached(
+        &self,
+        clean: &str,
+        cur_gen: u64,
+    ) -> Result<Vec<Ipv4Addr>, String> {
+        let cf_zone = is_cloudflare_zone_host(clean);
         let (a_res, https_res) = tokio::join!(
-            self.query_first(&clean, DnsGoal::Ipv4),
-            self.query_first(&clean, DnsGoal::AddressHints)
+            self.query_first(clean, DnsGoal::Ipv4),
+            self.query_first(clean, DnsGoal::AddressHints)
         );
         if a_res.is_err() && https_res.is_err() {
             let err_a = a_res.err().unwrap_or_default();
@@ -766,12 +868,14 @@ impl DohResolver {
             if err_a.contains("dns_nxdomain") && err_h.contains("dns_nxdomain") {
                 let mut cache = self.host_cache.lock();
                 if net_bind::network_gen() == cur_gen {
+                    let exp = Instant::now() + NXDOMAIN_HOST_CACHE_TTL;
                     cache.insert(
-                        clean.clone(),
+                        clean.to_string(),
                         HostCacheEntry {
                             ips: Vec::new(),
                             network_gen: cur_gen,
-                            expires_at: Instant::now() + NXDOMAIN_HOST_CACHE_TTL,
+                            expires_at: exp,
+                            stale_until: exp,
                         },
                     );
                 }
@@ -824,7 +928,7 @@ impl DohResolver {
         // 2 IPs in `104.16.x.x`; triggering supplemental queries on `all_share_same_prefix16`
         // previously stalled Turnstile for 5–11s waiting on blocked foreign DoH upstreams.
         if cf_zone && candidates.len() < 2 {
-            let query = build_dns_query(&clean, QTYPE_A);
+            let query = build_dns_query(clean, QTYPE_A);
             let mut extra_set = JoinSet::new();
             for &upstream in DOH_UPSTREAMS.iter().skip(2) {
                 let connector = Arc::clone(&self.tls_connector);
@@ -861,34 +965,43 @@ impl DohResolver {
             return Err(format!("DoH A/HTTPS for {clean} yielded no clean public IPv4"));
         }
 
-        let (ordered, ttl) = if cf_zone {
+        let (ordered, ttl, allow_swr) = if cf_zone {
             let (verified_ips, verified_any) =
-                order_candidates_by_verified_tls(&self.tls_connector, &clean, &candidates, 443)
+                order_candidates_by_verified_tls(&self.tls_connector, clean, &candidates, 443)
                     .await;
             let cache_ttl = if verified_any {
-                Duration::from_secs(min_ttl_secs.clamp(60, 600) as u64)
+                Duration::from_secs(min_ttl_secs.clamp(HOST_CACHE_CF_MIN_TTL_SECS, 600) as u64)
             } else {
                 // Negative probe result: keep the TCP-ordered answer (per-host single-flight via
                 // `host_flight_lock`) instead of re-probing every 15 s; see the constant's docs.
                 UNVERIFIED_CF_HOST_CACHE_TTL
             };
-            (verified_ips, cache_ttl)
+            (verified_ips, cache_ttl, verified_any)
         } else {
             (
                 order_candidates_by_fast_tcp(&candidates, 443).await,
                 Duration::from_secs(min_ttl_secs.clamp(60, 600) as u64),
+                false,
             )
         };
         let mut cache = self.host_cache.lock();
         if net_bind::network_gen() != cur_gen {
             return Err("network changed during address resolution".into());
         }
+        let now = Instant::now();
+        let expires_at = now + ttl;
+        let stale_until = if allow_swr {
+            now + HOST_CACHE_MAX_STALE
+        } else {
+            expires_at
+        };
         cache.insert(
-            clean,
+            clean.to_string(),
             HostCacheEntry {
                 ips: ordered.clone(),
                 network_gen: cur_gen,
-                expires_at: Instant::now() + ttl,
+                expires_at,
+                stale_until,
             },
         );
         Ok(ordered)
@@ -898,12 +1011,15 @@ impl DohResolver {
     pub fn seed_host_cache_for_test(&self, host: &str, ips: Vec<Ipv4Addr>) {
         let clean = crate::ca::normalize_host(host);
         let cur_gen = net_bind::network_gen();
+        let now = Instant::now();
+        let exp = now + Duration::from_secs(300);
         self.host_cache.lock().insert(
             clean,
             HostCacheEntry {
                 ips,
                 network_gen: cur_gen,
-                expires_at: Instant::now() + Duration::from_secs(300),
+                expires_at: exp,
+                stale_until: now + HOST_CACHE_MAX_STALE,
             },
         );
     }
@@ -1400,9 +1516,9 @@ pub async fn order_socket_addrs_by_verified_tls(
                 winners.push(addr);
             }
             if grace_deadline.is_none() {
-                // Allow a short 400ms grace window so a second verified Cloudflare Anycast IP can
-                // also finish and stay in `host_cache` for instant failover if the primary degrades.
-                grace_deadline = Some(Instant::now() + Duration::from_millis(400));
+                // Allow a brief 120ms grace window so a same-RTT second verified Cloudflare Anycast
+                // IP can finish without stalling Turnstile on a slow asymmetric sibling IP.
+                grace_deadline = Some(Instant::now() + Duration::from_millis(120));
             }
             if winners.len() >= 2 && (winners.len() >= 3 || winners.len() >= probe_limit) {
                 break;
@@ -2071,6 +2187,41 @@ mod resolver_tests {
     #[test]
     fn unverified_cloudflare_probe_cache_outlives_old_15s_window() {
         assert!(UNVERIFIED_CF_HOST_CACHE_TTL >= Duration::from_secs(5 * 60));
+        assert!(HOST_CACHE_CF_MIN_TTL_SECS >= 300);
+    }
+
+    #[test]
+    fn host_cache_swr_serves_stale_on_same_network_and_excludes_nxdomain_or_network_change() {
+        let now = Instant::now();
+        let fresh = HostCacheEntry {
+            ips: vec![Ipv4Addr::new(104, 18, 94, 41)],
+            network_gen: 9,
+            expires_at: now + Duration::from_secs(60),
+            stale_until: now + HOST_CACHE_MAX_STALE,
+        };
+        assert_eq!(classify_host_cache(&fresh, 9, now), HostCacheUse::Fresh);
+        assert_eq!(
+            classify_host_cache(&fresh, 9, now + Duration::from_secs(61)),
+            HostCacheUse::Stale
+        );
+        assert_eq!(
+            classify_host_cache(&fresh, 9, now + HOST_CACHE_MAX_STALE + Duration::from_secs(1)),
+            HostCacheUse::Unusable
+        );
+        // Network generation change must immediately invalidate stale & fresh entries.
+        assert_eq!(classify_host_cache(&fresh, 10, now), HostCacheUse::Unusable);
+        // Negative NXDOMAIN cache (empty ips) must never serve stale past expires_at.
+        let nx = HostCacheEntry {
+            ips: Vec::new(),
+            network_gen: 9,
+            expires_at: now + Duration::from_secs(60),
+            stale_until: now + HOST_CACHE_MAX_STALE,
+        };
+        assert_eq!(classify_host_cache(&nx, 9, now), HostCacheUse::Fresh);
+        assert_eq!(
+            classify_host_cache(&nx, 9, now + Duration::from_secs(61)),
+            HostCacheUse::Unusable
+        );
     }
 
     #[test]

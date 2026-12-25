@@ -2237,7 +2237,7 @@ pub(crate) fn tunnel_requires_forum_egress(host: &str) -> bool {
 }
 
 async fn connect_tunnel_target(
-    doh: &DohResolver,
+    doh: &Arc<DohResolver>,
     host: &str,
     port: u16,
     listen_port: u16,

@@ -289,6 +289,10 @@ pub struct UserPreferences {
     pub floating_refresh_button: bool,
     #[serde(default)]
     pub vertical_floor_scrubber: bool,
+    #[serde(default = "default_true")]
+    pub quick_immersive_reader: bool,
+    #[serde(default)]
+    pub default_immersive_reader: bool,
     #[serde(default)]
     pub show_sidebar_toggle_button: bool,
     #[serde(default)]
@@ -496,6 +500,8 @@ impl Default for UserPreferences {
             reader_paper_mode: default_reader_paper_mode(),
             floating_refresh_button: false,
             vertical_floor_scrubber: false,
+            quick_immersive_reader: true,
+            default_immersive_reader: false,
             show_sidebar_toggle_button: false,
             show_top_header_toggle_button: false,
             floating_refresh_edge: default_floating_refresh_edge(),
@@ -577,6 +583,8 @@ pub struct PersistedState {
     pub preferences: UserPreferences,
     #[serde(default)]
     pub read_floors: HashMap<String, i32>,
+    #[serde(default)]
+    pub last_viewed_floors_by_owner: HashMap<String, String>,
     #[serde(default)]
     pub drafts: HashMap<String, LocalDraftRecord>,
     #[serde(default)]
@@ -1261,11 +1269,20 @@ mod tests {
     fn reading_position_is_independent_of_tabs_and_can_be_disabled() {
         let mut old: UserPreferences = serde_json::from_str("{}").unwrap();
         assert!(old.remember_reading_floor);
+        assert!(old.quick_immersive_reader);
+        assert!(!old.default_immersive_reader);
         assert!(!old.keep_open_topics);
         old.remember_reading_floor = false;
+        old.quick_immersive_reader = false;
+        old.default_immersive_reader = true;
         let serialized = serde_json::to_value(&old).unwrap();
         assert_eq!(serialized["rememberReadingFloor"], false);
-        assert!(!serde_json::from_value::<UserPreferences>(serialized).unwrap().remember_reading_floor);
+        assert_eq!(serialized["quickImmersiveReader"], false);
+        assert_eq!(serialized["defaultImmersiveReader"], true);
+        let decoded = serde_json::from_value::<UserPreferences>(serialized).unwrap();
+        assert!(!decoded.remember_reading_floor);
+        assert!(!decoded.quick_immersive_reader);
+        assert!(decoded.default_immersive_reader);
     }
 
     #[test]

@@ -268,6 +268,139 @@ class ComposerAndSafetyTest {
         }
     }
 
+    @Test fun detachedCloseClearedDraftReturnsImmediatelyWaitsForInFlightSaveAndDeletesCloud() = runTest {
+        val account = owner()
+        val empty = ComposerDraft(account, "topic_18", ComposerAction.REPLY, topicId = 18, replyToPostNumber = 2)
+        val session = ComposerDraftSession(empty)
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val deletedDone = CompletableDeferred<String>()
+        var serverRaw: String? = null
+        var version = 2
+        withTransport({ url, method, _ -> when (method) {
+            "POST" -> {
+                writing.complete(Unit); release.await()
+                serverRaw = "刚写完又删掉的正文"
+                version++
+                200 to """{"draft_sequence":$version}"""
+            }
+            "DELETE" -> {
+                val seq = url.substringAfter("sequence=")
+                if (seq == version.toString()) serverRaw = null
+                deletedDone.complete(seq)
+                200 to """{"success":true}"""
+            }
+            else -> 200 to buildJsonObject {
+                put("draft_sequence", version)
+                put("draft", serverRaw?.let { buildJsonObject { put("reply", it); put("replyToPostNumber", 2) } } ?: JsonNull)
+            }.toString()
+        } }) {
+            session.prepareWithRemote()
+            session.update(empty.copy(raw = "刚写完又删掉的正文"))
+            val saving = async { session.sync() }
+            writing.await()
+            session.update(empty.copy(raw = ""))
+            // Plan A: detached close returns synchronously without waiting for in-flight POST or DELETE.
+            session.closeClearedDraftDetached()
+            assertNull(LocalComposerDrafts.get(account, empty.key))
+            release.complete(Unit)
+            saving.await()
+            // Finishing sync must NEVER resurrect the local draft after detached close!
+            assertNull(LocalComposerDrafts.get(account, empty.key))
+            val deletedSeq = withContext(Dispatchers.Default) {
+                withTimeout(5_000L) { deletedDone.await() }
+            }
+            assertEquals("3", deletedSeq)
+            assertNull(serverRaw)
+        }
+    }
+
+    @Test fun detachedDiscardSuppressesStaleCloudDraftOnReopenAndLiftsOnNewerRevision() = runTest {
+        val account = owner()
+        val empty = ComposerDraft(account, "topic_19", ComposerAction.REPLY, topicId = 19, replyToPostNumber = 4)
+        var serverRaw: String? = "已同步的旧草稿"
+        var version = 5
+        var failFirstDelete = true
+        val retryDeleted = CompletableDeferred<Unit>()
+        withTransport({ url, method, _ -> when (method) {
+            "DELETE" -> {
+                if (failFirstDelete) {
+                    failFirstDelete = false
+                    null // simulate offline failure on initial detached delete
+                } else {
+                    if (url.substringAfter("sequence=") == version.toString()) serverRaw = null
+                    retryDeleted.complete(Unit)
+                    200 to """{"success":true}"""
+                }
+            }
+            else -> 200 to buildJsonObject {
+                put("draft_sequence", version)
+                put("draft", serverRaw?.let { buildJsonObject { put("reply", it); put("replyToPostNumber", 4) } } ?: JsonNull)
+            }.toString()
+        } }) {
+            val first = ComposerDraftSession(empty)
+            assertNull(first.prepareWithRemote())
+            assertEquals("已同步的旧草稿", first.current.raw)
+            first.discardDetached()
+            assertNull(LocalComposerDrafts.get(account, empty.key))
+            // Reopen while server still holds seq=5 -> tombstone suppresses resurrection and retries DELETE silently!
+            val reopened = ComposerDraftSession(empty)
+            assertNull(reopened.prepareWithRemote())
+            assertTrue(reopened.current.raw.isBlank())
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) { retryDeleted.await() }
+            }
+            assertNull(serverRaw)
+            // If another device saves a genuinely newer revision (seq=6 > 5) after an offline discard, lift tombstone.
+            LocalComposerDrafts.markCloudDiscarded(account, empty.key, knownSeq = 5, replyToPostNumber = 4)
+            version = 6
+            serverRaw = "另一设备的新回复"
+            val newerSession = ComposerDraftSession(empty)
+            assertNull(newerSession.prepareWithRemote())
+            assertEquals("另一设备的新回复", newerSession.current.raw)
+        }
+    }
+
+    @Test fun strictLocalContinuationAutoMergesSilentlyAndDraftsBoxHidesTombstonedCloudDraft() = runTest {
+        val account = owner()
+        val localDraft = ComposerDraft(
+            owner = account,
+            key = "topic_21",
+            action = ComposerAction.REPLY,
+            raw = "前缀草稿内容，我在本机继续写完了后面一段",
+            topicId = 21,
+            replyToPostNumber = 2
+        )
+        LocalComposerDrafts.save(localDraft)
+        withTransport({ _, method, _ ->
+            assertEquals("GET", method)
+            200 to """{"draft_sequence":7,"draft":{"reply":"前缀草稿内容","replyToPostNumber":2}}"""
+        }) {
+            val session = ComposerDraftSession(localDraft)
+            assertNull(session.prepareWithRemote(), "Strict local continuation must auto-merge without surfacing a conflict")
+            assertEquals("前缀草稿内容，我在本机继续写完了后面一段", session.current.raw)
+            assertEquals(7, session.savedSequence)
+        }
+        LocalComposerDrafts.markCloudDiscarded(account, "topic_22", knownSeq = 9, replyToPostNumber = 3)
+        val merged = do_.linux.lindo.ui.mergeCloudAndLocalDraftLists(
+            owner = account,
+            cloud = listOf(
+                do_.linux.lindo.core.discourse.CloudDraftItem(
+                    draftKey = "topic_22",
+                    sequence = 9,
+                    title = "旧草稿",
+                    excerpt = "已放弃",
+                    topicId = 22,
+                    replyToPostNumber = 3,
+                    createdAtText = "1m",
+                    raw = "已放弃"
+                )
+            ),
+            local = emptyList()
+        )
+        assertTrue(merged.isEmpty(), "Tombstoned discarded cloud drafts must not flicker back in Drafts Box")
+    }
+
     @Test fun postingKeepsIndentationAndExplainsServerRejection() = runTest {
         val raw = "    indented code\n"
         withTransport({ _, _, form -> assertEquals(raw, form?.get("raw")); 422 to """{"errors":["本版块需要一个标签"]}""" }) {

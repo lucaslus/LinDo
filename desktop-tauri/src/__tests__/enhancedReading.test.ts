@@ -964,13 +964,10 @@ describe("Desktop enhanced reading integration", () => {
     expect(document.body.querySelector('[data-enhanced-reading-modal="true"]')).toBeNull();
 
     await click(findRailBtn("我的"));
-    const customToggle =
-      Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
-        button.textContent?.includes("佬友定制")
-      ) ?? null;
-    if (customToggle) {
-      await click(customToggle);
-    }
+    const readingGroupToggle =
+      host.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-reading"]') ?? null;
+    expect(readingGroupToggle).toBeTruthy();
+    await click(readingGroupToggle);
 
     const enhancedSwitch =
       Array.from(host.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).find(

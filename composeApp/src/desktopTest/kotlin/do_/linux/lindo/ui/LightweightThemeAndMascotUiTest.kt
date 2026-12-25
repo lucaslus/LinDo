@@ -158,6 +158,13 @@ class LightweightThemeAndMascotUiTest {
                     )
                 }
             }
+            // LD-193: all 5 canonical groups start collapsed; expand 外观与主题 to verify lightweight linkage
+            for (groupKey in listOf("appearance", "reading", "navigation", "account", "network")) {
+                onNodeWithTag("settings_group_$groupKey").assertExists()
+            }
+            onAllNodesWithText("轻量主题下已关闭").assertCountEquals(0)
+            onNodeWithTag("settings_group_appearance").performClick()
+            waitForIdle()
             onNodeWithText("轻量主题下已关闭").assertIsDisplayed()
             onNodeWithText(BrandThemeOption.WARM_ORANGE.label).assertIsDisplayed()
         }
@@ -214,23 +221,29 @@ class LightweightThemeAndMascotUiTest {
             }
 
             waitForIdle()
-            onNodeWithText("默认展开楼中楼回复").assertIsDisplayed()
+            // LD-226 + LD-193: 回复展示方式 is a clean 3-way single-choice control (楼中楼按需 / 楼中楼展开 / 按楼层平铺)
+            onNodeWithText("回复展示方式").assertIsDisplayed()
             assertFalse(CommunityCustomization.preferences.expandFloorRepliesByDefault)
+            assertFalse(CommunityCustomization.preferences.flatPostStreamLayout)
 
-            onNodeWithText("默认展开楼中楼回复").performClick()
+            onNodeWithText("回复展示方式").performClick()
+            waitForIdle()
+            onNodeWithText("楼中楼（展开）").performClick()
             waitForIdle()
             assertTrue(CommunityCustomization.preferences.expandFloorRepliesByDefault)
+            assertFalse(CommunityCustomization.preferences.flatPostStreamLayout)
             assertTrue(savedPrefs.last().expandFloorRepliesByDefault)
 
-            // Obvious defaults (rememberReadingFloor & compactAdjacentReplyQuote) are baked in without noisy switches
+            // LD-225 + LD-193: 记住上次查看楼层 is explicitly exposed and defaults ON; compactAdjacentReplyQuote stays baked in
             onAllNodesWithText("精简紧邻上一楼引用").assertCountEquals(0)
-            onAllNodesWithText("记住上次查看楼层").assertCountEquals(0)
+            onNodeWithText("记住上次查看楼层").assertIsDisplayed()
             assertTrue(CommunityCustomization.preferences.compactAdjacentReplyQuote)
             assertTrue(CommunityCustomization.preferences.rememberReadingFloor)
 
-            // Enabling 按楼层顺序平铺阅读 dynamically hides the inapplicable 默认展开楼中楼回复 switch
-            onNodeWithText("按楼层顺序平铺阅读").performClick()
+            // Selecting 按楼层平铺 atomically switches off expandFloorRepliesByDefault without conflicting switches
+            onNodeWithText("按楼层平铺").performClick()
             waitForIdle()
-            onAllNodesWithText("默认展开楼中楼回复").assertCountEquals(0)
+            assertTrue(CommunityCustomization.preferences.flatPostStreamLayout)
+            assertFalse(CommunityCustomization.preferences.expandFloorRepliesByDefault)
         }
 }

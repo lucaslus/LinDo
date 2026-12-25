@@ -157,11 +157,14 @@ pub fn start_gateway_with_mode(
     tls_upstream::reset_ech_handshake_stats();
     let port = server.listen_port;
 
-    // Warm up DoH ECH + sticky Cloudflare IP asynchronously ONLY when starting in `EchDirect` mode.
+    // Warm up DoH ECH + sticky Cloudflare IP + Turnstile host asynchronously ONLY in `EchDirect`.
     if initial_mode == proxy::GatewayRouteMode::EchDirect {
         let doh_warm = Arc::clone(&doh);
         rt.spawn(async move {
-            let _ = doh_warm.get_ech_and_sticky_ip().await;
+            let _ = tokio::join!(
+                doh_warm.get_ech_and_sticky_ip(),
+                doh_warm.resolve_clean_a("challenges.cloudflare.com")
+            );
         });
     }
 
@@ -207,7 +210,30 @@ pub fn update_network(net_handle: u64, bypass_vpn: bool) {
     if let Some(doh) = doh_to_warm {
         if let Ok(rt) = runtime() {
             rt.spawn(async move {
-                let _ = doh.get_ech_and_sticky_ip().await;
+                let _ = tokio::join!(
+                    doh.get_ech_and_sticky_ip(),
+                    doh.resolve_clean_a("challenges.cloudflare.com")
+                );
+            });
+        }
+    }
+}
+
+/// Non-blocking pre-warm of `challenges.cloudflare.com` into `DohResolver::host_cache` when the
+/// gateway is active in `EchDirect` mode, so Turnstile's first `CONNECT` hits a warm TLS-verified
+/// IP in 0ms instead of blocking on cold DoH + TLS probing.
+pub fn prewarm_challenge_host() {
+    let doh_to_warm = {
+        let guard = gateway_lock().lock();
+        guard
+            .as_ref()
+            .filter(|state| state.server.route_mode() == proxy::GatewayRouteMode::EchDirect)
+            .map(|state| Arc::clone(&state.doh))
+    };
+    if let Some(doh) = doh_to_warm {
+        if let Ok(rt) = runtime() {
+            rt.spawn(async move {
+                let _ = doh.resolve_clean_a("challenges.cloudflare.com").await;
             });
         }
     }

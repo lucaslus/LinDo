@@ -44,7 +44,10 @@ internal fun mergeCloudAndLocalDraftLists(
     cloud: List<CloudDraftItem>,
     local: List<CloudDraftItem>
 ): List<CloudDraftItem> {
-    val cloudByKey = cloud.associateBy { it.draftKey }
+    val activeCloud = cloud.filterNot {
+        LocalComposerDrafts.isCloudDraftSuppressedByDiscard(owner, it.draftKey, it.sequence, it.replyToPostNumber)
+    }
+    val cloudByKey = activeCloud.associateBy { it.draftKey }
     val mergedLocal = local.mapNotNull { item ->
         val remote = cloudByKey[item.draftKey]
         when {
@@ -60,7 +63,7 @@ internal fun mergeCloudAndLocalDraftLists(
             else -> item
         }
     }
-    return (cloud + mergedLocal).associateBy { it.draftKey }.values.toList()
+    return (activeCloud + mergedLocal).associateBy { it.draftKey }.values.toList()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

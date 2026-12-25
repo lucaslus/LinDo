@@ -363,66 +363,150 @@ internal fun ReadingPreferencesSwitchesSection() {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
 
-    SettingsToggleRow(
-        icon = LinDoIcons.BookOpen,
-        title = "快捷沉浸阅读",
-        checked = prefs.quickImmersiveReader,
-        info = "在帖子右下角评论按钮左侧提供沉浸阅读快捷开关（共用同一胶囊按钮区），单手即可一键进入或退出；关闭后仍可在顶栏「更多」菜单中使用沉浸阅读。"
-    ) {
-        CommunityCustomization.update(prefs.copy(quickImmersiveReader = it))
+    val replyModeKey = when {
+        prefs.flatPostStreamLayout -> "flat"
+        prefs.expandFloorRepliesByDefault -> "classic_expanded"
+        else -> "classic_collapsed"
     }
-
-    SettingsToggleRow(
-        icon = LinDoIcons.Sparkles,
-        title = "默认沉浸阅读",
-        checked = prefs.defaultImmersiveReader,
-        info = "打开帖子时默认进入沉浸阅读模式，自动收折周边操作栏专注正文阅读；阅读过程中仍可随时退出。"
-    ) {
-        CommunityCustomization.update(prefs.copy(defaultImmersiveReader = it))
+    val replyModeLabel = when (replyModeKey) {
+        "flat" -> "按楼层平铺"
+        "classic_expanded" -> "楼中楼（展开）"
+        else -> "楼中楼（按需）"
     }
-
-    SettingsToggleRow(
-        icon = LinDoIcons.LayoutCompact,
-        title = "按楼层顺序平铺阅读",
-        checked = prefs.flatPostStreamLayout,
-        info = "严格按 #1 到末楼的发帖先后顺序线性排布，不再把子回复折叠在父楼下方；需要看原楼时点按引用条即可原地展开。"
-    ) {
-        CommunityCustomization.update(prefs.copy(flatPostStreamLayout = it))
-    }
-
-    if (!prefs.flatPostStreamLayout) {
-        SettingsToggleRow(
-            icon = LinDoIcons.MessageCircle,
-            title = "默认展开楼中楼回复",
-            checked = prefs.expandFloorRepliesByDefault,
-            info = "打开帖子时自动展开每层楼下方的关联回复串，无需逐层手动点击展开。"
-        ) {
-            CommunityCustomization.update(prefs.copy(expandFloorRepliesByDefault = it))
+    ExpandableSetting(LinDoIcons.MessageCircle, "回复展示方式", replyModeLabel) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsChoices(
+                options = listOf("classic_collapsed", "classic_expanded", "flat"),
+                selected = replyModeKey,
+                label = {
+                    when (it) {
+                        "flat" -> "按楼层平铺"
+                        "classic_expanded" -> "楼中楼（展开）"
+                        else -> "楼中楼（按需）"
+                    }
+                },
+                fillRow = true,
+                onSelect = { next ->
+                    CommunityCustomization.update(
+                        prefs.copy(
+                            flatPostStreamLayout = next == "flat",
+                            expandFloorRepliesByDefault = next == "classic_expanded"
+                        )
+                    )
+                }
+            )
+            Text(
+                text = when (replyModeKey) {
+                    "flat" -> "严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。"
+                    "classic_expanded" -> "保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。"
+                    else -> "保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。"
+                },
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.inkTertiary
+            )
         }
+    }
+
+    val immersiveModeKey = when {
+        prefs.defaultImmersiveReader -> "default_on"
+        prefs.quickImmersiveReader -> "quick"
+        else -> "menu_only"
+    }
+    val immersiveModeLabel = when (immersiveModeKey) {
+        "default_on" -> "默认开启"
+        "quick" -> "快捷按钮"
+        else -> "菜单开启"
+    }
+    ExpandableSetting(LinDoIcons.BookOpen, "沉浸阅读模式", immersiveModeLabel) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsChoices(
+                options = listOf("menu_only", "quick", "default_on"),
+                selected = immersiveModeKey,
+                label = {
+                    when (it) {
+                        "default_on" -> "默认开启"
+                        "quick" -> "快捷按钮"
+                        else -> "菜单开启"
+                    }
+                },
+                fillRow = true,
+                onSelect = { next ->
+                    CommunityCustomization.update(
+                        prefs.copy(
+                            quickImmersiveReader = next != "menu_only",
+                            defaultImmersiveReader = next == "default_on"
+                        )
+                    )
+                }
+            )
+            Text(
+                text = when (immersiveModeKey) {
+                    "default_on" -> "打开帖子时默认进入沉浸阅读模式，并保留右下角快捷开关随时退出。"
+                    "quick" -> "在帖子右下角评论按钮左侧显示沉浸阅读快捷开关，单手一键切换。"
+                    else -> "隐藏右下角快捷按钮，仍可在顶栏「更多」菜单中使用沉浸阅读。"
+                },
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.inkTertiary
+            )
+        }
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Bookmark,
+        title = "记住上次查看楼层",
+        checked = prefs.rememberReadingFloor,
+        info = "重新进入看过的长帖时自动定位到上次停靠的楼层，并可在顶部提示条一键返回主楼。"
+    ) {
+        CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
     }
 
     PostTimeSetting(showDivider = true)
 
-    SettingsToggleRow(
-        icon = LinDoIcons.Edit,
-        title = "显示楼层个人签名",
-        checked = prefs.showPostSignatures,
-        info = "展示作者在帖子与回复正文底部设置的个性化签名档与图片小尾巴。"
-    ) {
-        CommunityCustomization.update(prefs.copy(showPostSignatures = it))
+    val forceStaticSig = palette.isLightweight
+    val sigModeKey = when {
+        !prefs.showPostSignatures -> "off"
+        forceStaticSig || !prefs.playAnimatedSignatures -> "static"
+        else -> "animated"
     }
-
-    if (prefs.showPostSignatures) {
-        val forceStaticSig = palette.isLightweight
-        SettingsToggleRow(
-            icon = LinDoIcons.Sparkles,
-            title = "自动播放动态签名",
-            checked = prefs.playAnimatedSignatures && !forceStaticSig,
-            statusNote = if (forceStaticSig) "轻量主题下静态显示" else null,
-            info = "停留在当前屏幕阅读时按需播放签名区的动图；快速滚动或离开屏幕时自动暂停以节省电量。",
-            enabled = !forceStaticSig
-        ) {
-            CommunityCustomization.update(prefs.copy(playAnimatedSignatures = it))
+    val sigModeLabel = when (sigModeKey) {
+        "off" -> "关闭"
+        "static" -> "静态显示"
+        else -> "动态播放"
+    }
+    ExpandableSetting(LinDoIcons.Edit, "楼层个人签名", sigModeLabel) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsChoices(
+                options = listOf("off", "static", "animated"),
+                selected = sigModeKey,
+                label = {
+                    when (it) {
+                        "off" -> "关闭"
+                        "static" -> "静态显示"
+                        else -> "动态播放"
+                    }
+                },
+                fillRow = true,
+                onSelect = { next ->
+                    CommunityCustomization.update(
+                        prefs.copy(
+                            showPostSignatures = next != "off",
+                            playAnimatedSignatures = next == "animated"
+                        )
+                    )
+                }
+            )
+            Text(
+                text = if (forceStaticSig && sigModeKey != "off") {
+                    "轻量主题下自动以静态方式展示签名，减少电量与资源占用。"
+                } else {
+                    "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
+                },
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.inkTertiary
+            )
         }
     }
 
@@ -451,13 +535,33 @@ internal fun NavigationInteractionSettingsSection() {
         CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
     }
 
-    SettingsToggleRow(
-        icon = LinDoIcons.Bookmark,
-        title = "一键快速收藏",
-        checked = prefs.quickSilentBookmark,
-        info = "点击收藏图标时立即加入书签，不再每次弹出备注与定时提醒设置窗；收藏后仍可在收藏列表中补充备注。"
+    val bookmarkModeKey = if (prefs.quickSilentBookmark) "silent" else "modal"
+    ExpandableSetting(
+        LinDoIcons.Bookmark,
+        "收藏点击行为",
+        if (bookmarkModeKey == "silent") "直接收藏" else "备注与提醒"
     ) {
-        CommunityCustomization.update(prefs.copy(quickSilentBookmark = it))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsChoices(
+                options = listOf("modal", "silent"),
+                selected = bookmarkModeKey,
+                label = { if (it == "silent") "直接收藏" else "备注与提醒" },
+                fillRow = true,
+                onSelect = { next ->
+                    CommunityCustomization.update(prefs.copy(quickSilentBookmark = next == "silent"))
+                }
+            )
+            Text(
+                text = if (bookmarkModeKey == "silent") {
+                    "点击收藏图标立即加入书签；收藏后仍可在收藏列表中补充备注。"
+                } else {
+                    "点击收藏图标时弹出备注与定时提醒设置窗，方便按主题整理收藏。"
+                },
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.inkTertiary
+            )
+        }
     }
 
     SettingsToggleRow(

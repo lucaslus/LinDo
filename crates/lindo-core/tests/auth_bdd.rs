@@ -402,3 +402,156 @@ fn bdd_forced_logout_preserves_active_drafts_in_saved_accounts_and_restores_on_r
         "re-entering Alice's account MUST restore the preserved draft verbatim"
     );
 }
+
+#[test]
+fn bdd_cold_start_session_rescue_rescues_empty_browser_t_with_fallback_and_blocks_signing_in_or_gen_drift() {
+    use lindo_core::unified_net_guard::dispatch_sync_command;
+    use serde_json::json;
+
+    // Given: cold-start public GET wiped stale SQLite `_t`, leaving `initialToken == ""`,
+    // while independent persisted fallback storage holds a fresh candidate for `jedilus`.
+    let rescue = dispatch_sync_command(
+        "ug_evaluate_cold_start_session_rescue",
+        &json!({
+            "authRequired": true,
+            "signingIn": false,
+            "generationMatches": true,
+            "initialToken": "",
+            "lastPersistedRuntimeToken": "stale_sqlite_tok",
+            "activeOwner": "guest",
+            "lastUsername": "jedilus",
+            "hasFallbackCandidate": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(rescue["shouldAttempt"], true);
+    assert_eq!(rescue["preferredOwner"], "jedilus");
+    assert_eq!(rescue["failedTokenForRescue"], "stale_sqlite_tok");
+    assert_eq!(rescue["reason"], "empty_browser_t_with_fallback_candidate");
+
+    // When: signing-in or session generation drifted or no fallback candidate exists -> never rescue
+    for (label, args) in [
+        (
+            "signing_in",
+            json!({
+                "authRequired": true, "signingIn": true, "generationMatches": true,
+                "initialToken": "tok", "lastPersistedRuntimeToken": "", "activeOwner": "jedilus",
+                "lastUsername": "jedilus", "hasFallbackCandidate": true
+            }),
+        ),
+        (
+            "generation_drift",
+            json!({
+                "authRequired": true, "signingIn": false, "generationMatches": false,
+                "initialToken": "tok", "lastPersistedRuntimeToken": "", "activeOwner": "jedilus",
+                "lastUsername": "jedilus", "hasFallbackCandidate": true
+            }),
+        ),
+        (
+            "empty_without_fallback",
+            json!({
+                "authRequired": true, "signingIn": false, "generationMatches": true,
+                "initialToken": "", "lastPersistedRuntimeToken": "", "activeOwner": "guest",
+                "lastUsername": "jedilus", "hasFallbackCandidate": false
+            }),
+        ),
+    ] {
+        let out = dispatch_sync_command("ug_evaluate_cold_start_session_rescue", &args).unwrap();
+        assert_eq!(out["shouldAttempt"], false, "case {label} must not attempt rescue");
+    }
+}
+
+#[test]
+fn bdd_ld187_and_ld201_session_expiry_attribution_and_scoped_post_login_immunity_gate() {
+    use lindo_core::unified_net_guard::dispatch_sync_command;
+    use serde_json::json;
+
+    // LD-187: Force-direct with active proxy/VPN attributes dual-egress conflict & recommends smart_auto
+    let dual = dispatch_sync_command(
+        "ug_classify_session_expiry_attribution",
+        &json!({
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": true,
+            "vpnYielded": false,
+            "recent429Count": 1,
+            "recentConnectFailures": 0,
+            "recentPopHops": 0
+        }),
+    )
+    .unwrap();
+    assert_eq!(dual["attribution"], "dual_egress_force_direct_under_vpn");
+    assert_eq!(dual["recommendedMode"], "smart_auto");
+
+    // LD-187: Multi-PoP churn without VPN mismatch attributes pop_drift_or_egress_churn
+    let pop = dispatch_sync_command(
+        "ug_classify_session_expiry_attribution",
+        &json!({
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": false,
+            "vpnYielded": false,
+            "recent429Count": 0,
+            "recentConnectFailures": 0,
+            "recentPopHops": 3
+        }),
+    )
+    .unwrap();
+    assert_eq!(pop["attribution"], "pop_drift_or_egress_churn");
+
+    // LD-201: Scoped Core session_auth state machine protects newly logged-in mobile sessions
+    // during post-login settle immunity window so transient guest/404 bursts cannot trigger logout.
+    let scope = "test_ld201_harmony_scope";
+    let t0: i64 = 1_750_000_000_000;
+    dispatch_sync_command("ug_session_auth_note_login", &json!({ "scope": scope, "nowMs": t0 }))
+        .unwrap();
+
+    // 500ms after login (inside 750ms hard immunity) -> MUST NOT confirm expired
+    let hit1 = dispatch_sync_command(
+        "ug_session_auth_evaluate_expiry",
+        &json!({
+            "scope": scope,
+            "hasCurrentUser": true,
+            "accountChangePending": false,
+            "tokenVerifiedSeeded": true,
+            "httpStatus": 200,
+            "isCfChallenge": false,
+            "confirmedGuestPayload": true,
+            "nowMs": t0 + 500
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit1["confirmExpired"], false);
+
+    // 2s after login (inside 3s transient tolerance floor) -> MUST NOT confirm expired
+    let hit2 = dispatch_sync_command(
+        "ug_session_auth_evaluate_expiry",
+        &json!({
+            "scope": scope,
+            "hasCurrentUser": true,
+            "accountChangePending": false,
+            "tokenVerifiedSeeded": true,
+            "httpStatus": 200,
+            "isCfChallenge": false,
+            "confirmedGuestPayload": true,
+            "nowMs": t0 + 2_000
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit2["confirmExpired"], false);
+
+    // After settle window expires (20s later) with clean 200 confirmed guest payload -> confirms expired
+    let hit_after = dispatch_sync_command(
+        "ug_session_auth_evaluate_expiry",
+        &json!({
+            "scope": scope,
+            "hasCurrentUser": true,
+            "accountChangePending": false,
+            "tokenVerifiedSeeded": true,
+            "httpStatus": 200,
+            "isCfChallenge": false,
+            "confirmedGuestPayload": true,
+            "nowMs": t0 + 20_000
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit_after["confirmExpired"], true);
+}

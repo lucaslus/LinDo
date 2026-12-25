@@ -33,6 +33,7 @@ import {
   EcosystemPortal,
   evaluatePendingFeedPoll,
   FeedSortKey,
+  LatestFeedSubFilter,
   GrantedBadgeItem,
   MainTabKey,
   NotificationFilterKey,
@@ -262,6 +263,8 @@ struct Index {
 
   // 首页 Feed 态
   @State private feedSort: FeedSortKey = 'latest';
+  @State private latestSubFilter: LatestFeedSubFilter = 'activity';
+  @State private feedMutedCategoryNewFallback: boolean = false;
   @State private topPeriod: TopPeriodKey = 'daily';
   @State private customTopRangeConfig: CustomTopRangeConfig | null = null;
   @State private selectedCategory: CategoryMeta | null = null;
@@ -680,8 +683,20 @@ struct Index {
   private async handleEchRoutingModeChange(mode: string): Promise<void> {
     this.networkTestResult = '';
     await EchGatewayBridge.setRoutingMode(mode);
+    await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
     this.refreshEchStatusState();
-    this.showToast('已更新 ECH 链路策略');
+    this.showToast('已更新网络接入模式');
+  }
+
+  private async handleSwitchNetworkModeAndRetryFeed(mode: string): Promise<void> {
+    this.networkTestResult = '';
+    if (this.echRoutingMode !== mode) {
+      await EchGatewayBridge.setRoutingMode(mode);
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+      this.refreshEchStatusState();
+    }
+    DiscourseClient.prepareForManualRecovery();
+    await this.loadFeed(true, true);
   }
 
   private async handleTestForumConnection(): Promise<void> {
@@ -1813,7 +1828,11 @@ struct Index {
     await this.finishInitialSession(sessSeq, true);
   }
 
-  private async finishInitialSession(sessSeq: number, loadAfterSession: boolean): Promise<void> {
+  private async finishInitialSession(
+    sessSeq: number,
+    loadAfterSession: boolean,
+    coldStartConfirmRetried: boolean = false
+  ): Promise<void> {
     const userRes: ApiResult<CurrentUserProfile> = await DiscourseClient.fetchCurrentUser();
     if (sessSeq !== this.accountSessionSeq) {
       return;
@@ -1858,12 +1877,39 @@ struct Index {
         this.pendingHomeSessionSeq = sessSeq;
       }
     } else if (userRes.authRequired) {
+      const bridge: ArkWebApiBridge = ArkWebApiBridge.shared();
       const lastUser: string = SessionStore.loadLastUsername().trim();
+      const hadAuthSignal: boolean = (userRes.status === 404 || userRes.status === 403) &&
+        (bridge.hasAuthCookie() || lastUser.length > 0);
+      if (hadAuthSignal && !coldStartConfirmRetried) {
+        const genSnap: number = bridge.getSessionGen();
+        const verdict: 'alive' | 'expired' | 'unknown' =
+          await bridge.confirmColdStartExpiryOrRecover(genSnap, lastUser);
+        if (sessSeq !== this.accountSessionSeq) {
+          return;
+        }
+        if (verdict === 'alive') {
+          await this.finishInitialSession(sessSeq, loadAfterSession, true);
+          return;
+        }
+        if (verdict === 'unknown') {
+          DiagnosticLogger.info(
+            'AUTH',
+            'Startup',
+            'Deferred cold-start authRequired (inconclusive confirmation; preserving session for next sync)'
+          );
+          this.pendingHomeSessionSeq = sessSeq;
+          if (loadAfterSession && !this.showWelcome) {
+            await this.loadFeed(true, false);
+          }
+          return;
+        }
+      }
       DiagnosticLogger.warn(
         'AUTH',
         'Startup',
-        'Cold-start /session/current.json returned authRequired (status=' + String(userRes.status) +
-          ', hasCookie=' + (ArkWebApiBridge.shared().hasAuthCookie() ? '1' : '0') +
+        'Cold-start /session/current.json confirmed authRequired (status=' + String(userRes.status) +
+          ', hasCookie=' + (bridge.hasAuthCookie() ? '1' : '0') +
           ', lastUser=' + (lastUser.length > 0 ? DiagnosticLogger.secretTag('user', lastUser) : 'none') + ')'
       );
       this.currentUser = null;
@@ -1871,7 +1917,7 @@ struct Index {
         false,
         '',
         0,
-        ArkWebApiBridge.shared().getSessionGen()
+        bridge.getSessionGen()
       );
       if (loadAfterSession && !this.showWelcome) {
         await this.loadFeed(true, false);
@@ -2840,10 +2886,13 @@ struct Index {
     page: number,
     tag: string,
     username: string,
-    singleAttempt: boolean = false
+    singleAttempt: boolean = false,
+    latestSubFilter: LatestFeedSubFilter = this.latestSubFilter
   ): Promise<ApiResult<FeedPageResult>> {
     return this.waitForFeedRequest(
-      DiscourseClient.fetchTopicFeed(sort, period, catId, catSlug, page, tag, username, false, singleAttempt)
+      DiscourseClient.fetchTopicFeed(
+        sort, period, catId, catSlug, page, tag, username, false, singleAttempt, latestSubFilter
+      )
     );
   }
 
@@ -3006,6 +3055,7 @@ struct Index {
         }
         const incoming: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
         if (reset) {
+          this.feedMutedCategoryNewFallback = res.data.mutedCategoryNewFallback;
           this.topics = incoming;
           this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(incoming);
           if (isManualRefresh && prevTopRegular !== null) {
@@ -5358,6 +5408,8 @@ struct Index {
         isLoggedIn: this.currentUser !== null,
         currentUser: this.currentUser,
         sortKey: this.feedSort,
+        latestSubFilter: this.latestSubFilter,
+        mutedCategoryNewFallback: this.feedMutedCategoryNewFallback,
         topPeriod: this.topPeriod,
         categories: this.categories,
         selectedCategory: this.selectedCategory,
@@ -5402,6 +5454,9 @@ struct Index {
         onEchRoutingModeChange: (mode: string) => {
           this.handleEchRoutingModeChange(mode);
         },
+        onSwitchNetworkModeAndRetry: (mode: string) => {
+          this.handleSwitchNetworkModeAndRetryFeed(mode);
+        },
         onTestConnection: () => {
           this.handleTestForumConnection();
         },
@@ -5441,6 +5496,23 @@ struct Index {
             this.selectedTag = '';
           }
           this.feedSort = key;
+          this.latestSubFilter = 'activity';
+          this.feedMutedCategoryNewFallback = false;
+          this.loadFeed(true, false, true);
+        },
+        onSelectLatestSubFilter: (sub: LatestFeedSubFilter) => {
+          if (sub === this.latestSubFilter && this.feedSort === 'latest') {
+            return;
+          }
+          this.feedSort = 'latest';
+          this.latestSubFilter = sub;
+          this.feedMutedCategoryNewFallback = false;
+          this.loadFeed(true, false, true);
+        },
+        onSwitchCategoryToLatestCreated: () => {
+          this.feedSort = 'latest';
+          this.latestSubFilter = 'created';
+          this.feedMutedCategoryNewFallback = false;
           this.loadFeed(true, false, true);
         },
         onSelectPeriod: (period: TopPeriodKey) => {

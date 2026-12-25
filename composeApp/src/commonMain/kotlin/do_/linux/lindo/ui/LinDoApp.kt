@@ -1894,6 +1894,9 @@ internal fun LinDoApp(
             }
         } else {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "tab=${targetTab.name}")
+            if (isWideLayout && targetTab == MainTab.HOME) {
+                resumedTabView = feed.activeTopicSummary?.let { activePositionStore.view(it.id) }
+            }
             feed.mobileShowingDetail = false
             feed.mobileDetailReturnSheet = null
             feed.currentTab = targetTab

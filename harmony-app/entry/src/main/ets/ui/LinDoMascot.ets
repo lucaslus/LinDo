@@ -1,7 +1,9 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY, withHexAlpha } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from '../components/LinDoIcon';
 import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
+import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
+import { decideInPlaceNetworkSwitch, InPlaceNetworkSwitchDecision } from '../core/network/WebBridgeContract';
 
 export type LinDoMascotState = 'loading' | 'refreshing' | 'empty' | 'error' | 'end' | 'success';
 
@@ -18,6 +20,7 @@ export struct LinDoMascot {
   @Prop @Watch('onMotionPropsChanged') enableAnimations: boolean = true;
   @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop spinnerColorHex: string = '';
 
   @State private swayAngle: number = 0;
   @State private bobX: number = 0;
@@ -150,28 +153,46 @@ export struct LinDoMascot {
     }
   }
 
+  private lightweightSpinnerSize(): number {
+    const scaled: number = Math.round(this.sizeVp * 0.68);
+    if (scaled < 18) {
+      return 18;
+    }
+    if (scaled > 34) {
+      return 34;
+    }
+    return scaled;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      Stack({ alignContent: Alignment.Center }) {
-        if (this.lightweight) {
-          LinDoIconArtworkView({ artwork: 'official', sizeVp: this.sizeVp })
-        } else if (this.shouldUseCustomArtwork()) {
-          LinDoIconArtworkView({
-            artwork: this.appIconArtwork,
-            sizeVp: this.sizeVp
-          })
-        } else {
-          Image(this.stateImageResource())
-            .width(this.sizeVp)
-            .height(this.sizeVp)
-            .objectFit(ImageFit.Contain)
-            .interpolation(ImageInterpolation.High)
+      if (this.lightweight && this.isActivelyLoading()) {
+        LoadingProgress()
+          .width(this.lightweightSpinnerSize())
+          .height(this.lightweightSpinnerSize())
+          .color(this.spinnerColorHex.length > 0 ? this.spinnerColorHex : DEFAULT_LIGHT_PALETTE.brandGold)
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.lightweight) {
+            LinDoIconArtworkView({ artwork: 'official', sizeVp: this.sizeVp })
+          } else if (this.shouldUseCustomArtwork()) {
+            LinDoIconArtworkView({
+              artwork: this.appIconArtwork,
+              sizeVp: this.sizeVp
+            })
+          } else {
+            Image(this.stateImageResource())
+              .width(this.sizeVp)
+              .height(this.sizeVp)
+              .objectFit(ImageFit.Contain)
+              .interpolation(ImageInterpolation.High)
+          }
         }
+        .width(this.sizeVp)
+        .height(this.sizeVp)
+        .translate({ x: this.bobX, y: 0 })
+        .rotate({ angle: this.swayAngle, centerX: '50%', centerY: '85%' })
       }
-      .width(this.sizeVp)
-      .height(this.sizeVp)
-      .translate({ x: this.bobX, y: 0 })
-      .rotate({ angle: this.swayAngle, centerX: '50%', centerY: '85%' })
     }
     .width(this.sizeVp)
     .height(this.sizeVp)
@@ -357,6 +378,7 @@ export struct LinDoLoadingIndicator {
   @Prop state: LinDoMascotState = 'loading';
   @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop spinnerColorHex: string = '';
 
   private cleanLabel(): string {
     let s: string = this.label.split('零度娘').join('').split('小橘').join('').trim();
@@ -384,7 +406,8 @@ export struct LinDoLoadingIndicator {
           animate: true,
           enableAnimations: this.enableAnimations,
           useIconArtwork: this.useIconArtwork,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          spinnerColorHex: this.palette.brandGold
         })
         Column().width(7)
         Text(this.cleanLabel())
@@ -413,7 +436,8 @@ export struct LinDoLoadingIndicator {
           animate: true,
           enableAnimations: this.enableAnimations,
           useIconArtwork: this.useIconArtwork,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          spinnerColorHex: this.palette.brandGold
         })
         Row({ space: 5 }) {
           Text(this.cleanLabel())
@@ -632,6 +656,147 @@ export struct LinDoEmptyState {
 }
 
 /**
+ * LD-186: Reusable in-place quick network mode switcher (lindo-ui StatusBanner neutral amber spec)
+ * backed 100% by Rust Core `ug_decide_in_place_network_switch`.
+ */
+@Component
+export struct InPlaceNetworkSwitchStrip {
+  @Prop errorMessage: string = '';
+  @Prop rateLimitRemainSecs: number = 0;
+  @Prop challengeRequired: boolean = false;
+  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop compact: boolean = false;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  onSwitchModeAndRetry: (nextMode: string) => void = () => {};
+
+  @State private switchingMode: string = '';
+
+  private computeDecision(): InPlaceNetworkSwitchDecision {
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    const normMode: string = this.echRoutingMode.trim().length > 0 ? this.echRoutingMode.trim() : 'ech_force_direct';
+    return decideInPlaceNetworkSwitch(
+      false,
+      false,
+      this.rateLimitRemainSecs > 0 ? 429 : 0,
+      Math.max(0, this.rateLimitRemainSecs),
+      this.challengeRequired,
+      this.errorMessage,
+      snap.supported,
+      normMode,
+      snap.vpnActive || snap.upstreamFakeIpDetected,
+      snap.vpnLockdownYielded
+    );
+  }
+
+  private shortLabel(mode: string): string {
+    if (mode === 'smart_auto') {
+      return '代理优先';
+    }
+    if (mode === 'system_default') {
+      return '跟随系统';
+    }
+    return '内置直连';
+  }
+
+  private triggerSwitch(target: string): void {
+    if (this.switchingMode.length > 0) {
+      return;
+    }
+    this.switchingMode = target;
+    try {
+      this.onSwitchModeAndRetry(target);
+    } finally {
+      setTimeout(() => {
+        this.switchingMode = '';
+      }, 650);
+    }
+  }
+
+  build() {
+    if (this.computeDecision().show) {
+      Column({ space: 8 }) {
+        Row({ space: 7 }) {
+          LinDoIcon({ name: 'WifiSpeed', sizeVp: 15, color: '#D97706' })
+          Column({ space: 2 }) {
+            Text(this.computeDecision().title)
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.palette.inkPrimary)
+            if (this.computeDecision().subtitle.length > 0) {
+              Text(this.computeDecision().subtitle)
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.palette.inkSecondary)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+
+        if (
+          this.computeDecision().recommendedMode.length > 0 &&
+          this.computeDecision().recommendedMode !== this.computeDecision().currentMode
+        ) {
+          Row({ space: 5 }) {
+            LinDoIcon({ name: 'Refresh', sizeVp: 12, color: this.palette.inkPrimary })
+            Text(this.switchingMode === this.computeDecision().recommendedMode
+              ? '正在切换并重试…'
+              : this.computeDecision().primaryActionLabel)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette.inkPrimary)
+          }
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(6)
+          .backgroundColor(withHexAlpha('#F59E0B', '24'))
+          .border({ width: 0.5, color: withHexAlpha('#F59E0B', '66') })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.triggerSwitch(this.computeDecision().recommendedMode);
+          })
+        }
+
+        Row({ space: 2 }) {
+          ForEach(this.computeDecision().availableModes, (modeKey: string) => {
+            Text(this.switchingMode === modeKey ? '切换中…' : this.shortLabel(modeKey))
+              .fontSize(11.5)
+              .fontWeight(this.computeDecision().currentMode === modeKey ? 600 : FontWeight.Normal)
+              .fontColor(this.computeDecision().currentMode === modeKey ? this.palette.inkPrimary : this.palette.inkSecondary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .padding({ top: 5, bottom: 5, left: 4, right: 4 })
+              .borderRadius(5)
+              .backgroundColor(this.computeDecision().currentMode === modeKey ? this.palette.cardSurface : Color.Transparent)
+              .onClick(() => {
+                this.triggerSwitch(modeKey);
+              })
+          }, (modeKey: string) => modeKey)
+        }
+        .width('100%')
+        .padding(2)
+        .borderRadius(6)
+        .backgroundColor(withHexAlpha(this.palette.cardSurface, 'A6'))
+        .border({ width: 0.5, color: this.palette.hairline })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 400 })
+      .padding({
+        left: this.compact ? 10 : 12,
+        right: this.compact ? 10 : 12,
+        top: this.compact ? 8 : 10,
+        bottom: this.compact ? 8 : 10
+      })
+      .borderRadius(10)
+      .backgroundColor(this.palette.subtleSurface)
+      .border({ width: 0.5, color: withHexAlpha('#F59E0B', '5C') })
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+}
+
+/**
  * 列表内联错误条（1:1 对齐 Android `LinDoLoadFailure` 横向轻提示行）。
  */
 @Component
@@ -642,11 +807,16 @@ export struct LinDoLoadFailure {
   @Prop compact: boolean = false;
   @Prop challengeRequired: boolean = false;
   @Prop isGuestLogin: boolean = false;
+  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop rateLimitRemainSecs: number = 0;
+  @Prop enableNetworkSwitch: boolean = false;
   onRetry: () => void = () => {};
   onVerify: () => void = () => {};
   onRequireLogin: () => void = () => {};
+  onSwitchModeAndRetry: (nextMode: string) => void = () => {};
 
   build() {
+    Column({ space: 4 }) {
     Row({ space: 6 }) {
       if (this.isGuestLogin) {
         LinDoIcon({ name: 'FaLock', sizeVp: 15, color: this.palette.inkSecondary })
@@ -730,6 +900,26 @@ export struct LinDoLoadFailure {
     .width('100%')
     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .alignItems(VerticalAlign.Center)
+
+    if (this.enableNetworkSwitch && !this.isGuestLogin && !this.challengeRequired) {
+      Row() {
+        InPlaceNetworkSwitchStrip({
+          errorMessage: this.message,
+          rateLimitRemainSecs: this.rateLimitRemainSecs,
+          challengeRequired: this.challengeRequired,
+          echRoutingMode: this.echRoutingMode,
+          compact: true,
+          palette: this.palette,
+          onSwitchModeAndRetry: (nextMode: string) => {
+            this.onSwitchModeAndRetry(nextMode);
+          }
+        })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 4 })
+    }
+    }
+    .width('100%')
   }
 }
 
@@ -754,6 +944,7 @@ export struct LinearPulseLoadingFooter {
   @Prop @Watch('onTailRefreshChanged') enableAnimations: boolean = true;
   @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop spinnerColorHex: string = '';
   onLoadMore: () => void = () => {};
   onVerify: () => void = () => {};
   onRefreshAtEnd: () => void = () => {};

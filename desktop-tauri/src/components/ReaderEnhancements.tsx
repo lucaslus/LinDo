@@ -1613,7 +1613,12 @@ export const ReaderFloorScrubberRail: React.FC<{
         }}
         onPointerMove={(e) => {
           const hit = resolveFromClientY(e.clientY);
-          if (hit) setPreview({ ...hit, dragging: draggingRef.current });
+          if (hit) {
+            setPreview({ ...hit, dragging: draggingRef.current });
+            if (draggingRef.current && thumbRef.current) {
+              thumbRef.current.style.top = `${Math.round(hit.ratio * 1000) / 10}%`;
+            }
+          }
         }}
         onPointerLeave={() => {
           if (!draggingRef.current) setPreview(null);
@@ -1630,7 +1635,12 @@ export const ReaderFloorScrubberRail: React.FC<{
             // ignore synthetic test events without pointerId capture
           }
           const hit = resolveFromClientY(e.clientY);
-          if (hit) setPreview({ ...hit, dragging: true });
+          if (hit) {
+            setPreview({ ...hit, dragging: true });
+            if (thumbRef.current) {
+              thumbRef.current.style.top = `${Math.round(hit.ratio * 1000) / 10}%`;
+            }
+          }
         }}
         onPointerUp={(e) => {
           const hit = resolveFromClientY(e.clientY) ?? preview;
@@ -1645,6 +1655,9 @@ export const ReaderFloorScrubberRail: React.FC<{
           }
           setPreview(null);
           if (hit && (wasDragging || e.button === 0)) {
+            if (thumbRef.current) {
+              thumbRef.current.style.top = `${Math.round(hit.ratio * 1000) / 10}%`;
+            }
             const mode = hit.floor <= 1 ? "exact" : hit.floor >= lastFloor ? "last" : "nearest";
             onSelectFloor(hit.floor, mode);
           }

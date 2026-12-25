@@ -142,12 +142,15 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             onAllNodesWithTag("immersive_reader_active_bar").assertCountEquals(0)
             onNodeWithTag("reader_quick_reply_btn").assertIsDisplayed()
 
-            // Turn OFF "快捷沉浸阅读" in ReadingPreferencesSwitchesSection
+            // Switch "沉浸阅读模式" -> "菜单开启" in ReadingPreferencesSwitchesSection
             showSettings.value = true
             waitForIdle()
-            onNodeWithText("快捷沉浸阅读").performClick()
+            onNodeWithText("沉浸阅读模式").performClick()
+            waitForIdle()
+            onNodeWithText("菜单开启").performClick()
             waitForIdle()
             assertFalse(CommunityCustomization.preferences.quickImmersiveReader)
+            assertFalse(CommunityCustomization.preferences.defaultImmersiveReader)
 
             // Return to reader: bottom shortcut is hidden, More menu entry remains
             showSettings.value = false
@@ -197,9 +200,12 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             }
 
             waitForIdle()
-            onNodeWithText("默认沉浸阅读").performClick()
+            onNodeWithText("沉浸阅读模式").performClick()
+            waitForIdle()
+            onNodeWithText("默认开启").performClick()
             waitForIdle()
             assertTrue(CommunityCustomization.preferences.defaultImmersiveReader)
+            assertTrue(CommunityCustomization.preferences.quickImmersiveReader)
 
             // Open topic -> immediately starts in Immersive Reader Mode
             showSettings.value = false

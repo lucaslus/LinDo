@@ -117,6 +117,45 @@ export class LindoDiscourseClient {
     return `{${entries.join(",")}}`;
   }
 
+  private static resolveResolvedOutcome(
+    op: string,
+    result: unknown
+  ): {
+    status: number;
+    isChallenge: boolean;
+    isChallenge429: boolean;
+    isUnauthenticated: boolean;
+    localCooldown: boolean;
+    rateLimitedMs?: number;
+  } {
+    if (op === "send_topic_timings" && result && typeof result === "object") {
+      const rec = result as Record<string, unknown>;
+      const status =
+        typeof rec.status === "number" && Number.isFinite(rec.status) ? rec.status : 200;
+      const isChallenge = Boolean(rec.isChallenge);
+      const localCooldown = Boolean(rec.localCooldown || rec.locallyDeferred);
+      const retryAfterMs =
+        typeof rec.retryAfterMs === "number" && Number.isFinite(rec.retryAfterMs)
+          ? rec.retryAfterMs
+          : undefined;
+      return {
+        status,
+        isChallenge,
+        isChallenge429: status === 429 && isChallenge,
+        isUnauthenticated: Boolean(rec.isUnauthenticated),
+        localCooldown,
+        rateLimitedMs: retryAfterMs,
+      };
+    }
+    return {
+      status: 200,
+      isChallenge: false,
+      isChallenge429: false,
+      isUnauthenticated: false,
+      localCooldown: false,
+    };
+  }
+
   /**
    * Execute any unified Discourse operation natively inside Rust `BridgeEngine` (`LindoHttpTransport`).
    * Automatically links Desktop manual force-retry (foreground-only consumption), in-flight GET coalescing,
@@ -160,14 +199,17 @@ export class LindoDiscourseClient {
           0,
           Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)
         );
+        const resolvedOutcome = LindoDiscourseClient.resolveResolvedOutcome(op, result);
         LindoDiscourseClient.observer?.onOutcome?.({
           op,
           durationMs,
           background,
-          status: 200,
-          isChallenge: false,
-          isChallenge429: false,
-          isUnauthenticated: false,
+          status: resolvedOutcome.status,
+          isChallenge: resolvedOutcome.isChallenge,
+          isChallenge429: resolvedOutcome.isChallenge429,
+          isUnauthenticated: resolvedOutcome.isUnauthenticated,
+          localCooldown: resolvedOutcome.localCooldown,
+          rateLimitedMs: resolvedOutcome.rateLimitedMs,
         });
         return result;
       } catch (err) {
@@ -642,6 +684,8 @@ export class LindoDiscourseClient {
     isRateLimited: boolean;
     isUnauthenticated: boolean;
     localCooldown: boolean;
+    locallyDeferred?: boolean;
+    transientError?: boolean;
     retryAfterMs?: number | null;
   }> {
     return LindoDiscourseClient.call("send_topic_timings", {

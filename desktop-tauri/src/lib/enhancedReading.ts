@@ -1002,10 +1002,14 @@ export function createEnhancedReadTracker(
 }
 
 /**
- * Determines whether a leaf reply floor should be hidden from the top-level post stream
- * because its loaded parent floor (#2+) currently displays it inside an expanded inline-reply block.
+ * LD-215 + LD-226 hard invariant:
+ * In both pure v1 Classic Nested Replies (`flatPostStreamLayout = false`) and Flat Timeline
+ * (`flatPostStreamLayout = true`), top-level floors are NEVER removed or hidden from the main
+ * post stream after inline reply expansion or async `/posts/{id}/replies.json` hydration.
+ * Inline replies under a parent floor act purely as non-destructive previews so the user's
+ * active floor (especially the last leaf reply) can never disappear mid-read.
  */
-export function shouldHideInlinedChildFloor(params: {
+export function shouldHideInlinedChildFloor(_params: {
   post: Pick<PostItemModel, "id" | "postNumber" | "replyToPostNumber" | "replyCount" | "isDeletedTombstone" | "isSmallAction">;
   flatPostStreamLayout: boolean;
   filtered: boolean;
@@ -1015,17 +1019,5 @@ export function shouldHideInlinedChildFloor(params: {
   renderedInlineReplyIdsByParent: ReadonlyMap<number, ReadonlySet<number>>;
   activeJumpFloors: ReadonlySet<number>;
 }): boolean {
-  const { post } = params;
-  if (params.flatPostStreamLayout || params.filtered) return false;
-  if (post.isSmallAction || post.isDeletedTombstone) return false;
-  const parentFloor = post.replyToPostNumber;
-  if (!parentFloor || parentFloor <= 1) return false;
-  if (post.replyCount > 0 || (params.localChildCountByFloor.get(post.postNumber) ?? 0) > 0) {
-    return false;
-  }
-  if (params.activeJumpFloors.has(post.postNumber)) return false;
-  const parentPost = params.loadedParentPostByFloor.get(parentFloor);
-  if (!parentPost || !params.expandedParentPostIds.has(parentPost.id)) return false;
-  const inlineIds = params.renderedInlineReplyIdsByParent.get(parentPost.id);
-  return Boolean(inlineIds && inlineIds.has(post.id));
+  return false;
 }

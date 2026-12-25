@@ -22,6 +22,7 @@ import { observeCookedRichContent } from "../../lib/richDecorators";
 import type {
 ComposerLaunchRequest,
 CustomEmojiItem,
+EchRoutingModePref,
 GrantedBadge,
 PostItemModel,
 ReaderFontFamily,
@@ -29,6 +30,7 @@ ReaderPaperMode,
 ReaderWidthMode,
 TopicDetailModel,
 TopicSummary,
+UserPreferences,
 UserProfile
 } from "../../lib/types";
 import {
@@ -55,7 +57,7 @@ export interface TopicReaderPaneProps {
   compactAdjacentReplyQuote?: boolean;
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
   resumeScrollTop?: number;
-  onViewportFloor?: (topicId: number, floor: number, regular: boolean) => void;
+  onViewportFloor?: (topicId: number, floor: number, regular: boolean, explicit?: boolean) => void;
   pauseLiveUpdates?: boolean;
   pauseReaderTracking?: boolean;
   summary: TopicSummary | null;
@@ -106,6 +108,8 @@ export interface TopicReaderPaneProps {
   onPmArchiveChanged?: () => void;
   onRequestGuestLogin: (title: string, subtitle: string, target?: GuestTarget) => void;
   onTriggerVerify: () => void;
+  echRoutingMode?: UserPreferences["echRoutingMode"];
+  onSwitchNetworkMode?: (nextMode: EchRoutingModePref) => Promise<void> | void;
   isPinned?: boolean;
   onTogglePin?: () => void;
   cfAttentionNeeded?: boolean;

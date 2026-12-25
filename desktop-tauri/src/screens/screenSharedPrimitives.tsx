@@ -37,6 +37,8 @@ export const PanelRightToggleIcon: React.FC<{ collapsed?: boolean; size?: number
 export type SubLoadErrorState = {
   message: string;
   needsVerify: boolean;
+  retryAfterMs?: number;
+  isRateLimited?: boolean;
 };
 
 export function classifyVerifyRecoveryError(err: unknown, fallbackMessage: string): SubLoadErrorState {
@@ -54,7 +56,9 @@ export function classifyVerifyRecoveryError(err: unknown, fallbackMessage: strin
       message,
       isChallenge429: isSiteErr ? err.isChallenge429 : undefined,
     });
-  return { message, needsVerify };
+  const retryAfterMs = isSiteErr && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
+  const isRateLimited = isSiteErr && (err.status === 429 || retryAfterMs > 0);
+  return { message, needsVerify, retryAfterMs, isRateLimited };
 }
 
 export function resolveVerifyRecoveryLabel(err: SubLoadErrorState | null): string | null {

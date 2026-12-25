@@ -374,6 +374,7 @@ export struct TopicDetailView {
   private resumedBannerTimerId: number = -1;
   private floorPersistTimerId: number = -1;
   private floorPersistReady: boolean = false;
+  private userScrolledTopic: boolean = false;
   private alreadyReadPosts: Set<number> = new Set<number>();
   private lastTimingFlushAtMs: number = 0;
   private static readonly MIN_RUSH_FLUSH_GAP_MS: number = 6000;
@@ -758,7 +759,7 @@ export struct TopicDetailView {
     this.syncResumedBannerFromProps();
   }
 
-  private recordCurrentReadingFloor(floor: number, flushImmediately: boolean = false): void {
+  private recordCurrentReadingFloor(floor: number, flushImmediately: boolean = false, explicit: boolean = false): void {
     if (this.detail === null || this.loading || this.filterMode !== 'all' || this.detail.posts.length === 0) {
       return;
     }
@@ -770,7 +771,13 @@ export struct TopicDetailView {
     if (!this.rememberReadingFloor) {
       return;
     }
-    const changed: boolean = TopicLastViewedFloorStore.record(this.detail.id, normalized);
+    // LD-225: Never record a passive floor 1 from initial mount / layout settle timers;
+    // only persist floor 1 when the user explicitly scrolled or jumped back to top.
+    const explicitTop: boolean = explicit || this.userScrolledTopic;
+    if (normalized <= 1 && !explicitTop) {
+      return;
+    }
+    const changed: boolean = TopicLastViewedFloorStore.record(this.detail.id, normalized, explicitTop);
     if (flushImmediately) {
       if (this.floorPersistTimerId >= 0) {
         clearTimeout(this.floorPersistTimerId);
@@ -871,6 +878,7 @@ export struct TopicDetailView {
     this.disposed = false;
     this.lastResetTopicId = this.detail !== null ? this.detail.id : 0;
     this.floorPersistReady = false;
+    this.userScrolledTopic = false;
     this.lastScrolledAtMs = Date.now();
     TopicTimingsQueue.syncOwner(this.isLoggedIn, this.currentUsername);
     this.applyInitialFilterModeForDetail(this.detail);
@@ -1431,6 +1439,7 @@ export struct TopicDetailView {
         this.floorPersistTimerId = -1;
       }
       this.floorPersistReady = false;
+      this.userScrolledTopic = false;
       this.loadingOpForEdit = false;
       this.lastResetTopicId = newId;
       this.resetReadingClock(newId, Date.now());
@@ -2646,7 +2655,8 @@ export struct TopicDetailView {
       ? maxKnownFloor
       : Math.max(1, targetFloor);
     if (clamped === 1) {
-      this.recordCurrentReadingFloor(1, true);
+      this.userScrolledTopic = true;
+      this.recordCurrentReadingFloor(1, true, true);
     }
     if (returnFromFloor > 0 && returnFromFloor !== clamped) {
       this.returnFloorNumber = returnFromFloor;
@@ -4224,6 +4234,7 @@ export struct TopicDetailView {
             .onTouch((ev: TouchEvent) => {
               if (ev.type === TouchType.Down) {
                 this.markUserScrolled();
+                this.userScrolledTopic = true;
                 this.scrollSettleSeq += 1;
                 this.suppressAutoLoadEarlierUntilMs = 0;
                 this.floorPersistReady = true;
@@ -4232,6 +4243,9 @@ export struct TopicDetailView {
             })
             .onScrollStart(() => {
               this.setReaderScrolling(true);
+              if (this.floorPersistReady && Date.now() >= this.suppressAutoLoadEarlierUntilMs) {
+                this.userScrolledTopic = true;
+              }
             })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
               return { offsetRemain: offset };

@@ -23,7 +23,13 @@ import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
 import { clearLocalCachesInRust, clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown, requestUserArchive } from "../lib/bootstrap";
 import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
 import { deleteBookmarkById } from "../lib/posts/api";
-import { deleteCloudDraft, fetchCloudDrafts } from "../lib/drafts/api";
+import {
+  clearCloudDraftDiscardTombstone,
+  deleteCloudDraft,
+  fetchCloudDrafts,
+  isCloudDraftSuppressedByDiscard,
+  markCloudDraftDiscarded,
+} from "../lib/drafts/api";
 import { fetchPendingPosts, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
@@ -75,9 +81,9 @@ import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, SmoothRefresh
 import { BetaUpdateConfirmModal } from "./UpdateNotice";
 
 import { desktopPlatformName } from "./profile/AuthorFeedbackModal";
-import { AppearancePreviewVisual, ExpandableSetting, GroupHeader } from "./profile/ProfileSettingPrimitives";
+import { AppearancePreviewVisual, ExpandableSetting, SettingsAccordionGroup } from "./profile/ProfileSettingPrimitives";
 export { AuthorFeedbackModal, buildAuthorFeedbackPayload, type FeedbackCategoryKey } from "./profile/AuthorFeedbackModal";
-export { AppearancePreviewVisual, ExpandableSetting, GroupHeader, hexLuminance } from "./profile/ProfileSettingPrimitives";
+export { AppearancePreviewVisual, ExpandableSetting, GroupHeader, SettingsAccordionGroup, hexLuminance } from "./profile/ProfileSettingPrimitives";
 
 export function formatSiteVerifyStatusLabel(params: {
   cfAttentionNeeded?: boolean;
@@ -224,6 +230,18 @@ export const ProfileSettingsView: React.FC<{
 }) => {
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
+  const [openGroups, setOpenGroups] = useState<
+    Record<"appearance" | "reading" | "navigation" | "account" | "network", boolean>
+  >({
+    appearance: false,
+    reading: false,
+    navigation: false,
+    account: false,
+    network: false,
+  });
+  const toggleGroup = (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
   const [expandedRow, setExpandedRow] = useState<
     | "appearance"
     | "themeStyle"
@@ -232,6 +250,11 @@ export const ProfileSettingsView: React.FC<{
     | "app_icon"
     | "density"
     | "font"
+    | "immersiveMode"
+    | "replyLayout"
+    | "signatureMode"
+    | "multiTabMode"
+    | "bookmarkMode"
     | "defaultFeedSort"
     | "shortcuts"
     | null
@@ -454,7 +477,7 @@ export const ProfileSettingsView: React.FC<{
         .catch((err: any) => {
           if (cancelled) return;
           setCloudDrafts([]);
-          setDraftsError(classifyVerifyRecoveryError(err, "云端草稿加载失败，请重试"));
+          setDraftsError(classifyVerifyRecoveryError(err, "草稿加载失败，请重试"));
         })
         .finally(() => {
           if (!cancelled) setSubLoading(false);
@@ -899,61 +922,105 @@ export const ProfileSettingsView: React.FC<{
             </div>
           </div>
 
-          {/* 2. 社区与账号 */}
-          <div className="lindo-hairline-b">
-            <GroupHeader title="社区与账号" />
-            <SettingRow
-              icon={<LinDoIcons.Trophy size={19} />}
-              title="社区徽章墙"
-              onClick={() => {
-                setBadgeTab(isAuthorized ? "mine" : "site");
-                setSubSheet("badges");
-              }}
-            />
-            <SettingRow
-              icon={<LinDoIcons.Users size={19} />}
-              title="关注与粉丝"
-              onClick={() => {
-                if (isAuthorized && currentUser) {
-                  setSubSheet("follows");
-                } else {
-                  onRequestGuestLogin(
-                    "登录后查看关注与粉丝",
-                    "关注感兴趣的佬友，订阅他们的最新动态"
-                  );
-                }
-              }}
-            />
-            <SettingRow
-              icon={<LinDoIcons.Sparkles size={19} />}
-              title="个人资料与站点偏好"
-              onClick={() => isAuthorized ? onOpenInAppUrl("https://linux.do/my/preferences")
-                : onRequestGuestLogin("登录后编辑资料", "登录后管理个人资料和通知偏好")}
-            />
-            <SettingRow
-              icon={<LinDoIcons.Globe size={19} />}
-              title="账号管理"
-              value={
-                isAuthorized && currentUser
-                  ? `@${currentUser.username}`
-                  : savedAccounts.length > 0
-                    ? `已保存 ${savedAccounts.length} 个账号`
-                    : "登录 / 切换账号"
-              }
-              onClick={onOpenAuthSheet}
-            />
-            <SettingRow
-              icon={<LinDoIcons.QrCode size={19} />}
-              title="登录二维码"
-              value={isAuthorized && currentUser ? "生成二维码与口令" : "二维码 / 口令登录"}
-              hideDivider
-              onClick={onOpenQrLoginSheet}
-            />
-          </div>
+          {/* LD-193: 5 canonical default-collapsed top-level Accordion groups */}
+          {(() => {
+            const isLightweight = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
+            const appearanceSummary = `${appearanceLabel} · ${isLightweight ? "轻量" : currentThemeSpec.label}`;
+            const replyLayoutValue: "classic_collapsed" | "classic_expanded" | "flat" =
+              preferences.flatPostStreamLayout === true
+                ? "flat"
+                : preferences.expandFloorRepliesByDefault === true
+                  ? "classic_expanded"
+                  : "classic_collapsed";
+            const replyLayoutLabel =
+              replyLayoutValue === "flat"
+                ? "按楼层平铺"
+                : replyLayoutValue === "classic_expanded"
+                  ? "楼中楼（展开）"
+                  : "楼中楼（按需）";
+            const replyLayoutShort = replyLayoutValue === "flat" ? "平铺" : "楼中楼";
+            const readingSummary = `${preferences.compactFeed ? "紧凑" : "宽松"} · ${currentFontPreset.label} · ${replyLayoutShort}`;
 
-          {/* 3. 外观与动效 */}
-          <div className="lindo-hairline-b">
-            <GroupHeader title="外观与动效" />
+            const immersiveModeValue: "menu_only" | "quick" | "default_on" =
+              preferences.defaultImmersiveReader === true
+                ? "default_on"
+                : preferences.quickImmersiveReader !== false
+                  ? "quick"
+                  : "menu_only";
+            const immersiveModeLabel =
+              immersiveModeValue === "default_on"
+                ? "默认开启"
+                : immersiveModeValue === "quick"
+                  ? "快捷按钮"
+                  : "菜单开启";
+
+            const signatureModeValue: "off" | "static" | "animated" =
+              preferences.showPostSignatures === false
+                ? "off"
+                : isLightweight || preferences.playAnimatedSignatures === false
+                  ? "static"
+                  : "animated";
+            const signatureModeLabel =
+              signatureModeValue === "off"
+                ? "关闭"
+                : signatureModeValue === "static"
+                  ? "静态显示"
+                  : "动态播放";
+
+            const multiTabModeValue: "off" | "new_tab" | "same_tab" =
+              !preferences.keepOpenTopics
+                ? "off"
+                : preferences.multiTabBrowserClickMode
+                  ? "same_tab"
+                  : "new_tab";
+            const multiTabModeLabel =
+              multiTabModeValue === "off"
+                ? "关闭"
+                : multiTabModeValue === "same_tab"
+                  ? "当前页切换"
+                  : "新标签打开";
+
+            const bookmarkModeValue: "modal" | "silent" =
+              preferences.quickSilentBookmark === true ? "silent" : "modal";
+            const bookmarkModeLabel = bookmarkModeValue === "silent" ? "直接收藏" : "备注与提醒";
+
+            const defaultSortLabel =
+              (
+                {
+                  latest: "动态",
+                  hot: "热门",
+                  new: "新帖",
+                  unread: "未读",
+                  follow: "关注",
+                } as Record<DefaultFeedSortPref, string>
+              )[preferences.defaultFeedSort ?? "latest"] ?? "动态";
+            const navSummary = `${defaultSortLabel}${preferences.keepOpenTopics ? " · 多标签" : ""}`;
+
+            const accountSummary =
+              isAuthorized && currentUser
+                ? `@${currentUser.username}`
+                : savedAccounts.length > 0
+                  ? `已保存 ${savedAccounts.length} 个账号`
+                  : "未登录";
+
+            const echRoutingSummary =
+              preferences.echRoutingMode === "smart_auto"
+                ? "代理优先"
+                : preferences.echRoutingMode === "system_default"
+                  ? "跟随系统"
+                  : "内部默认";
+
+            return (
+              <>
+          {/* 1. 外观与主题 */}
+          <SettingsAccordionGroup
+            groupKey="appearance"
+            icon={<LinDoIcons.Palette size={19} />}
+            title="外观与主题"
+            summary={appearanceSummary}
+            expanded={openGroups.appearance}
+            onToggle={() => toggleGroup("appearance")}
+          >
             <ExpandableSetting
               icon={<LinDoIcons.Sun size={19} />}
               title="外观"
@@ -992,7 +1059,7 @@ export const ProfileSettingsView: React.FC<{
             <ExpandableSetting
               icon={<LinDoIcons.Layers size={19} />}
               title="界面主题"
-              value={normalizeThemeStyle(preferences.themeStyle) === "lightweight" ? "轻量" : "标准"}
+              value={isLightweight ? "轻量" : "标准"}
               expanded={expandedRow === "themeStyle"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "themeStyle" ? null : "themeStyle")
@@ -1003,7 +1070,7 @@ export const ProfileSettingsView: React.FC<{
                 <VisualStyleChoices value={preferences.themeStyle}
                   onSelect={themeStyle => onUpdatePreferences({ ...preferences, themeStyle })} />
                 <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {normalizeThemeStyle(preferences.themeStyle) === "lightweight"
+                  {isLightweight
                     ? "保留主题色，自动关闭装饰动效并隐藏看板娘形象"
                     : "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"}
                 </p>
@@ -1149,7 +1216,6 @@ export const ProfileSettingsView: React.FC<{
             })()}
 
             {(() => {
-              const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
               const visualMode = resolveUiVisualMode(
                 preferences.themeStyle,
                 preferences.hideMascot,
@@ -1160,10 +1226,10 @@ export const ProfileSettingsView: React.FC<{
                   <ToggleSettingRow
                     icon={<LinDoIcons.Sparkles size={19} />}
                     title="界面过渡与头像动效"
-                    statusNote={isLite ? "轻量主题下已关闭" : undefined}
+                    statusNote={isLightweight ? "轻量主题下已关闭" : undefined}
                     info="开启分栏展开、主题切换等平滑过渡动画，并在鼠标悬停头像时预览动态头像与等级光环（最多播放 5 秒后自动静止）。"
-                    checked={isLite ? false : preferences.enableAnimations}
-                    disabled={isLite}
+                    checked={isLightweight ? false : preferences.enableAnimations}
+                    disabled={isLightweight}
                     onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
                   />
                   <ToggleSettingRow
@@ -1187,11 +1253,17 @@ export const ProfileSettingsView: React.FC<{
               onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })}
               hideDivider
             />
-          </div>
+          </SettingsAccordionGroup>
 
-          {/* 4. 阅读与排版 */}
-          <div className="lindo-hairline-b">
-            <GroupHeader title="阅读与排版" />
+          {/* 2. 阅读与排版 */}
+          <SettingsAccordionGroup
+            groupKey="reading"
+            icon={<LinDoIcons.BookOpen size={19} />}
+            title="阅读与排版"
+            summary={readingSummary}
+            expanded={openGroups.reading}
+            onToggle={() => toggleGroup("reading")}
+          >
             <ExpandableSetting
               icon={
                 preferences.compactFeed ? (
@@ -1260,45 +1332,86 @@ export const ProfileSettingsView: React.FC<{
               />
             </ExpandableSetting>
 
-            <ToggleSettingRow
-              icon={<LinDoIcons.BookOpen size={19} />}
-              title="快捷沉浸阅读"
-              info="在话题阅读区右下角评论按钮左侧提供沉浸阅读快捷开关（共用同一胶囊按钮区），点击或按 Ctrl+Alt+R 即可一键切换；关闭后仍可在顶栏与「更多」菜单中使用沉浸阅读。"
-              checked={preferences.quickImmersiveReader !== false}
-              onChange={(quickImmersiveReader) =>
-                onUpdatePreferences({ ...preferences, quickImmersiveReader })
+            <ExpandableSetting
+              icon={<LinDoIcons.MessageCircle size={19} />}
+              title="回复展示方式"
+              value={replyLayoutLabel}
+              expanded={expandedRow === "replyLayout"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "replyLayout" ? null : "replyLayout")
               }
-            />
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "classic_collapsed" as const, label: "楼中楼（按需）" },
+                    { key: "classic_expanded" as const, label: "楼中楼（展开）" },
+                    { key: "flat" as const, label: "按楼层平铺" },
+                  ]}
+                  selected={replyLayoutValue}
+                  onSelect={(next) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      flatPostStreamLayout: next === "flat",
+                      expandFloorRepliesByDefault: next === "classic_expanded",
+                    })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {replyLayoutValue === "flat"
+                    ? "严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。"
+                    : replyLayoutValue === "classic_expanded"
+                      ? "保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。"
+                      : "保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。"}
+                </p>
+              </div>
+            </ExpandableSetting>
+
+            <ExpandableSetting
+              icon={<LinDoIcons.BookOpen size={19} />}
+              title="沉浸阅读模式"
+              value={immersiveModeLabel}
+              expanded={expandedRow === "immersiveMode"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "immersiveMode" ? null : "immersiveMode")
+              }
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "menu_only" as const, label: "菜单开启" },
+                    { key: "quick" as const, label: "快捷按钮" },
+                    { key: "default_on" as const, label: "默认开启" },
+                  ]}
+                  selected={immersiveModeValue}
+                  onSelect={(next) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      quickImmersiveReader: next !== "menu_only",
+                      defaultImmersiveReader: next === "default_on",
+                    })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {immersiveModeValue === "default_on"
+                    ? "打开话题时默认进入沉浸阅读模式，并保留右下角快捷开关与 Ctrl+Alt+R 随时退出。"
+                    : immersiveModeValue === "quick"
+                      ? "在话题右下角显示沉浸阅读快捷开关，点击或按 Ctrl+Alt+R 一键切换。"
+                      : "隐藏右下角快捷按钮，仍可在顶栏「更多」菜单中开启沉浸阅读。"}
+                </p>
+              </div>
+            </ExpandableSetting>
+
             <ToggleSettingRow
-              icon={<LinDoIcons.Sparkles size={19} />}
-              title="默认沉浸阅读"
-              info="打开话题时默认进入沉浸阅读模式，自动收折周边干扰专注正文阅读；阅读过程中仍可随时点击按钮或按 Ctrl+Alt+R 退出。"
-              checked={preferences.defaultImmersiveReader === true}
-              onChange={(defaultImmersiveReader) =>
-                onUpdatePreferences({ ...preferences, defaultImmersiveReader })
+              icon={<LinDoIcons.Bookmark size={19} />}
+              title="记住上次查看楼层"
+              info="重新进入看过的长帖时自动定位到上次停靠的楼层，并可在顶部提示条一键返回主楼。"
+              checked={preferences.rememberReadingFloor !== false}
+              onChange={(rememberReadingFloor) =>
+                onUpdatePreferences({ ...preferences, rememberReadingFloor })
               }
             />
 
-            <ToggleSettingRow
-              icon={<LinDoIcons.LayoutCompact size={19} />}
-              title="按楼层顺序平铺阅读"
-              info="严格按 #1 到末楼的发帖先后顺序线性排布，不再将子回复折叠在父楼下方；需要查看被回复的原楼时，点按引用条即可原地展开。"
-              checked={preferences.flatPostStreamLayout === true}
-              onChange={(flatPostStreamLayout) =>
-                onUpdatePreferences({ ...preferences, flatPostStreamLayout })
-              }
-            />
-            {preferences.flatPostStreamLayout !== true && (
-              <ToggleSettingRow
-                icon={<LinDoIcons.MessageCircle size={19} />}
-                title="默认展开楼中楼回复"
-                info="打开帖子时自动展开每层楼下方的关联回复串，无需逐层手动点击展开。"
-                checked={preferences.expandFloorRepliesByDefault === true}
-                onChange={(expandFloorRepliesByDefault) =>
-                  onUpdatePreferences({ ...preferences, expandFloorRepliesByDefault })
-                }
-              />
-            )}
             <ToggleSettingRow
               icon={<LinDoIcons.Calendar size={19} />}
               title="显示具体发帖时间"
@@ -1306,36 +1419,40 @@ export const ProfileSettingsView: React.FC<{
               checked={preferences.showExactPostTime === true}
               onChange={(showExactPostTime) => onUpdatePreferences({ ...preferences, showExactPostTime })}
             />
-            <ToggleSettingRow
+
+            <ExpandableSetting
               icon={<LinDoIcons.Edit size={19} />}
-              title="显示楼层个人签名"
-              info="展示作者在帖子与回复正文底部设置的个性化签名档与图片小尾巴。"
-              checked={preferences.showPostSignatures !== false}
-              onChange={(showPostSignatures) =>
-                onUpdatePreferences({ ...preferences, showPostSignatures })
+              title="楼层个人签名"
+              value={signatureModeLabel}
+              expanded={expandedRow === "signatureMode"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "signatureMode" ? null : "signatureMode")
               }
-            />
-            {preferences.showPostSignatures !== false && (() => {
-              const visualMode = resolveUiVisualMode(
-                preferences.themeStyle,
-                preferences.hideMascot,
-                preferences.enableAnimations
-              );
-              const forceStaticSig = visualMode.lightweight;
-              return (
-                <ToggleSettingRow
-                  icon={<LinDoIcons.Sparkles size={19} />}
-                  title="自动播放动态签名"
-                  statusNote={forceStaticSig ? "轻量主题下静态显示" : undefined}
-                  info="停留在当前屏幕阅读时按需播放签名区的动图；快速滚动或切出屏幕时自动暂停以减少资源占用。"
-                  checked={preferences.playAnimatedSignatures !== false && !forceStaticSig}
-                  disabled={forceStaticSig}
-                  onChange={(playAnimatedSignatures) =>
-                    onUpdatePreferences({ ...preferences, playAnimatedSignatures })
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "off" as const, label: "关闭" },
+                    { key: "static" as const, label: "静态显示" },
+                    { key: "animated" as const, label: "动态播放" },
+                  ]}
+                  selected={signatureModeValue}
+                  onSelect={(next) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      showPostSignatures: next !== "off",
+                      playAnimatedSignatures: next === "animated",
+                    })
                   }
                 />
-              );
-            })()}
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {isLightweight && signatureModeValue !== "off"
+                    ? "轻量主题下自动以静态方式展示签名，减少资源占用。"
+                    : "控制帖子与回复底部的个性化签名档展示与动图播放方式。"}
+                </p>
+              </div>
+            </ExpandableSetting>
+
             <ToggleSettingRow
               icon={<LinDoIcons.Bell size={19} />}
               title="仅提醒新发布的话题"
@@ -1355,43 +1472,56 @@ export const ProfileSettingsView: React.FC<{
               }
               hideDivider
             />
-          </div>
+          </SettingsAccordionGroup>
 
-          {/* 5. 导航与交互 */}
-          <div className="lindo-hairline-b">
-            <GroupHeader title="导航与交互" />
-            <ToggleSettingRow
+          {/* 3. 导航与交互 */}
+          <SettingsAccordionGroup
+            groupKey="navigation"
+            icon={<LinDoIcons.Compass size={19} />}
+            title="导航与交互"
+            summary={navSummary}
+            expanded={openGroups.navigation}
+            onToggle={() => toggleGroup("navigation")}
+          >
+            <ExpandableSetting
               icon={<LinDoIcons.Layers size={19} />}
               title="多标签页阅读"
-              info="在右侧阅读区顶部保留已打开的话题标签栏，方便在多篇帖子之间来回对照阅读。"
-              checked={Boolean(preferences.keepOpenTopics)}
-              onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })}
-            />
-            {preferences.keepOpenTopics && (
-              <ToggleSettingRow
-                icon={<LinDoIcons.ExternalLink size={19} />}
-                title="左键在当前标签切换"
-                info="点击左侧列表时直接在当前激活标签切换帖子；想在后台新开标签页时，使用鼠标中键或按住 ⌘/Ctrl 点击即可。"
-                checked={Boolean(preferences.multiTabBrowserClickMode)}
-                onChange={(multiTabBrowserClickMode) =>
-                  onUpdatePreferences({ ...preferences, multiTabBrowserClickMode })
-                }
-              />
-            )}
+              value={multiTabModeLabel}
+              expanded={expandedRow === "multiTabMode"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "multiTabMode" ? null : "multiTabMode")
+              }
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "off" as const, label: "关闭" },
+                    { key: "new_tab" as const, label: "新标签打开" },
+                    { key: "same_tab" as const, label: "当前页切换" },
+                  ]}
+                  selected={multiTabModeValue}
+                  onSelect={(next) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      keepOpenTopics: next !== "off",
+                      multiTabBrowserClickMode: next === "same_tab",
+                    })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {multiTabModeValue === "same_tab"
+                    ? "保留顶部标签栏，左键点击列表在当前标签切换，中键或 ⌘/Ctrl 点击在后台新开标签。"
+                    : multiTabModeValue === "new_tab"
+                      ? "保留已打开话题标签栏，点击新话题时自动在新标签打开，方便多帖对照。"
+                      : "单阅读视图模式，每次打开话题直接替换当前阅读区。"}
+                </p>
+              </div>
+            </ExpandableSetting>
+
             <ExpandableSetting
               icon={<LinDoIcons.Flame size={19} />}
               title="启动默认首页页签"
-              value={
-                (
-                  {
-                    latest: "动态",
-                    hot: "热门",
-                    new: "新帖",
-                    unread: "未读",
-                    follow: "关注",
-                  } as Record<DefaultFeedSortPref, string>
-                )[preferences.defaultFeedSort ?? "latest"] ?? "动态"
-              }
+              value={defaultSortLabel}
               expanded={expandedRow === "defaultFeedSort"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "defaultFeedSort" ? null : "defaultFeedSort")
@@ -1424,15 +1554,36 @@ export const ProfileSettingsView: React.FC<{
               checked={preferences.autoOpenFirstTopic === true}
               onChange={(autoOpenFirstTopic) => onUpdatePreferences({ ...preferences, autoOpenFirstTopic })}
             />
-            <ToggleSettingRow
+            <ExpandableSetting
               icon={<LinDoIcons.Bookmark size={19} />}
-              title="一键快速收藏"
-              info="点击收藏图标时立即加入书签，不再每次弹出备注与提醒设置窗；收藏后仍可在「我的 → 收藏」中补充备注。"
-              checked={preferences.quickSilentBookmark === true}
-              onChange={(quickSilentBookmark) =>
-                onUpdatePreferences({ ...preferences, quickSilentBookmark })
+              title="收藏点击行为"
+              value={bookmarkModeLabel}
+              expanded={expandedRow === "bookmarkMode"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "bookmarkMode" ? null : "bookmarkMode")
               }
-            />
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    { key: "modal" as const, label: "备注与提醒" },
+                    { key: "silent" as const, label: "直接收藏" },
+                  ]}
+                  selected={bookmarkModeValue}
+                  onSelect={(next) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      quickSilentBookmark: next === "silent",
+                    })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {bookmarkModeValue === "silent"
+                    ? "点击收藏图标立即加入书签；需要补充备注或提醒时可在「我的 → 收藏」中编辑。"
+                    : "点击收藏图标时弹出备注与提醒设置窗，方便按主题分类收藏。"}
+                </p>
+              </div>
+            </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.Refresh size={19} />}
               title="悬浮刷新按钮"
@@ -1489,11 +1640,69 @@ export const ProfileSettingsView: React.FC<{
                 onUpdatePreferences({ ...preferences, discoverSectionOrder })
               }
             />
-          </div>
+          </SettingsAccordionGroup>
 
-          {/* 6. 网络与系统 */}
-          <div className="lindo-hairline-b">
-            <GroupHeader title="网络与系统" />
+          {/* 4. 账号与社区 */}
+          <SettingsAccordionGroup
+            groupKey="account"
+            icon={<LinDoIcons.User size={19} />}
+            title="账号与社区"
+            summary={accountSummary}
+            expanded={openGroups.account}
+            onToggle={() => toggleGroup("account")}
+          >
+            <SettingRow
+              icon={<LinDoIcons.Trophy size={19} />}
+              title="社区徽章墙"
+              onClick={() => {
+                setBadgeTab(isAuthorized ? "mine" : "site");
+                setSubSheet("badges");
+              }}
+            />
+            <SettingRow
+              icon={<LinDoIcons.Users size={19} />}
+              title="关注与粉丝"
+              onClick={() => {
+                if (isAuthorized && currentUser) {
+                  setSubSheet("follows");
+                } else {
+                  onRequestGuestLogin(
+                    "登录后查看关注与粉丝",
+                    "关注感兴趣的佬友，订阅他们的最新动态"
+                  );
+                }
+              }}
+            />
+            <SettingRow
+              icon={<LinDoIcons.Sparkles size={19} />}
+              title="个人资料与站点偏好"
+              onClick={() => isAuthorized ? onOpenInAppUrl("https://linux.do/my/preferences")
+                : onRequestGuestLogin("登录后编辑资料", "登录后管理个人资料和通知偏好")}
+            />
+            <SettingRow
+              icon={<LinDoIcons.Globe size={19} />}
+              title="账号管理"
+              value={accountSummary}
+              onClick={onOpenAuthSheet}
+            />
+            <SettingRow
+              icon={<LinDoIcons.QrCode size={19} />}
+              title="登录二维码"
+              value={isAuthorized && currentUser ? "生成二维码与口令" : "二维码 / 口令登录"}
+              hideDivider
+              onClick={onOpenQrLoginSheet}
+            />
+          </SettingsAccordionGroup>
+
+          {/* 5. 网络与系统 */}
+          <SettingsAccordionGroup
+            groupKey="network"
+            icon={<LinDoIcons.Globe size={19} />}
+            title="网络与系统"
+            summary={echRoutingSummary}
+            expanded={openGroups.network}
+            onToggle={() => toggleGroup("network")}
+          >
             {!isAuthorized && <GuestPreference/>}
             <NetworkRoutingSetting
               mode={preferences.echRoutingMode}
@@ -1635,7 +1844,10 @@ export const ProfileSettingsView: React.FC<{
               hideDivider
               onClick={() => setSubSheet("about")}
             />
-          </div>
+          </SettingsAccordionGroup>
+              </>
+            );
+          })()}
 
           {/* 6. 退出当前账号 */}
           {isAuthorized && (
@@ -1709,17 +1921,26 @@ export const ProfileSettingsView: React.FC<{
       {showClearAllDraftsConfirm && (
         <ConfirmDialog
           title="清空全部草稿？"
-          detail="将永久删除所有本地与云端未发送草稿，此操作不可撤销。"
+          detail="将永久删除所有未发送草稿，此操作不可撤销。"
           confirmLabel="全部清空"
           destructive
           onCancel={() => setShowClearAllDraftsConfirm(false)}
           onConfirm={async () => {
             setShowClearAllDraftsConfirm(false);
+            const ownerTag = currentUser?.username ?? "";
+            const cloudSnapshot = cloudDrafts.slice();
+            for (const cd of cloudSnapshot) {
+              markCloudDraftDiscarded(ownerTag, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null);
+            }
+            setCloudDrafts([]);
             await Promise.all([
               ...localDraftList.map((d) => deleteLocalDraftInRust(d.key).catch(() => {})),
-              ...cloudDrafts.map((cd) => deleteCloudDraft(cd.draftKey, cd.sequence).catch(() => {})),
+              ...cloudSnapshot.map((cd) =>
+                deleteCloudDraft(cd.draftKey, cd.sequence)
+                  .then(() => clearCloudDraftDiscardTombstone(ownerTag, cd.draftKey))
+                  .catch(() => {})
+              ),
             ]);
-            setCloudDrafts([]);
             onDraftsChanged();
             setToast("已清空全部草稿");
           }}
@@ -1780,7 +2001,7 @@ export const ProfileSettingsView: React.FC<{
                   : subSheet === "history"
                     ? "阅读历史"
                     : subSheet === "drafts"
-                      ? "草稿箱（云端 + 本地）"
+                      ? "草稿箱"
                       : subSheet === "activity"
                         ? "我的社区活动"
                         : subSheet === "follows"
@@ -2678,7 +2899,11 @@ export const ProfileSettingsView: React.FC<{
                     const rowKey = mergedMap.has(ck) ? `local:${ld.key}` : ck;
                     mergedMap.set(rowKey, { canonicalKey: rowKey, local: ld });
                   }
+                  const ownerTag = currentUser?.username ?? "";
                   for (const cd of cloudDrafts) {
+                    if (isCloudDraftSuppressedByDiscard(ownerTag, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null)) {
+                      continue;
+                    }
                     const ck = matchKey(cd, cd.draftKey);
                     const prev = mergedMap.get(ck);
                     if (prev) {
@@ -2782,6 +3007,13 @@ export const ProfileSettingsView: React.FC<{
                       )}
                       {mergedRows.map((row) => {
                         const isPm = row.cloud?.action === "PRIVATE_MESSAGE";
+                        const action: "NEW_TOPIC" | "REPLY" | "EDIT" =
+                          row.local?.action ??
+                          (row.cloud?.action === "EDIT"
+                            ? "EDIT"
+                            : row.cloud?.action === "REPLY"
+                              ? "REPLY"
+                              : "NEW_TOPIC");
                         const primaryTitle =
                           row.local?.title ||
                           row.cloud?.title ||
@@ -2793,12 +3025,13 @@ export const ProfileSettingsView: React.FC<{
                               ? `回复话题 #${row.local?.topicId || row.cloud?.topicId}`
                               : "未命名新话题");
                         const primaryRaw = row.local?.raw || row.cloud?.raw || "";
-                        const badgeText =
-                          row.local && row.cloud
-                            ? "本地 + 云端"
-                            : row.local
-                              ? "本地"
-                              : "云端";
+                        const badgeText = isPm
+                          ? "私信"
+                          : action === "EDIT"
+                            ? "编辑"
+                            : action === "REPLY"
+                              ? "回复"
+                              : "新话题";
                         return (
                           <div
                             key={row.canonicalKey}
@@ -2814,13 +3047,6 @@ export const ProfileSettingsView: React.FC<{
                                 }
                                 const src = row.local;
                                 const csrc = row.cloud;
-                                const action: "NEW_TOPIC" | "REPLY" | "EDIT" =
-                                  src?.action ??
-                                  (csrc?.action === "EDIT"
-                                    ? "EDIT"
-                                    : csrc?.action === "REPLY"
-                                      ? "REPLY"
-                                      : "NEW_TOPIC");
                                 onResumeComposerDraft({
                                   action,
                                   topicId: src?.topicId ?? csrc?.topicId ?? undefined,
@@ -2840,32 +3066,13 @@ export const ProfileSettingsView: React.FC<{
                               <div className="flex items-center gap-1.5">
                                 <span
                                   className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                                  style={
-                                    row.cloud
-                                      ? {
-                                          backgroundColor: "var(--active-chip-bg)",
-                                          color: "var(--brand-gold)",
-                                        }
-                                      : {
-                                          backgroundColor: "var(--tonal-pill)",
-                                          color: "var(--ink-secondary)",
-                                        }
-                                  }
+                                  style={{
+                                    backgroundColor: "var(--tonal-pill)",
+                                    color: "var(--ink-secondary)",
+                                  }}
                                 >
                                   {badgeText}
                                 </span>
-                                {isPm && (
-                                  <span
-                                    className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                                    style={{
-                                      backgroundColor: "var(--subtle-surface)",
-                                      color: "var(--ink-secondary)",
-                                      border: "0.5px solid var(--hairline)",
-                                    }}
-                                  >
-                                    私信
-                                  </span>
-                                )}
                                 <span
                                   className="truncate text-[13.5px] font-semibold"
                                   style={{ color: "var(--ink-primary)" }}
@@ -2886,19 +3093,26 @@ export const ProfileSettingsView: React.FC<{
                               type="button"
                               title="删除草稿"
                               onClick={async () => {
-                                try {
-                                  if (row.local) {
-                                    await deleteLocalDraftInRust(row.local.key).catch(() => {});
-                                    onDraftsChanged();
-                                  }
-                                  if (row.cloud) {
-                                    await deleteCloudDraft(row.cloud.draftKey, row.cloud.sequence);
-                                    setCloudDrafts((prev) =>
-                                      prev.filter((x) => x.draftKey !== row.cloud!.draftKey)
-                                    );
-                                  }
-                                } catch {
-                                  setToast("删除云端草稿失败");
+                                const delOwner = currentUser?.username ?? "";
+                                if (row.cloud) {
+                                  markCloudDraftDiscarded(
+                                    delOwner,
+                                    row.cloud.draftKey,
+                                    row.cloud.sequence,
+                                    row.cloud.replyToPostNumber ?? null
+                                  );
+                                  setCloudDrafts((prev) =>
+                                    prev.filter((x) => x.draftKey !== row.cloud!.draftKey)
+                                  );
+                                }
+                                if (row.local) {
+                                  await deleteLocalDraftInRust(row.local.key).catch(() => {});
+                                  onDraftsChanged();
+                                }
+                                if (row.cloud) {
+                                  void deleteCloudDraft(row.cloud.draftKey, row.cloud.sequence)
+                                    .then(() => clearCloudDraftDiscardTombstone(delOwner, row.cloud!.draftKey))
+                                    .catch(() => {});
                                 }
                               }}
                               className="lindo-interactive rounded-full p-1.5"

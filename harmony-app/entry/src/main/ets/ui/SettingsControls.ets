@@ -571,3 +571,104 @@ export struct SettingsFontSlider {
     .width('100%')
   }
 }
+
+/**
+ * LD-193: Top-level collapsible settings accordion group following lindo-ui `LD-ACCORDION` spec.
+ * Default collapsed with trailing summary value, flat 0.5vp hairline boundary, zero nested bordered cards.
+ */
+@Component
+export struct SettingsAccordionGroup {
+  @Prop groupKey: string = '';
+  @Prop iconName: string = 'Settings';
+  @Prop title: string = '';
+  @Prop summary: string = '';
+  @Prop expanded: boolean = false;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  onToggle: () => void = () => {};
+  @BuilderParam contentBuilder: () => void = this.defaultEmptyBuilder;
+  @State private pressed: boolean = false;
+
+  @Builder
+  private defaultEmptyBuilder() {
+  }
+
+  private expandTransition(): TransitionEffect {
+    if (!this.enableAnimations) {
+      return TransitionEffect.IDENTITY.animation({ duration: 0 });
+    }
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -6 }))
+        .animation({ duration: 170, curve: Curve.EaseOut }),
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -4 }))
+        .animation({ duration: 120, curve: Curve.EaseIn })
+    ).combine(TransitionEffect.IDENTITY);
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      Row({ space: 0 }) {
+        LinDoIcon({ name: this.iconName, sizeVp: 20, color: this.palette.inkSecondary })
+        Column().width(14)
+        Text(this.title)
+          .fontSize(15.5)
+          .fontWeight(600)
+          .fontColor(this.palette.inkPrimary)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        if (!this.expanded && this.summary.trim().length > 0) {
+          Text(this.summary)
+            .fontSize(12.5)
+            .fontColor(this.palette.inkTertiary)
+            .maxLines(1)
+            .constraintSize({ maxWidth: 165 })
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ left: 10 })
+        }
+
+        Column().width(8)
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({
+            name: 'ChevronDown',
+            sizeVp: 14.5,
+            color: this.palette.inkTertiary
+          })
+        }
+        .width(16)
+        .height(16)
+        .rotate({ angle: this.expanded ? 180 : 0 })
+        .animation(this.enableAnimations ? { duration: 170, curve: Curve.FastOutSlowIn } : { duration: 0 })
+      }
+      .id('settings_group_' + this.groupKey)
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(this.pressed ? this.palette.subtleSurface : this.palette.cardSurface)
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.pressed = true;
+        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          this.pressed = false;
+        }
+      })
+      .onClick(() => {
+        this.onToggle();
+      })
+
+      if (this.expanded) {
+        Column({ space: 0 }) {
+          this.contentBuilder()
+        }
+        .width('100%')
+        .backgroundColor(withHexAlpha(this.palette.subtleSurface, '3D'))
+        .transition(this.expandTransition())
+      }
+
+      Divider().color(this.palette.hairline).strokeWidth(0.5)
+    }
+    .width('100%')
+  }
+}

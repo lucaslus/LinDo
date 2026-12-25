@@ -164,14 +164,14 @@ describe("GitHub #45 nested inline reply deduplication", () => {
     }
   });
 
-  it("hides a leaf reply from top-level stream while its parent inline replies are expanded, and restores it when collapsed", () => {
+  it("LD-215 + LD-226: preserves top-level leaf reply in main stream when parent inline replies expand and collapse", () => {
     const posts = [
       makePost(4501, 1, { replyCount: 0 }),
       makePost(4502, 2, { replyCount: 1 }),
       makePost(4503, 3, {
         replyToPostNumber: 2,
         replyCount: 0,
-        cookedHtml: "<p>楼中楼唯一展示内容</p>",
+        cookedHtml: "<p>楼中楼非破坏性预览内容</p>",
       }),
       makePost(4504, 4, { replyCount: 0 }),
     ];
@@ -193,15 +193,15 @@ describe("GitHub #45 nested inline reply deduplication", () => {
         (b) => b.textContent?.includes("1 条回复")
       )!;
 
-    // Expand #2 -> #3 shown inline ONLY, NOT duplicated at top level, and NO false middle-gap banner.
+    // Expand #2 -> #3 shown inline as preview AND top-level #3 is NEVER swallowed!
     act(() => {
       toggle2().click();
     });
     expect(el.querySelector('[data-inline-reply-id="4503"]')).not.toBeNull();
-    expect(el.querySelector('[data-floor="3"]')).toBeNull();
+    expect(el.querySelector('[data-floor="3"]')).not.toBeNull();
     expect(el.textContent).not.toContain("中间楼层");
 
-    // Collapse #2 -> #3 reappears in top-level stream.
+    // Collapse #2 -> inline closes while top-level #3 stays intact.
     act(() => {
       toggle2().click();
     });
@@ -405,8 +405,9 @@ describe("GitHub #45 nested inline reply deduplication", () => {
       );
     });
 
-    // In non-flat mode, #3 is deduplicated out of top-level floors and rendered ONLY inside #2's inline thread
-    expect(el.querySelector('[data-floor="3"]')).toBeNull();
+    // LD-215 + LD-226: In classic mode with expandFloorRepliesByDefault, the last-floor leaf reply #3
+    // stays intact in top-level stream (never vanishes!) while also previewing inline under #2 with copy/edit/delete.
+    expect(el.querySelector('[data-floor="3"]')).not.toBeNull();
     const inlineCard = el.querySelector<HTMLElement>('[data-inline-reply-id="4543"]')!;
     expect(inlineCard).not.toBeNull();
     expect(inlineCard.querySelector('[data-inline-reply-copy-btn="3"]')).not.toBeNull();

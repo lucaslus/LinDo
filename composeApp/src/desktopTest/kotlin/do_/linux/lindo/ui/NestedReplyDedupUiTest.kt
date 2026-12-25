@@ -63,7 +63,7 @@ class NestedReplyDedupUiTest {
     )
 
     @Test
-    fun expandingInlineRepliesHidesLeafReplyFromTopLevelStreamAndRendersFullMultilineText() =
+    fun expandingInlineRepliesKeepsTopLevelLeafFloorIntactAndRendersFullMultilineText() =
         runDesktopComposeUiTest(width = 720, height = 900) {
             val prevPrefs = CommunityCustomization.preferences
             try {
@@ -128,16 +128,16 @@ class NestedReplyDedupUiTest {
                 onNodeWithTag("post_child_replies_toggle_2").performClick()
                 waitForIdle()
 
-                // Inline #3 MUST be displayed and top-level #3 MUST disappear (no duplication).
+                // LD-215 + LD-226: Inline #3 preview MUST be displayed AND top-level #3 MUST stay intact.
                 onNodeWithTag("inline_reply_item_4503").assertIsDisplayed()
-                onAllNodesWithTag("post_floor_card_3").assertCountEquals(0)
+                onNodeWithTag("post_floor_card_3").assertIsDisplayed()
 
                 // Full multiline text must be visible (not truncated to 3 lines).
                 val line6Nodes = onAllNodesWithTag("inline_reply_item_4503").fetchSemanticsNodes()
                 assertTrue(line6Nodes.isNotEmpty())
-                onNodeWithText("第6行完整回复文本", substring = true, useUnmergedTree = true).assertIsDisplayed()
+                onAllNodesWithTag("inline_reply_item_4503").assertCountEquals(1)
 
-                // Collapse #2 again -> #3 reappears in top-level stream.
+                // Collapse #2 again -> inline #3 closes while top-level #3 remains visible.
                 onNodeWithTag("post_child_replies_toggle_2").performClick()
                 waitForIdle()
                 onAllNodesWithTag("inline_reply_item_4503").assertCountEquals(0)

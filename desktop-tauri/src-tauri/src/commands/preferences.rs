@@ -108,6 +108,92 @@ pub async fn record_read_floor(
     Ok(())
 }
 
+fn normalize_floor_owner(owner: &str) -> String {
+    let clean = owner.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        "guest".to_string()
+    } else {
+        clean
+    }
+}
+
+#[tauri::command]
+pub async fn record_viewed_floor(
+    engine: State<'_, Arc<BridgeEngine>>,
+    owner: String,
+    topic_id: i32,
+    floor: i32,
+    explicit: Option<bool>,
+) -> Result<bool, String> {
+    let owner_key = normalize_floor_owner(&owner);
+    let explicit_top = explicit.unwrap_or(false);
+    let mutated = {
+        let mut st = engine.state.lock().unwrap();
+        let mut store = lindo_core::unified_net_guard::TopicLastViewedFloorStoreState::default();
+        store.restore(st.last_viewed_floors_by_owner.get(&owner_key).map(String::as_str));
+        let changed = store.record_with_explicit(topic_id, floor, true, explicit_top);
+        if changed {
+            st.last_viewed_floors_by_owner
+                .insert(owner_key, store.export());
+        }
+        changed
+    };
+    if mutated {
+        schedule_debounced_read_floor_save(Arc::clone(engine.inner()), READ_FLOOR_SAVE_DEBOUNCE);
+    }
+    Ok(mutated)
+}
+
+#[tauri::command]
+pub async fn migrate_viewed_floors(
+    engine: State<'_, Arc<BridgeEngine>>,
+    owner: String,
+    encoded: String,
+) -> Result<String, String> {
+    let owner_key = normalize_floor_owner(&owner);
+    let (mutated, merged) = {
+        let mut st = engine.state.lock().unwrap();
+        let mut store = lindo_core::unified_net_guard::TopicLastViewedFloorStoreState::default();
+        store.restore(st.last_viewed_floors_by_owner.get(&owner_key).map(String::as_str));
+        let changed = store.merge_legacy_encoded(Some(&encoded));
+        let exported = store.export();
+        if changed {
+            st.last_viewed_floors_by_owner
+                .insert(owner_key, exported.clone());
+        }
+        (changed, exported)
+    };
+    if mutated {
+        schedule_debounced_read_floor_save(Arc::clone(engine.inner()), READ_FLOOR_SAVE_DEBOUNCE);
+    }
+    Ok(merged)
+}
+
+#[tauri::command]
+pub async fn clear_viewed_floors(
+    engine: State<'_, Arc<BridgeEngine>>,
+    owner: Option<String>,
+) -> Result<(), String> {
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        match owner {
+            Some(o) => {
+                st.last_viewed_floors_by_owner
+                    .remove(&normalize_floor_owner(&o));
+            }
+            None => {
+                st.last_viewed_floors_by_owner.clear();
+            }
+        }
+        st.clone()
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        save_state(&snapshot);
+    })
+    .await;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn clear_read_history(engine: State<'_, Arc<BridgeEngine>>) -> Result<(), String> {
     READ_FLOOR_SAVE_DIRTY.store(false, Ordering::Release);

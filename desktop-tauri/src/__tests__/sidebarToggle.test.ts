@@ -164,6 +164,10 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
     )!;
     act(() => profileBtn.click());
     await flushUi(4);
+    const navGroupBtn = container.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    expect(navGroupBtn).not.toBeNull();
+    act(() => navGroupBtn.click());
+    await flushUi(2);
 
     const findSwitchByRowTitle = (title: string) =>
       container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${title}"]`) ??

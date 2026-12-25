@@ -1101,19 +1101,43 @@ export const VerticalFloorScrubber: React.FC<{
     preview: null,
   });
   const [previewFloor, setPreviewFloor] = useState<number | null>(null);
+  // LD-200: Hold thumb & bubble at target floor after release until async jump settles
+  // (or safety timeout elapses) so releasing never flashes back to #1.
+  const [pendingJumpFloor, setPendingJumpFloor] = useState<number | null>(null);
+  const jumpOriginFloorRef = useRef<number>(currentFloor);
+
+  useEffect(() => {
+    if (pendingJumpFloor === null) return;
+    const clampedCurrent = Math.max(1, Math.min(totalFloors, currentFloor || 1));
+    if (
+      Math.abs(clampedCurrent - pendingJumpFloor) <= 1 ||
+      (clampedCurrent !== jumpOriginFloorRef.current &&
+        Math.abs(clampedCurrent - pendingJumpFloor) < Math.abs(jumpOriginFloorRef.current - pendingJumpFloor))
+    ) {
+      setPendingJumpFloor(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPendingJumpFloor(null);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [currentFloor, pendingJumpFloor, totalFloors]);
 
   if (!enabled || totalFloors <= 1) return null;
 
-  const displayFloor = previewFloor ?? Math.max(1, Math.min(totalFloors, currentFloor || 1));
+  const activeFloor = previewFloor ?? pendingJumpFloor;
+  const displayFloor = activeFloor ?? Math.max(1, Math.min(totalFloors, currentFloor || 1));
   const fraction = verticalScrubberFractionForFloor(displayFloor, totalFloors);
   const trackHeight = 172;
   const thumbHeight = 22;
   const thumbTop = Math.round(fraction * (trackHeight - thumbHeight));
 
+  // Align pointer Y with thumb center across usable track range `(trackHeight - thumbHeight)`.
   const floorFromClientY = (el: HTMLElement, clientY: number) => {
     const rect = el.getBoundingClientRect();
-    const h = Math.max(1, rect.height);
-    return floorForVerticalScrubberFraction((clientY - rect.top) / h, totalFloors);
+    const usable = Math.max(1, rect.height - thumbHeight);
+    const ratio = (clientY - rect.top - thumbHeight / 2) / usable;
+    return floorForVerticalScrubberFraction(ratio, totalFloors);
   };
 
   return (
@@ -1121,7 +1145,7 @@ export const VerticalFloorScrubber: React.FC<{
       className="pointer-events-none absolute right-2.5 top-1/2 z-20 flex -translate-y-1/2 items-center gap-2 select-none"
       aria-label="右侧纵向楼层滑块"
     >
-      {previewFloor !== null && (
+      {activeFloor !== null && (
         <div
           data-testid="vertical-floor-scrubber-bubble"
           className="whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[12px] font-semibold tabular-nums shadow-lg"
@@ -1131,7 +1155,7 @@ export const VerticalFloorScrubber: React.FC<{
             color: "var(--brand-gold)",
           }}
         >
-          #{previewFloor} / {totalFloors}
+          #{activeFloor} / {totalFloors}
         </div>
       )}
       <div
@@ -1145,6 +1169,7 @@ export const VerticalFloorScrubber: React.FC<{
         onPointerDown={(e) => {
           const target = floorFromClientY(e.currentTarget, e.clientY);
           dragRef.current = { active: true, preview: target };
+          setPendingJumpFloor(null);
           setPreviewFloor(target);
           try {
             e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1162,6 +1187,8 @@ export const VerticalFloorScrubber: React.FC<{
           if (!dragRef.current.active) return;
           const target = dragRef.current.preview ?? floorFromClientY(e.currentTarget, e.clientY);
           dragRef.current = { active: false, preview: null };
+          jumpOriginFloorRef.current = Math.max(1, Math.min(totalFloors, currentFloor || 1));
+          setPendingJumpFloor(target);
           setPreviewFloor(null);
           try {
             if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
@@ -1183,7 +1210,7 @@ export const VerticalFloorScrubber: React.FC<{
           className="h-full w-1 rounded-full transition-colors"
           style={{
             backgroundColor:
-              previewFloor !== null
+              activeFloor !== null
                 ? "color-mix(in srgb, var(--ink-tertiary) 32%, transparent)"
                 : "color-mix(in srgb, var(--ink-tertiary) 18%, transparent)",
           }}
@@ -1194,7 +1221,7 @@ export const VerticalFloorScrubber: React.FC<{
             top: `${thumbTop}px`,
             height: `${thumbHeight}px`,
             backgroundColor:
-              previewFloor !== null
+              activeFloor !== null
                 ? "var(--brand-gold)"
                 : "color-mix(in srgb, var(--ink-secondary) 62%, transparent)",
             border: "0.5px solid color-mix(in srgb, var(--card-surface) 70%, transparent)",

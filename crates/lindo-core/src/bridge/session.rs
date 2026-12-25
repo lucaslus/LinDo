@@ -1269,7 +1269,33 @@ impl BridgeEngine {
         }
         let _ = app.emit("lindo://cf-attention-needed", false);
         self.set_dock_badge_with_epoch(0, badge_epoch).await;
-        emit_diag(app, "INFO", "AUTH", "SessionExpired", "站点会话接口和论坛页面均确认游客身份，已切换至访客模式", None);
+        let mode_pref = self.state.lock().unwrap().preferences.ech_routing_mode.clone();
+        let ech_snap = crate::ech_desktop::refresh_status_snapshot(&mode_pref);
+        let attr = crate::domains::session_auth::SessionAuthStateMachine::classify_session_expiry_attribution(
+            &mode_pref,
+            ech_snap.proxy_or_vpn_active,
+            ech_snap.vpn_yielded,
+            0,
+            0,
+            0,
+        );
+        let attr_detail = format!(
+            "attribution={} mode={} proxyOrVpn={} vpnYielded={} recommendedMode={} ({})",
+            attr.attribution,
+            attr.ech_mode,
+            attr.proxy_or_vpn_active,
+            attr.vpn_yielded,
+            attr.recommended_mode.as_deref().unwrap_or("none"),
+            attr.summary
+        );
+        emit_diag(
+            app,
+            "INFO",
+            "AUTH",
+            "SessionExpired",
+            "站点会话接口和论坛页面均确认游客身份，已切换至访客模式",
+            Some(&attr_detail),
+        );
         self.emit_state_updated(app, true);
     }
 

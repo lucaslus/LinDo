@@ -202,6 +202,36 @@ pub async fn probe_and_recommend_network(
 }
 
 #[tauri::command]
+pub async fn decide_in_place_network_switch(
+    engine: State<'_, Arc<BridgeEngine>>,
+    is_background: Option<bool>,
+    is_offline: Option<bool>,
+    http_status: Option<i32>,
+    retry_after_secs: Option<i64>,
+    is_cf_challenge: Option<bool>,
+    error_text: Option<String>,
+    ech_mode: Option<String>,
+) -> Result<lindo_core::domains::verify_routing::InPlaceNetworkSwitchDecision, String> {
+    let mode_pref = ech_mode.unwrap_or_else(|| {
+        let st = engine.state.lock().unwrap();
+        st.preferences.ech_routing_mode.clone()
+    });
+    let snap = ech_desktop::refresh_status_snapshot(&mode_pref);
+    Ok(lindo_core::domains::verify_routing::decide_in_place_network_switch(
+        is_background.unwrap_or(false),
+        is_offline.unwrap_or(false),
+        http_status.unwrap_or(0),
+        retry_after_secs.unwrap_or(0),
+        is_cf_challenge.unwrap_or(false),
+        error_text.as_deref().unwrap_or(""),
+        snap.supported,
+        &mode_pref,
+        snap.proxy_or_vpn_active,
+        snap.vpn_yielded,
+    ))
+}
+
+#[tauri::command]
 pub async fn dismiss_reading_sync_verify_hint(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,

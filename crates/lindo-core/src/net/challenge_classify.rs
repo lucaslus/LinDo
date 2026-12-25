@@ -181,6 +181,30 @@ pub fn requires_external_sticky_rotate_for_local_502(status: i32, raw_body: &str
         .any(|prefix| trimmed.starts_with(prefix))
 }
 
+/// Canonical telemetry-poll URL classifier (single source of truth across Desktop, Android,
+/// HarmonyOS, and iOS). Matches clean path only (ignoring query/fragment strings) so query
+/// parameters can never misclassify normal reads/writes as telemetry.
+pub fn is_telemetry_poll_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://linux.do/") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("https://www.linux.do/") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix('/') {
+        rest
+    } else {
+        trimmed
+    };
+    let clean_path = without_origin
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    clean_path == "topics/timings"
+        || clean_path == "message-bus"
+        || clean_path.starts_with("message-bus/")
+}
+
 pub fn is_passive_background_poll_url(method: &str, url: &str) -> bool {
     let trimmed = url.trim();
     let without_origin = if let Some(rest) = trimmed.strip_prefix("https://linux.do/") {
@@ -908,6 +932,8 @@ pub struct BackgroundChallengeDecisionOut {
     pub streak: i32,
     pub write_streak: i32,
     pub rotate_ech_sticky_ip: bool,
+    pub is_telemetry_poll: bool,
+    pub cooldown_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -972,6 +998,8 @@ impl BackgroundChallengeTrackerState {
                 streak: self.read_waves + self.consecutive_write_hits + self.telemetry_hits_without_cf,
                 write_streak: self.consecutive_write_hits,
                 rotate_ech_sticky_ip: false,
+                is_telemetry_poll: true,
+                cooldown_ms: 0,
             };
         }
         self.last_hit_at_ms = now_ms;
@@ -984,6 +1012,8 @@ impl BackgroundChallengeTrackerState {
                     streak: self.read_waves + self.consecutive_write_hits,
                     write_streak: self.consecutive_write_hits,
                     rotate_ech_sticky_ip: (self.read_waves + self.consecutive_write_hits) >= 2,
+                    is_telemetry_poll: false,
+                    cooldown_ms: if self.consecutive_write_hits == 1 { 10_000 } else { 30_000 },
                 };
             }
         } else if self.last_read_wave_at_ms <= 0
@@ -995,21 +1025,35 @@ impl BackgroundChallengeTrackerState {
         }
 
         if !has_healthy_clearance {
+            let cooldown_ms = if is_write && self.consecutive_write_hits == 1 {
+                10_000
+            } else {
+                30_000
+            };
             return BackgroundChallengeDecisionOut {
                 invalidate_clearance: false,
                 request_prewarm: true,
                 streak: self.read_waves + self.consecutive_write_hits,
                 write_streak: self.consecutive_write_hits,
                 rotate_ech_sticky_ip: (self.read_waves + self.consecutive_write_hits) >= 2,
+                is_telemetry_poll: false,
+                cooldown_ms,
             };
         }
         let should_escalate = self.consecutive_write_hits >= 2 || self.read_waves >= 3;
+        let cooldown_ms = if is_write && self.consecutive_write_hits == 1 && !should_escalate {
+            10_000
+        } else {
+            30_000
+        };
         BackgroundChallengeDecisionOut {
             invalidate_clearance: should_escalate,
             request_prewarm: should_escalate,
             streak: self.read_waves + self.consecutive_write_hits,
             write_streak: self.consecutive_write_hits,
             rotate_ech_sticky_ip: should_escalate,
+            is_telemetry_poll: false,
+            cooldown_ms,
         }
     }
 

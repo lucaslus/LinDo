@@ -80,6 +80,7 @@ import {
 import { LindoAboutPage } from '../ui/LindoAboutPage';
 import {
   ExpandableSettingRow,
+  SettingsAccordionGroup,
   SettingsActionRow,
   SettingsAppearanceChoices,
   SettingsChoiceItem,
@@ -406,6 +407,11 @@ export struct ProfileTabView {
   @State @Watch('notifySubOverlayState') private showClearHistoryConfirm: boolean = false;
   @State @Watch('notifySubOverlayState') private showFeedbackDialog: boolean = false;
   @State @Watch('notifySubOverlayState') private showBetaConfirm: boolean = false;
+  @State private openAppearanceGroup: boolean = false;
+  @State private openReadingGroup: boolean = false;
+  @State private openNavigationGroup: boolean = false;
+  @State private openAccountGroup: boolean = false;
+  @State private openNetworkGroup: boolean = false;
   @State private appIconRowPressed: boolean = false;
   @State private logoutRowPressed: boolean = false;
   @State private exportingData: boolean = false;
@@ -666,6 +672,7 @@ export struct ProfileTabView {
     }
     if (target === 'network') {
       this.activeSheet = 'none';
+      this.openNetworkGroup = true;
       try {
         this.mainScroller.scrollEdge(Edge.Bottom);
       } catch (_err) {
@@ -675,6 +682,7 @@ export struct ProfileTabView {
     }
     if (target === 'appearance') {
       this.activeSheet = 'none';
+      this.openAppearanceGroup = true;
       try {
         this.mainScroller.scrollTo({ xOffset: 0, yOffset: 220, animation: this.enableAnimations });
       } catch (_err) {
@@ -1367,6 +1375,534 @@ export struct ProfileTabView {
       palette: this.palette,
       onSelectIndex: (idx: number) => {
         this.onSelectFontScaleIndex(idx);
+      }
+    })
+  }
+
+  private replyLayoutModeKey(): string {
+    if (this.flatPostStreamLayout) {
+      return 'flat';
+    }
+    return this.expandFloorRepliesByDefault ? 'classic_expanded' : 'classic_collapsed';
+  }
+
+  private replyLayoutModeLabel(): string {
+    const key: string = this.replyLayoutModeKey();
+    if (key === 'flat') {
+      return '按楼层平铺';
+    }
+    return key === 'classic_expanded' ? '楼中楼（展开）' : '楼中楼（按需）';
+  }
+
+  private signatureModeKey(): string {
+    if (!this.showPostSignatures) {
+      return 'off';
+    }
+    return (this.palette.isLightweight || !this.playAnimatedSignatures) ? 'static' : 'animated';
+  }
+
+  private signatureModeLabel(): string {
+    const key: string = this.signatureModeKey();
+    if (key === 'off') {
+      return '关闭';
+    }
+    return key === 'static' ? '静态显示' : '动态播放';
+  }
+
+  private bookmarkModeLabel(): string {
+    return this.quickSilentBookmark ? '直接收藏' : '备注与提醒';
+  }
+
+  @Builder
+  private renderReplyLayoutChoices() {
+    Column({ space: 6 }) {
+      SettingsChoices({
+        options: [
+          new SettingsChoiceItem('classic_collapsed', '楼中楼（按需）'),
+          new SettingsChoiceItem('classic_expanded', '楼中楼（展开）'),
+          new SettingsChoiceItem('flat', '按楼层平铺')
+        ],
+        selectedKey: this.replyLayoutModeKey(),
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        onSelect: (key: string) => {
+          this.onToggleFlatPostStreamLayout(key === 'flat');
+          this.onToggleExpandFloorRepliesByDefault(key === 'classic_expanded');
+        }
+      })
+      Text(this.replyLayoutModeKey() === 'flat'
+        ? '严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。'
+        : (this.replyLayoutModeKey() === 'classic_expanded'
+          ? '保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。'
+          : '保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。'))
+        .fontSize(12)
+        .lineHeight(17)
+        .fontColor(this.palette.inkTertiary)
+        .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private renderSignatureModeChoices() {
+    Column({ space: 6 }) {
+      SettingsChoices({
+        options: [
+          new SettingsChoiceItem('off', '关闭'),
+          new SettingsChoiceItem('static', '静态显示'),
+          new SettingsChoiceItem('animated', '动态播放')
+        ],
+        selectedKey: this.signatureModeKey(),
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        onSelect: (key: string) => {
+          this.onToggleShowPostSignatures(key !== 'off');
+          this.onTogglePlayAnimatedSignatures(key === 'animated');
+        }
+      })
+      Text(this.palette.isLightweight && this.showPostSignatures
+        ? '轻量主题下自动以静态方式展示签名，减少资源占用。'
+        : '控制帖子与回复底部的个性化签名档展示与动图播放方式。')
+        .fontSize(12)
+        .lineHeight(17)
+        .fontColor(this.palette.inkTertiary)
+        .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private renderBookmarkModeChoices() {
+    Column({ space: 6 }) {
+      SettingsChoices({
+        options: [
+          new SettingsChoiceItem('modal', '备注与提醒'),
+          new SettingsChoiceItem('silent', '直接收藏')
+        ],
+        selectedKey: this.quickSilentBookmark ? 'silent' : 'modal',
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        onSelect: (key: string) => {
+          this.onToggleQuickSilentBookmark(key === 'silent');
+        }
+      })
+      Text(this.quickSilentBookmark
+        ? '点击收藏图标立即加入书签；收藏后仍可在收藏列表中补充备注。'
+        : '点击收藏图标时弹出备注与提醒设置窗，方便按主题整理收藏。')
+        .fontSize(12)
+        .lineHeight(17)
+        .fontColor(this.palette.inkTertiary)
+        .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private renderAppearanceGroupBody() {
+    ExpandableSettingRow({
+      iconName: 'Sun',
+      title: '外观',
+      valueText: this.currentAppearanceLabel(),
+      appearanceModeValue: this.appearanceMode,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderAppearanceChoices()
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'Layers',
+      title: '界面主题',
+      valueText: this.palette.isLightweight ? '轻量' : '标准',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderVisualStyleChoices()
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'Sliders',
+      title: '配色预设',
+      valueText: colorSchemePresetLabel(this.colorSchemePreset),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderColorSchemeChoices()
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'Palette',
+      title: '主题色',
+      valueText: this.currentThemeLabel(),
+      swatchHex: this.currentThemeSwatchHex(),
+      fullWidth: true,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderThemeChoices()
+      }
+    })
+
+    Row({ space: 12 }) {
+      LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.palette.inkSecondary })
+      Text(LinDoCopy.PROFILE_APP_ICON)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.inkPrimary)
+        .layoutWeight(1)
+      LinDoLauncherIconTile({
+        artwork: this.appIconArtwork,
+        bgKey: this.appIconBg,
+        sizeVp: 26,
+        systemDark: this.palette.isDark
+      })
+      Text(this.currentAppIconLabel())
+        .fontSize(13)
+        .fontColor(this.palette.inkTertiary)
+      LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 50 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.appIconRowPressed ? this.palette.subtleSurface : Color.Transparent)
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.appIconRowPressed = true;
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        this.appIconRowPressed = false;
+      }
+    })
+    .onClick(() => {
+      this.onOpenAppIconPicker();
+    })
+    this.rowInsetDivider()
+
+    SettingsToggleRow({
+      iconName: 'Sparkles',
+      title: '界面过渡与头像动效',
+      hint: this.palette.isLightweight ? '轻量主题下已关闭' : '',
+      enabledRow: !this.palette.isLightweight,
+      checked: this.enableAnimations,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleAnimations(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Quote',
+      title: '首页顶部标语',
+      hint: '在首页话题列表顶部展示社区格言',
+      checked: this.showHomeMotto,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleShowHomeMotto(val);
+      }
+    })
+  }
+
+  @Builder
+  private renderReadingGroupBody() {
+    ExpandableSettingRow({
+      iconName: this.isCompactFeed ? 'LayoutCompact' : 'LayoutCards',
+      title: '首页列表视图',
+      valueText: this.isCompactFeed ? '紧凑' : '宽松',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderDensityChoices()
+      }
+    })
+
+    if (this.windowSupportsWide) {
+      SettingsToggleRow({
+        iconName: 'ColumnsSplit',
+        title: '宽屏布局',
+        checked: this.wideSplitEnabled,
+        palette: this.palette,
+        onChange: (val: boolean) => {
+          this.onToggleWideSplit(val);
+        }
+      })
+    }
+
+    ExpandableSettingRow({
+      iconName: 'Sliders',
+      title: '阅读字号',
+      valueText: this.currentFontScaleLabel(),
+      fontBadgeLabel: 'Aa',
+      fontPreviewScale: this.currentFontScale(),
+      fullWidth: true,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderFontSlider()
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'MessageCircle',
+      title: '回复展示方式',
+      valueText: this.replyLayoutModeLabel(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderReplyLayoutChoices()
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Bookmark',
+      title: '记住上次查看楼层',
+      hint: '重新进入看过的长帖时自动定位到上次停靠的楼层',
+      checked: this.rememberReadingFloor,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleRememberReadingFloor(val);
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'Edit',
+      title: '楼层个人签名',
+      valueText: this.signatureModeLabel(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderSignatureModeChoices()
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Bell',
+      title: '仅提醒新发布的话题',
+      hint: '首页「动态」流仅统计全新话题，忽略旧帖回帖顶起',
+      checked: this.pendingFeedNewTopicsOnly,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onTogglePendingFeedNewTopicsOnly(val);
+      }
+    })
+  }
+
+  @Builder
+  private renderNavigationGroupBody() {
+    if (this.windowSupportsWide || this.isWideSplit) {
+      SettingsToggleRow({
+        iconName: 'Layers',
+        title: '多标签页阅读',
+        hint: '在阅读区顶部保留已打开的话题标签栏',
+        checked: this.keepOpenTopics,
+        palette: this.palette,
+        onChange: (val: boolean) => {
+          this.onToggleKeepOpenTopics(val);
+        }
+      })
+    }
+
+    SettingsToggleRow({
+      iconName: 'BookOpen',
+      title: '启动后自动打开首帖',
+      hint: '宽屏模式下进入首页自动加载第一篇话题',
+      checked: this.autoOpenFirstTopic,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleAutoOpenFirstTopic(val);
+      }
+    })
+
+    ExpandableSettingRow({
+      iconName: 'Bookmark',
+      title: '收藏点击行为',
+      valueText: this.bookmarkModeLabel(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderBookmarkModeChoices()
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Lock',
+      title: '锁定手机竖屏浏览',
+      hint: '避免侧躺刷帖时自动横屏；平板与折叠屏展开态自动豁免',
+      checked: this.lockPhonePortrait,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleLockPhonePortrait(val);
+      }
+    })
+
+    CustomizationSetting({
+      palette: this.palette,
+      orderOnly: true,
+      navOrder: this.parsedNavOrder,
+      discoverSectionOrder: this.parsedDiscoverOrder,
+      isWideSplit: this.isWideSplit,
+      enableAnimations: this.enableAnimations,
+      showDivider: false,
+      onUpdateNavOrder: (nextOrder: NavigationItemKey[]) => {
+        this.onUpdateNavOrderCsv(serializeNavOrder(nextOrder));
+      },
+      onUpdateDiscoverSectionOrder: (nextOrder: DiscoverSectionKey[]) => {
+        this.onUpdateDiscoverSectionOrderCsv(serializeDiscoverSectionOrder(nextOrder));
+      }
+    })
+  }
+
+  @Builder
+  private renderAccountGroupBody() {
+    if (this.userBadges.length === 0) {
+      SettingsActionRow({
+        iconName: 'Trophy',
+        title: '社区徽章墙',
+        palette: this.palette,
+        onTap: () => {
+          this.activeSheet = 'badges';
+        }
+      })
+      this.rowInsetDivider()
+    }
+
+    SettingsActionRow({
+      iconName: 'Users',
+      title: '关注与粉丝',
+      palette: this.palette,
+      onTap: () => {
+        this.openFollowSheet();
+      }
+    })
+    this.rowInsetDivider()
+
+    SettingsActionRow({
+      iconName: 'Globe',
+      title: '账号管理',
+      valueText: this.accountSessionSummary(),
+      palette: this.palette,
+      onTap: () => {
+        this.onOpenAccountSwitcher();
+      }
+    })
+    this.rowInsetDivider()
+
+    SettingsActionRow({
+      iconName: 'QrCode',
+      title: '登录二维码',
+      valueText: this.currentUser !== null ? '生成登录码' : '扫码 / 口令登录',
+      palette: this.palette,
+      onTap: () => {
+        this.onOpenQrLogin();
+      }
+    })
+  }
+
+  @Builder
+  private renderNetworkGroupBody() {
+    if (this.currentUser === null) {
+      SettingsToggleRow({
+        iconName: 'User',
+        title: '下次打开直接看帖',
+        hint: '未登录时直接进入首页，跳过欢迎页',
+        checked: this.browseOnGuestStartup,
+        palette: this.palette,
+        onChange: (browse: boolean) => this.onSetBrowseOnGuestStartup(browse)
+      })
+    }
+
+    ExpandableSettingRow({
+      iconName: 'Globe',
+      title: '网络设置',
+      valueText: this.currentEchRoutingLabel(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderEchRoutingChoices()
+      }
+    })
+
+    SettingsActionRow({
+      iconName: 'Trash',
+      title: '清理本地缓存',
+      palette: this.palette,
+      onTap: () => {
+        this.showClearCacheConfirm = true;
+      }
+    })
+    this.rowInsetDivider()
+
+    if (this.currentUser !== null) {
+      SettingsActionRow({
+        iconName: 'Download',
+        title: '导出我的数据',
+        palette: this.palette,
+        onTap: () => {
+          this.showExportConfirm = true;
+        }
+      })
+      this.rowInsetDivider()
+    }
+
+    SettingsActionRow({
+      iconName: 'MessageCircle',
+      title: '问题与建议反馈',
+      valueText: '@jedilus / GitHub',
+      palette: this.palette,
+      onTap: () => {
+        this.showFeedbackDialog = true;
+      }
+    })
+    this.rowInsetDivider()
+
+    SettingsActionRow({
+      iconName: 'FileText',
+      title: '导出诊断日志',
+      palette: this.palette,
+      onTap: () => {
+        this.activeSheet = 'diagnostics';
+      }
+    })
+    this.rowInsetDivider()
+
+    SettingsActionRow({
+      iconName: 'Download',
+      title: '检查更新',
+      valueText: this.hasUpdate && this.latestVersion.length > 0
+        ? ('新版本 v' + this.latestVersion)
+        : LinDoCopy.VERSION_LABEL,
+      showDot: this.hasUpdate,
+      palette: this.palette,
+      onTap: () => {
+        this.onCheckUpdate();
+      }
+    })
+    this.rowInsetDivider()
+
+    if (!this.previewChannel) {
+      SettingsActionRow({
+        iconName: 'Sparkles',
+        title: 'Beta 版本',
+        valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
+        palette: this.palette,
+        onTap: () => {
+          if (!this.betaChecking) {
+            this.showBetaConfirm = true;
+          }
+        }
+      })
+      this.rowInsetDivider()
+    }
+
+    SettingsActionRow({
+      iconName: 'InfoCircle',
+      title: '关于 Lindo',
+      valueText: LinDoCopy.VERSION_LABEL,
+      palette: this.palette,
+      onTap: () => {
+        this.activeSheet = 'about';
       }
     })
   }
@@ -3155,376 +3691,84 @@ export struct ProfileTabView {
 
             Divider().color(this.palette.hairline).strokeWidth(0.5)
 
-            // 分组 1：社区与账号（严格对齐 Android 精简后的 5 行顺序，移除与顶部快捷栏重复的草稿入口）
-            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_ACCOUNT, palette: this.palette })
-
-            if (this.userBadges.length === 0) {
-              SettingsActionRow({
-                iconName: 'Trophy',
-                title: '社区徽章墙',
-                palette: this.palette,
-                onTap: () => {
-                  this.activeSheet = 'badges';
-                }
-              })
-              this.rowInsetDivider()
-            }
-
-            SettingsActionRow({
-              iconName: 'Users',
-              title: '关注与粉丝',
+            // LD-193: 5 canonical default-collapsed top-level Accordion groups
+            SettingsAccordionGroup({
+              groupKey: 'appearance',
+              iconName: 'Palette',
+              title: LinDoCopy.PROFILE_GROUP_APPEARANCE,
+              summary: this.currentAppearanceLabel() + ' · ' + (this.palette.isLightweight ? '轻量' : this.currentThemeLabel()),
+              expanded: this.openAppearanceGroup,
               palette: this.palette,
-              onTap: () => {
-                this.openFollowSheet();
+              enableAnimations: this.enableAnimations,
+              onToggle: () => {
+                this.openAppearanceGroup = !this.openAppearanceGroup;
+              },
+              contentBuilder: () => {
+                this.renderAppearanceGroupBody()
               }
             })
-            this.rowInsetDivider()
 
-            SettingsActionRow({
-              iconName: 'Sparkles',
-              title: 'Connect 保级与成长',
-              valueText: this.connectRowValueText(),
+            SettingsAccordionGroup({
+              groupKey: 'reading',
+              iconName: 'BookOpen',
+              title: LinDoCopy.PROFILE_GROUP_READING,
+              summary: (this.isCompactFeed ? '紧凑' : '宽松') + ' · ' + this.currentFontScaleLabel() + ' · ' + (this.flatPostStreamLayout ? '平铺' : '楼中楼'),
+              expanded: this.openReadingGroup,
               palette: this.palette,
-              onTap: () => {
-                this.openConnectSheet();
+              enableAnimations: this.enableAnimations,
+              onToggle: () => {
+                this.openReadingGroup = !this.openReadingGroup;
+              },
+              contentBuilder: () => {
+                this.renderReadingGroupBody()
               }
             })
-            this.rowInsetDivider()
 
-            SettingsActionRow({
+            SettingsAccordionGroup({
+              groupKey: 'navigation',
+              iconName: 'Compass',
+              title: LinDoCopy.PROFILE_GROUP_NAVIGATION,
+              summary: this.bookmarkModeLabel() + (this.keepOpenTopics ? ' · 多标签' : ''),
+              expanded: this.openNavigationGroup,
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              onToggle: () => {
+                this.openNavigationGroup = !this.openNavigationGroup;
+              },
+              contentBuilder: () => {
+                this.renderNavigationGroupBody()
+              }
+            })
+
+            SettingsAccordionGroup({
+              groupKey: 'account',
+              iconName: 'User',
+              title: LinDoCopy.PROFILE_GROUP_ACCOUNT,
+              summary: this.accountSessionSummary(),
+              expanded: this.openAccountGroup,
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              onToggle: () => {
+                this.openAccountGroup = !this.openAccountGroup;
+              },
+              contentBuilder: () => {
+                this.renderAccountGroupBody()
+              }
+            })
+
+            SettingsAccordionGroup({
+              groupKey: 'network',
               iconName: 'Globe',
-              title: '账号与登录',
-              valueText: this.accountSessionSummary(),
-              palette: this.palette,
-              onTap: () => {
-                this.onOpenAccountSwitcher();
-              }
-            })
-            this.rowInsetDivider()
-
-            SettingsActionRow({
-              iconName: 'QrCode',
-              title: '登录二维码',
-              valueText: this.currentUser !== null ? '生成登录码' : '扫码 / 口令登录',
-              palette: this.palette,
-              onTap: () => {
-                this.onOpenQrLogin();
-              }
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-            // 分组 2：外观
-            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_APPEARANCE, palette: this.palette })
-
-            ExpandableSettingRow({
-              iconName: 'Sun',
-              title: '外观',
-              valueText: this.currentAppearanceLabel(),
-              appearanceModeValue: this.appearanceMode,
+              title: LinDoCopy.PROFILE_GROUP_GENERAL,
+              summary: this.currentEchRoutingLabel(),
+              expanded: this.openNetworkGroup,
               palette: this.palette,
               enableAnimations: this.enableAnimations,
+              onToggle: () => {
+                this.openNetworkGroup = !this.openNetworkGroup;
+              },
               contentBuilder: () => {
-                this.renderAppearanceChoices()
-              }
-            })
-
-            ExpandableSettingRow({
-              iconName: 'Layers',
-              title: '界面主题',
-              valueText: this.palette.isLightweight ? '轻量' : '标准',
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderVisualStyleChoices()
-              }
-            })
-
-            ExpandableSettingRow({
-              iconName: 'Palette',
-              title: '配色方案',
-              valueText: colorSchemePresetLabel(this.colorSchemePreset),
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderColorSchemeChoices()
-              }
-            })
-
-            ExpandableSettingRow({
-              iconName: 'Palette',
-              title: '主题色',
-              valueText: this.currentThemeLabel(),
-              swatchHex: this.currentThemeSwatchHex(),
-              fullWidth: true,
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderThemeChoices()
-              }
-            })
-
-            Row({ space: 12 }) {
-              LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.palette.inkSecondary })
-              Text(LinDoCopy.PROFILE_APP_ICON)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkPrimary)
-                .layoutWeight(1)
-              LinDoLauncherIconTile({
-                artwork: this.appIconArtwork,
-                bgKey: this.appIconBg,
-                sizeVp: 26,
-                systemDark: this.palette.isDark
-              })
-              Text(this.currentAppIconLabel())
-                .fontSize(13)
-                .fontColor(this.palette.inkTertiary)
-              LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 50 })
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .alignItems(VerticalAlign.Center)
-            .backgroundColor(this.appIconRowPressed ? this.palette.subtleSurface : Color.Transparent)
-            .onTouch((ev: TouchEvent) => {
-              if (ev.type === TouchType.Down) {
-                this.appIconRowPressed = true;
-              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                this.appIconRowPressed = false;
-              }
-            })
-            .onClick(() => {
-              this.onOpenAppIconPicker();
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-            SettingsToggleRow({
-              iconName: 'Sparkles',
-              title: '界面过渡与头像动效',
-              hint: this.palette.isLightweight ? '轻量主题下已关闭' : '',
-              enabledRow: !this.palette.isLightweight,
-              checked: this.enableAnimations,
-              palette: this.palette,
-              onChange: (val: boolean) => {
-                this.onToggleAnimations(val);
-              }
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-            // 分组 3：阅读
-            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_READING, palette: this.palette })
-
-            ExpandableSettingRow({
-              iconName: this.isCompactFeed ? 'LayoutCompact' : 'LayoutCards',
-              title: '首页列表视图',
-              valueText: this.isCompactFeed ? '紧凑' : '宽松',
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderDensityChoices()
-              }
-            })
-
-            if (this.windowSupportsWide) {
-              SettingsToggleRow({
-                iconName: 'ColumnsSplit',
-                title: '宽屏布局',
-                checked: this.wideSplitEnabled,
-                palette: this.palette,
-                onChange: (val: boolean) => {
-                  this.onToggleWideSplit(val);
-                }
-              })
-            }
-
-            ExpandableSettingRow({
-              iconName: 'Sliders',
-              title: '阅读字号',
-              valueText: this.currentFontScaleLabel(),
-              fontBadgeLabel: 'Aa',
-              fontPreviewScale: this.currentFontScale(),
-              fullWidth: true,
-              showDivider: false,
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderFontSlider()
-              }
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-            // 分组 4：定制
-            SettingsGroupHeader({ title: '导航与交互', palette: this.palette })
-
-            CustomizationSetting({
-              palette: this.palette,
-              showHomeMotto: this.showHomeMotto,
-              autoOpenFirstTopic: this.autoOpenFirstTopic,
-              keepOpenTopics: this.keepOpenTopics,
-              rememberReadingFloor: this.rememberReadingFloor,
-              flatPostStreamLayout: this.flatPostStreamLayout,
-              expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
-              quickSilentBookmark: this.quickSilentBookmark,
-              showPostSignatures: this.showPostSignatures,
-              playAnimatedSignatures: this.playAnimatedSignatures,
-              pendingFeedNewTopicsOnly: this.pendingFeedNewTopicsOnly,
-              lockPhonePortrait: this.lockPhonePortrait,
-              navOrder: this.parsedNavOrder,
-              discoverSectionOrder: this.parsedDiscoverOrder,
-              isWideSplit: this.isWideSplit,
-              enableAnimations: this.enableAnimations,
-              showDivider: false,
-              onToggleShowHomeMotto: (val: boolean) => {
-                this.onToggleShowHomeMotto(val);
-              },
-              onToggleAutoOpenFirstTopic: (val: boolean) => {
-                this.onToggleAutoOpenFirstTopic(val);
-              },
-              onToggleKeepOpenTopics: (val: boolean) => {
-                this.onToggleKeepOpenTopics(val);
-              },
-              onToggleRememberReadingFloor: (val: boolean) => {
-                this.onToggleRememberReadingFloor(val);
-              },
-              onToggleFlatPostStreamLayout: (val: boolean) => {
-                this.onToggleFlatPostStreamLayout(val);
-              },
-              onToggleExpandFloorRepliesByDefault: (val: boolean) => {
-                this.onToggleExpandFloorRepliesByDefault(val);
-              },
-              onToggleQuickSilentBookmark: (val: boolean) => {
-                this.onToggleQuickSilentBookmark(val);
-              },
-              onToggleShowPostSignatures: (val: boolean) => {
-                this.onToggleShowPostSignatures(val);
-              },
-              onTogglePlayAnimatedSignatures: (val: boolean) => {
-                this.onTogglePlayAnimatedSignatures(val);
-              },
-              onTogglePendingFeedNewTopicsOnly: (val: boolean) => {
-                this.onTogglePendingFeedNewTopicsOnly(val);
-              },
-              onToggleLockPhonePortrait: (val: boolean) => {
-                this.onToggleLockPhonePortrait(val);
-              },
-              onUpdateNavOrder: (nextOrder: NavigationItemKey[]) => {
-                this.onUpdateNavOrderCsv(serializeNavOrder(nextOrder));
-              },
-              onUpdateDiscoverSectionOrder: (nextOrder: DiscoverSectionKey[]) => {
-                this.onUpdateDiscoverSectionOrderCsv(serializeDiscoverSectionOrder(nextOrder));
-              }
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-            // 分组 5：通用
-            SettingsGroupHeader({ title: LinDoCopy.PROFILE_GROUP_GENERAL, palette: this.palette })
-
-            if (this.currentUser === null) {
-              SettingsToggleRow({
-                iconName: 'User',
-                title: '下次打开直接看帖',
-                hint: '未登录时直接进入首页，跳过欢迎页',
-                checked: this.browseOnGuestStartup,
-                palette: this.palette,
-                onChange: (browse: boolean) => this.onSetBrowseOnGuestStartup(browse)
-              })
-            }
-
-            ExpandableSettingRow({
-              iconName: 'ShieldCheck',
-              title: 'ECH 直连策略',
-              valueText: this.currentEchRoutingLabel(),
-              palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              contentBuilder: () => {
-                this.renderEchRoutingChoices()
-              }
-            })
-
-            SettingsActionRow({
-              iconName: 'Trash',
-              title: '清理本地缓存',
-              palette: this.palette,
-              onTap: () => {
-                this.showClearCacheConfirm = true;
-              }
-            })
-            this.rowInsetDivider()
-
-            if (this.currentUser !== null) {
-              SettingsActionRow({
-                iconName: 'Download',
-                title: '导出我的数据',
-                palette: this.palette,
-                onTap: () => {
-                  this.showExportConfirm = true;
-                }
-              })
-              this.rowInsetDivider()
-            }
-
-            SettingsActionRow({
-              iconName: 'MessageCircle',
-              title: '问题与建议反馈',
-              valueText: '@jedilus / GitHub',
-              palette: this.palette,
-              onTap: () => {
-                this.showFeedbackDialog = true;
-              }
-            })
-            this.rowInsetDivider()
-
-            SettingsActionRow({
-              iconName: 'FileText',
-              title: '诊断与崩溃日志',
-              palette: this.palette,
-              onTap: () => {
-                this.activeSheet = 'diagnostics';
-              }
-            })
-            this.rowInsetDivider()
-
-            SettingsActionRow({
-              iconName: 'Download',
-              title: '检查更新',
-              valueText: this.hasUpdate && this.latestVersion.length > 0
-                ? ('新版本 v' + this.latestVersion)
-                : LinDoCopy.VERSION_LABEL,
-              showDot: this.hasUpdate,
-              palette: this.palette,
-              onTap: () => {
-                this.onCheckUpdate();
-              }
-            })
-            this.rowInsetDivider()
-
-            if (!this.previewChannel) {
-              SettingsActionRow({
-                iconName: 'Sparkles',
-                title: 'Beta 版本',
-                valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
-                palette: this.palette,
-                onTap: () => {
-                  if (!this.betaChecking) {
-                    this.showBetaConfirm = true;
-                  }
-                }
-              })
-              this.rowInsetDivider()
-            }
-
-            SettingsActionRow({
-              iconName: 'InfoCircle',
-              title: '关于 Lindo',
-              valueText: LinDoCopy.VERSION_LABEL,
-              palette: this.palette,
-              onTap: () => {
-                this.activeSheet = 'about';
+                this.renderNetworkGroupBody()
               }
             })
 
@@ -3596,6 +3840,7 @@ export struct ProfileTabView {
         Stack() {
           DraftsSheet({
             drafts: this.drafts,
+            owner: this.currentUser !== null ? this.currentUser.username : '',
             isLoggedIn: this.currentUser !== null,
             palette: this.palette,
             topAvoidVp: this.topAvoidVp,

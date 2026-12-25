@@ -90,10 +90,11 @@ export class LinDoCopy {
   static readonly DRAFT_SAVE_DIALOG_TITLE: string = '保存草稿？';
   static readonly DONT_SAVE: string = '不保存';
 
-  // 个人中心分组与设置
-  static readonly PROFILE_GROUP_ACCOUNT: string = '社区与账号';
-  static readonly PROFILE_GROUP_APPEARANCE: string = '外观与动效';
+  // 个人中心分组与设置（LD-193 统一五组规范命名）
+  static readonly PROFILE_GROUP_ACCOUNT: string = '账号与社区';
+  static readonly PROFILE_GROUP_APPEARANCE: string = '外观与主题';
   static readonly PROFILE_GROUP_READING: string = '阅读与排版';
+  static readonly PROFILE_GROUP_NAVIGATION: string = '导航与交互';
   static readonly PROFILE_GROUP_GENERAL: string = '网络与系统';
   static readonly PROFILE_CUSTOMIZATION: string = '佬友定制';
   static readonly PROFILE_APP_ICON: string = '应用图标';

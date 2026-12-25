@@ -7,6 +7,7 @@ import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.isLocalGatewayTransportFailure502
 import do_.linux.lindo.core.network.requiresExternalStickyRotateForLocal502
+import do_.linux.lindo.core.policy.BackgroundChallengeTracker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -158,5 +159,30 @@ class EchRecoveryAndWebViewPolicyTest {
                 nowMs = firstRebuildAt + 6_000L
             )
         )
+    }
+
+    @Test
+    fun backgroundChallengeTrackerDelegatesTelemetryUrlAndCooldownPolicyToCore() {
+        BackgroundChallengeTracker().use { tracker ->
+            val now = 1_798_200_000_000L
+            val tel = tracker.onBackgroundChallenge(
+                isWrite = true,
+                hasHealthyClearance = true,
+                nowMs = now,
+                url = "https://linux.do/message-bus/abc/poll"
+            )
+            assertTrue(tel.isTelemetryPoll)
+            assertFalse(tel.rotateEchStickyIp)
+            assertEquals(0L, tel.cooldownMs)
+
+            val querySearch = tracker.onBackgroundChallenge(
+                isWrite = false,
+                hasHealthyClearance = true,
+                nowMs = now + 2_000L,
+                url = "https://linux.do/search.json?q=/message-bus/"
+            )
+            assertFalse(querySearch.isTelemetryPoll)
+            assertEquals(30_000L, querySearch.cooldownMs)
+        }
     }
 }

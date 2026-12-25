@@ -496,16 +496,18 @@ internal fun AndroidWebLoginModal(
             val showWidgetBlocked = isVerificationOrLogin && (challengeWidgetBlocked || slowProxyChallengeStuck)
             val showChallengeLoop = isVerificationOrLogin && challengeLooping
             val curEchMode = do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            val coreRescue = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
+                do_.linux.lindo.core.network.decideRescueBannerFromCore(
+                    reason = if (showChallengeLoop && !showWidgetBlocked) "challenge_loop" else "widget_blocked",
+                    echSupported = echSnap.supported,
+                    echActive = echSnap.active,
+                    echMode = curEchMode,
+                    vpnYielded = echSnap.vpnLockdownYielded,
+                    proxyOrVpnActive = proxyOrVpnPresent
+                )
+            } else null
             val reverseTargetMode: do_.linux.lindo.core.network.EchRoutingMode? =
-                if (!canOfferForceDirectSwitch &&
-                    (curEchMode == do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT || echSnap.active)
-                ) {
-                    if (proxyOrVpnPresent || echSnap.vpnLockdownYielded) {
-                        do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO
-                    } else {
-                        do_.linux.lindo.core.network.EchRoutingMode.SYSTEM_DEFAULT
-                    }
-                } else null
+                coreRescue?.recommendedMode?.takeIf { !coreRescue.canForceDirect && it != do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT }
             val widgetBlockedHint = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
                 if (reverseTargetMode != null) {
                     if (reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO) {

@@ -188,6 +188,18 @@ export class SessionStore {
   static saveDraft(draft: LocalDraftEntry): boolean { return LocalDraftStore.saveDraft(draft); }
   static deleteDraft(owner: string, draftKey: string): void { LocalDraftStore.deleteDraft(owner, draftKey); }
   static clearDraftsForOwner(owner: string): void { LocalDraftStore.clearDraftsForOwner(owner); }
+  static markCloudDraftDiscarded(owner: string, draftKey: string, knownSeq: number = -1, replyToPostNumber: number = 0): number {
+    return LocalDraftStore.markCloudDraftDiscarded(owner, draftKey, knownSeq, replyToPostNumber);
+  }
+  static clearCloudDraftDiscarded(owner: string, draftKey: string, expectedToken: number = 0): void {
+    LocalDraftStore.clearCloudDraftDiscarded(owner, draftKey, expectedToken);
+  }
+  static clearAllCloudDraftTombstones(): void {
+    LocalDraftStore.clearAllCloudDraftTombstones();
+  }
+  static isCloudDraftSuppressedByDiscard(owner: string, draftKey: string, remoteSeq: number, remoteFloor: number = 0): boolean {
+    return LocalDraftStore.isCloudDraftSuppressedByDiscard(owner, draftKey, remoteSeq, remoteFloor);
+  }
 
   static loadSavedAccounts(): Promise<SavedAccountEntry[]> { return AccountVault.loadSavedAccounts(); }
   static upsertSavedAccount(entry: SavedAccountEntry): Promise<void> { return AccountVault.upsertSavedAccount(entry); }

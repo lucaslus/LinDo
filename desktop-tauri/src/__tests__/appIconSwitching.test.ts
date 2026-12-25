@@ -162,7 +162,13 @@ describe("Desktop app icon switching & office remix icons", () => {
       profileBtn!.click();
     });
 
-    // Expand 应用图标 row
+    // Expand 外观与主题 accordion group, then expand 应用图标 row
+    const appearanceGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-appearance"]');
+    expect(appearanceGroupBtn).toBeTruthy();
+    await act(async () => {
+      appearanceGroupBtn!.click();
+    });
+
     const appIconRowBtn = Array.from(el.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("应用图标")
     );

@@ -155,9 +155,12 @@ describe("Windows update error surfacing & authenticated PDF/site-attachment flo
       activeRoot!.render(React.createElement(App));
     });
 
-    // Navigate to 我的 -> 检查更新 -> 下载更新 -> verify exact raw Rust string is surfaced!
+    // Navigate to 我的 -> 网络与系统 -> 检查更新 -> 下载更新 -> verify exact raw Rust string is surfaced!
     await act(async () => {
       findExactButton(activeContainer!, "我的")!.click();
+    });
+    await act(async () => {
+      activeContainer!.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
     });
     await act(async () => {
       findButton(activeContainer!, "检查更新")!.click();

@@ -1,6 +1,7 @@
 import { copyTextSafely } from "../lib/clipboard";
 import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
 import { MascotIllustration } from "./MascotIllustration";
+import { InPlaceNetworkSwitchBar } from "./InPlaceNetworkSwitchBar";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -151,6 +152,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onPmArchiveChanged,
   onRequestGuestLogin,
   onTriggerVerify,
+  echRoutingMode,
+  onSwitchNetworkMode,
   isPinned = false,
   onTogglePin,
   cfAttentionNeeded = false,
@@ -662,12 +665,17 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const expandedRepliesMapRef = useRef(expandedRepliesMap);
   expandedRepliesMapRef.current = expandedRepliesMap;
   const [replyExpansion, setReplyExpansion] = useState<Record<number, boolean>>({});
-  const prevExpandFloorRepliesRef = useRef(expandFloorRepliesByDefault);
+  const prevDisplayModeRef = useRef({ expand: expandFloorRepliesByDefault, flat: flatPostStreamLayout });
   useEffect(() => {
-    if (prevExpandFloorRepliesRef.current === expandFloorRepliesByDefault) return;
-    prevExpandFloorRepliesRef.current = expandFloorRepliesByDefault;
+    if (
+      prevDisplayModeRef.current.expand === expandFloorRepliesByDefault &&
+      prevDisplayModeRef.current.flat === flatPostStreamLayout
+    ) {
+      return;
+    }
+    prevDisplayModeRef.current = { expand: expandFloorRepliesByDefault, flat: flatPostStreamLayout };
     setReplyExpansion({});
-  }, [expandFloorRepliesByDefault]);
+  }, [expandFloorRepliesByDefault, flatPostStreamLayout]);
   const [fetchedReplyCounts, setFetchedReplyCounts] = useState<Record<number, number>>({});
   const [resolvedParentMap, setResolvedParentMap] = useState<Record<number, PostItemModel>>({});
   const [loadingParentFloors, setLoadingParentFloors] = useState<Set<number>>(() => new Set());
@@ -2166,8 +2174,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
 
       if (visibleNow.length && bestFloor > 0 && container.clientHeight > 0) {
-        viewportFloorCallback.current?.(curDetail.id, bestFloor,
-          !onlyOpFilter && !summaryFilter && curDetail.archetype !== "private_message");
+        const isRegularView = !onlyOpFilter && !summaryFilter;
+        const explicitTop = bestFloor <= 1 && userScrolledInTopic;
+        viewportFloorCallback.current?.(curDetail.id, bestFloor, isRegularView, explicitTop);
       }
       if (bestFloor !== visibleFloorRef.current) {
         visibleFloorRef.current = bestFloor;
@@ -2227,8 +2236,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     };
 
     let prevScrollTop = container.scrollTop;
+    let userScrolledInTopic = false;
     const handleScroll = () => {
       const curScrollTop = container.scrollTop;
+      if (Math.abs(curScrollTop - prevScrollTop) >= 2 && performance.now() >= jumpSettlingUntilRef.current) {
+        userScrolledInTopic = true;
+      }
       if (curScrollTop < prevScrollTop) lastScrollDirectionUpRef.current = true;
       else if (curScrollTop > prevScrollTop) lastScrollDirectionUpRef.current = false;
       prevScrollTop = curScrollTop;
@@ -2549,6 +2562,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     mode: "exact" | "nearest" | "last" = "exact"
   ) => {
     if (!detail || isFilterSwitching) return;
+    if (floorNum <= 1 && mode !== "last") {
+      viewportFloorCallback.current?.(detail.id, 1, !onlyOpFilter && !summaryFilter, true);
+    }
     const sequence = ++jumpSequence.current;
     cancelActiveJumpWatch();
     gapAnchor.current = null;
@@ -4239,6 +4255,22 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               >
                 {readerRecoveryAction ?? (!isAuthorized && errorMessage.includes("登录") ? "去登录" : "重试")}
               </button>
+            )}
+            {onSwitchNetworkMode && (
+              <div className="mt-4 w-full max-w-[360px]">
+                <InPlaceNetworkSwitchBar
+                  errorMessage={errorMessage}
+                  httpStatus={readerWait.seconds > 0 ? 429 : 0}
+                  retryAfterSecs={readerWait.seconds}
+                  isChallenge={showReaderVerifyEscape || readerRecoveryAction === "去验证"}
+                  currentMode={echRoutingMode}
+                  onSwitchModeAndRetry={async (nextMode) => {
+                    await onSwitchNetworkMode(nextMode);
+                    markManualRetryIntent();
+                    onRefresh();
+                  }}
+                />
+              </div>
             )}
           </div>
         ) : (

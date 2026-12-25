@@ -19,6 +19,11 @@ import {
 } from './NetworkPolicyEngine';
 import {
   BridgeHttpResponse,
+  classifySessionExpiryAttribution,
+  evaluateSessionExpiryWithCore,
+  noteSessionAuthenticatedEvidence,
+  noteSessionLoginCommitted,
+  SessionExpiryAttribution,
   WebBridgeContract
 } from './WebBridgeContract';
 import {
@@ -588,23 +593,27 @@ export class ArkWebApiBridge {
     return Date.now() < this.backgroundChallengeUntilMs;
   }
 
-  private noteBackgroundChallenge(isWrite: boolean, isTelemetryPoll: boolean = false): BackgroundChallengeDecision {
+  private noteBackgroundChallenge(
+    isWrite: boolean,
+    isTelemetryPoll: boolean = false,
+    url: string = ''
+  ): BackgroundChallengeDecision {
     const now: number = Date.now();
-    if (isWrite && !isTelemetryPoll) {
-      this.unresolvedWriteChallenge = true;
-      this.writeChallengeStreak += 1;
-    }
     const decision: BackgroundChallengeDecision = this.bgChallengeTracker.onBackgroundChallenge(
       isWrite,
       this.hasHealthyUnchallengedClearance(),
       now,
-      isTelemetryPoll
+      isTelemetryPoll,
+      url
     );
-    const coolMs: number = (isWrite && !isTelemetryPoll && decision.writeStreak === 1) ? 10_000 : 30_000;
-    if (!isTelemetryPoll) {
-      this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + coolMs);
+    if (isWrite && !decision.isTelemetryPoll) {
+      this.unresolvedWriteChallenge = true;
+      this.writeChallengeStreak += 1;
     }
-    if (!isTelemetryPoll && decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+    if (decision.cooldownMs > 0) {
+      this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + decision.cooldownMs);
+    }
+    if (decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
       EchGatewayBridge.isEchDirectActive(),
       this.isVerifying(),
       now
@@ -614,8 +623,7 @@ export class ArkWebApiBridge {
         'NETWORK',
         'EchGateway',
         'Rotating sticky IP after repeated background challenges (stickyIp=' +
-          (stickyLabel.length > 0 ? stickyLabel : 'auto') +
-          ', telemetry=' + (isTelemetryPoll ? 'true' : 'false') + ')'
+          (stickyLabel.length > 0 ? stickyLabel : 'auto') + ')'
       );
       EchGatewayBridge.rotateStickyIpForChallenge('bg_repeated_challenge');
     }
@@ -956,6 +964,10 @@ export class ArkWebApiBridge {
       if (this.csrfOwnerTag !== 'guest' || !confirmedExistingToken) {
         this.sessionGen += 1;
         LindoDiscourseClient.cancelAllPending('owner_changed');
+        if (next !== 'guest') {
+          // LD-201: Arm Core's canonical post-login settle immunity window on fresh login/account commit.
+          noteSessionLoginCommitted(Date.now(), 'harmony');
+        }
       }
       this.csrfOwnerTag = next;
     } else if (this.csrfOwnerTag !== next) {
@@ -2175,7 +2187,7 @@ export class ArkWebApiBridge {
             const classifierRemMs: number = NetworkPolicyEngine.getCf429BackoffRemainingMs(nowChlMs);
             const sessionHits: number = NetworkPolicyEngine.getCf429SessionHits();
             if (!isRead || sessionHits >= 2) {
-              this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
+              this.noteBackgroundChallenge(!isRead, isTelemetryPoll, url);
             }
             const missingCfCold: boolean =
               this.readCurrentClearanceValues().length === 0 &&
@@ -2203,7 +2215,7 @@ export class ArkWebApiBridge {
           if (isSilentTiming) {
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
           }
-          this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
+          this.noteBackgroundChallenge(!isRead, isTelemetryPoll, url);
           if (status === 429) {
             this.refreshLoopHintVisibility().catch(() => {});
           }
@@ -2213,7 +2225,7 @@ export class ArkWebApiBridge {
           } else if (isSilentTiming) {
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
           }
-          this.noteBackgroundChallenge(!isRead, isTelemetryPoll);
+          this.noteBackgroundChallenge(!isRead, isTelemetryPoll, url);
         }
         DiagnosticLogger.recordHttpFailure(upperMethod, url, status, elapsedMs, 'RustBridge', '', true, isBackground);
       } else if (status >= 200 && status < 300) {
@@ -2704,6 +2716,7 @@ export class ArkWebApiBridge {
         if (verdict1 === 'alive') {
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
+          noteSessionAuthenticatedEvidence('harmony');
           await this.persistAuthCookiesToStore();
           return 'alive';
         }
@@ -2733,6 +2746,7 @@ export class ArkWebApiBridge {
         if (verdict2 === 'alive') {
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
+          noteSessionAuthenticatedEvidence('harmony');
           await this.persistAuthCookiesToStore();
           return 'alive';
         }
@@ -2795,15 +2809,42 @@ export class ArkWebApiBridge {
           }
         }
         if (confirmedExpired && denialStillCurrent()) {
+          // LD-201: Enforce Core's canonical post-login settle immunity window before ever firing logout.
+          const coreConfirmsExpiry: boolean = evaluateSessionExpiryWithCore(
+            true,
+            this.isSigningIn() || this.accountGatePendingWriters > 0,
+            true,
+            200,
+            false,
+            true,
+            Date.now(),
+            'harmony'
+          );
+          if (!coreConfirmsExpiry) {
+            DiagnosticLogger.info(
+              'AUTH',
+              'SessionGuard',
+              'Suppressed session expiry inside Core post-login settle immunity window'
+            );
+            return 'unknown';
+          }
           // 仅将本次真实发包携带的 checkedToken 标记为吊销，绝不污染 SessionStore 或新轮转的 _t
           this.suspectOrRevokedT.add(checkedToken);
           this.passiveMissKey = '';
           this.passiveMissAtMs = 0;
+          const echSnap = EchGatewayBridge.getSnapshot();
+          const attr: SessionExpiryAttribution = classifySessionExpiryAttribution(
+            EchGatewayBridge.getRoutingMode(),
+            echSnap.vpnActive || echSnap.upstreamFakeIpDetected,
+            echSnap.vpnLockdownYielded
+          );
           DiagnosticLogger.warn(
             'AUTH',
             'SessionGuard',
             'Confirmed session expiry via double /session/current.json + strict HTML check (status=' +
-              res2.status.toString() + ', t=' + DiagnosticLogger.secretTag('t', checkedToken) + ')'
+              res2.status.toString() + ', t=' + DiagnosticLogger.secretTag('t', checkedToken) +
+              ', attribution=' + attr.attribution + ', mode=' + attr.echMode +
+              ', proxyOrVpn=' + (attr.proxyOrVpnActive ? '1' : '0') + ')'
           );
           if (this.onSessionExpired !== null) {
             this.onSessionExpired(genSnap);
@@ -2823,6 +2864,100 @@ export class ArkWebApiBridge {
     });
     this.sessionCheckPromise = promise;
     return promise;
+  }
+
+  /**
+   * LD-201: Two-step cold-start confirmation gate so a single transient `/session/current.json`
+   * 404/403 on app startup or after long background resume NEVER drops a live account without
+   * second confirmation + strict HTML guest verification + Core settle immunity arbitration.
+   */
+  public async confirmColdStartExpiryOrRecover(
+    genSnap: number,
+    ownerHint: string
+  ): Promise<'alive' | 'expired' | 'unknown'> {
+    if (this.sessionGen !== genSnap || this.isSigningIn() || this.isVerifying()) {
+      return 'unknown';
+    }
+    const rlWaitMs: number = Math.max(
+      NetworkPolicyEngine.getServerRateLimitRemainingMs(),
+      NetworkPolicyEngine.getBackgroundReadWaitRemainingMs()
+    );
+    if (rlWaitMs > 15_000) {
+      return 'unknown';
+    }
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(() => resolve(), rlWaitMs > 0 ? rlWaitMs + 200 : 650);
+    });
+    if (this.sessionGen !== genSnap || this.isSigningIn() || this.isVerifying()) {
+      return 'unknown';
+    }
+    const res2: BridgeHttpResponse = await this.executeHttp(
+      WebBridgeContract.LINUX_DO_ORIGIN + '/session/current.json',
+      'GET',
+      undefined,
+      '',
+      true,
+      WebBridgeContract.LINUX_DO_ORIGIN + '/',
+      { sessionCheck: 'confirm' }
+    );
+    if (this.sessionGen !== genSnap || this.isSigningIn() || this.isVerifying()) {
+      return 'unknown';
+    }
+    const verdict2: string = this.isCurrentSessionProbeDenied(res2);
+    if (verdict2 === 'alive') {
+      noteSessionAuthenticatedEvidence('harmony');
+      await this.persistAuthCookiesToStore();
+      return 'alive';
+    }
+    if (verdict2 === 'inconclusive') {
+      return 'unknown';
+    }
+    const docHdrs: Map<string, string> = new Map<string, string>();
+    docHdrs.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
+    docHdrs.set('Cache-Control', 'no-cache');
+    const docRes: BridgeHttpResponse = await this.executeHttp(
+      WebBridgeContract.LINUX_DO_ORIGIN + '/',
+      'GET',
+      docHdrs,
+      '',
+      true,
+      WebBridgeContract.LINUX_DO_ORIGIN + '/',
+      { sessionCheck: 'fallback' }
+    );
+    if (this.sessionGen !== genSnap || this.isSigningIn() || this.isVerifying()) {
+      return 'unknown';
+    }
+    if (docRes.isCloudflareChallenge() || docRes.status !== 200 || !this.isStrictHtmlGuestPage(docRes.body)) {
+      return 'unknown';
+    }
+    const coreConfirmsExpiry: boolean = evaluateSessionExpiryWithCore(
+      true,
+      false,
+      true,
+      200,
+      false,
+      true,
+      Date.now(),
+      'harmony'
+    );
+    if (!coreConfirmsExpiry) {
+      return 'unknown';
+    }
+    const echSnap = EchGatewayBridge.getSnapshot();
+    const attr: SessionExpiryAttribution = classifySessionExpiryAttribution(
+      EchGatewayBridge.getRoutingMode(),
+      echSnap.vpnActive || echSnap.upstreamFakeIpDetected,
+      echSnap.vpnLockdownYielded
+    );
+    DiagnosticLogger.warn(
+      'AUTH',
+      'ColdStartConfirm',
+      'Confirmed cold-start session expiry for ' +
+        (ownerHint.trim().length > 0 ? DiagnosticLogger.secretTag('user', ownerHint) : 'guest') +
+        ' (status=' + res2.status.toString() + ', attribution=' + attr.attribution +
+        ', mode=' + attr.echMode + ', proxyOrVpn=' + (attr.proxyOrVpnActive ? '1' : '0') + ')'
+    );
+    return 'expired';
   }
 
   completeBinaryRequest(reqId: string, ok: boolean, dataOrErr: string): void {

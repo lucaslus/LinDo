@@ -1,16 +1,19 @@
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   CategoryMeta,
   CustomTopDateRange,
   CustomTopOrder,
+  EchRoutingModePref,
   FeedSort,
   LatestFeedSubFilter,
   TopPeriod,
   TopicSummary,
+  UserPreferences,
   UserProfile,
 } from "../lib/types";
+import { InPlaceNetworkSwitchBar } from "./InPlaceNetworkSwitchBar";
 import { type BrowseTagSuggestion, normalizeBrowseTagInput, searchBrowseTags } from "../lib/search/api";
 import { handleTitlebarMouseDown } from "../lib/bootstrap";
 import { markManualRetryIntent, useServerWait } from "../lib/session/desktopSessionContext";
@@ -83,10 +86,13 @@ interface HomeFeedPaneProps {
   onOpenAuth: () => void;
   onTriggerVerify: () => void;
   networkSettings?: React.ReactNode;
+  echRoutingMode?: UserPreferences["echRoutingMode"];
+  onSwitchNetworkMode?: (nextMode: EchRoutingModePref) => Promise<void> | void;
   readerCollapsed?: boolean;
   winCaptionInset?: boolean;
   centeredFeedMaxWidthPx?: number;
   scrollToTopNonce?: number;
+  savedScrollTopRef?: React.MutableRefObject<number>;
   onToggleReaderCollapse?: () => void;
   keepOpenTopics?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
@@ -452,10 +458,13 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onOpenAuth,
   onTriggerVerify,
   networkSettings,
+  echRoutingMode,
+  onSwitchNetworkMode,
   readerCollapsed = false,
   winCaptionInset = false,
   centeredFeedMaxWidthPx,
   scrollToTopNonce = 0,
+  savedScrollTopRef,
   onToggleReaderCollapse,
   keepOpenTopics = false,
   pendingFeedNewTopicsOnly = false,
@@ -723,8 +732,19 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
     }
   };
 
+  // LD-177: Synchronously restore saved Home feed scrollTop before paint when returning from another tab.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !savedScrollTopRef) return;
+    const saved = savedScrollTopRef.current;
+    if (saved > 0 && Math.abs(el.scrollTop - saved) > 1) {
+      el.scrollTop = saved;
+    }
+  }, [savedScrollTopRef]);
+
   useEffect(() => {
     if (!scrollToTopNonce) return;
+    if (savedScrollTopRef) savedScrollTopRef.current = 0;
     const el = scrollRef.current;
     if (!el) return;
     if (typeof el.scrollTo === "function") {
@@ -732,7 +752,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
     } else {
       el.scrollTop = 0;
     }
-  }, [scrollToTopNonce]);
+  }, [scrollToTopNonce, savedScrollTopRef]);
 
   // Infinite scroll sentinel
   useEffect(() => {
@@ -1750,7 +1770,16 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
       className="lindo-pane-divider-r relative flex h-full w-full flex-col"
       style={{ backgroundColor: "var(--feed-surface)" }}
     >
-      <div ref={scrollRef} className="lindo-scroll flex min-h-0 flex-1 flex-col" style={{ scrollPaddingTop: header.height }}>
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          if (savedScrollTopRef) {
+            savedScrollTopRef.current = e.currentTarget.scrollTop;
+          }
+        }}
+        className="lindo-scroll flex min-h-0 flex-1 flex-col"
+        style={{ scrollPaddingTop: header.height }}
+      >
         {topBar}
         {openTopicBar}
         <div className="lindo-feed-centered-track flex grow shrink-0 flex-col" style={centeredTrackStyle}>
@@ -1846,15 +1875,32 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   {feedRecoveryAction ?? (!isAuthorized && errorMessage.includes("登录") ? "去登录" : "重试")}
                 </button>
               )}
+              {onSwitchNetworkMode && (
+                <div className="mt-3 w-full max-w-[360px]">
+                  <InPlaceNetworkSwitchBar
+                    errorMessage={errorMessage}
+                    httpStatus={feedWait.seconds > 0 ? 429 : 0}
+                    retryAfterSecs={feedWait.seconds}
+                    isChallenge={showFeedVerifyEscape || feedRecoveryAction === "去验证"}
+                    currentMode={echRoutingMode}
+                    onSwitchModeAndRetry={async (nextMode) => {
+                      await onSwitchNetworkMode(nextMode);
+                      markManualRetryIntent();
+                      onRefresh();
+                    }}
+                  />
+                </div>
+              )}
               <div className="mt-3 w-full max-w-xs text-left">{networkSettings}</div>
             </div>
           ) : (
             <div className="shrink-0 py-1">
               {/* 刷新失败但已有缓存帖子时：顶部展示非破坏性内联错误与重试条 (`P1-10`) */}
               {errorMessage && topics.length > 0 && (
+                <div className="mx-3 mb-1.5 mt-1 space-y-1.5">
                 <div
                   role="alert"
-                  className="mx-3 mb-1.5 mt-1 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
                   style={{
                     backgroundColor: "var(--error-bg)",
                     border: "0.5px solid var(--error-border)",
@@ -1918,6 +1964,22 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                       {feedRecoveryAction ?? (!isAuthorized && errorMessage.includes("登录") ? "去登录" : "重试")}
                     </button>
                   )}
+                </div>
+                {onSwitchNetworkMode && (
+                  <InPlaceNetworkSwitchBar
+                    compact
+                    errorMessage={errorMessage}
+                    httpStatus={feedWait.seconds > 0 ? 429 : 0}
+                    retryAfterSecs={feedWait.seconds}
+                    isChallenge={showFeedVerifyEscape || feedRecoveryAction === "去验证"}
+                    currentMode={echRoutingMode}
+                    onSwitchModeAndRetry={async (nextMode) => {
+                      await onSwitchNetworkMode(nextMode);
+                      markManualRetryIntent();
+                      onRefresh();
+                    }}
+                  />
+                )}
                 </div>
               )}
 
@@ -2143,9 +2205,10 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               })}
 
               {/* 底部触底加载栏 / 错误与站点验证恢复栏 */}
-              <div ref={sentinelRef} className="flex min-h-[52px] items-center justify-center px-4 py-3">
+              <div ref={sentinelRef} className="flex min-h-[52px] flex-col items-center justify-center gap-2 px-4 py-3">
                 {loadMoreError ? (
-                  showMoreVerifyEscape || moreRecoveryAction === "去验证" ? (
+                  <>
+                  {showMoreVerifyEscape || moreRecoveryAction === "去验证" ? (
                     <div className="flex flex-wrap items-center justify-center gap-2 rounded-full px-3 py-1.5 text-[12px]">
                       <MascotIllustration pose="retry" sizePx={22} />
                       <span style={{ color: "var(--ink-secondary)" }}>{moreWait.hint ?? loadMoreError}</span>
@@ -2188,16 +2251,57 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                         {moreRecoveryAction ?? "重试"}
                       </span>
                     </button>
-                  )
+                  )}
+                  {onSwitchNetworkMode && (
+                    <div className="w-full max-w-[360px]">
+                      <InPlaceNetworkSwitchBar
+                        compact
+                        errorMessage={loadMoreError}
+                        httpStatus={moreWait.seconds > 0 ? 429 : 0}
+                        retryAfterSecs={moreWait.seconds}
+                        isChallenge={showMoreVerifyEscape || moreRecoveryAction === "去验证"}
+                        currentMode={echRoutingMode}
+                        onSwitchModeAndRetry={async (nextMode) => {
+                          await onSwitchNetworkMode(nextMode);
+                          markManualRetryIntent();
+                          onLoadMore();
+                        }}
+                      />
+                    </div>
+                  )}
+                  </>
                 ) : isLoadingMore ? (
                   <span className="flex items-center gap-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-                    <MascotIllustration pose="waiting" sizePx={22} className="animate-bounce" />
+                    <MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />
                     <span>加载更多...</span>
                   </span>
                 ) : topics.length === 0 ? (
-                  <div className="flex items-center gap-3 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-                    <span>{hasMore ? "这一页没有符合条件的话题" : "暂无话题"}</span>
-                    {hasMore && <button type="button" onClick={onLoadMore} className="lindo-interactive underline">继续加载</button>}
+                  <div className="flex flex-col items-center gap-2 text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+                    <span>
+                      {hasMore
+                        ? "这一页没有符合条件的话题"
+                        : selectedCategoryId != null && (currentSort === "new" || currentSort === "unread")
+                          ? `该版块可能未纳入「${currentSort === "new" ? "新帖" : "未读"}」提醒，暂无符合条件的话题`
+                          : "暂无话题"}
+                    </span>
+                    {hasMore ? (
+                      <button type="button" onClick={onLoadMore} className="lindo-interactive underline">继续加载</button>
+                    ) : selectedCategoryId != null && (currentSort === "new" || currentSort === "unread") && onSelectLatestSubFilter ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSort("latest");
+                          onSelectLatestSubFilter("created");
+                        }}
+                        className="lindo-interactive rounded-[6px] px-3 py-1 text-[12px] font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--active-chip-bg)",
+                          color: "var(--active-chip-text)",
+                        }}
+                      >
+                        按最新发布查看该版块
+                      </button>
+                    ) : null}
                   </div>
                 ) : !hasMore && regularTopics.length > 0 ? (
                   <span className="flex items-center gap-2 text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>

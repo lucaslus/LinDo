@@ -6,7 +6,10 @@
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/composerDraftClearing.test.ts
 
 import { DiscourseClientError, LindoDiscourseClient } from "../LindoDiscourseClient";
-import { rethrowDiscourseAsSiteError } from "../session/desktopSessionContext";
+import {
+  registerSessionResetListener,
+  rethrowDiscourseAsSiteError,
+} from "../session/desktopSessionContext";
 import type {
 CloudDraftItem
 } from "../types";
@@ -91,6 +94,113 @@ export async function deleteCloudDraft(draftKey: string, sequence = 0, verify = 
     if (err instanceof Error && err.message === "云端草稿未清除") throw err;
     rethrowDiscourseAsSiteError(err, "删除云端草稿失败");
   }
+}
+
+interface DiscardedCloudDraftTombstone {
+  token: number;
+  knownSeq: number | null;
+  replyToPostNumber: number | null;
+  discardedAtMs: number;
+}
+
+const discardedCloudDraftTombstones = new Map<string, DiscardedCloudDraftTombstone>();
+let discardTombstoneTokenSeq = 0;
+
+function tombstoneKey(owner: string, draftKey: string): string {
+  return `${owner.trim().toLowerCase()}:${draftKey.trim()}`;
+}
+
+/**
+ * Records that the user explicitly discarded or emptied a draft locally so the composer can close
+ * immediately while cloud deletion completes asynchronously. Reopening before the network DELETE
+ * finishes (or after an offline failure) suppresses resurrecting the stale cloud copy and retries
+ * cleanup silently in the background.
+ */
+export function markCloudDraftDiscarded(
+  owner: string,
+  draftKey: string,
+  knownSeq: number | null,
+  replyToPostNumber: number | null = null
+): number {
+  const cleanKey = draftKey.trim();
+  if (!cleanKey) return 0;
+  const key = tombstoneKey(owner, cleanKey);
+  const existing = discardedCloudDraftTombstones.get(key);
+  const token = ++discardTombstoneTokenSeq;
+  const mergedSeq =
+    knownSeq !== null && existing?.knownSeq !== null && existing?.knownSeq !== undefined
+      ? Math.max(existing.knownSeq, knownSeq)
+      : knownSeq ?? existing?.knownSeq ?? null;
+  discardedCloudDraftTombstones.set(key, {
+    token,
+    knownSeq: mergedSeq,
+    replyToPostNumber: replyToPostNumber ?? null,
+    discardedAtMs: Date.now(),
+  });
+  return token;
+}
+
+export function updateCloudDraftDiscardedSeq(
+  owner: string,
+  draftKey: string,
+  expectedToken: number,
+  knownSeq: number
+): void {
+  const cleanKey = draftKey.trim();
+  if (!cleanKey || expectedToken <= 0) return;
+  const key = tombstoneKey(owner, cleanKey);
+  const existing = discardedCloudDraftTombstones.get(key);
+  if (!existing || existing.token !== expectedToken) return;
+  existing.knownSeq = existing.knownSeq !== null ? Math.max(existing.knownSeq, knownSeq) : knownSeq;
+}
+
+export function clearCloudDraftDiscardTombstone(
+  owner: string,
+  draftKey: string,
+  expectedToken?: number
+): void {
+  const cleanKey = draftKey.trim();
+  if (!cleanKey) return;
+  const key = tombstoneKey(owner, cleanKey);
+  if (expectedToken !== undefined) {
+    const existing = discardedCloudDraftTombstones.get(key);
+    if (!existing || existing.token !== expectedToken) return;
+  }
+  discardedCloudDraftTombstones.delete(key);
+}
+
+export function clearAllCloudDraftDiscardTombstones(): void {
+  discardedCloudDraftTombstones.clear();
+}
+
+registerSessionResetListener(() => {
+  clearAllCloudDraftDiscardTombstones();
+});
+
+export function isCloudDraftSuppressedByDiscard(
+  owner: string,
+  draftKey: string,
+  remoteSeq: number,
+  remoteFloor: number | null = null
+): boolean {
+  const cleanKey = draftKey.trim();
+  if (!cleanKey) return false;
+  const key = tombstoneKey(owner, cleanKey);
+  const entry = discardedCloudDraftTombstones.get(key);
+  if (!entry) return false;
+  if (
+    entry.replyToPostNumber !== null &&
+    remoteFloor !== null &&
+    entry.replyToPostNumber !== remoteFloor
+  ) {
+    return false;
+  }
+  if (entry.knownSeq !== null && remoteSeq > entry.knownSeq) {
+    // Another device saved a genuinely newer revision after local discard -> lift tombstone.
+    discardedCloudDraftTombstones.delete(key);
+    return false;
+  }
+  return true;
 }
 
 // Reuse successful reads only. A rejected request must not mask a manual retry.

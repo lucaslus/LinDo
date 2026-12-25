@@ -32,6 +32,9 @@ it.each([
       onInspectUser: vi.fn(), onHistoryCleared: vi.fn(), onDraftsChanged: vi.fn(),
       onProfileUpdated: vi.fn(), onCheckUpdate: vi.fn(), onConfirmBetaUpdate: vi.fn(),
     })));
+    const networkGroupToggle = container.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!;
+    expect(networkGroupToggle).toBeTruthy();
+    act(() => networkGroupToggle.click());
     const toggle = button("操作快捷键");
     expect(toggle?.textContent).toContain(name);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
